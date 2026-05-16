@@ -111,7 +111,7 @@ export function createMockStreamFn(): MockStreamFn {
 }
 
 function extractLastUserText(
-  context: Context | { messages?: any[] },
+  context: { messages?: any[] },
 ): string | undefined {
   const messages = context.messages ?? [];
   for (let i = messages.length - 1; i >= 0; i--) {

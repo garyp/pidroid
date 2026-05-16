@@ -24,7 +24,19 @@ describe("mock LLM streamFn", () => {
       .map((e) => e.delta)
       .join("");
 
-    expect(textDeltas).toContain("hello world");
+    expect(textDeltas).toBe("Hello! You said: hello world");
     expect(events.at(-1)?.type).toBe("done");
+
+    // Verify partial.content[0].text accumulates correctly on each text_delta
+    const deltaEvents = events.filter((e) => e.type === "text_delta");
+    let running = "";
+    for (const d of deltaEvents) {
+      running += d.delta;
+      expect(d.partial?.content?.[0]?.text).toBe(running);
+    }
+
+    // Verify text_end carries the full response text
+    const textEnd = events.find((e) => e.type === "text_end");
+    expect(textEnd?.content).toBe("Hello! You said: hello world");
   });
 });
