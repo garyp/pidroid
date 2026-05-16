@@ -37,7 +37,7 @@ describe("Pi RPC roundtrip", () => {
     expect(response?.success).toBe(true);
 
     const textDeltas = received
-      .filter((m): m is PiRpcEvent => (m as any).type === "message_update")
+      .filter((m): m is PiRpcEvent & { type: "message_update" } => (m as any).type === "message_update")
       .flatMap((m) => (m.delta.type === "text_delta" ? [m.delta.delta] : []))
       .join("");
 

@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage } from "./types";
+import type { PiRpcCommand, PiRpcEvent, PiRpcWireMessage } from "./types";
 
 export interface RpcClientPort {
   postMessage(data: unknown): void;
