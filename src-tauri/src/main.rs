@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    pidroid_scaffold_lib::run()
+    pidroid_lib::run()
 }
