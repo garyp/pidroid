@@ -9,7 +9,7 @@ describe("Pi RPC roundtrip", () => {
     const { port1, port2 } = createInMemoryChannel();
 
     // server uses port2
-    createPiRpcServer({
+    const server = createPiRpcServer({
       port: port2,
       streamFn: createMockStreamFn(),
     });
@@ -46,6 +46,8 @@ describe("Pi RPC roundtrip", () => {
       (m): m is PiRpcEvent => (m as any).type === "agent_end",
     );
     expect(agentEnd).toBeDefined();
+
+    server.dispose();
   });
 });
 

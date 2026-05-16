@@ -1,5 +1,5 @@
 import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentEvent } from "@earendil-works/pi-agent-core";
+import type { AgentEvent, StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import type {
   MessageDelta,
@@ -15,7 +15,7 @@ export interface RpcPort {
 
 export interface PiRpcServerOptions {
   port: RpcPort;
-  streamFn: (model: any, context: any, options?: any) => any;
+  streamFn: StreamFn;
   systemPrompt?: string;
 }
 
@@ -48,7 +48,7 @@ function translateAssistantMessageEvent(
       return {
         type: "error",
         reason: evt.reason,
-        message: evt.error?.stopReason ?? evt.reason,
+        message: evt.error.errorMessage ?? evt.reason,
       };
     default:
       // Ignore: start, thinking_*, toolcall_*
