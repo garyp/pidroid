@@ -3,6 +3,7 @@ import { createMockStreamFn } from "../src/agent/mock-llm";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent, PiRpcResponse, PiRpcWireMessage } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
+import { PiRpcClient } from "../src/pi-rpc/client";
 
 describe("Pi RPC roundtrip", () => {
   it("sends a prompt command and receives streamed text events back", async () => {
@@ -47,6 +48,35 @@ describe("Pi RPC roundtrip", () => {
     );
     expect(agentEnd).toBeDefined();
 
+    server.dispose();
+  });
+});
+
+describe("PiRpcClient", () => {
+  it("sendPrompt resolves after the response and streams events", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const server = createPiRpcServer({ port: port2, streamFn: createMockStreamFn() });
+
+    const client = new PiRpcClient(port1 as any);
+
+    const events: PiRpcEvent[] = [];
+    const unsub = client.subscribe((ev) => events.push(ev));
+
+    await client.sendPrompt("pong");
+    // wait one more tick for agent_end to flush
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(events.some((e) => e.type === "agent_start")).toBe(true);
+    expect(events.some((e) => e.type === "agent_end")).toBe(true);
+
+    const text = events
+      .flatMap((e) =>
+        e.type === "message_update" && e.delta.type === "text_delta" ? [e.delta.delta] : [],
+      )
+      .join("");
+    expect(text).toContain("pong");
+
+    unsub();
     server.dispose();
   });
 });
