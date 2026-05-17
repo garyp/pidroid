@@ -8,16 +8,24 @@ use std::path::PathBuf;
 
 /// Resolve the per-install salt path before `tauri::Builder::default()` so the
 /// Stronghold plugin can be registered with a real, existing file. Tauri's
-/// own `app_data_dir()` isn't available pre-builder, so we use the
-/// `directories` crate, which returns the same XDG/macOS/Windows path Tauri
-/// would produce. Creates the salt with 32 random bytes if missing (mode 0600
-/// on Unix).
+/// own `app_data_dir()` isn't available pre-builder, so we resolve manually:
+/// - Android: use the app's private data dir `/data/data/<pkg>/files` (the
+///   `directories` crate returns None on Android, so we hardcode the layout).
+/// - Everywhere else: use the `directories` crate's `data_local_dir()` which
+///   matches Tauri's `app_data_dir()` for XDG/macOS/Windows.
+///
+/// Creates the salt with 32 random bytes if missing (mode 0600 on Unix).
 fn ensure_vault_salt_path() -> PathBuf {
     use rand::RngCore;
-    let proj = directories::ProjectDirs::from("app", "pidroid", "pidroid")
-        .expect("could not resolve project directories");
-    let data_dir = proj.data_local_dir();
-    std::fs::create_dir_all(data_dir).expect("create app data dir");
+    let data_dir: PathBuf = if cfg!(target_os = "android") {
+        // Identifier from tauri.conf.json's `identifier` field.
+        PathBuf::from("/data/data/app.pidroid/files")
+    } else {
+        let proj = directories::ProjectDirs::from("app", "pidroid", "pidroid")
+            .expect("could not resolve project directories");
+        proj.data_local_dir().to_path_buf()
+    };
+    std::fs::create_dir_all(&data_dir).expect("create app data dir");
     let salt_path = data_dir.join(".vault-salt");
     if !salt_path.exists() {
         let mut salt = [0u8; 32];
