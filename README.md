@@ -1,7 +1,32 @@
-# Tauri + React + Typescript
+# PiDroid
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Native mobile UI for the [Pi AI coding agent](https://pi.dev), running entirely on-device. Built with Tauri 2.x (Rust + WebView), React 19, and TypeScript.
 
-## Recommended IDE Setup
+## Prerequisites
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- Node 20+, Rust 1.77+
+- For desktop: WebKitGTK (`webkitgtk3-devel` on openSUSE)
+- For Android: Android SDK (API 36), NDK 28, Java 21
+
+## Commands
+
+```bash
+npm test                  # run unit/integration tests
+npm run dev               # Vite dev server only (browser)
+npm run tauri dev         # Tauri desktop app
+npm run tauri android dev # Android emulator (requires running emulator + JAVA_HOME=java-21)
+npm run build             # production frontend build
+```
+
+## Architecture
+
+- **Agent Worker** (`src/agent/worker.ts`) — `pi-agent-core` Agent runs in a Web Worker
+- **Pi RPC** (`src/pi-rpc/`) — typed MessageChannel protocol between UI and Agent Worker
+- **UI** (`src/ui/`) — React chat interface subscribing to Pi RPC events
+- **Rust backend** (`src-tauri/`) — Tauri shell; platform services added in Phase 2+
+
+## Phase status
+
+- ✅ Phase 1: Tauri scaffold + Pi RPC + mock LLM + React chat UI + Android target
+- ⏳ Phase 2: Real LLM providers, native tools, Tauri Rust bridges
+- ⏳ Phase 3+: WASM tools, extensions, sessions, security layer
