@@ -33,7 +33,7 @@ PiDroid is a mobile native UI for the [Pi coding agent](https://pi.dev). It runs
 
 **Framework:** Tauri 2.x — Rust backend + system WebView frontend on Android and iOS.
 
-**Frontend (JS/TS in WebView):** TypeScript, React 19 (for ecosystem fit with Streamdown / assistant-ui), Vite build, Tailwind or CSS modules for the terminal aesthetic. Pi agent core is `@earendil-works/pi-agent-core`'s browser-compatible `"."` export, bundled with esbuild.
+**Frontend (JS/TS in WebView):** TypeScript, React 19 (for ecosystem fit with Streamdown / assistant-ui), Vite build, Tailwind or CSS modules for the terminal aesthetic. The full Pi stack comes from `@earendil-works/pi-coding-agent`: tools (via per-tool pluggable Operations interfaces), session management (`createAgentSession`, `SessionManager`), extension loading (`DefaultResourceLoader`), and the base `Agent` runtime from its peer dependency `@earendil-works/pi-agent-core`. pi-coding-agent is Node.js-only as published but is bundled via Vite with Node.js built-in stubs (`node:fs`, `node:child_process`, etc. mapped via `resolve.alias`). At runtime, Operations interfaces intercept all file I/O before any Node.js code paths execute; session/extension file I/O likewise routes through Tauri `fs_bridge` commands via our stubs or adapters.
 
 **Backend (Rust in `src-tauri`):** Tauri commands for file system, credential storage, asset serving, and outbound HTTPS proxying. No agent logic.
 
@@ -173,11 +173,9 @@ Already supported architecturally because of the transport-agnostic Pi RPC bound
 
 **`PiRpcServer`** — full Pi RPC protocol surface. Translates RPC commands into pi-agent-core API calls; emits typed events back over the channel.
 
-**`AgentSession`** — wraps `createAgentSession()`. Owns session lifecycle, message history, model selection, resource loader.
+**`AgentSession`** — wraps `createAgentSession()` from `@earendil-works/pi-coding-agent`. Owns session lifecycle, message history, model selection, resource loader. pi-coding-agent's session management writes JSONL files for session persistence; our `fs_bridge` Tauri commands handle this I/O (Node.js fs stubs redirect to Tauri in the session layer).
 
-**`ExecutionEnvAdapter`** — implements pi-agent-core's `ExecutionEnv` (`FileSystem` + `Shell`).
-- `FileSystem` methods delegate to Tauri `fs_bridge` (with Rust-side sandbox enforcement).
-- `Shell.exec(command)` delegates to `ToolPool`, which runs `wash` in a Tool Worker.
+**`ExecutionEnvAdapter`** — implements pi-coding-agent's per-tool Operations interfaces (`ReadOperations`, `EditOperations`, `WriteOperations`, `GrepOperations`, `FindOperations`, `LsOperations`, `BashOperations`). Each interface's methods delegate to Tauri `fs_bridge` commands (with Rust-side sandbox enforcement). `BashOperations.exec` delegates to `ToolPool`, which runs `wash` in a Tool Worker.
 
 **`BashToolEnv`** — at Agent Worker startup, fetches bundled `.wasm` assets via Tauri and compiles each into a `WebAssembly.Module`. Held in memory, transferable to Tool Workers cheaply.
 
@@ -321,8 +319,12 @@ Estimated bundle size: 10–15 MB compressed.
 
 Pi ships 7 built-in tools: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`.
 
-- **`read`, `write`, `edit`, `grep`, `find`, `ls`** — implemented natively in pi-agent-core (JS). They call `FileSystem` methods on our `ExecutionEnvAdapter`, which delegates to Tauri `fs_bridge`. **No WASM is involved in any of these.**
-- **`bash`** — calls `ExecutionEnvAdapter.Shell.exec(command)`. This schedules a `wash` invocation in a Tool Worker. `wash` parses the command, dispatches to bundled WASI tools at `/bin/`. Pipes, redirects, env substitution all handled by `wash`.
+- **`read`, `write`, `edit`, `grep`, `find`, `ls`** — provided by `@earendil-works/pi-coding-agent` via factory functions (`createReadTool`, `createEditTool`, etc., or `createCodingTools` for all at once). Each factory accepts a pluggable Operations interface (`ReadOperations`, `EditOperations`, etc.) that we implement against Tauri `fs_bridge` commands. This means pi-coding-agent's tool logic runs in the Agent Worker with our Tauri-backed I/O — no Node.js file system is used at runtime. **No WASM is involved in any of these.**
+- **`bash`** — calls our `BashOperations.exec(command, cwd, options)` implementation, which delegates to `ToolPool`, which runs `wash` in a Tool Worker. `wash` parses the command and dispatches to bundled WASI tools at `/bin/`. Pipes, redirects, and env substitution handled by `wash`.
+
+**Node.js bundling:** pi-coding-agent's source imports `node:fs`, `node:path`, `node:os`, `node:crypto`, `node:child_process`, etc. We stub these at build time via `vite.config.ts` `resolve.alias` entries. At runtime, none of the stubbed code paths execute because our Operations implementations intercept all I/O before reaching the Node.js defaults.
+
+**Migration path:** `@earendil-works/pi-agent-core` is developing a cross-platform "harness" API (unreleased as of May 2026) that will eventually provide equivalent abstractions without requiring Node.js stubs. When it ships and pi-coding-agent migrates to it, our Operations adapter becomes the migration shim — swapping pi-coding-agent's tool factories for harness equivalents requires only updating `ExecutionEnvAdapter`, not the Tauri bridges or Rust backend.
 
 `ToolPool` is therefore only used for `bash`. The other tools run in the Agent Worker's main JS thread (Tauri I/O is async, so they don't block).
 
@@ -496,7 +498,11 @@ pidroid/
 |---|---|---|
 | Framework | Tauri 2.x | JS-heavy architecture; Rust backend; cross-platform |
 | Frontend | React + Streamdown + Shiki | Best AI-chat web ecosystem |
-| Agent runtime | `pi-agent-core` "." export in Web Worker | Browser-compatible; clean separation |
+| Agent runtime | `pi-coding-agent` full stack (tools + sessions + extensions + resource loader) | Get Pi's full semantics without reimplementing; harness API migration in v3 |
+| Base agent protocol | `pi-agent-core` (peer dep of pi-coding-agent) | Browser-compatible `Agent` class, event types, tool protocol |
+| Tool implementations | `pi-coding-agent` via pluggable Operations interfaces | Get Pi's full tool semantics; migrate to harness API in v3 |
+| Session management | `pi-coding-agent` `createAgentSession` / `SessionManager` | Full Pi session semantics (JSONL, fork/clone/branch) without reimplementing |
+| Node.js stubs | Vite `resolve.alias` stubs for `node:fs` etc. | Operations interfaces intercept tool I/O; session I/O redirected through Tauri |
 | UI ↔ Agent interface | Pi RPC over MessageChannel | Transport-agnostic; matches Pi's own spec |
 | Tool execution | WASM tools via `@bjorn3/browser_wasi_shim` | Cross-platform; same code on Android and iOS |
 | Tool worker model | Pool of 4 reusable workers | Parallel execution; cheap WASM instantiation per call |
