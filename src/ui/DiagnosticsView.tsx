@@ -8,11 +8,21 @@ export interface ProbeResult {
 }
 
 async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: string }> {
+  if (typeof Worker === "undefined") {
+    return { status: "fail", detail: "Worker not defined in this environment" };
+  }
+  if (typeof navigator === "undefined" || !(navigator as any).storage?.getDirectory) {
+    return { status: "fail", detail: "navigator.storage.getDirectory unavailable" };
+  }
+  // Random filename to avoid colliding with concurrent probe runs (React Strict
+  // Mode double-invokes effects in dev; collision => NoModificationAllowedError).
+  const probeName = `__worker_probe_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const workerCode = `
-    self.onmessage = async () => {
+    self.onmessage = async (e) => {
+      const probeName = e.data;
       try {
         const root = await navigator.storage.getDirectory();
-        const fh = await root.getFileHandle("__worker_probe", { create: true });
+        const fh = await root.getFileHandle(probeName, { create: true });
         if (typeof fh.createSyncAccessHandle !== "function") {
           self.postMessage({ ok: false, error: "no createSyncAccessHandle in worker" });
           return;
@@ -26,7 +36,7 @@ async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: s
           const n = handle.read(readBuf, { at: 0 });
           const readStr = new TextDecoder().decode(readBuf.slice(0, n));
           handle.close();
-          await root.removeEntry("__worker_probe");
+          await root.removeEntry(probeName);
           if (readStr !== "hello-opfs") {
             self.postMessage({ ok: false, error: "round-trip mismatch: got " + JSON.stringify(readStr) });
           } else {
@@ -34,7 +44,7 @@ async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: s
           }
         } catch (innerErr) {
           try { handle.close(); } catch {}
-          try { await root.removeEntry("__worker_probe"); } catch {}
+          try { await root.removeEntry(probeName); } catch {}
           throw innerErr;
         }
       } catch (err) {
@@ -56,7 +66,7 @@ async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: s
         clearTimeout(timeout);
         reject(new Error("worker error: " + (e.message || "(no message)")));
       };
-      worker.postMessage("go");
+      worker.postMessage(probeName);
     });
     if (result.ok) {
       return { status: "pass", detail: result.detail ?? "ok" };
