@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createMockStreamFn } from "../src/agent/mock-llm";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent, PiRpcResponse, PiRpcWireMessage } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
+import {
+  registerFauxProvider,
+  fauxAssistantMessage,
+  fauxToolCall,
+  streamSimple,
+  Type,
+} from "@earendil-works/pi-ai";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 
 describe("Pi RPC roundtrip", () => {
   it("sends a prompt command and receives streamed text events back", async () => {
@@ -75,6 +83,64 @@ describe("PiRpcClient", () => {
       )
       .join("");
     expect(text).toContain("pong");
+
+    unsub();
+    server.dispose();
+  });
+});
+
+describe("PiRpcServer tool execution", () => {
+  let registration: ReturnType<typeof registerFauxProvider> | null = null;
+
+  afterEach(() => {
+    registration?.unregister();
+    registration = null;
+  });
+
+  it("emits tool_execution_start and tool_execution_end for a tool call", async () => {
+    registration = registerFauxProvider({
+      api: "tool-test-" + Date.now(),
+      models: [{ id: "tool-model" }],
+    });
+    registration.setResponses([
+      fauxAssistantMessage([fauxToolCall("greet", { name: "World" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Hello, World!"),
+    ]);
+
+    const greetTool: AgentTool<any, null> = {
+      name: "greet",
+      label: "Greet",
+      description: "Greet someone",
+      parameters: Type.Object({ name: Type.String() }),
+      execute: async (_id: string, params: any): Promise<AgentToolResult<null>> => ({
+        content: [{ type: "text", text: `Hello, ${params.name}!` }],
+        details: null,
+      }),
+    };
+
+    const model = registration.getModel("tool-model")!;
+    const { port1, port2 } = createInMemoryChannel();
+
+    const server = createPiRpcServer({
+      port: port2 as any,
+      streamFn: (m, c, o) => streamSimple(m, c, o),
+      model,
+      tools: [greetTool],
+    });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    const unsub = client.subscribe((evt) => events.push(evt));
+
+    await client.sendPrompt("greet the world");
+    await waitFor(() => events.some((e) => e.type === "agent_end"));
+
+    const toolStart = events.find((e) => e.type === "tool_execution_start") as any;
+    const toolEnd = events.find((e) => e.type === "tool_execution_end") as any;
+    expect(toolStart).toBeDefined();
+    expect(toolStart.toolName).toBe("greet");
+    expect(toolEnd).toBeDefined();
+    expect(toolEnd.isError).toBe(false);
 
     unsub();
     server.dispose();
