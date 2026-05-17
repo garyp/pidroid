@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
+use crate::approval_policy::{ApprovalScope, ApprovalStore};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct DirEntry {
@@ -61,6 +62,31 @@ fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
     validated_path_impl(&root, raw)
 }
 
+/// Returns Some((action, target)) when the relative path falls in a sensitive subtree.
+pub(crate) fn classify_dangerous(relative: &str) -> Option<(String, String)> {
+    let normalised = relative.trim_start_matches('/');
+    if normalised == "extensions/.approvals.json" {
+        return Some(("write_approvals".into(), normalised.into()));
+    }
+    if normalised == "settings.json" {
+        return Some(("write_settings".into(), normalised.into()));
+    }
+    if normalised.starts_with("extensions/") || normalised == "extensions" {
+        return Some(("write_extensions".into(), normalised.into()));
+    }
+    if normalised.starts_with(".stronghold/") || normalised == ".vault-salt" {
+        return Some(("write_stronghold".into(), normalised.into()));
+    }
+    None
+}
+
+pub(crate) fn enforce_approval(store: &ApprovalStore, relative: &str) -> Result<(), String> {
+    let Some((action, target)) = classify_dangerous(relative) else {
+        return Ok(());
+    };
+    store.check(&ApprovalScope { action, target })
+}
+
 #[tauri::command]
 pub fn fs_read_file(app: AppHandle, path: String) -> Result<String, String> {
     let p = validated_path(&app, &path)?;
@@ -68,7 +94,13 @@ pub fn fs_read_file(app: AppHandle, path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn fs_write_file(app: AppHandle, path: String, content: String) -> Result<(), String> {
+pub fn fs_write_file(
+    app: AppHandle,
+    store: State<ApprovalStore>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    enforce_approval(&store, &path)?;
     let p = validated_path(&app, &path)?;
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -77,7 +109,12 @@ pub fn fs_write_file(app: AppHandle, path: String, content: String) -> Result<()
 }
 
 #[tauri::command]
-pub fn fs_mkdir(app: AppHandle, path: String) -> Result<(), String> {
+pub fn fs_mkdir(
+    app: AppHandle,
+    store: State<ApprovalStore>,
+    path: String,
+) -> Result<(), String> {
+    enforce_approval(&store, &path)?;
     let p = validated_path(&app, &path)?;
     std::fs::create_dir_all(&p).map_err(|e| e.to_string())
 }
@@ -118,7 +155,12 @@ pub fn fs_stat(app: AppHandle, path: String) -> Result<FileStats, String> {
 }
 
 #[tauri::command]
-pub fn fs_remove(app: AppHandle, path: String) -> Result<(), String> {
+pub fn fs_remove(
+    app: AppHandle,
+    store: State<ApprovalStore>,
+    path: String,
+) -> Result<(), String> {
+    enforce_approval(&store, &path)?;
     let p = validated_path(&app, &path)?;
     let meta = p.symlink_metadata().map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || meta.is_file() {
@@ -146,6 +188,49 @@ pub fn fs_realpath(app: AppHandle, path: String) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::fs;
+    use crate::approval_policy::{ApprovalLifetime, ApprovalScope, ApprovalStore};
+
+    #[test]
+    fn classify_path_returns_action_for_sensitive_paths() {
+        assert_eq!(
+            classify_dangerous("extensions/foo.ts"),
+            Some(("write_extensions".into(), "extensions/foo.ts".into())),
+        );
+        assert_eq!(
+            classify_dangerous("extensions/.approvals.json"),
+            Some(("write_approvals".into(), "extensions/.approvals.json".into())),
+        );
+        assert_eq!(
+            classify_dangerous("settings.json"),
+            Some(("write_settings".into(), "settings.json".into())),
+        );
+        assert_eq!(classify_dangerous("work/src/foo.ts"), None);
+    }
+
+    #[test]
+    fn enforce_returns_needs_approval_when_unapproved() {
+        let store = ApprovalStore::new();
+        let result = enforce_approval(&store, "extensions/foo.ts");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().starts_with("NeedsApproval:"));
+    }
+
+    #[test]
+    fn enforce_passes_after_session_grant() {
+        let store = ApprovalStore::new();
+        let token = store.request(ApprovalScope {
+            action: "write_extensions".into(),
+            target: "extensions/foo.ts".into(),
+        });
+        store.grant(&token, ApprovalLifetime::Session).unwrap();
+        assert!(enforce_approval(&store, "extensions/foo.ts").is_ok());
+    }
+
+    #[test]
+    fn enforce_noop_for_innocuous_path() {
+        let store = ApprovalStore::new();
+        assert!(enforce_approval(&store, "work/src/foo.ts").is_ok());
+    }
 
     #[test]
     fn parent_dir_component_is_rejected() {
