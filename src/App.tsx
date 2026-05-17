@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ChatView } from "./ui/ChatView";
+import { ExtensionUIHost } from "./ui/ExtensionUIHost";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { migrateLegacyCredentials } from "./lib/auth";
@@ -51,6 +52,7 @@ export function App() {
         </button>
       </nav>
       {tab === "chat" ? <ChatView client={client} /> : <SettingsView client={client} />}
+      <ExtensionUIHost client={client} />
     </div>
   );
 }
