@@ -2,6 +2,7 @@
 
 **Status:** Accepted (2026-05-17)
 **Supersedes:** `docs/superpowers/plans/2026-05-17-pidroid-phase-3b-bash-and-wasm.md` (the SAB-based design)
+**Amended:** 2026-05-17 with the OPFS-for-all-agent-files refinement (see "Amendment" section below) — JSPI for filesystem is no longer needed; the WASI shim is backed directly by OPFS sync handles.
 
 ## Context
 
@@ -95,3 +96,48 @@ The old plan's architecture had some pieces that are agnostic of the sync-bridge
 - Spike artifacts: `src/ui/DiagnosticsView.tsx` (probe set is reusable for future WebView spelunking)
 - Research synthesis (2026-05-17): documents JSPI v3 shipping in Chromium 137 (V8 blog), Safari TP 238, Firefox 139; APKMirror provided the WebView 148 APK for the empirical test
 - Old plan (SAB-based, superseded): `docs/superpowers/plans/2026-05-17-pidroid-phase-3b-bash-and-wasm.md` — read for context on the non-bridge architecture pieces (ToolPool, asset_serving, etc.) which mostly carry forward
+
+---
+
+## Amendment (2026-05-17): OPFS for all agent-touched files
+
+After this decision landed, a followup probe confirmed `FileSystemSyncAccessHandle` works in a dedicated Web Worker on Android System WebView 148 (`createSyncAccessHandle` round-trip: "wrote+read 10 bytes via sync handle"). This significantly simplifies the bash architecture and unifies it with the agent's other tools.
+
+**Updated architecture:**
+
+- **All agent-touched files live in OPFS** (the agent's working directory, sessions, anything the LLM Read/Write/Edit/Grep/Find/Ls tools touch, bash's view of the filesystem).
+- **System data stays in Tauri `app_data_dir`** (`.vault-salt`, Stronghold vault, settings.json, `extensions/`, `.approvals.json`).
+- **Bash tool worker uses OPFS sync handles directly** for its WASI filesystem. The WASI shim's built-in synchronous file types (`OpenFile`, `Directory`) are backed by `FileSystemSyncAccessHandle` instances, not by SAB-bridged Tauri invokes.
+- **JSPI is NO LONGER NEEDED for filesystem** — the entire ~20-syscall Suspending-wrapped import table for fs operations disappears.
+- JSPI may still be useful for sync→async needs that aren't filesystem (network egress from bash, sub-binary spawn, etc.), but those are rare or non-existent in the wash + coreutils + ripgrep tool set we're starting with. Bash launches at agent-worker startup will likely not need JSPI at all in v1.
+
+**What this changes vs the main decision body above:**
+
+The original decision still stands on the SAB-vs-JSPI question — SAB is dead, JSPI is the right answer for sync-WASM-on-async-host *when async-host is needed*. The OPFS amendment says: for filesystem, the host doesn't need to be async because OPFS sync handles ARE sync. The JSPI bridge collapses to "not needed for the common case."
+
+**What stays the same:**
+- `ToolPool` of 4 reusable Web Workers, abort, resource limits, Pi RPC additions (`bash`, `abort_bash`, `get_commands`), `permission-gate` for bash — all unchanged.
+- WebView Chromium 137+ floor — still applies for OPFS sync handles too (FileSystemSyncAccessHandle shipped in Chromium 102, so 137+ is conservatively safe).
+- `BashToolEnv` still compiles + caches `WebAssembly.Module` instances.
+- `asset_serving` Rust command for the WASM bundle still applies.
+
+**What's dropped vs the JSPI-only design above:**
+- The JSPI Suspending wrappers for WASI fs imports (collapse to "use WASI shim's default OPFS-backed types")
+- The shared-mutable-state question between the bash worker and the agent worker for fs (OPFS is shared per-origin; both workers see the same files via different access modes)
+- Most of the "JSPI for everything" complexity — bash's WASM modules just instantiate against an OPFS-backed WASI host
+
+**Consistency model:**
+- Agent main/agent thread: async OPFS API (`getDirectoryHandle`, `getFileHandle`, etc.)
+- Bash tool worker: sync OPFS handles (`createSyncAccessHandle`)
+- Same OPFS root for both — files written by one are immediately visible to the other
+- Exclusive-write-handle constraint: only one writable sync handle per file at a time. Operations are short-lived; coordination is implicit through OPFS's locking semantics.
+
+**Tradeoffs to acknowledge:**
+- Agent project files are NOT visible to adb pull or external file managers. Need an "Export project to zip" feature for sharing/backup.
+- No mtime/ctime/permissions in OPFS — most agent tools don't need them; future features that do can track in sidecar metadata.
+- No symlinks in OPFS — fine for a phone editor; would matter for some advanced bash use cases.
+- `fs_bridge`'s dangerous-path enforcement no longer applies to agent project writes (those go to OPFS, not Tauri sandbox). But the enforcement still applies to writes to `extensions/`, `settings.json`, Stronghold — all of which stay in Tauri app_data_dir. The agent's project sandbox IS OPFS, which is itself a tighter sandbox than Tauri fs.
+
+**Spike commits supporting this amendment:**
+- `b0b33be` (OPFS Worker probe fix + Worker guard) — followup to `83b1adc`
+- OPFS probes confirm: `navigator.storage.getDirectory` works, root accessible, sync handles work in Worker round-trip on Android WebView 148
