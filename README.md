@@ -14,7 +14,7 @@ Native mobile UI for the [Pi AI coding agent](https://pi.dev), running entirely 
 npm test                  # run unit/integration tests
 npm run dev               # Vite dev server only (browser)
 npm run tauri dev         # Tauri desktop app
-npm run tauri android dev # Android emulator (requires running emulator + JAVA_HOME=java-21)
+npm run android:dev       # Android emulator (requires running emulator; uses Java 21 automatically)
 npm run build             # production frontend build
 ```
 
