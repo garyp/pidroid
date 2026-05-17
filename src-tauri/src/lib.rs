@@ -1,5 +1,6 @@
 mod approval_policy;
 mod fs_bridge;
+mod llm_request;
 mod platform_info;
 
 use approval_policy::ApprovalStore;
@@ -42,6 +43,7 @@ pub fn run() {
         .plugin(tauri_plugin_http::init()) // dropped in Task 7
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
         .manage(approvals)
+        .manage(llm_request::ActiveProvider::default())
         .invoke_handler(tauri::generate_handler![
             // fs_bridge
             fs_bridge::fs_read_file,
@@ -58,6 +60,9 @@ pub fn run() {
             approval_policy::approval_revoke,
             // platform_info
             platform_info::platform_info,
+            // llm_request
+            llm_request::llm_request,
+            llm_request::llm_set_active_provider,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
