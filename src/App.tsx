@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChatView } from "./ui/ChatView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
+import { migrateLegacyCredentials } from "./lib/auth";
 
 type Tab = "chat" | "settings";
 
@@ -10,14 +11,24 @@ export function App() {
   const [tab, setTab] = useState<Tab>("chat");
 
   useEffect(() => {
-    const worker = new Worker(new URL("./agent/worker.ts", import.meta.url), {
-      type: "module",
-    });
-    const rpcClient = new PiRpcClient(worker as unknown as never);
-    setClient(rpcClient);
-
+    let cancelled = false;
+    let worker: Worker | null = null;
+    (async () => {
+      try {
+        await migrateLegacyCredentials();
+      } catch (err) {
+        console.error("[pidroid] legacy credential migration failed", err);
+        // Do NOT block startup — partial migration semantics handle the next boot.
+      }
+      if (cancelled) return;
+      worker = new Worker(new URL("./agent/worker.ts", import.meta.url), {
+        type: "module",
+      });
+      setClient(new PiRpcClient(worker as unknown as never));
+    })();
     return () => {
-      worker.terminate();
+      cancelled = true;
+      worker?.terminate();
     };
   }, []);
 

@@ -1,19 +1,48 @@
 mod approval_policy;
-mod auth_storage;
 mod fs_bridge;
 
 use approval_policy::ApprovalStore;
+use std::path::PathBuf;
+
+/// Resolve the per-install salt path before `tauri::Builder::default()` so the
+/// Stronghold plugin can be registered with a real, existing file. Tauri's
+/// own `app_data_dir()` isn't available pre-builder, so we use the
+/// `directories` crate, which returns the same XDG/macOS/Windows path Tauri
+/// would produce. Creates the salt with 32 random bytes if missing (mode 0600
+/// on Unix).
+fn ensure_vault_salt_path() -> PathBuf {
+    use rand::RngCore;
+    let proj = directories::ProjectDirs::from("app", "pidroid", "pidroid")
+        .expect("could not resolve project directories");
+    let data_dir = proj.data_local_dir();
+    std::fs::create_dir_all(data_dir).expect("create app data dir");
+    let salt_path = data_dir.join(".vault-salt");
+    if !salt_path.exists() {
+        let mut salt = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut salt);
+        std::fs::write(&salt_path, salt).expect("write salt file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o600);
+            let _ = std::fs::set_permissions(&salt_path, perms);
+        }
+    }
+    salt_path
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let approvals = ApprovalStore::new();
+    let salt_path = ensure_vault_salt_path();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_http::init()) // dropped in Task 7
+        .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
         .manage(approvals)
         .invoke_handler(tauri::generate_handler![
+            // fs_bridge
             fs_bridge::fs_read_file,
             fs_bridge::fs_write_file,
             fs_bridge::fs_mkdir,
@@ -22,9 +51,7 @@ pub fn run() {
             fs_bridge::fs_remove,
             fs_bridge::fs_exists,
             fs_bridge::fs_realpath,
-            auth_storage::auth_get_credential,
-            auth_storage::auth_set_credential,
-            auth_storage::auth_list_providers,
+            // approval_policy
             approval_policy::approval_request,
             approval_policy::approval_grant,
             approval_policy::approval_revoke,

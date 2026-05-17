@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { getCredential, setCredential } from "../lib/auth";
 import type { PiRpcClient } from "../pi-rpc/client";
 
 const KNOWN_PROVIDERS = ["anthropic", "openai", "google", "mistral", "groq"] as const;
@@ -20,7 +20,7 @@ export function SettingsView({ client }: Props) {
       const saved: Record<string, string> = {};
       for (const provider of KNOWN_PROVIDERS) {
         try {
-          const key: string | null = await invoke("auth_get_credential", { provider });
+          const key: string | null = await getCredential(provider);
           if (key) saved[provider] = key;
         } catch {
           // No key stored yet
@@ -36,7 +36,7 @@ export function SettingsView({ client }: Props) {
     try {
       for (const [provider, key] of Object.entries(keys)) {
         if (key.trim()) {
-          await invoke("auth_set_credential", { provider, key: key.trim() });
+          await setCredential(provider, key.trim());
         }
       }
       if (activeModelId) {

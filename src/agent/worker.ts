@@ -5,6 +5,7 @@ import { fetch as tauriHttpFetch } from "@tauri-apps/plugin-http";
 (globalThis as any).fetch = tauriHttpFetch;
 
 import { invoke } from "@tauri-apps/api/core";
+import { getCredential } from "../lib/auth";
 import { getModel, streamSimple } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { createCodingTools } from "@earendil-works/pi-coding-agent";
@@ -33,10 +34,10 @@ const defaultModel = getModel("anthropic", "claude-haiku-4-5");
 
 async function getApiKey(provider: string): Promise<string | undefined> {
   try {
-    const key: string | null = await invoke("auth_get_credential", { provider });
+    const key = await getCredential(provider);
     return key ?? undefined;
   } catch (err) {
-    console.error("[pidroid] auth_get_credential failed:", err);
+    console.error("[pidroid] getCredential failed:", err);
     return undefined;
   }
 }
