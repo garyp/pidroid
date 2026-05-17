@@ -35,16 +35,13 @@ async function getApiKey(provider: string): Promise<string | undefined> {
   try {
     const key: string | null = await invoke("auth_get_credential", { provider });
     return key ?? undefined;
-  } catch {
+  } catch (err) {
+    console.error("[pidroid] auth_get_credential failed:", err);
     return undefined;
   }
 }
 
-const realStreamFn: StreamFn = (model, context, options) =>
-  streamSimple(model, context, {
-    ...options,
-    apiKey: undefined,
-  });
+const realStreamFn: StreamFn = streamSimple;
 
 createPiRpcServer({
   port: workerSelf,

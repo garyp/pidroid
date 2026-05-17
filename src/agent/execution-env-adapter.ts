@@ -129,12 +129,11 @@ export class ExecutionEnvAdapter {
   };
 
   // bash is deferred to Phase 3 (ToolPool + WASM wash). Stub so pi-coding-agent
-  // can include the bash tool definition; it returns a clear error if invoked.
+  // can include the bash tool definition; it throws if invoked so callers get
+  // an unambiguous capability error instead of a silent exit-code-1 failure.
   readonly bashOps: BashOperations = {
-    exec: async (_command, _cwd, options) => {
-      const msg = Buffer.from("bash tool not available in Phase 2 (requires WASM ToolPool)");
-      options.onData(msg);
-      return { exitCode: 1 };
+    exec: async () => {
+      throw new Error("bash tool unavailable in Phase 2.5 — WASM ToolPool arrives in Phase 3");
     },
   };
 }
