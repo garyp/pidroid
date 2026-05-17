@@ -40,7 +40,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_http::init()) // dropped in Task 7
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
         .manage(approvals)
         .manage(llm_request::ActiveProvider::default())
