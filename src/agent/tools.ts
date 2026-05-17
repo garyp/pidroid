@@ -107,8 +107,10 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
         return textResult(`Invalid regex pattern: ${err}`);
       }
 
-      const globToRe = (g: string) =>
-        new RegExp("^" + g.replace(/\./g, "\\.").replace(/\*/g, ".*") + "$");
+      const globToRe = (g: string) => {
+        const escaped = g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+        return new RegExp("^" + escaped + "$");
+      };
       const includeRe = include ? globToRe(include) : null;
 
       async function searchFile(filePath: string): Promise<void> {
@@ -175,9 +177,11 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
     }),
     execute: async (_id, { path, pattern, max_depth }) => {
       const results: string[] = [];
-      const globRe = pattern
-        ? new RegExp("^" + pattern.replace(/\./g, "\\.").replace(/\*/g, ".*") + "$")
-        : null;
+      const globToRe = (g: string) => {
+        const escaped = g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+        return new RegExp("^" + escaped + "$");
+      };
+      const globRe = pattern ? globToRe(pattern) : null;
 
       async function walk(dirPath: string, depth: number): Promise<void> {
         if (max_depth !== undefined && depth > max_depth) return;

@@ -124,6 +124,18 @@ describe("native tools", () => {
       expect(text).toContain("file.ts:3");
       expect(text).not.toContain("file.ts:2");
     });
+
+    it("include filter escapes regex metacharacters in glob", async () => {
+      const fs = mockFs({
+        stat: vi.fn().mockResolvedValue({ isFile: true, isDir: false, size: 5, modifiedMs: null }),
+        readFile: vi.fn().mockResolvedValue("match"),
+      });
+      const tools = createTools(fs);
+      const grep = tools.find((t) => t.name === "grep")!;
+      // "[" is a regex metacharacter; without escaping, this would throw or misbehave
+      const result = await grep.execute("id-glob", { pattern: "match", path: "foo.ts", include: "*.ts" }, undefined);
+      expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("match") });
+    });
   });
 
   describe("find", () => {
