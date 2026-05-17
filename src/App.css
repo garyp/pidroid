@@ -114,3 +114,91 @@ button {
     background-color: #0f0f0f69;
   }
 }
+
+.diagnostics {
+  padding: 16px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.diagnostics h2 {
+  margin-top: 0;
+}
+
+.diag-help {
+  font-size: 0.85em;
+  color: #888;
+  margin-bottom: 12px;
+}
+
+.diag-rerun {
+  margin-bottom: 16px;
+  padding: 8px 16px;
+}
+
+.diag-loading,
+.diag-error {
+  padding: 16px;
+  font-family: monospace;
+}
+
+.diag-error {
+  color: #c00;
+}
+
+.diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diag-row {
+  padding: 12px;
+  border-radius: 6px;
+  border-left: 4px solid #888;
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.diag-pass {
+  border-left-color: #2a8;
+  background: rgba(40, 170, 100, 0.08);
+}
+
+.diag-fail {
+  border-left-color: #c33;
+  background: rgba(200, 50, 50, 0.08);
+}
+
+.diag-info {
+  border-left-color: #58a;
+  background: rgba(80, 130, 180, 0.06);
+}
+
+.diag-name {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.diag-status {
+  font-size: 0.75em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  margin-bottom: 6px;
+}
+
+.diag-pass .diag-status { color: #2a8; }
+.diag-fail .diag-status { color: #c33; }
+.diag-info .diag-status { color: #58a; }
+
+.diag-detail {
+  font-family: ui-monospace, "SF Mono", Consolas, monospace;
+  font-size: 0.85em;
+  word-break: break-all;
+  color: #444;
+}
+
+@media (prefers-color-scheme: dark) {
+  .diag-detail {
+    color: #ccc;
+  }
+}
