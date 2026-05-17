@@ -32,3 +32,4 @@ vitest.config.d.ts
 *.njsproj
 *.sln
 *.sw?
+.claude/
