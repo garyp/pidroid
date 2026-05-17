@@ -1,13 +1,29 @@
-// TODO: Replace stub with tauri-plugin-store impl (Task 2).
+// TODO: Replace tauri-plugin-store with Tauri Stronghold (Phase 3) for encrypted at-rest storage.
+use tauri::AppHandle;
+use tauri_plugin_store::StoreExt;
+
+const STORE_PATH: &str = "credentials.json";
+
 #[tauri::command]
-pub fn auth_get_credential(_provider: String) -> Result<Option<String>, String> {
-    Ok(None)
+pub fn auth_get_credential(app: AppHandle, provider: String) -> Result<Option<String>, String> {
+    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
+    let val = store.get(&provider);
+    match val {
+        Some(serde_json::Value::String(s)) => Ok(Some(s)),
+        Some(_) => Ok(None),
+        None => Ok(None),
+    }
 }
+
 #[tauri::command]
-pub fn auth_set_credential(_provider: String, _key: String) -> Result<(), String> {
-    Ok(())
+pub fn auth_set_credential(app: AppHandle, provider: String, key: String) -> Result<(), String> {
+    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
+    store.set(provider, serde_json::Value::String(key));
+    store.save().map_err(|e| e.to_string())
 }
+
 #[tauri::command]
-pub fn auth_list_providers() -> Result<Vec<String>, String> {
-    Ok(vec![])
+pub fn auth_list_providers(app: AppHandle) -> Result<Vec<String>, String> {
+    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
+    Ok(store.keys())
 }

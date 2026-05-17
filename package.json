@@ -16,6 +16,7 @@
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.74.0",
     "@earendil-works/pi-ai": "0.74.0",
+    "@tauri-apps/plugin-store": "^2.4.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

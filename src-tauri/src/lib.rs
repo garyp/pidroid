@@ -5,6 +5,7 @@ mod auth_storage;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             fs_bridge::fs_read_file,
             fs_bridge::fs_write_file,
