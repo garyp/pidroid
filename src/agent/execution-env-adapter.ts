@@ -143,6 +143,8 @@ export class ExecutionEnvAdapter {
           if (results.length >= limit) break;
           const childAbs = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
           const rel = posixRelative(cwd, childAbs);
+          // TODO: ignore patterns don't use matchBase, so `*.test.ts` won't prune
+          // nested files — only root-level matches. Fix before wiring findOps in Phase 3.
           if (ignore.some((ig) => minimatch(rel, ig, { dot: true }))) continue;
           if (!entry.is_dir && minimatch(rel, pattern, { dot: true, matchBase: true })) {
             results.push(childAbs);
@@ -168,6 +170,9 @@ export class ExecutionEnvAdapter {
 
   // TODO: Remove fileSystem in Phase 3 once tools.ts and worker.ts are migrated
   // to use pi-coding-agent's built-in tools with the Operations adapters above.
+  // NOTE: Takes raw sandbox-relative paths (already without leading "/"), unlike
+  // the Operations adapters above which accept absolute virtual paths and call
+  // tauriPath() to strip the leading "/".
   readonly fileSystem: FileSystem = {
     readFile: (path) => invoke("fs_read_file", { path }),
 
