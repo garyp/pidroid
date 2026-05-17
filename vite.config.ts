@@ -1,7 +1,10 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { resolve } from "path";
 
 const host = process.env.TAURI_DEV_HOST;
+
+const stub = (name: string) => resolve(__dirname, `src/stubs/${name}.ts`);
 
 export default defineConfig({
   plugins: [react()],
@@ -10,31 +13,31 @@ export default defineConfig({
     alias: {
       // Node.js built-in stubs — pi-coding-agent imports these but our
       // Operations interfaces intercept all I/O before Node.js code runs.
-      "node:fs": "/src/stubs/node-fs.ts",
-      "fs": "/src/stubs/node-fs.ts",
+      "node:fs": stub("node-fs"),
+      "fs": stub("node-fs"),
       "node:path": "path-browserify",
       "path": "path-browserify",
-      "node:os": "/src/stubs/node-os.ts",
-      "os": "/src/stubs/node-os.ts",
-      "node:crypto": "/src/stubs/node-crypto.ts",
-      "crypto": "/src/stubs/node-crypto.ts",
-      "node:readline": "/src/stubs/empty.ts",
-      "readline": "/src/stubs/empty.ts",
-      "node:child_process": "/src/stubs/empty.ts",
-      "child_process": "/src/stubs/empty.ts",
-      "node:module": "/src/stubs/empty.ts",
-      "node:url": "/src/stubs/node-url.ts",
-      "url": "/src/stubs/node-url.ts",
+      "node:os": stub("node-os"),
+      "os": stub("node-os"),
+      "node:crypto": stub("node-crypto"),
+      "crypto": stub("node-crypto"),
+      "node:readline": stub("empty"),
+      "readline": stub("empty"),
+      "node:child_process": stub("empty"),
+      "child_process": stub("empty"),
+      "node:module": stub("empty"),
+      "node:url": stub("node-url"),
+      "url": stub("node-url"),
       "node:events": "eventemitter3",
       "events": "eventemitter3",
       "node:buffer": "buffer",
       "buffer": "buffer",
       // Third-party Node-only packages used by pi-coding-agent
-      "undici": "/src/stubs/empty.ts",
-      "proper-lockfile": "/src/stubs/proper-lockfile.ts",
-      "@silvia-odwyer/photon-node": "/src/stubs/empty.ts",
-      "jiti": "/src/stubs/empty.ts",
-      "@earendil-works/pi-tui": "/src/stubs/empty.ts",
+      "undici": stub("empty"),
+      "proper-lockfile": stub("proper-lockfile"),
+      "@silvia-odwyer/photon-node": stub("empty"),
+      "jiti": stub("empty"),
+      "@earendil-works/pi-tui": stub("empty"),
     },
   },
   server: {
