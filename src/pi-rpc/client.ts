@@ -16,11 +16,17 @@ export interface RpcClientPort {
 
 type EventHandler = (event: PiRpcEvent) => void;
 
+type UIRequestHandler = (
+  method: import("./types").ExtensionUIMethod,
+  params: unknown,
+) => Promise<{ ok: true; value: unknown } | { ok: false; error: string }>;
+
 export class PiRpcClient {
   private port: RpcClientPort;
   private pending = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
   private handlers = new Set<EventHandler>();
   private nextId = 1;
+  private uiHandler: UIRequestHandler | null = null;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -36,6 +42,10 @@ export class PiRpcClient {
   subscribe(handler: EventHandler): () => void {
     this.handlers.add(handler);
     return () => this.handlers.delete(handler);
+  }
+
+  setExtensionUIHandler(handler: UIRequestHandler | null): void {
+    this.uiHandler = handler;
   }
 
   /** Send any RPC command. Resolves when the server acks, rejects on error. */
@@ -67,6 +77,25 @@ export class PiRpcClient {
     }
     // Everything else is an event.
     const event = message as PiRpcEvent;
+    if (event.type === "extension_ui_request" && this.uiHandler) {
+      const handler = this.uiHandler;
+      void handler(event.method, event.params)
+        .then((result) =>
+          this.send({
+            type: "extension_ui_response",
+            requestId: event.requestId,
+            result,
+          } as Omit<PiRpcCommand, "id">),
+        )
+        .catch((err) =>
+          this.send({
+            type: "extension_ui_response",
+            requestId: event.requestId,
+            result: { ok: false, error: String(err) },
+          } as Omit<PiRpcCommand, "id">),
+        );
+      // Still notify subscribers (e.g. for a debugger view)
+    }
     for (const handler of this.handlers) handler(event);
   }
 }
