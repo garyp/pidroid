@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Buffer } from "buffer";
-import { posix } from "path-browserify";
+import { relative as posixRelative } from "path-browserify";
 import type {
   ReadOperations,
   EditOperations,
@@ -142,9 +142,9 @@ export class ExecutionEnvAdapter {
         for (const entry of entries) {
           if (results.length >= limit) break;
           const childAbs = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
-          const rel = posix.relative(cwd, childAbs);
+          const rel = posixRelative(cwd, childAbs);
           if (ignore.some((ig) => minimatch(rel, ig, { dot: true }))) continue;
-          if (!entry.is_dir && minimatch(rel, pattern, { dot: true })) {
+          if (!entry.is_dir && minimatch(rel, pattern, { dot: true, matchBase: true })) {
             results.push(childAbs);
           }
           if (entry.is_dir) await walk(childAbs);
