@@ -25,6 +25,12 @@ export const rm = notAvailable("rm");
 export const realpathSync = Object.assign(notAvailable("realpathSync"), {
   native: notAvailable("realpathSync.native"),
 });
+export const chmodSync = notAvailable("chmodSync");
+export const renameSync = notAvailable("renameSync");
+export const open = notAvailable("open");
+export const watch = notAvailable("watch");
+// fs.constants — used for file access mode checks (F_OK, R_OK, W_OK, X_OK)
+export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
 export const promises = {
   readFile: notAvailable("promises.readFile"),
   writeFile: notAvailable("promises.writeFile"),
@@ -37,5 +43,6 @@ export const promises = {
 export default {
   readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync,
   lstatSync, rmSync, copyFileSync, accessSync, createWriteStream, createReadStream,
-  readFile, writeFile, mkdir, stat, lstat, access, readdir, rm, realpathSync, promises,
+  readFile, writeFile, mkdir, stat, lstat, access, readdir, rm, realpathSync,
+  chmodSync, renameSync, open, watch, constants, promises,
 };

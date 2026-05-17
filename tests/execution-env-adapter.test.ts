@@ -134,7 +134,7 @@ describe("ExecutionEnvAdapter Operations", () => {
     });
 
     it("respects the limit", async () => {
-      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+      mockInvoke.mockImplementation(async (cmd: string) => {
         if (cmd === "fs_readdir") {
           return [
             { name: "a.ts", is_dir: false },
@@ -149,7 +149,7 @@ describe("ExecutionEnvAdapter Operations", () => {
     });
 
     it("applies ignore patterns", async () => {
-      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+      mockInvoke.mockImplementation(async (cmd: string) => {
         if (cmd === "fs_readdir") {
           return [
             { name: "foo.ts", is_dir: false },
