@@ -38,22 +38,22 @@ export class PiRpcClient {
     return () => this.handlers.delete(handler);
   }
 
-  async sendPrompt(message: string): Promise<void> {
+  /** Send any RPC command. Resolves when the server acks, rejects on error. */
+  send(command: Omit<PiRpcCommand, "id">): Promise<void> {
     const id = `cmd-${this.nextId++}`;
+    const full: PiRpcCommand = { id, ...(command as any) } as PiRpcCommand;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      const command: PiRpcCommand = { id, type: "prompt", message };
-      this.port.postMessage(command);
+      this.port.postMessage(full);
     });
   }
 
-  async abort(): Promise<void> {
-    const id = `cmd-${this.nextId++}`;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      const command: PiRpcCommand = { id, type: "abort" };
-      this.port.postMessage(command);
-    });
+  sendPrompt(message: string): Promise<void> {
+    return this.send({ type: "prompt", message } as Omit<PiRpcCommand, "id">);
+  }
+
+  abort(): Promise<void> {
+    return this.send({ type: "abort" } as Omit<PiRpcCommand, "id">);
   }
 
   private onMessage(message: PiRpcWireMessage): void {
