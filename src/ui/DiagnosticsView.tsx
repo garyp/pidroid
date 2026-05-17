@@ -130,12 +130,26 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
   return results;
 }
 
+// Logs probe results to console as a structured JSON line for adb logcat capture.
+export async function logDiagnostics(label = "boot"): Promise<void> {
+  try {
+    const results = await runDiagnostics();
+    console.log(`[pidroid-diag:${label}] ${JSON.stringify(results)}`);
+  } catch (err) {
+    console.error(`[pidroid-diag:${label}] runDiagnostics threw:`, err);
+  }
+}
+
 export function DiagnosticsView() {
   const [results, setResults] = useState<ProbeResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     runDiagnostics()
+      .then((r) => {
+        console.log(`[pidroid-diag:view] ${JSON.stringify(r)}`);
+        return r;
+      })
       .then(setResults)
       .catch((err) => setError(String(err)));
   }, []);
