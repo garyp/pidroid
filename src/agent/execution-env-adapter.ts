@@ -22,39 +22,9 @@ function tauriPath(absolutePath: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Legacy FileSystem interface — kept for backward compatibility with tools.ts
-// and worker.ts until those are migrated to pi-coding-agent's built-in tools
-// in Phase 3.
-// ---------------------------------------------------------------------------
-
-export interface DirEntry {
-  name: string;
-  isFile: boolean;
-  isDir: boolean;
-  size: number;
-}
-
-export interface FileStats {
-  isFile: boolean;
-  isDir: boolean;
-  size: number;
-  modifiedMs: number | null;
-}
-
-export interface FileSystem {
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<void>;
-  mkdir(path: string): Promise<void>;
-  readdir(path: string): Promise<DirEntry[]>;
-  stat(path: string): Promise<FileStats>;
-  remove(path: string): Promise<void>;
-  exists(path: string): Promise<boolean>;
-  realpath(path: string): Promise<string>;
-}
-
-// ---------------------------------------------------------------------------
-// Main adapter — exposes per-tool Operations for pi-coding-agent plus the
-// legacy FileSystem interface for tools.ts until Phase 3 migration.
+// Adapter — exposes per-tool Operations interfaces required by
+// pi-coding-agent's createCodingTools (readOps, editOps, writeOps, grepOps,
+// lsOps, findOps, bashOps), all backed by Tauri fs_bridge IPC commands.
 // ---------------------------------------------------------------------------
 
 export class ExecutionEnvAdapter {
@@ -166,46 +136,5 @@ export class ExecutionEnvAdapter {
       options.onData(msg);
       return { exitCode: 1 };
     },
-  };
-
-  // TODO: Remove fileSystem in Phase 3 once tools.ts and worker.ts are migrated
-  // to use pi-coding-agent's built-in tools with the Operations adapters above.
-  // NOTE: Takes raw sandbox-relative paths (already without leading "/"), unlike
-  // the Operations adapters above which accept absolute virtual paths and call
-  // tauriPath() to strip the leading "/".
-  readonly fileSystem: FileSystem = {
-    readFile: (path) => invoke("fs_read_file", { path }),
-
-    writeFile: (path, content) => invoke("fs_write_file", { path, content }),
-
-    mkdir: (path) => invoke("fs_mkdir", { path }),
-
-    readdir: async (path) => {
-      const raw: Array<{ name: string; is_file: boolean; is_dir: boolean; size: number }> =
-        await invoke("fs_readdir", { path });
-      return raw.map((e) => ({
-        name: e.name,
-        isFile: e.is_file,
-        isDir: e.is_dir,
-        size: e.size,
-      }));
-    },
-
-    stat: async (path) => {
-      const raw: { is_file: boolean; is_dir: boolean; size: number; modified_ms: number | null } =
-        await invoke("fs_stat", { path });
-      return {
-        isFile: raw.is_file,
-        isDir: raw.is_dir,
-        size: raw.size,
-        modifiedMs: raw.modified_ms,
-      };
-    },
-
-    remove: (path) => invoke("fs_remove", { path }),
-
-    exists: (path) => invoke("fs_exists", { path }),
-
-    realpath: (path) => invoke("fs_realpath", { path }),
   };
 }
