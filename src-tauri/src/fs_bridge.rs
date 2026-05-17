@@ -1,0 +1,134 @@
+use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_file: bool,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct FileStats {
+    pub is_file: bool,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+}
+
+fn sandbox_root(app: &AppHandle) -> PathBuf {
+    app.path().app_data_dir().expect("app data dir missing")
+}
+
+fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
+    let root = sandbox_root(app);
+    // Ensure sandbox root exists
+    if !root.exists() {
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    }
+    let joined = root.join(raw.trim_start_matches('/'));
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    // Canonicalize only as far as the existing portion of the path
+    let canonical_joined = {
+        let existing = {
+            let mut p = joined.clone();
+            loop {
+                if p.exists() { break p; }
+                match p.parent() {
+                    Some(parent) => p = parent.to_path_buf(),
+                    None => break joined.clone(),
+                }
+            }
+        };
+        let canonical_existing = existing.canonicalize().map_err(|e| e.to_string())?;
+        // Re-append the non-existing suffix
+        let suffix = joined.strip_prefix(&existing).unwrap_or(Path::new(""));
+        canonical_existing.join(suffix)
+    };
+    if !canonical_joined.starts_with(&canonical_root) {
+        return Err(format!("path escapes sandbox: {raw}"));
+    }
+    Ok(canonical_joined)
+}
+
+#[tauri::command]
+pub fn fs_read_file(app: AppHandle, path: String) -> Result<String, String> {
+    let p = validated_path(&app, &path)?;
+    std::fs::read_to_string(&p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn fs_write_file(app: AppHandle, path: String, content: String) -> Result<(), String> {
+    let p = validated_path(&app, &path)?;
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&p, content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn fs_mkdir(app: AppHandle, path: String) -> Result<(), String> {
+    let p = validated_path(&app, &path)?;
+    std::fs::create_dir_all(&p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn fs_readdir(app: AppHandle, path: String) -> Result<Vec<DirEntry>, String> {
+    let p = validated_path(&app, &path)?;
+    let iter = std::fs::read_dir(&p).map_err(|e| e.to_string())?;
+    let mut entries = Vec::new();
+    for entry in iter {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        entries.push(DirEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_file: meta.is_file(),
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+        });
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+pub fn fs_stat(app: AppHandle, path: String) -> Result<FileStats, String> {
+    let p = validated_path(&app, &path)?;
+    let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    Ok(FileStats {
+        is_file: meta.is_file(),
+        is_dir: meta.is_dir(),
+        size: meta.len(),
+        modified_ms,
+    })
+}
+
+#[tauri::command]
+pub fn fs_remove(app: AppHandle, path: String) -> Result<(), String> {
+    let p = validated_path(&app, &path)?;
+    if p.is_dir() {
+        std::fs::remove_dir_all(&p).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(&p).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub fn fs_exists(app: AppHandle, path: String) -> Result<bool, String> {
+    let p = validated_path(&app, &path)?;
+    Ok(p.exists())
+}
+
+#[tauri::command]
+pub fn fs_realpath(app: AppHandle, path: String) -> Result<String, String> {
+    let p = validated_path(&app, &path)?;
+    p.canonicalize()
+        .map(|c| c.to_string_lossy().into_owned())
+        .map_err(|e| e.to_string())
+}
