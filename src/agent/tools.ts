@@ -16,7 +16,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
       offset: Type.Optional(Type.Number({ description: "Line number to start from (1-indexed)" })),
       limit: Type.Optional(Type.Number({ description: "Maximum number of lines to return" })),
     }),
-    execute: async (_id, { file_path, offset, limit }) => {
+    execute: async (_id, params: any) => {
+      const { file_path, offset, limit } = params;
       let content: string;
       try {
         content = await fs.readFile(file_path);
@@ -41,7 +42,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
       file_path: Type.String({ description: "Path to the file to write" }),
       content: Type.String({ description: "Content to write" }),
     }),
-    execute: async (_id, { file_path, content }) => {
+    execute: async (_id, params: any) => {
+      const { file_path, content } = params;
       try {
         await fs.writeFile(file_path, content);
       } catch (err) {
@@ -61,7 +63,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
       new_string: Type.String({ description: "The replacement string" }),
       expected_replacements: Type.Optional(Type.Number({ description: "Expected number of replacements (default 1)" })),
     }),
-    execute: async (_id, { file_path, old_string, new_string, expected_replacements = 1 }) => {
+    execute: async (_id, params: any) => {
+      const { file_path, old_string, new_string, expected_replacements = 1 } = params;
       let content: string;
       try {
         content = await fs.readFile(file_path);
@@ -97,7 +100,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
       include: Type.Optional(Type.String({ description: "Glob pattern to filter files, e.g. '*.ts'" })),
       case_sensitive: Type.Optional(Type.Boolean({ description: "Case-sensitive search (default false)" })),
     }),
-    execute: async (_id, { pattern, path, include, case_sensitive = false }) => {
+    execute: async (_id, params: any) => {
+      const { pattern, path, include, case_sensitive = false } = params;
       const matches: string[] = [];
       const flags = case_sensitive ? "" : "i";
       let re: RegExp;
@@ -175,7 +179,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
       pattern: Type.Optional(Type.String({ description: "Glob pattern for file names" })),
       max_depth: Type.Optional(Type.Number({ description: "Maximum recursion depth" })),
     }),
-    execute: async (_id, { path, pattern, max_depth }) => {
+    execute: async (_id, params: any) => {
+      const { path, pattern, max_depth } = params;
       const results: string[] = [];
       const globToRe = (g: string) => {
         const escaped = g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
@@ -222,7 +227,8 @@ export function createTools(fs: FileSystem): AgentTool<any, any>[] {
     parameters: Type.Object({
       path: Type.String({ description: "Directory to list" }),
     }),
-    execute: async (_id, { path }) => {
+    execute: async (_id, params: any) => {
+      const { path } = params;
       let entries;
       try {
         entries = await fs.readdir(path);
