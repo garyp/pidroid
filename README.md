@@ -28,5 +28,5 @@ npm run build             # production frontend build
 ## Phase status
 
 - ✅ Phase 1: Tauri scaffold + Pi RPC + mock LLM + React chat UI + Android target
-- ⏳ Phase 2: Real LLM providers, native tools, Tauri Rust bridges
+- ✅ Phase 2 / 2.5: Real LLM providers, pi-coding-agent tools via Operations adapters, Tauri Rust bridges
 - ⏳ Phase 3+: WASM tools, extensions, sessions, security layer
