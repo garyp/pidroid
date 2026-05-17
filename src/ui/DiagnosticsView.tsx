@@ -7,6 +7,70 @@ export interface ProbeResult {
   detail: string;
 }
 
+async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: string }> {
+  const workerCode = `
+    self.onmessage = async () => {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const fh = await root.getFileHandle("__worker_probe", { create: true });
+        if (typeof fh.createSyncAccessHandle !== "function") {
+          self.postMessage({ ok: false, error: "no createSyncAccessHandle in worker" });
+          return;
+        }
+        const handle = await fh.createSyncAccessHandle();
+        try {
+          const writeBuf = new TextEncoder().encode("hello-opfs");
+          handle.write(writeBuf, { at: 0 });
+          handle.flush();
+          const readBuf = new Uint8Array(64);
+          const n = handle.read(readBuf, { at: 0 });
+          const readStr = new TextDecoder().decode(readBuf.slice(0, n));
+          handle.close();
+          await root.removeEntry("__worker_probe");
+          if (readStr !== "hello-opfs") {
+            self.postMessage({ ok: false, error: "round-trip mismatch: got " + JSON.stringify(readStr) });
+          } else {
+            self.postMessage({ ok: true, detail: "wrote+read " + n + " bytes via sync handle" });
+          }
+        } catch (innerErr) {
+          try { handle.close(); } catch {}
+          try { await root.removeEntry("__worker_probe"); } catch {}
+          throw innerErr;
+        }
+      } catch (err) {
+        self.postMessage({ ok: false, error: String(err) });
+      }
+    };
+  `;
+  const blob = new Blob([workerCode], { type: "application/javascript" });
+  const url = URL.createObjectURL(blob);
+  const worker = new Worker(url);
+  try {
+    const result = await new Promise<{ ok: boolean; detail?: string; error?: string }>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("worker probe timed out after 5s")), 5000);
+      worker.onmessage = (e) => {
+        clearTimeout(timeout);
+        resolve(e.data);
+      };
+      worker.onerror = (e) => {
+        clearTimeout(timeout);
+        reject(new Error("worker error: " + (e.message || "(no message)")));
+      };
+      worker.postMessage("go");
+    });
+    if (result.ok) {
+      return { status: "pass", detail: result.detail ?? "ok" };
+    } else {
+      return { status: "fail", detail: result.error ?? "(no error)" };
+    }
+  } catch (err) {
+    return { status: "fail", detail: `harness: ${String(err)}` };
+  } finally {
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function runDiagnostics(): Promise<ProbeResult[]> {
   const results: ProbeResult[] = [];
 
@@ -117,7 +181,57 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     });
   }
 
-  // Probe 11: Viewport
+  // Probe 11: OPFS API exists (main thread)
+  results.push({
+    name: "navigator.storage.getDirectory",
+    status: typeof navigator.storage?.getDirectory === "function" ? "pass" : "fail",
+    detail: `typeof === ${typeof navigator.storage?.getDirectory}`,
+  });
+
+  // Probe 12: Get OPFS root (main thread, async)
+  try {
+    const root = await navigator.storage.getDirectory();
+    results.push({
+      name: "navigator.storage.getDirectory()",
+      status: "pass",
+      detail: `root kind=${root.kind} name="${root.name}"`,
+    });
+  } catch (err) {
+    results.push({
+      name: "navigator.storage.getDirectory()",
+      status: "fail",
+      detail: `threw: ${String(err)}`,
+    });
+  }
+
+  // Probe 13: createSyncAccessHandle method exists on FileHandle prototype
+  try {
+    const root = await navigator.storage.getDirectory();
+    const fh = await root.getFileHandle("__diag_probe", { create: true });
+    const hasMethod = typeof (fh as any).createSyncAccessHandle === "function";
+    try { await root.removeEntry("__diag_probe"); } catch {}
+    results.push({
+      name: "createSyncAccessHandle method on FileHandle",
+      status: hasMethod ? "pass" : "fail",
+      detail: `typeof fh.createSyncAccessHandle === ${typeof (fh as any).createSyncAccessHandle}`,
+    });
+  } catch (err) {
+    results.push({
+      name: "createSyncAccessHandle method on FileHandle",
+      status: "fail",
+      detail: `setup threw: ${String(err)}`,
+    });
+  }
+
+  // Probe 14: createSyncAccessHandle actually works in a Worker (definitive test)
+  const workerResult = await probeOpfsInWorker();
+  results.push({
+    name: "createSyncAccessHandle in Worker (round-trip)",
+    status: workerResult.status,
+    detail: workerResult.detail,
+  });
+
+  // Probe 15: Viewport
   results.push({
     name: "Viewport",
     status: "info",
