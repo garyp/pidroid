@@ -22,11 +22,10 @@ fn sandbox_root(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("app data dir missing")
 }
 
-fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
-    let root = sandbox_root(app);
+fn validated_path_impl(root: &Path, raw: &str) -> Result<PathBuf, String> {
     // Ensure sandbox root exists
     if !root.exists() {
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     }
     // Reject any path containing .. components before any canonicalization
     if raw.split('/').any(|component| component == "..") {
@@ -55,6 +54,11 @@ fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
         return Err(format!("path escapes sandbox: {raw}"));
     }
     Ok(canonical_joined)
+}
+
+fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
+    let root = sandbox_root(app);
+    validated_path_impl(&root, raw)
 }
 
 #[tauri::command]
@@ -141,27 +145,30 @@ pub fn fs_realpath(app: AppHandle, path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn path_with_parent_dir_component_is_rejected_by_raw_check() {
-        // We can't call validated_path (needs AppHandle) but we can test the
-        // raw component check logic directly.
-        let raw = "../etc/passwd";
-        let has_parent = raw.split('/').any(|c| c == "..");
-        assert!(has_parent, ".. should be detected in path");
+    fn parent_dir_component_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(validated_path_impl(root, "../etc/passwd").is_err());
     }
 
     #[test]
-    fn path_with_nested_traversal_is_rejected() {
-        let raw = "work/../../etc/passwd";
-        let has_parent = raw.split('/').any(|c| c == "..");
-        assert!(has_parent, "nested .. should be detected");
+    fn nested_traversal_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Create work/ so the existing-prefix walk finds it
+        fs::create_dir(root.join("work")).unwrap();
+        assert!(validated_path_impl(root, "work/../../etc/passwd").is_err());
     }
 
     #[test]
-    fn clean_path_passes_component_check() {
-        let raw = "work/subdir/file.txt";
-        let has_parent = raw.split('/').any(|c| c == "..");
-        assert!(!has_parent, "clean path should have no .. components");
+    fn valid_path_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let result = validated_path_impl(root, "work/subdir/file.txt");
+        assert!(result.is_ok(), "clean path should pass: {:?}", result);
+        assert!(result.unwrap().starts_with(root));
     }
 }
