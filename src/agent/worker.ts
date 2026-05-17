@@ -1,8 +1,8 @@
-// IMPORTANT: polyfill fetch BEFORE any imports that call fetch.
-// @tauri-apps/plugin-http routes all requests through Rust, bypassing WebView's
-// connect-src 'none' CSP while preserving the URL-allowlist security boundary.
-import { fetch as tauriHttpFetch } from "@tauri-apps/plugin-http";
-(globalThis as any).fetch = tauriHttpFetch;
+// Polyfill globalThis.fetch BEFORE any imports that may call it.
+// Routes through Rust llm_request: validates URL against active provider,
+// streams chunks back via Tauri Channel. CSP connect-src 'none' stays.
+import { llmFetch } from "./llm-fetch";
+(globalThis as any).fetch = llmFetch;
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCredential } from "../lib/auth";
@@ -12,6 +12,8 @@ import { createCodingTools } from "@earendil-works/pi-coding-agent";
 import { createPiRpcServer } from "./pi-rpc-server";
 import type { RpcPort } from "./pi-rpc-server";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
+
+invoke("llm_set_active_provider", { provider: "anthropic" }).catch(() => {});
 
 const workerSelf = self as unknown as RpcPort;
 
