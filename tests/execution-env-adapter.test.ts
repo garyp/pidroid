@@ -103,4 +103,63 @@ describe("ExecutionEnvAdapter Operations", () => {
       expect(mockInvoke).toHaveBeenCalledWith("fs_exists", { path: "some/path" });
     });
   });
+
+  describe("findOps.glob", () => {
+    it("returns matching files from a directory", async () => {
+      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "fs_readdir" && args.path === ".") {
+          return [
+            { name: "foo.ts", is_dir: false },
+            { name: "bar.js", is_dir: false },
+          ];
+        }
+        return [];
+      });
+      const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
+      expect(results).toEqual(["/foo.ts"]);
+    });
+
+    it("recurses into subdirectories", async () => {
+      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "fs_readdir" && args.path === ".") {
+          return [{ name: "src", is_dir: true }];
+        }
+        if (cmd === "fs_readdir" && args.path === "src") {
+          return [{ name: "index.ts", is_dir: false }];
+        }
+        return [];
+      });
+      const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
+      expect(results).toEqual(["/src/index.ts"]);
+    });
+
+    it("respects the limit", async () => {
+      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "fs_readdir") {
+          return [
+            { name: "a.ts", is_dir: false },
+            { name: "b.ts", is_dir: false },
+            { name: "c.ts", is_dir: false },
+          ];
+        }
+        return [];
+      });
+      const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 2 });
+      expect(results.length).toBe(2);
+    });
+
+    it("applies ignore patterns", async () => {
+      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "fs_readdir") {
+          return [
+            { name: "foo.ts", is_dir: false },
+            { name: "foo.test.ts", is_dir: false },
+          ];
+        }
+        return [];
+      });
+      const results = await adapter.findOps.glob("*.ts", "/", { ignore: ["*.test.ts"], limit: 10 });
+      expect(results).toEqual(["/foo.ts"]);
+    });
+  });
 });

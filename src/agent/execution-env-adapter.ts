@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Buffer } from "buffer";
+import { posix } from "path-browserify";
 import type {
   ReadOperations,
   EditOperations,
@@ -17,7 +18,7 @@ import { minimatch } from "minimatch";
 export const VIRTUAL_CWD = "/";
 
 function tauriPath(absolutePath: string): string {
-  return absolutePath.replace(/^\/+/, "");
+  return absolutePath.replace(/^\/+/, "") || ".";
 }
 
 // ---------------------------------------------------------------------------
@@ -126,13 +127,22 @@ export class ExecutionEnvAdapter {
         let entries: Array<{ name: string; is_dir: boolean }>;
         try {
           entries = await invoke("fs_readdir", { path: tauriPath(dirPath) });
-        } catch {
-          return;
+        } catch (err) {
+          const msg = String(err).toLowerCase();
+          if (
+            msg.includes("not found") ||
+            msg.includes("enoent") ||
+            msg.includes("enotdir") ||
+            msg.includes("no such file")
+          ) {
+            return;
+          }
+          throw err;
         }
         for (const entry of entries) {
           if (results.length >= limit) break;
           const childAbs = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
-          const rel = childAbs.slice(cwd.length).replace(/^\//, "");
+          const rel = posix.relative(cwd, childAbs);
           if (ignore.some((ig) => minimatch(rel, ig, { dot: true }))) continue;
           if (!entry.is_dir && minimatch(rel, pattern, { dot: true })) {
             results.push(childAbs);
