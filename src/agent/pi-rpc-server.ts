@@ -1,6 +1,6 @@
 import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentEvent, StreamFn } from "@earendil-works/pi-agent-core";
-import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
+import type { AgentEvent, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
+import type { AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
 import type {
   MessageDelta,
   PiRpcCommand,
@@ -16,6 +16,9 @@ export interface RpcPort {
 export interface PiRpcServerOptions {
   port: RpcPort;
   streamFn: StreamFn;
+  getApiKey?: (provider: string) => Promise<string | undefined>;
+  model?: Model<any>;
+  tools?: AgentTool<any, any>[];
   systemPrompt?: string;
 }
 
@@ -31,27 +34,14 @@ function translateAssistantMessageEvent(
     case "text_start":
       return { type: "text_start", contentIndex: evt.contentIndex };
     case "text_delta":
-      return {
-        type: "text_delta",
-        contentIndex: evt.contentIndex,
-        delta: evt.delta,
-      };
+      return { type: "text_delta", contentIndex: evt.contentIndex, delta: evt.delta };
     case "text_end":
-      return {
-        type: "text_end",
-        contentIndex: evt.contentIndex,
-        content: evt.content,
-      };
+      return { type: "text_end", contentIndex: evt.contentIndex, content: evt.content };
     case "done":
       return { type: "done", reason: evt.reason };
     case "error":
-      return {
-        type: "error",
-        reason: evt.reason,
-        message: evt.error.errorMessage ?? evt.reason,
-      };
+      return { type: "error", reason: evt.reason, message: evt.error.errorMessage ?? evt.reason };
     default:
-      // Ignore: start, thinking_*, toolcall_*
       return null;
   }
 }
@@ -70,11 +60,13 @@ async function handleCommand(
   port: RpcPort,
 ): Promise<void> {
   if (command.type === "prompt") {
-    // Send ack immediately before starting the async agent run
     sendResponse(port, { type: "response", id: command.id, success: true });
     await agent.prompt(command.message);
   } else if (command.type === "abort") {
     agent.abort();
+    sendResponse(port, { type: "response", id: command.id, success: true });
+  } else if (command.type === "set_model") {
+    agent.state.model = command.model as any;
     sendResponse(port, { type: "response", id: command.id, success: true });
   }
 }
@@ -82,21 +74,27 @@ async function handleCommand(
 export function createPiRpcServer(
   options: PiRpcServerOptions,
 ): { dispose: () => void } {
-  const { port, streamFn, systemPrompt = "You are a helpful assistant." } =
-    options;
+  const {
+    port,
+    streamFn,
+    getApiKey,
+    model,
+    tools = [],
+    systemPrompt = "You are a helpful coding assistant.",
+  } = options;
 
   const agent = new Agent({
     streamFn: streamFn as any,
+    getApiKey,
     initialState: {
       systemPrompt,
       messages: [],
-      tools: [],
+      tools,
       thinkingLevel: "off",
+      ...(model ? { model } : {}),
     },
   });
 
-  // Track the current assistant message ID so message_update/message_end
-  // can reference the same ID as message_start.
   let currentAssistantMsgId: string | undefined;
 
   const unsubscribe = agent.subscribe((event: AgentEvent) => {
@@ -106,39 +104,25 @@ export function createPiRpcServer(
         break;
 
       case "agent_end": {
-        const messageCount = Array.isArray(event.messages)
-          ? event.messages.length
-          : 0;
+        const messageCount = Array.isArray(event.messages) ? event.messages.length : 0;
         sendEvent(port, { type: "agent_end", messageCount });
         break;
       }
 
       case "message_start": {
         const msg = event.message as any;
-        // Only translate assistant messages; user messages are not streamed
-        // to the UI via this protocol in Phase 1.
         if (msg?.role === "assistant") {
           currentAssistantMsgId = allocMessageId();
-          sendEvent(port, {
-            type: "message_start",
-            messageId: currentAssistantMsgId,
-            role: "assistant",
-          });
+          sendEvent(port, { type: "message_start", messageId: currentAssistantMsgId, role: "assistant" });
         }
         break;
       }
 
       case "message_update": {
         if (currentAssistantMsgId !== undefined) {
-          const delta = translateAssistantMessageEvent(
-            event.assistantMessageEvent,
-          );
+          const delta = translateAssistantMessageEvent(event.assistantMessageEvent);
           if (delta !== null) {
-            sendEvent(port, {
-              type: "message_update",
-              messageId: currentAssistantMsgId,
-              delta,
-            });
+            sendEvent(port, { type: "message_update", messageId: currentAssistantMsgId, delta });
           }
         }
         break;
@@ -146,16 +130,29 @@ export function createPiRpcServer(
 
       case "message_end": {
         if (currentAssistantMsgId !== undefined) {
-          sendEvent(port, {
-            type: "message_end",
-            messageId: currentAssistantMsgId,
-          });
+          sendEvent(port, { type: "message_end", messageId: currentAssistantMsgId });
           currentAssistantMsgId = undefined;
         }
         break;
       }
 
-      // turn_start, turn_end, tool_execution_* — not translated in Phase 1
+      case "tool_execution_start":
+        sendEvent(port, {
+          type: "tool_execution_start",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+        });
+        break;
+
+      case "tool_execution_end":
+        sendEvent(port, {
+          type: "tool_execution_end",
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          isError: event.isError,
+        });
+        break;
+
       default:
         break;
     }
@@ -164,12 +161,7 @@ export function createPiRpcServer(
   port.onmessage = ({ data }) => {
     const command = data as PiRpcCommand;
     handleCommand(command, agent, port).catch((err) => {
-      sendResponse(port, {
-        type: "response",
-        id: command.id,
-        success: false,
-        error: String(err),
-      });
+      sendResponse(port, { type: "response", id: command.id, success: false, error: String(err) });
     });
   };
 

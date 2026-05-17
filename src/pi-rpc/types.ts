@@ -1,18 +1,7 @@
-/**
- * Pi RPC protocol types — subset for Phase 1.
- *
- * Mirrors the protocol documented at https://pi.dev/docs/latest/rpc so the
- * Agent Worker can later be relocated (Service-hosted WebView, external Pi
- * subprocess, etc.) without UI changes.
- */
-
-// ---- Commands sent UI → Agent ----
-
 export type PiRpcCommand =
   | { id: string; type: "prompt"; message: string }
-  | { id: string; type: "abort" };
-
-// ---- Responses (per-command ack) ----
+  | { id: string; type: "abort" }
+  | { id: string; type: "set_model"; model: { id: string; provider: string } };
 
 export interface PiRpcResponse {
   type: "response";
@@ -21,14 +10,14 @@ export interface PiRpcResponse {
   error?: string;
 }
 
-// ---- Events streamed Agent → UI ----
-
 export type PiRpcEvent =
   | { type: "agent_start" }
   | { type: "agent_end"; messageCount: number }
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
   | { type: "message_update"; messageId: string; delta: MessageDelta }
-  | { type: "message_end"; messageId: string };
+  | { type: "message_end"; messageId: string }
+  | { type: "tool_execution_start"; toolCallId: string; toolName: string }
+  | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean };
 
 export type MessageDelta =
   | { type: "text_start"; contentIndex: number }
@@ -36,7 +25,5 @@ export type MessageDelta =
   | { type: "text_end"; contentIndex: number; content: string }
   | { type: "done"; reason: "stop" | "length" | "toolUse" }
   | { type: "error"; reason: "aborted" | "error"; message: string };
-
-// ---- The wire envelope sent over MessageChannel ----
 
 export type PiRpcWireMessage = PiRpcCommand | PiRpcResponse | PiRpcEvent;
