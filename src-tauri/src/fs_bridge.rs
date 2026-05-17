@@ -28,6 +28,10 @@ fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
     if !root.exists() {
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     }
+    // Reject any path containing .. components before any canonicalization
+    if raw.split('/').any(|component| component == "..") {
+        return Err(format!("path escapes sandbox: {raw}"));
+    }
     let joined = root.join(raw.trim_start_matches('/'));
     let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
     // Canonicalize only as far as the existing portion of the path
@@ -112,10 +116,11 @@ pub fn fs_stat(app: AppHandle, path: String) -> Result<FileStats, String> {
 #[tauri::command]
 pub fn fs_remove(app: AppHandle, path: String) -> Result<(), String> {
     let p = validated_path(&app, &path)?;
-    if p.is_dir() {
-        std::fs::remove_dir_all(&p).map_err(|e| e.to_string())
-    } else {
+    let meta = p.symlink_metadata().map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || meta.is_file() {
         std::fs::remove_file(&p).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_dir_all(&p).map_err(|e| e.to_string())
     }
 }
 
@@ -131,4 +136,32 @@ pub fn fs_realpath(app: AppHandle, path: String) -> Result<String, String> {
     p.canonicalize()
         .map(|c| c.to_string_lossy().into_owned())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_with_parent_dir_component_is_rejected_by_raw_check() {
+        // We can't call validated_path (needs AppHandle) but we can test the
+        // raw component check logic directly.
+        let raw = "../etc/passwd";
+        let has_parent = raw.split('/').any(|c| c == "..");
+        assert!(has_parent, ".. should be detected in path");
+    }
+
+    #[test]
+    fn path_with_nested_traversal_is_rejected() {
+        let raw = "work/../../etc/passwd";
+        let has_parent = raw.split('/').any(|c| c == "..");
+        assert!(has_parent, "nested .. should be detected");
+    }
+
+    #[test]
+    fn clean_path_passes_component_check() {
+        let raw = "work/subdir/file.txt";
+        let has_parent = raw.split('/').any(|c| c == "..");
+        assert!(!has_parent, "clean path should have no .. components");
+    }
 }

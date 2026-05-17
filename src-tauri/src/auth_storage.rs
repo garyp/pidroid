@@ -1,4 +1,4 @@
-// Stub — real impl in Task 2.
+// TODO: Replace stub with tauri-plugin-store impl (Task 2).
 #[tauri::command]
 pub fn auth_get_credential(_provider: String) -> Result<Option<String>, String> {
     Ok(None)
