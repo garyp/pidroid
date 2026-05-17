@@ -1,5 +1,6 @@
 mod approval_policy;
 mod fs_bridge;
+mod platform_info;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
@@ -55,6 +56,8 @@ pub fn run() {
             approval_policy::approval_request,
             approval_policy::approval_grant,
             approval_policy::approval_revoke,
+            // platform_info
+            platform_info::platform_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
