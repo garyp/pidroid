@@ -8,6 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "android:dev": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 tauri android dev",
+    "android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 tauri android build",
     "test": "vitest run",
     "test:watch": "vitest"
   },
