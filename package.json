@@ -16,13 +16,19 @@
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.74.0",
     "@earendil-works/pi-ai": "0.74.0",
+    "@earendil-works/pi-coding-agent": "^0.74.0",
     "@tauri-apps/plugin-http": "^2.5.9",
     "@tauri-apps/plugin-store": "^2.4.3",
+    "buffer": "^6.0.3",
+    "eventemitter3": "^5.0.4",
+    "minimatch": "^10.2.5",
+    "path-browserify": "^1.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
+    "@types/path-browserify": "^1.0.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",
