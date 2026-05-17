@@ -10,7 +10,7 @@ pub fn auth_get_credential(app: AppHandle, provider: String) -> Result<Option<St
     let val = store.get(&provider);
     match val {
         Some(serde_json::Value::String(s)) => Ok(Some(s)),
-        Some(_) => Ok(None),
+        Some(other) => Err(format!("stored value for provider '{provider}' is not a string: {other}")),
         None => Ok(None),
     }
 }
