@@ -85,10 +85,6 @@ export default defineConfig({
     "import.meta.env.PIDROID_TEST_SEAM": JSON.stringify(PIDROID_TEST_SEAM ? "1" : ""),
   },
   resolve: {
-    // Explicit extension order — try .ts/.tsx FIRST so stale .js compilation
-    // artifacts (gitignored, but persist locally after `tsc -b`) never
-    // shadow the actual TypeScript sources during dev resolution.
-    extensions: [".ts", ".tsx", ".mjs", ".js", ".mts", ".jsx", ".json"],
     alias: [
       // Convert the object form to the array form so we can also include
       // regex entries (needed for the E2E llm-fetch swap, which has to match
