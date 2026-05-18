@@ -70,6 +70,12 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
     extensionRunner: {
       onError: vi.fn().mockReturnValue(() => {}),
     },
+    settingsManager: {
+      getDefaultModel: vi.fn().mockReturnValue("claude-opus"),
+      getDefaultProvider: vi.fn().mockReturnValue("anthropic"),
+      getDefaultThinkingLevel: vi.fn().mockReturnValue("medium"),
+      getCompactionEnabled: vi.fn().mockReturnValue(true),
+    },
     ...overrides,
   } as any;
 }
@@ -447,5 +453,137 @@ describe("pi-rpc-server (session lifecycle)", () => {
     // fs_copy_in must not have been called
     const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
     expect(fsCopyInCall).toBeUndefined();
+  });
+
+  // ── fork ──────────────────────────────────────────────────────────────────
+
+  it("fork without position calls runtime.fork(entryId, undefined)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.fork("entry-abc");
+    expect(runtime.fork).toHaveBeenCalledWith("entry-abc", undefined);
+  });
+
+  it("fork with position='before' calls runtime.fork(entryId, { position: 'before' })", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.fork("entry-abc", "before");
+    expect(runtime.fork).toHaveBeenCalledWith("entry-abc", { position: "before" });
+  });
+
+  it("fork with position='at' calls runtime.fork(entryId, { position: 'at' })", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.fork("entry-abc", "at");
+    expect(runtime.fork).toHaveBeenCalledWith("entry-abc", { position: "at" });
+  });
+
+  // ── compact ───────────────────────────────────────────────────────────────
+
+  it("compact without customInstructions calls currentSession.compact(undefined)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.compact();
+    expect(session.compact).toHaveBeenCalledWith(undefined);
+  });
+
+  it("compact with customInstructions passes the string to currentSession.compact", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.compact("focus on recent changes");
+    expect(session.compact).toHaveBeenCalledWith("focus on recent changes");
+  });
+
+  // ── set_auto_compaction ───────────────────────────────────────────────────
+
+  it("set_auto_compaction(true) calls currentSession.setAutoCompactionEnabled(true)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setAutoCompaction(true);
+    expect(session.setAutoCompactionEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("set_auto_compaction(false) calls currentSession.setAutoCompactionEnabled(false)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setAutoCompaction(false);
+    expect(session.setAutoCompactionEnabled).toHaveBeenCalledWith(false);
+  });
+
+  // ── export_html ───────────────────────────────────────────────────────────
+
+  it("export_html calls currentSession.exportToHtml() and returns the resolved path", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.exportHtml();
+    expect(session.exportToHtml).toHaveBeenCalledWith(undefined);
+    expect(result).toBe("/sessions/export.html");
+  });
+
+  it("export_html passes outputPath to currentSession.exportToHtml and returns the resolved path", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    session.exportToHtml = vi.fn().mockResolvedValue("exports/custom.html");
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.exportHtml("exports/custom.html");
+    expect(session.exportToHtml).toHaveBeenCalledWith("exports/custom.html");
+    expect(result).toBe("exports/custom.html");
+  });
+
+  // ── get_current_settings ──────────────────────────────────────────────────
+
+  it("get_current_settings returns settings from currentSession.settingsManager", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.getCurrentSettings();
+    expect(session.settingsManager.getDefaultModel).toHaveBeenCalled();
+    expect(session.settingsManager.getDefaultProvider).toHaveBeenCalled();
+    expect(session.settingsManager.getDefaultThinkingLevel).toHaveBeenCalled();
+    expect(session.settingsManager.getCompactionEnabled).toHaveBeenCalled();
+    expect(result).toEqual({
+      defaultModel: "claude-opus",
+      defaultProvider: "anthropic",
+      defaultThinkingLevel: "medium",
+      autoCompaction: true,
+    });
+  });
+
+  it("get_current_settings reflects unset fields when settingsManager returns undefined", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    session.settingsManager = {
+      getDefaultModel: vi.fn().mockReturnValue(undefined),
+      getDefaultProvider: vi.fn().mockReturnValue(undefined),
+      getDefaultThinkingLevel: vi.fn().mockReturnValue(undefined),
+      getCompactionEnabled: vi.fn().mockReturnValue(undefined),
+    };
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.getCurrentSettings();
+    expect(result).toEqual({
+      defaultModel: undefined,
+      defaultProvider: undefined,
+      defaultThinkingLevel: undefined,
+      autoCompaction: undefined,
+    });
   });
 });
