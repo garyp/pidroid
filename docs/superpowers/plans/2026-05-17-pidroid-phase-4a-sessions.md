@@ -515,6 +515,22 @@ Refactor the Pi RPC server to be driven by an `AgentSessionRuntime` rather than 
 
 Replace the raw `Agent` construction in the worker with `createAgentSessionFromServices` + `createAgentSessionRuntime` from pi-coding-agent.
 
+- [ ] **Step 0: Spike — pick the tool-injection shape**
+
+  Per resolved decision #1, the tool-injection mechanism for `createAgentSessionFromServices` must be confirmed against pi-coding-agent 0.74.0's actual API before writing Step 5.
+
+  Read these files to determine the canonical shape:
+  - `node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.d.ts`
+  - `node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-config.d.ts` (if present)
+  - `node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts` (for re-exports / option type aliases)
+
+  Decide between:
+  - `noTools: "builtin"` + `customTools: gatedTools[]` (SDK-canonical)
+  - `baseToolsOverride: Record<string, AgentTool>` (lower-level direct construction)
+  - Something else the API actually exposes
+
+  Write the chosen shape (and the option type used) as a comment at the top of `src/agent/worker.ts` so future readers know which decision was made and why. Use whichever the installed 0.74.0 surface supports cleanly — if both work, prefer the SDK-canonical path.
+
 - [ ] **Step 1: Read current `worker.ts`**
 
   Read the file fully. Note how `Agent` is currently constructed, how the fetch polyfill is installed, and how the Pi RPC server is instantiated.
@@ -548,18 +564,41 @@ Replace the raw `Agent` construction in the worker with `createAgentSessionFromS
 
   Call `await initOPFSStub()` (from Task 2) to pre-populate the shadow tree from any persisted OPFS files before the runtime is constructed.
 
-- [ ] **Step 5: Construct runtime**
+- [ ] **Step 5: Resolve bundled `models.json` path**
 
-  Replace the raw `Agent` construction with:
+  Per resolved decision #4, fetch the bundled `models.json` resource via the new `read_resource` Tauri command (added in Task 10 Step 5).
+
+  Add an import: `import { invoke } from "@tauri-apps/api/core";`
+
+  Then before constructing the runtime:
+
+  ```ts
+  // Fetch bundled models.json content as text; cache to OPFS so ModelRegistry
+  // can use the OPFS path (which our node:fs stub serves) as its config path.
+  const modelsJsonContent: string = await invoke("read_resource", { name: "models.json" });
+  const modelsJsonPath = "/opfs/models.json";  // path inside our OPFS-backed node:fs stub
+  await writeFileSync(modelsJsonPath, modelsJsonContent);  // sync; OPFS stub
+  ```
+
+  Note: `writeFileSync` is from the OPFS-backed `node:fs` stub created in Task 2. The path convention (`/opfs/...`) should match whatever Task 2 settled on. Adjust as needed.
+
+- [ ] **Step 6: Construct runtime**
+
+  Use the tool-injection shape chosen in Step 0:
 
   ```ts
   const authStorage = new StrongholdAuthStorage();
   const session = await createAgentSessionFromServices({
     cwd: VIRTUAL_CWD,             // existing constant
-    tools: gatedTools,            // Phase 3a permission-gated tools, unchanged
+    // Tool injection shape per Step 0 spike — either:
+    //   noTools: "builtin", customTools: gatedTools
+    // or:
+    //   baseToolsOverride: Object.fromEntries(gatedTools.map(t => [t.name, t]))
+    // Use whichever matches the installed pi-coding-agent surface.
+    tools: gatedTools,            // Phase 3a permission-gated tools, unchanged (replace with chosen shape)
     authStorage,
     settingsManager: SettingsManager.inMemory(),
-    modelRegistry: ModelRegistry.create(authStorage, ""),
+    modelRegistry: ModelRegistry.create(authStorage, modelsJsonPath),
     resourceLoader: new NullResourceLoader(),
   });
   const runtime = createAgentSessionRuntime(session);
@@ -568,7 +607,7 @@ Replace the raw `Agent` construction in the worker with `createAgentSessionFromS
 
   Set `VIRTUAL_CWD` to the same virtual cwd used previously (likely `/workspace` or similar — check the existing constant).
 
-- [ ] **Step 6: Wire runtime into Pi RPC server**
+- [ ] **Step 7: Wire runtime into Pi RPC server**
 
   Pass `runtime` to the Pi RPC server constructor (now accepting `AgentSessionRuntime` per Task 8):
 
@@ -578,7 +617,36 @@ Replace the raw `Agent` construction in the worker with `createAgentSessionFromS
 
   Remove the previous `Agent`-based construction.
 
-- [ ] **Step 7: Manual smoke test**
+- [ ] **Step 8: OPFS pruning sweep**
+
+  Per resolved decision #5, sweep stale OPFS session files at worker startup. Forked-then-deleted branches and other orphaned files leak otherwise.
+
+  After the runtime is constructed and `runtime.listSessions()` has populated, but before the worker accepts Pi RPC commands:
+
+  ```ts
+  // Pruning sweep: delete OPFS session files for IDs not in listSessions().
+  try {
+    const liveIds = new Set((await runtime.listSessions()).map(s => s.id));
+    const sessionDirHandle = await getOpfsSessionDirHandle();  // helper from Task 1's opfs-fs-root.ts
+    for await (const [name, handle] of sessionDirHandle.entries()) {
+      if (handle.kind !== "file") continue;
+      // Session files are named like `<sessionId>.jsonl`.
+      const id = name.endsWith(".jsonl") ? name.slice(0, -".jsonl".length) : null;
+      if (id && !liveIds.has(id)) {
+        await sessionDirHandle.removeEntry(name);
+        console.log(`[worker] pruned stale OPFS session file: ${name}`);
+      }
+    }
+  } catch (e) {
+    console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
+  }
+  ```
+
+  The helper `getOpfsSessionDirHandle()` should be added to `src/agent/opfs-fs-root.ts` in Task 1 if not already present (returns the `FileSystemDirectoryHandle` for the sessions subdir). If Task 1 didn't include it, add it here as part of Step 8.
+
+  Wrap the entire sweep in try/catch — pruning failures should NEVER block worker startup. Log and continue.
+
+- [ ] **Step 9: Manual smoke test**
 
   After all automated tests pass:
   - `npm run dev`
@@ -586,18 +654,23 @@ Replace the raw `Agent` construction in the worker with `createAgentSessionFromS
   - Check browser console / worker log for no errors
   - Send a prompt in the chat — verify it is processed and a response appears
   - Send a second prompt to verify the session persists within the worker lifecycle
+  - Verify the pruning sweep log appears at startup (will show nothing pruned on first run; create + delete a session and restart to see it prune)
 
   Document any issues found as known limitations in Task 12.
 
 ---
 
-## Task 10: `fs_copy_in` Tauri command for JSONL export
+## Task 10: `fs_copy_in` + `read_resource` Tauri commands
 
 **Files:**
 - Modify: `src-tauri/src/fs_bridge.rs`
 - Modify: `src-tauri/src/lib.rs`
+- Modify: `src-tauri/tauri.conf.json` (bundle `models.json` as a resource)
+- Create: `src-tauri/resources/models.json`
 
-Adds a Tauri command that the Pi RPC server can call during `export_session_jsonl` to write decoded content from an OPFS file into Tauri's `app_data_dir`.
+Adds two Tauri commands:
+- `fs_copy_in`: write decoded content from an OPFS file into Tauri's `app_data_dir` (used by `export_session_jsonl`).
+- `read_resource`: read a bundled resource file by name (used by Task 9 Step 5 to fetch `models.json`).
 
 - [ ] **Step 1: Read `fs_bridge.rs`**
 
@@ -634,12 +707,81 @@ Adds a Tauri command that the Pi RPC server can call during `export_session_json
 
   In `src-tauri/src/lib.rs`, add `fs_copy_in` to the `invoke_handler` macro alongside the existing `fs_bridge` commands.
 
-- [ ] **Step 4: Tests**
+- [ ] **Step 4: Implement `read_resource`**
+
+  Per resolved decision #4, add a Tauri command that reads a bundled resource file by name, used by the worker to fetch `models.json` at startup.
+
+  Add to `fs_bridge.rs`:
+
+  ```rust
+  #[tauri::command]
+  pub async fn read_resource(
+      app: tauri::AppHandle,
+      name: String,
+  ) -> Result<String, String> {
+      // Allowlist of bundled resource names we'll serve.
+      const ALLOWED: &[&str] = &["models.json"];
+      if !ALLOWED.contains(&name.as_str()) {
+          return Err(format!("read_resource: name not allowlisted: {name}"));
+      }
+      let resource_path = app
+          .path()
+          .resolve(&format!("resources/{name}"), tauri::path::BaseDirectory::Resource)
+          .map_err(|e| e.to_string())?;
+      std::fs::read_to_string(&resource_path).map_err(|e| e.to_string())
+  }
+  ```
+
+  Register `read_resource` in `lib.rs`'s `invoke_handler` macro alongside `fs_copy_in`.
+
+- [ ] **Step 5: Create `src-tauri/resources/models.json`**
+
+  Per resolved decision #4, ship a minimal `models.json` with the providers PiDroid supports out of the box. Use the schema pi-coding-agent expects (check `node_modules/@earendil-works/pi-coding-agent/dist/core/model-registry.d.ts` or the spec for the shape).
+
+  Minimal starter content (adjust schema as needed after reading pi-coding-agent's expected format):
+
+  ```json
+  {
+    "providers": [
+      {
+        "id": "anthropic",
+        "name": "Anthropic",
+        "models": [
+          { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5" },
+          { "id": "claude-opus-4-1", "name": "Claude Opus 4.1" }
+        ]
+      },
+      {
+        "id": "openai",
+        "name": "OpenAI",
+        "models": [
+          { "id": "gpt-4o", "name": "GPT-4o" },
+          { "id": "gpt-4o-mini", "name": "GPT-4o mini" }
+        ]
+      }
+    ]
+  }
+  ```
+
+  Modify `src-tauri/tauri.conf.json` to bundle this resource. Add to the `bundle.resources` array:
+
+  ```json
+  "bundle": {
+    ...
+    "resources": ["resources/models.json"]
+  }
+  ```
+
+  (If `bundle.resources` already exists from earlier phases, append; otherwise add the field.)
+
+- [ ] **Step 6: Tests**
 
   Append to the `fs_bridge` test module in `fs_bridge.rs`:
   - Happy path: `fs_copy_in` with valid base64 writes the expected bytes to the target path
   - Path traversal rejection: `fs_copy_in` with `../../etc/passwd` is rejected by `validated_path`
   - Invalid base64: returns an error rather than panicking
+  - `read_resource` happy path: reads `models.json` and returns its content (requires a test fixture or mocked AppHandle)
+  - `read_resource` rejects non-allowlisted names: e.g. `read_resource("../../etc/passwd")` returns Err
 
   Run: `cd /path/to/pidroid/src-tauri && cargo test fs_bridge` — must pass.
 
@@ -786,7 +928,23 @@ Each task has its own test file. Tests are independent and can be run per-task d
 
 ---
 
-## Open questions for the parent before execution
+## Resolved decisions (originally open questions, decided 2026-05-17)
+
+1. **Tool injection method:** **Spike during Task 9.** Implementer reads `node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.d.ts` first and picks whichever of `noTools: "builtin"` + `customTools` vs `baseToolsOverride` actually matches the installed 0.74.0 surface. Whichever shape is canonical wins; document the choice in code comments.
+
+2. **`delete_session` scope:** **In Phase 4a.** Already wired into Tasks 7 (types), 8 (server handler), and 11 (SessionList UI). The Delete affordance ships.
+
+3. **Assistant-side scrubbing scope:** **Deferred to Phase 4b.** Phase 4a scrubs user input only via `session-guards.ts`. Assistant responses pass through unscrubbed for Phase 4a. Rationale: the threat model already assumes the LLM provider sees the prompt, so the marginal value of assistant-side scrubbing is low; Phase 4b's extension event bus gives a cleaner hook for it later.
+
+4. **Bundled `models.json` wiring:** **In Phase 4a.** Wire `fs_bridge` to serve a bundled `models.json` resource so `ModelRegistry.create(authStorage, path)` gets a real path. Adds a `read_resource` Tauri command to Task 10, a bundled `src-tauri/resources/models.json` file, and an updated Step 5 of Task 9 that resolves the bundled path before constructing the registry.
+
+5. **OPFS pruning sweep:** **In Phase 4a.** Adds a new Step 8 to Task 9: at worker startup, after the runtime is constructed and `runtime.listSessions()` has populated, sweep OPFS session dir for files whose IDs aren't in the listSessions result and delete them. Prevents disk bloat from forked-then-deleted branches.
+
+---
+
+## Original open questions (kept for traceability)
+
+The following are the original questions verbatim, preserved so future readers can see the trade-off context that led to each decision above.
 
 1. **`noTools: "builtin"` vs `baseToolsOverride`:** When constructing `AgentSessionConfig` via `createAgentSessionFromServices`, what is the preferred mechanism for injecting our Phase 3a permission-gated custom tools? Is it `noTools: "builtin"` plus `customTools: gatedTools`, or `baseToolsOverride: gatedTools`, or something else? The answer affects Step 5 of Task 9.
 
