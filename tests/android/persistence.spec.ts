@@ -73,7 +73,7 @@ async function waitForTestApi(port: number): Promise<void> {
     },
     {
       timeoutMs: 10_000,
-      label: "window.__pidroidTest available (PIDROID_E2E build?)",
+      label: "window.__pidroidTest available from PIDROID_TEST_SEAM build",
     },
   );
 }
@@ -89,25 +89,7 @@ describe("android persistence across activity restart", () => {
     await startApp();
   }, 60_000);
 
-  // TODO(stronghold-openstore-race): direct manual verification proved
-  // Stronghold persistence ITSELF works on Android — the vault.hold file
-  // is written to /data/data/app.pidroid/.stronghold/, grows on setCredential
-  // (288 → 371 → 424 bytes per credential), and reads correctly back after
-  // force-stop + restart when invoked with enough settle time between calls.
-  //
-  // The actual bug this test exposed is a race in src/lib/auth.ts
-  // `openStore()`: the `if (!cachedStronghold)` and `if (!cachedClient)`
-  // guards are not single-flight, so two concurrent openStore() calls
-  // both enter the load/create path. With migrateLegacyCredentials
-  // running in App.tsx's useEffect at the same moment as the test's
-  // first setCredential, you can end up with two parallel Stronghold
-  // initialise() invokes plus two parallel loadClient/createClient
-  // attempts — the second `createClient` clobbers the first one's data
-  // in the in-memory client map.
-  //
-  // Un-skip after auth.ts is fixed (serialize via a Promise chain like
-  // StrongholdAuthStorageBackend already does for persistChain).
-  it.skip("Stronghold: credential set in run 1 is still readable in run 2", async () => {
+  it("Stronghold: credential set in run 1 is still readable in run 2", async () => {
     const PROVIDER = "e2e-test-provider";
     const VALUE = `roundtrip-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 

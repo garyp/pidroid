@@ -8,8 +8,10 @@ const VAULT_PASSWORD = "PIDROID_VAULT_v1";
 const CLIENT_NAME = "pidroid-vault";
 const INDEX_KEY = "__provider_index__";
 
-let cachedStronghold: Stronghold | null = null;
-let cachedClient: Client | null = null;
+// Single-flight Promise cache — concurrent callers share the same init
+// Promise so only one Stronghold.load() + loadClient/createClient sequence
+// ever runs. Pattern mirrors persistChain in stronghold-auth-storage.ts.
+let openStorePromise: Promise<{ stronghold: Stronghold; store: Store }> | null = null;
 
 async function vaultPath(): Promise<string> {
   const dir = await appDataDir();
@@ -17,17 +19,19 @@ async function vaultPath(): Promise<string> {
 }
 
 async function openStore(): Promise<{ stronghold: Stronghold; store: Store }> {
-  if (!cachedStronghold) {
-    cachedStronghold = await Stronghold.load(await vaultPath(), VAULT_PASSWORD);
+  if (!openStorePromise) {
+    openStorePromise = (async () => {
+      const stronghold = await Stronghold.load(await vaultPath(), VAULT_PASSWORD);
+      let client: Client;
+      try {
+        client = await stronghold.loadClient(CLIENT_NAME);
+      } catch {
+        client = await stronghold.createClient(CLIENT_NAME);
+      }
+      return { stronghold, store: client.getStore() };
+    })();
   }
-  if (!cachedClient) {
-    try {
-      cachedClient = await cachedStronghold.loadClient(CLIENT_NAME);
-    } catch {
-      cachedClient = await cachedStronghold.createClient(CLIENT_NAME);
-    }
-  }
-  return { stronghold: cachedStronghold, store: cachedClient.getStore() };
+  return openStorePromise;
 }
 
 function decode(bytes: Uint8Array | null): string | null {
