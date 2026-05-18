@@ -17,6 +17,7 @@ vi.mock("../src/stubs/node-fs", () => ({
   existsSync: vi.fn().mockReturnValue(false),
   statSync: vi.fn(),
   unlinkSync: vi.fn(),
+  drainWriteBuffer: vi.fn().mockResolvedValue(undefined),
   initOPFSStub: vi.fn(),
 }));
 

@@ -59,6 +59,11 @@ export class PiRpcClient {
     // Reset ready state — the new worker hasn't emitted worker_ready yet.
     // postCommand will queue commands until the handshake completes.
     this.workerReady = false;
+    // Reset cached session state so components mounting after attach but
+    // before the new worker emits its first session_switched / session_info_changed
+    // don't read stale state from the previous worker's session.
+    this._lastSessionSwitched = null;
+    this._lastSessionName = undefined;
     // TODO(reconnect): in-flight `this.pending` entries from the old worker
     // will never be resolved — the new worker has a fresh session and won't
     // reply with those IDs. When reconnect becomes a real feature, decide

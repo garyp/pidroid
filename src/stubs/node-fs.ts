@@ -66,22 +66,40 @@ const deferredWrites = (globalThis as GlobalWithDeferred)[_DEFERRED_KEY] as Defe
  *
  * Must be awaited after any code path (fork/clone) that can create new OPFS
  * files synchronously before the handle is in the pool.
+ *
+ * IMPORTANT: entries are only removed from deferredWrites AFTER they have been
+ * successfully replayed.  If primeSyncHandle or a write throws mid-loop (e.g.
+ * OPFS quota exhausted), the remaining buffered writes are preserved so the
+ * caller can observe a loud failure with recoverable state rather than silent
+ * data loss.  Any error encountered is re-thrown immediately.
+ *
+ * TODO: the cleaner long-term fix is to pre-prime the OPFS handle for the new
+ * session path BEFORE calling runtime.fork() in pi-rpc-server.ts, which would
+ * eliminate the need for this buffer entirely.  Track as a follow-up issue.
  */
 export async function drainWriteBuffer(): Promise<void> {
   if (deferredWrites.length === 0) return;
 
-  // Group pending ops by key, preserving order.
+  // Group pending ops by key, preserving order within each key.
+  // We snapshot the keys in the order they first appear so we process paths
+  // in arrival order.
+  const keyOrder: string[] = [];
   const grouped = new Map<string, DeferredWrite[]>();
   for (const op of deferredWrites) {
     let ops = grouped.get(op.key);
-    if (!ops) { ops = []; grouped.set(op.key, ops); }
+    if (!ops) { ops = []; grouped.set(op.key, ops); keyOrder.push(op.key); }
     ops.push(op);
   }
-  deferredWrites.length = 0;
 
-  for (const [, ops] of grouped) {
+  // Process one path at a time.  Only remove entries for a path after all of
+  // its ops have been replayed successfully — this preserves partial progress
+  // when a failure occurs mid-loop.
+  for (const key of keyOrder) {
+    const ops = grouped.get(key)!;
     const firstOp = ops[0]!;
     // Prime the OPFS handle (creates the file if missing).
+    // If this throws, the entries for this path (and all subsequent paths)
+    // remain in deferredWrites and the error propagates to the caller.
     await _primeSyncHandle(firstOp.parts);
     const handle = getCachedSyncHandle(firstOp.parts)!;
     // Replay the writes in order.
@@ -97,6 +115,11 @@ export async function drainWriteBuffer(): Promise<void> {
         handle.flush();
         shadowSetFile(firstOp.parts, offset + op.data.byteLength);
       }
+    }
+    // All ops for this path succeeded — remove them from the live buffer.
+    const start = deferredWrites.findIndex((op) => op.key === key);
+    if (start !== -1) {
+      deferredWrites.splice(start, ops.length);
     }
   }
 }

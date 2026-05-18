@@ -9,7 +9,7 @@
 //     NOT_AVAILABLE_MSG, so those methods throw predictably.
 //   - initOPFSStub() is a no-op in Node env.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   primeSyncHandle,
   getCachedSyncHandle,
@@ -369,5 +369,226 @@ describe("mkdirSync EEXIST / ENOENT semantics", () => {
   it("mkdirSync recursive is idempotent when path exists", () => {
     mkdirSync("/test-recursive", { recursive: true });
     expect(() => mkdirSync("/test-recursive", { recursive: true })).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Deferred write buffer (drainWriteBuffer)
+//
+// These tests use vi.doMock + vi.resetModules to load a fresh copy of
+// node-fs.ts with a controlled opfs-fs-root mock that makes
+// getCachedSyncHandle return undefined (unprimed) or a fake handle.
+// This is necessary because the real Node-env getCachedSyncHandle throws
+// NOT_AVAILABLE_MSG, which prevents the buffer path from being reached.
+// ---------------------------------------------------------------------------
+
+describe("deferred write buffer (drainWriteBuffer)", () => {
+  const _DEFERRED_KEY = "__pidroid_opfs_deferred_writes__";
+  const _POOL_KEY = "__pidroid_opfs_sync_handle_pool__";
+  type _GlobalWithDeferred = typeof globalThis & { [_DEFERRED_KEY]?: unknown[]; [_POOL_KEY]?: Map<string, unknown> };
+
+  // Fresh module instances + mock state for each test.
+  beforeEach(() => {
+    vi.resetModules();
+    // Clear the shared-globalThis buffer so tests don't see entries from
+    // earlier tests (the buffer persists across module reloads because it's
+    // keyed on globalThis, not on the module instance).
+    const g = globalThis as _GlobalWithDeferred;
+    if (g[_DEFERRED_KEY]) g[_DEFERRED_KEY]!.length = 0;
+    if (g[_POOL_KEY]) g[_POOL_KEY]!.clear();
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  /**
+   * Load a fresh instance of node-fs.ts with a controllable opfs-fs-root mock.
+   *
+   * primeSyncHandleImpl: async function to install as primeSyncHandle
+   *   - default: resolves immediately (success, installs fakeHandle into pool)
+   *   - pass a rejecting fn to simulate failure
+   *
+   * Returns { fs, drainWriteBuffer, deferredBuffer, fakeHandle }
+   */
+  async function loadWithMock(opts?: {
+    primeSyncHandleImpl?: (parts: string[]) => Promise<void>;
+  }) {
+    // A minimal fake FileSystemSyncAccessHandle.
+    const fileData: { buf: Uint8Array; size: number } = {
+      buf: new Uint8Array(1024),
+      size: 0,
+    };
+    const fakeHandle: FileSystemSyncAccessHandle = {
+      getSize: () => fileData.size,
+      truncate: (s: number) => { fileData.buf.fill(0, s); fileData.size = s; },
+      write: (data: BufferSource, opts: { at: number }) => {
+        const src = data instanceof Uint8Array ? data : new Uint8Array((data as ArrayBuffer));
+        fileData.buf.set(src, opts.at);
+        const end = opts.at + src.byteLength;
+        if (end > fileData.size) fileData.size = end;
+        return src.byteLength;
+      },
+      read: (buf: Uint8Array, opts: { at: number }) => {
+        const n = Math.min(buf.byteLength, Math.max(0, fileData.size - opts.at));
+        buf.set(fileData.buf.subarray(opts.at, opts.at + n), 0);
+        return n;
+      },
+      flush: () => {},
+      close: () => {},
+    } as unknown as FileSystemSyncAccessHandle;
+
+    const defaultPrimeImpl = async (parts: string[]) => {
+      const pool = (globalThis as _GlobalWithDeferred)[_POOL_KEY] as Map<string, FileSystemSyncAccessHandle> | undefined;
+      if (pool) pool.set(parts.join("/"), fakeHandle);
+    };
+
+    const primeMock = vi.fn(opts?.primeSyncHandleImpl ?? defaultPrimeImpl);
+
+    vi.doMock("../src/agent/opfs-fs-root", () => ({
+      getCachedSyncHandle: (parts: string[]) => {
+        const pool = (globalThis as _GlobalWithDeferred)[_POOL_KEY] as Map<string, FileSystemSyncAccessHandle> | undefined;
+        return pool?.get(parts.join("/")) ?? undefined;
+      },
+      evictHandle: () => {},
+      evictHandlesUnder: () => {},
+      getOPFSRoot: async () => { throw new Error("OPFS not available in this environment"); },
+      resolveDir: async () => { throw new Error("OPFS not available in this environment"); },
+      primeSyncHandle: primeMock,
+      NOT_AVAILABLE_MSG: "OPFS not available in this environment",
+      syncHandlePool: new Map(),
+    }));
+
+    const nodeFs = await import("../src/stubs/node-fs");
+    const { drainWriteBuffer } = nodeFs;
+
+    const deferredBuffer = (globalThis as _GlobalWithDeferred)[_DEFERRED_KEY] as unknown[];
+
+    return { nodeFs, drainWriteBuffer, deferredBuffer, fakeHandle, primeMock, fileData };
+  }
+
+  it("writeFileSync to unprimed path buffers the write, then drainWriteBuffer flushes it", async () => {
+    const { nodeFs, drainWriteBuffer, deferredBuffer, fileData } = await loadWithMock();
+
+    nodeFs.mkdirSync("/buf-test/dir", { recursive: true });
+    nodeFs.writeFileSync("/buf-test/dir/file.txt", "hello");
+
+    // Should be in the buffer, not yet written to fakeHandle.
+    expect(deferredBuffer.length).toBeGreaterThan(0);
+    // fileData.size is still 0 (the fakeHandle wasn't touched yet).
+    expect(fileData.size).toBe(0);
+
+    await drainWriteBuffer();
+
+    // Buffer should be empty now.
+    expect(deferredBuffer.length).toBe(0);
+    // fakeHandle should contain the written data.
+    const written = new TextDecoder().decode(fileData.buf.subarray(0, fileData.size));
+    expect(written).toBe("hello");
+    expect(fileData.size).toBe(5);
+  });
+
+  it("appendFileSync to unprimed path buffers the append", async () => {
+    const { nodeFs, deferredBuffer } = await loadWithMock();
+
+    nodeFs.mkdirSync("/buf-append/dir", { recursive: true });
+    nodeFs.appendFileSync("/buf-append/dir/log.txt", "line1\n");
+
+    expect(deferredBuffer.length).toBe(1);
+    const entry = deferredBuffer[0] as { mode: string; key: string };
+    expect(entry.mode).toBe("append");
+    expect(entry.key).toBe("buf-append/dir/log.txt");
+  });
+
+  it("multiple appendFileSyncs to same unprimed path accumulate in buffer", async () => {
+    const { nodeFs, deferredBuffer } = await loadWithMock();
+
+    nodeFs.mkdirSync("/buf-multi/dir", { recursive: true });
+    nodeFs.appendFileSync("/buf-multi/dir/log.txt", "a");
+    nodeFs.appendFileSync("/buf-multi/dir/log.txt", "b");
+    nodeFs.appendFileSync("/buf-multi/dir/log.txt", "c");
+
+    // All three appends should be buffered.
+    const forPath = (deferredBuffer as Array<{ key: string; mode: string }>).filter(
+      (op) => op.key === "buf-multi/dir/log.txt"
+    );
+    expect(forPath.length).toBe(3);
+    expect(forPath.every((op) => op.mode === "append")).toBe(true);
+  });
+
+  it("readFileSync returns buffered content before drainWriteBuffer is called", async () => {
+    const { nodeFs } = await loadWithMock();
+
+    nodeFs.mkdirSync("/buf-read/dir", { recursive: true });
+    nodeFs.writeFileSync("/buf-read/dir/file.txt", "buffered-content");
+
+    // readFileSync should reconstruct from the deferred buffer.
+    const result = nodeFs.readFileSync("/buf-read/dir/file.txt", "utf-8");
+    expect(result).toBe("buffered-content");
+  });
+
+  it("readFileSync returns concatenated content for buffered append sequence", async () => {
+    const { nodeFs } = await loadWithMock();
+
+    nodeFs.mkdirSync("/buf-readappend/dir", { recursive: true });
+    nodeFs.writeFileSync("/buf-readappend/dir/file.txt", "line1\n");
+    nodeFs.appendFileSync("/buf-readappend/dir/file.txt", "line2\n");
+
+    const result = nodeFs.readFileSync("/buf-readappend/dir/file.txt", "utf-8");
+    expect(result).toBe("line1\nline2\n");
+  });
+
+  it("drainWriteBuffer fails mid-loop: error propagates, remaining entries preserved", async () => {
+    // primeSyncHandle succeeds for the first path, fails for the second.
+    let callCount = 0;
+    const partialPrimeImpl = async (parts: string[]) => {
+      callCount++;
+      if (callCount === 1) {
+        // First path: install a real fake handle into the pool so the write succeeds.
+        const fileData: { buf: Uint8Array; size: number } = { buf: new Uint8Array(1024), size: 0 };
+        const h = {
+          getSize: () => fileData.size,
+          truncate: (s: number) => { fileData.buf.fill(0, s); fileData.size = s; },
+          write: (data: BufferSource, opts: { at: number }) => {
+            const src = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
+            fileData.buf.set(src, opts.at);
+            const end = opts.at + src.byteLength;
+            if (end > fileData.size) fileData.size = end;
+            return src.byteLength;
+          },
+          read: (buf: Uint8Array, opts: { at: number }) => {
+            const n = Math.min(buf.byteLength, Math.max(0, fileData.size - opts.at));
+            buf.set(fileData.buf.subarray(opts.at, opts.at + n), 0);
+            return n;
+          },
+          flush: () => {},
+          close: () => {},
+        } as unknown as FileSystemSyncAccessHandle;
+        const pool = (globalThis as _GlobalWithDeferred)[_POOL_KEY] as Map<string, FileSystemSyncAccessHandle> | undefined;
+        if (pool) pool.set(parts.join("/"), h);
+      } else {
+        // Second and subsequent paths: simulate OPFS quota failure.
+        throw new Error("QuotaExceededError: OPFS quota exhausted");
+      }
+    };
+
+    const { nodeFs, drainWriteBuffer, deferredBuffer } = await loadWithMock({
+      primeSyncHandleImpl: partialPrimeImpl,
+    });
+
+    nodeFs.mkdirSync("/drain-partial/dir", { recursive: true });
+    // Two distinct paths — first will succeed, second will fail.
+    nodeFs.writeFileSync("/drain-partial/dir/file1.txt", "data1");
+    nodeFs.writeFileSync("/drain-partial/dir/file2.txt", "data2");
+
+    // Both entries are buffered before drain.
+    expect(deferredBuffer.length).toBe(2);
+
+    // drainWriteBuffer should throw (from the second path failing).
+    await expect(drainWriteBuffer()).rejects.toThrow(/QuotaExceededError/);
+
+    // After the partial failure:
+    // - file1.txt was successfully drained (removed from buffer)
+    // - file2.txt was NOT drained (still in buffer)
+    const remaining = (deferredBuffer as Array<{ key: string }>).map((op) => op.key);
+    expect(remaining).not.toContain("drain-partial/dir/file1.txt");
+    expect(remaining).toContain("drain-partial/dir/file2.txt");
   });
 });

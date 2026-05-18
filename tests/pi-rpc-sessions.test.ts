@@ -21,6 +21,7 @@ vi.mock("../src/stubs/node-fs", () => ({
   // readFileSync returns a Buffer-like Uint8Array by default (no encoding arg)
   readFileSync: vi.fn().mockReturnValue(new Uint8Array([72, 101, 108, 108, 111])), // "Hello"
   primeSyncHandle: vi.fn().mockResolvedValue(undefined),
+  drainWriteBuffer: vi.fn().mockResolvedValue(undefined),
   initOPFSStub: vi.fn(),
 }));
 
