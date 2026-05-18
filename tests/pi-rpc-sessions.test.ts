@@ -117,8 +117,9 @@ describe("pi-rpc-server (session lifecycle)", () => {
     // Send new_session — use sendWithResult() because the command returns a result payload.
     await client.sendWithResult({ type: "new_session" } as any);
 
-    // session_switched should have been emitted during the rebind
-    const switched = events.find((e) => e.type === "session_switched") as any;
+    // session_switched should have been emitted during the rebind.
+    // Use filter+at(-1): the boot emit (sess-001) fires first; we want the last (post-action) emit.
+    const switched = events.filter((e) => e.type === "session_switched").at(-1) as any;
     expect(switched).toBeDefined();
     expect(switched.sessionId).toBe("sess-002");
     expect(switched.sessionPath).toBe("/sessions/new.jsonl");
@@ -222,7 +223,8 @@ describe("pi-rpc-server (session lifecycle)", () => {
     // Trigger the rebind callback directly (as the runtime would)
     await runtime._triggerRebind(newSession);
 
-    const switched = events.find((e) => e.type === "session_switched") as any;
+    // Use filter+at(-1): the boot emit (sess-001) fires first; we want the last (post-rebind) emit.
+    const switched = events.filter((e) => e.type === "session_switched").at(-1) as any;
     expect(switched).toBeDefined();
     expect(switched.sessionId).toBe("sess-rebind-1");
     expect(switched.sessionPath).toBe("/sessions/rebind.jsonl");
