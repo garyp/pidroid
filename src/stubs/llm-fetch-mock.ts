@@ -79,8 +79,8 @@ function extractUserText(body: BodyInit | null | undefined): string {
   return "(no input)";
 }
 
-// PIDROID_MOCK_LEAK_KEY is injected by vite.config.ts as a string define.
-declare const __PIDROID_MOCK_LEAK_KEY__: string;
+// __PIDROID_MOCK_LEAK_KEY__ is injected by vite.config.ts as a string define;
+// the ambient declaration lives in src/vite-env.d.ts alongside other defines.
 const MOCK_LEAK_KEY =
   typeof __PIDROID_MOCK_LEAK_KEY__ !== "undefined" && __PIDROID_MOCK_LEAK_KEY__ === "1";
 
