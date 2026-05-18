@@ -18,6 +18,9 @@ function makeFakePort(): {
     },
     set onmessage(fn) {
       onmessage = fn;
+      // Immediately signal "worker ready" so PiRpcClient drains its outbound
+      // queue. In production the real worker emits this from pi-rpc-server.
+      fn?.({ data: { type: "worker_ready" } });
     },
   };
   return {

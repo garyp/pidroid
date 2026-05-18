@@ -28,6 +28,12 @@ export class PiRpcClient {
   private handlers = new Set<EventHandler>();
   private nextId = 1;
   private uiHandler: UIRequestHandler | null = null;
+  // Outgoing commands sent before the worker emits `worker_ready` are queued
+  // here. The agent worker's pi-rpc-server only attaches its `onmessage`
+  // handler at the END of its async init; anything posted before that point
+  // is silently dropped by the worker (no listener yet).
+  private outboundQueue: PiRpcCommand[] = [];
+  private workerReady = false;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -38,6 +44,14 @@ export class PiRpcClient {
   attach(port: RpcClientPort): void {
     this.port = port;
     port.onmessage = ({ data }) => this.onMessage(data as PiRpcWireMessage);
+  }
+
+  private postCommand(cmd: PiRpcCommand): void {
+    if (!this.workerReady) {
+      this.outboundQueue.push(cmd);
+      return;
+    }
+    this.port.postMessage(cmd);
   }
 
   subscribe(handler: EventHandler): () => void {
@@ -55,7 +69,7 @@ export class PiRpcClient {
     const full: PiRpcCommand = { id, ...(command as any) } as PiRpcCommand;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.port.postMessage(full);
+      this.postCommand(full);
     });
   }
 
@@ -80,7 +94,7 @@ export class PiRpcClient {
         reject,
       });
       this.pendingResults.set(id, (v: unknown) => resolve(v as T));
-      this.port.postMessage(full);
+      this.postCommand(full);
     });
   }
 
@@ -221,6 +235,26 @@ export class PiRpcClient {
   }
 
   private onMessage(message: PiRpcWireMessage): void {
+    // Filter out Tauri-proxy messages (handled separately by worker-tauri-host).
+    if (message && typeof message === "object" && (message as { __tauri?: unknown }).__tauri === true) {
+      return;
+    }
+    if (message && typeof message === "object" && (message as { __debug?: unknown }).__debug === true) {
+      console.log("[worker-debug]", JSON.stringify(message));
+      return;
+    }
+    // Worker-ready handshake — drain the outbound queue once the worker
+    // has bound its Pi RPC handler.
+    if (message && typeof message === "object" && (message as { type?: string }).type === "worker_ready") {
+      this.workerReady = true;
+      const drained = this.outboundQueue;
+      this.outboundQueue = [];
+      for (const cmd of drained) this.port.postMessage(cmd);
+      return;
+    }
+    if ((globalThis as { __PIDROID_DEBUG_RPC?: boolean }).__PIDROID_DEBUG_RPC) {
+      console.log("[rpc] recv", JSON.stringify(message).slice(0, 120));
+    }
     if ("type" in message && message.type === "response") {
       const pending = this.pending.get(message.id);
       const resultFn = this.pendingResults.get(message.id);

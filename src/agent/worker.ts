@@ -199,12 +199,16 @@ async function init(): Promise<void> {
     };
   };
 
-  // TODO: pre-prime the initial session file's OPFS sync handle. The factory's
-  // setup callback runs only on new_session/switch_session/fork. The boot session
-  // relies on JSONL writes being deferred until first prompt(), at which point
-  // the file is created lazily; if that assumption changes in pi-coding-agent,
-  // the first sync write could fail with "OPFS handle not primed".
+  // Pre-prime the initial session file's OPFS sync handle. The factory's
+  // setup callback runs only on new_session/switch_session/fork, so without
+  // this step the first append to the boot session's JSONL would throw
+  // "OPFS handle not primed" — the sync I/O has nowhere to write.
   const sessionManager = SessionManager.create(VIRTUAL_CWD);
+  const initialSessionFile = sessionManager.getSessionFile();
+  if (initialSessionFile) {
+    const parts = initialSessionFile.replace(/^\/+/, "").split("/").filter(Boolean);
+    await primeSyncHandle(parts);
+  }
   const runtime = await createAgentSessionRuntime(factory, {
     cwd: VIRTUAL_CWD,
     agentDir: VIRTUAL_AGENT_DIR,
@@ -255,6 +259,8 @@ async function init(): Promise<void> {
     console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
   }
 
+  // worker_ready is emitted by createPiRpcServer once its onmessage handler
+  // is attached — no separate emit needed here.
   console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
 }
 

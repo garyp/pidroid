@@ -570,6 +570,11 @@ function createRuntimeServer(
     });
   };
 
+  // Tell the client the server's `port.onmessage` is bound. The client buffers
+  // outgoing commands until this fires; sending before the handler is attached
+  // (e.g. during async worker boot) would drop messages on the floor.
+  port.postMessage({ type: "worker_ready" });
+
   return {
     dispose: () => {
       unsubscribeSession();
@@ -707,6 +712,7 @@ function createLegacyServer(
       sendResponse(port, { type: "response", id: command.id, success: false, error: String(err) });
     });
   };
+  port.postMessage({ type: "worker_ready" });
 
   return {
     dispose: () => {

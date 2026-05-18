@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type AliasOptions, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "path";
 
@@ -6,15 +6,27 @@ const host = process.env.TAURI_DEV_HOST;
 
 const stub = (name: string) => resolve(__dirname, `src/stubs/${name}.ts`);
 
-export default defineConfig({
-  plugins: [react()],
-  clearScreen: false,
-  resolve: {
-    // Explicit extension order — try .ts/.tsx FIRST so stale .js compilation
-    // artifacts (gitignored, but persist locally after `tsc -b`) never
-    // shadow the actual TypeScript sources during dev resolution.
-    extensions: [".ts", ".tsx", ".mjs", ".js", ".mts", ".jsx", ".json"],
-    alias: {
+// In E2E mode, swap the worker's relative `./llm-fetch` import for our
+// canned-SSE mock. Doing this as a resolveId plugin (rather than a regex
+// alias) catches the relative-import specifier directly, before Vite has
+// resolved it to an absolute path the alias matcher won't see.
+
+const e2eLlmFetchSwap: Plugin = {
+  name: "pidroid-e2e-llm-fetch-swap",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (process.env.PIDROID_E2E !== "1") return null;
+    if (source !== "./llm-fetch" && !source.endsWith("/llm-fetch")) return null;
+    if (!importer || !/worker\./.test(importer)) return null;
+    return stub("llm-fetch-mock");
+  },
+};
+
+// Map of plain alias entries. Vite's alias plugin matches these against the
+// import specifier (before resolution), so they only fire for string imports
+// like `import x from "node:fs"`. Relative imports like `./llm-fetch` are
+// handled below via the regex entry which runs after path resolution.
+const plainAliases: AliasOptions = {
       // Node.js built-in stubs — pi-coding-agent imports these but our
       // Operations interfaces intercept all I/O before Node.js code runs.
       // Subpath variants must appear before their parent packages.
@@ -56,7 +68,23 @@ export default defineConfig({
       "@earendil-works/pi-tui": stub("pi-tui"),
       "@earendil-works/pi-ai/oauth": stub("pi-ai-oauth"),
       "extract-zip": stub("empty"),
-    },
+};
+
+export default defineConfig({
+  plugins: [react(), e2eLlmFetchSwap],
+  clearScreen: false,
+  resolve: {
+    // Explicit extension order — try .ts/.tsx FIRST so stale .js compilation
+    // artifacts (gitignored, but persist locally after `tsc -b`) never
+    // shadow the actual TypeScript sources during dev resolution.
+    extensions: [".ts", ".tsx", ".mjs", ".js", ".mts", ".jsx", ".json"],
+    alias: [
+      // Convert the object form to the array form so we can also include
+      // regex entries (needed for the E2E llm-fetch swap, which has to match
+      // the relative import "./llm-fetch" after Vite resolves it to an
+      // absolute file path).
+      ...Object.entries(plainAliases as Record<string, string>).map(([find, replacement]) => ({ find, replacement })),
+    ],
   },
   server: {
     port: 1420,
@@ -67,6 +95,7 @@ export default defineConfig({
   },
   worker: {
     format: "es",
+    plugins: () => [e2eLlmFetchSwap],
   },
   build: {
     target: "es2022",

@@ -33,3 +33,5 @@ vitest.config.d.ts
 *.sln
 *.sw?
 .claude/
+test-results
+playwright-report

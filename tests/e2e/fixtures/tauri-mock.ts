@@ -1,0 +1,186 @@
+// Browser-side mock for the Tauri IPC layer. Returned as a string so it can
+// be injected via Playwright's `page.addInitScript`, which runs before any
+// page script (including the worker's tauri-proxy host that the main thread
+// installs). The mock services every invoke() the agent worker proxies to
+// the main thread, so the real worker → main proxy round-trip is exercised
+// end-to-end; only the destination Rust calls are stubbed.
+//
+// What's mocked:
+//   plugin:stronghold|*    — in-memory store, keyed by client name + key
+//   fs_*                   — minimal in-memory file map; sessions go through
+//                            OPFS (browser-native), so fs_* is only used by
+//                            legacy auth migration and stays mostly empty
+//   read_resource          — returns the bundled models.json text
+//   llm_set_active_provider — no-op
+//   approval_*             — auto-approve everything in tests
+//   platform_info          — { platform: "test" }
+//
+// Channel-based streaming (llm_request) is NOT routed here — the worker
+// reaches its LLM through llm-fetch-mock.ts (Vite alias) instead, so the
+// SSE-streaming path stays isolated from the Tauri proxy.
+
+export const tauriMockInitScript = `
+(() => {
+  if (window.__TAURI_INTERNALS__ && !window.__PIDROID_E2E_TAURI_MOCK__) return;
+  window.__PIDROID_E2E_TAURI_MOCK__ = true;
+
+  const callbacks = new Map();
+  let nextCallbackId = 1;
+
+  // ── In-memory backends ──────────────────────────────────────────────
+  // Stronghold values are byte arrays (Uint8Array roundtripped through JSON
+  // arrays) — match the real plugin's wire shape so getCredential's
+  // \`Uint8Array.from(v)\` decode works.
+  const strongholdStore = new Map(); // key: client||recordKey → number[]
+  const fsFiles = new Map(); // path → string
+
+  // Pre-seed an Anthropic API key so the agent worker boots into a
+  // credentials-available state. The StrongholdAuthStorage adapter stores
+  // its entire payload at key "credentials/auth-storage/json-blob".
+  const encoder = new TextEncoder();
+  const seedJson = JSON.stringify({
+    anthropic: { type: "api_key", key: "sk-test-e2e-anthropic-key" },
+  });
+  strongholdStore.set(
+    "pidroid-vault||credentials/auth-storage/json-blob",
+    Array.from(encoder.encode(seedJson)),
+  );
+
+  // Synthetic models.json text — pi-coding-agent only checks .pi entries.
+  const MOCK_MODELS_JSON = JSON.stringify({
+    name: "@earendil-works/pi-coding-agent",
+    version: "0.74.0",
+  });
+
+  function strongholdHandle(cmd, args) {
+    switch (cmd) {
+      case "plugin:stronghold|initialize":
+      case "plugin:stronghold|load":
+      case "plugin:stronghold|destroy":
+        return null;
+      case "plugin:stronghold|save_store_record": {
+        const key = (args.client || "") + "||" + args.key;
+        if (args.value == null) strongholdStore.delete(key);
+        else strongholdStore.set(key, args.value);
+        return null;
+      }
+      case "plugin:stronghold|create_client":
+      case "plugin:stronghold|load_client":
+        return null;
+      case "plugin:stronghold|get_store_record": {
+        const key = (args.client || "") + "||" + args.key;
+        return strongholdStore.has(key) ? strongholdStore.get(key) : null;
+      }
+      case "plugin:stronghold|remove_store_record": {
+        const key = (args.client || "") + "||" + args.key;
+        strongholdStore.delete(key);
+        return null;
+      }
+      case "plugin:stronghold|execute_procedure":
+        return [];
+    }
+    return undefined;
+  }
+
+  async function invoke(cmd, args = {}, _options) {
+    // Tauri events plugin uses its own internal IPC; if anything tries it
+    // in tests, return a fake listener id.
+    if (cmd === "plugin:event|listen") return { id: nextCallbackId++ };
+    if (cmd === "plugin:event|unlisten") return null;
+
+    if (cmd.startsWith("plugin:stronghold|")) {
+      const r = strongholdHandle(cmd, args);
+      if (r !== undefined) return r;
+    }
+
+    if (cmd.startsWith("plugin:path|")) {
+      switch (cmd) {
+        case "plugin:path|resolve_directory":
+          // Map every BaseDirectory enum to the same virtual root —
+          // tests don't care about distinct dirs.
+          return "/mock/appdata";
+        case "plugin:path|resolve":
+          return (args.paths ?? []).join("/").replace(/\\/+/g, "/");
+        case "plugin:path|normalize":
+          return (args.path ?? "").replace(/\\/+/g, "/");
+        case "plugin:path|join":
+          return (args.paths ?? []).filter(Boolean).join("/");
+        case "plugin:path|dirname": {
+          const p = String(args.path ?? "");
+          const i = p.lastIndexOf("/");
+          return i > 0 ? p.slice(0, i) : "/";
+        }
+        case "plugin:path|basename":
+          return String(args.path ?? "").split("/").pop() ?? "";
+        case "plugin:path|extname": {
+          const name = String(args.path ?? "").split("/").pop() ?? "";
+          const i = name.lastIndexOf(".");
+          return i > 0 ? name.slice(i + 1) : "";
+        }
+        case "plugin:path|is_absolute":
+          return String(args.path ?? "").startsWith("/");
+      }
+    }
+
+    switch (cmd) {
+      case "llm_set_active_provider":
+        return null;
+      case "read_resource":
+        if (args.name === "models.json") return MOCK_MODELS_JSON;
+        return "";
+      case "fs_read_file":
+        if (fsFiles.has(args.path)) return fsFiles.get(args.path);
+        throw new Error("ENOENT: " + args.path);
+      case "fs_write_file":
+        fsFiles.set(args.path, args.contents ?? "");
+        return null;
+      case "fs_exists":
+        return fsFiles.has(args.path);
+      case "fs_remove":
+        fsFiles.delete(args.path);
+        return null;
+      case "fs_mkdir":
+      case "fs_stat":
+      case "fs_readdir":
+      case "fs_realpath":
+        return cmd === "fs_readdir" ? [] : null;
+      case "fs_copy_in":
+        // Used by export_session_jsonl — accept and record the path.
+        fsFiles.set(args.path, args.contentBase64 ?? "");
+        return null;
+      case "approval_request":
+      case "approval_grant":
+      case "approval_revoke":
+        return null;
+      case "platform_info":
+        return { platform: "test", os: "browser", arch: "x64" };
+      case "llm_request":
+        // Mock fetch handles the real streaming. If anything still reaches
+        // here, fail loudly so we notice during tests.
+        throw new Error("llm_request hit Tauri mock — llm-fetch alias missed");
+    }
+    throw new Error("[tauri-mock] unhandled invoke: " + cmd);
+  }
+
+  function transformCallback(callback, _once) {
+    const id = nextCallbackId++;
+    callbacks.set(id, callback);
+    return id;
+  }
+
+  function runCallback(id, data) {
+    const cb = callbacks.get(id);
+    cb?.(data);
+  }
+
+  window.__TAURI_INTERNALS__ = {
+    invoke,
+    transformCallback,
+    runCallback,
+    unregisterCallback: (id) => callbacks.delete(id),
+    convertFileSrc: (p) => "asset://" + encodeURIComponent(p),
+    callbacks,
+    plugins: { path: { sep: "/", delimiter: ":" } },
+  };
+})();
+`;
