@@ -252,6 +252,24 @@ export class PiRpcClient {
     return this.sendWithResult<CurrentSettingsResult>({ type: "get_current_settings" } as Omit<PiRpcCommand, "id">);
   }
 
+  /** Subscribe to Stronghold persist-failure notifications from the worker. */
+  onCredentialPersistFailed(handler: (message: string) => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "credential_persist_failed") handler(ev.message);
+    });
+  }
+
+  /**
+   * Dispatch a synthetic event to all subscribers.
+   * Used only by the E2E test seam to simulate worker-emitted events without
+   * requiring a real round-trip through the worker thread.
+   *
+   * @internal
+   */
+  _dispatchEventForTesting(event: PiRpcEvent): void {
+    for (const handler of this.handlers) handler(event);
+  }
+
   private onMessage(message: PiRpcWireMessage): void {
     // Filter out Tauri-proxy messages (handled separately by worker-tauri-host).
     if (message && typeof message === "object" && (message as { __tauri?: unknown }).__tauri === true) {

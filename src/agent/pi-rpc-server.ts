@@ -80,7 +80,7 @@ export type PiRpcServer = ReturnType<typeof createPiRpcServer>;
 
 export function createPiRpcServer(
   options: PiRpcServerOptions,
-): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
+): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T>; emit: (event: PiRpcEvent) => void } {
   const { port, runtime, cwd = runtime.cwd } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
@@ -560,7 +560,17 @@ export function createPiRpcServer(
       port.onmessage = null;
     },
     requestUI,
+    emit: (event: PiRpcEvent) => sendEvent(port, event),
   };
+}
+
+/**
+ * Forward a Stronghold persist failure to the UI as a Pi RPC event.
+ * Called from worker.ts when the onPersistError callback fires.
+ */
+export function notifyCredentialPersistFailed(server: PiRpcServer, err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  server.emit({ type: "credential_persist_failed", message });
 }
 
 /**

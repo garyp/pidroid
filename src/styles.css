@@ -231,3 +231,21 @@ html, body, #root {
   color: var(--accent);
   border-bottom-color: var(--accent);
 }
+
+/* Credential persist failure banner */
+.credential-failure-banner {
+  background: #c0392b;
+  color: #fff;
+  padding: 0.5rem 0.75rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.credential-failure-banner button {
+  margin-left: auto;
+  background: transparent;
+  border: 0;
+  color: #fff;
+  font-size: 1.25rem;
+  cursor: pointer;
+}

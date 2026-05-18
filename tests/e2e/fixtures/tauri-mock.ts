@@ -59,6 +59,11 @@ export const tauriMockInitScript = `
       case "plugin:stronghold|destroy":
         return null;
       case "plugin:stronghold|save_store_record": {
+        // If the test has set the failure flag, reject once then clear it.
+        if (window.__pidroidFailStrongholdNext) {
+          window.__pidroidFailStrongholdNext = false;
+          throw new Error("Stronghold write rejected (test-injected failure)");
+        }
         const key = (args.client || "") + "||" + args.key;
         if (args.value == null) strongholdStore.delete(key);
         else strongholdStore.set(key, args.value);

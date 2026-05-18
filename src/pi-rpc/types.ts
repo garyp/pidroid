@@ -167,7 +167,11 @@ export type PiRpcEvent =
   // Mirrors AgentSessionEvent "thinking_level_changed"
   | { type: "thinking_level_changed"; level: ThinkingLevel }
   // RPC-layer addition: emitted when the active session changes (new/switch/fork)
-  | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string };
+  | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string }
+  // Emitted from the worker when a Stronghold write fails. The UI surfaces
+  // this so users know their newly-entered credential wasn't actually
+  // saved to disk.
+  | { type: "credential_persist_failed"; message: string };
 
 export type MessageDelta =
   | { type: "text_start"; contentIndex: number }

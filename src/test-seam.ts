@@ -5,10 +5,16 @@
 //
 // The Window.__pidroidTest type is declared in src/types/global.d.ts and
 // picked up automatically by TypeScript; no runtime import needed.
+//
+// fireCredentialPersistFailed is a stub here; App.tsx overwrites it once the
+// PiRpcClient is created so E2E tests can simulate worker events.
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 
 window.__pidroidTest = {
   setCredential,
   getCredential,
   removeCredential,
+  fireCredentialPersistFailed: (_message: string) => {
+    console.warn("[test-seam] fireCredentialPersistFailed called before client was ready");
+  },
 };

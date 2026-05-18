@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChatView } from "./ui/ChatView";
+import { CredentialFailureBanner } from "./ui/CredentialFailureBanner";
 import { DiagnosticsView } from "./ui/DiagnosticsView";
 import { ExtensionUIHost } from "./ui/ExtensionUIHost";
 import { SessionsView } from "./ui/SessionsView";
@@ -30,7 +31,14 @@ export function App() {
       // worker's onmessage. The host uses addEventListener and routes only
       // __tauri-tagged messages, so it coexists with the Pi RPC channel.
       attachWorkerTauriHost(worker);
-      setClient(new PiRpcClient(worker as unknown as never));
+      const rpcClient = new PiRpcClient(worker as unknown as never);
+      // Expose client event dispatcher for E2E tests.
+      if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
+        window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {
+          rpcClient._dispatchEventForTesting({ type: "credential_persist_failed", message });
+        };
+      }
+      setClient(rpcClient);
     })();
     return () => {
       cancelled = true;
@@ -42,6 +50,7 @@ export function App() {
 
   return (
     <div className="app">
+      <CredentialFailureBanner client={client} />
       <nav className="tab-bar">
         <button
           className={tab === "chat" ? "tab active" : "tab"}

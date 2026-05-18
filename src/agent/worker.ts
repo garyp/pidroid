@@ -57,7 +57,7 @@ import type {
   CreateAgentSessionRuntimeFactory,
   AgentSessionServices,
 } from "@earendil-works/pi-coding-agent";
-import { createPiRpcServer } from "./pi-rpc-server";
+import { createPiRpcServer, notifyCredentialPersistFailed } from "./pi-rpc-server";
 import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
@@ -165,8 +165,7 @@ async function init(): Promise<void> {
   const authStorage = await createStrongholdAuthStorage({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
-      // TODO(Task 11): forward Stronghold persist failures to the UI as a Pi RPC event
-      //                so the user can be told their credentials weren't saved.
+      if (server) notifyCredentialPersistFailed(server, err);
     },
   });
 
