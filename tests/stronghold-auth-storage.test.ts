@@ -7,11 +7,15 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 type Bytes = number[];
 class FakeStore {
   data = new Map<string, Bytes>();
+  shouldFailOnInsertOf: string | null = null;
   async get(key: string): Promise<Uint8Array | null> {
     const v = this.data.get(key);
     return v ? new Uint8Array(v) : null;
   }
   async insert(key: string, value: Bytes): Promise<void> {
+    if (this.shouldFailOnInsertOf === key) {
+      throw new Error(`forced failure on ${key}`);
+    }
     this.data.set(key, value);
   }
   async remove(key: string): Promise<void> {
@@ -76,6 +80,7 @@ import type { AuthCredential } from "@earendil-works/pi-coding-agent";
 
 beforeEach(() => {
   fakeStore.data.clear();
+  fakeStore.shouldFailOnInsertOf = null;
   fakeStronghold.save.mockClear();
 });
 
@@ -169,6 +174,40 @@ describe("createStrongholdAuthStorage", () => {
     const authStorage2 = await createStrongholdAuthStorage();
     expect(authStorage2.get("anthropic")).toEqual(cred);
     expect(authStorage2.list()).toContain("anthropic");
+  });
+
+  // T10: back-to-back sync writes preserve both
+  it("persists both credentials when two sync set() calls happen back-to-back", async () => {
+    const authStorage = await createStrongholdAuthStorage();
+    authStorage.set("anthropic", { type: "api_key", key: "first" });
+    authStorage.set("openai", { type: "api_key", key: "second" });
+    await flushMicrotasks();
+    const blob = readStoredBlob() as Record<string, { type: string; key: string }>;
+    expect(blob.anthropic).toEqual({ type: "api_key", key: "first" });
+    expect(blob.openai).toEqual({ type: "api_key", key: "second" });
+  });
+
+  // T11: persist failure invokes onPersistError
+  it("invokes onPersistError when Stronghold rejects the write", async () => {
+    const errors: unknown[] = [];
+    const authStorage = await createStrongholdAuthStorage({
+      onPersistError: (err) => errors.push(err),
+    });
+    fakeStore.shouldFailOnInsertOf = "credentials/auth-storage/json-blob";
+    authStorage.set("anthropic", { type: "api_key", key: "x" });
+    await flushMicrotasks();
+    expect(errors.length).toBe(1);
+    expect(String(errors[0])).toMatch(/forced failure/);
+  });
+
+  // T12: malformed JSON on load throws
+  it("throws on malformed Stronghold JSON at load time", async () => {
+    // Pre-populate Stronghold with bad JSON
+    fakeStore.data.set(
+      "credentials/auth-storage/json-blob",
+      Array.from(new TextEncoder().encode("{ not valid json")),
+    );
+    await expect(createStrongholdAuthStorage()).rejects.toThrow(/malformed AuthStorage JSON/);
   });
 });
 

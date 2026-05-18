@@ -51,11 +51,20 @@ type LockFnAsync<T> = (current: string | undefined) => Promise<LockResult<T>>;
  *
  * The `initialJson` constructor argument seeds the in-memory cache with
  * existing Stronghold data without triggering a write-back.
+ *
+ * All persist calls — both from the synchronous `withLock` path and the async
+ * `withLockAsync` path — are serialized through `persistChain` so that
+ * back-to-back writes always land in submission order, and the async caller
+ * correctly awaits its own write before returning.
  */
 class StrongholdAuthStorageBackend implements AuthStorageBackend {
   private value: string | undefined;
+  private persistChain: Promise<void> = Promise.resolve();
 
-  constructor(initialJson?: string) {
+  constructor(
+    initialJson: string | undefined,
+    private readonly onPersistError?: (err: unknown) => void,
+  ) {
     this.value = initialJson;
   }
 
@@ -63,6 +72,7 @@ class StrongholdAuthStorageBackend implements AuthStorageBackend {
     const { result, next } = fn(this.value);
     if (next !== undefined) {
       this.value = next;
+      // Fire-and-forget: caller can't await, but the chain ensures ordering.
       this.schedulePersist(next);
     }
     return result;
@@ -72,16 +82,30 @@ class StrongholdAuthStorageBackend implements AuthStorageBackend {
     const { result, next } = await fn(this.value);
     if (next !== undefined) {
       this.value = next;
-      await setCredential(STRONGHOLD_KEY, next);
+      // Route through the same chain so sync and async writes are ordered,
+      // and await so the caller knows the write completed (or failed).
+      await this.schedulePersist(next);
     }
     return result;
   }
 
-  /** Persist the current JSON blob to Stronghold in the background. */
-  private schedulePersist(json: string): void {
-    setCredential(STRONGHOLD_KEY, json).catch((err: unknown) => {
-      console.error("[StrongholdAuthStorageBackend] failed to persist to Stronghold:", err);
-    });
+  /**
+   * Enqueue a Stronghold write onto the serial persist chain and return the
+   * chain promise. Sync callers ignore the return value; async callers await it.
+   *
+   * On failure: logs the error, invokes `onPersistError` if provided, and
+   * swallows the rejection so subsequent writes are not blocked.
+   */
+  private schedulePersist(json: string): Promise<void> {
+    this.persistChain = this.persistChain
+      .then(() => setCredential(STRONGHOLD_KEY, json))
+      .catch((err: unknown) => {
+        console.error("[StrongholdAuthStorageBackend] failed to persist to Stronghold:", err);
+        try {
+          this.onPersistError?.(err);
+        } catch {}
+      });
+    return this.persistChain;
   }
 }
 
@@ -91,13 +115,44 @@ class StrongholdAuthStorageBackend implements AuthStorageBackend {
  * Loads any previously persisted credentials from Stronghold before returning,
  * so the returned AuthStorage is immediately populated with stored credentials.
  *
+ * @param options.onPersistError - Optional callback invoked when a Stronghold
+ *   write fails. Use this to surface a UI toast or prompt the user to restart.
+ *   The in-memory cache will report the write as successful, but the disk blob
+ *   has not been updated — informing the user allows them to take action before
+ *   the stale-on-disk state causes credential loss on next restart.
+ *
+ * @throws If Stronghold contains data at the auth-storage key that is not
+ *   valid JSON. This prevents silently handing malformed data to AuthStorage,
+ *   which would set loadError=true and disable all subsequent writes.
+ *   Use `clearStrongholdAuthStorage()` to reset a corrupted vault entry.
+ *
  * Usage:
- *   const authStorage = await createStrongholdAuthStorage();
+ *   const authStorage = await createStrongholdAuthStorage({
+ *     onPersistError: (err) => showToast("Failed to save credentials"),
+ *   });
  *   await createAgentSessionFromServices({ authStorage, ... });
  */
-export async function createStrongholdAuthStorage(): Promise<AuthStorage> {
+export async function createStrongholdAuthStorage(
+  options?: { onPersistError?: (err: unknown) => void },
+): Promise<AuthStorage> {
   const existingJson = await getCredential(STRONGHOLD_KEY);
-  const backend = new StrongholdAuthStorageBackend(existingJson ?? undefined);
+  if (existingJson != null) {
+    // Validate format before handing to AuthStorage — if malformed, upstream's
+    // reload() will set loadError=true and silently disable all writes.
+    try {
+      JSON.parse(existingJson);
+    } catch (err) {
+      throw new Error(
+        `Stronghold contains malformed AuthStorage JSON at "${STRONGHOLD_KEY}". ` +
+          `Use clearStrongholdAuthStorage() to reset.`,
+        { cause: err as Error },
+      );
+    }
+  }
+  const backend = new StrongholdAuthStorageBackend(
+    existingJson ?? undefined,
+    options?.onPersistError,
+  );
   return AuthStorage.fromStorage(backend);
 }
 
