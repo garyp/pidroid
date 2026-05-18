@@ -11,17 +11,22 @@ PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https
 - `npm test` — vitest, `tests/**/*.test.ts`, node env (default suite; keep green)
 - `npx vitest run tests/<name>.test.ts` — single file
 - `npx vitest -t "<pattern>"` — single test by name
-- `npm run test:e2e` — Playwright; spawns Vite with `PIDROID_E2E=1` (only Tauri IPC is mocked; real React/RPC/worker/OPFS stack)
+- `npm run test:e2e` — Playwright; spawns Vite with `PIDROID_MOCK_LLM=1` + `PIDROID_TEST_SEAM=1` (only Tauri IPC is mocked; real React/RPC/worker/OPFS stack)
 - `npm run test:android` — builds + installs debug APK on an already-running emulator, then runs `tests/android/**/*.spec.ts` against it
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
 - `npm run android:dev` / `android:build` — Android (Java 21 wired via the npm script; do not override)
-- `npm run build` — `tsc -b && vite build`
+- `npm run build` — `tsc --noEmit && vite build` (type-checks only; no `.js` files emitted)
 - `cargo test` / `cargo check` — from `src-tauri/`
 
 ## Critical gotchas (read these before editing)
 
-**Compiled JS artifacts shadow TS sources.** `tsc -b` drops `.js` files next to every `.ts` (gitignored but they persist). Vite's `resolve.extensions` is pinned to try `.ts/.tsx` first; vitest matches `*.test.ts` and Playwright matches `*.spec.ts` precisely for this reason. **Never edit, run, or commit the `.js` files** — edit the `.ts` and let the next build regenerate. If a test runs twice, check for a stale `.js` twin.
+**Test seam flags.**
+- `PIDROID_MOCK_LLM=1` — swaps the worker's `./llm-fetch` import for `src/stubs/llm-fetch-mock.ts` (canned SSE responses; no real LLM calls).
+- `PIDROID_TEST_SEAM=1` — exposes `window.__pidroidTest` (set/get/removeCredential and similar helpers) so browser/emulator tests can drive auth state without a UI.
+Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`tests/android/global-setup.ts`) set these flags.
+
+**Compiled JS artifacts (manual `tsc -b` runs).** `npm run build` uses `tsc --noEmit` so no `.js` files are emitted. If you run `tsc -b` directly it _will_ drop `.js` files next to `.ts` sources (gitignored but persistent). Vite and vitest both prefer `.ts/.tsx`; Playwright matches `*.spec.ts`. If a test appears to run twice, check for a stale `.js` twin left by a manual `tsc -b`.
 
 **Worker import order matters.** `src/agent/worker.ts` imports `../stubs/process-shim`, then `./worker-tauri-proxy`, then sets `globalThis.fetch = llmFetch` before any other import. These run before `@tauri-apps/api` or `pi-coding-agent` evaluate. Do not reorder.
 
@@ -31,7 +36,6 @@ PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https
 
 **OPFS sync-handle priming.** `src/stubs/node-fs.ts` is OPFS-backed. Sync writes only work if a sync handle for the path is in the pool. Contract: `await initOPFSStub()` once at worker boot, then `await primeSyncHandle(pathParts)` **before** SessionManager creates a new file. Forgetting this throws "OPFS handle not primed."
 
-**`PIDROID_E2E=1` test seam.** Trips a `resolveId` plugin in `vite.config.ts` that swaps the worker's relative `./llm-fetch` import for `src/stubs/llm-fetch-mock.ts` (canned SSE). Also exposed at `import.meta.env.PIDROID_E2E`. Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`tests/android/global-setup.ts`) set this.
 
 ## Architecture
 

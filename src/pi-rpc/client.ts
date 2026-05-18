@@ -51,6 +51,11 @@ export class PiRpcClient {
     // Reset ready state — the new worker hasn't emitted worker_ready yet.
     // postCommand will queue commands until the handshake completes.
     this.workerReady = false;
+    // TODO(reconnect): in-flight `this.pending` entries from the old worker
+    // will never be resolved — the new worker has a fresh session and won't
+    // reply with those IDs. When reconnect becomes a real feature, decide
+    // whether to reject them immediately or re-issue them onto outboundQueue
+    // (depends on whether the new worker continues the same session).
     port.onmessage = ({ data }) => this.onMessage(data as PiRpcWireMessage);
   }
 
