@@ -186,6 +186,11 @@ async function init(): Promise<void> {
     };
   };
 
+  // TODO: pre-prime the initial session file's OPFS sync handle. The factory's
+  // setup callback runs only on new_session/switch_session/fork. The boot session
+  // relies on JSONL writes being deferred until first prompt(), at which point
+  // the file is created lazily; if that assumption changes in pi-coding-agent,
+  // the first sync write could fail with "OPFS handle not primed".
   const sessionManager = SessionManager.create(VIRTUAL_CWD);
   const runtime = await createAgentSessionRuntime(factory, {
     cwd: VIRTUAL_CWD,
@@ -207,6 +212,9 @@ async function init(): Promise<void> {
 
   // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
   // files. Path scheme follows session-manager.js:213 (getDefaultSessionDir).
+  // TODO: the prune sweep races against UI-initiated list_sessions calls.
+  // Worst case: a fast first list_sessions returns a stale entry that is
+  // then pruned. No data loss; just a momentary phantom row.
   try {
     const liveSessions = await SessionManager.list(VIRTUAL_CWD);
     const liveFiles = new Set(liveSessions.map((s) => s.path.replace(/^\/+/, "")));

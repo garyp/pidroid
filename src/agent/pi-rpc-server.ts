@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
@@ -425,8 +426,57 @@ function createRuntimeServer(
         return ackResult(currentSession.messages);
 
       case "export_session_jsonl": {
-        const opfsPath = currentSession.exportToJsonl(command.outputPath);
-        return ackResult(opfsPath);
+        // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
+        // then calls fs_copy_in to materialize the bytes into the Tauri-sandboxed
+        // app_data_dir/exports/ where users (and adb pull) can reach them.
+        // OPFS is invisible to external tools, so this two-step is required.
+
+        const sessionId = currentSession.sessionId ?? "unknown";
+        const timestamp = Date.now();
+
+        // Use a transient OPFS path for the exportToJsonl call; the caller's
+        // outputPath (if any) is treated as the host-side destination.
+        const opfsIntermediatePath = `/tmp/export-${sessionId}-${timestamp}.jsonl`;
+
+        // Write the JSONL into OPFS via the upstream export call.
+        currentSession.exportToJsonl(opfsIntermediatePath);
+
+        // Read the bytes from OPFS using the node:fs stub.
+        const { readFileSync, unlinkSync } = await import("../stubs/node-fs");
+
+        // Prime the OPFS sync handle before reading, since the intermediate path
+        // may not have been visited by the handle pool yet.
+        const { primeSyncHandle } = await import("../stubs/node-fs");
+        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
+
+        const content = readFileSync(opfsIntermediatePath);
+
+        // Encode to base64 for the fs_copy_in Tauri command.
+        // content may be a Buffer (default, no encoding arg) or string.
+        // We always pass no encoding so we get raw bytes.
+        const bytes: Uint8Array =
+          content instanceof Uint8Array
+            ? content
+            : new TextEncoder().encode(content as string);
+
+        function toBase64(b: Uint8Array): string {
+          let binary = "";
+          const len = b.byteLength;
+          for (let i = 0; i < len; i++) binary += String.fromCharCode(b[i]!);
+          return btoa(binary);
+        }
+        const contentBase64 = toBase64(bytes);
+
+        // Determine the host-relative destination under app_data_dir/exports/.
+        const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;
+
+        // Materialize the bytes into the Tauri-sandboxed app_data_dir.
+        await invoke("fs_copy_in", { path: hostPath, contentBase64 });
+
+        // Clean up the OPFS intermediate to avoid storage accumulation.
+        try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
+
+        return ackResult(hostPath);
       }
 
       case "export_html":

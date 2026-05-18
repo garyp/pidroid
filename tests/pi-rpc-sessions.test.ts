@@ -18,7 +18,17 @@ vi.mock("../src/stubs/node-fs", () => ({
   existsSync: vi.fn().mockReturnValue(false),
   statSync: vi.fn(),
   unlinkSync: vi.fn(),
+  // readFileSync returns a Buffer-like Uint8Array by default (no encoding arg)
+  readFileSync: vi.fn().mockReturnValue(new Uint8Array([72, 101, 108, 108, 111])), // "Hello"
+  primeSyncHandle: vi.fn().mockResolvedValue(undefined),
   initOPFSStub: vi.fn(),
+}));
+
+// ---------------------------------------------------------------------------
+// @tauri-apps/api/core mock — invoke needs to be mockable per test
+// ---------------------------------------------------------------------------
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(undefined),
 }));
 
 // ---------------------------------------------------------------------------
@@ -353,5 +363,89 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(resp).toBeDefined();
     expect(resp!.success).toBe(false);
     expect(resp!.error).toMatch(/Cannot delete the active session/);
+  });
+
+  it("export_session_jsonl calls fs_copy_in via invoke and returns the host path", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+    mockInvoke.mockResolvedValue(undefined);
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.sendWithResult({ type: "export_session_jsonl" } as any);
+
+    // Should have called fs_copy_in with a path under exports/
+    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
+    expect(fsCopyInCall).toBeDefined();
+    const fsCopyInArgs = fsCopyInCall![1] as { path: string; contentBase64: string };
+    expect(fsCopyInArgs.path).toMatch(/^exports\//);
+    expect(fsCopyInArgs.path).toMatch(/\.jsonl$/);
+    expect(fsCopyInArgs.contentBase64).toBeTruthy();
+
+    // The returned host path should match what was passed to fs_copy_in
+    expect(result).toBe(fsCopyInArgs.path);
+  });
+
+  it("export_session_jsonl returns the caller-supplied outputPath as the host destination", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+    mockInvoke.mockResolvedValue(undefined);
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.sendWithResult({
+      type: "export_session_jsonl",
+      outputPath: "exports/custom-name.jsonl",
+    } as any);
+
+    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
+    expect(fsCopyInCall).toBeDefined();
+    const fsCopyInArgs = fsCopyInCall![1] as { path: string; contentBase64: string };
+    expect(fsCopyInArgs.path).toBe("exports/custom-name.jsonl");
+    expect(result).toBe("exports/custom-name.jsonl");
+  });
+
+  it("export_session_jsonl propagates errors and does not call fs_copy_in when the upstream export fails", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+    mockInvoke.mockResolvedValue(undefined);
+
+    // Make the upstream exportToJsonl throw
+    session.exportToJsonl = vi.fn().mockImplementation(() => {
+      throw new Error("OPFS write failed");
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const received: PiRpcResponse[] = [];
+    port1.onmessage = ({ data }) => received.push(data as PiRpcResponse);
+
+    port1.postMessage({ id: "cmd-export-fail", type: "export_session_jsonl" });
+
+    await new Promise<void>((resolve) => {
+      const interval = setInterval(() => {
+        if (received.length > 0) { clearInterval(interval); resolve(); }
+      }, 10);
+    });
+
+    const resp = received.find((r) => r.id === "cmd-export-fail");
+    expect(resp).toBeDefined();
+    expect(resp!.success).toBe(false);
+    expect(resp!.error).toMatch(/OPFS write failed/);
+
+    // fs_copy_in must not have been called
+    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
+    expect(fsCopyInCall).toBeUndefined();
   });
 });
