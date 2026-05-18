@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover lets us extend visually under the system bars; the
+         CSS below uses env(safe-area-inset-*) to keep interactive content
+         clear of the status/nav bars on Android edge-to-edge mode. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>PiDroid</title>
   </head>
 

@@ -1,0 +1,227 @@
+// Android emulator harness.
+//
+// What it does:
+//   - Confirms an emulator/device is connected via `adb`.
+//   - Installs an APK and starts the app's main activity.
+//   - Forwards the WebView's CDP socket to a localhost port.
+//   - Exposes evaluate / tap / screenshot helpers so specs read like
+//     ordinary high-level UI tests.
+//
+// What it deliberately does NOT do:
+//   - Boot the emulator. We assume an emulator is already running
+//     (`emulator -avd Pixel_8`); CI uses reactivecircus/android-emulator-runner
+//     to provide one. Tests fail fast if no device is attached.
+//   - Build the APK. The caller passes the APK path; the npm script
+//     `test:android` builds first.
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import WebSocket from "ws";
+
+const exec = promisify(execFile);
+
+const PACKAGE = "app.pidroid";
+const ACTIVITY = "app.pidroid.MainActivity";
+
+function adbBin(): string {
+  const fromEnv = process.env.ADB;
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const fromSdk = resolve(
+    process.env.ANDROID_HOME ?? `${process.env.HOME}/Android/Sdk`,
+    "platform-tools/adb",
+  );
+  if (existsSync(fromSdk)) return fromSdk;
+  // Fall back to PATH lookup.
+  return "adb";
+}
+
+const adbPath = adbBin();
+async function adb(...args: string[]): Promise<string> {
+  const { stdout } = await exec(adbPath, args, { maxBuffer: 32 * 1024 * 1024 });
+  return stdout;
+}
+
+export async function listDevices(): Promise<string[]> {
+  const out = await adb("devices");
+  return out
+    .split("\n")
+    .slice(1)
+    .map((l) => l.split("\t")[0]?.trim())
+    .filter((s): s is string => !!s && s !== "");
+}
+
+export async function installApk(apkPath: string): Promise<void> {
+  if (!existsSync(apkPath)) throw new Error(`APK not found at ${apkPath}`);
+  // Reinstall (-r) and downgrade-allowed (-d) so test-runs don't fail on
+  // version-code drift.
+  await adb("install", "-r", "-d", apkPath);
+}
+
+export async function clearAppData(): Promise<void> {
+  await adb("shell", "pm", "clear", PACKAGE);
+}
+
+export async function startApp(): Promise<void> {
+  await adb("shell", "am", "start", "-n", `${PACKAGE}/${ACTIVITY}`);
+}
+
+export async function forceStopApp(): Promise<void> {
+  await adb("shell", "am", "force-stop", PACKAGE);
+}
+
+export async function clearLogcat(): Promise<void> {
+  await adb("logcat", "-c");
+}
+
+export async function dumpLogcat(): Promise<string> {
+  return adb("logcat", "-d");
+}
+
+/** Pull the WebView CDP unix socket, forward to localhost, return port. */
+export async function forwardWebViewCdp(): Promise<number> {
+  // /proc/net/unix lists all listening unix sockets; the WebView's is named
+  // like @webview_devtools_remote_<pid>.
+  const unixList = await adb("shell", "cat", "/proc/net/unix");
+  const match = unixList.match(/@(webview_devtools_remote_\d+)/);
+  if (!match) {
+    throw new Error("WebView devtools socket not found — is the app launched?");
+  }
+  const socketName = match[1]!;
+  // Pick an ephemeral local port to avoid clashes when multiple tests run.
+  const port = 9000 + Math.floor(Math.random() * 1000);
+  await adb("forward", `tcp:${port}`, `localabstract:${socketName}`);
+  return port;
+}
+
+export interface CdpTarget {
+  id: string;
+  type: "page" | "worker";
+  title: string;
+  url: string;
+  webSocketDebuggerUrl: string;
+}
+
+export async function listCdpTargets(port: number): Promise<CdpTarget[]> {
+  const res = await fetch(`http://localhost:${port}/json/list`);
+  return (await res.json()) as CdpTarget[];
+}
+
+/**
+ * Open a CDP WebSocket session and let the caller issue multiple methods
+ * sharing state (e.g. Runtime.enable before Runtime.evaluate). Closes
+ * the socket when the caller's function returns.
+ */
+export async function withCdpSession<T>(
+  target: CdpTarget,
+  fn: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    const pending = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void }
+    >();
+    let nextId = 1;
+    const call = (method: string, params?: Record<string, unknown>): Promise<unknown> =>
+      new Promise((res, rej) => {
+        const id = nextId++;
+        pending.set(id, { resolve: res, reject: rej });
+        ws.send(JSON.stringify({ id, method, params: params ?? {} }));
+      });
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as {
+        id?: number;
+        result?: unknown;
+        error?: { message: string };
+      };
+      if (msg.id == null) return;
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.error) entry.reject(new Error(msg.error.message));
+      else entry.resolve(msg.result);
+    });
+    ws.on("open", () => {
+      fn(call).then(
+        (v) => {
+          ws.close();
+          resolve(v);
+        },
+        (e) => {
+          ws.close();
+          reject(e);
+        },
+      );
+    });
+    ws.on("error", reject);
+  });
+}
+
+/** Evaluate JS in either the page (main thread) or worker target. */
+export async function evaluateInTarget(
+  port: number,
+  targetType: "page" | "worker",
+  expression: string,
+): Promise<unknown> {
+  const targets = await listCdpTargets(port);
+  const target = targets.find((t) => t.type === targetType);
+  if (!target) throw new Error(`No CDP target of type ${targetType}`);
+  return withCdpSession(target, async (call) => {
+    await call("Runtime.enable");
+    const r = (await call("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    })) as { result: { type: string; value?: unknown; description?: string } };
+    if (r.result.type === "undefined") return undefined;
+    return r.result.value ?? r.result.description;
+  });
+}
+
+/** True touchscreen tap via adb (uses device-space coordinates). */
+export async function deviceTap(x: number, y: number): Promise<void> {
+  await adb("shell", "input", "tap", String(x), String(y));
+}
+
+export async function deviceText(text: string): Promise<void> {
+  // `input text` requires spaces escaped as %s.
+  const escaped = text.replace(/ /g, "%s");
+  await adb("shell", "input", "text", escaped);
+}
+
+export async function deviceBack(): Promise<void> {
+  await adb("shell", "input", "keyevent", "KEYCODE_BACK");
+}
+
+export async function screenshot(toPath: string): Promise<void> {
+  const { stdout } = await exec(adbPath, ["exec-out", "screencap", "-p"], {
+    encoding: "buffer" as never,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  await writeFile(toPath, stdout as unknown as Buffer);
+}
+
+/** Wait until `condition(port)` resolves truthy or until ms elapse. */
+export async function waitFor<T>(
+  port: number,
+  condition: (port: number) => Promise<T | undefined>,
+  options?: { timeoutMs?: number; pollMs?: number; label?: string },
+): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const pollMs = options?.pollMs ?? 250;
+  const label = options?.label ?? "condition";
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const v = await condition(port);
+      if (v) return v;
+    } catch {
+      // ignore transient errors
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  throw new Error(`waitFor(${label}) timed out after ${timeoutMs}ms`);
+}

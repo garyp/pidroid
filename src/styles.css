@@ -32,9 +32,19 @@ html, body, #root {
 .app {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  /* Use 100dvh so the viewport tracks Android's dynamic system-bar visibility
+     (status bar + gesture bar). 100vh on Chromium-Android freezes at the
+     fullscreen-mode height which leaves a gap when bars reappear. */
+  height: 100dvh;
   max-width: 800px;
   margin: 0 auto;
+  /* Respect Android's edge-to-edge insets so content doesn't sit under the
+     status bar (top) or gesture-nav handle (bottom). The values resolve to 0
+     on platforms that don't expose insets (desktop, browser dev). */
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 .chat {

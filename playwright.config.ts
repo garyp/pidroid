@@ -10,6 +10,9 @@ const PORT = Number(process.env.PIDROID_E2E_PORT ?? 5180);
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  // Pin to .spec.ts only — `tsc -b` may emit gitignored .js artifacts next
+  // to the sources, and without this they'd run as duplicate suites.
+  testMatch: /.*\.spec\.ts$/,
   fullyParallel: false, // OPFS quotas are per-origin; serialize for determinism
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

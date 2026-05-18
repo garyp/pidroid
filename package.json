@@ -13,7 +13,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui"
+    "test:e2e:ui": "playwright test --ui",
+    "test:android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 PIDROID_E2E=1 tauri android build --debug --target x86_64",
+    "test:android:install": "adb install -r -d src-tauri/gen/android/app/build/outputs/apk/x86_64/debug/app-x86_64-debug.apk",
+    "test:android": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "0.74.0",
