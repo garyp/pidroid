@@ -7,9 +7,10 @@ import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 // Test seam — dead-code-eliminated in production builds (PIDROID_TEST_SEAM
-// is unset). The separate module keeps this file free of auth imports that
-// only exist for testing purposes.
-if (import.meta.env.MODE !== "production" && import.meta.env.PIDROID_TEST_SEAM === "1") {
+// is unset in production; bundled APKs set it at build time via the
+// test:android:build env). The separate module keeps auth imports out of
+// the non-test bundle.
+if (import.meta.env.PIDROID_TEST_SEAM === "1") {
   await import("./test-seam");
 }
 

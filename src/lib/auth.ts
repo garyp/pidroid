@@ -10,7 +10,9 @@ const INDEX_KEY = "__provider_index__";
 
 // Single-flight Promise cache — concurrent callers share the same init
 // Promise so only one Stronghold.load() + loadClient/createClient sequence
-// ever runs. Pattern mirrors persistChain in stronghold-auth-storage.ts.
+// ever runs. Cleared on rejection so a transient failure (vault lock race,
+// cold-start timing, etc.) doesn't poison the cache forever; the next
+// caller will retry from scratch.
 let openStorePromise: Promise<{ stronghold: Stronghold; store: Store }> | null = null;
 
 async function vaultPath(): Promise<string> {
@@ -20,7 +22,7 @@ async function vaultPath(): Promise<string> {
 
 async function openStore(): Promise<{ stronghold: Stronghold; store: Store }> {
   if (!openStorePromise) {
-    openStorePromise = (async () => {
+    const p = (async () => {
       const stronghold = await Stronghold.load(await vaultPath(), VAULT_PASSWORD);
       let client: Client;
       try {
@@ -30,6 +32,10 @@ async function openStore(): Promise<{ stronghold: Stronghold; store: Store }> {
       }
       return { stronghold, store: client.getStore() };
     })();
+    p.catch(() => {
+      if (openStorePromise === p) openStorePromise = null;
+    });
+    openStorePromise = p;
   }
   return openStorePromise;
 }
