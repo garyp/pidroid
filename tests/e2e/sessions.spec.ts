@@ -15,12 +15,7 @@ test.describe("sessions", () => {
     await expect(page.locator(".chat-header, header").first()).toContainText(/untitled/i);
   });
 
-  // TODO: pi-coding-agent's SessionManager.persist() only flushes on assistant
-  // message arrival, AND our OPFS shadow tree updates aren't observable from
-  // SessionManager.list() in this configuration. The round-trip ITSELF works
-  // (chat.spec.ts proves the streaming pipeline).
-  // Likely: SessionsView's listSessions race window. Investigate before un-skipping.
-  test.skip("after sending a prompt, the session shows up in the Sessions list", async ({ page }) => {
+  test("after sending a prompt, the session shows up in the Sessions list", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 

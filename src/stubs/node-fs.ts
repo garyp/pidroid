@@ -54,7 +54,25 @@ type ShadowEntry =
   | { kind: "file"; size: number; mtimeMs: number }
   | { kind: "dir"; children: Map<string, ShadowEntry>; mtimeMs: number };
 
-const shadowRoot: ShadowEntry = { kind: "dir", children: new Map(), mtimeMs: Date.now() };
+// Store the shadow root on globalThis so that all module instances (the live
+// source file AND any Vite-pre-bundled copies inlined into vendor chunks) share
+// the same tree.  Without this, Vite's dep-optimisation bundles our stubs into
+// @earendil-works_pi-coding-agent and creates a second shadowRoot that never
+// receives the mkdirSync / appendFileSync calls made by SessionManager, making
+// SessionManager.list() always return [].
+const _SHADOW_ROOT_KEY = "__pidroid_opfs_shadow_root__";
+type GlobalWithShadow = typeof globalThis & { [_SHADOW_ROOT_KEY]?: ShadowEntry };
+if (!(globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY]) {
+  (globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY] = {
+    kind: "dir",
+    children: new Map(),
+    mtimeMs: Date.now(),
+  };
+}
+const shadowRoot = (globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY] as ShadowEntry & {
+  kind: "dir";
+  children: Map<string, ShadowEntry>;
+};
 
 function shadowLookup(parts: string[]): ShadowEntry | undefined {
   let node: ShadowEntry = shadowRoot;

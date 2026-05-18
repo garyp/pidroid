@@ -56,7 +56,23 @@ async function _resolveFile(
 // TODO: consider LRU eviction if pool grows beyond a reasonable size. Acceptable
 // today because each session uses a small fixed set of files (one handle per
 // session JSONL file, ~handful per running session).
-const _syncHandlePool: Map<string, FileSystemSyncAccessHandle> = new Map();
+//
+// Store on globalThis so that Vite's dep-optimiser (which inlines this module
+// into the @earendil-works/pi-coding-agent pre-bundle) and the live source
+// copy share the same handle pool.  Without this, primeSyncHandle() primes the
+// live pool while appendFileSync/readFileSync look up the pre-bundled pool and
+// find nothing, silently failing every OPFS write.
+const _POOL_KEY = "__pidroid_opfs_sync_handle_pool__";
+type GlobalWithPool = typeof globalThis & {
+  [_POOL_KEY]?: Map<string, FileSystemSyncAccessHandle>;
+};
+if (!(globalThis as GlobalWithPool)[_POOL_KEY]) {
+  (globalThis as GlobalWithPool)[_POOL_KEY] = new Map<string, FileSystemSyncAccessHandle>();
+}
+const _syncHandlePool = (globalThis as GlobalWithPool)[_POOL_KEY] as Map<
+  string,
+  FileSystemSyncAccessHandle
+>;
 
 async function _getSyncHandle(parts: string[]): Promise<FileSystemSyncAccessHandle> {
   _validateParts(parts);
