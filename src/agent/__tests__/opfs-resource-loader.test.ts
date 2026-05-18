@@ -70,10 +70,6 @@ import { OPFSResourceLoader } from "../opfs-resource-loader";
 describe("OPFSResourceLoader", () => {
   beforeEach(() => {
     resetMemFs();
-    vi.clearAllMocks();
-    // Re-attach implementations after clearAllMocks (vi.clearAllMocks resets call
-    // counts but does NOT clear vi.fn implementations set via the factory form,
-    // so mockFs state is still intact through the factory closure above).
   });
 
   it("returns empty results when no resources are present", () => {
@@ -122,5 +118,23 @@ describe("OPFSResourceLoader", () => {
     expect(result.extensions).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.runtime).toBeDefined();
+  });
+
+  it("loads skills from subdirectories with SKILL.md", () => {
+    memWriteFile(
+      "/resources/skills/my-skill/SKILL.md",
+      "---\nname: my-skill\ndescription: does things\n---\n\nSkill body",
+    );
+    memWriteFile(
+      "/resources/skills/another/SKILL.md",
+      "---\nname: another\ndescription: more things\ndisable-model-invocation: true\n---\n\nAnother body",
+    );
+    const loader = new OPFSResourceLoader("/resources");
+    const { skills } = loader.getSkills();
+    expect(skills).toHaveLength(2);
+    const names = skills.map((s) => s.name).sort();
+    expect(names).toEqual(["another", "my-skill"]);
+    const another = skills.find((s) => s.name === "another");
+    expect(another?.disableModelInvocation).toBe(true);
   });
 });

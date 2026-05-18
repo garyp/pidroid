@@ -31,7 +31,7 @@ import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
 // Extract it from the ResourceLoader interface directly.
 type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
 
-// Frontmatter regex: matches "---\n<key: value lines>\n---\n?" at the start
+// TODO: handle CRLF line endings; currently \r\n files fall through as no-frontmatter.
 const FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?/;
 
 /**
