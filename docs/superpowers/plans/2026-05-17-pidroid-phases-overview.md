@@ -23,7 +23,9 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 | Phase 2: Real LLM + hand-rolled tools | ✅ Done | `v0.2.0-phase2` |
 | Phase 2.5: Replace tools with pi-coding-agent | 🔧 Planned | — |
 | Phase 3: Security + bash | ⏳ Pending | — |
-| Phase 4: Sessions + extensions | ⏳ Pending | — |
+| Phase 4a: Sessions (OPFS + runtime) | ✅ Done | — |
+| Phase 4b: Sessions polish (settings/banner/loader/scrub) | ✅ Done | — |
+| Phase 4c–z: Extensions + full §7 surface | ⏳ Pending | — |
 | Phase 5: Full UI | ⏳ Pending | — |
 | Phase 6: Mobile polish + iOS | ⏳ Pending | — |
 
@@ -139,6 +141,12 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 ---
 
 ## Phase 4: Sessions + Extensions
+
+> **Phase 4a (✅ Done — 2026-05-17):** `AgentSessionRuntime` + OPFS session JSONL persistence, full session/queue/retry/model Pi RPC surface, ModelRegistry, initial SessionManager boot, OPFS pruning sweep, Android + E2E test coverage. Plan: `2026-05-17-pidroid-phase-4a-sessions.md`.
+>
+> **Phase 4b (✅ Done — 2026-05-18):** Sessions polish — `OPFSSettingsStorage` (persistent SettingsManager), `OPFSResourceLoader` (replaces NullResourceLoader), `credential_persist_failed` Pi RPC event + `CredentialFailureBanner` UI, `scrubDelta` assistant credential scrubbing, `get_current_settings` RPC command, SettingsView model/thinking-level persistence. Plan: `2026-05-18-phase-4b-sessions-polish.md`.
+>
+> **Phase 4c+:** Extensions + full §7 surface — see below.
 
 **Prerequisites:** Phase 3 complete (Stronghold in place, approval_policy enforced, permission-gate loaded, extension_ui_request/response plumbing in place)
 
