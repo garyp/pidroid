@@ -12,9 +12,10 @@ interface SettingsStorage {
 
 // Map each scope to a stable file path inside OPFS. The containing directory
 // ("settings") must also be primed at worker boot before first use.
-const SCOPE_TO_PATH: Record<SettingsScope, readonly string[]> = {
+// Only "global" is in use; "project" scope is not surfaced in the UI and no
+// prime is allocated for it at worker boot.
+const SCOPE_TO_PATH: Partial<Record<SettingsScope, string[]>> = {
   global: ["settings", "global.json"],
-  project: ["settings", "project.json"],
 };
 
 /**
@@ -31,7 +32,12 @@ export class OPFSSettingsStorage implements SettingsStorage {
     fn: (current: string | undefined) => string | undefined,
   ): void {
     const parts = SCOPE_TO_PATH[scope];
-    const handle = getCachedSyncHandle([...parts]);
+    if (!parts) {
+      throw new Error(
+        `[OPFSSettingsStorage] scope "${scope}" is not configured in SCOPE_TO_PATH.`,
+      );
+    }
+    const handle = getCachedSyncHandle(parts);
     if (!handle) {
       throw new Error(
         `[OPFSSettingsStorage] sync handle not primed for scope "${scope}". ` +

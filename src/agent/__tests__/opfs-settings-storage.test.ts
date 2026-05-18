@@ -42,14 +42,12 @@ function makeFakeSyncHandle(initial: Uint8Array = new Uint8Array()) {
 
 // Per-scope handle storage — reset in beforeEach
 let globalHandle: ReturnType<typeof makeFakeSyncHandle>;
-let projectHandle: ReturnType<typeof makeFakeSyncHandle>;
 
 // Mock opfs-fs-root before importing the module under test
 vi.mock("../opfs-fs-root", () => ({
   getCachedSyncHandle: vi.fn((parts: string[]) => {
     const key = parts.join("/");
     if (key === "settings/global.json") return globalHandle;
-    if (key === "settings/project.json") return projectHandle;
     return undefined;
   }),
   // primeSyncHandle is only used in worker.ts, not in the storage itself
@@ -63,7 +61,6 @@ import { OPFSSettingsStorage } from "../opfs-settings-storage";
 describe("OPFSSettingsStorage", () => {
   beforeEach(() => {
     globalHandle = makeFakeSyncHandle();
-    projectHandle = makeFakeSyncHandle();
   });
 
   it("starts with empty (undefined) state per scope", () => {
@@ -87,21 +84,12 @@ describe("OPFSSettingsStorage", () => {
     expect(read).toBe(JSON.stringify({ defaultModel: "claude" }));
   });
 
-  it("isolates scopes", () => {
+  it("throws for unconfigured scope", () => {
     const storage = new OPFSSettingsStorage();
-    storage.withLock("global", () => "g");
-    storage.withLock("project", () => "p");
-    let g: string | undefined, p: string | undefined;
-    storage.withLock("global", (c: string | undefined) => {
-      g = c;
-      return undefined;
-    });
-    storage.withLock("project", (c: string | undefined) => {
-      p = c;
-      return undefined;
-    });
-    expect(g).toBe("g");
-    expect(p).toBe("p");
+    // "project" scope was removed from SCOPE_TO_PATH (YAGNI — not surfaced in UI)
+    expect(() => storage.withLock("project" as "global", () => undefined)).toThrow(
+      /scope "project" is not configured/,
+    );
   });
 
   it("undefined return leaves prior state intact", () => {

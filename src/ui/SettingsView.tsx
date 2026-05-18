@@ -58,8 +58,8 @@ export function SettingsView({ client }: Props) {
           setThinkingLevel(current.defaultThinkingLevel);
           setOriginalThinkingLevel(current.defaultThinkingLevel);
         }
-      } catch {
-        // Worker may not have settings persisted yet; keep defaults
+      } catch (err) {
+        setStatus(`Failed to load settings: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
     loadSettings();
