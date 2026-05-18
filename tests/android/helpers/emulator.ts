@@ -204,7 +204,24 @@ export async function evaluateInTarget(
       expression,
       returnByValue: true,
       awaitPromise: true,
-    })) as { result: { type: string; value?: unknown; description?: string } };
+    })) as {
+      result: { type: string; value?: unknown; description?: string };
+      exceptionDetails?: {
+        text?: string;
+        exception?: { description?: string; value?: unknown };
+      };
+    };
+    // A thrown promise rejection inside an awaitPromise:true eval surfaces
+    // as exceptionDetails — we want this to bubble up so tests fail loudly
+    // rather than silently asserting on `undefined`.
+    if (r.exceptionDetails) {
+      const desc =
+        r.exceptionDetails.exception?.description ??
+        (r.exceptionDetails.exception?.value as string | undefined) ??
+        r.exceptionDetails.text ??
+        "unknown CDP exception";
+      throw new Error(`evaluateInTarget exception: ${desc}`);
+    }
     if (r.result.type === "undefined") return undefined;
     return r.result.value ?? r.result.description;
   });
