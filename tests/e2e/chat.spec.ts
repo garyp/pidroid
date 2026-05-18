@@ -21,7 +21,7 @@ test.describe("chat", () => {
     await expect(page.locator(".status").first()).toHaveText(/ready/, { timeout: 10_000 });
   });
 
-  test("clearing a stale chat: switching sessions clears the message list", async ({ page }) => {
+  test("switching sessions clears the previous message list", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 

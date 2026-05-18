@@ -21,6 +21,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { POLL_FOR_SESSIONS_RESULT } from "./fixtures/page-scripts";
 
 let cdpPort = 0;
 
@@ -98,43 +99,7 @@ describe("android boot", () => {
     // Direct CDP eval inside the worker target hangs on Chromium — workers
     // start in a waiting-for-debugger state that our shim doesn't unfreeze.
     // Pi RPC round-trip is the stronger test anyway.
-    const result = await evaluateInTarget(
-      cdpPort,
-      "page",
-      `(async () => {
-        // Wait for the React app to mount and expose its client. We don't
-        // export it directly, so reach in via a registered side effect:
-        // the boot session_switched event is captured by every PiRpcClient
-        // subscriber. Trigger list_sessions via a new transient client by
-        // creating a Worker port shim — easiest path is to drive the UI.
-        const findClient = () => {
-          // The simplest way to access the live PiRpcClient is to navigate
-          // to the Sessions tab, which forces a list_sessions call and
-          // updates the DOM with a known empty state.
-          return new Promise((resolve, reject) => {
-            const deadline = Date.now() + 8000;
-            (function poll() {
-              const sessionsBtn = [...document.querySelectorAll('button.tab')]
-                .find(b => b.textContent.trim() === 'Sessions');
-              if (sessionsBtn) { sessionsBtn.click(); return resolve(true); }
-              if (Date.now() > deadline) return reject(new Error('Sessions tab not mounted'));
-              setTimeout(poll, 100);
-            })();
-          });
-        };
-        await findClient();
-        // After clicking Sessions, SessionsView mounts and calls listSessions().
-        // Wait for the "No sessions yet." text to appear or the row count to settle.
-        const deadline = Date.now() + 12000;
-        while (Date.now() < deadline) {
-          const text = document.body.innerText || '';
-          if (text.includes('No sessions yet')) return 'no-sessions';
-          if (document.querySelectorAll('.session-row').length > 0) return 'has-sessions';
-          await new Promise(r => setTimeout(r, 200));
-        }
-        throw new Error('listSessions did not resolve');
-      })()`,
-    );
+    const result = await evaluateInTarget(cdpPort, "page", POLL_FOR_SESSIONS_RESULT);
     expect(result === "no-sessions" || result === "has-sessions").toBe(true);
   });
 

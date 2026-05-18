@@ -27,16 +27,6 @@ export const test = base.extend({
 
 export { expect };
 
-/** Click a tab in the header by visible label. */
-export async function clickTab(page: import("@playwright/test").Page, label: "Chat" | "Sessions" | "Settings" | "Diagnostics"): Promise<void> {
-  await page.getByRole("button", { name: label, exact: true }).first().click();
-  await page.waitForFunction(
-    (l) => document.querySelector("button.tab.active")?.textContent?.trim() === l,
-    label,
-    { timeout: 5_000 },
-  );
-}
-
 /** Wait until the agent worker has logged its Phase 4a boot marker. */
 export async function waitForWorkerBoot(page: import("@playwright/test").Page): Promise<void> {
   await page.waitForFunction(

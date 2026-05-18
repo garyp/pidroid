@@ -24,7 +24,7 @@ export const tauriMockInitScript = `
   if (window.__TAURI_INTERNALS__ && !window.__PIDROID_E2E_TAURI_MOCK__) return;
   window.__PIDROID_E2E_TAURI_MOCK__ = true;
 
-  const callbacks = new Map();
+  const callbacks = new Map(); // leak is bounded by page lifetime; tests reset between specs
   let nextCallbackId = 1;
 
   // ── In-memory backends ──────────────────────────────────────────────
