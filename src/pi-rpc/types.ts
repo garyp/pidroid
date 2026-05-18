@@ -151,6 +151,8 @@ export type PiRpcEvent =
   | { type: "extension_error"; source: string; message: string }
   // Mirrors AgentSessionEvent "session_info_changed"
   | { type: "session_info_changed"; name: string | undefined }
+  // Mirrors AgentSessionEvent "thinking_level_changed"
+  | { type: "thinking_level_changed"; level: ThinkingLevel }
   // RPC-layer addition: emitted when the active session changes (new/switch/fork)
   | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string };
 

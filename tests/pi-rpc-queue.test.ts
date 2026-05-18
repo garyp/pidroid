@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
+import type { PiRpcEvent } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
 
@@ -240,5 +241,77 @@ describe("pi-rpc-server (queue / retry / model commands)", () => {
 
     await client.clone();
     expect(runtime.fork).toHaveBeenCalledWith("entry-leaf-1", { position: "at" });
+  });
+
+  it("translates auto_retry_start and auto_retry_end events", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    let sessionSubscriber: ((event: unknown) => void) | undefined;
+    session.subscribe = vi.fn((cb) => {
+      sessionSubscriber = cb;
+      return () => {};
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    sessionSubscriber!({
+      type: "auto_retry_start",
+      attempt: 1,
+      maxAttempts: 3,
+      delayMs: 500,
+      errorMessage: "overloaded",
+    });
+    sessionSubscriber!({
+      type: "auto_retry_end",
+      success: true,
+      attempt: 1,
+    });
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const start = events.find((e) => e.type === "auto_retry_start") as any;
+    expect(start).toBeDefined();
+    expect(start.attempt).toBe(1);
+    expect(start.maxAttempts).toBe(3);
+    expect(start.delayMs).toBe(500);
+    expect(start.errorMessage).toBe("overloaded");
+
+    const end = events.find((e) => e.type === "auto_retry_end") as any;
+    expect(end).toBeDefined();
+    expect(end.success).toBe(true);
+    expect(end.attempt).toBe(1);
+  });
+
+  it("translates queue_update events", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    let sessionSubscriber: ((event: unknown) => void) | undefined;
+    session.subscribe = vi.fn((cb) => {
+      sessionSubscriber = cb;
+      return () => {};
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    sessionSubscriber!({
+      type: "queue_update",
+      steering: ["steer message a"],
+      followUp: [],
+    });
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const evt = events.find((e) => e.type === "queue_update") as any;
+    expect(evt).toBeDefined();
+    expect(evt.steering).toEqual(["steer message a"]);
+    expect(evt.followUp).toEqual([]);
   });
 });

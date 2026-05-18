@@ -276,6 +276,13 @@ function createRuntimeServer(
         });
         break;
 
+      case "thinking_level_changed":
+        sendEvent(port, {
+          type: "thinking_level_changed",
+          level: event.level,
+        });
+        break;
+
       default:
         break;
     }
@@ -334,17 +341,13 @@ function createRuntimeServer(
 
       // ── Phase 4a: Session lifecycle ────────────────────────────────────────
       case "new_session": {
-        const sessionManager = currentSession.sessionManager;
-        const sessionDir = sessionManager.getSessionDir?.();
-        if (sessionDir) {
-          await options.primeOpfsFile?.(opfsParts(sessionDir));
-        }
-        const result = await runtime.newSession(
-          command.parentSession ? { parentSession: command.parentSession } : undefined,
-        );
-        if (currentSession.sessionFile) {
-          await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
-        }
+        const result = await runtime.newSession({
+          ...(command.parentSession ? { parentSession: command.parentSession } : {}),
+          setup: async (sm) => {
+            const file = sm.getSessionFile();
+            if (file) await options.primeOpfsFile?.(opfsParts(file));
+          },
+        });
         return ackResult(result);
       }
 
@@ -419,6 +422,14 @@ function createRuntimeServer(
         return ackResult(await currentSession.exportToHtml(command.outputPath));
 
       case "delete_session": {
+        if (command.sessionPath === currentSession.sessionFile) {
+          return sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: "Cannot delete the active session. Switch to another session first.",
+          });
+        }
         try {
           const { unlinkSync } = await import("../stubs/node-fs");
           unlinkSync(command.sessionPath);

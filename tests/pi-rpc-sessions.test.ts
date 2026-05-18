@@ -204,4 +204,152 @@ describe("pi-rpc-server (session lifecycle)", () => {
     // setRebindSession should have been called with undefined on dispose
     expect(runtime.setRebindSession).toHaveBeenLastCalledWith(undefined);
   });
+
+  it("rebind path emits session_switched with the new session's data", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const newSession = makeFakeSession({
+      sessionFile: "/sessions/rebind.jsonl",
+      sessionId: "sess-rebind-1",
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    // Trigger the rebind callback directly (as the runtime would)
+    await runtime._triggerRebind(newSession);
+
+    const switched = events.find((e) => e.type === "session_switched") as any;
+    expect(switched).toBeDefined();
+    expect(switched.sessionId).toBe("sess-rebind-1");
+    expect(switched.sessionPath).toBe("/sessions/rebind.jsonl");
+    expect(switched.cwd).toBe("/project");
+  });
+
+  it("translates compaction_start and compaction_end events to Pi RPC events", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    // Capture the subscriber installed by the server
+    let sessionSubscriber: ((event: unknown) => void) | undefined;
+    session.subscribe = vi.fn((cb) => {
+      sessionSubscriber = cb;
+      return () => {};
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    // Drive compaction_start
+    sessionSubscriber!({ type: "compaction_start", reason: "threshold" });
+    // Drive compaction_end with a result
+    sessionSubscriber!({
+      type: "compaction_end",
+      reason: "threshold",
+      aborted: false,
+      willRetry: false,
+      result: { summary: "done", firstKeptEntryId: "e1", tokensBefore: 1000 },
+    });
+
+    // Give microtasks a chance to flush
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const start = events.find((e) => e.type === "compaction_start") as any;
+    expect(start).toBeDefined();
+    expect(start.reason).toBe("threshold");
+
+    const end = events.find((e) => e.type === "compaction_end") as any;
+    expect(end).toBeDefined();
+    expect(end.reason).toBe("threshold");
+    expect(end.aborted).toBe(false);
+    expect(end.result?.summary).toBe("done");
+  });
+
+  it("forwards extension_error events when the runner emits them", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    // Capture the onError callback installed by the server
+    let onErrorCallback: ((error: unknown) => void) | undefined;
+    session.extensionRunner = {
+      onError: vi.fn((cb) => {
+        onErrorCallback = cb;
+        return () => {};
+      }),
+    };
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    // Trigger an extension error
+    onErrorCallback!({
+      extensionPath: "/extensions/my-ext",
+      error: "Something went wrong",
+    });
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const err = events.find((e) => e.type === "extension_error") as any;
+    expect(err).toBeDefined();
+    expect(err.source).toBe("/extensions/my-ext");
+    expect(err.message).toBe("Something went wrong");
+  });
+
+  it("translates session_info_changed events", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    let sessionSubscriber: ((event: unknown) => void) | undefined;
+    session.subscribe = vi.fn((cb) => {
+      sessionSubscriber = cb;
+      return () => {};
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    sessionSubscriber!({ type: "session_info_changed", name: "renamed" });
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const evt = events.find((e) => e.type === "session_info_changed") as any;
+    expect(evt).toBeDefined();
+    expect(evt.name).toBe("renamed");
+  });
+
+  it("delete_session refuses to delete the currently active session", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    // session.sessionFile is "/sessions/test.jsonl" from makeFakeSession
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const received: PiRpcResponse[] = [];
+    port1.onmessage = ({ data }) => received.push(data as PiRpcResponse);
+
+    port1.postMessage({
+      id: "cmd-del-active",
+      type: "delete_session",
+      sessionPath: "/sessions/test.jsonl",
+    });
+
+    await new Promise<void>((resolve) => {
+      const interval = setInterval(() => {
+        if (received.length > 0) { clearInterval(interval); resolve(); }
+      }, 10);
+    });
+
+    const resp = received.find((r) => r.id === "cmd-del-active");
+    expect(resp).toBeDefined();
+    expect(resp!.success).toBe(false);
+    expect(resp!.error).toMatch(/Cannot delete the active session/);
+  });
 });
