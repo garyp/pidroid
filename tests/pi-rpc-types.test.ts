@@ -68,6 +68,16 @@ describe("PiRpcClient — Phase 4a extensions", () => {
     await promise;
   });
 
+  it("clone sends a clone command", async () => {
+    const { port, sent, deliver } = makeFakePort();
+    const client = new PiRpcClient(port);
+    const promise = client.clone();
+    const sentCmd = sent[0] as any;
+    expect(sentCmd.type).toBe("clone");
+    deliver({ type: "response", id: sentCmd.id, success: true } as any);
+    await promise;
+  });
+
   it("setSessionName sends with the name payload", async () => {
     const { port, sent, deliver } = makeFakePort();
     const client = new PiRpcClient(port);

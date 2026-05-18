@@ -6,12 +6,13 @@
  * - AgentSessionRuntime: @earendil-works/pi-coding-agent/dist/core/agent-session-runtime.d.ts
  * - SessionInfo, SessionStats: session-manager.d.ts and agent-session.d.ts
  * - ThinkingLevel: @earendil-works/pi-agent-core (union of "off"|"minimal"|"low"|"medium"|"high"|"xhigh")
- * - CompactionResult: compaction/compaction.d.ts
+ * - CompactionResult: compaction/compaction.d.ts (mirrored locally as CompactionResultWire)
  * - AgentSessionEvent: includes queue_update, compaction_start/end, auto_retry_start/end,
  *   session_info_changed, thinking_level_changed
  *
  * Note: compaction_start/end reasons are "manual"|"threshold"|"overflow" (no "size_cap" in upstream).
  * extension_error and session_switched are RPC-layer additions with no upstream AgentSessionEvent equivalent.
+ * clone wraps AgentSessionRuntime.fork(leafId, { position: "at" }) on the server side (Task 8).
  */
 
 export type PiRpcCommand =
@@ -28,6 +29,8 @@ export type PiRpcCommand =
   // Phase 4a: Session lifecycle
   // AgentSessionRuntime.newSession({ parentSession? })
   | { id: string; type: "new_session"; parentSession?: string }
+  // AgentSessionRuntime.fork(leafId, { position: "at" }) — server resolves leafId automatically
+  | { id: string; type: "clone" }
   // AgentSessionRuntime.switchSession(sessionPath, { cwdOverride? })
   | { id: string; type: "switch_session"; sessionPath: string; cwdOverride?: string }
   // AgentSessionRuntime.fork(entryId, { position? })
@@ -44,8 +47,8 @@ export type PiRpcCommand =
   | { id: string; type: "get_session_stats" }
   // AgentSession.messages → AgentMessage[]
   | { id: string; type: "get_messages" }
-  // AgentSession.exportToJsonl(outputPath?)
-  | { id: string; type: "export_session_jsonl"; sessionPath?: string }
+  // AgentSession.exportToJsonl(outputPath?) → string (absolute path of written file)
+  | { id: string; type: "export_session_jsonl"; outputPath?: string }
   // AgentSession.exportToHtml(outputPath?)
   | { id: string; type: "export_html"; outputPath?: string }
   // SessionManager.deleteSession(sessionPath)
@@ -79,6 +82,19 @@ export type PiRpcCommand =
 // ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
 // Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+/**
+ * CompactionResultWire mirrors the structural subset of
+ * @earendil-works/pi-coding-agent CompactionResult needed on the wire.
+ * Declared locally to avoid a hard dependency on pi-coding-agent in the RPC
+ * protocol layer. Keep in sync with compaction/compaction.d.ts:CompactionResult.
+ */
+export interface CompactionResultWire {
+  summary: string;
+  firstKeptEntryId: string;
+  tokensBefore: number;
+  details?: unknown;
+}
 
 /**
  * PiRpcResponse — extended with optional result field for commands that
@@ -129,6 +145,7 @@ export type PiRpcEvent =
       aborted: boolean;
       willRetry: boolean;
       errorMessage?: string;
+      result?: CompactionResultWire;
     }
   // RPC-layer addition: extension error forwarded from the agent worker
   | { type: "extension_error"; source: string; message: string }

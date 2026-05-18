@@ -93,6 +93,11 @@ export class PiRpcClient {
     return this.send({ type: "new_session", parentSession } as Omit<PiRpcCommand, "id">);
   }
 
+  /** Clone current session at its leaf (server calls fork(leafId, { position: "at" })) */
+  clone(): Promise<void> {
+    return this.send({ type: "clone" } as Omit<PiRpcCommand, "id">);
+  }
+
   /** AgentSessionRuntime.switchSession(sessionPath, { cwdOverride? }) */
   switchSession(sessionPath: string, cwdOverride?: string): Promise<void> {
     return this.send({ type: "switch_session", sessionPath, cwdOverride } as Omit<PiRpcCommand, "id">);
@@ -133,9 +138,9 @@ export class PiRpcClient {
     return this.sendWithResult<T>({ type: "get_messages" } as Omit<PiRpcCommand, "id">);
   }
 
-  /** AgentSession.exportToJsonl(sessionPath?) */
-  exportSessionJsonl<T = unknown>(sessionPath?: string): Promise<T> {
-    return this.sendWithResult<T>({ type: "export_session_jsonl", sessionPath } as Omit<PiRpcCommand, "id">);
+  /** AgentSession.exportToJsonl(outputPath?) — resolves with the absolute path of the written file */
+  exportSessionJsonl<T = unknown>(outputPath?: string): Promise<T> {
+    return this.sendWithResult<T>({ type: "export_session_jsonl", outputPath } as Omit<PiRpcCommand, "id">);
   }
 
   /** AgentSession.exportToHtml(outputPath?) */
@@ -219,7 +224,10 @@ export class PiRpcClient {
     if ("type" in message && message.type === "response") {
       const pending = this.pending.get(message.id);
       const resultFn = this.pendingResults.get(message.id);
-      if (!pending) return;
+      if (!pending) {
+        console.warn(`[pi-rpc-client] response for unknown id: ${message.id}`);
+        return;
+      }
       this.pending.delete(message.id);
       this.pendingResults.delete(message.id);
       if (!message.success) {
@@ -228,6 +236,9 @@ export class PiRpcClient {
       }
       if (resultFn && "result" in message) {
         resultFn((message as PiRpcResponse<unknown>).result);
+      } else if ("result" in message) {
+        console.warn(`[pi-rpc-client] response has result but no pendingResults resolver for id: ${message.id}`);
+        pending.resolve();
       } else {
         pending.resolve();
       }
