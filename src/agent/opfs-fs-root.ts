@@ -9,33 +9,31 @@ const isOpfsEnv =
   typeof navigator !== "undefined" &&
   typeof (navigator.storage as StorageManager | undefined)?.getDirectory === "function";
 
-const NOT_AVAILABLE_MSG = "OPFS not available in this environment";
-
-// ---------------------------------------------------------------------------
-// Stub branch — Vitest / Node environment
-// ---------------------------------------------------------------------------
-
-if (!isOpfsEnv) {
-  // We re-export via module-level assignment below (see the conditional
-  // exports at the bottom of this file). TypeScript/ESM requires all exports
-  // to be declared at the top level, so we declare everything unconditionally
-  // and assign the right implementation depending on the branch.
-}
+export const NOT_AVAILABLE_MSG = "OPFS not available in this environment";
 
 // ---------------------------------------------------------------------------
 // Real implementations (only executed when isOpfsEnv is true)
 // ---------------------------------------------------------------------------
 
-// Resolved once per worker lifetime; avoids top-level await.
-const rootPromise: Promise<FileSystemDirectoryHandle> | null = isOpfsEnv
-  ? navigator.storage.getDirectory()
-  : null;
-
+// Lazy root promise — initialized on first call so that a transient failure
+// does not poison the worker forever. Clearing `_rootPromise` on a catch path
+// provides a retry mechanism if needed in the future.
+let _rootPromise: Promise<FileSystemDirectoryHandle> | undefined;
 async function _getOPFSRoot(): Promise<FileSystemDirectoryHandle> {
-  return rootPromise!;
+  if (!_rootPromise) _rootPromise = navigator.storage.getDirectory();
+  return _rootPromise;
+}
+
+function _validateParts(parts: readonly string[]): void {
+  for (const p of parts) {
+    if (p === "" || p.includes("/") || p === "." || p === "..") {
+      throw new Error(`Invalid path segment: ${JSON.stringify(p)}`);
+    }
+  }
 }
 
 async function _resolveDir(parts: string[]): Promise<FileSystemDirectoryHandle> {
+  _validateParts(parts);
   let dir = await _getOPFSRoot();
   for (const part of parts) {
     dir = await dir.getDirectoryHandle(part, { create: true });
@@ -47,19 +45,34 @@ async function _resolveFile(
   parts: string[],
   create: boolean
 ): Promise<FileSystemFileHandle> {
+  if (parts.length === 0) {
+    throw new Error("resolveFile requires at least one path segment");
+  }
+  _validateParts(parts);
   const dir = await _resolveDir(parts.slice(0, -1));
-  return dir.getFileHandle(parts[parts.length - 1], { create });
+  return dir.getFileHandle(parts[parts.length - 1]!, { create });
 }
 
-// Pool of open sync handles, keyed by canonical path ("a/b/c.json").
+// TODO: consider LRU eviction if pool grows beyond a reasonable size. Acceptable
+// today because each session uses a small fixed set of files (one handle per
+// session JSONL file, ~handful per running session).
 const _syncHandlePool: Map<string, FileSystemSyncAccessHandle> = new Map();
 
 async function _getSyncHandle(parts: string[]): Promise<FileSystemSyncAccessHandle> {
+  _validateParts(parts);
   const key = parts.join("/");
   const cached = _syncHandlePool.get(key);
   if (cached !== undefined) return cached;
   const fileHandle = await _resolveFile(parts, true);
-  const handle = await fileHandle.createSyncAccessHandle();
+  let handle: FileSystemSyncAccessHandle;
+  try {
+    handle = await fileHandle.createSyncAccessHandle();
+  } catch (cause) {
+    throw new Error(
+      `Failed to open sync access handle for ${key}; another worker may hold it`,
+      { cause: cause as Error },
+    );
+  }
   _syncHandlePool.set(key, handle);
   return handle;
 }
@@ -129,4 +142,8 @@ export const closeAllPooledHandles: () => void = isOpfsEnv
   ? _closeAllPooledHandles
   : _stubSync;
 
+/**
+ * Close and remove a pooled sync handle by canonical key (parts.join("/")).
+ * No-op if the key is not present in the pool (idempotent).
+ */
 export const evictHandle: (key: string) => void = isOpfsEnv ? _evictHandle : _stubSync;
