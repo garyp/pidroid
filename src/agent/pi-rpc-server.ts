@@ -1,7 +1,11 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
+import { applySessionGuards } from "./session-guards";
 import type {
   ExtensionUIMethod,
   MessageDelta,
@@ -16,9 +20,21 @@ export interface RpcPort {
   onmessage: ((event: { data: unknown }) => void) | null;
 }
 
+/**
+ * Phase 4a options: runtime-driven server.
+ * When `runtime` is provided, the server is driven by AgentSessionRuntime.
+ * The legacy `streamFn`/`model`/`tools`/`systemPrompt` fields are ignored.
+ */
 export interface PiRpcServerOptions {
   port: RpcPort;
-  streamFn: StreamFn;
+  // ── Phase 4a runtime path ──────────────────────────────────────────────────
+  runtime?: AgentSessionRuntime;
+  cwd?: string;
+  /** Async hook called before SessionManager creates a new session file.
+   *  Used to pre-prime OPFS sync handles for the about-to-be-written path. */
+  primeOpfsFile?: (parts: string[]) => Promise<void>;
+  // ── Phase 3a legacy path (preserved for existing tests) ───────────────────
+  streamFn?: StreamFn;
   getApiKey?: (provider: string) => Promise<string | undefined>;
   model?: Model<any>;
   tools?: AgentTool<any, any>[];
@@ -67,29 +83,15 @@ function sendResponse(port: RpcPort, response: PiRpcResponse): void {
   port.postMessage(response);
 }
 
+/** Convert an absolute OPFS path to its parts array for primeOpfsFile. */
+function opfsParts(path: string): string[] {
+  return path.replace(/^\/+/, "").split("/").filter(Boolean);
+}
+
 export function createPiRpcServer(
   options: PiRpcServerOptions,
 ): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
-  const {
-    port,
-    streamFn,
-    getApiKey,
-    model,
-    tools = [],
-    systemPrompt = "You are a helpful coding assistant.",
-  } = options;
-
-  const agent = new Agent({
-    streamFn: streamFn as any,
-    getApiKey,
-    initialState: {
-      systemPrompt,
-      messages: [],
-      tools,
-      thinkingLevel: "off",
-      ...(model ? { model } : {}),
-    },
-  });
+  const { port } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
 
@@ -108,6 +110,440 @@ export function createPiRpcServer(
       });
     });
   }
+
+  // ── Phase 4a: runtime-driven path ─────────────────────────────────────────
+  if (options.runtime) {
+    return createRuntimeServer(options as PiRpcServerOptions & { runtime: AgentSessionRuntime }, requestUI, pendingUI);
+  }
+
+  // ── Phase 3a: legacy Agent-driven path (kept for existing tests) ──────────
+  return createLegacyServer(options, requestUI, pendingUI);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4a: AgentSessionRuntime-driven server
+// ---------------------------------------------------------------------------
+
+function createRuntimeServer(
+  options: PiRpcServerOptions & { runtime: AgentSessionRuntime },
+  requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T>,
+  pendingUI: Map<string, PendingUIRequest>,
+): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
+  const { port, runtime, cwd = runtime.cwd } = options;
+
+  let currentSession: AgentSession = runtime.session;
+  applySessionGuards(currentSession);
+
+  let currentAssistantMsgId: string | undefined;
+  let extensionErrorUnsubscribe: (() => void) | undefined;
+
+  function subscribeExtensionErrors(session: AgentSession): void {
+    extensionErrorUnsubscribe?.();
+    extensionErrorUnsubscribe = undefined;
+    try {
+      const runner = session.extensionRunner;
+      if (runner && typeof runner.onError === "function") {
+        extensionErrorUnsubscribe = runner.onError((error) => {
+          sendEvent(port, {
+            type: "extension_error",
+            source: error.extensionPath ?? "(unknown)",
+            message: error.error ?? String(error),
+          });
+        });
+      }
+    } catch {
+      // extensionRunner may not be available yet; ignore
+    }
+  }
+
+  function handleSessionEvent(event: AgentSessionEvent): void {
+    switch (event.type) {
+      case "agent_start":
+        sendEvent(port, { type: "agent_start" });
+        break;
+
+      case "agent_end": {
+        const messageCount = Array.isArray((event as any).messages)
+          ? (event as any).messages.length
+          : 0;
+        sendEvent(port, { type: "agent_end", messageCount });
+        break;
+      }
+
+      case "message_start": {
+        const msg = (event as any).message;
+        if (msg?.role === "assistant") {
+          currentAssistantMsgId = allocMessageId();
+          sendEvent(port, {
+            type: "message_start",
+            messageId: currentAssistantMsgId,
+            role: "assistant",
+          });
+        }
+        break;
+      }
+
+      case "message_update": {
+        if (currentAssistantMsgId !== undefined) {
+          const delta = translateAssistantMessageEvent(
+            (event as any).assistantMessageEvent as AssistantMessageEvent,
+          );
+          if (delta !== null) {
+            sendEvent(port, {
+              type: "message_update",
+              messageId: currentAssistantMsgId,
+              delta,
+            });
+          }
+        }
+        break;
+      }
+
+      case "message_end": {
+        if (currentAssistantMsgId !== undefined) {
+          sendEvent(port, { type: "message_end", messageId: currentAssistantMsgId });
+          currentAssistantMsgId = undefined;
+        }
+        break;
+      }
+
+      case "tool_execution_start":
+        sendEvent(port, {
+          type: "tool_execution_start",
+          toolCallId: (event as any).toolCallId,
+          toolName: (event as any).toolName,
+        });
+        break;
+
+      case "tool_execution_end":
+        sendEvent(port, {
+          type: "tool_execution_end",
+          toolCallId: (event as any).toolCallId,
+          toolName: (event as any).toolName,
+          isError: (event as any).isError,
+        });
+        break;
+
+      case "queue_update":
+        sendEvent(port, {
+          type: "queue_update",
+          steering: event.steering ?? [],
+          followUp: event.followUp ?? [],
+        });
+        break;
+
+      case "compaction_start":
+        sendEvent(port, {
+          type: "compaction_start",
+          reason: event.reason,
+        });
+        break;
+
+      case "compaction_end":
+        sendEvent(port, {
+          type: "compaction_end",
+          reason: event.reason,
+          aborted: event.aborted,
+          willRetry: event.willRetry,
+          errorMessage: event.errorMessage,
+          result: event.result as any,
+        });
+        break;
+
+      case "auto_retry_start":
+        sendEvent(port, {
+          type: "auto_retry_start",
+          attempt: event.attempt,
+          maxAttempts: event.maxAttempts,
+          delayMs: event.delayMs,
+          errorMessage: event.errorMessage,
+        });
+        break;
+
+      case "auto_retry_end":
+        sendEvent(port, {
+          type: "auto_retry_end",
+          success: event.success,
+          attempt: event.attempt,
+          finalError: event.finalError,
+        });
+        break;
+
+      case "session_info_changed":
+        sendEvent(port, {
+          type: "session_info_changed",
+          name: event.name,
+        });
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  let unsubscribeSession = currentSession.subscribe(handleSessionEvent);
+  subscribeExtensionErrors(currentSession);
+
+  // Install the rebind callback so the runtime notifies us on session switch.
+  runtime.setRebindSession(async (newSession: AgentSession) => {
+    unsubscribeSession();
+    currentSession = newSession;
+    applySessionGuards(newSession);
+    unsubscribeSession = currentSession.subscribe(handleSessionEvent);
+    subscribeExtensionErrors(currentSession);
+    sendEvent(port, {
+      type: "session_switched",
+      sessionPath: currentSession.sessionFile,
+      sessionId: currentSession.sessionId ?? "(unknown)",
+      cwd,
+    });
+  });
+
+  async function handleCommand(command: PiRpcCommand): Promise<void> {
+    const ack = (): void => {
+      sendResponse(port, { type: "response", id: command.id, success: true });
+    };
+    const ackResult = (result: unknown): void => {
+      sendResponse(port, { type: "response", id: command.id, success: true, result });
+    };
+
+    switch (command.type) {
+      // ── Phase 3a (preserved) ──────────────────────────────────────────────
+      case "prompt":
+        ack();
+        await currentSession.prompt(command.message);
+        return;
+
+      case "abort":
+        await currentSession.abort();
+        return ack();
+
+      case "set_model":
+        await currentSession.setModel(command.model as any);
+        return ack();
+
+      case "extension_ui_response": {
+        const pending = pendingUI.get(command.requestId);
+        if (pending) {
+          pendingUI.delete(command.requestId);
+          if (command.result.ok) pending.resolve(command.result.value);
+          else pending.reject(new Error(command.result.error));
+        }
+        return ack();
+      }
+
+      // ── Phase 4a: Session lifecycle ────────────────────────────────────────
+      case "new_session": {
+        const sessionManager = currentSession.sessionManager;
+        const sessionDir = sessionManager.getSessionDir?.();
+        if (sessionDir) {
+          await options.primeOpfsFile?.(opfsParts(sessionDir));
+        }
+        const result = await runtime.newSession(
+          command.parentSession ? { parentSession: command.parentSession } : undefined,
+        );
+        if (currentSession.sessionFile) {
+          await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
+        }
+        return ackResult(result);
+      }
+
+      case "switch_session": {
+        await options.primeOpfsFile?.(opfsParts(command.sessionPath));
+        await runtime.switchSession(
+          command.sessionPath,
+          command.cwdOverride ? { cwdOverride: command.cwdOverride } : undefined,
+        );
+        return ack();
+      }
+
+      case "fork": {
+        await runtime.fork(
+          command.entryId,
+          command.position ? { position: command.position } : undefined,
+        );
+        if (currentSession.sessionFile) {
+          await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
+        }
+        return ack();
+      }
+
+      case "clone": {
+        // Upstream pattern: fork(leafId, { position: "at" })
+        const leafId = currentSession.sessionManager.getLeafId();
+        if (!leafId) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: "Cannot clone: session has no leaf entry",
+          });
+          return;
+        }
+        await runtime.fork(leafId, { position: "at" });
+        if (currentSession.sessionFile) {
+          await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
+        }
+        return ack();
+      }
+
+      case "set_session_name":
+        currentSession.setSessionName(command.name);
+        return ack();
+
+      case "compact":
+        await currentSession.compact(command.customInstructions);
+        return ack();
+
+      case "set_auto_compaction":
+        currentSession.setAutoCompactionEnabled(command.enabled);
+        return ack();
+
+      case "list_sessions": {
+        const list = await SessionManager.list(cwd);
+        return ackResult(list);
+      }
+
+      case "get_session_stats":
+        return ackResult(currentSession.getSessionStats());
+
+      case "get_messages":
+        return ackResult(currentSession.messages);
+
+      case "export_session_jsonl": {
+        const opfsPath = currentSession.exportToJsonl(command.outputPath);
+        return ackResult(opfsPath);
+      }
+
+      case "export_html":
+        return ackResult(await currentSession.exportToHtml(command.outputPath));
+
+      case "delete_session": {
+        try {
+          const { unlinkSync } = await import("../stubs/node-fs");
+          unlinkSync(command.sessionPath);
+        } catch (err) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: String(err),
+          });
+          return;
+        }
+        return ack();
+      }
+
+      // ── Phase 4a: Queue ────────────────────────────────────────────────────
+      case "steer":
+        await currentSession.steer(command.message);
+        return ack();
+
+      case "follow_up":
+        await currentSession.followUp(command.message);
+        return ack();
+
+      case "clear_queue":
+        currentSession.clearQueue();
+        return ack();
+
+      case "set_steering_mode":
+        currentSession.setSteeringMode(command.mode);
+        return ack();
+
+      case "set_follow_up_mode":
+        currentSession.setFollowUpMode(command.mode);
+        return ack();
+
+      // ── Phase 4a: Retry ────────────────────────────────────────────────────
+      case "set_auto_retry":
+        currentSession.setAutoRetryEnabled(command.enabled);
+        return ack();
+
+      case "abort_retry":
+        currentSession.abortRetry();
+        return ack();
+
+      // ── Phase 4a: Model ────────────────────────────────────────────────────
+      case "cycle_model":
+        await currentSession.cycleModel(command.direction);
+        return ack();
+
+      case "get_available_models": {
+        const models =
+          currentSession.modelRegistry?.getAvailable?.() ??
+          [];
+        return ackResult(models);
+      }
+
+      case "set_thinking_level":
+        currentSession.setThinkingLevel(command.level as any);
+        return ack();
+
+      case "cycle_thinking_level":
+        currentSession.cycleThinkingLevel();
+        return ack();
+    }
+  }
+
+  port.onmessage = ({ data }) => {
+    const command = data as PiRpcCommand;
+    handleCommand(command).catch((err) => {
+      sendResponse(port, {
+        type: "response",
+        id: command.id,
+        success: false,
+        error: String(err),
+      });
+    });
+  };
+
+  return {
+    dispose: () => {
+      unsubscribeSession();
+      extensionErrorUnsubscribe?.();
+      runtime.setRebindSession(undefined);
+      port.onmessage = null;
+    },
+    requestUI,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3a: Legacy Agent-driven server (preserved for backward compat)
+// ---------------------------------------------------------------------------
+
+function createLegacyServer(
+  options: PiRpcServerOptions,
+  requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T>,
+  pendingUI: Map<string, PendingUIRequest>,
+): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
+  const {
+    port,
+    streamFn,
+    getApiKey,
+    model,
+    tools = [],
+    systemPrompt = "You are a helpful coding assistant.",
+  } = options;
+
+  if (!streamFn) {
+    throw new Error(
+      "createPiRpcServer: either `runtime` or `streamFn` must be provided",
+    );
+  }
+
+  const agent = new Agent({
+    streamFn: streamFn as any,
+    getApiKey,
+    initialState: {
+      systemPrompt,
+      messages: [],
+      tools,
+      thinkingLevel: "off",
+      ...(model ? { model } : {}),
+    },
+  });
 
   let currentAssistantMsgId: string | undefined;
 

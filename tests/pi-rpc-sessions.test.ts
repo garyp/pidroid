@@ -1,0 +1,207 @@
+/**
+ * Phase 4a integration tests for session lifecycle commands:
+ * new_session, list_sessions, delete_session, set_session_name.
+ *
+ * Uses a minimal fake runtime and session so we don't need a real OPFS
+ * environment.
+ */
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { createPiRpcServer } from "../src/agent/pi-rpc-server";
+import type { PiRpcEvent, PiRpcResponse } from "../src/pi-rpc/types";
+import { createInMemoryChannel } from "./helpers/in-memory-channel";
+import { PiRpcClient } from "../src/pi-rpc/client";
+
+// ---------------------------------------------------------------------------
+// node-fs stub mock — unlinkSync needs to be a no-op in Node/vitest
+// ---------------------------------------------------------------------------
+vi.mock("../src/stubs/node-fs", () => ({
+  existsSync: vi.fn().mockReturnValue(false),
+  statSync: vi.fn(),
+  unlinkSync: vi.fn(),
+  initOPFSStub: vi.fn(),
+}));
+
+// ---------------------------------------------------------------------------
+// Helpers: fake session + runtime
+// ---------------------------------------------------------------------------
+
+function makeFakeSession(overrides: Record<string, unknown> = {}) {
+  return {
+    sessionFile: "/sessions/test.jsonl",
+    sessionId: "sess-001",
+    messages: [],
+    sessionManager: {
+      getLeafId: vi.fn().mockReturnValue("entry-leaf-1"),
+      getSessionDir: vi.fn().mockReturnValue("/sessions"),
+    },
+    subscribe: vi.fn().mockReturnValue(() => {}),
+    prompt: vi.fn().mockResolvedValue(undefined),
+    abort: vi.fn().mockResolvedValue(undefined),
+    setModel: vi.fn().mockResolvedValue(undefined),
+    setSessionName: vi.fn(),
+    compact: vi.fn().mockResolvedValue({ summary: "compacted" }),
+    setAutoCompactionEnabled: vi.fn(),
+    steer: vi.fn().mockResolvedValue(undefined),
+    followUp: vi.fn().mockResolvedValue(undefined),
+    clearQueue: vi.fn().mockReturnValue({ steering: [], followUp: [] }),
+    setSteeringMode: vi.fn(),
+    setFollowUpMode: vi.fn(),
+    setAutoRetryEnabled: vi.fn(),
+    abortRetry: vi.fn(),
+    cycleModel: vi.fn().mockResolvedValue(undefined),
+    setThinkingLevel: vi.fn(),
+    cycleThinkingLevel: vi.fn(),
+    getSessionStats: vi.fn().mockReturnValue({ sessionId: "sess-001", totalMessages: 0 }),
+    exportToJsonl: vi.fn().mockReturnValue("/sessions/export.jsonl"),
+    exportToHtml: vi.fn().mockResolvedValue("/sessions/export.html"),
+    modelRegistry: {
+      getAvailable: vi.fn().mockReturnValue([]),
+    },
+    extensionRunner: {
+      onError: vi.fn().mockReturnValue(() => {}),
+    },
+    ...overrides,
+  } as any;
+}
+
+function makeFakeRuntime(session: ReturnType<typeof makeFakeSession>) {
+  let rebindCallback: ((s: unknown) => Promise<void>) | undefined;
+  return {
+    session,
+    cwd: "/project",
+    setRebindSession: vi.fn((cb) => { rebindCallback = cb; }),
+    newSession: vi.fn().mockResolvedValue({ cancelled: false }),
+    switchSession: vi.fn().mockResolvedValue({ cancelled: false }),
+    fork: vi.fn().mockResolvedValue({ cancelled: false }),
+    // Expose a test helper to trigger rebind
+    _triggerRebind: async (newSession: unknown) => {
+      if (rebindCallback) await rebindCallback(newSession);
+    },
+  } as any;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe("pi-rpc-server (session lifecycle)", () => {
+  let session: ReturnType<typeof makeFakeSession>;
+  let runtime: ReturnType<typeof makeFakeRuntime>;
+
+  beforeEach(() => {
+    session = makeFakeSession();
+    runtime = makeFakeRuntime(session);
+  });
+
+  it("new_session triggers session_switched event on the Pi RPC channel via the rebind callback", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const newSession = makeFakeSession({
+      sessionFile: "/sessions/new.jsonl",
+      sessionId: "sess-002",
+    });
+
+    // When new_session is called, the runtime fires the rebind callback with newSession.
+    runtime.newSession = vi.fn().mockImplementation(async () => {
+      await runtime._triggerRebind(newSession);
+      return { cancelled: false };
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    // Send new_session — use sendWithResult() because the command returns a result payload.
+    await client.sendWithResult({ type: "new_session" } as any);
+
+    // session_switched should have been emitted during the rebind
+    const switched = events.find((e) => e.type === "session_switched") as any;
+    expect(switched).toBeDefined();
+    expect(switched.sessionId).toBe("sess-002");
+    expect(switched.sessionPath).toBe("/sessions/new.jsonl");
+    expect(switched.cwd).toBe("/project");
+  });
+
+  it("list_sessions returns a result via sendWithResult", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    // Mock SessionManager.list to avoid a real filesystem call
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const listSpy = vi.spyOn(SessionManager, "list").mockResolvedValue([
+      { path: "/sessions/a.jsonl", id: "a", cwd: "/project" } as any,
+    ]);
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.listSessions<{ path: string; id: string }[]>();
+    expect(result).toHaveLength(1);
+    expect(result[0]!.id).toBe("a");
+
+    listSpy.mockRestore();
+  });
+
+  it("delete_session surfaces an error cleanly when unlinkSync throws", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    // Make unlinkSync throw
+    const nodeFs = await import("../src/stubs/node-fs");
+    vi.mocked(nodeFs.unlinkSync).mockImplementation(() => {
+      throw new Error("ENOENT: no such file");
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const received: PiRpcResponse[] = [];
+    port1.onmessage = ({ data }) => received.push(data as PiRpcResponse);
+
+    port1.postMessage({ id: "cmd-del-1", type: "delete_session", sessionPath: "/sessions/gone.jsonl" });
+
+    // Wait for the response
+    await new Promise<void>((resolve) => {
+      const interval = setInterval(() => {
+        if (received.length > 0) { clearInterval(interval); resolve(); }
+      }, 10);
+    });
+
+    const resp = received.find((r) => r.id === "cmd-del-1");
+    expect(resp).toBeDefined();
+    expect(resp!.success).toBe(false);
+    expect(resp!.error).toMatch(/ENOENT/);
+  });
+
+  it("delete_session succeeds (acks) when unlinkSync does not throw", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const nodeFs = await import("../src/stubs/node-fs");
+    vi.mocked(nodeFs.unlinkSync).mockImplementation(() => undefined);
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await expect(
+      client.send({ type: "delete_session", sessionPath: "/sessions/old.jsonl" } as any),
+    ).resolves.toBeUndefined();
+  });
+
+  it("set_session_name calls session.setSessionName", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setSessionName("My Session");
+    expect(session.setSessionName).toHaveBeenCalledWith("My Session");
+  });
+
+  it("dispose clears the rebind callback", async () => {
+    const { port1: _p1, port2 } = createInMemoryChannel();
+    const server = createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    server.dispose();
+    // setRebindSession should have been called with undefined on dispose
+    expect(runtime.setRebindSession).toHaveBeenLastCalledWith(undefined);
+  });
+});
