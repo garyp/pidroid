@@ -49,7 +49,7 @@ import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
-import { initOPFSStub, primeSyncHandle } from "../stubs/node-fs";
+import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { NullResourceLoader } from "./null-resource-loader";
 
@@ -137,12 +137,17 @@ async function init(): Promise<void> {
   // file so SessionManager can use synchronous reads/writes immediately.
   await initOPFSStub();
 
+  // Step 4b: Fetch the bundled models.json from the Tauri resource bundle and
+  // cache it into OPFS so ModelRegistry.create() can read it synchronously via
+  // the OPFS-backed node:fs stub. The file is primed before being written so
+  // the sync handle pool has an entry for it.
+  const MODELS_JSON_PATH = "/models.json";
+  const modelsJsonContent = await invoke<string>("read_resource", { name: "models.json" });
+  await primeSyncHandle(["models.json"]);
+  writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
+
   // Step 5 / 6: Create AuthStorage backed by Stronghold, then construct the
   // AgentSessionRuntime via the factory pattern.
-  //
-  // TODO: switch to ModelRegistry.create(authStorage, modelsJsonPath) when
-  // Task 10 lands and the worker can resolve + cache the bundled models.json
-  // to OPFS via the read_resource Tauri command.
   const authStorage = await createStrongholdAuthStorage({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
@@ -162,10 +167,7 @@ async function init(): Promise<void> {
       agentDir,
       authStorage,
       settingsManager: SettingsManager.inMemory(),
-      // TODO: switch to ModelRegistry.create(authStorage, modelsJsonPath) when
-      // Task 10 adds the read_resource Tauri command and the worker resolves +
-      // caches the bundled models.json to OPFS.
-      modelRegistry: ModelRegistry.inMemory(authStorage),
+      modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
       resourceLoader: new NullResourceLoader(),
       diagnostics: [],
     };

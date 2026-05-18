@@ -44,6 +44,9 @@ fn ensure_vault_salt_path() -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let approvals = ApprovalStore::new();
+    // Pre-grant the write_export scope for all exports/* paths so that
+    // user-initiated session exports do not trigger an approval dialog.
+    approvals.auto_grant("write_export", "exports");
     let salt_path = ensure_vault_salt_path();
 
     tauri::Builder::default()
@@ -61,6 +64,8 @@ pub fn run() {
             fs_bridge::fs_remove,
             fs_bridge::fs_exists,
             fs_bridge::fs_realpath,
+            fs_bridge::fs_copy_in,
+            fs_bridge::read_resource,
             // approval_policy
             approval_policy::approval_request,
             approval_policy::approval_grant,

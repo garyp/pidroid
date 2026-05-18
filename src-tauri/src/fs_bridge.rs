@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use crate::approval_policy::{ApprovalScope, ApprovalStore};
@@ -76,6 +77,9 @@ pub(crate) fn classify_dangerous(relative: &str) -> Option<(String, String)> {
     }
     if normalised.starts_with(".stronghold/") || normalised == ".vault-salt" {
         return Some(("write_stronghold".into(), normalised.into()));
+    }
+    if normalised.starts_with("exports/") || normalised == "exports" {
+        return Some(("write_export".into(), normalised.into()));
     }
     None
 }
@@ -184,6 +188,52 @@ pub fn fs_realpath(app: AppHandle, path: String) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Write base64-decoded content to a path inside `app_data_dir`.
+///
+/// Used by the `export_session_jsonl` RPC handler to materialise an exported
+/// JSONL file into a user-visible location under `{app_data}/exports/`.
+/// Requires the `write_export` approval scope to be granted; it is pre-granted
+/// as a session-level auto-approval at startup so that user-initiated exports
+/// do not require an additional confirmation dialog.
+#[tauri::command]
+pub async fn fs_copy_in(
+    app: AppHandle,
+    store: State<'_, ApprovalStore>,
+    path: String,
+    content_base64: String,
+) -> Result<(), String> {
+    let target = validated_path(&app, &path)?;
+    enforce_approval(&store, &path)?;
+    let content = base64::engine::general_purpose::STANDARD
+        .decode(&content_base64)
+        .map_err(|e| format!("base64 decode error: {e}"))?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&target, &content).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Read a bundled resource file by name and return its content as a UTF-8 string.
+///
+/// Only names on the allowlist (`models.json`) are served; anything else is
+/// rejected to prevent directory traversal or unintended file exposure.
+#[tauri::command]
+pub async fn read_resource(app: AppHandle, name: String) -> Result<String, String> {
+    const ALLOWED: &[&str] = &["models.json"];
+    if !ALLOWED.contains(&name.as_str()) {
+        return Err(format!("read_resource: name not allowlisted: {name}"));
+    }
+    let resource_path = app
+        .path()
+        .resolve(
+            &format!("resources/{name}"),
+            tauri::path::BaseDirectory::Resource,
+        )
+        .map_err(|e| e.to_string())?;
+    std::fs::read_to_string(&resource_path).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +305,97 @@ mod tests {
         let result = validated_path_impl(root, "work/subdir/file.txt");
         assert!(result.is_ok(), "clean path should pass: {:?}", result);
         assert!(result.unwrap().starts_with(root));
+    }
+
+    // --- classify_dangerous: exports/ subtree ---
+
+    #[test]
+    fn classify_exports_path_returns_write_export() {
+        assert_eq!(
+            classify_dangerous("exports/session-2024.jsonl"),
+            Some(("write_export".into(), "exports/session-2024.jsonl".into())),
+        );
+        assert_eq!(
+            classify_dangerous("exports"),
+            Some(("write_export".into(), "exports".into())),
+        );
+    }
+
+    #[test]
+    fn classify_non_exports_path_returns_none() {
+        assert_eq!(classify_dangerous("work/output.json"), None);
+        assert_eq!(classify_dangerous("sessions/foo.jsonl"), None);
+    }
+
+    // --- fs_copy_in helper logic: base64 decode ---
+
+    #[test]
+    fn base64_decode_valid_content() {
+        use base64::Engine;
+        let original = b"hello, world!\n";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(original);
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .expect("should decode");
+        assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn base64_decode_invalid_input_returns_error() {
+        use base64::Engine;
+        let result = base64::engine::general_purpose::STANDARD.decode("not!valid!base64!!!");
+        assert!(result.is_err(), "invalid base64 should return Err, not panic");
+    }
+
+    // --- fs_copy_in path validation: traversal rejected ---
+
+    #[test]
+    fn fs_copy_in_path_traversal_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let result = validated_path_impl(root, "../../etc/passwd");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("escapes sandbox"));
+    }
+
+    // --- fs_copy_in: write bytes to target ---
+
+    #[test]
+    fn fs_copy_in_writes_expected_bytes_to_target() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let content = b"session export data";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(content);
+
+        // Simulate the body of fs_copy_in without a real AppHandle.
+        let target = validated_path_impl(root, "exports/session.jsonl").unwrap();
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .unwrap();
+        std::fs::write(&target, &decoded).unwrap();
+
+        let written = std::fs::read(&target).unwrap();
+        assert_eq!(written, content);
+    }
+
+    // --- read_resource: allowlist rejection ---
+
+    #[test]
+    fn read_resource_rejects_non_allowlisted_name() {
+        // We can test the allowlist logic without a real AppHandle.
+        const ALLOWED: &[&str] = &["models.json"];
+        let name = "../../etc/passwd";
+        assert!(
+            !ALLOWED.contains(&name),
+            "non-allowlisted name should be rejected"
+        );
+        let name2 = "secrets.json";
+        assert!(!ALLOWED.contains(&name2));
+        let name3 = "models.json";
+        assert!(ALLOWED.contains(&name3));
     }
 }

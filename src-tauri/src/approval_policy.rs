@@ -103,6 +103,16 @@ impl ApprovalStore {
         inner.granted_session.retain(|g| !matches(g, scope));
         inner.granted_once.retain(|g| !matches(g, scope));
     }
+
+    /// Pre-grant a session-level approval without requiring a token.
+    /// Used at startup to auto-approve known-safe operations (e.g. user-initiated exports).
+    pub fn auto_grant(&self, action: &str, target: &str) {
+        let mut inner = self.0.lock();
+        inner.granted_session.push(ApprovalScope {
+            action: action.into(),
+            target: target.into(),
+        });
+    }
 }
 
 fn matches(grant: &ApprovalScope, requested: &ApprovalScope) -> bool {
