@@ -16,6 +16,8 @@ dist-ssr
 *.tsbuildinfo
 src/**/*.js
 src/**/*.d.ts
+# Hand-authored ambient declarations are not build artifacts — un-ignore them.
+!src/types/*.d.ts
 tests/**/*.js
 vite.config.js
 vite.config.d.ts

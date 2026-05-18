@@ -1,8 +1,9 @@
 // Vitest globalSetup for the Android emulator suite.
 //
 // Responsibilities:
-//   - Spawn a Vite dev server with PIDROID_E2E=1 so the LLM mock alias
-//     and the window.__pidroidTest seam are baked into the served bundle.
+//   - Spawn a Vite dev server with PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1
+//     so the LLM mock alias and the window.__pidroidTest seam are baked into
+//     the served bundle.
 //   - adb reverse tcp:1420 → 1420 so the emulator's WebView can reach
 //     the host's Vite server at http://localhost:1420.
 //   - Tear it all down at the end of the suite.
@@ -51,11 +52,12 @@ export async function setup(): Promise<void> {
   const adb = adbBin();
 
   // 1. Spawn `vite` directly (not via `npm run dev` which spawns under bash;
-  //    we want fine-grained control over the lifetime). PIDROID_E2E=1
-  //    activates our llm-fetch swap and the test seam.
+  //    we want fine-grained control over the lifetime). PIDROID_MOCK_LLM=1
+  //    activates the llm-fetch swap; PIDROID_TEST_SEAM=1 exposes
+  //    window.__pidroidTest for credential helpers.
   viteProc = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], {
     cwd: process.cwd(),
-    env: { ...process.env, PIDROID_E2E: "1" },
+    env: { ...process.env, PIDROID_MOCK_LLM: "1", PIDROID_TEST_SEAM: "1" },
     stdio: "ignore",
     detached: false,
   });

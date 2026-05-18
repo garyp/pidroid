@@ -2,7 +2,7 @@
 // a synthetic Anthropic SSE responder so the worker can produce a real
 // streamed assistant message without any network or Tauri dependency.
 //
-// Activated via the PIDROID_E2E=1 Vite alias in vite.config.ts.
+// Activated via the PIDROID_MOCK_LLM=1 Vite alias in vite.config.ts.
 //
 // To override the mock response from a Playwright test, set
 // `window.__PIDROID_MOCK_RESPONSE` on the main thread; the worker reads

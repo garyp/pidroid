@@ -6,18 +6,11 @@ import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
-import { setCredential, getCredential, removeCredential } from "./lib/auth";
-
-// E2E test seam — exposed only when the Vite alias has swapped the Tauri
-// llm-fetch for our mock. Gives the emulator suite a stable surface for
-// driving Stronghold reads/writes without parsing the Settings DOM. Never
-// included in production builds (PIDROID_E2E is unset).
-if (import.meta.env.PIDROID_E2E === "1") {
-  (window as unknown as { __pidroidTest?: unknown }).__pidroidTest = {
-    setCredential,
-    getCredential,
-    removeCredential,
-  };
+// Test seam — dead-code-eliminated in production builds (PIDROID_TEST_SEAM
+// is unset). The separate module keeps this file free of auth imports that
+// only exist for testing purposes.
+if (import.meta.env.MODE !== "production" && import.meta.env.PIDROID_TEST_SEAM === "1") {
+  await import("./test-seam");
 }
 
 const root = document.getElementById("root");

@@ -59,8 +59,8 @@ async function waitForTabBar(port: number): Promise<void> {
 }
 
 async function waitForTestApi(port: number): Promise<void> {
-  // src/main.tsx exposes window.__pidroidTest under PIDROID_E2E=1. The APK
-  // built for the emulator track has that flag baked in.
+  // src/test-seam.ts exposes window.__pidroidTest under PIDROID_TEST_SEAM=1.
+  // The APK built for the emulator track has that flag baked in.
   await waitFor(
     port,
     async (p) => {

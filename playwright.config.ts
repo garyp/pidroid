@@ -31,10 +31,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    // PIDROID_E2E=1 trips the Vite alias in vite.config.ts that swaps
-    // llm-fetch.ts for the mock fetch, so the worker never tries to reach
-    // the real Anthropic API.
-    command: `PIDROID_E2E=1 npx vite --port ${PORT} --strictPort`,
+    // PIDROID_MOCK_LLM=1 swaps llm-fetch.ts for the mock so the worker never
+    // reaches the real Anthropic API. PIDROID_TEST_SEAM=1 exposes
+    // window.__pidroidTest for credential helpers.
+    command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npx vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
