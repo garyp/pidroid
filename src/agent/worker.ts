@@ -172,7 +172,11 @@ async function init(): Promise<void> {
   // Prime OPFS sync handles for settings storage files before constructing
   // OPFSSettingsStorage. Settings are global (not per-session), so the same
   // storage instance is shared across all sessions via the factory closure.
+  // Both global and project scopes are primed even though the UI only surfaces
+  // global — upstream SettingsManager.fromStorage may call withLock("project")
+  // internally for default-getter lookups.
   await primeSyncHandle(["settings", "global.json"]);
+  await primeSyncHandle(["settings", "project.json"]);
   const settingsStorage = new OPFSSettingsStorage();
 
   const factory: CreateAgentSessionRuntimeFactory = async ({

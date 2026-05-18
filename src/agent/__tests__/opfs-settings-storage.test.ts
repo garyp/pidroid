@@ -42,12 +42,14 @@ function makeFakeSyncHandle(initial: Uint8Array = new Uint8Array()) {
 
 // Per-scope handle storage — reset in beforeEach
 let globalHandle: ReturnType<typeof makeFakeSyncHandle>;
+let projectHandle: ReturnType<typeof makeFakeSyncHandle>;
 
 // Mock opfs-fs-root before importing the module under test
 vi.mock("../opfs-fs-root", () => ({
   getCachedSyncHandle: vi.fn((parts: string[]) => {
     const key = parts.join("/");
     if (key === "settings/global.json") return globalHandle;
+    if (key === "settings/project.json") return projectHandle;
     return undefined;
   }),
   // primeSyncHandle is only used in worker.ts, not in the storage itself
@@ -61,6 +63,7 @@ import { OPFSSettingsStorage } from "../opfs-settings-storage";
 describe("OPFSSettingsStorage", () => {
   beforeEach(() => {
     globalHandle = makeFakeSyncHandle();
+    projectHandle = makeFakeSyncHandle();
   });
 
   it("starts with empty (undefined) state per scope", () => {
@@ -84,12 +87,16 @@ describe("OPFSSettingsStorage", () => {
     expect(read).toBe(JSON.stringify({ defaultModel: "claude" }));
   });
 
-  it("throws for unconfigured scope", () => {
+  it("isolates scopes — write to one scope does not bleed into the other", () => {
     const storage = new OPFSSettingsStorage();
-    // "project" scope was removed from SCOPE_TO_PATH (YAGNI — not surfaced in UI)
-    expect(() => storage.withLock("project" as "global", () => undefined)).toThrow(
-      /scope "project" is not configured/,
-    );
+    storage.withLock("global", () => JSON.stringify({ model: "global-model" }));
+    storage.withLock("project", () => JSON.stringify({ model: "project-model" }));
+    let globalRead: string | undefined;
+    let projectRead: string | undefined;
+    storage.withLock("global", (c) => { globalRead = c; return undefined; });
+    storage.withLock("project", (c) => { projectRead = c; return undefined; });
+    expect(globalRead).toBe(JSON.stringify({ model: "global-model" }));
+    expect(projectRead).toBe(JSON.stringify({ model: "project-model" }));
   });
 
   it("undefined return leaves prior state intact", () => {
