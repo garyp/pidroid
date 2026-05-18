@@ -1,3 +1,16 @@
+// Install `process` shim BEFORE any imports that may read process.*.
+// pi-coding-agent's deps (debug, supports-color) and config.js read
+// process.versions.bun / process.platform at module load.
+import "../stubs/process-shim";
+
+// Tauri does NOT inject __TAURI_INTERNALS__ into Web Workers on Android
+// (Wry only rewrites the main HTML document). The proxy below installs a
+// worker-side __TAURI_INTERNALS__ that postMessage's to the main thread,
+// where src/lib/worker-tauri-host.ts services the requests via the real
+// Tauri API. It must run before any @tauri-apps/api import is evaluated
+// (specifically before any invoke() call) — placing it here is enough.
+import "./worker-tauri-proxy";
+
 // Polyfill globalThis.fetch BEFORE any imports that may call it.
 // Routes through Rust llm_request: validates URL against active provider,
 // streams chunks back via Tauri Channel. CSP connect-src 'none' stays.
@@ -21,7 +34,7 @@ import { llmFetch } from "./llm-fetch";
 // SettingsManager.inMemory() — no file I/O.
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
-import { invoke } from "@tauri-apps/api/core";
+import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -53,7 +66,8 @@ import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { NullResourceLoader } from "./null-resource-loader";
 
-invoke("llm_set_active_provider", { provider: "anthropic" }).catch(() => {});
+// llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
+// The main App component invokes it after migrateLegacyCredentials.
 
 const workerSelf = self as unknown as RpcPort;
 
@@ -137,12 +151,11 @@ async function init(): Promise<void> {
   // file so SessionManager can use synchronous reads/writes immediately.
   await initOPFSStub();
 
-  // Step 4b: Fetch the bundled models.json from the Tauri resource bundle and
-  // cache it into OPFS so ModelRegistry.create() can read it synchronously via
-  // the OPFS-backed node:fs stub. The file is primed before being written so
-  // the sync handle pool has an entry for it.
+  // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
+  // so ModelRegistry.create() can read it synchronously via the OPFS-backed
+  // node:fs stub. Prime the sync handle first so the write finds a pooled
+  // handle in place. No Tauri invoke — workers don't get __TAURI_INTERNALS__.
   const MODELS_JSON_PATH = "/models.json";
-  const modelsJsonContent = await invoke<string>("read_resource", { name: "models.json" });
   await primeSyncHandle(["models.json"]);
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
 
@@ -246,7 +259,10 @@ async function init(): Promise<void> {
 }
 
 init().catch((err) => {
-  console.error("[pidroid] agent worker initialization failed:", err);
+  const stack = err instanceof Error && err.stack ? err.stack : "(no stack)";
+  console.error(
+    "[pidroid] agent worker initialization failed: " + String(err) + "\nSTACK:\n" + stack,
+  );
   try {
     (self as unknown as { postMessage(m: unknown): void }).postMessage({
       type: "fatal",

@@ -168,6 +168,29 @@ type ReadFileOptions =
   | null
   | undefined;
 
+function enoent(syscall: string, path: string): NodeJS.ErrnoException {
+  // Mimic Node's fs.readFileSync ENOENT shape so transitive deps that wrap
+  // readFileSync in try/catch (looking for fs error codes) fall through.
+  const err = new Error(
+    `ENOENT: no such file or directory, ${syscall} '${path}'`,
+  ) as NodeJS.ErrnoException;
+  err.code = "ENOENT";
+  err.errno = -2;
+  err.syscall = syscall;
+  err.path = path;
+  return err;
+}
+
+// Synthetic responses for paths we don't model. pi-coding-agent's config.js
+// has a TOP-LEVEL (no try/catch) `readFileSync(getPackageJsonPath(), "utf-8")`
+// at module load time, so any path ending in /package.json must return
+// SOMETHING parseable or the whole worker fails to boot.
+const SYNTHETIC_PACKAGE_JSON = JSON.stringify({
+  name: "@earendil-works/pi-coding-agent",
+  version: "0.74.0",
+  piConfig: { name: "pi", configDir: ".pi" },
+});
+
 export function readFileSync(
   path: string,
   options?: ReadFileOptions
@@ -175,6 +198,21 @@ export function readFileSync(
   const parts = pathParts(path);
   const handle = getCachedSyncHandle(parts);
   if (!handle) {
+    // If the path isn't even in our shadow tree, the caller is reading
+    // something we don't model (e.g. a transitive dep peeking at its own
+    // package.json). Return a synthetic package.json or surface as ENOENT.
+    if (shadowLookup(parts) === undefined) {
+      if (path.endsWith("/package.json") || path === "package.json") {
+        const encoding =
+          typeof options === "string"
+            ? options
+            : (options as { encoding?: string } | null | undefined)?.encoding;
+        return encoding
+          ? SYNTHETIC_PACKAGE_JSON
+          : Buffer.from(SYNTHETIC_PACKAGE_JSON, "utf-8");
+      }
+      throw enoent("open", path);
+    }
     throw new Error(
       `readFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
     );

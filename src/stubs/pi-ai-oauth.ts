@@ -1,34 +1,39 @@
-// Stub for @earendil-works/pi-ai/oauth — exports the symbols pi-coding-agent's bundler needs.
-// PiDroid doesn't use the actual OAuth package in Phase 4a; calls throw clearly.
+// Stub for @earendil-works/pi-ai/oauth.
+//
+// PiDroid does not use OAuth flows in Phase 4a (users supply API keys via
+// the Settings UI). Returning empty/inert values lets pi-coding-agent's
+// service construction proceed without trying to enumerate or invoke
+// OAuth providers.
 
-const notAvailable = (name: string): ((...args: unknown[]) => never) =>
-  (..._args: unknown[]): never => {
-    throw new Error(`pi-ai/oauth.${name} is not available in PiDroid's WebView runtime`);
-  };
+const inertProvider = {
+  id: "",
+  name: "",
+  describe: () => "(oauth disabled in pidroid)",
+};
 
-export const getOAuthProvider = notAvailable("getOAuthProvider");
-export const getOAuthProviders = notAvailable("getOAuthProviders");
-export const getOAuthApiKey = notAvailable("getOAuthApiKey");
-export const getOAuthProviderInfoList = notAvailable("getOAuthProviderInfoList");
-export const registerOAuthProvider = notAvailable("registerOAuthProvider");
-export const unregisterOAuthProvider = notAvailable("unregisterOAuthProvider");
-export const resetOAuthProviders = notAvailable("resetOAuthProviders");
-export const refreshOAuthToken = notAvailable("refreshOAuthToken");
+export const getOAuthProvider = (): undefined => undefined;
+export const getOAuthProviders = (): unknown[] => [];
+export const getOAuthApiKey = async (): Promise<undefined> => undefined;
+export const getOAuthProviderInfoList = (): unknown[] => [];
+export const registerOAuthProvider = (): void => undefined;
+export const unregisterOAuthProvider = (): void => undefined;
+export const resetOAuthProviders = (): void => undefined;
+export const refreshOAuthToken = async (): Promise<undefined> => undefined;
 
-// Provider-specific exports
-export const anthropicOAuthProvider = notAvailable("anthropicOAuthProvider");
-export const loginAnthropic = notAvailable("loginAnthropic");
-export const refreshAnthropicToken = notAvailable("refreshAnthropicToken");
+// Provider-specific exports — inert but valid shapes
+export const anthropicOAuthProvider = inertProvider;
+export const loginAnthropic = async (): Promise<undefined> => undefined;
+export const refreshAnthropicToken = async (): Promise<undefined> => undefined;
 
-export const getGitHubCopilotBaseUrl = notAvailable("getGitHubCopilotBaseUrl");
-export const githubCopilotOAuthProvider = notAvailable("githubCopilotOAuthProvider");
-export const loginGitHubCopilot = notAvailable("loginGitHubCopilot");
-export const normalizeDomain = notAvailable("normalizeDomain");
-export const refreshGitHubCopilotToken = notAvailable("refreshGitHubCopilotToken");
+export const getGitHubCopilotBaseUrl = (): string => "";
+export const githubCopilotOAuthProvider = inertProvider;
+export const loginGitHubCopilot = async (): Promise<undefined> => undefined;
+export const normalizeDomain = (s: string): string => s;
+export const refreshGitHubCopilotToken = async (): Promise<undefined> => undefined;
 
-export const loginOpenAICodex = notAvailable("loginOpenAICodex");
-export const openaiCodexOAuthProvider = notAvailable("openaiCodexOAuthProvider");
-export const refreshOpenAICodexToken = notAvailable("refreshOpenAICodexToken");
+export const loginOpenAICodex = async (): Promise<undefined> => undefined;
+export const openaiCodexOAuthProvider = inertProvider;
+export const refreshOpenAICodexToken = async (): Promise<undefined> => undefined;
 
 export default {
   getOAuthProvider,

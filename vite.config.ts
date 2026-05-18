@@ -10,6 +10,10 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   resolve: {
+    // Explicit extension order — try .ts/.tsx FIRST so stale .js compilation
+    // artifacts (gitignored, but persist locally after `tsc -b`) never
+    // shadow the actual TypeScript sources during dev resolution.
+    extensions: [".ts", ".tsx", ".mjs", ".js", ".mts", ".jsx", ".json"],
     alias: {
       // Node.js built-in stubs — pi-coding-agent imports these but our
       // Operations interfaces intercept all I/O before Node.js code runs.

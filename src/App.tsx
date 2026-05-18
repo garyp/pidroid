@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ChatView } from "./ui/ChatView";
 import { DiagnosticsView } from "./ui/DiagnosticsView";
 import { ExtensionUIHost } from "./ui/ExtensionUIHost";
@@ -6,6 +7,7 @@ import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { migrateLegacyCredentials } from "./lib/auth";
+import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
 
@@ -23,10 +25,18 @@ export function App() {
         console.error("[pidroid] legacy credential migration failed", err);
         // Do NOT block startup — partial migration semantics handle the next boot.
       }
+      // llm_set_active_provider must run on the main thread (workers don't have Tauri IPC).
+      invoke("llm_set_active_provider", { provider: "anthropic" }).catch((err) => {
+        console.warn("[pidroid] llm_set_active_provider failed:", err);
+      });
       if (cancelled) return;
       worker = new Worker(new URL("./agent/worker.ts", import.meta.url), {
         type: "module",
       });
+      // Attach the Tauri IPC proxy host BEFORE the PiRpcClient takes over the
+      // worker's onmessage. The host uses addEventListener and routes only
+      // __tauri-tagged messages, so it coexists with the Pi RPC channel.
+      attachWorkerTauriHost(worker);
       setClient(new PiRpcClient(worker as unknown as never));
     })();
     return () => {

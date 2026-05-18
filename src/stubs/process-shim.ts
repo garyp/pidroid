@@ -1,0 +1,46 @@
+// Minimal `process` shim for the Tauri WebView runtime.
+//
+// Also aliases `globalThis.window = globalThis` inside Web Workers so that
+// Tauri's @tauri-apps/api/core invoke() — which reads
+// `window.__TAURI_INTERNALS__.invoke()` — works from a worker. Tauri's
+// Android WebView injects __TAURI_INTERNALS__ on the worker's `self`, so
+// referring to `self.__TAURI_INTERNALS__` via `window.__TAURI_INTERNALS__`
+// just needs `window` to point at the worker global.
+//
+// pi-coding-agent and its transitive deps (debug, supports-color, etc.) read
+// process.versions.bun, process.platform, process.env at module load time.
+// Without this shim the worker throws `ReferenceError: process is not defined`
+// before any of our own code runs.
+//
+// Importing this module for its side effect installs a global `process` if
+// none exists. Keep imports of this module at the top of any entry point
+// that pulls in pi-coding-agent (worker.ts, main.tsx).
+
+const g = globalThis as unknown as { process?: NodeJS.Process; window?: unknown };
+
+// In Web Workers, `window` is undefined but Tauri's invoke() reads window.*
+// Point `window` at the worker global; Tauri injects __TAURI_INTERNALS__ on it.
+if (typeof g.window === "undefined") {
+  g.window = globalThis;
+}
+
+if (typeof g.process === "undefined") {
+  // versions is intentionally empty: pi-ai (and other deps) use
+  // `process.versions.node || process.versions.bun` as a runtime gate
+  // to decide whether to dynamically import node:fs/os/path. Leaving
+  // those undefined keeps the gate falsy in the WebView.
+  g.process = {
+    env: {},
+    platform: "browser",
+    arch: "x64",
+    version: "",
+    versions: {},
+    execPath: "",
+    cwd: () => "/",
+    nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+      queueMicrotask(() => cb(...args));
+    },
+  } as unknown as NodeJS.Process;
+}
+
+export {};

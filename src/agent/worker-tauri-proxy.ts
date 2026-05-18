@@ -1,0 +1,158 @@
+// Tauri IPC proxy for Web Workers.
+//
+// Tauri on Android does NOT inject `__TAURI_INTERNALS__` into Web Workers
+// (Wry's init scripts only rewrite the main HTML document). To make
+// `@tauri-apps/api/core`'s `invoke()` / `Channel` work from the worker,
+// we install our own `__TAURI_INTERNALS__` here. It proxies every operation
+// to the main thread via the worker's postMessage port, where a host
+// (see src/lib/worker-tauri-host.ts) calls the real Tauri APIs and posts
+// results back.
+//
+// Wire format on the worker port (all messages have `__tauri: true`):
+//   worker → main:
+//     { __tauri: true, kind: "invoke", id, cmd, args, options }
+//     { __tauri: true, kind: "register_callback", workerCallbackId, once }
+//     { __tauri: true, kind: "unregister_callback", workerCallbackId }
+//     { __tauri: true, kind: "convert_file_src", path, protocol }   (sync-ish, returns via response)
+//   main → worker:
+//     { __tauri: true, kind: "invoke_response", id, ok, value, error }
+//     { __tauri: true, kind: "callback", workerCallbackId, args }
+//
+// Channel objects serialize as `__CHANNEL__:${id}` where id comes from
+// `transformCallback`. We hand out worker-local ids and let the host map
+// them to real callback ids; when an invoke is sent we rewrite any
+// `__CHANNEL__:` markers in args from worker ids to host ids.
+
+import "../stubs/process-shim";
+
+type Pending = {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+};
+
+let workerCallbackIdCounter = 1;
+const workerCallbacks = new Map<number, (data: unknown) => void>();
+
+let invokeIdCounter = 1;
+const pendingInvokes = new Map<number, Pending>();
+
+// Tag for messages the proxy emits and consumes. Pi RPC messages have no
+// `__tauri` field, so this is a clean discriminator.
+function isProxyMessage(data: unknown): data is { __tauri: true; kind: string } & Record<string, unknown> {
+  return typeof data === "object" && data !== null && (data as { __tauri?: unknown }).__tauri === true;
+}
+
+const port = self as unknown as {
+  postMessage: (data: unknown) => void;
+  addEventListener: (type: "message", listener: (e: MessageEvent) => void) => void;
+};
+
+port.addEventListener("message", (e: MessageEvent) => {
+  const data = e.data;
+  if (!isProxyMessage(data)) return;
+  switch (data.kind) {
+    case "invoke_response": {
+      const id = data.id as number;
+      const pending = pendingInvokes.get(id);
+      if (!pending) return;
+      pendingInvokes.delete(id);
+      if (data.ok) {
+        pending.resolve(data.value);
+      } else {
+        pending.reject(new Error(String(data.error ?? "tauri invoke error")));
+      }
+      return;
+    }
+    case "callback": {
+      const id = data.workerCallbackId as number;
+      const handler = workerCallbacks.get(id);
+      if (!handler) return;
+      handler(data.args);
+      return;
+    }
+  }
+});
+
+function postProxy(message: Record<string, unknown>): void {
+  port.postMessage({ __tauri: true, ...message });
+}
+
+function transformCallback(callback?: (data: unknown) => void, once = false): number {
+  const id = workerCallbackIdCounter++;
+  const handler = once
+    ? (data: unknown) => {
+        workerCallbacks.delete(id);
+        callback?.(data);
+      }
+    : callback ?? (() => undefined);
+  workerCallbacks.set(id, handler);
+  postProxy({ kind: "register_callback", workerCallbackId: id, once });
+  return id;
+}
+
+// Walk args and rewrite Channel markers if any. The Channel's
+// SERIALIZE_TO_IPC_FN returns `__CHANNEL__:${id}` strings; JSON.stringify
+// already converts. We perform the rewrite by JSON round-trip with a
+// replacer — Tauri's own serialization does the same internally.
+function serializeArgs(args: unknown): unknown {
+  if (args == null) return args;
+  // toJSON-aware deep copy. The worker callback id is the same id the host
+  // also recognises (we registered it via register_callback), so no rewriting
+  // is needed — both sides agree on the id space.
+  return JSON.parse(JSON.stringify(args));
+}
+
+async function invoke<T>(cmd: string, args?: unknown, options?: unknown): Promise<T> {
+  const id = invokeIdCounter++;
+  return new Promise<T>((resolve, reject) => {
+    pendingInvokes.set(id, {
+      resolve: (v: unknown) => resolve(v as T),
+      reject,
+    });
+    postProxy({
+      kind: "invoke",
+      id,
+      cmd,
+      args: serializeArgs(args),
+      options: options ?? null,
+    });
+  });
+}
+
+function convertFileSrc(filePath: string, protocol = "asset"): string {
+  // Best-effort: matches Tauri's default protocol mapping. If the app
+  // overrides this, the host should send back via a synchronous invoke
+  // round-trip — fine for now since we don't load image sources in the
+  // worker.
+  const path = encodeURIComponent(filePath);
+  return `${protocol}://localhost/${path}`;
+}
+
+function runCallback(id: number, data: unknown): void {
+  const handler = workerCallbacks.get(id);
+  handler?.(data);
+}
+
+function unregisterCallback(id: number): void {
+  workerCallbacks.delete(id);
+  postProxy({ kind: "unregister_callback", workerCallbackId: id });
+}
+
+const internals = {
+  invoke,
+  transformCallback,
+  unregisterCallback,
+  runCallback,
+  convertFileSrc,
+  callbacks: workerCallbacks, // for any code that peeks; not load-bearing
+  plugins: {
+    path: {
+      sep: "/",
+      delimiter: ":",
+    },
+  },
+};
+
+(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = internals;
+
+export {};

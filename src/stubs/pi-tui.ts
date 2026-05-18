@@ -8,21 +8,28 @@ const notAvailable = (name: string): ((...args: unknown[]) => never) =>
 
 const noop = () => undefined;
 
-// Components
-export const Text = noop;
-export const Box = noop;
-export const Container = noop;
-export const Spacer = noop;
-export const TruncatedText = noop;
-export const TUI = noop;
-export const Editor = noop;
-export const Input = noop;
-export const Loader = noop;
-export const CancellableLoader = noop;
-export const Image = noop;
-export const Markdown = noop;
-export const SelectList = noop;
-export const SettingsList = noop;
+// Components — these are used as base classes (`class Foo extends Container`)
+// inside pi-coding-agent's bash renderer and others, so they must be actual
+// classes with usable prototypes, not arrow-function noops.
+class _StubComponent {
+  constructor(..._args: unknown[]) {}
+  render(): null { return null; }
+}
+
+export const Text = _StubComponent;
+export const Box = _StubComponent;
+export const Container = _StubComponent;
+export const Spacer = _StubComponent;
+export const TruncatedText = _StubComponent;
+export const TUI = _StubComponent;
+export const Editor = _StubComponent;
+export const Input = _StubComponent;
+export const Loader = _StubComponent;
+export const CancellableLoader = _StubComponent;
+export const Image = _StubComponent;
+export const Markdown = _StubComponent;
+export const SelectList = _StubComponent;
+export const SettingsList = _StubComponent;
 
 // Autocomplete
 export const CombinedAutocompleteProvider = noop;
@@ -30,7 +37,7 @@ export const CombinedAutocompleteProvider = noop;
 // Keybindings
 export const getKeybindings = () => ({});
 export const setKeybindings = noop;
-export const KeybindingsManager = noop;
+export const KeybindingsManager = _StubComponent;
 export const TUI_KEYBINDINGS = {};
 
 // Fuzzy
@@ -48,8 +55,8 @@ export const isKittyProtocolActive = notAvailable("isKittyProtocolActive");
 export const setKittyProtocolActive = notAvailable("setKittyProtocolActive");
 
 // Terminal
-export const ProcessTerminal = noop;
-export const StdinBuffer = noop;
+export const ProcessTerminal = _StubComponent;
+export const StdinBuffer = _StubComponent;
 
 // Terminal image
 export const getCapabilities = () => ({ images: false, unicode: false });
