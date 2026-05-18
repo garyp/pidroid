@@ -328,7 +328,7 @@ export function readFileSync(
       let content = new Uint8Array(0);
       for (const op of ops) {
         if (op.mode === "write") {
-          content = op.data;
+          content = op.data as Uint8Array<ArrayBuffer>;
         } else {
           const merged = new Uint8Array(content.byteLength + op.data.byteLength);
           merged.set(content, 0);
