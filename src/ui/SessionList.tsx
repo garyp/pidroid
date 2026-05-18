@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 
 export type SessionAction = "rename" | "fork" | "export" | "delete";
@@ -22,6 +22,25 @@ export function SessionList({
 }: SessionListProps) {
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
 
+  // Dismiss menu on Escape or click-outside while any menu is open
+  useEffect(() => {
+    if (openMenuPath === null) return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpenMenuPath(null);
+    }
+    function handleClickOutside() {
+      setOpenMenuPath(null);
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("click", handleClickOutside);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("click", handleClickOutside);
+    };
+  }, [openMenuPath]);
+
   if (sessions.length === 0) {
     return <div className="session-list-empty">No sessions yet.</div>;
   }
@@ -34,15 +53,14 @@ export function SessionList({
           session.name ||
           (session.firstMessage ? session.firstMessage.slice(0, 40) : null) ||
           session.id.slice(0, 8);
-        // modified arrives as a string from postMessage serialisation
-        const modifiedLabel = formatRelative(session.modified as unknown as string | Date);
+        const modifiedLabel = formatRelative(session.modified);
         const menuOpen = openMenuPath === session.path;
 
         return (
           <li
             key={session.path}
             className={`session-row${isActive ? " active" : ""}`}
-            style={{ display: "flex", alignItems: "center", padding: "8px 4px", borderBottom: "1px solid #eee" }}
+            style={{ display: "flex", alignItems: "center", padding: "8px 4px", borderBottom: "1px solid var(--border)" }}
           >
             {/* Main row tap/click — switch to session */}
             <button
@@ -73,6 +91,8 @@ export function SessionList({
               <button
                 className="session-menu-btn"
                 aria-label="Session actions"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
                 style={{ background: "none", border: "none", cursor: "pointer", padding: "4px 8px" }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -84,12 +104,13 @@ export function SessionList({
               {menuOpen && (
                 <ul
                   className="session-menu"
+                  role="menu"
                   style={{
                     position: "absolute",
                     right: 0,
                     top: "100%",
-                    background: "#fff",
-                    border: "1px solid #ccc",
+                    background: "var(--bg-elevated)",
+                    border: "1px solid var(--border)",
                     borderRadius: "4px",
                     listStyle: "none",
                     padding: "4px 0",
@@ -99,7 +120,7 @@ export function SessionList({
                   }}
                 >
                   {/* Rename — only active session (setSessionName operates on active session) */}
-                  <li>
+                  <li role="menuitem">
                     <button
                       className="session-menu-item"
                       disabled={!isActive}
@@ -122,7 +143,7 @@ export function SessionList({
                     </button>
                   </li>
                   {/* Fork (clone at leaf) — only active session */}
-                  <li>
+                  <li role="menuitem">
                     <button
                       className="session-menu-item"
                       disabled={!isActive}
@@ -145,7 +166,7 @@ export function SessionList({
                     </button>
                   </li>
                   {/* Export JSONL — any session */}
-                  <li>
+                  <li role="menuitem">
                     <button
                       className="session-menu-item"
                       style={{
@@ -165,7 +186,7 @@ export function SessionList({
                     </button>
                   </li>
                   {/* Delete — any session */}
-                  <li>
+                  <li role="menuitem">
                     <button
                       className="session-menu-item"
                       style={{
@@ -175,7 +196,7 @@ export function SessionList({
                         border: "none",
                         cursor: "pointer",
                         padding: "6px 12px",
-                        color: "#c00",
+                        color: "var(--error)",
                       }}
                       onClick={() => {
                         setOpenMenuPath(null);
@@ -198,12 +219,13 @@ export function SessionList({
 /**
  * Format a date (or ISO string) as a human-friendly relative label like
  * "2h ago", "3d ago", falling back to locale date string for older dates.
- * Accepts both Date objects and ISO strings (dates cross postMessage as strings).
+ * Accepts Date objects, ISO strings (dates cross postMessage as strings),
+ * null, and undefined defensively.
  */
-function formatRelative(value: string | Date): string {
-  if (!value) return "";
-  const date = value instanceof Date ? value : new Date(value as string);
-  if (isNaN(date.getTime())) return String(value);
+function formatRelative(value: Date | string | null | undefined): string {
+  if (value == null) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (isNaN(date.getTime())) return "";
 
   const diffMs = Date.now() - date.getTime();
   const diffSec = Math.floor(diffMs / 1000);

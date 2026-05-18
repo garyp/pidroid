@@ -16,8 +16,9 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  /** Fetch the full session list from the worker. */
-  async function loadSessions() {
+  /** Unconditional refetch used by action handlers (no unmount guard needed — these
+   *  are user-triggered, not background tasks). */
+  async function refreshSessions() {
     try {
       const list = await client.listSessions<SessionInfo[]>();
       setSessions(list);
@@ -27,25 +28,54 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
     }
   }
 
-  // Initial load
+  // Initial load — guarded against unmount to prevent stale state writes
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
-    void loadSessions().finally(() => setLoading(false));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    const load = async () => {
+      try {
+        const list = await client.listSessions<SessionInfo[]>();
+        if (!cancelled) {
+          setSessions(list);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
   }, [client]);
 
   // Subscribe to session lifecycle events to keep the list fresh
   useEffect(() => {
-    return client.subscribe((event) => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const list = await client.listSessions<SessionInfo[]>();
+        if (!cancelled) {
+          setSessions(list);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      }
+    };
+    const unsubscribe = client.subscribe((event) => {
       if (event.type === "session_switched") {
-        setActiveSessionPath(event.sessionPath);
-        void loadSessions();
+        if (!cancelled) setActiveSessionPath(event.sessionPath);
+        void load();
       } else if (event.type === "session_info_changed") {
         // Name changed on the current session — re-fetch to show updated name
-        void loadSessions();
+        void load();
       }
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [client]);
 
   async function handleNewSession() {
@@ -77,7 +107,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
         if (!trimmed) return;
         try {
           await client.setSessionName(trimmed);
-          await loadSessions();
+          await refreshSessions();
         } catch (err) {
           alert(String(err));
         }
@@ -119,7 +149,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
         if (!confirmed) return;
         try {
           await client.deleteSession(session.path);
-          await loadSessions();
+          await refreshSessions();
         } catch (err) {
           // The server refuses to delete the active session — surface the error.
           alert(String(err));
@@ -133,7 +163,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
     <div className="sessions-view" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div
         className="sessions-toolbar"
-        style={{ display: "flex", alignItems: "center", padding: "8px", borderBottom: "1px solid #ddd" }}
+        style={{ display: "flex", alignItems: "center", padding: "8px", borderBottom: "1px solid var(--border)" }}
       >
         <span style={{ flex: 1, fontWeight: "bold" }}>Sessions</span>
         <button
@@ -147,7 +177,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
 
       {loading && <div className="sessions-loading" style={{ padding: "12px" }}>Loading sessions…</div>}
       {error && (
-        <div className="sessions-error" style={{ padding: "12px", color: "#c00" }}>
+        <div className="sessions-error" style={{ padding: "12px", color: "var(--error)" }}>
           {error}
         </div>
       )}

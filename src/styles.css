@@ -8,6 +8,8 @@
   --assistant-bg: transparent;
   --border: #2a2a2a;
   --error: #f85149;
+  --banner-bg: #2a2000;
+  --banner-fg: #e6c87a;
   font-family:
     ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas,
     "Liberation Mono", "Courier New", monospace;

@@ -47,13 +47,13 @@ export function ChatView({ client }: { client: PiRpcClient }) {
   return (
     <div className="chat">
       {/* Session header */}
-      <div className="chat-header" style={{ padding: "4px 8px", borderBottom: "1px solid #ddd", fontSize: "0.85em", opacity: 0.8 }}>
+      <div className="chat-header" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)", fontSize: "0.85em", opacity: 0.8 }}>
         {sessionName ?? "(untitled)"}
       </div>
 
       {/* Compaction banner — non-blocking, hides on compaction_end */}
       {isCompacting && (
-        <div className="compaction-banner" style={{ padding: "4px 8px", background: "#fffbe6", fontSize: "0.8em", borderBottom: "1px solid #ffe58f" }}>
+        <div className="compaction-banner" style={{ padding: "4px 8px", background: "var(--banner-bg)", color: "var(--banner-fg)", fontSize: "0.8em", borderBottom: "1px solid var(--border)" }}>
           Compacting session…
         </div>
       )}
@@ -128,6 +128,8 @@ function handleEvent(
       setMessages([]);
       setIsStreaming(false);
       setSessionName(undefined);
+      setQueueCount(0);
+      setIsCompacting(false);
       return;
     case "queue_update":
       setQueueCount(event.steering.length + event.followUp.length);

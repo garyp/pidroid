@@ -293,6 +293,15 @@ function createRuntimeServer(
   let unsubscribeSession = currentSession.subscribe(handleSessionEvent);
   subscribeExtensionErrors(currentSession);
 
+  // Emit session_switched once on boot so the UI hydrates with the initial active session
+  // without needing to wait for the first user-triggered switch.
+  sendEvent(port, {
+    type: "session_switched",
+    sessionPath: currentSession.sessionFile,
+    sessionId: currentSession.sessionId ?? "(unknown)",
+    cwd,
+  });
+
   // Install the rebind callback so the runtime notifies us on session switch.
   runtime.setRebindSession(async (newSession: AgentSession) => {
     unsubscribeSession();
