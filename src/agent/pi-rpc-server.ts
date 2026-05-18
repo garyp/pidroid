@@ -7,6 +7,8 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { ToolPool } from "./tool-pool";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
@@ -29,6 +31,11 @@ export interface PiRpcServerOptions {
   /** Async hook called before SessionManager creates a new session file.
    *  Used to pre-prime OPFS sync handles for the about-to-be-written path. */
   primeOpfsFile?: (parts: string[]) => Promise<void>;
+  /** BashOperations.exec implementation from the ExecutionEnvAdapter.
+   *  Required to service `bash` Pi RPC commands. */
+  bashExec?: BashOperations["exec"];
+  /** ToolPool instance for servicing `abort_bash` commands. */
+  toolPool?: ToolPool;
 }
 
 let nextMessageId = 1;
@@ -86,6 +93,9 @@ export function createPiRpcServer(
   const { port, runtime, cwd = runtime.cwd } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
+  // Map from bash command.id → AbortController so abort_bash can cancel an
+  // in-flight bash execution.
+  const pendingBashAborts = new Map<string, AbortController>();
 
   function requestUI<T>(method: ExtensionUIMethod, params: unknown): Promise<T> {
     const requestId = allocRequestId();
@@ -540,6 +550,70 @@ export function createPiRpcServer(
           autoCompaction: sm.getCompactionEnabled(),
         };
         return ackResult(result);
+      }
+
+      // ── Phase 3b: Bash tool via WASM ToolPool ─────────────────────────────
+      case "bash": {
+        if (!options.bashExec) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: "bash: no bashExec configured on RPC server",
+          });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        const abortController = new AbortController();
+        // We need the runId for the ack so the caller can send abort_bash.
+        // BashOperations.exec doesn't return a runId directly — we expose it
+        // via the ToolPool's run tracking. For the `abort_bash` command the
+        // client passes back the runId we include in our ackResult.
+        // Strategy: run exec normally; the runId is internal to the ToolPool.
+        // We include a sentinel runId in the result. abort_bash aborts via
+        // the AbortController's signal which the adapter wires to toolPool.abort.
+        const execResultPromise = options.bashExec(
+          command.command,
+          command.cwd ?? "/work",
+          {
+            onData: (chunk: Buffer) => chunks.push(chunk),
+            signal: abortController.signal,
+            env: command.env,
+          },
+        );
+
+        // Stash the abort controller so abort_bash can cancel by command id.
+        pendingBashAborts.set(command.id, abortController);
+        let execResult: { exitCode: number | null };
+        try {
+          execResult = await execResultPromise;
+        } finally {
+          pendingBashAborts.delete(command.id);
+        }
+
+        const combined = Buffer.concat(chunks).toString();
+        return ackResult({
+          runId: command.id,
+          stdout: combined,
+          stderr: "",
+          exitCode: execResult.exitCode,
+        });
+      }
+
+      case "abort_bash": {
+        // command.runId is the original bash command's id (as returned in ackResult).
+        const ctrl = pendingBashAborts.get(command.runId);
+        if (ctrl) ctrl.abort();
+        return ack();
+      }
+
+      case "get_commands": {
+        // Hardcoded list; Phase 5 will replace with extension-contributed commands.
+        return ackResult([
+          { name: "/bash", description: "Run a bash command" },
+          { name: "/help", description: "Show available commands" },
+          { name: "/clear", description: "Clear the chat history" },
+        ]);
       }
     }
   }

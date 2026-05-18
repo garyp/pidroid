@@ -57,10 +57,14 @@ import type {
   CreateAgentSessionRuntimeFactory,
   AgentSessionServices,
 } from "@earendil-works/pi-coding-agent";
+import { invoke } from "@tauri-apps/api/core";
 import { createPiRpcServer, notifyCredentialPersistFailed } from "./pi-rpc-server";
 import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
+import { BashToolEnv } from "./bash-tool-env";
+import type { AssetServingInvoke } from "./bash-tool-env";
+import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
@@ -71,8 +75,6 @@ import { OPFSSettingsStorage } from "./opfs-settings-storage";
 // The main App component invokes it on startup.
 
 const workerSelf = self as unknown as RpcPort;
-
-const adapter = new ExecutionEnvAdapter();
 
 const defaultModel = getModel("anthropic", "claude-haiku-4-5");
 
@@ -114,22 +116,6 @@ const ui = {
   },
 };
 
-// Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.
-// noTools: "builtin" disables pi's built-in tools; these definitions replace them.
-const rawToolDefs: ToolDefinition<any, any>[] = [
-  createReadToolDefinition(VIRTUAL_CWD, { operations: adapter.readOps }),
-  createWriteToolDefinition(VIRTUAL_CWD, { operations: adapter.writeOps }),
-  createEditToolDefinition(VIRTUAL_CWD, { operations: adapter.editOps }),
-  createGrepToolDefinition(VIRTUAL_CWD, { operations: adapter.grepOps }),
-  createFindToolDefinition(VIRTUAL_CWD, { operations: adapter.findOps }),
-  createLsToolDefinition(VIRTUAL_CWD, { operations: adapter.lsOps }),
-  createBashToolDefinition(VIRTUAL_CWD, { operations: adapter.bashOps }),
-];
-
-const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map((tool) =>
-  gateToolDef(tool, { ui, sessionAllowed }),
-);
-
 // ---------------------------------------------------------------------------
 // Async initialization
 // ---------------------------------------------------------------------------
@@ -159,6 +145,36 @@ async function init(): Promise<void> {
   const MODELS_JSON_PATH = "/models.json";
   await primeSyncHandle(["models.json"]);
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
+
+  // Phase 3b: Instantiate BashToolEnv and ToolPool. BashToolEnv probes JSPI and
+  // fetches/compiles WASM modules via Tauri asset_serving. ToolPool manages a
+  // fixed pool of tool workers. Both are passed to ExecutionEnvAdapter.
+  const bashToolEnv = new BashToolEnv(invoke as AssetServingInvoke);
+  await bashToolEnv.initialize([
+    "wash.wasm",
+    "coreutils.wasm",
+    "findutils.wasm",
+    "diffutils.wasm",
+    "ripgrep.wasm",
+  ]);
+  const toolPool = new ToolPool();
+  const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);
+
+  // Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.
+  // noTools: "builtin" disables pi's built-in tools; these definitions replace them.
+  const rawToolDefs: ToolDefinition<any, any>[] = [
+    createReadToolDefinition(VIRTUAL_CWD, { operations: adapter.readOps }),
+    createWriteToolDefinition(VIRTUAL_CWD, { operations: adapter.writeOps }),
+    createEditToolDefinition(VIRTUAL_CWD, { operations: adapter.editOps }),
+    createGrepToolDefinition(VIRTUAL_CWD, { operations: adapter.grepOps }),
+    createFindToolDefinition(VIRTUAL_CWD, { operations: adapter.findOps }),
+    createLsToolDefinition(VIRTUAL_CWD, { operations: adapter.lsOps }),
+    createBashToolDefinition(VIRTUAL_CWD, { operations: adapter.bashOps }),
+  ];
+
+  const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map((tool) =>
+    gateToolDef(tool, { ui, sessionAllowed }),
+  );
 
   // Step 5 / 6: Create AuthStorage backed by Stronghold, then construct the
   // AgentSessionRuntime via the factory pattern.
@@ -235,6 +251,8 @@ async function init(): Promise<void> {
     primeOpfsFile: async (parts) => {
       await primeSyncHandle(parts);
     },
+    bashExec: adapter.bashOps.exec.bind(adapter.bashOps),
+    toolPool,
   });
 
   // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL

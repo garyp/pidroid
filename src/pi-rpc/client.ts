@@ -265,6 +265,36 @@ export class PiRpcClient {
     return this.sendWithResult<CurrentSettingsResult>({ type: "get_current_settings" } as Omit<PiRpcCommand, "id">);
   }
 
+  // ---------------------------------------------------------------------------
+  // Phase 3b typed helpers — Bash tool
+  // ---------------------------------------------------------------------------
+
+  /** Run a bash command through the ToolPool. Resolves with stdout/stderr/exitCode. */
+  sendBash(
+    command: string,
+    opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
+  ): Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }> {
+    return this.sendWithResult<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>({
+      type: "bash",
+      command,
+      ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
+      ...(opts?.env !== undefined ? { env: opts.env } : {}),
+      ...(opts?.stdin !== undefined ? { stdin: opts.stdin } : {}),
+    } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
+  /** Abort an in-flight bash run by runId. */
+  sendAbortBash(runId: string): Promise<void> {
+    return this.send({ type: "abort_bash", runId } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
+  /** Get the list of available slash commands. */
+  sendGetCommands(): Promise<Array<{ name: string; description: string }>> {
+    return this.sendWithResult<Array<{ name: string; description: string }>>({
+      type: "get_commands",
+    } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
   /** Subscribe to Stronghold persist-failure notifications from the worker. */
   onCredentialPersistFailed(handler: (message: string) => void): () => void {
     return this.subscribe((ev) => {

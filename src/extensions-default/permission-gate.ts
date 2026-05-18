@@ -8,8 +8,9 @@ export interface PermissionGateContext {
   sessionAllowed: Set<string>;
 }
 
-const GATED_TOOLS = new Set(["write", "edit"]);
-// bash is gated by Phase 3b.
+// Phase 3b adds "bash" — every agent-initiated shell command requires
+// explicit user approval before the ToolPool dispatches it.
+const GATED_TOOLS = new Set(["write", "edit", "bash"]);
 
 export async function permissionGate(
   event: ToolCallEventLike,

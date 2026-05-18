@@ -79,7 +79,14 @@ export type PiRpcCommand =
   // AgentSession.cycleThinkingLevel()
   | { id: string; type: "cycle_thinking_level" }
   // SettingsManager — read current persisted defaults
-  | { id: string; type: "get_current_settings" };
+  | { id: string; type: "get_current_settings" }
+  // Phase 3b: Bash tool via WASM ToolPool
+  // Run a bash command through the ToolPool; resolves with stdout/stderr/exitCode.
+  | { id: string; type: "bash"; command: string; cwd?: string; env?: Record<string, string>; stdin?: string }
+  // Abort an in-flight bash run identified by runId (returned in the ack).
+  | { id: string; type: "abort_bash"; runId: string }
+  // Returns the list of hardcoded slash commands available in the UI.
+  | { id: string; type: "get_commands" };
 
 // ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
 // Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
@@ -128,7 +135,7 @@ export type PiRpcEvent =
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }
-  | { type: "tool_execution_start"; toolCallId: string; toolName: string }
+  | { type: "tool_execution_start"; toolCallId: string; toolName: string; runId?: string }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean }
   | {
       type: "extension_ui_request";

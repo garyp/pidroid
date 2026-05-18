@@ -11,6 +11,8 @@ import type {
   BashOperations,
 } from "@earendil-works/pi-coding-agent";
 import { minimatch } from "minimatch";
+import type { BashToolEnv } from "./bash-tool-env";
+import type { ToolPool } from "./tool-pool";
 
 // Virtual working directory. pi-coding-agent resolves relative paths to
 // absolute before calling Operations; we strip the leading "/" before
@@ -28,6 +30,14 @@ function tauriPath(absolutePath: string): string {
 // ---------------------------------------------------------------------------
 
 export class ExecutionEnvAdapter {
+  private readonly bashToolEnv: BashToolEnv;
+  private readonly toolPool: ToolPool;
+
+  constructor(bashToolEnv: BashToolEnv, toolPool: ToolPool) {
+    this.bashToolEnv = bashToolEnv;
+    this.toolPool = toolPool;
+  }
+
   readonly readOps: ReadOperations = {
     readFile: async (absolutePath) => {
       const content: string = await invoke("fs_read_file", { path: tauriPath(absolutePath) });
@@ -128,12 +138,56 @@ export class ExecutionEnvAdapter {
     },
   };
 
-  // bash is deferred to Phase 3 (ToolPool + WASM wash). Stub so pi-coding-agent
-  // can include the bash tool definition; it throws if invoked so callers get
-  // an unambiguous capability error instead of a silent exit-code-1 failure.
+  // Phase 3b: bash routes through ToolPool → WASM wash via JSPI.
+  // exec signature from @earendil-works/pi-coding-agent/dist/core/tools/bash.d.ts:
+  //   exec(command, cwd, { onData, signal?, timeout?, env? }) → Promise<{ exitCode }>
   readonly bashOps: BashOperations = {
-    exec: async () => {
-      throw new Error("bash tool unavailable in Phase 2.5 — WASM ToolPool arrives in Phase 3");
+    exec: async (command, cwd, options) => {
+      if (this.bashToolEnv.degraded) {
+        throw new Error(
+          "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
+        );
+      }
+      const module = this.bashToolEnv.getModule("wash.wasm");
+      if (!module) {
+        throw new Error(
+          "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
+        );
+      }
+
+      const envRecord: Record<string, string> = {};
+      if (options.env) {
+        for (const [k, v] of Object.entries(options.env)) {
+          if (v !== undefined) envRecord[k] = v;
+        }
+      }
+
+      const { runId, result } = await this.toolPool.run({
+        module,
+        args: ["wash", "-c", command],
+        env: envRecord,
+        stdin: new Uint8Array(),
+        cwd: cwd ?? "/work",
+        preopens: { "/tmp": "memfs", "/work": "tauri" },
+      });
+
+      // Wire abort signal so the UI/agent can cancel a running command.
+      options.signal?.addEventListener("abort", () => {
+        this.toolPool.abort(runId);
+      }, { once: true });
+
+      const final = await result;
+
+      // Feed combined stdout+stderr to onData so pi-coding-agent can stream
+      // output to the UI. We emit one chunk for each of stdout and stderr.
+      if (final.stdout.byteLength > 0) {
+        options.onData(Buffer.from(final.stdout) as Buffer);
+      }
+      if (final.stderr.byteLength > 0) {
+        options.onData(Buffer.from(final.stderr) as Buffer);
+      }
+
+      return { exitCode: final.exitCode };
     },
   };
 }

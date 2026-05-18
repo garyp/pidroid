@@ -44,4 +44,23 @@ describe("permission-gate extension", () => {
     );
     expect(ui.confirm).toHaveBeenCalledTimes(1);
   });
+
+  it("prompts the user for bash tool calls (Phase 3b)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    const result = await permissionGate(
+      { toolName: "bash", input: { command: "ls /work" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(ui.confirm).toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+
+  it("blocks bash when the user denies (Phase 3b)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("deny") };
+    const result = await permissionGate(
+      { toolName: "bash", input: { command: "rm -rf /work" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
+  });
 });
