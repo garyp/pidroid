@@ -104,8 +104,15 @@ impl ApprovalStore {
         inner.granted_once.retain(|g| !matches(g, scope));
     }
 
-    /// Pre-grant a session-level approval without requiring a token.
-    /// Used at startup to auto-approve known-safe operations (e.g. user-initiated exports).
+    /// Pre-grant a session-level approval without minting a token first.
+    ///
+    /// Equivalent to `request(scope)` + `grant(token, ApprovalLifetime::Session)`,
+    /// but without the token round-trip. The grant lives for the rest of the
+    /// process, composes with prefix matching (a grant for "exports" covers
+    /// "exports/foo.jsonl"), and can be cleared via `revoke`.
+    ///
+    /// Used at startup to auto-approve known-safe operations (e.g. user-initiated
+    /// exports) so they don't trigger an approval dialog.
     pub fn auto_grant(&self, action: &str, target: &str) {
         let mut inner = self.0.lock();
         inner.granted_session.push(ApprovalScope {

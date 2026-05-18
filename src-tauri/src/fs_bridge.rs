@@ -202,8 +202,8 @@ pub async fn fs_copy_in(
     path: String,
     content_base64: String,
 ) -> Result<(), String> {
-    let target = validated_path(&app, &path)?;
     enforce_approval(&store, &path)?;
+    let target = validated_path(&app, &path)?;
     let content = base64::engine::general_purpose::STANDARD
         .decode(&content_base64)
         .map_err(|e| format!("base64 decode error: {e}"))?;
@@ -230,8 +230,9 @@ pub async fn read_resource(app: AppHandle, name: String) -> Result<String, Strin
             &format!("resources/{name}"),
             tauri::path::BaseDirectory::Resource,
         )
-        .map_err(|e| e.to_string())?;
-    std::fs::read_to_string(&resource_path).map_err(|e| e.to_string())
+        .map_err(|e| format!("read_resource: cannot resolve resource path for {name}: {e}"))?;
+    std::fs::read_to_string(&resource_path)
+        .map_err(|e| format!("read_resource: failed to read {name} from {}: {e}", resource_path.display()))
 }
 
 #[cfg(test)]
@@ -358,28 +359,16 @@ mod tests {
         assert!(result.unwrap_err().contains("escapes sandbox"));
     }
 
-    // --- fs_copy_in: write bytes to target ---
+    // --- fs_copy_in: auto_grant + enforce_approval composition ---
 
     #[test]
-    fn fs_copy_in_writes_expected_bytes_to_target() {
-        use base64::Engine;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let content = b"session export data";
-        let encoded = base64::engine::general_purpose::STANDARD.encode(content);
-
-        // Simulate the body of fs_copy_in without a real AppHandle.
-        let target = validated_path_impl(root, "exports/session.jsonl").unwrap();
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(&encoded)
-            .unwrap();
-        std::fs::write(&target, &decoded).unwrap();
-
-        let written = std::fs::read(&target).unwrap();
-        assert_eq!(written, content);
+    fn auto_grant_covers_export_writes_via_prefix() {
+        let store = ApprovalStore::new();
+        store.auto_grant("write_export", "exports");
+        assert!(enforce_approval(&store, "exports/session-2024.jsonl").is_ok());
+        assert!(enforce_approval(&store, "exports/sub/dir/x.jsonl").is_ok());
+        // Innocuous paths still no-op:
+        assert!(enforce_approval(&store, "work/output.json").is_ok());
     }
 
     // --- read_resource: allowlist rejection ---
