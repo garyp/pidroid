@@ -62,6 +62,18 @@ export async function setup(): Promise<void> {
     detached: false,
   });
 
+  // Register signal handlers so Vite is killed even on Ctrl-C or crash —
+  // without this the process holds port 1420 and the next run dies with
+  // --strictPort. Also remove the adb reverse mapping.
+  const cleanup = () => {
+    viteProc?.kill("SIGKILL");
+    viteProc = undefined;
+    void exec(adbBin(), ["reverse", "--remove", "tcp:1420"]).catch(() => {});
+  };
+  process.once("SIGINT", cleanup);
+  process.once("SIGTERM", cleanup);
+  process.once("exit", cleanup);
+
   await waitForServer(`http://localhost:${PORT}/`, 30_000);
 
   // 2. Make the host's Vite server reachable inside the emulator. `adb

@@ -42,7 +42,15 @@ export class PiRpcClient {
 
   /** Replace the underlying transport (used for reconnection). */
   attach(port: RpcClientPort): void {
+    // Clear the previous port's handler first so messages can't arrive on the
+    // dead transport mid-handoff (defense-in-depth).
+    if (this.port !== port) {
+      this.port.onmessage = null;
+    }
     this.port = port;
+    // Reset ready state — the new worker hasn't emitted worker_ready yet.
+    // postCommand will queue commands until the handshake completes.
+    this.workerReady = false;
     port.onmessage = ({ data }) => this.onMessage(data as PiRpcWireMessage);
   }
 

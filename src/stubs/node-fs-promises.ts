@@ -6,7 +6,9 @@
 import * as fsSync from "./node-fs";
 
 const notAvailable = (name: string) => (): never => {
-  throw new Error(`node:fs/promises.${name} is not available — I/O must go through Operations interfaces`);
+  throw new Error(
+    `node:fs/promises.${name} is intentionally not shimmed; add a delegation if a real path needs it`,
+  );
 };
 
 export async function readFile(path: string, options?: { encoding?: string } | string): Promise<Uint8Array | string> {
@@ -51,7 +53,9 @@ export async function realpath(path: string): Promise<string> {
   return fsSync.realpathSync(path);
 }
 
-export const access = notAvailable("access");
+export async function access(path: string): Promise<void> {
+  fsSync.statSync(path); // throws ENOENT if absent, matching fs.promises.access behaviour
+}
 export const open = notAvailable("open");
 export const lstat = notAvailable("lstat");
 export const rename = notAvailable("rename");
