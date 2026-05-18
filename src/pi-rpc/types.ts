@@ -1,4 +1,21 @@
+/**
+ * Pi RPC types for Phase 4a (Sessions).
+ *
+ * Upstream API references:
+ * - AgentSession: @earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
+ * - AgentSessionRuntime: @earendil-works/pi-coding-agent/dist/core/agent-session-runtime.d.ts
+ * - SessionInfo, SessionStats: session-manager.d.ts and agent-session.d.ts
+ * - ThinkingLevel: @earendil-works/pi-agent-core (union of "off"|"minimal"|"low"|"medium"|"high"|"xhigh")
+ * - CompactionResult: compaction/compaction.d.ts
+ * - AgentSessionEvent: includes queue_update, compaction_start/end, auto_retry_start/end,
+ *   session_info_changed, thinking_level_changed
+ *
+ * Note: compaction_start/end reasons are "manual"|"threshold"|"overflow" (no "size_cap" in upstream).
+ * extension_error and session_switched are RPC-layer additions with no upstream AgentSessionEvent equivalent.
+ */
+
 export type PiRpcCommand =
+  // Phase 3a commands (preserved)
   | { id: string; type: "prompt"; message: string }
   | { id: string; type: "abort" }
   | { id: string; type: "set_model"; model: { id: string; provider: string } }
@@ -7,16 +24,76 @@ export type PiRpcCommand =
       type: "extension_ui_response";
       requestId: string;
       result: { ok: true; value: unknown } | { ok: false; error: string };
-    };
+    }
+  // Phase 4a: Session lifecycle
+  // AgentSessionRuntime.newSession({ parentSession? })
+  | { id: string; type: "new_session"; parentSession?: string }
+  // AgentSessionRuntime.switchSession(sessionPath, { cwdOverride? })
+  | { id: string; type: "switch_session"; sessionPath: string; cwdOverride?: string }
+  // AgentSessionRuntime.fork(entryId, { position? })
+  | { id: string; type: "fork"; entryId: string; position?: "before" | "at" }
+  // AgentSession.setSessionName(name)
+  | { id: string; type: "set_session_name"; name: string }
+  // AgentSession.compact(customInstructions?) → CompactionResult
+  | { id: string; type: "compact"; customInstructions?: string }
+  // AgentSession.setAutoCompactionEnabled(enabled)
+  | { id: string; type: "set_auto_compaction"; enabled: boolean }
+  // SessionManager.list() → SessionInfo[]
+  | { id: string; type: "list_sessions" }
+  // AgentSession.getSessionStats() → SessionStats
+  | { id: string; type: "get_session_stats" }
+  // AgentSession.messages → AgentMessage[]
+  | { id: string; type: "get_messages" }
+  // AgentSession.exportToJsonl(outputPath?)
+  | { id: string; type: "export_session_jsonl"; sessionPath?: string }
+  // AgentSession.exportToHtml(outputPath?)
+  | { id: string; type: "export_html"; outputPath?: string }
+  // SessionManager.deleteSession(sessionPath)
+  | { id: string; type: "delete_session"; sessionPath: string }
+  // Phase 4a: Queue
+  // AgentSession.steer(message)
+  | { id: string; type: "steer"; message: string }
+  // AgentSession.followUp(message)
+  | { id: string; type: "follow_up"; message: string }
+  // AgentSession.clearQueue()
+  | { id: string; type: "clear_queue" }
+  // AgentSession.setSteeringMode(mode) — "all" | "one-at-a-time"
+  | { id: string; type: "set_steering_mode"; mode: "all" | "one-at-a-time" }
+  // AgentSession.setFollowUpMode(mode) — "all" | "one-at-a-time"
+  | { id: string; type: "set_follow_up_mode"; mode: "all" | "one-at-a-time" }
+  // Phase 4a: Retry
+  // AgentSession.setAutoRetryEnabled(enabled)
+  | { id: string; type: "set_auto_retry"; enabled: boolean }
+  // AgentSession.abortRetry()
+  | { id: string; type: "abort_retry" }
+  // Phase 4a: Model
+  // AgentSession.cycleModel(direction?) → ModelCycleResult | undefined
+  | { id: string; type: "cycle_model"; direction?: "forward" | "backward" }
+  // AgentSession.modelRegistry (returns available models)
+  | { id: string; type: "get_available_models" }
+  // AgentSession.setThinkingLevel(level) — ThinkingLevel from @earendil-works/pi-agent-core
+  | { id: string; type: "set_thinking_level"; level: ThinkingLevel }
+  // AgentSession.cycleThinkingLevel()
+  | { id: string; type: "cycle_thinking_level" };
 
-export interface PiRpcResponse {
+// ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
+// Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+/**
+ * PiRpcResponse — extended with optional result field for commands that
+ * return data (e.g., list_sessions, get_session_stats, get_messages).
+ */
+export interface PiRpcResponse<T = unknown> {
   type: "response";
   id: string;
   success: boolean;
+  result?: T;
   error?: string;
 }
 
 export type PiRpcEvent =
+  // Phase 3a events (preserved)
   | { type: "agent_start" }
   | { type: "agent_end"; messageCount: number }
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
@@ -29,7 +106,36 @@ export type PiRpcEvent =
       requestId: string;
       method: ExtensionUIMethod;
       params: unknown;
-    };
+    }
+  // Phase 4a events
+  // Mirrors AgentSessionEvent "queue_update"
+  | { type: "queue_update"; steering: readonly string[]; followUp: readonly string[] }
+  // Mirrors AgentSessionEvent "auto_retry_start"
+  | {
+      type: "auto_retry_start";
+      attempt: number;
+      maxAttempts: number;
+      delayMs: number;
+      errorMessage: string;
+    }
+  // Mirrors AgentSessionEvent "auto_retry_end"
+  | { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
+  // Mirrors AgentSessionEvent "compaction_start" (reason: "manual"|"threshold"|"overflow")
+  | { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
+  // Mirrors AgentSessionEvent "compaction_end"
+  | {
+      type: "compaction_end";
+      reason: "manual" | "threshold" | "overflow";
+      aborted: boolean;
+      willRetry: boolean;
+      errorMessage?: string;
+    }
+  // RPC-layer addition: extension error forwarded from the agent worker
+  | { type: "extension_error"; source: string; message: string }
+  // Mirrors AgentSessionEvent "session_info_changed"
+  | { type: "session_info_changed"; name: string | undefined }
+  // RPC-layer addition: emitted when the active session changes (new/switch/fork)
+  | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string };
 
 export type MessageDelta =
   | { type: "text_start"; contentIndex: number }

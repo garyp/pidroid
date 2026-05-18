@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { PiRpcCommand, PiRpcEvent, PiRpcWireMessage } from "./types";
+import type { PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, ThinkingLevel } from "./types";
 
 export interface RpcClientPort {
   postMessage(data: unknown): void;
@@ -24,6 +24,7 @@ type UIRequestHandler = (
 export class PiRpcClient {
   private port: RpcClientPort;
   private pending = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
+  private pendingResults = new Map<string, (v: unknown) => void>();
   private handlers = new Set<EventHandler>();
   private nextId = 1;
   private uiHandler: UIRequestHandler | null = null;
@@ -66,13 +67,170 @@ export class PiRpcClient {
     return this.send({ type: "abort" } as Omit<PiRpcCommand, "id">);
   }
 
+  /**
+   * Send a command and resolve with the result value from the response.
+   * Use this for commands that return data (e.g., list_sessions, get_session_stats).
+   */
+  sendWithResult<T = unknown>(command: Omit<PiRpcCommand, "id">): Promise<T> {
+    const id = `cmd-${this.nextId++}`;
+    const full = { id, ...(command as any) } as PiRpcCommand;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: () => resolve(undefined as T),
+        reject,
+      });
+      this.pendingResults.set(id, (v: unknown) => resolve(v as T));
+      this.port.postMessage(full);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4a typed helpers — Session lifecycle
+  // ---------------------------------------------------------------------------
+
+  /** AgentSessionRuntime.newSession({ parentSession? }) */
+  newSession(parentSession?: string): Promise<void> {
+    return this.send({ type: "new_session", parentSession } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSessionRuntime.switchSession(sessionPath, { cwdOverride? }) */
+  switchSession(sessionPath: string, cwdOverride?: string): Promise<void> {
+    return this.send({ type: "switch_session", sessionPath, cwdOverride } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSessionRuntime.fork(entryId, { position? }) */
+  fork(entryId: string, position?: "before" | "at"): Promise<void> {
+    return this.send({ type: "fork", entryId, position } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.setSessionName(name) */
+  setSessionName(name: string): Promise<void> {
+    return this.send({ type: "set_session_name", name } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.compact(customInstructions?) */
+  compact(customInstructions?: string): Promise<void> {
+    return this.send({ type: "compact", customInstructions } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.setAutoCompactionEnabled(enabled) */
+  setAutoCompaction(enabled: boolean): Promise<void> {
+    return this.send({ type: "set_auto_compaction", enabled } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** SessionManager.list() → SessionInfo[] */
+  listSessions<T = unknown>(): Promise<T> {
+    return this.sendWithResult<T>({ type: "list_sessions" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.getSessionStats() → SessionStats */
+  getSessionStats<T = unknown>(): Promise<T> {
+    return this.sendWithResult<T>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.messages → AgentMessage[] */
+  getMessages<T = unknown>(): Promise<T> {
+    return this.sendWithResult<T>({ type: "get_messages" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.exportToJsonl(sessionPath?) */
+  exportSessionJsonl<T = unknown>(sessionPath?: string): Promise<T> {
+    return this.sendWithResult<T>({ type: "export_session_jsonl", sessionPath } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.exportToHtml(outputPath?) */
+  exportHtml<T = unknown>(outputPath?: string): Promise<T> {
+    return this.sendWithResult<T>({ type: "export_html", outputPath } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Delete a session by path */
+  deleteSession(sessionPath: string): Promise<void> {
+    return this.send({ type: "delete_session", sessionPath } as Omit<PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4a typed helpers — Queue
+  // ---------------------------------------------------------------------------
+
+  /** AgentSession.steer(message) */
+  steer(message: string): Promise<void> {
+    return this.send({ type: "steer", message } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.followUp(message) */
+  followUp(message: string): Promise<void> {
+    return this.send({ type: "follow_up", message } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.clearQueue() */
+  clearQueue(): Promise<void> {
+    return this.send({ type: "clear_queue" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.setSteeringMode(mode) */
+  setSteeringMode(mode: "all" | "one-at-a-time"): Promise<void> {
+    return this.send({ type: "set_steering_mode", mode } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.setFollowUpMode(mode) */
+  setFollowUpMode(mode: "all" | "one-at-a-time"): Promise<void> {
+    return this.send({ type: "set_follow_up_mode", mode } as Omit<PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4a typed helpers — Retry
+  // ---------------------------------------------------------------------------
+
+  /** AgentSession.setAutoRetryEnabled(enabled) */
+  setAutoRetry(enabled: boolean): Promise<void> {
+    return this.send({ type: "set_auto_retry", enabled } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.abortRetry() */
+  abortRetry(): Promise<void> {
+    return this.send({ type: "abort_retry" } as Omit<PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4a typed helpers — Model
+  // ---------------------------------------------------------------------------
+
+  /** AgentSession.cycleModel(direction?) */
+  cycleModel(direction?: "forward" | "backward"): Promise<void> {
+    return this.send({ type: "cycle_model", direction } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Returns available models from the model registry */
+  getAvailableModels<T = unknown>(): Promise<T> {
+    return this.sendWithResult<T>({ type: "get_available_models" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.setThinkingLevel(level) */
+  setThinkingLevel(level: ThinkingLevel): Promise<void> {
+    return this.send({ type: "set_thinking_level", level } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** AgentSession.cycleThinkingLevel() */
+  cycleThinkingLevel(): Promise<void> {
+    return this.send({ type: "cycle_thinking_level" } as Omit<PiRpcCommand, "id">);
+  }
+
   private onMessage(message: PiRpcWireMessage): void {
     if ("type" in message && message.type === "response") {
       const pending = this.pending.get(message.id);
+      const resultFn = this.pendingResults.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      if (message.success) pending.resolve();
-      else pending.reject(new Error(message.error ?? "RPC error"));
+      this.pendingResults.delete(message.id);
+      if (!message.success) {
+        pending.reject(new Error(message.error ?? "RPC error"));
+        return;
+      }
+      if (resultFn && "result" in message) {
+        resultFn((message as PiRpcResponse<unknown>).result);
+      } else {
+        pending.resolve();
+      }
       return;
     }
     // Everything else is an event.
