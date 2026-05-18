@@ -1,4 +1,5 @@
 mod approval_policy;
+mod asset_serving;
 mod fs_bridge;
 mod llm_request;
 mod platform_info;
@@ -75,6 +76,8 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
+            // asset_serving
+            asset_serving::asset_serving,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

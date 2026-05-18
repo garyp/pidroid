@@ -19,6 +19,7 @@
     "test:android": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts"
   },
   "dependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@earendil-works/pi-agent-core": "0.74.0",
     "@earendil-works/pi-ai": "0.74.0",
     "@earendil-works/pi-coding-agent": "0.74.0",

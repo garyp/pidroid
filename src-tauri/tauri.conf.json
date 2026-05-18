@@ -31,7 +31,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["resources/models.json"]
+    "resources": ["resources/models.json", "resources/wasm/*"]
   },
   "plugins": {}
 }
