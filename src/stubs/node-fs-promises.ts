@@ -13,5 +13,10 @@ export const realpath = notAvailable("realpath");
 export const open = notAvailable("open");
 export const lstat = notAvailable("lstat");
 export const rename = notAvailable("rename");
+export const readlink = notAvailable("readlink");
+export const unlink = notAvailable("unlink");
+export const copyFile = notAvailable("copyFile");
+export const chmod = notAvailable("chmod");
+export const writeFileAtomic = notAvailable("writeFileAtomic");
 
-export default { readFile, writeFile, mkdir, stat, access, readdir, rm, realpath, open, lstat, rename };
+export default { readFile, writeFile, mkdir, stat, access, readdir, rm, realpath, open, lstat, rename, readlink, unlink, copyFile, chmod };

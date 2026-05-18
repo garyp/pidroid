@@ -47,19 +47,11 @@ export default defineConfig({
       "proper-lockfile": stub("proper-lockfile"),
       "@silvia-odwyer/photon-node": stub("empty"),
       // jiti/static subpath must appear before the jiti catch-all
-      "jiti/static": stub("empty"),
+      "jiti/static": stub("jiti-static"),
       "jiti": stub("empty"),
       "@earendil-works/pi-tui": stub("pi-tui"),
-      "@earendil-works/pi-ai/oauth": stub("empty"),
+      "@earendil-works/pi-ai/oauth": stub("pi-ai-oauth"),
       "extract-zip": stub("empty"),
-      // Redirect @earendil-works/pi-coding-agent to the tools-only submodule so
-      // the extension/session loader chain (loader.js → jiti, typebox/compile,
-      // @earendil-works/pi-ai/oauth, etc.) is not bundled in Phase 2.5.
-      // TypeScript still resolves types against the main package entry point.
-      "@earendil-works/pi-coding-agent": resolve(
-        __dirname,
-        "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/index.js"
-      ),
     },
   },
   server: {

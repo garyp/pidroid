@@ -382,10 +382,57 @@ export const realpathSync = Object.assign(_realpathSyncFn, {
 });
 
 // ---------------------------------------------------------------------------
+// openSync / readSync / closeSync — lightweight fd shim backed by OPFS
+// ---------------------------------------------------------------------------
+
+// Simple fd table mapping integer fds to OPFS sync handles (read-only paths).
+type FdEntry = { parts: string[]; pos: number };
+const fdTable = new Map<number, FdEntry>();
+let nextFd = 100; // start above stdio fds
+
+export function openSync(path: string, _flags: string | number, _mode?: number): number {
+  const parts = pathParts(path);
+  const fd = nextFd++;
+  fdTable.set(fd, { parts, pos: 0 });
+  return fd;
+}
+
+export function readSync(
+  fd: number,
+  buffer: Uint8Array | Buffer,
+  offset: number,
+  length: number,
+  position: number | null
+): number {
+  const entry = fdTable.get(fd);
+  if (!entry) throw new Error(`readSync: invalid fd ${fd}`);
+  const handle = getCachedSyncHandle(entry.parts);
+  if (!handle) {
+    throw new Error(
+      `readSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`
+    );
+  }
+  const readAt = position !== null ? position : entry.pos;
+  const size = handle.getSize();
+  const actualLength = Math.min(length, Math.max(0, size - readAt));
+  if (actualLength <= 0) return 0;
+  const tmp = new Uint8Array(actualLength);
+  const bytesRead = handle.read(tmp, { at: readAt });
+  (buffer as Uint8Array).set(tmp.subarray(0, bytesRead), offset);
+  if (position === null) entry.pos = readAt + bytesRead;
+  return bytesRead;
+}
+
+export function closeSync(fd: number): void {
+  fdTable.delete(fd);
+}
+
+// ---------------------------------------------------------------------------
 // Methods NOT backed by OPFS — keep throwing
 // ---------------------------------------------------------------------------
 
 export const lstatSync = notAvailable("lstatSync");
+export const readlinkSync = notAvailable("readlinkSync");
 export const copyFileSync = notAvailable("copyFileSync");
 export const accessSync = notAvailable("accessSync");
 export const createWriteStream = notAvailable("createWriteStream");
@@ -402,6 +449,8 @@ export const chmodSync = notAvailable("chmodSync");
 export const renameSync = notAvailable("renameSync");
 export const open = notAvailable("open");
 export const watch = notAvailable("watch");
+export const watchFile = notAvailable("watchFile");
+export const unwatchFile = notAvailable("unwatchFile");
 
 // fs.constants — used for file access mode checks (F_OK, R_OK, W_OK, X_OK)
 export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
@@ -427,7 +476,11 @@ export default {
   unlinkSync,
   rmSync,
   realpathSync,
+  openSync,
+  readSync,
+  closeSync,
   lstatSync,
+  readlinkSync,
   copyFileSync,
   accessSync,
   createWriteStream,
@@ -444,6 +497,8 @@ export default {
   renameSync,
   open,
   watch,
+  watchFile,
+  unwatchFile,
   constants,
   promises,
   initOPFSStub,
