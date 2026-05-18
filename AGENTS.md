@@ -1,0 +1,66 @@
+# AGENTS.md
+
+This file provides guidance to AI agents when working with code in this repository.
+
+## What this project is
+
+PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https://pi.dev), running entirely on-device. Tauri 2.x shell (Rust + WebView), React 19 UI, and `@earendil-works/pi-coding-agent` running inside a Web Worker. Currently through Phase 4a (sessions + OPFS persistence); phase plans live in `docs/superpowers/plans/` — read `2026-05-17-pidroid-phases-overview.md` for the roadmap and what each phase deferred.
+
+## Commands
+
+- `npm test` — vitest, `tests/**/*.test.ts`, node env (default suite; keep green)
+- `npx vitest run tests/<name>.test.ts` — single file
+- `npx vitest -t "<pattern>"` — single test by name
+- `npm run test:e2e` — Playwright; spawns Vite with `PIDROID_E2E=1` (only Tauri IPC is mocked; real React/RPC/worker/OPFS stack)
+- `npm run test:android` — builds + installs debug APK on an already-running emulator, then runs `tests/android/**/*.spec.ts` against it
+- `npm run dev` — browser-only Vite (no Tauri APIs)
+- `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
+- `npm run android:dev` / `android:build` — Android (Java 21 wired via the npm script; do not override)
+- `npm run build` — `tsc -b && vite build`
+- `cargo test` / `cargo check` — from `src-tauri/`
+
+## Critical gotchas (read these before editing)
+
+**Compiled JS artifacts shadow TS sources.** `tsc -b` drops `.js` files next to every `.ts` (gitignored but they persist). Vite's `resolve.extensions` is pinned to try `.ts/.tsx` first; vitest matches `*.test.ts` and Playwright matches `*.spec.ts` precisely for this reason. **Never edit, run, or commit the `.js` files** — edit the `.ts` and let the next build regenerate. If a test runs twice, check for a stale `.js` twin.
+
+**Worker import order matters.** `src/agent/worker.ts` imports `../stubs/process-shim`, then `./worker-tauri-proxy`, then sets `globalThis.fetch = llmFetch` before any other import. These run before `@tauri-apps/api` or `pi-coding-agent` evaluate. Do not reorder.
+
+**Workers don't get `__TAURI_INTERNALS__` on Android.** Wry only injects it into the main document. `src/agent/worker-tauri-proxy.ts` installs a worker-side stub that postMessages to `src/lib/worker-tauri-host.ts` on the main thread. `attachWorkerTauriHost(worker)` must run **before** `new PiRpcClient(worker)` — see `src/App.tsx`.
+
+**`llm_set_active_provider` must run on the main thread** (workers have no Tauri IPC for one-shot setup) — it's invoked from `App.tsx` after credential migration.
+
+**OPFS sync-handle priming.** `src/stubs/node-fs.ts` is OPFS-backed. Sync writes only work if a sync handle for the path is in the pool. Contract: `await initOPFSStub()` once at worker boot, then `await primeSyncHandle(pathParts)` **before** SessionManager creates a new file. Forgetting this throws "OPFS handle not primed."
+
+**`PIDROID_E2E=1` test seam.** Trips a `resolveId` plugin in `vite.config.ts` that swaps the worker's relative `./llm-fetch` import for `src/stubs/llm-fetch-mock.ts` (canned SSE). Also exposed at `import.meta.env.PIDROID_E2E`. Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`tests/android/global-setup.ts`) set this.
+
+## Architecture
+
+**Two-process model inside the WebView:** UI on the main thread, `pi-coding-agent`'s `AgentSessionRuntime` in a Web Worker, connected by a typed `MessageChannel`-style protocol.
+
+- **Pi RPC** (`src/pi-rpc/`): protocol contract in `types.ts` (commands → responses + streamed events). UI client `client.ts`; worker server `src/agent/pi-rpc-server.ts`.
+- **Agent Worker** (`src/agent/worker.ts`): constructs `SessionManager.create(VIRTUAL_CWD)` → `createAgentSessionRuntime(factory, …)`. Services include `createStrongholdAuthStorage`, `ModelRegistry.create(authStorage, "/models.json")` (reads bundled models.json cached into OPFS), `SettingsManager.inMemory()`, `NullResourceLoader`. Tool defs from pi-coding-agent are wrapped by `gateToolDef` (UX-only approval prompt) and given `ExecutionEnvAdapter`'s Operations (`readOps`, `writeOps`, `editOps`, `grepOps`, `findOps`, `lsOps`, `bashOps`).
+- **VIRTUAL_CWD = "/"** (`src/agent/execution-env-adapter.ts`). pi-coding-agent resolves relative→absolute paths inside the worker; the adapter strips the leading "/" and Tauri's `fs_bridge` prepends the real sandbox root (`app_data_dir`).
+- **Node.js stubs** (`src/stubs/`): `pi-coding-agent` and its deps are Node-only. `vite.config.ts` aliases `node:fs`, `node:path` (→ `path-browserify`), `node:os`, `node:crypto`, `node:events` (→ `eventemitter3`), `node:buffer` (→ `buffer`), `proper-lockfile`, `undici`, `jiti`, `@earendil-works/pi-tui`, etc. Subpath stubs must appear before their parents in the alias list.
+
+**Security boundary lives in Rust** — JS-level gating (`permission-gate` extension, `gateToolDef`) is UX only.
+
+- `src-tauri/src/fs_bridge.rs`: sandboxed FS under `app_data_dir`. Rejects `..` and any post-canonicalize escape. Dangerous scopes (writes to extensions dir, approvals ledger, Stronghold, etc.) require an `approval_policy` token.
+- `src-tauri/src/approval_policy.rs`: token-based `request → grant → check` for dangerous actions. `auto_grant("write_export", "exports")` is set in `lib.rs` so user-initiated exports don't prompt.
+- `src-tauri/src/llm_request.rs`: provider URL allowlist (`anthropic`, `openai`, `google`, `mistral`, `groq`, `openrouter`, `deepseek`), streams via Tauri `Channel`. CSP `connect-src 'none'` — JS cannot reach the network directly.
+- `tauri-plugin-stronghold` with `argon2(salt_path)`. Salt at `<app_data>/.vault-salt` (Android: `/data/data/app.pidroid/files/.vault-salt`), created with 32 random bytes on first run.
+
+**Session storage:** JSONL session files at OPFS path `home/user/.pi/agent/sessions/<safe-cwd>/<file>`. `safe-cwd` is `--<cwd-with-slashes-as-dashes>--`. Worker boot runs a best-effort prune sweep that removes OPFS files not in `SessionManager.list(VIRTUAL_CWD)`.
+
+**`export_session_jsonl`** materializes JSONL to `app_data_dir` via `fs_copy_in` (the OPFS file is copied out to a Rust-visible path so users can share it).
+
+## Test infrastructure
+
+- **`vitest.config.ts`** (default): merges the Vite config (so Node stubs apply), node env, `tests/**/*.test.ts`. Use for everything except emulator and browser E2E.
+- **`vitest.android.config.ts`**: `tests/android/**/*.spec.ts`. `fileParallelism: false` (specs drive the device lifecycle — force-stop + clear data — and would race). `tests/android/global-setup.ts` spawns Vite with `PIDROID_E2E=1` and runs `adb reverse tcp:1420 → 1420` so the emulator's WebView can reach the host's dev server. The debug APK is used because Wry only enables WebView CDP in debug builds.
+- **`playwright.config.ts`**: real stack with Tauri IPC mock from `tests/e2e/fixtures/tauri-mock.ts`, injected via `page.addInitScript` (see `tests/e2e/fixtures/setup.ts`). `workers: 1` because OPFS quotas are per-origin.
+
+## Conventions
+
+- TS strict mode; `verbatimModuleSyntax`; `noUnusedLocals`/`noUnusedParameters` are on — unused imports/params break the build.
+- Pi RPC protocol types in `src/pi-rpc/types.ts` are kept structural (no hard imports from `pi-coding-agent` or `pi-agent-core` in that file) so the wire protocol can evolve independently.
+- For ongoing design context (decisions, specs, phase plans), see `docs/superpowers/{decisions,plans,specs}/`.
