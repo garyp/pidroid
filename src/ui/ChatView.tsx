@@ -7,10 +7,13 @@ import { Editor } from "./Editor";
 export function ChatView({ client }: { client: PiRpcClient }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [sessionName, setSessionName] = useState<string | undefined>(undefined);
+  const [queueCount, setQueueCount] = useState(0);
+  const [isCompacting, setIsCompacting] = useState(false);
 
   useEffect(() => {
     return client.subscribe((event) => {
-      handleEvent(event, setMessages, setIsStreaming);
+      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting);
     });
   }, [client]);
 
@@ -43,10 +46,29 @@ export function ChatView({ client }: { client: PiRpcClient }) {
 
   return (
     <div className="chat">
+      {/* Session header */}
+      <div className="chat-header" style={{ padding: "4px 8px", borderBottom: "1px solid #ddd", fontSize: "0.85em", opacity: 0.8 }}>
+        {sessionName ?? "(untitled)"}
+      </div>
+
+      {/* Compaction banner — non-blocking, hides on compaction_end */}
+      {isCompacting && (
+        <div className="compaction-banner" style={{ padding: "4px 8px", background: "#fffbe6", fontSize: "0.8em", borderBottom: "1px solid #ffe58f" }}>
+          Compacting session…
+        </div>
+      )}
+
       <MessageList messages={messages} />
+
       <div className={`status${isStreaming ? " streaming" : ""}`}>
         {isStreaming ? "agent is thinking…" : "ready"}
+        {queueCount > 0 && (
+          <span className="queue-badge" style={{ marginLeft: "8px", fontSize: "0.8em", opacity: 0.7 }}>
+            ({queueCount} queued)
+          </span>
+        )}
       </div>
+
       <Editor onSend={onSend} disabled={isStreaming} />
     </div>
   );
@@ -56,6 +78,9 @@ function handleEvent(
   event: PiRpcEvent,
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>,
   setIsStreaming: React.Dispatch<React.SetStateAction<boolean>>,
+  setSessionName: React.Dispatch<React.SetStateAction<string | undefined>>,
+  setQueueCount: React.Dispatch<React.SetStateAction<number>>,
+  setIsCompacting: React.Dispatch<React.SetStateAction<boolean>>,
 ): void {
   switch (event.type) {
     case "agent_start":
@@ -93,6 +118,25 @@ function handleEvent(
       setMessages((prev) =>
         prev.map((m) => (m.id === event.messageId ? { ...m, complete: true } : m)),
       );
+      return;
+    case "session_info_changed":
+      setSessionName(event.name);
+      return;
+    case "session_switched":
+      // Phase 4a: clear the message list when the active session changes.
+      // Message replay (get_messages) is deferred to Phase 4b.
+      setMessages([]);
+      setIsStreaming(false);
+      setSessionName(undefined);
+      return;
+    case "queue_update":
+      setQueueCount(event.steering.length + event.followUp.length);
+      return;
+    case "compaction_start":
+      setIsCompacting(true);
+      return;
+    case "compaction_end":
+      setIsCompacting(false);
       return;
   }
 }

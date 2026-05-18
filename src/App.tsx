@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { ChatView } from "./ui/ChatView";
 import { DiagnosticsView } from "./ui/DiagnosticsView";
 import { ExtensionUIHost } from "./ui/ExtensionUIHost";
+import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { migrateLegacyCredentials } from "./lib/auth";
 
-type Tab = "chat" | "settings" | "diagnostics";
+type Tab = "chat" | "sessions" | "settings" | "diagnostics";
 
 export function App() {
   const [client, setClient] = useState<PiRpcClient | null>(null);
@@ -46,6 +47,12 @@ export function App() {
           Chat
         </button>
         <button
+          className={tab === "sessions" ? "tab active" : "tab"}
+          onClick={() => setTab("sessions")}
+        >
+          Sessions
+        </button>
+        <button
           className={tab === "settings" ? "tab active" : "tab"}
           onClick={() => setTab("settings")}
         >
@@ -60,6 +67,8 @@ export function App() {
       </nav>
       {tab === "chat" ? (
         <ChatView client={client} />
+      ) : tab === "sessions" ? (
+        <SessionsView client={client} onSwitched={() => setTab("chat")} />
       ) : tab === "settings" ? (
         <SettingsView client={client} />
       ) : (
