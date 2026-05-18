@@ -1,0 +1,135 @@
+/**
+ * Unit tests for OPFSSettingsStorage.
+ *
+ * These run in vitest's Node environment where OPFS is not available.
+ * We mock opfs-fs-root to provide fake in-memory sync handles so the
+ * storage logic can be tested without a real browser/worker environment.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// ---------------------------------------------------------------------------
+// Fake sync handle — backed by an in-memory Uint8Array.
+// ---------------------------------------------------------------------------
+
+function makeFakeSyncHandle(initial: Uint8Array = new Uint8Array()) {
+  let buf = new Uint8Array(initial);
+  return {
+    getSize: () => buf.byteLength,
+    read: (out: Uint8Array, opts: { at: number }) => {
+      out.set(buf.subarray(opts.at, opts.at + out.byteLength));
+      return out.byteLength;
+    },
+    write: (data: Uint8Array, opts: { at: number }) => {
+      const end = opts.at + data.byteLength;
+      if (end > buf.byteLength) {
+        const next = new Uint8Array(end);
+        next.set(buf);
+        buf = next;
+      }
+      buf.set(data, opts.at);
+      return data.byteLength;
+    },
+    truncate: (newSize: number) => {
+      const next = new Uint8Array(newSize);
+      next.set(buf.subarray(0, newSize));
+      buf = next;
+    },
+    flush: vi.fn(),
+    close: vi.fn(),
+    _getBuf: () => buf,
+  };
+}
+
+// Per-scope handle storage — reset in beforeEach
+let globalHandle: ReturnType<typeof makeFakeSyncHandle>;
+let projectHandle: ReturnType<typeof makeFakeSyncHandle>;
+
+// Mock opfs-fs-root before importing the module under test
+vi.mock("../src/agent/opfs-fs-root", () => ({
+  getCachedSyncHandle: vi.fn((parts: string[]) => {
+    const key = parts.join("/");
+    if (key === "settings/global.json") return globalHandle;
+    if (key === "settings/project.json") return projectHandle;
+    return undefined;
+  }),
+  // primeSyncHandle is only used in worker.ts, not in the storage itself
+  primeSyncHandle: vi.fn().mockResolvedValue(undefined),
+  NOT_AVAILABLE_MSG: "OPFS not available in this environment",
+}));
+
+// Import after mock is established
+import { OPFSSettingsStorage } from "../src/agent/opfs-settings-storage";
+
+describe("OPFSSettingsStorage", () => {
+  beforeEach(() => {
+    globalHandle = makeFakeSyncHandle();
+    projectHandle = makeFakeSyncHandle();
+  });
+
+  it("starts with empty (undefined) state per scope", () => {
+    const storage = new OPFSSettingsStorage();
+    let observed: string | undefined = "sentinel";
+    storage.withLock("global", (current) => {
+      observed = current;
+      return undefined;
+    });
+    expect(observed).toBeUndefined();
+  });
+
+  it("persists writes within a scope", () => {
+    const storage = new OPFSSettingsStorage();
+    storage.withLock("global", () => JSON.stringify({ defaultModel: "claude" }));
+    let read: string | undefined;
+    storage.withLock("global", (current) => {
+      read = current;
+      return undefined;
+    });
+    expect(read).toBe(JSON.stringify({ defaultModel: "claude" }));
+  });
+
+  it("isolates scopes", () => {
+    const storage = new OPFSSettingsStorage();
+    storage.withLock("global", () => "g");
+    storage.withLock("project", () => "p");
+    let g: string | undefined, p: string | undefined;
+    storage.withLock("global", (c) => {
+      g = c;
+      return undefined;
+    });
+    storage.withLock("project", (c) => {
+      p = c;
+      return undefined;
+    });
+    expect(g).toBe("g");
+    expect(p).toBe("p");
+  });
+
+  it("undefined return leaves prior state intact", () => {
+    const storage = new OPFSSettingsStorage();
+    storage.withLock("global", () => "first");
+    storage.withLock("global", () => undefined);
+    let read: string | undefined;
+    storage.withLock("global", (c) => {
+      read = c;
+      return undefined;
+    });
+    expect(read).toBe("first");
+  });
+
+  it("throws if the sync handle was not primed", async () => {
+    // Swap the mock to return undefined for global scope
+    const { getCachedSyncHandle } = vi.mocked(
+      await import("../src/agent/opfs-fs-root"),
+    );
+    const original = getCachedSyncHandle.getMockImplementation();
+    getCachedSyncHandle.mockImplementation(() => undefined);
+    try {
+      const storage = new OPFSSettingsStorage();
+      expect(() => storage.withLock("global", () => undefined)).toThrow(
+        /sync handle not primed/,
+      );
+    } finally {
+      getCachedSyncHandle.mockImplementation(original!);
+    }
+  });
+});

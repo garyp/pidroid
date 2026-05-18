@@ -6,6 +6,7 @@ import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { applySessionGuards } from "./session-guards";
 import type {
+  CurrentSettingsResult,
   ExtensionUIMethod,
   MessageDelta,
   PiRpcCommand,
@@ -520,6 +521,16 @@ export function createPiRpcServer(
       case "cycle_thinking_level":
         currentSession.cycleThinkingLevel();
         return ack();
+
+      case "get_current_settings": {
+        const sm = currentSession.settingsManager;
+        const result: CurrentSettingsResult = {
+          defaultModel: sm.getDefaultModel(),
+          defaultProvider: sm.getDefaultProvider(),
+          defaultThinkingLevel: sm.getDefaultThinkingLevel(),
+        };
+        return ackResult(result);
+      }
     }
   }
 

@@ -77,7 +77,9 @@ export type PiRpcCommand =
   // AgentSession.setThinkingLevel(level) — ThinkingLevel from @earendil-works/pi-agent-core
   | { id: string; type: "set_thinking_level"; level: ThinkingLevel }
   // AgentSession.cycleThinkingLevel()
-  | { id: string; type: "cycle_thinking_level" };
+  | { id: string; type: "cycle_thinking_level" }
+  // SettingsManager — read current persisted defaults
+  | { id: string; type: "get_current_settings" };
 
 // ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
 // Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
@@ -94,6 +96,16 @@ export interface CompactionResultWire {
   firstKeptEntryId: string;
   tokensBefore: number;
   details?: unknown;
+}
+
+/**
+ * Result shape for `get_current_settings`.
+ * All fields are optional — absent means no default has been persisted yet.
+ */
+export interface CurrentSettingsResult {
+  defaultModel?: string;
+  defaultProvider?: string;
+  defaultThinkingLevel?: ThinkingLevel;
 }
 
 /**

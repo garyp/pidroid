@@ -1,9 +1,19 @@
 import { useState, useEffect } from "react";
 import { getCredential, setCredential } from "../lib/auth";
 import type { PiRpcClient } from "../pi-rpc/client";
+import type { ThinkingLevel } from "../pi-rpc/types";
 
 const KNOWN_PROVIDERS = ["anthropic", "openai", "google", "mistral", "groq"] as const;
 type Provider = (typeof KNOWN_PROVIDERS)[number];
+
+const THINKING_LEVELS: readonly ThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
 
 interface Props {
   client: PiRpcClient;
@@ -13,10 +23,12 @@ export function SettingsView({ client }: Props) {
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [activeProvider, setActiveProvider] = useState<Provider>("anthropic");
   const [activeModelId, setActiveModelId] = useState<string>("");
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
   const [status, setStatus] = useState<string>("");
 
   useEffect(() => {
-    async function loadSavedKeys() {
+    async function loadSettings() {
+      // Load API keys from Stronghold
       const saved: Record<string, string> = {};
       for (const provider of KNOWN_PROVIDERS) {
         try {
@@ -27,9 +39,21 @@ export function SettingsView({ client }: Props) {
         }
       }
       setKeys(saved);
+
+      // Load persisted settings (model, thinking level) from worker
+      try {
+        const current = await client.getCurrentSettings();
+        if (current.defaultProvider && KNOWN_PROVIDERS.includes(current.defaultProvider as Provider)) {
+          setActiveProvider(current.defaultProvider as Provider);
+        }
+        if (current.defaultModel) setActiveModelId(current.defaultModel);
+        if (current.defaultThinkingLevel) setThinkingLevel(current.defaultThinkingLevel);
+      } catch {
+        // Worker may not have settings persisted yet; keep defaults
+      }
     }
-    loadSavedKeys();
-  }, []);
+    loadSettings();
+  }, [client]);
 
   async function handleSave() {
     setStatus("Saving…");
@@ -42,6 +66,7 @@ export function SettingsView({ client }: Props) {
       if (activeModelId) {
         await client.send({ type: "set_model", model: { id: activeModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
       }
+      await client.setThinkingLevel(thinkingLevel);
       setStatus("Saved.");
     } catch (err) {
       setStatus(`Error: ${err}`);
@@ -85,6 +110,17 @@ export function SettingsView({ client }: Props) {
             value={activeModelId}
             onChange={(e) => setActiveModelId(e.target.value)}
           />
+        </div>
+        <div className="settings-row">
+          <label>Thinking Level</label>
+          <select
+            value={thinkingLevel}
+            onChange={(e) => setThinkingLevel(e.target.value as ThinkingLevel)}
+          >
+            {THINKING_LEVELS.map((level) => (
+              <option key={level} value={level}>{level}</option>
+            ))}
+          </select>
         </div>
       </section>
 

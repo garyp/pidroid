@@ -1,0 +1,27 @@
+import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
+
+test.describe("settings persistence", () => {
+  test("model selection persists across page reload", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Open settings and set a custom model ID
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.locator('input[placeholder="e.g. claude-haiku-4-5"]').fill("claude-haiku-4-5");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.locator(".settings-status")).toContainText(/saved/i, {
+      timeout: 5_000,
+    });
+
+    // Reload simulates a fresh worker boot with OPFS data intact
+    await page.reload();
+    await waitForWorkerBoot(page);
+
+    // Re-open settings — the model should have been loaded from OPFS
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.locator('input[placeholder="e.g. claude-haiku-4-5"]')).toHaveValue(
+      "claude-haiku-4-5",
+      { timeout: 5_000 },
+    );
+  });
+});

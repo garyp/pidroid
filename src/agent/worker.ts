@@ -65,6 +65,7 @@ import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { NullResourceLoader } from "./null-resource-loader";
+import { OPFSSettingsStorage } from "./opfs-settings-storage";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
 // The main App component invokes it on startup.
@@ -169,6 +170,13 @@ async function init(): Promise<void> {
     },
   });
 
+  // Prime OPFS sync handles for settings storage files before constructing
+  // OPFSSettingsStorage. Settings are global (not per-session), so the same
+  // storage instance is shared across all sessions via the factory closure.
+  await primeSyncHandle(["settings", "global.json"]);
+  await primeSyncHandle(["settings", "project.json"]);
+  const settingsStorage = new OPFSSettingsStorage();
+
   const factory: CreateAgentSessionRuntimeFactory = async ({
     cwd,
     agentDir,
@@ -179,7 +187,7 @@ async function init(): Promise<void> {
       cwd,
       agentDir,
       authStorage,
-      settingsManager: SettingsManager.inMemory(),
+      settingsManager: SettingsManager.fromStorage(settingsStorage),
       modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
       resourceLoader: new NullResourceLoader(),
       diagnostics: [],

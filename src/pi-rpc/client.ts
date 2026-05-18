@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, ThinkingLevel } from "./types";
 
 export interface RpcClientPort {
   postMessage(data: unknown): void;
@@ -245,6 +245,11 @@ export class PiRpcClient {
   /** AgentSession.cycleThinkingLevel() */
   cycleThinkingLevel(): Promise<void> {
     return this.send({ type: "cycle_thinking_level" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Read current persisted settings defaults (model, provider, thinking level). */
+  getCurrentSettings(): Promise<CurrentSettingsResult> {
+    return this.sendWithResult<CurrentSettingsResult>({ type: "get_current_settings" } as Omit<PiRpcCommand, "id">);
   }
 
   private onMessage(message: PiRpcWireMessage): void {
