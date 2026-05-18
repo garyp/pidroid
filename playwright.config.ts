@@ -7,6 +7,9 @@ import { defineConfig, devices } from "@playwright/test";
 // stack that runs on-device runs in CI.
 
 const PORT = Number(process.env.PIDROID_E2E_PORT ?? 5180);
+// Second Vite server for tests that need PIDROID_MOCK_LEAK_KEY=1 (assistant
+// credential scrubbing). Runs on the next port so both servers can coexist.
+const LEAK_PORT = PORT + 1;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -28,15 +31,36 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
+      // Exclude the assistant-scrub spec — it uses the leak-key server.
+      testIgnore: /assistant-scrub\.spec\.ts/,
+    },
+    {
+      name: "chromium-leak-key",
+      use: {
+        ...devices["Desktop Chrome"],
+        baseURL: `http://localhost:${LEAK_PORT}`,
+      },
+      // Only the assistant-scrub spec targets this project.
+      testMatch: /assistant-scrub\.spec\.ts/,
     },
   ],
-  webServer: {
-    // PIDROID_MOCK_LLM=1 swaps llm-fetch.ts for the mock so the worker never
-    // reaches the real Anthropic API. PIDROID_TEST_SEAM=1 exposes
-    // window.__pidroidTest for credential helpers.
-    command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npx vite --port ${PORT} --strictPort`,
-    url: `http://localhost:${PORT}`,
-    reuseExistingServer: !process.env.CI,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      // PIDROID_MOCK_LLM=1 swaps llm-fetch.ts for the mock so the worker never
+      // reaches the real Anthropic API. PIDROID_TEST_SEAM=1 exposes
+      // window.__pidroidTest for credential helpers.
+      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npx vite --port ${PORT} --strictPort`,
+      url: `http://localhost:${PORT}`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
+      // PIDROID_MOCK_LEAK_KEY=1 makes the mock LLM embed a fake credential in
+      // every reply so the assistant-scrub spec can verify server-side redaction.
+      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 PIDROID_MOCK_LEAK_KEY=1 npx vite --port ${LEAK_PORT} --strictPort`,
+      url: `http://localhost:${LEAK_PORT}`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+  ],
 });

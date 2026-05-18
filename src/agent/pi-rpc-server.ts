@@ -4,6 +4,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
+import { scrubDelta } from "../lib/scrub-credentials";
 import { applySessionGuards } from "./session-guards";
 import type {
   CurrentSettingsResult,
@@ -162,7 +163,7 @@ export function createPiRpcServer(
             sendEvent(port, {
               type: "message_update",
               messageId: currentAssistantMsgId,
-              delta,
+              delta: scrubDelta(delta),
             });
           }
         }

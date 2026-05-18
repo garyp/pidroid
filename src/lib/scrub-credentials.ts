@@ -1,3 +1,5 @@
+import type { MessageDelta } from "../pi-rpc/types";
+
 interface Pattern { name: string; re: RegExp; }
 
 // Order: more-specific patterns first
@@ -22,6 +24,22 @@ export function scrubCredentials(text: string): string {
     out = out.replace(re, "[REDACTED]");
   }
   return out;
+}
+
+/**
+ * Scrub credentials inside a streaming MessageDelta. text_delta/text_end
+ * carry user-visible strings that the upstream LLM occasionally emits with
+ * credentials still embedded (e.g. echoing a config file the user pasted).
+ * All other delta variants are passed through unchanged.
+ */
+export function scrubDelta(delta: MessageDelta): MessageDelta {
+  if (delta.type === "text_delta") {
+    return { ...delta, delta: scrubCredentials(delta.delta) };
+  }
+  if (delta.type === "text_end") {
+    return { ...delta, content: scrubCredentials(delta.content) };
+  }
+  return delta;
 }
 
 /**

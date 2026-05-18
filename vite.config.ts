@@ -14,6 +14,11 @@ const PIDROID_MOCK_LLM = process.env.PIDROID_MOCK_LLM === "1";
 // Also exposed to the bundle via the `define` block below.
 const PIDROID_TEST_SEAM = process.env.PIDROID_TEST_SEAM === "1";
 
+// PIDROID_MOCK_LEAK_KEY=1 — makes the mock LLM append a fake Anthropic key
+// token to every reply, regardless of the user input. Used by the
+// assistant-scrub E2E test to exercise assistant-side credential scrubbing.
+const PIDROID_MOCK_LEAK_KEY = process.env.PIDROID_MOCK_LEAK_KEY === "1";
+
 // In mock-LLM mode, swap the worker's relative `./llm-fetch` import for our
 // canned-SSE mock. Doing this as a resolveId plugin (rather than a regex
 // alias) catches the relative-import specifier directly, before Vite has
@@ -83,6 +88,7 @@ export default defineConfig({
   clearScreen: false,
   define: {
     "import.meta.env.PIDROID_TEST_SEAM": JSON.stringify(PIDROID_TEST_SEAM ? "1" : ""),
+    "__PIDROID_MOCK_LEAK_KEY__": JSON.stringify(PIDROID_MOCK_LEAK_KEY ? "1" : ""),
   },
   resolve: {
     alias: [

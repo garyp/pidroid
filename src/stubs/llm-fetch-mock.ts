@@ -8,6 +8,10 @@
 // `window.__PIDROID_MOCK_RESPONSE` on the main thread; the worker reads
 // the value through a Pi-RPC-adjacent passthrough each call. For now we
 // echo back the user's text so tests have a deterministic assertion.
+//
+// PIDROID_MOCK_LEAK_KEY=1 — when set, the mock appends a fake Anthropic API
+// key token to the reply text regardless of the user input. Used by the
+// assistant-scrub E2E test to verify assistant-side credential scrubbing.
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -75,9 +79,20 @@ function extractUserText(body: BodyInit | null | undefined): string {
   return "(no input)";
 }
 
+// PIDROID_MOCK_LEAK_KEY is injected by vite.config.ts as a string define.
+declare const __PIDROID_MOCK_LEAK_KEY__: string;
+const MOCK_LEAK_KEY =
+  typeof __PIDROID_MOCK_LEAK_KEY__ !== "undefined" && __PIDROID_MOCK_LEAK_KEY__ === "1";
+
+// Fake credential injected when PIDROID_MOCK_LEAK_KEY=1. Must match at least
+// one of the patterns in scrub-credentials.ts to prove that the scrub fires.
+const FAKE_LEAKED_KEY = "sk-ant-AAAAAAAAAAAAAAAAAAAAAAA";
+
 export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Response> {
   const userText = extractUserText(init.body as BodyInit | null | undefined);
-  const replyText = `Hello! You said: ${userText}`;
+  const replyText = MOCK_LEAK_KEY
+    ? `Hello! You said: ${userText} (leaked: ${FAKE_LEAKED_KEY})`
+    : `Hello! You said: ${userText}`;
   const chunks = [...anthropicStream(replyText)];
 
   const body = new ReadableStream<Uint8Array>({
