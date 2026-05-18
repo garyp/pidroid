@@ -47,4 +47,10 @@ describe("opfs-fs-root (Node/vitest env — OPFS stubs)", () => {
     expect(syncHandlePool).toBeInstanceOf(Map);
     expect(syncHandlePool.size).toBe(0);
   });
+
+  it("getOpfsSessionDirHandle() throws OPFS not available", async () => {
+    const { getOpfsSessionDirHandle } = await import("../src/agent/opfs-fs-root");
+    await expect(getOpfsSessionDirHandle()).rejects.toThrow(NOT_AVAILABLE_MSG);
+    await expect(getOpfsSessionDirHandle("/")).rejects.toThrow(NOT_AVAILABLE_MSG);
+  });
 });

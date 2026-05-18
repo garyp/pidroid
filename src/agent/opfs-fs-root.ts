@@ -176,6 +176,39 @@ export const primeSyncHandle: (parts: string[]) => Promise<void> = isOpfsEnv
   : _stubAsync;
 
 /**
+ * Return the FileSystemDirectoryHandle for the OPFS directory where
+ * SessionManager stores session JSONL files for the given cwd.
+ *
+ * SessionManager.create(cwd) computes the session directory as:
+ *   getDefaultSessionDir(cwd) = join(getAgentDir(), "sessions", safePath)
+ * where:
+ *   getAgentDir() = join(homedir(), ".pi", "agent")
+ *   homedir()     = "/home/user"  (per src/stubs/node-os.ts)
+ *   safePath      = "--" + cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-") + "--"
+ *
+ * For VIRTUAL_CWD = "/" the resolved OPFS path is:
+ *   /home/user/.pi/agent/sessions/----/
+ * which maps to OPFS parts ["home", "user", ".pi", "agent", "sessions", "----"].
+ *
+ * The directory is created if it does not exist (create: true on every segment).
+ * In non-OPFS environments the returned promise rejects with NOT_AVAILABLE_MSG.
+ */
+async function _getOpfsSessionDirHandle(
+  cwd: string = "/"
+): Promise<FileSystemDirectoryHandle> {
+  const safePrefix = cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
+  const safePath = `--${safePrefix}--`;
+  const parts = ["home", "user", ".pi", "agent", "sessions", safePath];
+  return _resolveDir(parts);
+}
+
+export const getOpfsSessionDirHandle: (
+  cwd?: string
+) => Promise<FileSystemDirectoryHandle> = isOpfsEnv
+  ? _getOpfsSessionDirHandle
+  : _stubAsync;
+
+/**
  * Synchronous lookup for an already-pooled sync handle.
  * Returns the handle if it was previously primed via getSyncHandle /
  * primeSyncHandle, or undefined if the path has not been primed yet.
