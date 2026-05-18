@@ -22,7 +22,7 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 | Phase 1: Hello World | ✅ Done | `v0.1.0-phase1` |
 | Phase 2: Real LLM + hand-rolled tools | ✅ Done | `v0.2.0-phase2` |
 | Phase 2.5: Replace tools with pi-coding-agent | 🔧 Planned | — |
-| Phase 3: Security + bash | ⏳ Pending | — |
+| Phase 3: Security + bash | ✅ Done (infrastructure) | — |
 | Phase 4a: Sessions (OPFS + runtime) | ✅ Done | — |
 | Phase 4b: Sessions polish (settings/banner/loader/scrub) | ✅ Done | — |
 | Phase 4c–z: Extensions + full §7 surface | ⏳ Pending | — |
@@ -137,6 +137,8 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 **Spec sections covered:** §5.2 (BashToolEnv, ToolPool, AuthStorageAdapter full), §5.3 (ToolWorker, WASI filesystem adapter), §5.4 (permission-gate extension), §5.5 (asset_serving, llm_request, approval_policy, platform_info), §6 (bash/abort_bash/get_commands Pi RPC commands; extension_ui_request/response plumbing), §8 (WASM tool bundle), §10 (§10.1–10.7 security enforcement, §10.8 Tool Worker resource limits), §11 (Layer 4 WASM smoke tests)
 
 **Ordering note:** `approval_policy` enforcement MUST land before Phase 4 extension loading. Extensions run with full extension API privileges; without Rust enforcement, a malicious extension can call `fs_bridge` directly.
+
+> **Phase 3b infrastructure complete (2026-05-19):** `asset_serving`, WASM bundle layout, `BashToolEnv` (JSPI probe + module cache), `ToolPool` (4 workers, abort, timeout), `tool-pool-protocol`, `wasi-fs-tauri` (fd_read/fd_write + 22 stubs), and `tool-worker/entry.ts` (real WASI + JSPI integration) all landed (commits `8e43cea`–`3de3c4e`). All three test suites green (264 unit, 14 E2E, 12 Android). **Deferred to Slice 4c / Phase 3 follow-up:** full WASI fs syscall implementations — `path_open`, `fd_close`, `fd_seek`, `fd_tell`, `fd_sync`, `fd_datasync`, `fd_filestat_get`, `fd_filestat_set_size`, `fd_filestat_set_times`, `path_filestat_get`, `path_filestat_set_times`, `path_create_directory`, `path_remove_directory`, `path_unlink_file`, `path_rename`, `path_link`, `path_readlink`, `fd_allocate`, `fd_fdstat_set_flags`, `fd_readdir`, `fd_pread`, `fd_pwrite` (22 syscalls total) — all marked `TODO(phase-3b/T5)`. Real WASM binaries (`wash.wasm`, `coreutils.wasm`, `findutils.wasm`, `diffutils.wasm`, `ripgrep.wasm`) not yet sourced; bash tool degrades gracefully when JSPI or binaries are absent.
 
 ---
 
