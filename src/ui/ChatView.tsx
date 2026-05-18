@@ -7,7 +7,11 @@ import { Editor } from "./Editor";
 export function ChatView({ client }: { client: PiRpcClient }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [sessionName, setSessionName] = useState<string | undefined>(undefined);
+  // Hydrate from the cached name so the header reflects any rename that
+  // happened while the Chat tab was hidden (e.g., renamed from Sessions tab).
+  const [sessionName, setSessionName] = useState<string | undefined>(
+    () => client.getLastSessionName(),
+  );
   const [queueCount, setQueueCount] = useState(0);
   const [isCompacting, setIsCompacting] = useState(false);
 

@@ -12,7 +12,11 @@ export interface SessionsViewProps {
 
 export function SessionsView({ client, onSwitched }: SessionsViewProps) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [activeSessionPath, setActiveSessionPath] = useState<string | undefined>(undefined);
+  // Hydrate from the cached last session_switched so this component gets the
+  // correct active path even when it mounts after the initial boot event.
+  const [activeSessionPath, setActiveSessionPath] = useState<string | undefined>(
+    () => client.getActiveSessionPath(),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 

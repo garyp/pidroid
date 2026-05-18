@@ -35,6 +35,73 @@ import {
 export { primeSyncHandle } from "../agent/opfs-fs-root";
 
 // ---------------------------------------------------------------------------
+// Deferred write buffer
+//
+// When writeFileSync / appendFileSync is called for a path that has not yet
+// been primed (i.e. no sync handle exists in the pool), we cannot open the
+// handle synchronously.  Rather than throwing, we buffer the write so the
+// upstream code (e.g. SessionManager._rewriteFile during clone/fork) doesn't
+// crash.  Callers that create new session files must call
+// `await drainWriteBuffer()` after any async operation that may have produced
+// a buffered write, before attempting further sync I/O on those paths.
+// ---------------------------------------------------------------------------
+
+type DeferredWrite =
+  | { mode: "write"; key: string; parts: string[]; data: Uint8Array }
+  | { mode: "append"; key: string; parts: string[]; data: Uint8Array };
+
+// Stored on globalThis so all Vite-bundled copies of this module share one
+// buffer (same design as the shadow tree and handle pool).
+const _DEFERRED_KEY = "__pidroid_opfs_deferred_writes__";
+type GlobalWithDeferred = typeof globalThis & { [_DEFERRED_KEY]?: DeferredWrite[] };
+if (!(globalThis as GlobalWithDeferred)[_DEFERRED_KEY]) {
+  (globalThis as GlobalWithDeferred)[_DEFERRED_KEY] = [];
+}
+const deferredWrites = (globalThis as GlobalWithDeferred)[_DEFERRED_KEY] as DeferredWrite[];
+
+/**
+ * Flush any buffered writes that were deferred because their OPFS sync handle
+ * was not yet primed.  For each deferred path, primes the handle first, then
+ * replays the buffered writes in order.
+ *
+ * Must be awaited after any code path (fork/clone) that can create new OPFS
+ * files synchronously before the handle is in the pool.
+ */
+export async function drainWriteBuffer(): Promise<void> {
+  if (deferredWrites.length === 0) return;
+
+  // Group pending ops by key, preserving order.
+  const grouped = new Map<string, DeferredWrite[]>();
+  for (const op of deferredWrites) {
+    let ops = grouped.get(op.key);
+    if (!ops) { ops = []; grouped.set(op.key, ops); }
+    ops.push(op);
+  }
+  deferredWrites.length = 0;
+
+  for (const [, ops] of grouped) {
+    const firstOp = ops[0]!;
+    // Prime the OPFS handle (creates the file if missing).
+    await _primeSyncHandle(firstOp.parts);
+    const handle = getCachedSyncHandle(firstOp.parts)!;
+    // Replay the writes in order.
+    for (const op of ops) {
+      if (op.mode === "write") {
+        handle.truncate(0);
+        handle.write(op.data, { at: 0 });
+        handle.flush();
+        shadowSetFile(firstOp.parts, op.data.byteLength);
+      } else {
+        const offset = handle.getSize();
+        handle.write(op.data, { at: offset });
+        handle.flush();
+        shadowSetFile(firstOp.parts, offset + op.data.byteLength);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Path translation
 // ---------------------------------------------------------------------------
 
@@ -215,21 +282,40 @@ export function readFileSync(
 ): Buffer | string {
   const parts = pathParts(path);
   const handle = getCachedSyncHandle(parts);
+  const encoding =
+    typeof options === "string" ? options : (options as { encoding?: string } | null | undefined)?.encoding;
   if (!handle) {
     // If the path isn't even in our shadow tree, the caller is reading
     // something we don't model (e.g. a transitive dep peeking at its own
     // package.json). Return a synthetic package.json or surface as ENOENT.
     if (shadowLookup(parts) === undefined) {
       if (path.endsWith("/package.json") || path === "package.json") {
-        const encoding =
-          typeof options === "string"
-            ? options
-            : (options as { encoding?: string } | null | undefined)?.encoding;
         return encoding
           ? SYNTHETIC_PACKAGE_JSON
           : Buffer.from(SYNTHETIC_PACKAGE_JSON, "utf-8");
       }
       throw enoent("open", path);
+    }
+    // Check if this path has buffered (deferred) writes — if so, reconstruct
+    // the current content from the buffer so reads immediately after a
+    // buffered write work correctly (e.g. SessionManager.open after fork).
+    const key = parts.join("/");
+    const ops = deferredWrites.filter((op) => op.key === key);
+    if (ops.length > 0) {
+      let content = new Uint8Array(0);
+      for (const op of ops) {
+        if (op.mode === "write") {
+          content = op.data;
+        } else {
+          const merged = new Uint8Array(content.byteLength + op.data.byteLength);
+          merged.set(content, 0);
+          merged.set(op.data, content.byteLength);
+          content = merged;
+        }
+      }
+      return encoding
+        ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(content)
+        : Buffer.from(content);
     }
     throw new Error(
       `readFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
@@ -238,8 +324,6 @@ export function readFileSync(
   const size = handle.getSize();
   const buf = new Uint8Array(size);
   handle.read(buf, { at: 0 });
-  const encoding =
-    typeof options === "string" ? options : (options as { encoding?: string } | null | undefined)?.encoding;
   return encoding
     ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(buf)
     : Buffer.from(buf);
@@ -258,13 +342,26 @@ export function writeFileSync(
 ): void {
   const parts = pathParts(path);
   const handle = getCachedSyncHandle(parts);
-  if (!handle) {
-    throw new Error(
-      `writeFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
-    );
-  }
   const buf =
     typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  if (!handle) {
+    // Sync handle not yet primed (e.g. a newly-forked session file). Buffer
+    // the write and it will be flushed by the next drainWriteBuffer() call.
+    const key = parts.join("/");
+    // A full write supersedes any previous deferred ops for this path.
+    // Remove prior ops for this key and push the new write.
+    const start = deferredWrites.findIndex((op) => op.key === key);
+    if (start !== -1) {
+      let end = start;
+      while (end < deferredWrites.length && deferredWrites[end]!.key === key) end++;
+      deferredWrites.splice(start, end - start);
+    }
+    deferredWrites.push({ mode: "write", key, parts, data: buf });
+    // Update the shadow tree so subsequent existsSync / statSync etc. see the
+    // file immediately even before the handle is primed.
+    shadowSetFile(parts, buf.byteLength);
+    return;
+  }
   handle.truncate(0);
   const written = handle.write(buf, { at: 0 });
   if (written !== buf.byteLength) {
@@ -281,13 +378,19 @@ export function appendFileSync(
 ): void {
   const parts = pathParts(path);
   const handle = getCachedSyncHandle(parts);
-  if (!handle) {
-    throw new Error(
-      `appendFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
-    );
-  }
   const buf =
     typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  if (!handle) {
+    // Sync handle not yet primed. Buffer the append so it can be replayed
+    // by drainWriteBuffer() after the handle is primed asynchronously.
+    const key = parts.join("/");
+    deferredWrites.push({ mode: "append", key, parts, data: buf });
+    // Update shadow size: sum existing shadow size + new bytes.
+    const existing = shadowLookup(parts);
+    const existingSize = existing?.kind === "file" ? existing.size : 0;
+    shadowSetFile(parts, existingSize + buf.byteLength);
+    return;
+  }
   const offset = handle.getSize();
   const written = handle.write(buf, { at: offset });
   if (written !== buf.byteLength) {

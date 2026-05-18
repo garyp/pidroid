@@ -27,6 +27,10 @@ export const tauriMockInitScript = `
   const callbacks = new Map(); // leak is bounded by page lifetime; tests reset between specs
   let nextCallbackId = 1;
 
+  // Spy log — tests can read window.__pidroidTauriCalls to assert which
+  // Tauri commands were invoked and with what arguments.
+  window.__pidroidTauriCalls = [];
+
   // ── In-memory backends ──────────────────────────────────────────────
   // Stronghold values are byte arrays (Uint8Array roundtripped through JSON
   // arrays) — match the real plugin's wire shape so getCredential's
@@ -88,6 +92,8 @@ export const tauriMockInitScript = `
   }
 
   async function invoke(cmd, args = {}, _options) {
+    // Record every invocation so tests can assert on Tauri command calls.
+    window.__pidroidTauriCalls.push({ cmd, args });
     // Tauri events plugin uses its own internal IPC; if anything tries it
     // in tests, return a fake listener id.
     if (cmd === "plugin:event|listen") return { id: nextCallbackId++ };

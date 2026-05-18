@@ -34,6 +34,14 @@ export class PiRpcClient {
   // is silently dropped by the worker (no listener yet).
   private outboundQueue: PiRpcCommand[] = [];
   private workerReady = false;
+  /** Last-received `session_switched` event, cached so late subscribers (e.g.
+   *  SessionsView mounting after the initial boot event) can hydrate without a
+   *  separate round-trip. */
+  private _lastSessionSwitched: Extract<PiRpcEvent, { type: "session_switched" }> | null = null;
+  /** Last-received session name from `session_info_changed`, cached so
+   *  ChatView can hydrate the header on mount when the name was set while
+   *  the component was unmounted (e.g., while the Sessions tab was open). */
+  private _lastSessionName: string | undefined = undefined;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -316,6 +324,18 @@ export class PiRpcClient {
     }
     // Everything else is an event.
     const event = message as PiRpcEvent;
+    // Cache the latest session_switched so late-mounting subscribers (e.g.
+    // SessionsView) can hydrate the active session path synchronously.
+    if (event.type === "session_switched") {
+      this._lastSessionSwitched = event as Extract<PiRpcEvent, { type: "session_switched" }>;
+      // A session switch clears any previously cached name; the new session
+      // hasn't emitted session_info_changed yet.
+      this._lastSessionName = undefined;
+    }
+    // Cache the latest session name so ChatView can hydrate on mount.
+    if (event.type === "session_info_changed") {
+      this._lastSessionName = event.name;
+    }
     if (event.type === "extension_ui_request" && this.uiHandler) {
       const handler = this.uiHandler;
       void handler(event.method, event.params)
@@ -336,5 +356,19 @@ export class PiRpcClient {
       // Still notify subscribers (e.g. for a debugger view)
     }
     for (const handler of this.handlers) handler(event);
+  }
+
+  /** Return the last-received `session_switched` event's sessionPath, or undefined
+   *  if no switch has occurred yet. Used by SessionsView to hydrate on mount. */
+  getActiveSessionPath(): string | undefined {
+    return this._lastSessionSwitched?.sessionPath ?? undefined;
+  }
+
+  /** Return the last-received session name from `session_info_changed`, or undefined
+   *  if no name has been set for the current session. Used by ChatView to hydrate
+   *  the header when it mounts after the name was set (e.g., while Sessions tab
+   *  was open). Cleared automatically on `session_switched`. */
+  getLastSessionName(): string | undefined {
+    return this._lastSessionName;
   }
 }

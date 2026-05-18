@@ -6,6 +6,7 @@ import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { applySessionGuards } from "./session-guards";
+import { drainWriteBuffer } from "../stubs/node-fs";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
@@ -344,6 +345,10 @@ export function createPiRpcServer(
           command.entryId,
           command.position ? { position: command.position } : undefined,
         );
+        // The fork may have written to a new OPFS file before its handle was
+        // primed (createBranchedSession writes synchronously). Flush any
+        // buffered writes first, then prime the current session file.
+        await drainWriteBuffer();
         if (currentSession.sessionFile) {
           await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
         }
@@ -363,6 +368,9 @@ export function createPiRpcServer(
           return;
         }
         await runtime.fork(leafId, { position: "at" });
+        // The fork writes to a new OPFS file before its handle is primed.
+        // Flush any buffered writes, then prime the current session file.
+        await drainWriteBuffer();
         if (currentSession.sessionFile) {
           await options.primeOpfsFile?.(opfsParts(currentSession.sessionFile));
         }

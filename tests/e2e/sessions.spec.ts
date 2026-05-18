@@ -28,7 +28,7 @@ test.describe("sessions", () => {
 
     // Back to Sessions — the list should now have one row.
     await page.getByRole("button", { name: "Sessions", exact: true }).click();
-    await expect(page.locator(".session-row, [aria-current]")).toHaveCount(1, {
+    await expect(page.locator(".session-row")).toHaveCount(1, {
       timeout: 5_000,
     });
   });
