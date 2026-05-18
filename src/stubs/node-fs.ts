@@ -105,7 +105,11 @@ async function populateShadow(
   dir: FileSystemDirectoryHandle,
   parts: string[]
 ): Promise<void> {
-  for await (const [name, handle] of dir.entries()) {
+  // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but
+  // some TS lib versions don't expose `entries()` — use the protocol directly.
+  for await (const [name, handle] of dir as unknown as AsyncIterable<
+    [string, FileSystemHandle]
+  >) {
     const childParts = [...parts, name];
     if (handle.kind === "file") {
       const file = await (handle as FileSystemFileHandle).getFile();
@@ -147,8 +151,8 @@ export async function initOPFSStub(): Promise<void> {
 // Helpers used by notAvailable
 // ---------------------------------------------------------------------------
 
-const notAvailable = (name: string) =>
-  (): never => {
+const notAvailable = (name: string): ((...args: unknown[]) => never) =>
+  (..._args: unknown[]): never => {
     throw new Error(
       `node:fs.${name} is not available — I/O must go through Operations interfaces`
     );
