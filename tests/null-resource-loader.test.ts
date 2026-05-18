@@ -1,10 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { NullResourceLoader } from "../src/agent/null-resource-loader";
+/**
+ * Smoke tests for OPFSResourceLoader — verifies it satisfies the
+ * ResourceLoader interface and returns empty results when no resources
+ * are present (replacing the former NullResourceLoader test).
+ */
+import { describe, expect, it, vi } from "vitest";
 
-describe("NullResourceLoader", () => {
-  const loader = new NullResourceLoader();
+// Mock node-fs so the loader doesn't try to access OPFS in Node/vitest env.
+vi.mock("../src/stubs/node-fs", () => ({
+  existsSync: vi.fn().mockReturnValue(false),
+  readFileSync: vi.fn(),
+  readdirSync: vi.fn().mockReturnValue([]),
+  mkdirSync: vi.fn(),
+  writeFileSync: vi.fn(),
+  primeSyncHandle: vi.fn().mockResolvedValue(undefined),
+  initOPFSStub: vi.fn(),
+}));
 
-  it("getExtensions() returns empty arrays", () => {
+import { OPFSResourceLoader } from "../src/agent/opfs-resource-loader";
+
+describe("OPFSResourceLoader (empty OPFS)", () => {
+  const loader = new OPFSResourceLoader();
+
+  it("getExtensions() returns empty arrays and a runtime", () => {
     const result = loader.getExtensions();
     expect(result.extensions).toEqual([]);
     expect(result.errors).toEqual([]);
@@ -52,7 +69,6 @@ describe("NullResourceLoader", () => {
   });
 
   it("implements ResourceLoader interface (structurally)", () => {
-    // Verify all required methods exist
     expect(typeof loader.getExtensions).toBe("function");
     expect(typeof loader.getSkills).toBe("function");
     expect(typeof loader.getPrompts).toBe("function");

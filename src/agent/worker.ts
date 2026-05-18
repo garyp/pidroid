@@ -64,7 +64,7 @@ import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
-import { NullResourceLoader } from "./null-resource-loader";
+import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
@@ -187,7 +187,7 @@ async function init(): Promise<void> {
       authStorage,
       settingsManager: SettingsManager.fromStorage(settingsStorage),
       modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
-      resourceLoader: new NullResourceLoader(),
+      resourceLoader: new OPFSResourceLoader(),
       diagnostics: [],
     };
     const result = await createAgentSessionFromServices({
