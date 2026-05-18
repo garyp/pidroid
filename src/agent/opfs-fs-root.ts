@@ -147,3 +147,34 @@ export const closeAllPooledHandles: () => void = isOpfsEnv
  * No-op if the key is not present in the pool (idempotent).
  */
 export const evictHandle: (key: string) => void = isOpfsEnv ? _evictHandle : _stubSync;
+
+/**
+ * Pre-open and pool a sync handle for the given path, creating the file if it
+ * does not already exist. Must be awaited BEFORE any sync I/O (writeFileSync,
+ * readFileSync, appendFileSync) is performed on that path by SessionManager.
+ */
+export const primeSyncHandle: (parts: string[]) => Promise<void> = isOpfsEnv
+  ? async (parts: string[]) => {
+      await _getSyncHandle(parts);
+    }
+  : _stubAsync;
+
+/**
+ * Synchronous lookup for an already-pooled sync handle.
+ * Returns the handle if it was previously primed via getSyncHandle /
+ * primeSyncHandle, or undefined if the path has not been primed yet.
+ *
+ * Does NOT attempt to open a new handle — this is intentionally sync-only.
+ */
+export const getCachedSyncHandle: (
+  parts: string[]
+) => FileSystemSyncAccessHandle | undefined = isOpfsEnv
+  ? (parts: string[]) => {
+      try {
+        _validateParts(parts);
+      } catch {
+        return undefined;
+      }
+      return _syncHandlePool.get(parts.join("/"));
+    }
+  : _stubSync;

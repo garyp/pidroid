@@ -1,15 +1,345 @@
-const notAvailable = (name: string) => (): never => {
-  throw new Error(`node:fs.${name} is not available — I/O must go through Operations interfaces`);
-};
+// OPFS-backed node:fs stub.
+//
+// Sync methods (readFileSync, writeFileSync, appendFileSync, existsSync,
+// mkdirSync, readdirSync, statSync, unlinkSync, rmSync, realpathSync) are
+// wired to OPFS via a synchronous handle pool and an in-memory shadow tree.
+//
+// The shadow tree tracks directory hierarchy and file sizes for the sync
+// existence / listing / stat queries that cannot be answered via an async
+// OPFS traversal.
+//
+// Contract for callers:
+//   1. Call `await initOPFSStub()` once at worker startup.  This walks OPFS
+//      and populates the shadow tree plus pre-opens sync handles for every
+//      existing file.
+//   2. Before SessionManager first touches a NEW file, call
+//      `await primeSyncHandle(pathParts(path))` so the handle is in the pool.
+//   3. Thereafter all sync I/O will find the handle and succeed.
+//
+// Methods NOT backed by OPFS (keep throwing): lstatSync, copyFileSync,
+// accessSync, createWriteStream, createReadStream, readFile, writeFile,
+// mkdir, stat, lstat, access, readdir, rm (async), chmodSync, renameSync,
+// open, watch, promises.*.
 
-export const readFileSync = notAvailable("readFileSync");
-export const writeFileSync = notAvailable("writeFileSync");
-export const mkdirSync = notAvailable("mkdirSync");
-export const existsSync = notAvailable("existsSync");
-export const readdirSync = notAvailable("readdirSync");
-export const statSync = notAvailable("statSync");
+import { Buffer } from "buffer";
+import {
+  getCachedSyncHandle,
+  evictHandle,
+  getOPFSRoot,
+  resolveDir,
+  primeSyncHandle as _primeSyncHandle,
+  NOT_AVAILABLE_MSG,
+} from "../agent/opfs-fs-root";
+
+// Re-export primeSyncHandle so callers can import it directly from this module.
+export { primeSyncHandle } from "../agent/opfs-fs-root";
+
+// ---------------------------------------------------------------------------
+// Path translation
+// ---------------------------------------------------------------------------
+
+function pathParts(p: string): string[] {
+  let s = p;
+  if (s.startsWith("/")) s = s.slice(1);
+  return s.split("/").filter((part) => part.length > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Shadow tree
+// ---------------------------------------------------------------------------
+
+type ShadowEntry =
+  | { kind: "file"; size: number }
+  | { kind: "dir"; children: Map<string, ShadowEntry> };
+
+const shadowRoot: ShadowEntry = { kind: "dir", children: new Map() };
+
+function shadowLookup(parts: string[]): ShadowEntry | undefined {
+  let node: ShadowEntry = shadowRoot;
+  for (const part of parts) {
+    if (node.kind !== "dir") return undefined;
+    const next = node.children.get(part);
+    if (next === undefined) return undefined;
+    node = next;
+  }
+  return node;
+}
+
+function shadowEnsureDir(parts: string[]): ShadowEntry & { kind: "dir" } {
+  let node = shadowRoot as ShadowEntry & { kind: "dir" };
+  for (const part of parts) {
+    let next = node.children.get(part);
+    if (!next || next.kind !== "dir") {
+      next = { kind: "dir", children: new Map() };
+      node.children.set(part, next);
+    }
+    node = next as ShadowEntry & { kind: "dir" };
+  }
+  return node;
+}
+
+function shadowSetFile(parts: string[], size: number): void {
+  if (parts.length === 0) throw new Error("shadowSetFile: empty parts");
+  const dir = shadowEnsureDir(parts.slice(0, -1));
+  dir.children.set(parts[parts.length - 1]!, { kind: "file", size });
+}
+
+function shadowRemove(parts: string[]): void {
+  if (parts.length === 0) return;
+  const dir = shadowLookup(parts.slice(0, -1));
+  if (!dir || dir.kind !== "dir") return;
+  dir.children.delete(parts[parts.length - 1]!);
+}
+
+// ---------------------------------------------------------------------------
+// OPFS bootstrap
+// ---------------------------------------------------------------------------
+
+async function populateShadow(
+  dir: FileSystemDirectoryHandle,
+  parts: string[]
+): Promise<void> {
+  for await (const [name, handle] of dir.entries()) {
+    const childParts = [...parts, name];
+    if (handle.kind === "file") {
+      const file = await (handle as FileSystemFileHandle).getFile();
+      shadowSetFile(childParts, file.size);
+      // Pre-open a sync handle so subsequent sync I/O finds it cached.
+      await _primeSyncHandle(childParts);
+    } else {
+      shadowEnsureDir(childParts);
+      await populateShadow(handle as FileSystemDirectoryHandle, childParts);
+    }
+  }
+}
+
+/**
+ * Async bootstrap — call once at worker startup before constructing
+ * AgentSessionRuntime / SessionManager.
+ *
+ * Walks the OPFS root, populates the in-memory shadow tree, and pre-opens
+ * sync handles for every existing file.  Safe to call in Node/vitest (no-op).
+ */
+export async function initOPFSStub(): Promise<void> {
+  if (
+    typeof navigator === "undefined" ||
+    typeof (navigator.storage as StorageManager | undefined)?.getDirectory !== "function"
+  ) {
+    // Running in Node / vitest — nothing to do.
+    return;
+  }
+  try {
+    const root = await getOPFSRoot();
+    await populateShadow(root, []);
+  } catch (e) {
+    console.warn("[opfs-stub] initOPFSStub failed:", e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers used by notAvailable
+// ---------------------------------------------------------------------------
+
+const notAvailable = (name: string) =>
+  (): never => {
+    throw new Error(
+      `node:fs.${name} is not available — I/O must go through Operations interfaces`
+    );
+  };
+
+// ---------------------------------------------------------------------------
+// OPFS-backed sync methods
+// ---------------------------------------------------------------------------
+
+type ReadFileOptions =
+  | string
+  | { encoding?: string; flag?: string }
+  | null
+  | undefined;
+
+export function readFileSync(
+  path: string,
+  options?: ReadFileOptions
+): Buffer | string {
+  const parts = pathParts(path);
+  const handle = getCachedSyncHandle(parts);
+  if (!handle) {
+    throw new Error(
+      `readFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
+    );
+  }
+  const size = handle.getSize();
+  const buf = new Uint8Array(size);
+  handle.read(buf, { at: 0 });
+  const encoding =
+    typeof options === "string" ? options : (options as { encoding?: string } | null | undefined)?.encoding;
+  return encoding
+    ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(buf)
+    : Buffer.from(buf);
+}
+
+type WriteFileOptions =
+  | string
+  | { encoding?: string; flag?: string; mode?: number }
+  | null
+  | undefined;
+
+export function writeFileSync(
+  path: string,
+  data: string | Uint8Array,
+  _options?: WriteFileOptions
+): void {
+  const parts = pathParts(path);
+  const handle = getCachedSyncHandle(parts);
+  if (!handle) {
+    throw new Error(
+      `writeFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
+    );
+  }
+  const buf =
+    typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  handle.truncate(0);
+  handle.write(buf, { at: 0 });
+  handle.flush();
+  shadowSetFile(parts, buf.byteLength);
+}
+
+export function appendFileSync(
+  path: string,
+  data: string | Uint8Array,
+  _options?: WriteFileOptions
+): void {
+  const parts = pathParts(path);
+  const handle = getCachedSyncHandle(parts);
+  if (!handle) {
+    throw new Error(
+      `appendFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
+    );
+  }
+  const buf =
+    typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  const offset = handle.getSize();
+  handle.write(buf, { at: offset });
+  handle.flush();
+  shadowSetFile(parts, offset + buf.byteLength);
+}
+
+export function existsSync(path: string): boolean {
+  return shadowLookup(pathParts(path)) !== undefined;
+}
+
+export function mkdirSync(
+  path: string,
+  options?: { recursive?: boolean; mode?: number } | number
+): void {
+  const parts = pathParts(path);
+  if (parts.length === 0) return; // Root always exists.
+
+  const recursive =
+    typeof options === "object" && options !== null ? options.recursive : false;
+
+  if (!recursive) {
+    // Check parent exists in shadow tree.
+    if (parts.length > 1) {
+      const parent = shadowLookup(parts.slice(0, -1));
+      if (!parent || parent.kind !== "dir") {
+        throw new Error(`ENOENT: no such file or directory, mkdir '${path}'`);
+      }
+    }
+  }
+
+  // Update shadow tree only — actual OPFS dir is created lazily on first
+  // file access (resolveFile uses getDirectoryHandle({create:true})).
+  shadowEnsureDir(parts);
+}
+
+export function unlinkSync(path: string): void {
+  const parts = pathParts(path);
+  try {
+    evictHandle(parts.join("/"));
+  } catch {
+    // evictHandle throws in Node/vitest env (OPFS not available); shadow
+    // removal below still proceeds correctly.
+  }
+  shadowRemove(parts);
+  // Best-effort async cleanup of the OPFS entry.
+  void (async () => {
+    if (parts.length === 0) return;
+    try {
+      const dir = await resolveDir(parts.slice(0, -1));
+      await dir.removeEntry(parts[parts.length - 1]!);
+    } catch {
+      // Best-effort — ignore errors.
+    }
+  })();
+}
+
+export function rmSync(
+  path: string,
+  options?: { recursive?: boolean; force?: boolean }
+): void {
+  if (options?.recursive) {
+    const parts = pathParts(path);
+    shadowRemove(parts);
+    void (async () => {
+      if (parts.length === 0) return;
+      try {
+        const dir = await resolveDir(parts.slice(0, -1));
+        await dir.removeEntry(parts[parts.length - 1]!, { recursive: true });
+      } catch {
+        // Best-effort — ignore errors.
+      }
+    })();
+  } else {
+    unlinkSync(path);
+  }
+}
+
+export function readdirSync(
+  path: string,
+  _options?: unknown
+): string[] {
+  const node = shadowLookup(pathParts(path));
+  if (!node || node.kind !== "dir") {
+    throw new Error(`ENOENT: no such file or directory, scandir '${path}'`);
+  }
+  return Array.from(node.children.keys());
+}
+
+export interface StatResult {
+  size: number;
+  mtime: Date | null;
+  isFile(): boolean;
+  isDirectory(): boolean;
+}
+
+export function statSync(path: string): StatResult {
+  const node = shadowLookup(pathParts(path));
+  if (!node) {
+    throw new Error(`ENOENT: no such file or directory, stat '${path}'`);
+  }
+  const isFile = node.kind === "file";
+  return {
+    size: isFile ? (node as { kind: "file"; size: number }).size : 0,
+    mtime: null,
+    isFile: () => isFile,
+    isDirectory: () => !isFile,
+  };
+}
+
+function _realpathSyncFn(path: string): string {
+  return path;
+}
+
+export const realpathSync = Object.assign(_realpathSyncFn, {
+  native: (path: string): string => path,
+});
+
+// ---------------------------------------------------------------------------
+// Methods NOT backed by OPFS — keep throwing
+// ---------------------------------------------------------------------------
+
 export const lstatSync = notAvailable("lstatSync");
-export const rmSync = notAvailable("rmSync");
 export const copyFileSync = notAvailable("copyFileSync");
 export const accessSync = notAvailable("accessSync");
 export const createWriteStream = notAvailable("createWriteStream");
@@ -22,15 +352,14 @@ export const lstat = notAvailable("lstat");
 export const access = notAvailable("access");
 export const readdir = notAvailable("readdir");
 export const rm = notAvailable("rm");
-export const realpathSync = Object.assign(notAvailable("realpathSync"), {
-  native: notAvailable("realpathSync.native"),
-});
 export const chmodSync = notAvailable("chmodSync");
 export const renameSync = notAvailable("renameSync");
 export const open = notAvailable("open");
 export const watch = notAvailable("watch");
+
 // fs.constants — used for file access mode checks (F_OK, R_OK, W_OK, X_OK)
 export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
+
 export const promises = {
   readFile: notAvailable("promises.readFile"),
   writeFile: notAvailable("promises.writeFile"),
@@ -40,9 +369,36 @@ export const promises = {
   readdir: notAvailable("promises.readdir"),
   rm: notAvailable("promises.rm"),
 };
+
 export default {
-  readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync,
-  lstatSync, rmSync, copyFileSync, accessSync, createWriteStream, createReadStream,
-  readFile, writeFile, mkdir, stat, lstat, access, readdir, rm, realpathSync,
-  chmodSync, renameSync, open, watch, constants, promises,
+  readFileSync,
+  writeFileSync,
+  appendFileSync,
+  mkdirSync,
+  existsSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  rmSync,
+  realpathSync,
+  lstatSync,
+  copyFileSync,
+  accessSync,
+  createWriteStream,
+  createReadStream,
+  readFile,
+  writeFile,
+  mkdir,
+  stat,
+  lstat,
+  access,
+  readdir,
+  rm,
+  chmodSync,
+  renameSync,
+  open,
+  watch,
+  constants,
+  promises,
+  initOPFSStub,
 };
