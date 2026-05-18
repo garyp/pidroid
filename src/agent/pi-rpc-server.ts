@@ -1,7 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Agent } from "@earendil-works/pi-agent-core";
-import type { AgentEvent, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
-import type { AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
+import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
@@ -21,25 +19,13 @@ export interface RpcPort {
   onmessage: ((event: { data: unknown }) => void) | null;
 }
 
-/**
- * Phase 4a options: runtime-driven server.
- * When `runtime` is provided, the server is driven by AgentSessionRuntime.
- * The legacy `streamFn`/`model`/`tools`/`systemPrompt` fields are ignored.
- */
 export interface PiRpcServerOptions {
   port: RpcPort;
-  // ── Phase 4a runtime path ──────────────────────────────────────────────────
-  runtime?: AgentSessionRuntime;
+  runtime: AgentSessionRuntime;
   cwd?: string;
   /** Async hook called before SessionManager creates a new session file.
    *  Used to pre-prime OPFS sync handles for the about-to-be-written path. */
   primeOpfsFile?: (parts: string[]) => Promise<void>;
-  // ── Phase 3a legacy path (preserved for existing tests) ───────────────────
-  streamFn?: StreamFn;
-  getApiKey?: (provider: string) => Promise<string | undefined>;
-  model?: Model<any>;
-  tools?: AgentTool<any, any>[];
-  systemPrompt?: string;
 }
 
 let nextMessageId = 1;
@@ -94,7 +80,7 @@ export type PiRpcServer = ReturnType<typeof createPiRpcServer>;
 export function createPiRpcServer(
   options: PiRpcServerOptions,
 ): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
-  const { port } = options;
+  const { port, runtime, cwd = runtime.cwd } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
 
@@ -113,26 +99,6 @@ export function createPiRpcServer(
       });
     });
   }
-
-  // ── Phase 4a: runtime-driven path ─────────────────────────────────────────
-  if (options.runtime) {
-    return createRuntimeServer(options as PiRpcServerOptions & { runtime: AgentSessionRuntime }, requestUI, pendingUI);
-  }
-
-  // ── Phase 3a: legacy Agent-driven path (kept for existing tests) ──────────
-  return createLegacyServer(options, requestUI, pendingUI);
-}
-
-// ---------------------------------------------------------------------------
-// Phase 4a: AgentSessionRuntime-driven server
-// ---------------------------------------------------------------------------
-
-function createRuntimeServer(
-  options: PiRpcServerOptions & { runtime: AgentSessionRuntime },
-  requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T>,
-  pendingUI: Map<string, PendingUIRequest>,
-): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
-  const { port, runtime, cwd = runtime.cwd } = options;
 
   let currentSession: AgentSession = runtime.session;
   applySessionGuards(currentSession);
@@ -327,7 +293,6 @@ function createRuntimeServer(
     };
 
     switch (command.type) {
-      // ── Phase 3a (preserved) ──────────────────────────────────────────────
       case "prompt":
         ack();
         await currentSession.prompt(command.message);
@@ -580,144 +545,6 @@ function createRuntimeServer(
       unsubscribeSession();
       extensionErrorUnsubscribe?.();
       runtime.setRebindSession(undefined);
-      port.onmessage = null;
-    },
-    requestUI,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Phase 3a: Legacy Agent-driven server (preserved for backward compat)
-// ---------------------------------------------------------------------------
-
-function createLegacyServer(
-  options: PiRpcServerOptions,
-  requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T>,
-  pendingUI: Map<string, PendingUIRequest>,
-): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
-  const {
-    port,
-    streamFn,
-    getApiKey,
-    model,
-    tools = [],
-    systemPrompt = "You are a helpful coding assistant.",
-  } = options;
-
-  if (!streamFn) {
-    throw new Error(
-      "createPiRpcServer: either `runtime` or `streamFn` must be provided",
-    );
-  }
-
-  const agent = new Agent({
-    streamFn: streamFn as any,
-    getApiKey,
-    initialState: {
-      systemPrompt,
-      messages: [],
-      tools,
-      thinkingLevel: "off",
-      ...(model ? { model } : {}),
-    },
-  });
-
-  let currentAssistantMsgId: string | undefined;
-
-  const unsubscribe = agent.subscribe((event: AgentEvent) => {
-    switch (event.type) {
-      case "agent_start":
-        sendEvent(port, { type: "agent_start" });
-        break;
-
-      case "agent_end": {
-        const messageCount = Array.isArray(event.messages) ? event.messages.length : 0;
-        sendEvent(port, { type: "agent_end", messageCount });
-        break;
-      }
-
-      case "message_start": {
-        const msg = event.message as any;
-        if (msg?.role === "assistant") {
-          currentAssistantMsgId = allocMessageId();
-          sendEvent(port, { type: "message_start", messageId: currentAssistantMsgId, role: "assistant" });
-        }
-        break;
-      }
-
-      case "message_update": {
-        if (currentAssistantMsgId !== undefined) {
-          const delta = translateAssistantMessageEvent(event.assistantMessageEvent);
-          if (delta !== null) {
-            sendEvent(port, { type: "message_update", messageId: currentAssistantMsgId, delta });
-          }
-        }
-        break;
-      }
-
-      case "message_end": {
-        if (currentAssistantMsgId !== undefined) {
-          sendEvent(port, { type: "message_end", messageId: currentAssistantMsgId });
-          currentAssistantMsgId = undefined;
-        }
-        break;
-      }
-
-      case "tool_execution_start":
-        sendEvent(port, {
-          type: "tool_execution_start",
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-        });
-        break;
-
-      case "tool_execution_end":
-        sendEvent(port, {
-          type: "tool_execution_end",
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-          isError: event.isError,
-        });
-        break;
-
-      default:
-        break;
-    }
-  });
-
-  async function handleCommand(command: PiRpcCommand): Promise<void> {
-    if (command.type === "prompt") {
-      sendResponse(port, { type: "response", id: command.id, success: true });
-      await agent.prompt(command.message);
-    } else if (command.type === "abort") {
-      agent.abort();
-      sendResponse(port, { type: "response", id: command.id, success: true });
-    } else if (command.type === "set_model") {
-      agent.state.model = command.model as any;
-      sendResponse(port, { type: "response", id: command.id, success: true });
-    } else if (command.type === "extension_ui_response") {
-      const pending = pendingUI.get(command.requestId);
-      if (pending) {
-        pendingUI.delete(command.requestId);
-        if (command.result.ok) pending.resolve(command.result.value);
-        else pending.reject(new Error(command.result.error));
-      }
-      sendResponse(port, { type: "response", id: command.id, success: true });
-    }
-  }
-
-  port.onmessage = ({ data }) => {
-    const command = data as PiRpcCommand;
-    handleCommand(command).catch((err) => {
-      sendResponse(port, { type: "response", id: command.id, success: false, error: String(err) });
-    });
-  };
-  port.postMessage({ type: "worker_ready" });
-
-  return {
-    dispose: () => {
-      unsubscribe();
-      agent.abort();
       port.onmessage = null;
     },
     requestUI,

@@ -1,6 +1,5 @@
 import { Client, Stronghold, type Store } from "@tauri-apps/plugin-stronghold";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { invoke } from "@tauri-apps/api/core";
 
 // Deterministic plaintext password. The Rust-side plugin re-hashes this with
 // the per-install salt via Argon2 before unlocking the vault, so the secret
@@ -8,7 +7,6 @@ import { invoke } from "@tauri-apps/api/core";
 const VAULT_PASSWORD = "PIDROID_VAULT_v1";
 const CLIENT_NAME = "pidroid-vault";
 const INDEX_KEY = "__provider_index__";
-const LEGACY_STORE_FILE = "credentials.json";
 
 let cachedStronghold: Stronghold | null = null;
 let cachedClient: Client | null = null;
@@ -83,51 +81,4 @@ export async function removeCredential(provider: string): Promise<void> {
 export async function listProviders(): Promise<string[]> {
   const { store } = await openStore();
   return readIndex(store);
-}
-
-/**
- * Migrate any Phase-2 `credentials.json` into the Stronghold vault.
- *
- * **Partial-migration safety:** if migration fails mid-loop, the legacy file is
- * NOT deleted. On the next launch the loop re-runs and overwrites whatever the
- * vault had written for the providers that succeeded. This is acceptable because
- * (a) setCredential is idempotent for successful migrations and (b) the user
- * entering credentials between a partial migration and the next launch is rare
- * on first launch. We bias toward never losing data: the legacy file stays until
- * every entry is migrated.
- */
-export async function migrateLegacyCredentials(): Promise<{ migrated: number; remaining: number }> {
-  const present: boolean = await invoke("fs_exists", { path: LEGACY_STORE_FILE });
-  if (!present) return { migrated: 0, remaining: 0 };
-  const raw: string = await invoke("fs_read_file", { path: LEGACY_STORE_FILE });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    parsed = null;
-  }
-  if (!parsed || typeof parsed !== "object") {
-    await invoke("fs_remove", { path: LEGACY_STORE_FILE });
-    return { migrated: 0, remaining: 0 };
-  }
-
-  const entries = Object.entries(parsed as Record<string, unknown>).filter(
-    (entry): entry is [string, string] => typeof entry[1] === "string",
-  );
-  let migrated = 0;
-  let lastError: unknown = null;
-  for (const [provider, key] of entries) {
-    try {
-      await setCredential(provider, key);
-      migrated++;
-    } catch (err) {
-      lastError = err;
-      break;
-    }
-  }
-  if (lastError !== null) {
-    throw new Error(`migration failed after ${migrated} of ${entries.length}: ${String(lastError)}`);
-  }
-  await invoke("fs_remove", { path: LEGACY_STORE_FILE });
-  return { migrated, remaining: 0 };
 }

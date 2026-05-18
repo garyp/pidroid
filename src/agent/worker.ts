@@ -67,7 +67,7 @@ import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { NullResourceLoader } from "./null-resource-loader";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
-// The main App component invokes it after migrateLegacyCredentials.
+// The main App component invokes it on startup.
 
 const workerSelf = self as unknown as RpcPort;
 

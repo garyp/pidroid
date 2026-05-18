@@ -6,7 +6,6 @@ import { ExtensionUIHost } from "./ui/ExtensionUIHost";
 import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
-import { migrateLegacyCredentials } from "./lib/auth";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
@@ -19,12 +18,6 @@ export function App() {
     let cancelled = false;
     let worker: Worker | null = null;
     (async () => {
-      try {
-        await migrateLegacyCredentials();
-      } catch (err) {
-        console.error("[pidroid] legacy credential migration failed", err);
-        // Do NOT block startup — partial migration semantics handle the next boot.
-      }
       // llm_set_active_provider must run on the main thread (workers don't have Tauri IPC).
       invoke("llm_set_active_provider", { provider: "anthropic" }).catch((err) => {
         console.warn("[pidroid] llm_set_active_provider failed:", err);
