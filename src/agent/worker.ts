@@ -23,7 +23,6 @@ import { llmFetch } from "./llm-fetch";
 
 import { invoke } from "@tauri-apps/api/core";
 import { getModel } from "@earendil-works/pi-ai";
-import type { AgentToolUpdateCallback, AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -46,9 +45,9 @@ import type {
   AgentSessionServices,
 } from "@earendil-works/pi-coding-agent";
 import { createPiRpcServer } from "./pi-rpc-server";
-import type { RpcPort } from "./pi-rpc-server";
+import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
+import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
-import { permissionGate } from "../extensions-default";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
@@ -77,9 +76,7 @@ const sessionAllowed = new Set<string>();
 // once it's created. We assign `server` below after `gatedToolDefs` is built.
 // By the time `confirm` is ever invoked (during an agent tool call), `server`
 // is non-null.
-let server:
-  | { requestUI: <T>(method: any, params: any) => Promise<T>; dispose?: () => void }
-  | undefined;
+let server: PiRpcServer | undefined;
 
 const ui = {
   async confirm(title: string, _options: readonly string[]): Promise<"once" | "session" | "deny"> {
@@ -102,35 +99,6 @@ const ui = {
   },
 };
 
-// Wrap write/edit ToolDefinitions with the permission gate.
-// The gated execute ignores the ExtensionContext parameter (ctx) which is the
-// last arg in ToolDefinition.execute — we don't need it for gating.
-function gateToolDef<TParams extends object, TDetails>(
-  tool: ToolDefinition<any, TDetails>,
-): ToolDefinition<any, TDetails> {
-  if (tool.name !== "write" && tool.name !== "edit") return tool;
-  const original = tool.execute;
-  return {
-    ...tool,
-    execute: async (
-      toolCallId: string,
-      params: TParams,
-      signal: AbortSignal | undefined,
-      onUpdate: AgentToolUpdateCallback<TDetails> | undefined,
-      ctx: any,
-    ): Promise<AgentToolResult<TDetails>> => {
-      const result = await permissionGate(
-        { toolName: tool.name, input: params as Record<string, unknown> },
-        { ui, sessionAllowed },
-      );
-      if (result?.block) {
-        return { content: [{ type: "text", text: result.reason }], details: null as unknown as TDetails, isError: true } as any;
-      }
-      return original(toolCallId, params, signal, onUpdate, ctx);
-    },
-  };
-}
-
 // Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.
 // noTools: "builtin" disables pi's built-in tools; these definitions replace them.
 const rawToolDefs: ToolDefinition<any, any>[] = [
@@ -143,7 +111,9 @@ const rawToolDefs: ToolDefinition<any, any>[] = [
   createBashToolDefinition(VIRTUAL_CWD, { operations: adapter.bashOps }),
 ];
 
-const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map(gateToolDef);
+const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map((tool) =>
+  gateToolDef(tool, { ui, sessionAllowed }),
+);
 
 // ---------------------------------------------------------------------------
 // Async initialization
@@ -176,7 +146,8 @@ async function init(): Promise<void> {
   const authStorage = await createStrongholdAuthStorage({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
-      // TODO: surface this to the UI via a Pi RPC event in a future task
+      // TODO(Task 11): forward Stronghold persist failures to the UI as a Pi RPC event
+      //                so the user can be told their credentials weren't saved.
     },
   });
 
@@ -232,34 +203,30 @@ async function init(): Promise<void> {
     },
   });
 
-  // Step 8: Best-effort OPFS pruning sweep — remove session JSONL files that
-  // are no longer tracked by SessionManager (orphaned by delete_session or a
-  // prior crash). Runs after the runtime is live; any concurrently arriving
-  // commands are fine since the sweep only removes unknown IDs.
+  // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
+  // files. Path scheme follows session-manager.js:213 (getDefaultSessionDir).
   try {
     const liveSessions = await SessionManager.list(VIRTUAL_CWD);
     const liveFiles = new Set(liveSessions.map((s) => s.path.replace(/^\/+/, "")));
 
     const sessionsDirHandle = await getOpfsSessionDirHandle(VIRTUAL_CWD);
+    let pruned = 0;
+    let failed = 0;
+    const safePath = `--${VIRTUAL_CWD.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
     for await (const [name, handle] of sessionsDirHandle as unknown as AsyncIterable<[string, FileSystemHandle]>) {
       if (handle.kind !== "file") continue;
-      // Session JSONL files are stored directly in the sessions dir.
-      // The path relative to OPFS root is what liveFiles holds after stripping leading "/".
-      // We reconstruct the relative path from the dir path and file name.
-      // The dir path corresponds to /home/user/.pi/agent/sessions/----/
-      // so the full OPFS relative path for a file is:
-      // "home/user/.pi/agent/sessions/----/<filename>"
-      // TODO: verify this path matches what SessionManager.list() returns
-      // once the worker can run on a device; the pruning is best-effort.
-      const safePath = `--${VIRTUAL_CWD.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
       const relPath = `home/user/.pi/agent/sessions/${safePath}/${name}`;
       if (!liveFiles.has(relPath)) {
         try {
           await sessionsDirHandle.removeEntry(name);
+          pruned++;
         } catch {
-          // Best-effort — ignore remove errors.
+          failed++;
         }
       }
+    }
+    if (pruned > 0 || failed > 0) {
+      console.log(`[worker] OPFS pruning sweep: pruned ${pruned} orphaned, ${failed} failed`);
     }
   } catch (e) {
     console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
@@ -270,6 +237,13 @@ async function init(): Promise<void> {
 
 init().catch((err) => {
   console.error("[pidroid] agent worker initialization failed:", err);
-  // Fail fast: the worker is unusable without a runtime. The UI will see no
-  // response to commands and should surface an error to the user.
+  try {
+    (self as unknown as { postMessage(m: unknown): void }).postMessage({
+      type: "fatal",
+      error: String(err && (err as Error).message || err),
+    });
+  } catch {
+    // ignore; about to close anyway
+  }
+  (self as unknown as { close(): void }).close();
 });

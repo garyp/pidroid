@@ -88,6 +88,8 @@ function opfsParts(path: string): string[] {
   return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
+export type PiRpcServer = ReturnType<typeof createPiRpcServer>;
+
 export function createPiRpcServer(
   options: PiRpcServerOptions,
 ): { dispose: () => void; requestUI: <T>(method: ExtensionUIMethod, params: unknown) => Promise<T> } {
