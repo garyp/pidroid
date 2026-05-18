@@ -234,7 +234,7 @@ html, body, #root {
 
 /* Credential persist failure banner */
 .credential-failure-banner {
-  background: #c0392b;
+  background: var(--error);
   color: #fff;
   padding: 0.5rem 0.75rem;
   display: flex;
