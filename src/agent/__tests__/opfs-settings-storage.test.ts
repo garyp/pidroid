@@ -45,7 +45,7 @@ let globalHandle: ReturnType<typeof makeFakeSyncHandle>;
 let projectHandle: ReturnType<typeof makeFakeSyncHandle>;
 
 // Mock opfs-fs-root before importing the module under test
-vi.mock("../src/agent/opfs-fs-root", () => ({
+vi.mock("../opfs-fs-root", () => ({
   getCachedSyncHandle: vi.fn((parts: string[]) => {
     const key = parts.join("/");
     if (key === "settings/global.json") return globalHandle;
@@ -58,7 +58,7 @@ vi.mock("../src/agent/opfs-fs-root", () => ({
 }));
 
 // Import after mock is established
-import { OPFSSettingsStorage } from "../src/agent/opfs-settings-storage";
+import { OPFSSettingsStorage } from "../opfs-settings-storage";
 
 describe("OPFSSettingsStorage", () => {
   beforeEach(() => {
@@ -69,7 +69,7 @@ describe("OPFSSettingsStorage", () => {
   it("starts with empty (undefined) state per scope", () => {
     const storage = new OPFSSettingsStorage();
     let observed: string | undefined = "sentinel";
-    storage.withLock("global", (current) => {
+    storage.withLock("global", (current: string | undefined) => {
       observed = current;
       return undefined;
     });
@@ -80,7 +80,7 @@ describe("OPFSSettingsStorage", () => {
     const storage = new OPFSSettingsStorage();
     storage.withLock("global", () => JSON.stringify({ defaultModel: "claude" }));
     let read: string | undefined;
-    storage.withLock("global", (current) => {
+    storage.withLock("global", (current: string | undefined) => {
       read = current;
       return undefined;
     });
@@ -92,11 +92,11 @@ describe("OPFSSettingsStorage", () => {
     storage.withLock("global", () => "g");
     storage.withLock("project", () => "p");
     let g: string | undefined, p: string | undefined;
-    storage.withLock("global", (c) => {
+    storage.withLock("global", (c: string | undefined) => {
       g = c;
       return undefined;
     });
-    storage.withLock("project", (c) => {
+    storage.withLock("project", (c: string | undefined) => {
       p = c;
       return undefined;
     });
@@ -109,7 +109,7 @@ describe("OPFSSettingsStorage", () => {
     storage.withLock("global", () => "first");
     storage.withLock("global", () => undefined);
     let read: string | undefined;
-    storage.withLock("global", (c) => {
+    storage.withLock("global", (c: string | undefined) => {
       read = c;
       return undefined;
     });
@@ -119,7 +119,7 @@ describe("OPFSSettingsStorage", () => {
   it("throws if the sync handle was not primed", async () => {
     // Swap the mock to return undefined for global scope
     const { getCachedSyncHandle } = vi.mocked(
-      await import("../src/agent/opfs-fs-root"),
+      await import("../opfs-fs-root"),
     );
     const original = getCachedSyncHandle.getMockImplementation();
     getCachedSyncHandle.mockImplementation(() => undefined);

@@ -528,6 +528,7 @@ export function createPiRpcServer(
           defaultModel: sm.getDefaultModel(),
           defaultProvider: sm.getDefaultProvider(),
           defaultThinkingLevel: sm.getDefaultThinkingLevel(),
+          autoCompaction: sm.getCompactionEnabled(),
         };
         return ackResult(result);
       }

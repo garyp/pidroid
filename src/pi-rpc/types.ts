@@ -106,6 +106,7 @@ export interface CurrentSettingsResult {
   defaultModel?: string;
   defaultProvider?: string;
   defaultThinkingLevel?: ThinkingLevel;
+  autoCompaction?: boolean;
 }
 
 /**

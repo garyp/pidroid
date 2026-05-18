@@ -22,8 +22,11 @@ interface Props {
 export function SettingsView({ client }: Props) {
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [activeProvider, setActiveProvider] = useState<Provider>("anthropic");
+  const [originalProvider, setOriginalProvider] = useState<Provider>("anthropic");
   const [activeModelId, setActiveModelId] = useState<string>("");
+  const [originalModelId, setOriginalModelId] = useState<string>("");
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
+  const [originalThinkingLevel, setOriginalThinkingLevel] = useState<ThinkingLevel>("off");
   const [status, setStatus] = useState<string>("");
 
   useEffect(() => {
@@ -45,9 +48,16 @@ export function SettingsView({ client }: Props) {
         const current = await client.getCurrentSettings();
         if (current.defaultProvider && KNOWN_PROVIDERS.includes(current.defaultProvider as Provider)) {
           setActiveProvider(current.defaultProvider as Provider);
+          setOriginalProvider(current.defaultProvider as Provider);
         }
-        if (current.defaultModel) setActiveModelId(current.defaultModel);
-        if (current.defaultThinkingLevel) setThinkingLevel(current.defaultThinkingLevel);
+        if (current.defaultModel) {
+          setActiveModelId(current.defaultModel);
+          setOriginalModelId(current.defaultModel);
+        }
+        if (current.defaultThinkingLevel) {
+          setThinkingLevel(current.defaultThinkingLevel);
+          setOriginalThinkingLevel(current.defaultThinkingLevel);
+        }
       } catch {
         // Worker may not have settings persisted yet; keep defaults
       }
@@ -63,10 +73,17 @@ export function SettingsView({ client }: Props) {
           await setCredential(provider, key.trim());
         }
       }
-      if (activeModelId) {
+      // Only emit set_model when the model or provider has changed
+      if (activeModelId && (activeModelId !== originalModelId || activeProvider !== originalProvider)) {
         await client.send({ type: "set_model", model: { id: activeModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
+        setOriginalModelId(activeModelId);
+        setOriginalProvider(activeProvider);
       }
-      await client.setThinkingLevel(thinkingLevel);
+      // Only emit set_thinking_level when the user changed it
+      if (thinkingLevel !== originalThinkingLevel) {
+        await client.setThinkingLevel(thinkingLevel);
+        setOriginalThinkingLevel(thinkingLevel);
+      }
       setStatus("Saved.");
     } catch (err) {
       setStatus(`Error: ${err}`);

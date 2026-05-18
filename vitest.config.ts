@@ -6,7 +6,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: "node",
-      include: ["tests/**/*.test.ts"],
+      include: ["tests/**/*.test.ts", "src/**/__tests__/**/*.test.ts"],
       globals: false,
     },
   }),
