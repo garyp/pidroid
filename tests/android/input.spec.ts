@@ -1,0 +1,110 @@
+// Real-touch input regression test. Catches the bug where the WebView
+// renders content under Android's system bar (status bar at top, gesture
+// nav at bottom), so taps on visible UI elements get swallowed by the
+// system before reaching the page.
+//
+// Validates the edge-to-edge fix landed in commit a7fcbf9 — `viewport-fit=cover`
+// + `padding: env(safe-area-inset-*)` keeps interactive content clear of
+// the system bars. If someone removes those lines, this test fails.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  clearAppData,
+  clearLogcat,
+  deviceTap,
+  evaluateInTarget,
+  forceStopApp,
+  forwardWebViewCdp,
+  listDevices,
+  startApp,
+  waitFor,
+} from "./helpers/emulator";
+
+let cdpPort = 0;
+let dpr = 1;
+
+describe("android touchscreen input", () => {
+  beforeAll(async () => {
+    const devices = await listDevices();
+    if (devices.length === 0) throw new Error("No emulator/device attached");
+    await forceStopApp();
+    await clearAppData();
+    await clearLogcat();
+    await startApp();
+    cdpPort = await waitFor(
+      0,
+      async () => {
+        try {
+          return await forwardWebViewCdp();
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: 30_000, label: "WebView CDP socket" },
+    );
+    // Wait for React to mount.
+    await waitFor(
+      cdpPort,
+      async (p) => {
+        const json = (await evaluateInTarget(
+          p,
+          "page",
+          "JSON.stringify([...document.querySelectorAll('button.tab')].map(b => b.textContent.trim()))",
+        )) as string | undefined;
+        return json && json !== "[]" ? JSON.parse(json) : undefined;
+      },
+      { timeoutMs: 15_000, label: "tab bar render" },
+    );
+    dpr = (await evaluateInTarget(cdpPort, "page", "window.devicePixelRatio")) as number;
+  }, 60_000);
+
+  it("tapping a tab button via real touchscreen input navigates", async () => {
+    // Query the visible center of the Sessions tab in CSS pixels via the
+    // DOM, convert to device pixels via DPR, and dispatch a real
+    // adb shell input tap. If the system bar were swallowing the tap
+    // (i.e. the tab sat behind a status bar overlay) the test would fail.
+    const boxJson = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(() => {
+        const b = [...document.querySelectorAll('button.tab')].find(b => b.textContent.trim() === 'Sessions');
+        if (!b) return null;
+        const r = b.getBoundingClientRect();
+        return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+      })()`,
+    )) as string;
+    expect(boxJson, "Sessions tab found in DOM").not.toBeNull();
+    const { x, y } = JSON.parse(boxJson) as { x: number; y: number };
+    const deviceX = Math.round(x * dpr);
+    const deviceY = Math.round(y * dpr);
+
+    await deviceTap(deviceX, deviceY);
+    // React state update + paint.
+    const active = await waitFor(
+      cdpPort,
+      async (p) => {
+        const label = (await evaluateInTarget(
+          p,
+          "page",
+          "document.querySelector('button.tab.active')?.textContent?.trim()",
+        )) as string | undefined;
+        return label === "Sessions" ? label : undefined;
+      },
+      { timeoutMs: 5_000, label: "Sessions tab becomes active" },
+    );
+    expect(active).toBe("Sessions");
+  });
+
+  it("the tab row's top edge sits below the system status bar", async () => {
+    // Direct assertion of the safe-area fix: env(safe-area-inset-top)
+    // must add real padding when running on a real device. If the inset
+    // is 0 (regression to the previous behavior), the tab row's top
+    // edge would be near y=0 — visually under the status bar.
+    const topPx = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      "Math.round(document.querySelector('.tab-bar').getBoundingClientRect().top)",
+    )) as number;
+    expect(topPx, "tab bar top in CSS pixels (status bar typically ~24-40 CSS px on Pixel)").toBeGreaterThan(10);
+  });
+});

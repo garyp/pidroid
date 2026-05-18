@@ -80,20 +80,49 @@ export async function dumpLogcat(): Promise<string> {
   return adb("logcat", "-d");
 }
 
-/** Pull the WebView CDP unix socket, forward to localhost, return port. */
+/**
+ * Pull the WebView CDP unix socket, forward to localhost, return port.
+ *
+ * Picks the highest-PID socket so cross-restart suites don't grab a stale
+ * one left over from the previous run. Also tears down our prior tcp
+ * forwards on the way in to avoid accumulating mappings.
+ */
 export async function forwardWebViewCdp(): Promise<number> {
   // /proc/net/unix lists all listening unix sockets; the WebView's is named
   // like @webview_devtools_remote_<pid>.
   const unixList = await adb("shell", "cat", "/proc/net/unix");
-  const match = unixList.match(/@(webview_devtools_remote_\d+)/);
-  if (!match) {
+  const pids = [...unixList.matchAll(/@webview_devtools_remote_(\d+)/g)]
+    .map((m) => Number(m[1]))
+    .sort((a, b) => b - a);
+  if (pids.length === 0) {
     throw new Error("WebView devtools socket not found — is the app launched?");
   }
-  const socketName = match[1]!;
-  // Pick an ephemeral local port to avoid clashes when multiple tests run.
-  const port = 9000 + Math.floor(Math.random() * 1000);
-  await adb("forward", `tcp:${port}`, `localabstract:${socketName}`);
-  return port;
+  // Verify the highest-PID socket actually responds to a /json/list before
+  // returning. The socket can appear on adb's side before the WebView's
+  // DevTools server is up.
+  for (const pid of pids) {
+    const socketName = `webview_devtools_remote_${pid}`;
+    const port = 9000 + Math.floor(Math.random() * 1000);
+    try {
+      await adb("forward", `tcp:${port}`, `localabstract:${socketName}`);
+      const r = await fetch(`http://localhost:${port}/json/list`, {
+        signal: AbortSignal.timeout(2_000),
+      });
+      const list = (await r.json()) as CdpTarget[];
+      if (Array.isArray(list) && list.some((t) => t.type === "page")) {
+        return port;
+      }
+      // Stale socket — tear down and try next PID.
+      await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+    } catch {
+      await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+    }
+  }
+  throw new Error("No WebView devtools socket served a /json/list");
+}
+
+export async function removeAllForwards(): Promise<void> {
+  await adb("forward", "--remove-all").catch(() => undefined);
 }
 
 export interface CdpTarget {

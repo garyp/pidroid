@@ -14,8 +14,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 PIDROID_E2E=1 tauri android build --debug --target x86_64",
-    "test:android:install": "adb install -r -d src-tauri/gen/android/app/build/outputs/apk/x86_64/debug/app-x86_64-debug.apk",
+    "test:android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 PIDROID_E2E=1 tauri android build --debug --apk --target x86_64",
+    "test:android:install": "$HOME/Android/Sdk/platform-tools/adb install -r -d src-tauri/gen/android/app/build/outputs/apk/x86_64/debug/app-x86_64-debug.apk",
     "test:android": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts"
   },
   "dependencies": {
@@ -36,6 +36,7 @@
     "@types/path-browserify": "^1.0.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.0",
     "typescript": "^5.6.0",
     "vite": "^5.4.0",

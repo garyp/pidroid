@@ -6,6 +6,11 @@ const host = process.env.TAURI_DEV_HOST;
 
 const stub = (name: string) => resolve(__dirname, `src/stubs/${name}.ts`);
 
+// E2E mode flag — also exposed to the bundle as import.meta.env.PIDROID_E2E
+// (via the `define` block below) so app code can branch on it without
+// re-reading process.env at runtime.
+const PIDROID_E2E = process.env.PIDROID_E2E === "1";
+
 // In E2E mode, swap the worker's relative `./llm-fetch` import for our
 // canned-SSE mock. Doing this as a resolveId plugin (rather than a regex
 // alias) catches the relative-import specifier directly, before Vite has
@@ -15,7 +20,7 @@ const e2eLlmFetchSwap: Plugin = {
   name: "pidroid-e2e-llm-fetch-swap",
   enforce: "pre",
   resolveId(source, importer) {
-    if (process.env.PIDROID_E2E !== "1") return null;
+    if (!PIDROID_E2E) return null;
     if (source !== "./llm-fetch" && !source.endsWith("/llm-fetch")) return null;
     if (!importer || !/worker\./.test(importer)) return null;
     return stub("llm-fetch-mock");
@@ -73,6 +78,9 @@ const plainAliases: AliasOptions = {
 export default defineConfig({
   plugins: [react(), e2eLlmFetchSwap],
   clearScreen: false,
+  define: {
+    "import.meta.env.PIDROID_E2E": JSON.stringify(PIDROID_E2E ? "1" : ""),
+  },
   resolve: {
     // Explicit extension order — try .ts/.tsx FIRST so stale .js compilation
     // artifacts (gitignored, but persist locally after `tsc -b`) never
