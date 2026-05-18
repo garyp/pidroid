@@ -25,10 +25,10 @@ import { Buffer } from "buffer";
 import {
   getCachedSyncHandle,
   evictHandle,
+  evictHandlesUnder,
   getOPFSRoot,
   resolveDir,
   primeSyncHandle as _primeSyncHandle,
-  NOT_AVAILABLE_MSG,
 } from "../agent/opfs-fs-root";
 
 // Re-export primeSyncHandle so callers can import it directly from this module.
@@ -48,11 +48,13 @@ function pathParts(p: string): string[] {
 // Shadow tree
 // ---------------------------------------------------------------------------
 
+// TODO: prune shadow entries for closed sessions during the worker's idle
+// sweep. Today, every historical JSONL stays in RAM forever.
 type ShadowEntry =
-  | { kind: "file"; size: number }
-  | { kind: "dir"; children: Map<string, ShadowEntry> };
+  | { kind: "file"; size: number; mtimeMs: number }
+  | { kind: "dir"; children: Map<string, ShadowEntry>; mtimeMs: number };
 
-const shadowRoot: ShadowEntry = { kind: "dir", children: new Map() };
+const shadowRoot: ShadowEntry = { kind: "dir", children: new Map(), mtimeMs: Date.now() };
 
 function shadowLookup(parts: string[]): ShadowEntry | undefined {
   let node: ShadowEntry = shadowRoot;
@@ -70,7 +72,7 @@ function shadowEnsureDir(parts: string[]): ShadowEntry & { kind: "dir" } {
   for (const part of parts) {
     let next = node.children.get(part);
     if (!next || next.kind !== "dir") {
-      next = { kind: "dir", children: new Map() };
+      next = { kind: "dir", children: new Map(), mtimeMs: Date.now() };
       node.children.set(part, next);
     }
     node = next as ShadowEntry & { kind: "dir" };
@@ -78,10 +80,11 @@ function shadowEnsureDir(parts: string[]): ShadowEntry & { kind: "dir" } {
   return node;
 }
 
-function shadowSetFile(parts: string[], size: number): void {
+function shadowSetFile(parts: string[], size: number, mtimeMs: number = Date.now()): void {
   if (parts.length === 0) throw new Error("shadowSetFile: empty parts");
   const dir = shadowEnsureDir(parts.slice(0, -1));
-  dir.children.set(parts[parts.length - 1]!, { kind: "file", size });
+  dir.children.set(parts[parts.length - 1]!, { kind: "file", size, mtimeMs });
+  dir.mtimeMs = mtimeMs;
 }
 
 function shadowRemove(parts: string[]): void {
@@ -95,6 +98,9 @@ function shadowRemove(parts: string[]): void {
 // OPFS bootstrap
 // ---------------------------------------------------------------------------
 
+// TODO: parallelize handle priming with Promise.all in chunks of 16–32 once
+// we have realistic session counts to benchmark against. Today's serial scan
+// could be slow at scale.
 async function populateShadow(
   dir: FileSystemDirectoryHandle,
   parts: string[]
@@ -103,7 +109,7 @@ async function populateShadow(
     const childParts = [...parts, name];
     if (handle.kind === "file") {
       const file = await (handle as FileSystemFileHandle).getFile();
-      shadowSetFile(childParts, file.size);
+      shadowSetFile(childParts, file.size, file.lastModified);
       // Pre-open a sync handle so subsequent sync I/O finds it cached.
       await _primeSyncHandle(childParts);
     } else {
@@ -132,7 +138,8 @@ export async function initOPFSStub(): Promise<void> {
     const root = await getOPFSRoot();
     await populateShadow(root, []);
   } catch (e) {
-    console.warn("[opfs-stub] initOPFSStub failed:", e);
+    console.error("[opfs-stub] initOPFSStub failed:", e);
+    throw e;
   }
 }
 
@@ -199,7 +206,10 @@ export function writeFileSync(
   const buf =
     typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
   handle.truncate(0);
-  handle.write(buf, { at: 0 });
+  const written = handle.write(buf, { at: 0 });
+  if (written !== buf.byteLength) {
+    throw new Error(`writeFileSync: short write for "${path}" (${written}/${buf.byteLength} bytes)`);
+  }
   handle.flush();
   shadowSetFile(parts, buf.byteLength);
 }
@@ -219,9 +229,12 @@ export function appendFileSync(
   const buf =
     typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
   const offset = handle.getSize();
-  handle.write(buf, { at: offset });
+  const written = handle.write(buf, { at: offset });
+  if (written !== buf.byteLength) {
+    throw new Error(`appendFileSync: short write for "${path}" (${written}/${buf.byteLength} bytes)`);
+  }
   handle.flush();
-  shadowSetFile(parts, offset + buf.byteLength);
+  shadowSetFile(parts, offset + written);  // use actual written count
 }
 
 export function existsSync(path: string): boolean {
@@ -236,15 +249,21 @@ export function mkdirSync(
   if (parts.length === 0) return; // Root always exists.
 
   const recursive =
-    typeof options === "object" && options !== null ? options.recursive : false;
+    typeof options === "object" && options !== null ? (options.recursive ?? false) : false;
+
+  const existing = shadowLookup(parts);
+  if (existing) {
+    if (existing.kind === "dir" && recursive) return; // idempotent in recursive mode
+    if (!recursive) throw new Error(`EEXIST: file already exists, mkdir '${path}'`);
+    // existing.kind === "file" with recursive=true is an error in Node too
+    throw new Error(`EEXIST: file already exists, mkdir '${path}'`);
+  }
 
   if (!recursive) {
-    // Check parent exists in shadow tree.
-    if (parts.length > 1) {
-      const parent = shadowLookup(parts.slice(0, -1));
-      if (!parent || parent.kind !== "dir") {
-        throw new Error(`ENOENT: no such file or directory, mkdir '${path}'`);
-      }
+    // Parent must exist in shadow
+    const parent = shadowLookup(parts.slice(0, -1));
+    if (!parent || parent.kind !== "dir") {
+      throw new Error(`ENOENT: no such file or directory, mkdir '${path}'`);
     }
   }
 
@@ -262,7 +281,9 @@ export function unlinkSync(path: string): void {
     // removal below still proceeds correctly.
   }
   shadowRemove(parts);
-  // Best-effort async cleanup of the OPFS entry.
+  // TODO(phase-4a-task-9): replace fire-and-forget with a tracked pending-deletion
+  // set that the worker pruning sweep flushes. Today, a session re-creation with
+  // the same path between unlink and OPFS removeEntry would race.
   void (async () => {
     if (parts.length === 0) return;
     try {
@@ -280,6 +301,9 @@ export function rmSync(
 ): void {
   if (options?.recursive) {
     const parts = pathParts(path);
+    // Evict any pooled sync handles for files inside this subtree before
+    // tearing down OPFS and shadow.
+    try { evictHandlesUnder(parts.join("/")); } catch {}
     shadowRemove(parts);
     void (async () => {
       if (parts.length === 0) return;
@@ -308,22 +332,40 @@ export function readdirSync(
 
 export interface StatResult {
   size: number;
-  mtime: Date | null;
+  mtime: Date;
+  mtimeMs: number;
+  atime: Date;
+  ctime: Date;
+  birthtime: Date;
   isFile(): boolean;
   isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+  isBlockDevice(): boolean;
+  isCharacterDevice(): boolean;
+  isFIFO(): boolean;
+  isSocket(): boolean;
 }
 
 export function statSync(path: string): StatResult {
   const node = shadowLookup(pathParts(path));
-  if (!node) {
-    throw new Error(`ENOENT: no such file or directory, stat '${path}'`);
-  }
+  if (!node) throw new Error(`ENOENT: no such file or directory, stat '${path}'`);
   const isFile = node.kind === "file";
+  const size = isFile ? (node as { size: number }).size : 0;
+  const mtime = new Date(node.mtimeMs);
   return {
-    size: isFile ? (node as { kind: "file"; size: number }).size : 0,
-    mtime: null,
+    size,
+    mtime,
+    mtimeMs: node.mtimeMs,
+    atime: mtime,    // OPFS exposes nothing; reuse mtime
+    ctime: mtime,
+    birthtime: mtime,
     isFile: () => isFile,
     isDirectory: () => !isFile,
+    isSymbolicLink: () => false,
+    isBlockDevice: () => false,
+    isCharacterDevice: () => false,
+    isFIFO: () => false,
+    isSocket: () => false,
   };
 }
 

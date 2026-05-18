@@ -9,8 +9,13 @@
 //     NOT_AVAILABLE_MSG, so those methods throw predictably.
 //   - initOPFSStub() is a no-op in Node env.
 
-import { beforeEach, describe, expect, it } from "vitest";
-import { NOT_AVAILABLE_MSG } from "../src/agent/opfs-fs-root";
+import { describe, expect, it } from "vitest";
+import {
+  primeSyncHandle,
+  getCachedSyncHandle,
+  NOT_AVAILABLE_MSG,
+} from "../src/agent/opfs-fs-root";
+import fs from "../src/stubs/node-fs";
 
 // We import via the direct TypeScript path (not the Vite alias) because the
 // vitest environment is Node, not a browser bundle.
@@ -295,5 +300,74 @@ describe("constants", () => {
     expect(constants.R_OK).toBe(4);
     expect(constants.W_OK).toBe(2);
     expect(constants.X_OK).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// primeSyncHandle / getCachedSyncHandle (Node env)
+// ---------------------------------------------------------------------------
+
+describe("primeSyncHandle / getCachedSyncHandle (Node env)", () => {
+  it("primeSyncHandle rejects with NOT_AVAILABLE_MSG", async () => {
+    await expect(primeSyncHandle(["sessions", "x.jsonl"])).rejects.toThrow(NOT_AVAILABLE_MSG);
+  });
+
+  it("getCachedSyncHandle throws synchronously with NOT_AVAILABLE_MSG", () => {
+    expect(() => getCachedSyncHandle(["sessions", "x.jsonl"])).toThrow(NOT_AVAILABLE_MSG);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// default import shape
+// ---------------------------------------------------------------------------
+
+describe("default import shape", () => {
+  it("exposes initOPFSStub on the default object", () => {
+    expect(typeof fs.initOPFSStub).toBe("function");
+  });
+
+  it("default.realpathSync.native is identity", () => {
+    expect(fs.realpathSync.native("/foo/bar")).toBe("/foo/bar");
+  });
+
+  it("default object has constants with F_OK/R_OK/W_OK/X_OK", () => {
+    expect(fs.constants.F_OK).toBe(0);
+    expect(fs.constants.R_OK).toBe(4);
+    expect(fs.constants.W_OK).toBe(2);
+    expect(fs.constants.X_OK).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// statSync mtime
+// ---------------------------------------------------------------------------
+
+describe("statSync mtime", () => {
+  it("statSync returns a Date for mtime (not null)", () => {
+    mkdirSync("/test-mtime/subdir", { recursive: true });
+    const stat = statSync("/test-mtime/subdir");
+    expect(stat.mtime).toBeInstanceOf(Date);
+    expect(typeof stat.mtimeMs).toBe("number");
+    expect(stat.mtime.getTime()).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mkdirSync EEXIST / ENOENT semantics
+// ---------------------------------------------------------------------------
+
+describe("mkdirSync EEXIST / ENOENT semantics", () => {
+  it("mkdirSync non-recursive throws EEXIST when path exists", () => {
+    mkdirSync("/test-exist", { recursive: true });
+    expect(() => mkdirSync("/test-exist")).toThrow(/EEXIST/);
+  });
+
+  it("mkdirSync non-recursive throws ENOENT when parent missing", () => {
+    expect(() => mkdirSync("/no-parent/child")).toThrow(/ENOENT/);
+  });
+
+  it("mkdirSync recursive is idempotent when path exists", () => {
+    mkdirSync("/test-recursive", { recursive: true });
+    expect(() => mkdirSync("/test-recursive", { recursive: true })).not.toThrow();
   });
 });

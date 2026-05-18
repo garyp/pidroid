@@ -100,6 +100,16 @@ function _evictHandle(key: string): void {
   }
 }
 
+const _evictHandlesUnder = (prefix: string): void => {
+  const needle = prefix.endsWith("/") ? prefix : prefix + "/";
+  // Snapshot keys to avoid mutation during iteration
+  for (const key of [..._syncHandlePool.keys()]) {
+    if (key === prefix || key.startsWith(needle)) {
+      _evictHandle(key);
+    }
+  }
+};
+
 // ---------------------------------------------------------------------------
 // Stub implementations (used in non-OPFS environments)
 // ---------------------------------------------------------------------------
@@ -147,6 +157,12 @@ export const closeAllPooledHandles: () => void = isOpfsEnv
  * No-op if the key is not present in the pool (idempotent).
  */
 export const evictHandle: (key: string) => void = isOpfsEnv ? _evictHandle : _stubSync;
+
+/** Evict and close all pooled sync handles whose canonical path starts with
+ *  the given prefix (or equals it). Used by recursive rmSync. */
+export const evictHandlesUnder: (prefix: string) => void = isOpfsEnv
+  ? _evictHandlesUnder
+  : (() => { throw new Error(NOT_AVAILABLE_MSG); }) as (prefix: string) => void;
 
 /**
  * Pre-open and pool a sync handle for the given path, creating the file if it
