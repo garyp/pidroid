@@ -1,0 +1,127 @@
+/**
+ * Gap 1 (E2E): Verify that extension JS is successfully evaluated via
+ * `new Function(source)` and that the registered command appears in
+ * `get_commands`. The Playwright fixture seeds OPFS before worker boot so the
+ * worker's `loadExtensionsAsync()` picks up the file on its first pass.
+ *
+ * Also covers Gap 3 (real wire path): writes a MALFORMED extension and asserts
+ * the extension_error surfaces in DiagnosticsView without going through the
+ * synthetic `__pidroidTest.fireExtensionError` stub.
+ */
+import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
+
+// ---------------------------------------------------------------------------
+// Helper
+// ---------------------------------------------------------------------------
+
+/**
+ * Write content to OPFS via the test seam's writeOPFS helper, then navigate
+ * away so the worker's next boot starts with the file in place.
+ */
+async function seedOPFS(
+  page: import("@playwright/test").Page,
+  parts: string[],
+  content: string,
+): Promise<void> {
+  // We're called during the pre-test setup phase (after clearOPFS, before
+  // the test's own page.goto). The seam is already mounted; just evaluate.
+  await page.evaluate(
+    async ({ p, c }: { p: string[]; c: string }) => {
+      await window.__pidroidTest!.writeOPFS(p, c);
+    },
+    { p: parts, c: content },
+  );
+}
+
+// A minimal, valid extension bundle that registers one command.
+// Uses the CommonJS shim expected by OPFSResourceLoader:
+//   new Function("module", "exports", source)(mod, mod.exports)
+const VALID_EXTENSION_JS = `
+module.exports = function(pi) {
+  pi.registerCommand("test-cmd", {
+    description: "A test extension command",
+    handler: async function() {}
+  });
+};
+`.trim();
+
+// A JS bundle with a deliberate syntax error so loadExtensionsAsync records
+// an error entry instead of loading it.
+const MALFORMED_EXTENSION_JS = `
+module.exports = function(pi) {
+  <<<SYNTAX ERROR>>>;
+};
+`.trim();
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test.describe("extension loading — real wire path", () => {
+  test("valid extension registers /test-cmd in get_commands", async ({ page }) => {
+    // Seed the extension into OPFS before the worker boots.
+    // The fixture has already cleared OPFS and navigated to about:blank.
+    // We navigate to "/" briefly to get the __pidroidTest handle, seed, then
+    // do the real navigation.
+    await page.goto("/");
+    await page.waitForFunction(() => typeof window.__pidroidTest !== "undefined", null, {
+      timeout: 15_000,
+    });
+    await seedOPFS(page, ["resources", "extensions", "test-ext.js"], VALID_EXTENSION_JS);
+
+    // Navigate away then back so the worker reboots with our seeded extension.
+    await page.goto("about:blank");
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Type "/" to open the slash command dropdown.
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("/");
+
+    // The dropdown should show at least 4 items (3 builtins + /test-cmd from the extension).
+    await expect(page.locator(".slash-dropdown")).toBeVisible({ timeout: 5_000 });
+    const items = page.locator(".slash-dropdown-item");
+    await expect(items).toHaveCount(4, { timeout: 5_000 });
+
+    // At least one item must have the text "/test-cmd".
+    await expect(page.locator(".slash-dropdown-name").filter({ hasText: "/test-cmd" })).toBeVisible({
+      timeout: 3_000,
+    });
+  });
+
+  test("malformed extension JS surfaces extension_error in DiagnosticsView (real wire path)", async ({
+    page,
+  }) => {
+    // Seed a malformed extension.
+    await page.goto("/");
+    await page.waitForFunction(() => typeof window.__pidroidTest !== "undefined", null, {
+      timeout: 15_000,
+    });
+    await seedOPFS(
+      page,
+      ["resources", "extensions", "bad-ext.js"],
+      MALFORMED_EXTENSION_JS,
+    );
+
+    // Reboot so the worker loads the malformed extension.
+    await page.goto("about:blank");
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Navigate to Diagnostics.
+    await page.getByRole("button", { name: "Diagnostics" }).click();
+
+    // The real extension_error event (not a synthetic fireExtensionError call)
+    // must surface as a diagnostic row.
+    const errorItem = page.locator(".extension-error-item").first();
+    await expect(errorItem).toBeVisible({ timeout: 5_000 });
+    await expect(errorItem).toContainText("bad-ext.js");
+
+    // Expand to see the error message.
+    await errorItem.click();
+    // The error should contain something meaningful — not just "extension failed to load".
+    // A SyntaxError or EvalError is expected from `new Function` parsing bad JS.
+    const text = await errorItem.textContent();
+    expect(text).toMatch(/SyntaxError|EvalError|Unexpected token|error/i);
+  });
+});

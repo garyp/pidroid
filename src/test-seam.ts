@@ -10,6 +10,26 @@
 // PiRpcClient is created so E2E tests can simulate worker events.
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 
+/**
+ * Write a UTF-8 string to an OPFS path from the main thread.
+ * Parts is an array of path segments (no leading slash, no empty strings).
+ * Parent directories are created recursively if absent.
+ * Used by E2E tests to seed extension/skill files before worker boot.
+ */
+async function writeOPFS(parts: string[], content: string): Promise<void> {
+  let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
+  // Create all intermediate directories.
+  for (const part of parts.slice(0, -1)) {
+    dir = await dir.getDirectoryHandle(part, { create: true });
+  }
+  const fileName = parts[parts.length - 1];
+  if (!fileName) throw new Error("[test-seam] writeOPFS: empty filename");
+  const fileHandle = await dir.getFileHandle(fileName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(new TextEncoder().encode(content));
+  await writable.close();
+}
+
 window.__pidroidTest = {
   setCredential,
   getCredential,
@@ -24,6 +44,7 @@ window.__pidroidTest = {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] sendBash called before PiRpcClient was ready"));
   },
+  writeOPFS,
   clearOPFS: async () => {
     const root = await navigator.storage.getDirectory();
     // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but

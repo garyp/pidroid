@@ -18,6 +18,13 @@ declare global {
         opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
       ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>;
       /**
+       * Write a UTF-8 string to an OPFS virtual path before the worker boots.
+       * `parts` is the path split on "/" (no leading slash, no empty strings).
+       * Example: ["resources", "extensions", "my-ext.js"]
+       * Creates parent directories recursively.
+       */
+      writeOPFS: (parts: string[], content: string) => Promise<void>;
+      /**
        * Recursively remove every entry from the OPFS root so each test starts
        * from a clean slate. Throws if any removal fails (fail fast).
        */
