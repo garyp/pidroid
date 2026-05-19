@@ -219,17 +219,44 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
   ): (ev: MessageEvent) => void {
     return (ev: MessageEvent) => {
       const data = ev.data;
-      if (isProxyMessage(data) && data.kind === "spawn_child_worker") {
-        // Tool worker is requesting a child worker for a subprocess spawn.
-        const id = data.id as number;
-        const moduleName = data.moduleName as string;
-        spawnChildWorkerAndRespond(id, moduleName, (response, transfer) => {
-          toolWorker.postMessage(response, transfer);
-        });
+      if (!isProxyMessage(data)) {
+        // Not a proxy message — forward to port2 (agent worker side).
+        port2.postMessage(data);
         return;
       }
-      // Default: forward to port2 (agent worker side).
-      port2.postMessage(data);
+      switch (data.kind) {
+        case "spawn_child_worker": {
+          // Tool worker is requesting a child worker for a subprocess spawn.
+          const id = data.id as number;
+          const moduleName = data.moduleName as string;
+          spawnChildWorkerAndRespond(id, moduleName, (response, transfer) => {
+            toolWorker.postMessage(response, transfer);
+          });
+          return;
+        }
+        case "invoke": {
+          // Tool worker is calling a Tauri command (e.g. fs_read_file for T7).
+          // Relay via the main thread's real invoke, then post the response back.
+          const id = data.id as number;
+          invoke(data.cmd as string, data.args as Record<string, unknown> | undefined)
+            .then((value) => {
+              toolWorker.postMessage({ __tauri: true, kind: "invoke_response", id, ok: true, value });
+            })
+            .catch((err: unknown) => {
+              toolWorker.postMessage({
+                __tauri: true,
+                kind: "invoke_response",
+                id,
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          return;
+        }
+        default:
+          // Unknown proxy kind from tool worker — forward to port2.
+          port2.postMessage(data);
+      }
     };
   }
 
@@ -325,16 +352,40 @@ function makeChildWorkerRelayHandler(
   return (ev: MessageEvent) => {
     const data = ev.data;
     if (
-      typeof data === "object" &&
-      data !== null &&
-      (data as { __tauri?: unknown }).__tauri === true &&
-      (data as { kind?: unknown }).kind === "spawn_child_worker"
+      typeof data !== "object" ||
+      data === null ||
+      (data as { __tauri?: unknown }).__tauri !== true
     ) {
+      // Not a proxy message — forward to port2 (caller side).
+      port2.postMessage(data);
+      return;
+    }
+    const kind = (data as { kind?: unknown }).kind;
+    if (kind === "spawn_child_worker") {
       const id = (data as Record<string, unknown>).id as number;
       const moduleName = (data as Record<string, unknown>).moduleName as string;
       spawnChildWorkerAndRespond(id, moduleName, (response, transfer) => {
         childWorker.postMessage(response, transfer);
       });
+      return;
+    }
+    if (kind === "invoke") {
+      // Child worker (subprocess) calling a Tauri command — relay via main thread.
+      const d = data as Record<string, unknown>;
+      const id = d["id"] as number;
+      invoke(d["cmd"] as string, d["args"] as Record<string, unknown> | undefined)
+        .then((value) => {
+          childWorker.postMessage({ __tauri: true, kind: "invoke_response", id, ok: true, value });
+        })
+        .catch((err: unknown) => {
+          childWorker.postMessage({
+            __tauri: true,
+            kind: "invoke_response",
+            id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       return;
     }
     // Default: forward to port2 (caller side).

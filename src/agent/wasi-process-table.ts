@@ -44,7 +44,15 @@ export type FdEntry =
   | { kind: "stdout"; postMessage: (chunk: Uint8Array) => void }
   | { kind: "stderr"; postMessage: (chunk: Uint8Array) => void }
   | { kind: "memfs-file"; node: MemFsFile; offset: number }
-  | { kind: "work-file"; path: string; offset: number } // Tauri-backed (T7)
+  | {
+      kind: "work-file";
+      path: string;
+      offset: number;
+      /** Cached file contents loaded on first read (T7). Undefined until first read/write. */
+      cachedContents?: Uint8Array;
+      /** True when cachedContents has been modified and must be flushed to Tauri on close/sync. */
+      dirty?: boolean;
+    } // Tauri-backed (T7)
   | { kind: "pipe"; tmpfile: string } // wash file-based pipe simulation
   | { kind: "preopen-dir"; vpath: string } // virtual root entries (/tmp, /work, /)
   | { kind: "virtual-binary"; argv0: string }; // virtual coreutils path (T5 path_open)
@@ -382,15 +390,17 @@ export class FdTable {
       }
 
       case "work-file": {
-        // T7 will wire Tauri-backed seek. Track offset in-memory for now.
+        // T7: use cachedContents length for SEEK_END if contents are loaded.
         let newOffset: number;
         if (whence === SEEK_SET) {
           newOffset = offset;
         } else if (whence === SEEK_CUR) {
           newOffset = entry.offset + offset;
         } else if (whence === SEEK_END) {
-          // We don't know the file size yet. Treat offset as absolute.
-          newOffset = offset;
+          // If contents are cached (post-read), use their length as file size.
+          // Otherwise fall back to treating offset as absolute (best-effort).
+          const fileSize = entry.cachedContents?.length ?? 0;
+          newOffset = fileSize + offset;
         } else {
           throw new Error(`[fd-table] seek: unknown whence ${whence} on fd ${fd}`);
         }

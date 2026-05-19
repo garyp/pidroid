@@ -20,7 +20,7 @@ import { setProcessState, createInitialFdTable } from "../agent/wasi-process-tab
 // Side-effect import: registers getcwd, chdir, getpid, isatty, set_env, spawn handlers
 // so they are present before wash makes its first path_readlink extended call.
 import { registerModuleAccessor, registerSpawnChildWorker } from "../agent/wasi-ext-syscalls-impl";
-import { spawnChildWorkerFromToolWorker } from "./spawn-proxy";
+import { spawnChildWorkerFromToolWorker, toolWorkerInvoke } from "./spawn-proxy";
 import { COREUTILS_COMMANDS } from "../agent/coreutils-dispatch";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
@@ -125,7 +125,9 @@ export async function runModule(
   let tauriFsOverlay: Record<string, unknown> = {};
 
   if (jspiAvailable) {
-    tauriFsAsync = buildTauriFsImports();
+    // Pass toolWorkerInvoke so the Tauri-backed /work fs syscalls can call
+    // fs_bridge commands via the main-thread relay (T7).
+    tauriFsAsync = buildTauriFsImports(toolWorkerInvoke as Parameters<typeof buildTauriFsImports>[0]);
     try {
       tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
     } catch (err: unknown) {

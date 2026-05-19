@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { buildTauriFsImports } from "../src/agent/wasi-fs-tauri";
+import { buildTauriFsImports, type InvokeFn } from "../src/agent/wasi-fs-tauri";
 import {
   setProcessState,
   createInitialFdTable,
@@ -31,6 +31,7 @@ const ERRNO_NOENT = 44;
 const ERRNO_NOTDIR = 54;
 const ERRNO_NOTEMPTY = 55;
 const ERRNO_NOTSUP = 58;
+const ERRNO_PERM = 63;
 const ERRNO_SPIPE = 70;
 
 // ---------------------------------------------------------------------------
@@ -866,5 +867,608 @@ describe("end-to-end: write to /tmp/test.txt then read it back", () => {
     const nread = view.getUint32(1300, true);
     expect(nread).toBe(content.length);
     expect(readStr(mem, 1200, nread)).toBe("hello\n");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T7: /work (Tauri-backed) tier — tests using a mocked invoke function
+// ---------------------------------------------------------------------------
+
+/**
+ * Build an invoke mock that maps command names to handlers.
+ * Unregistered commands throw to surface any unexpected calls.
+ */
+function makeFakeInvoke(
+  handlers: Record<string, (args: Record<string, unknown>) => unknown>,
+): InvokeFn {
+  // Use `unknown` for args to satisfy the InvokeArgs | undefined signature from @tauri-apps/api.
+  // The handlers always receive a Record<string, unknown> because our impls only pass objects.
+  return async (cmd: string, args?: unknown) => {
+    const handler = handlers[cmd];
+    if (!handler) {
+      throw new Error(`[fake-invoke] unexpected command: ${cmd} (args: ${JSON.stringify(args)})`);
+    }
+    return handler((args as Record<string, unknown>) ?? {}) as never;
+  };
+}
+
+function makeImportsWithInvoke(state: ProcessState, invokeFn: InvokeFn) {
+  const imports = buildTauriFsImports(invokeFn);
+  const mem = new WebAssembly.Memory({ initial: 1 });
+  imports.setMemory(mem);
+  setProcessState(state);
+  return { imports, mem };
+}
+
+describe("T7: path_open — /work file creation", () => {
+  it("creates an empty /work file when O_CREAT set and file doesn't exist", async () => {
+    const state = makeProcessState();
+    const written: Record<string, string> = {};
+    const invoke = makeFakeInvoke({
+      fs_exists: ({ path }) => {
+        // File doesn't exist initially.
+        return path === "work/foo.txt" ? false : false;
+      },
+      fs_write_file: ({ path, content }) => {
+        written[path as string] = content as string;
+        return undefined;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "foo.txt");
+    const O_CREAT = 0x0001;
+    const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT, 0n, 0n, 0, 600);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    const fd = view.getUint32(600, true);
+    expect(fd).toBeGreaterThanOrEqual(6);
+    const entry = state.fdTable.getEntry(fd);
+    expect(entry?.kind).toBe("work-file");
+    // fs_write_file should have been called to create the empty file.
+    expect(written["work/foo.txt"]).toBe("");
+  });
+
+  it("returns ERRNO_NOENT when file doesn't exist and O_CREAT not set", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => false,
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "missing.txt");
+    const ret = await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+
+    expect(ret).toBe(ERRNO_NOENT);
+  });
+
+  it("returns ERRNO_EXIST when O_CREAT|O_EXCL set and file already exists", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "exists.txt");
+    const O_CREAT = 0x0001;
+    const O_EXCL = 0x0004;
+    const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT | O_EXCL, 0n, 0n, 0, 600);
+
+    expect(ret).toBe(ERRNO_EXIST);
+  });
+
+  it("truncates file on open when O_TRUNC set", async () => {
+    const state = makeProcessState();
+    const written: Record<string, string> = {};
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      fs_write_file: ({ path, content }) => {
+        written[path as string] = content as string;
+        return undefined;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "trunc.txt");
+    const O_CREAT = 0x0001;
+    const O_TRUNC = 0x0008;
+    const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT | O_TRUNC, 0n, 0n, 0, 600);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(written["work/trunc.txt"]).toBe(""); // truncated to empty
+    const fd = view.getUint32(600, true);
+    expect(state.fdTable.getEntry(fd)?.kind).toBe("work-file");
+  });
+});
+
+describe("T7: fd_read — /work file", () => {
+  it("reads bytes from a /work file via fs_read_file", async () => {
+    const state = makeProcessState();
+    const fileContent = "hello from work\n";
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      fs_read_file: () => fileContent,
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    // Open file (no O_CREAT — exists check returns true).
+    const pathLen = writeStr(mem, 512, "read-me.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    // Read via iovec.
+    makeIovec(mem, 800, 1000, 256);
+    const ret = await imports.fd_read(fd, 800, 1, 900);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    const nread = view.getUint32(900, true);
+    const expected = new TextEncoder().encode(fileContent);
+    expect(nread).toBe(expected.length);
+    expect(readStr(mem, 1000, nread)).toBe(fileContent);
+  });
+
+  it("returns EOF (0 bytes) at end of file after reading all content", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      fs_read_file: () => "hi",
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "eof.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    // First read — consume "hi".
+    makeIovec(mem, 800, 1000, 256);
+    await imports.fd_read(fd, 800, 1, 900);
+
+    // Second read — should return 0 (EOF).
+    makeIovec(mem, 800, 1000, 256);
+    const ret = await imports.fd_read(fd, 800, 1, 900);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint32(900, true)).toBe(0);
+  });
+
+  it("returns ERRNO_NOENT when fs_read_file reports not found", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      // Simulate file deleted between open and read.
+      fs_read_file: () => { throw new Error("No such file or directory"); },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "gone.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    makeIovec(mem, 800, 1000, 256);
+    const ret = await imports.fd_read(fd, 800, 1, 900);
+    expect(ret).toBe(ERRNO_NOENT);
+    expect(view.getUint32(900, true)).toBe(0);
+  });
+});
+
+describe("T7: fd_write — /work file buffering and flush", () => {
+  it("buffers writes and flushes to Tauri on fd_close", async () => {
+    const state = makeProcessState();
+    // Sequence of fs_write_file calls (content arg only).
+    const writes: string[] = [];
+    let readCallCount = 0;
+    const invoke = makeFakeInvoke({
+      // File doesn't exist initially — O_CREAT will create it.
+      fs_exists: () => false,
+      fs_write_file: ({ content }) => {
+        writes.push(content as string);
+        return undefined;
+      },
+      fs_read_file: () => {
+        readCallCount++;
+        return ""; // empty file after O_CREAT created it
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    // Open with O_CREAT — triggers fs_write_file("") to create the empty file.
+    const pathLen = writeStr(mem, 512, "write-me.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0x0001, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+    expect(writes).toHaveLength(1); // O_CREAT wrote ""
+    expect(writes[0]).toBe("");
+
+    // Write "buffered content" — triggers fs_read_file to init cachedContents,
+    // then buffers the write without another flush.
+    const content = new TextEncoder().encode("buffered content");
+    new Uint8Array(mem.buffer).set(content, 1000);
+    makeIovec(mem, 800, 1000, content.length);
+    const writeRet = await imports.fd_write(fd, 800, 1, 900);
+    expect(writeRet).toBe(ERRNO_SUCCESS);
+    expect(view.getUint32(900, true)).toBe(content.length);
+
+    // No additional flush yet — dirty write is buffered.
+    expect(writes).toHaveLength(1);
+    expect(readCallCount).toBe(1); // fs_read_file was called once to init cachedContents
+
+    // Close the fd — flushes the dirty cached contents.
+    const closeRet = await imports.fd_close(fd);
+    expect(closeRet).toBe(ERRNO_SUCCESS);
+
+    // fs_write_file called again with the buffered content.
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toBe("buffered content");
+  });
+
+  it("flushes on fd_sync without closing the fd", async () => {
+    const state = makeProcessState();
+    const flushed: string[] = [];
+    const invoke = makeFakeInvoke({
+      // File doesn't exist — O_CREAT creates it.
+      fs_exists: () => false,
+      fs_write_file: ({ content }) => {
+        flushed.push(content as string);
+        return undefined;
+      },
+      fs_read_file: () => "",
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    // path_open with O_CREAT → flushed = [""]
+    const pathLen = writeStr(mem, 512, "sync-me.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0x0001, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+    expect(flushed).toHaveLength(1); // O_CREAT wrote ""
+
+    const data = new TextEncoder().encode("sync data");
+    new Uint8Array(mem.buffer).set(data, 1000);
+    makeIovec(mem, 800, 1000, data.length);
+    await imports.fd_write(fd, 800, 1, 900);
+    // Still only 1 (the O_CREAT write); dirty write not yet flushed.
+    expect(flushed).toHaveLength(1);
+
+    // fd_sync flushes the dirty contents → flushed = ["", "sync data"]
+    const syncRet = await imports.fd_sync(fd);
+    expect(syncRet).toBe(ERRNO_SUCCESS);
+    expect(flushed).toHaveLength(2);
+    expect(flushed[1]).toBe("sync data");
+
+    // A second fd_sync on a non-dirty fd should be a no-op (no extra flush).
+    const syncRet2 = await imports.fd_sync(fd);
+    expect(syncRet2).toBe(ERRNO_SUCCESS);
+    expect(flushed).toHaveLength(2); // still only 2
+  });
+
+  it("appends writes to existing file contents", async () => {
+    const state = makeProcessState();
+    const flushed: string[] = [];
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      // Existing file has "existing\n".
+      fs_read_file: () => "existing\n",
+      fs_write_file: ({ content }) => {
+        flushed.push(content as string);
+        return undefined;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "append.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    // Seek to end.
+    const SEEK_END = 2;
+    await imports.fd_seek(fd, 0n, SEEK_END, 2000);
+
+    // Write "appended\n".
+    const appendData = new TextEncoder().encode("appended\n");
+    new Uint8Array(mem.buffer).set(appendData, 1000);
+    makeIovec(mem, 800, 1000, appendData.length);
+    await imports.fd_write(fd, 800, 1, 900);
+
+    // Close — flush.
+    await imports.fd_close(fd);
+
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]).toBe("existing\nappended\n");
+    expect(view.getUint32(900, true)).toBe(appendData.length);
+  });
+});
+
+describe("T7: path_unlink_file — /work file", () => {
+  it("calls fs_remove for a /work file", async () => {
+    const state = makeProcessState();
+    const removed: string[] = [];
+    const invoke = makeFakeInvoke({
+      fs_remove: ({ path }) => {
+        removed.push(path as string);
+        return undefined;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "to-delete.txt");
+    const ret = await imports.path_unlink_file(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(removed).toContain("work/to-delete.txt");
+  });
+
+  it("returns ERRNO_NOENT when fs_remove reports not found", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_remove: () => { throw new Error("No such file or directory"); },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "ghost.txt");
+    const ret = await imports.path_unlink_file(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_NOENT);
+  });
+
+  it("returns ERRNO_PERM when fs_remove is blocked by approval", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_remove: () => { throw new Error("approval required: write_extensions"); },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "extensions/foo.ts");
+    const ret = await imports.path_unlink_file(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_PERM);
+  });
+});
+
+describe("T7: path_create_directory — /work dir", () => {
+  it("calls fs_mkdir for a /work path", async () => {
+    const state = makeProcessState();
+    const made: string[] = [];
+    const invoke = makeFakeInvoke({
+      fs_mkdir: ({ path }) => {
+        made.push(path as string);
+        return undefined;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "newdir");
+    const ret = await imports.path_create_directory(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(made).toContain("work/newdir");
+  });
+});
+
+describe("T7: path_filestat_get — /work paths", () => {
+  it("returns file stat for a /work file", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_stat: () => ({
+        is_file: true,
+        is_dir: false,
+        size: 42,
+        modified_ms: 1700000000000,
+      }),
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "stat-file.txt");
+    const statPtr = 2000;
+    const ret = await imports.path_filestat_get(5, 0, 512, pathLen, statPtr);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint8(statPtr + 16)).toBe(4); // FILETYPE_REGULAR_FILE
+    expect(view.getBigUint64(statPtr + 32, true)).toBe(42n); // size
+  });
+
+  it("returns directory stat for a /work directory", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_stat: () => ({
+        is_file: false,
+        is_dir: true,
+        size: 0,
+        modified_ms: undefined,
+      }),
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "subdir");
+    const statPtr = 2000;
+    const ret = await imports.path_filestat_get(5, 0, 512, pathLen, statPtr);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint8(statPtr + 16)).toBe(3); // FILETYPE_DIRECTORY
+  });
+
+  it("returns ERRNO_NOENT when fs_stat reports not found", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_stat: () => { throw new Error("No such file or directory"); },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "ghost.txt");
+    const ret = await imports.path_filestat_get(5, 0, 512, pathLen, 2000);
+
+    expect(ret).toBe(ERRNO_NOENT);
+  });
+});
+
+describe("T7: fd_readdir — /work directory listing", () => {
+  it("lists entries in a /work directory via fs_readdir", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_readdir: () => [
+        { name: "file.txt", is_file: true, is_dir: false, size: 10 },
+        { name: "subdir", is_file: false, is_dir: true, size: 0 },
+      ],
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const bufPtr = 1000;
+    const bufLen = 4096;
+    const nbufusedPtr = 3000;
+
+    // fd 5 = preopen-dir "/work"
+    const ret = await imports.fd_readdir(5, bufPtr, bufLen, 0n, nbufusedPtr);
+    expect(ret).toBe(ERRNO_SUCCESS);
+
+    const nbufused = view.getUint32(nbufusedPtr, true);
+    expect(nbufused).toBeGreaterThan(0);
+
+    // Parse first entry header: d_next(8) + d_ino(8) + d_namlen(4) + d_type(1)
+    const firstNameLen = view.getUint32(bufPtr + 16, true);
+    expect(firstNameLen).toBe(8); // "file.txt" = 8 bytes
+    expect(view.getUint8(bufPtr + 20)).toBe(4); // FILETYPE_REGULAR_FILE
+  });
+
+  it("returns empty listing when /work directory is empty", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_readdir: () => [],
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const ret = await imports.fd_readdir(5, 1000, 4096, 0n, 3000);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint32(3000, true)).toBe(0);
+  });
+
+  it("resumes listing from cookie on second call", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_readdir: () => [
+        { name: "a.txt", is_file: true, is_dir: false, size: 1 },
+        { name: "b.txt", is_file: true, is_dir: false, size: 2 },
+        { name: "c.txt", is_file: true, is_dir: false, size: 3 },
+      ],
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    // First call: all entries.
+    const ret1 = await imports.fd_readdir(5, 1000, 4096, 0n, 3000);
+    expect(ret1).toBe(ERRNO_SUCCESS);
+    const nbufused1 = view.getUint32(3000, true);
+
+    // Second call with cookie=1: skip first entry.
+    const ret2 = await imports.fd_readdir(5, 1000, 4096, 1n, 3000);
+    expect(ret2).toBe(ERRNO_SUCCESS);
+    const nbufused2 = view.getUint32(3000, true);
+
+    expect(nbufused2).toBeLessThan(nbufused1);
+  });
+});
+
+describe("T7: fd_filestat_get — work-file fd with real stat", () => {
+  it("returns size from cachedContents when contents are loaded", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      fs_read_file: () => "hello world",
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "statfd.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    // Trigger a read to populate cachedContents.
+    makeIovec(mem, 800, 1000, 256);
+    await imports.fd_read(fd, 800, 1, 900);
+
+    // Now fd_filestat_get should use the cached size.
+    const statPtr = 2000;
+    const ret = await imports.fd_filestat_get(fd, statPtr);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint8(statPtr + 16)).toBe(4); // FILETYPE_REGULAR_FILE
+    const expectedSize = new TextEncoder().encode("hello world").length;
+    expect(view.getBigUint64(statPtr + 32, true)).toBe(BigInt(expectedSize));
+  });
+
+  it("calls fs_stat when contents are not yet cached", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => true,
+      fs_stat: () => ({ is_file: true, is_dir: false, size: 99, modified_ms: undefined }),
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "notloaded.txt");
+    await imports.path_open(5, 0, 512, pathLen, 0, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    const statPtr = 2000;
+    const ret = await imports.fd_filestat_get(fd, statPtr);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getBigUint64(statPtr + 32, true)).toBe(99n);
+  });
+});
+
+describe("T7: end-to-end write to /work/test.txt then read back", () => {
+  it("full write-then-read round trip via Tauri commands", async () => {
+    const state = makeProcessState();
+    const files: Record<string, string> = {};
+
+    const invoke = makeFakeInvoke({
+      fs_exists: ({ path }) => (path as string) in files,
+      fs_write_file: ({ path, content }) => {
+        files[path as string] = content as string;
+        return undefined;
+      },
+      fs_read_file: ({ path }) => {
+        const content = files[path as string];
+        if (content === undefined) throw new Error("No such file or directory");
+        return content;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    // 1. Open for write (O_CREAT | O_TRUNC).
+    const writePathLen = writeStr(mem, 512, "test.txt");
+    const O_CREAT = 0x0001;
+    const O_TRUNC = 0x0008;
+    await imports.path_open(5, 0, 512, writePathLen, O_CREAT | O_TRUNC, 0n, 0n, 0, 600);
+    const writeFd = view.getUint32(600, true);
+
+    // 2. Write "hello from work\n".
+    const content = new TextEncoder().encode("hello from work\n");
+    new Uint8Array(mem.buffer).set(content, 1000);
+    makeIovec(mem, 800, 1000, content.length);
+    const writeRet = await imports.fd_write(writeFd, 800, 1, 900);
+    expect(writeRet).toBe(ERRNO_SUCCESS);
+
+    // 3. Close to flush.
+    await imports.fd_close(writeFd);
+
+    // 4. Open for read.
+    const readPathLen = writeStr(mem, 512, "test.txt");
+    await imports.path_open(5, 0, 512, readPathLen, 0, 0n, 0n, 0, 700);
+    const readFd = view.getUint32(700, true);
+
+    // 5. Read back.
+    makeIovec(mem, 1100, 1200, 256);
+    const readRet = await imports.fd_read(readFd, 1100, 1, 1300);
+    expect(readRet).toBe(ERRNO_SUCCESS);
+    const nread = view.getUint32(1300, true);
+    expect(nread).toBe(content.length);
+    expect(readStr(mem, 1200, nread)).toBe("hello from work\n");
   });
 });

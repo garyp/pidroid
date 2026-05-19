@@ -38,6 +38,13 @@ import { resolveToModule } from "./coreutils-dispatch";
 export type InvokeFn = typeof TauriInvoke;
 
 // ---------------------------------------------------------------------------
+// WASI errno — I/O error (generic)
+// ---------------------------------------------------------------------------
+
+/** WASI errno — input/output error */
+const ERRNO_IO = 29;
+
+// ---------------------------------------------------------------------------
 // WASI errno constants (subset used in stubs)
 // ---------------------------------------------------------------------------
 
@@ -202,6 +209,78 @@ export interface TauriFsImportsWithControl extends TauriFsImports {
 // buildTauriFsImports
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Tauri error → WASI errno mapping
+// ---------------------------------------------------------------------------
+
+/**
+ * Map a Tauri fs_bridge error string to the appropriate WASI errno.
+ *
+ * "Fail fast, fail clear": we always map to a specific errno rather than
+ * ERRNO_NOTSUP. Unrecognised errors fall through to ERRNO_IO.
+ */
+function tauriErrToErrno(err: string): number {
+  const lower = err.toLowerCase();
+  if (
+    lower.includes("not found") ||
+    lower.includes("no such file") ||
+    lower.includes("enoent")
+  ) {
+    return ERRNO_NOENT;
+  }
+  if (
+    lower.includes("permission denied") ||
+    lower.includes("access denied") ||
+    lower.includes("eperm") ||
+    lower.includes("escapes sandbox") ||
+    lower.includes("dangerous path") ||
+    lower.includes("approval")
+  ) {
+    return ERRNO_PERM;
+  }
+  if (lower.includes("already exists") || lower.includes("eexist")) {
+    return ERRNO_EXIST;
+  }
+  if (lower.includes("not a directory") || lower.includes("enotdir")) {
+    return ERRNO_NOTDIR;
+  }
+  if (lower.includes("is a directory") || lower.includes("eisdir")) {
+    return ERRNO_ISDIR;
+  }
+  return ERRNO_IO;
+}
+
+// ---------------------------------------------------------------------------
+// Path translation: WASI virtual path → Tauri-relative path
+// ---------------------------------------------------------------------------
+
+/**
+ * Translate a WASI virtual path (e.g. "/work/foo.txt") to the relative path
+ * that Tauri's fs_bridge expects (e.g. "work/foo.txt"). The Rust side
+ * prepends the sandbox root (app_data_dir).
+ */
+function toTauriPath(absPath: string): string {
+  return absPath.replace(/^\/+/, "") || ".";
+}
+
+// ---------------------------------------------------------------------------
+// Tauri DirEntry / FileStats shapes
+// ---------------------------------------------------------------------------
+
+interface TauriDirEntry {
+  name: string;
+  is_file: boolean;
+  is_dir: boolean;
+  size: number;
+}
+
+interface TauriFileStats {
+  is_file: boolean;
+  is_dir: boolean;
+  size: number;
+  modified_ms?: number;
+}
+
 /**
  * Build async implementations of WASI fs syscalls backed by Tauri's fs_bridge.
  *
@@ -209,13 +288,12 @@ export interface TauriFsImportsWithControl extends TauriFsImports {
  * `WebAssembly.instantiate` returns so fd_read/fd_write can access the linear
  * memory buffer.
  *
- * Phase 3b/T4b ships fd_read and fd_write; all other syscalls throw
- * ERRNO_NOTSUP with a clear "not implemented in Phase 3b/T4" message.
+ * Pass `invokeFn` to enable real Tauri-backed /work file I/O (T7). In tests,
+ * inject a fake invoke to mock Tauri commands without a real Tauri runtime.
+ * When `invokeFn` is omitted, /work operations return ERRNO_NOTSUP.
  */
 export function buildTauriFsImports(
-  // TODO(phase-3c): wire in real Tauri fs syscall invocations. The underscore
-  // prefix suppresses noUnusedParameters until Phase 3c adds real impls.
-  _invokeFn?: InvokeFn,
+  invokeFn?: InvokeFn,
 ): TauriFsImportsWithControl {
   // Linear memory, set after instantiation via setMemory().
   let memory: WebAssembly.Memory | null = null;
@@ -339,9 +417,34 @@ export function buildTauriFsImports(
     }
 
     if (entry.kind === "work-file") {
-      // T7 territory.
-      view.setUint32(nwrittenPtr, 0, true);
-      return ERRNO_NOTSUP;
+      if (!invokeFn) {
+        // No invoke function injected — caller must provide one for /work I/O.
+        view.setUint32(nwrittenPtr, 0, true);
+        return ERRNO_NOTSUP;
+      }
+      const data = collectIovecs(iovsPtr, iovsLen);
+      // Ensure cachedContents is initialised before writing.
+      if (entry.cachedContents === undefined) {
+        // Load existing file contents so we can do byte-accurate overwrites.
+        try {
+          const existing: string = await invokeFn("fs_read_file", { path: toTauriPath(entry.path) });
+          entry.cachedContents = new TextEncoder().encode(existing);
+        } catch {
+          // File may not exist yet — start with empty buffer.
+          entry.cachedContents = new Uint8Array(0);
+        }
+      }
+      const end = entry.offset + data.length;
+      if (end > entry.cachedContents.length) {
+        const grown = new Uint8Array(end);
+        grown.set(entry.cachedContents);
+        entry.cachedContents = grown;
+      }
+      entry.cachedContents.set(data, entry.offset);
+      entry.offset = end;
+      entry.dirty = true;
+      view.setUint32(nwrittenPtr, data.length, true);
+      return ERRNO_SUCCESS;
     }
 
     // stdin, preopen-dir, pipe, virtual-binary: cannot write.
@@ -391,9 +494,32 @@ export function buildTauriFsImports(
     }
 
     if (entry.kind === "work-file") {
-      // T7 territory.
-      view.setUint32(nreadPtr, 0, true);
-      return ERRNO_NOTSUP;
+      if (!invokeFn) {
+        view.setUint32(nreadPtr, 0, true);
+        return ERRNO_NOTSUP;
+      }
+      // Lazily load and cache the full file contents on first read.
+      if (entry.cachedContents === undefined) {
+        try {
+          const content: string = await invokeFn("fs_read_file", { path: toTauriPath(entry.path) });
+          entry.cachedContents = new TextEncoder().encode(content);
+        } catch (err) {
+          console.warn(`[wasi-fs-tauri] fd_read work-file: ${String(err)}`);
+          view.setUint32(nreadPtr, 0, true);
+          return tauriErrToErrno(String(err));
+        }
+      }
+      const contents = entry.cachedContents;
+      if (entry.offset >= contents.length) {
+        // EOF
+        view.setUint32(nreadPtr, 0, true);
+        return ERRNO_SUCCESS;
+      }
+      const remaining = contents.subarray(entry.offset);
+      const n = scatterToIovecs(iovsPtr, iovsLen, remaining);
+      entry.offset += n;
+      view.setUint32(nreadPtr, n, true);
+      return ERRNO_SUCCESS;
     }
 
     // stdout, stderr, preopen-dir, pipe, virtual-binary: cannot read.
@@ -695,9 +821,66 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    // /work/... paths → work-file fd (T7 for actual I/O).
+    // /work/... paths → work-file fd (T7 real I/O via invokeFn).
     if (absPath === "/work" || absPath.startsWith("/work/")) {
-      const fd = ps.fdTable.open(absPath, oflags);
+      if (wantDir) {
+        // Opening a directory fd for fd_readdir — allocate a preopen-dir entry.
+        if (invokeFn) {
+          // Verify the directory exists (or create it if O_CREAT).
+          try {
+            const stats: TauriFileStats = await invokeFn("fs_stat", { path: toTauriPath(absPath) });
+            if (!stats.is_dir) return ERRNO_NOTDIR;
+          } catch (err) {
+            if (wantCreate) {
+              try {
+                await invokeFn("fs_mkdir", { path: toTauriPath(absPath) });
+              } catch (mkErr) {
+                return tauriErrToErrno(String(mkErr));
+              }
+            } else {
+              return tauriErrToErrno(String(err));
+            }
+          }
+        }
+        const fd = ps.fdTable["_nextFd"]++;
+        ps.fdTable["_table"].set(fd, { kind: "preopen-dir", vpath: absPath });
+        new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
+        return ERRNO_SUCCESS;
+      }
+
+      // Regular file open.
+      if (invokeFn) {
+        let fileExists = false;
+        try {
+          fileExists = await invokeFn("fs_exists", { path: toTauriPath(absPath) });
+        } catch (err) {
+          return tauriErrToErrno(String(err));
+        }
+
+        if (!fileExists) {
+          if (!wantCreate) return ERRNO_NOENT;
+          // Create empty file.
+          try {
+            await invokeFn("fs_write_file", { path: toTauriPath(absPath), content: "" });
+          } catch (err) {
+            return tauriErrToErrno(String(err));
+          }
+        } else {
+          if (wantCreate && wantExcl) return ERRNO_EXIST;
+          if (wantTrunc) {
+            // Truncate by writing empty content.
+            try {
+              await invokeFn("fs_write_file", { path: toTauriPath(absPath), content: "" });
+            } catch (err) {
+              return tauriErrToErrno(String(err));
+            }
+          }
+        }
+      }
+
+      // Allocate the work-file fd. Offset starts at 0; cachedContents lazily loaded on read.
+      const fd = ps.fdTable["_nextFd"]++;
+      ps.fdTable["_table"].set(fd, { kind: "work-file", path: absPath, offset: 0 });
       new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
       return ERRNO_SUCCESS;
     }
@@ -714,12 +897,26 @@ export function buildTauriFsImports(
   // silently — wash's cleanup loops call fd_close on them and we must not
   // fail. Dynamically-opened fds (memfs-file, work-file, virtual-binary,
   // dynamic preopen-dir) are removed from the table.
+  //
+  // T7: for work-file fds, flush dirty cached contents to Tauri before closing.
   async function fd_close(fd: number): Promise<number> {
     const ps = getProcessState();
     const entry = ps.fdTable.getEntry(fd);
     if (entry === undefined) {
       console.warn(`[wasi-fs-tauri] fd_close: fd ${fd} not in fd table — returning ERRNO_BADF`);
       return ERRNO_BADF;
+    }
+    // Flush dirty work-file before closing.
+    if (entry.kind === "work-file" && entry.dirty && entry.cachedContents !== undefined && invokeFn) {
+      const content = new TextDecoder().decode(entry.cachedContents);
+      try {
+        await invokeFn("fs_write_file", { path: toTauriPath(entry.path), content });
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] fd_close: failed to flush work-file ${entry.path}: ${String(err)}`);
+        // Don't remove fd from table — let caller decide. Return the mapped errno.
+        return tauriErrToErrno(String(err));
+      }
+      entry.dirty = false;
     }
     // For non-initial fds (fd >= 6), remove from table.
     if (fd >= 6) {
@@ -769,10 +966,33 @@ export function buildTauriFsImports(
         writeFilestat(view, buf, { filetype: FILETYPE_REGULAR_FILE });
         return ERRNO_SUCCESS;
 
-      case "work-file":
-        // T7 will do a real stat. Return 0-size for now so callers don't error.
+      case "work-file": {
+        // T7: if contents are cached, use their length; otherwise call fs_stat.
+        if (entry.cachedContents !== undefined) {
+          writeFilestat(view, buf, {
+            filetype: FILETYPE_REGULAR_FILE,
+            size: BigInt(entry.cachedContents.length),
+          });
+          return ERRNO_SUCCESS;
+        }
+        if (invokeFn) {
+          try {
+            const stats: TauriFileStats = await invokeFn("fs_stat", { path: toTauriPath(entry.path) });
+            writeFilestat(view, buf, {
+              filetype: stats.is_dir ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE,
+              size: BigInt(stats.size),
+              mtimeMs: stats.modified_ms,
+            });
+            return ERRNO_SUCCESS;
+          } catch (err) {
+            console.warn(`[wasi-fs-tauri] fd_filestat_get work-file: ${String(err)}`);
+            return tauriErrToErrno(String(err));
+          }
+        }
+        // No invokeFn: return 0-size stub so callers don't error.
         writeFilestat(view, buf, { filetype: FILETYPE_REGULAR_FILE });
         return ERRNO_SUCCESS;
+      }
     }
   }
 
@@ -815,6 +1035,20 @@ export function buildTauriFsImports(
     if (entry.kind === "virtual-binary") {
       view.setBigUint64(newOffsetPtr, 0n, true);
       return ERRNO_SPIPE;
+    }
+
+    // For work-file SEEK_END, ensure cachedContents are loaded so the process
+    // table's seek() knows the actual file size. This is necessary for append
+    // operations (e.g. `echo hi >> /work/file.txt`).
+    const SEEK_END_WHENCE = 2;
+    if (entry.kind === "work-file" && whence === SEEK_END_WHENCE && entry.cachedContents === undefined && invokeFn) {
+      try {
+        const content: string = await invokeFn("fs_read_file", { path: toTauriPath(entry.path) });
+        entry.cachedContents = new TextEncoder().encode(content);
+      } catch {
+        // File doesn't exist yet — size is 0; allow seek to proceed with empty contents.
+        entry.cachedContents = new Uint8Array(0);
+      }
     }
 
     // memfs-file or work-file.
@@ -870,10 +1104,49 @@ export function buildTauriFsImports(
         : ERRNO_BADF;
     }
 
-    // For /work preopen-dir, T7 handles the real listing.
+    // For /work preopen-dir, call fs_readdir via Tauri.
     if (entry.vpath === "/work" || entry.vpath.startsWith("/work/")) {
-      view.setUint32(nbufusedPtr, 0, true);
-      return ERRNO_NOTSUP;
+      if (!invokeFn) {
+        view.setUint32(nbufusedPtr, 0, true);
+        return ERRNO_NOTSUP;
+      }
+      let tauriEntries: TauriDirEntry[];
+      try {
+        tauriEntries = await invokeFn("fs_readdir", { path: toTauriPath(entry.vpath) });
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] fd_readdir work-dir ${entry.vpath}: ${String(err)}`);
+        view.setUint32(nbufusedPtr, 0, true);
+        return tauriErrToErrno(String(err));
+      }
+
+      const mem2 = getMemBytes();
+      const startIndex = Number(cookie);
+      let bufOff = 0;
+
+      for (let i = startIndex; i < tauriEntries.length; i++) {
+        const dirEntry = tauriEntries[i]!;
+        const nameBytes = new TextEncoder().encode(dirEntry.name);
+        const entrySize = 24 + nameBytes.length;
+
+        if (bufOff + entrySize > bufLen) {
+          break;
+        }
+
+        const base = bufPtr + bufOff;
+        view.setBigUint64(base + 0, BigInt(i + 1), true);             // d_next
+        view.setBigUint64(base + 8, BigInt(i + 1), true);             // d_ino
+        view.setUint32(base + 16, nameBytes.length, true);            // d_namlen
+        view.setUint8(base + 20, dirEntry.is_dir ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE); // d_type
+        view.setUint8(base + 21, 0);
+        view.setUint8(base + 22, 0);
+        view.setUint8(base + 23, 0);
+        mem2.set(nameBytes, base + 24);
+
+        bufOff += entrySize;
+      }
+
+      view.setUint32(nbufusedPtr, bufOff, true);
+      return ERRNO_SUCCESS;
     }
 
     // MemFS directory listing.
@@ -965,7 +1238,14 @@ export function buildTauriFsImports(
     }
 
     if (absPath === "/work" || absPath.startsWith("/work/")) {
-      return ERRNO_NOTSUP; // T7
+      if (!invokeFn) return ERRNO_NOTSUP;
+      try {
+        await invokeFn("fs_mkdir", { path: toTauriPath(absPath) });
+        return ERRNO_SUCCESS;
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] path_create_directory work-path ${absPath}: ${String(err)}`);
+        return tauriErrToErrno(String(err));
+      }
     }
 
     return ERRNO_NOTSUP;
@@ -1042,7 +1322,20 @@ export function buildTauriFsImports(
     }
 
     if (absPath === "/work" || absPath.startsWith("/work/")) {
-      return ERRNO_NOTSUP; // T7
+      if (!invokeFn) return ERRNO_NOTSUP;
+      try {
+        const stats: TauriFileStats = await invokeFn("fs_stat", { path: toTauriPath(absPath) });
+        const view2 = new DataView(mem.buffer);
+        writeFilestat(view2, filestatPtr, {
+          filetype: stats.is_dir ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE,
+          size: BigInt(stats.size),
+          mtimeMs: stats.modified_ms,
+        });
+        return ERRNO_SUCCESS;
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] path_filestat_get work-path ${absPath}: ${String(err)}`);
+        return tauriErrToErrno(String(err));
+      }
     }
 
     return ERRNO_NOENT;
@@ -1086,7 +1379,14 @@ export function buildTauriFsImports(
     }
 
     if (absPath === "/work" || absPath.startsWith("/work/")) {
-      return ERRNO_NOTSUP; // T7
+      if (!invokeFn) return ERRNO_NOTSUP;
+      try {
+        await invokeFn("fs_remove", { path: toTauriPath(absPath) });
+        return ERRNO_SUCCESS;
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] path_unlink_file work-path ${absPath}: ${String(err)}`);
+        return tauriErrToErrno(String(err));
+      }
     }
 
     return ERRNO_NOENT;
@@ -1131,10 +1431,41 @@ export function buildTauriFsImports(
     }
 
     if (absPath === "/work" || absPath.startsWith("/work/")) {
-      return ERRNO_NOTSUP; // T7
+      if (!invokeFn) return ERRNO_NOTSUP;
+      try {
+        // Verify it's a directory before removing (WASI spec: ENOTDIR if not a dir).
+        const stats: TauriFileStats = await invokeFn("fs_stat", { path: toTauriPath(absPath) });
+        if (!stats.is_dir) return ERRNO_NOTDIR;
+        await invokeFn("fs_remove", { path: toTauriPath(absPath) });
+        return ERRNO_SUCCESS;
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] path_remove_directory work-path ${absPath}: ${String(err)}`);
+        return tauriErrToErrno(String(err));
+      }
     }
 
     return ERRNO_NOENT;
+  }
+
+  // ---- fd_sync / fd_datasync: flush dirty work-file to Tauri ------------
+  //
+  // T7: if the fd is a dirty work-file, write the cached contents to Tauri.
+  // Other fd kinds succeed silently (nothing to sync).
+  async function fd_sync(fd: number): Promise<number> {
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
+    if (entry === undefined) return ERRNO_BADF;
+    if (entry.kind === "work-file" && entry.dirty && entry.cachedContents !== undefined && invokeFn) {
+      const content = new TextDecoder().decode(entry.cachedContents);
+      try {
+        await invokeFn("fs_write_file", { path: toTauriPath(entry.path), content });
+        entry.dirty = false;
+      } catch (err) {
+        console.warn(`[wasi-fs-tauri] fd_sync work-file ${entry.path}: ${String(err)}`);
+        return tauriErrToErrno(String(err));
+      }
+    }
+    return ERRNO_SUCCESS;
   }
 
   const imports: TauriFsImportsWithControl = {
@@ -1153,8 +1484,8 @@ export function buildTauriFsImports(
     fd_close,
     fd_seek,
     fd_tell: notImplemented("fd_tell"),
-    fd_sync: notImplemented("fd_sync"),
-    fd_datasync: notImplemented("fd_datasync"),
+    fd_sync,
+    fd_datasync: fd_sync, // fd_datasync has same contract as fd_sync
     fd_filestat_get,
     fd_filestat_set_size: notImplemented("fd_filestat_set_size"),
     fd_filestat_set_times: notImplemented("fd_filestat_set_times"),
@@ -1230,6 +1561,9 @@ export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
   "path_filestat_get",
   "path_unlink_file",
   "path_remove_directory",
+  // T7: work-file flush syscalls — async because they call Tauri fs_write_file.
+  "fd_sync",
+  "fd_datasync",
 ] as const;
 
 export function wrapWithSuspending(

@@ -71,6 +71,7 @@ const EXPECTED_SYSCALL_KEYS: string[] = [
 // Phase 3b/T4b: poll_oneoff (replaces busy-spin with JSPI-suspended setTimeout).
 // Phase 3c/T1: path_readlink (extended syscall dispatcher via "!" sentinel).
 // Phase 3c/T6: MemFS-tier syscalls added to WIRED_SYSCALLS so JSPI can bridge them.
+// Phase 3c/T7: fd_sync and fd_datasync added — they call Tauri fs_write_file on dirty work-files.
 const EXPECTED_WRAPPED_KEYS: string[] = [
   "poll_oneoff",
   "path_readlink",
@@ -85,6 +86,8 @@ const EXPECTED_WRAPPED_KEYS: string[] = [
   "path_filestat_get",
   "path_unlink_file",
   "path_remove_directory",
+  "fd_sync",
+  "fd_datasync",
 ];
 
 describe("buildTauriFsImports", () => {
@@ -121,13 +124,12 @@ describe("buildTauriFsImports", () => {
     // T6 implemented: path_open, fd_close, fd_read, fd_write, fd_seek, fd_readdir,
     //   path_create_directory, fd_filestat_get, path_filestat_get, path_unlink_file,
     //   path_remove_directory.
+    // T7 implemented: fd_sync, fd_datasync (flush dirty work-files — not stubs anymore).
     // Still stubs: the ones below.
     const stubKeys: Array<keyof typeof imports> = [
       "fd_pread",
       "fd_pwrite",
       "fd_tell",
-      "fd_sync",
-      "fd_datasync",
       "fd_filestat_set_size",
       "fd_filestat_set_times",
       "path_filestat_set_times",
@@ -361,7 +363,8 @@ describe("wrapWithSuspending", () => {
     expect(result).not.toHaveProperty("fd_pread");
     expect(result).not.toHaveProperty("fd_pwrite");
     expect(result).not.toHaveProperty("fd_tell");
-    expect(result).not.toHaveProperty("fd_sync");
+    // fd_sync IS now in WIRED_SYSCALLS (T7 — flushes dirty work-files via Tauri).
+    expect(result).toHaveProperty("fd_sync");
 
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");
