@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { PiRpcClient } from "../pi-rpc/client";
 
 export type ProbeStatus = "pass" | "fail" | "info";
 export interface ProbeResult {
@@ -264,9 +265,21 @@ export async function logDiagnostics(label = "boot"): Promise<void> {
   }
 }
 
-export function DiagnosticsView() {
+interface ExtensionErrorEntry {
+  source: string;
+  message: string;
+  time: number;
+}
+
+interface DiagnosticsViewProps {
+  client?: PiRpcClient;
+}
+
+export function DiagnosticsView({ client }: DiagnosticsViewProps) {
   const [results, setResults] = useState<ProbeResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>([]);
+  const [expandedErrors, setExpandedErrors] = useState<Set<number>>(new Set());
 
   useEffect(() => {
     runDiagnostics()
@@ -278,33 +291,81 @@ export function DiagnosticsView() {
       .catch((err) => setError(String(err)));
   }, []);
 
+  useEffect(() => {
+    if (!client) return;
+    return client.onExtensionError((source, message) => {
+      setExtensionErrors((prev) => [...prev, { source, message, time: Date.now() }]);
+    });
+  }, [client]);
+
+  const toggleExpanded = (index: number) => {
+    setExpandedErrors((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) {
+        next.delete(index);
+      } else {
+        next.add(index);
+      }
+      return next;
+    });
+  };
+
   if (error) return <div className="diag-error">Diagnostics error: {error}</div>;
   if (!results) return <div className="diag-loading">Running probes…</div>;
 
   return (
     <div className="diagnostics">
-      <h2>WebView Capabilities</h2>
-      <p className="diag-help">
-        Tap "Run again" if the screen looks blank.
-      </p>
-      <button
-        className="diag-rerun"
-        onClick={() => {
-          setResults(null);
-          runDiagnostics().then(setResults);
-        }}
-      >
-        Run again
-      </button>
-      <div className="diag-list">
-        {results.map((r, i) => (
-          <div key={i} className={`diag-row diag-${r.status}`}>
-            <div className="diag-name">{r.name}</div>
-            <div className="diag-status">{r.status.toUpperCase()}</div>
-            <div className="diag-detail">{r.detail}</div>
+      {extensionErrors.length > 0 && (
+        <section className="diag-section diag-section-errors">
+          <h2>Resource Loading</h2>
+          <p className="diag-help">
+            {extensionErrors.length} error{extensionErrors.length !== 1 ? "s" : ""} occurred while loading extensions.
+          </p>
+          <div className="diag-list">
+            {extensionErrors.map((e, i) => (
+              <div
+                key={i}
+                className="diag-row diag-fail extension-error-item"
+                onClick={() => toggleExpanded(i)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") toggleExpanded(i); }}
+                aria-expanded={expandedErrors.has(i)}
+              >
+                <div className="diag-name">{e.source}</div>
+                <div className="diag-status">ERROR</div>
+                {expandedErrors.has(i) && (
+                  <div className="diag-detail">{e.message}</div>
+                )}
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </section>
+      )}
+      <section className="diag-section">
+        <h2>WebView Capabilities</h2>
+        <p className="diag-help">
+          Tap "Run again" if the screen looks blank.
+        </p>
+        <button
+          className="diag-rerun"
+          onClick={() => {
+            setResults(null);
+            runDiagnostics().then(setResults);
+          }}
+        >
+          Run again
+        </button>
+        <div className="diag-list">
+          {results.map((r, i) => (
+            <div key={i} className={`diag-row diag-${r.status}`}>
+              <div className="diag-name">{r.name}</div>
+              <div className="diag-status">{r.status.toUpperCase()}</div>
+              <div className="diag-detail">{r.detail}</div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

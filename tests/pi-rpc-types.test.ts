@@ -117,3 +117,39 @@ describe("PiRpcClient — Phase 4a extensions", () => {
     await expect(promise).resolves.toEqual([{ id: "s1" }, { id: "s2" }]);
   });
 });
+
+describe("PiRpcClient — extension_error subscription", () => {
+  it("onExtensionError fires when an extension_error event arrives", () => {
+    const { port, deliver } = makeFakePort();
+    const client = new PiRpcClient(port);
+    const received: Array<{ source: string; message: string }> = [];
+    const unsub = client.onExtensionError((source, message) => {
+      received.push({ source, message });
+    });
+    deliver({ type: "extension_error", source: "/ext/bad.js", message: "SyntaxError: bad" });
+    expect(received).toEqual([{ source: "/ext/bad.js", message: "SyntaxError: bad" }]);
+    unsub();
+    // After unsubscribe, further events are not received.
+    deliver({ type: "extension_error", source: "/ext/other.js", message: "Error: other" });
+    expect(received).toHaveLength(1);
+  });
+
+  it("onExtensionError does not fire for other event types", () => {
+    const { port, deliver } = makeFakePort();
+    const client = new PiRpcClient(port);
+    const received: unknown[] = [];
+    client.onExtensionError((s, m) => received.push({ s, m }));
+    deliver({ type: "credential_persist_failed", message: "nope" } as any);
+    deliver({ type: "agent_start" });
+    expect(received).toHaveLength(0);
+  });
+
+  it("_dispatchEventForTesting triggers onExtensionError subscribers", () => {
+    const { port } = makeFakePort();
+    const client = new PiRpcClient(port);
+    const received: Array<{ source: string; message: string }> = [];
+    client.onExtensionError((source, message) => received.push({ source, message }));
+    client._dispatchEventForTesting({ type: "extension_error", source: "/seam/ext.js", message: "injected" });
+    expect(received).toEqual([{ source: "/seam/ext.js", message: "injected" }]);
+  });
+});

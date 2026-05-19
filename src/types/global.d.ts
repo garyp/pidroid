@@ -6,6 +6,8 @@ declare global {
       removeCredential: (provider: string) => Promise<void>;
       /** Fire a synthetic `credential_persist_failed` event on the active PiRpcClient. */
       fireCredentialPersistFailed: (message: string) => void;
+      /** Fire a synthetic `extension_error` event on the active PiRpcClient. */
+      fireExtensionError: (source: string, message: string) => void;
       /**
        * Run a bash command through the Pi RPC bash command.
        * Only available after the PiRpcClient is wired up in App.tsx.

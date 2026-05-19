@@ -37,6 +37,9 @@ export function App() {
         window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {
           rpcClient._dispatchEventForTesting({ type: "credential_persist_failed", message });
         };
+        window.__pidroidTest.fireExtensionError = (source: string, message: string) => {
+          rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
+        };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
       }
       setClient(rpcClient);
@@ -85,7 +88,7 @@ export function App() {
       ) : tab === "settings" ? (
         <SettingsView client={client} />
       ) : (
-        <DiagnosticsView />
+        <DiagnosticsView client={client} />
       )}
       <ExtensionUIHost client={client} />
     </div>

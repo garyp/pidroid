@@ -9,6 +9,7 @@ import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import type { ToolPool } from "./tool-pool";
 import type { BashToolEnv } from "./bash-tool-env";
+import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
@@ -17,6 +18,7 @@ import type {
   PiRpcEvent,
   PiRpcResponse,
   RequestPlatformApprovalParams,
+  SlashCommandInfo,
 } from "../pi-rpc/types";
 
 export interface RpcPort {
@@ -35,6 +37,8 @@ export interface PiRpcServerOptions {
   toolPool?: ToolPool;
   /** BashToolEnv for module lookup when servicing `bash` commands. */
   bashToolEnv?: BashToolEnv;
+  /** ResourceLoader for enumerating skills and extension commands in `get_commands`. */
+  resourceLoader?: ResourceLoader;
 }
 
 let nextMessageId = 1;
@@ -638,12 +642,49 @@ export function createPiRpcServer(
       }
 
       case "get_commands": {
-        // Hardcoded list; Phase 5 will replace with extension-contributed commands.
-        return ackResult([
-          { name: "/bash", description: "Run a bash command" },
-          { name: "/help", description: "Show available commands" },
-          { name: "/clear", description: "Clear the chat history" },
-        ]);
+        // Built-in commands provided directly by this application.
+        const builtins: SlashCommandInfo[] = [
+          { name: "/bash", description: "Run a bash command", source: "builtin" },
+          { name: "/help", description: "Show available commands", source: "builtin" },
+          { name: "/clear", description: "Clear the chat history", source: "builtin" },
+        ];
+
+        // Skill commands: one entry per skill that has model invocation enabled.
+        // Skills with disableModelInvocation: true are UX-only and not exposed
+        // as slash commands (they are invoked programmatically by the agent).
+        const skillCommands: SlashCommandInfo[] = [];
+        const { skills } = options.resourceLoader?.getSkills() ?? { skills: [] };
+        for (const skill of skills) {
+          if (skill.disableModelInvocation) continue;
+          skillCommands.push({
+            name: `/skill:${skill.name}`,
+            description: skill.description || undefined,
+            source: "skill",
+          });
+        }
+
+        // Extension-contributed commands from the active extension runner.
+        // ExtensionRunner.getRegisteredCommands() returns ResolvedCommand[] — each
+        // has an invocationName (the slash-command name) and an optional description.
+        // Falls back to empty if runner is not yet initialised or unavailable.
+        const extensionCommands: SlashCommandInfo[] = [];
+        try {
+          const runner = currentSession.extensionRunner;
+          if (runner && typeof runner.getRegisteredCommands === "function") {
+            for (const cmd of runner.getRegisteredCommands()) {
+              extensionCommands.push({
+                name: cmd.invocationName,
+                description: cmd.description,
+                source: "extension",
+              });
+            }
+          }
+        } catch (err) {
+          // Runner may not be bound yet during early boot; treat as empty.
+          console.warn("[pi-rpc-server] get_commands: extensionRunner not ready:", err);
+        }
+
+        return ackResult([...builtins, ...skillCommands, ...extensionCommands]);
       }
     }
   }

@@ -21,7 +21,7 @@ export function ChatView({ client }: { client: PiRpcClient }) {
   const fetchCommands = useCallback(async () => {
     try {
       const cmds = await client.sendGetCommands();
-      setSlashCommands(cmds);
+      setSlashCommands(cmds.map((c) => ({ name: c.name, description: c.description ?? "" })));
     } catch (err) {
       // Fail fast, fail clear: log the error and leave the dropdown empty so
       // the user isn't shown a broken or stale list.

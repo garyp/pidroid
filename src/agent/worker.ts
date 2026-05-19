@@ -263,6 +263,15 @@ async function init(): Promise<void> {
     sessionManager,
   });
 
+  // Collect extension loader errors before the server is created so we can
+  // emit them as extension_error events once the server port is ready.
+  // The loader has already run loadExtensionsAsync() above, so getExtensions()
+  // returns the final result immediately.
+  const pendingExtensionErrors = resourceLoader.getExtensions().errors.map((e) => ({
+    source: e.path,
+    message: e.error,
+  }));
+
   // Step 7: Wire the runtime into the Pi RPC server. The server calls
   // applySessionGuards(runtime.session) on construction and on every rebind,
   // so we do NOT need to call it here.
@@ -275,7 +284,14 @@ async function init(): Promise<void> {
     },
     toolPool,
     bashToolEnv,
+    resourceLoader,
   });
+
+  // Emit buffered extension loader errors so the UI can surface them in
+  // DiagnosticsView without requiring the user to inspect OPFS manually.
+  for (const err of pendingExtensionErrors) {
+    server.emit({ type: "extension_error", ...err });
+  }
 
   // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
   // files. Path scheme follows session-manager.js:213 (getDefaultSessionDir).

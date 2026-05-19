@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SlashCommandInfo, ThinkingLevel } from "./types";
 
 export interface RpcClientPort {
   postMessage(data: unknown): void;
@@ -288,9 +288,9 @@ export class PiRpcClient {
     return this.send({ type: "abort_bash", runId } as Omit<import("./types").PiRpcCommand, "id">);
   }
 
-  /** Get the list of available slash commands. */
-  sendGetCommands(): Promise<Array<{ name: string; description: string }>> {
-    return this.sendWithResult<Array<{ name: string; description: string }>>({
+  /** Get the list of available slash commands (built-ins + skills + extension commands). */
+  sendGetCommands(): Promise<SlashCommandInfo[]> {
+    return this.sendWithResult<SlashCommandInfo[]>({
       type: "get_commands",
     } as Omit<import("./types").PiRpcCommand, "id">);
   }
@@ -299,6 +299,13 @@ export class PiRpcClient {
   onCredentialPersistFailed(handler: (message: string) => void): () => void {
     return this.subscribe((ev) => {
       if (ev.type === "credential_persist_failed") handler(ev.message);
+    });
+  }
+
+  /** Subscribe to extension loader error notifications from the worker. */
+  onExtensionError(handler: (source: string, message: string) => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "extension_error") handler(ev.source, ev.message);
     });
   }
 

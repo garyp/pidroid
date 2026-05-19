@@ -85,8 +85,20 @@ export type PiRpcCommand =
   | { id: string; type: "bash"; command: string; cwd?: string; env?: Record<string, string>; stdin?: string }
   // Abort an in-flight bash run identified by runId (returned in the ack).
   | { id: string; type: "abort_bash"; runId: string }
-  // Returns the list of hardcoded slash commands available in the UI.
+  // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
   | { id: string; type: "get_commands" };
+
+/**
+ * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.
+ * Kept structural (no hard import) so the wire protocol stays decoupled.
+ */
+export type SlashCommandSource = "extension" | "prompt" | "skill" | "builtin";
+
+export interface SlashCommandInfo {
+  name: string;
+  description?: string;
+  source: SlashCommandSource;
+}
 
 // ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
 // Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
