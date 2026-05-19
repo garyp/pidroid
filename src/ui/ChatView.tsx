@@ -3,6 +3,7 @@ import { PiRpcClient } from "../pi-rpc/client";
 import type { PiRpcEvent } from "../pi-rpc/types";
 import { MessageList, type ChatMessage } from "./MessageList";
 import { Editor } from "./Editor";
+import type { SlashCommand } from "./SlashCommandDropdown";
 
 export function ChatView({ client }: { client: PiRpcClient }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -14,12 +15,36 @@ export function ChatView({ client }: { client: PiRpcClient }) {
   );
   const [queueCount, setQueueCount] = useState(0);
   const [isCompacting, setIsCompacting] = useState(false);
+  const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
+
+  /** Fetch the current slash command list from the worker and cache it. */
+  const fetchCommands = useCallback(async () => {
+    try {
+      const cmds = await client.sendGetCommands();
+      setSlashCommands(cmds);
+    } catch (err) {
+      // Fail fast, fail clear: log the error and leave the dropdown empty so
+      // the user isn't shown a broken or stale list.
+      console.error("[pidroid] get_commands failed:", err);
+      setSlashCommands([]);
+    }
+  }, [client]);
+
+  // Fetch commands on mount.
+  useEffect(() => {
+    void fetchCommands();
+  }, [fetchCommands]);
 
   useEffect(() => {
     return client.subscribe((event) => {
       handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting);
+      // Refresh commands when the session changes — different sessions may have
+      // different extension-contributed commands available.
+      if (event.type === "session_switched") {
+        void fetchCommands();
+      }
     });
-  }, [client]);
+  }, [client, fetchCommands]);
 
   const onSend = useCallback(
     async (text: string) => {
@@ -73,7 +98,7 @@ export function ChatView({ client }: { client: PiRpcClient }) {
         )}
       </div>
 
-      <Editor onSend={onSend} disabled={isStreaming} />
+      <Editor onSend={onSend} disabled={isStreaming} slashCommands={slashCommands} />
     </div>
   );
 }
