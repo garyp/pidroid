@@ -276,10 +276,25 @@ function buildPreopens(
  * Build a PreopenDirectory for "/" containing virtual empty File entries for
  * every coreutils command under usr/bin/<cmd> and bin/<cmd>.
  *
- * The files have zero-length data — their only purpose is to satisfy
- * wash's path_open→fd_filestat_get→fd_close sequence that verifies the
- * executable "exists" before wash calls wasi_ext_spawn. The actual command
- * execution happens in the spawn extended syscall handler (wasi-ext-syscalls-impl.ts).
+ * **DO NOT DELETE THIS FUNCTION** even though it can look like dead code:
+ *
+ * Wash discovers available binaries by inspecting the **preopen table at
+ * startup** — not via path_open. It iterates fd 3+ (the preopens), enumerates
+ * their child entries via fd_readdir, and builds its internal $PATH. Without
+ * these stubs present at boot, wash's binary discovery fails with
+ * `"failed to find a pre-opened file descriptor through which ..."` even
+ * though our WIRED_SYSCALLS path_open would happily serve the binary later.
+ *
+ * The files have zero-length data — their only purpose is to be discovered
+ * by wash. When wash subsequently calls path_open / fd_filestat_get on the
+ * discovered path, our virtual-binary handler (wasi-fs-tauri.ts) intercepts.
+ * The actual command execution happens in the spawn extended syscall handler
+ * (wasi-ext-syscalls-impl.ts).
+ *
+ * A previous "dead code cleanup" deleted this and broke every coreutils
+ * dispatch on Android. The Phase 3c review verdict was wrong on this point;
+ * the function is load-bearing. See commits 619fbd5 (delete) and 3dd567c
+ * (revert) for evidence.
  */
 function buildCoreutilsRootPreopen(): PreopenDirectory {
   // Build the leaf File inodes (zero-length stubs). Each coreutils command
