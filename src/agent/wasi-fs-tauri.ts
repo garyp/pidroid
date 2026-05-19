@@ -168,10 +168,10 @@ export function buildTauriFsImports(
     return memory;
   }
 
-  function notImplemented(name: string): () => Promise<number> {
-    return async (..._args: unknown[]) => {
+  function notImplemented(name: string): (...args: unknown[]) => Promise<number> {
+    return async (...args: unknown[]) => {
       // TODO(phase-3b/T5): implement full ${name} Tauri-backed syscall.
-      console.warn(`[wasi-fs-tauri] ${name}: not implemented in Phase 3b/T4 — returning ERRNO_NOTSUP`);
+      console.warn(`[wasi-fs-tauri] ${name}: not implemented in Phase 3b/T4 — returning ERRNO_NOTSUP (args: ${JSON.stringify(args.slice(0, 3))})`);
       return ERRNO_NOTSUP;
     };
   }
@@ -401,7 +401,9 @@ export function buildTauriFsImports(
       let payload: ExtSyscallPayload;
       try {
         payload = JSON.parse(path.slice(1)) as ExtSyscallPayload;
-      } catch {
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn(`[wasi-fs-tauri] path_readlink: JSON parse failed (pathLen=${pathLen}): ${msg} — path slice: "${path.slice(1, 80)}"`);
         return ERRNO_INVAL;
       }
 
@@ -420,7 +422,10 @@ export function buildTauriFsImports(
     }
 
     // Real readlink not supported; we don't have symlinks.
-    return ERRNO_NOTSUP;
+    // Return ERRNO_INVAL (28, "not a symlink") rather than ERRNO_NOTSUP (58),
+    // so callers that check for "not a symlink" get the expected errno.
+    // WASI spec: path_readlink on a non-symlink should return ERRNO_INVAL.
+    return ERRNO_INVAL;
   }
 
   // ---- path_open: open a file path and return a new fd ----------------
@@ -604,10 +609,6 @@ export function buildTauriFsImports(
 export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
   "poll_oneoff",
   "path_readlink",
-  // T5: path_open, fd_close, fd_filestat_get — needed for coreutils spawn path lookup.
-  "path_open",
-  "fd_close",
-  "fd_filestat_get",
 ] as const;
 
 export function wrapWithSuspending(

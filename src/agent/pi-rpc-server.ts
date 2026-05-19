@@ -583,11 +583,21 @@ export function createPiRpcServer(
           return;
         }
 
-        const envRecord: Record<string, string> = {};
+        // Default PATH so wash can locate coreutils binaries; caller env overrides.
+        const envRecord: Record<string, string> = {
+          PATH: "/usr/bin:/bin:/usr/local/bin",
+        };
         if (command.env) {
           for (const [k, v] of Object.entries(command.env)) {
             if (v !== undefined) envRecord[k] = v;
           }
+        }
+
+        // Collect available child modules for subprocess spawning (T5).
+        const childModules: Record<string, WebAssembly.Module> = {};
+        for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"]) {
+          const mod = options.bashToolEnv.getModule(name);
+          if (mod !== undefined) childModules[name] = mod;
         }
 
         const { runId, result: runResult } = await options.toolPool.run({
@@ -597,6 +607,7 @@ export function createPiRpcServer(
           stdin: command.stdin ? new TextEncoder().encode(command.stdin) : new Uint8Array(),
           cwd: command.cwd ?? "/work",
           preopens: { "/tmp": "memfs", "/work": "tauri" },
+          childModules,
         });
 
         // Stash the runId so abort_bash can cancel by command id.

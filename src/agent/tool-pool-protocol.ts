@@ -11,6 +11,14 @@ export interface ToolRunRequest {
   cwd: string;
   /** Preopens map: virtual path → "memfs" | "tauri". */
   preopens: Readonly<Record<string, "memfs" | "tauri">>;
+  /**
+   * Optional map of named child WASM modules available for subprocess spawning
+   * (Phase 3c/T5). Keyed by module name (e.g. "coreutils.wasm"). When wash calls
+   * wasi_ext_spawn, the handler instantiates the child module inline in the same
+   * worker thread rather than spawning a new Worker — simpler and avoids the
+   * inter-worker port-transfer complexity on Android.
+   */
+  childModules?: Readonly<Record<string, WebAssembly.Module>>;
 }
 
 export type ToolWorkerMessage =

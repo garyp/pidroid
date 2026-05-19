@@ -154,6 +154,23 @@ describe("phase-3b bash smoke", () => {
         );
       }
 
+      // Diagnostic: dump wasi-fs-tauri, tool-worker, and shim lines to understand execution flow.
+      const diagLines = log
+        .split("\n")
+        .filter((l) =>
+          l.includes("[wasi-fs-tauri]") ||
+          l.includes("[tool-worker]") ||
+          l.includes("[wasi-ext]") ||
+          l.includes("[BashToolEnv]") ||
+          l.includes("[shim]")
+        )
+        .join("\n");
+      if (diagLines) {
+        console.log("[bash.spec] diagnostic lines from logcat:\n", diagLines);
+      } else {
+        console.log("[bash.spec] NO diagnostic lines found in logcat — worker logging may be missing");
+      }
+
       // No uncaught worker errors — wash + coreutils should run cleanly.
       const uncaught = log
         .split("\n")

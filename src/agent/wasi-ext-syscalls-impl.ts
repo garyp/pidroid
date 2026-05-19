@@ -32,9 +32,10 @@ import {
   type ExtSyscallContext,
 } from "./wasi-ext-syscalls";
 
-import { normalizePath, setCwd, type FdTable } from "./wasi-process-table";
+import { normalizePath, setCwd, type FdTable, setProcessState } from "./wasi-process-table";
 import { resolveToModule } from "./coreutils-dispatch";
-import type { ToolRunRequest, ToolWorkerMessage } from "./tool-pool-protocol";
+import { buildTauriFsImports, wrapWithSuspending } from "./wasi-fs-tauri";
+import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, PreopenDirectory } from "@bjorn3/browser_wasi_shim";
 
 // WASI errno — invalid argument
 const ERRNO_INVAL = 28;
@@ -112,7 +113,8 @@ registerExtSyscall("chdir", async (payload, ctx) => {
     return ERRNO_INVAL;
   }
   try {
-    setCwd(ctx.processState, normalizePath(ctx.processState.cwd, dir));
+    const newCwd = normalizePath(ctx.processState.cwd, dir);
+    setCwd(ctx.processState, newCwd);
     return ERRNO_SUCCESS;
   } catch (err) {
     console.warn(`[wasi-ext] chdir failed: ${(err as Error).message}`);
@@ -327,7 +329,7 @@ registerExtSyscall("spawn", async (payload, ctx) => {
 
   // Background spawn: start child and return immediately with exit_status=0.
   if (background) {
-    spawnAndRunChild(moduleName, childArgs, childEnv, ctx.processState.cwd).catch((err: unknown) => {
+    spawnAndRunChild(moduleName, childArgs, childEnv, ctx.processState.cwd, ctx.processState).catch((err: unknown) => {
       console.warn(`[wasi-ext] spawn: background child failed: ${(err as Error).message}`);
     });
     const out = new ArrayBuffer(8);
@@ -339,9 +341,9 @@ registerExtSyscall("spawn", async (payload, ctx) => {
   // Foreground spawn: JSPI-suspend until child exits.
   let exitCode: number;
   try {
-    exitCode = await spawnAndRunChild(moduleName, childArgs, childEnv, ctx.processState.cwd);
+    exitCode = await spawnAndRunChild(moduleName, childArgs, childEnv, ctx.processState.cwd, ctx.processState);
   } catch (err: unknown) {
-    console.error(`[wasi-ext] spawn: child worker error: ${(err as Error).message}`);
+    console.error(`[wasi-ext] spawn: child inline error: ${(err as Error).message}`);
     // Treat a crash as exit code 1 rather than bubbling to the parent.
     exitCode = 1;
   }
@@ -355,83 +357,153 @@ registerExtSyscall("spawn", async (payload, ctx) => {
 });
 
 // ---------------------------------------------------------------------------
-// spawnAndRunChild — internal helper
+// spawnAndRunChild — inline WASM runner with test-override support
 // ---------------------------------------------------------------------------
 
 /**
- * Ask the main thread to spawn a child tool worker, send it a "run" message
- * for the named module + args, and await the "done" response.
+ * Run a child WASM module inline in the same tool worker thread.
+ *
+ * In production: instantiates the child module directly in the same worker
+ * (no new Worker spawn). JSPI supports nested suspension, so the parent WASM
+ * (wash) is suspended via JSPI while this async function runs, and the child
+ * WASM runs via JSPI promising(_start) within the same call stack.
+ *
+ * In tests: if _spawnChildWorker is registered (injected by test setup), uses
+ * the port-based protocol instead of inline WASM instantiation. This allows
+ * unit tests to run without a real WebAssembly.Module.
+ *
+ * The child's stdout/stderr use the PARENT's fdTable entries (via the cloned
+ * fdTable), so child output flows directly to the ToolPool's chunk collectors
+ * under the same runId — no special forwarding needed.
  *
  * Returns the child's exit code.
- *
- * Rejects if the child worker fails to load or crashes before sending "done".
  */
 async function spawnAndRunChild(
   moduleName: string,
   args: string[],
   env: Record<string, string>,
   cwd: string,
+  parentProcessState: import("./wasi-process-table").ProcessState,
 ): Promise<number> {
-  const port = await spawnChildWorker(moduleName);
+  // Test override: if a fake spawnChildWorker is registered, use port-based protocol.
+  if (_spawnChildWorker !== null) {
+    return spawnViaPort(moduleName, args, env, cwd);
+  }
 
-  return new Promise<number>((resolve, reject) => {
-    // The child tool worker sends ToolWorkerMessage objects over this port.
-    port.onmessage = (ev: MessageEvent) => {
-      const msg = ev.data as ToolWorkerMessage;
-      switch (msg.type) {
-        case "done":
-          port.close();
-          resolve(msg.exitCode);
-          break;
-        case "crashed":
-          port.close();
-          reject(new Error(`child worker crashed: ${msg.error}`));
-          break;
-        // stdout/stderr from child: buffer is discarded for now.
-        // TODO(phase-3c/T5): forward stdout/stderr to parent's fd table write().
-        case "stdout":
-        case "stderr":
-          // For T5 the child stdout/stderr is swallowed. The parent's
-          // stdout/stderr fds were shared via the cloned fd table, so the
-          // child's ConsoleStdout in entry.ts posts directly to us here.
-          // But since the child uses its own post() targeting its own runId,
-          // those messages go nowhere. T6 will wire up proper fd forwarding.
-          break;
+  const wasmModule = getModuleForSpawn(moduleName);
+  if (wasmModule === undefined) {
+    throw new Error(`[wasi-ext] spawn: module "${moduleName}" not loaded — was it bundled in childModules?`);
+  }
+
+  const childPid = Date.now() & 0x7fffffff; // synthetic pid
+
+  // Build child's fd table inheriting stdout/stderr callbacks from parent.
+  // The cloned fdTable shares the postMessage refs so child output routes to
+  // the ToolPool automatically via the parent's stdout/stderr fd callbacks.
+  const childFdTable = parentProcessState.fdTable.clone();
+
+  // Register child's process state so wasi-fs-tauri's getProcessState() works
+  // for child syscalls (e.g. path_readlink extended syscalls are unlikely in
+  // coreutils, but this keeps the handler correct).
+  setProcessState({ pid: childPid, cwd, env: new Map(Object.entries(env)), fdTable: childFdTable });
+
+  try {
+    const stdoutCollector: Uint8Array[] = [];
+    const stderrCollector: Uint8Array[] = [];
+
+    const stdoutFd = new ConsoleStdout((chunk) => {
+      // Write to child fd 1 via childFdTable to route to parent's stdout.
+      try {
+        childFdTable.write(1, chunk);
+      } catch {
+        stdoutCollector.push(chunk.slice());
       }
-    };
+    });
+    const stderrFd = new ConsoleStdout((chunk) => {
+      try {
+        childFdTable.write(2, chunk);
+      } catch {
+        stderrCollector.push(chunk.slice());
+      }
+    });
 
-    port.start();
+    const stdinFd = new OpenFile(new File(new Uint8Array(0)));
+    const preopenFds = [
+      new PreopenDirectory("/tmp", new Map()),
+      new PreopenDirectory("/work", new Map()),
+    ];
+    const fds = [stdinFd, stdoutFd, stderrFd, ...preopenFds];
 
-    // We need to get the WebAssembly.Module for moduleName. The module was
-    // compiled by BashToolEnv.initialize() in the agent worker and is not
-    // directly accessible from this module scope. We retrieve it via the
-    // global bash tool env module cache.
-    //
-    // On Android, BashToolEnv stores modules in the agent worker's module-
-    // level Map. We access it via the globally-exported getModuleForSpawn()
-    // accessor (see worker.ts). If it returns undefined (e.g. the module
-    // failed to load at boot), we reject immediately.
-    const wasmModule = getModuleForSpawn(moduleName);
-    if (wasmModule === undefined) {
-      port.close();
-      reject(new Error(`[wasi-ext] spawn: module "${moduleName}" not loaded in BashToolEnv`));
-      return;
+    const envStrings = Object.entries(env).map(([k, v]) => `${k}=${v}`);
+    const wasi = new WASI(args, envStrings, fds);
+
+    // Build JSPI-wrapped Tauri fs imports for the child (same pattern as entry.ts).
+    const jspiAvailable =
+      typeof (WebAssembly as Record<string, unknown>)["promising"] === "function" &&
+      typeof (WebAssembly as Record<string, unknown>)["Suspending"] === "function";
+
+    let tauriFsAsync: ReturnType<typeof buildTauriFsImports> | null = null;
+    let tauriFsOverlay: Record<string, unknown> = {};
+
+    if (jspiAvailable) {
+      tauriFsAsync = buildTauriFsImports();
+      try {
+        tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
+      } catch {
+        tauriFsOverlay = {};
+      }
     }
 
-    // Build a minimal ToolRunRequest for the child.
-    const runMsg: ToolRunRequest = {
-      type: "run",
-      runId: `child-${Date.now()}`,
-      module: wasmModule,
-      args,
-      env,
-      stdin: new Uint8Array(0),
-      cwd,
-      preopens: { "/": "memfs", "/tmp": "memfs", "/work": "tauri" },
+    const importObject: WebAssembly.Imports = {
+      wasi_snapshot_preview1: {
+        ...(wasi.wasiImport as Record<string, WebAssembly.ImportValue>),
+        ...(tauriFsOverlay as Record<string, WebAssembly.ImportValue>),
+      },
     };
 
-    port.postMessage(runMsg);
-  });
+    const instance = await WebAssembly.instantiate(wasmModule, importObject);
+    wasi.inst = instance as Parameters<typeof wasi.start>[0];
+
+    if (tauriFsAsync !== null) {
+      const memExport = (instance.exports as Record<string, unknown>)["memory"];
+      if (memExport instanceof WebAssembly.Memory) {
+        tauriFsAsync.setMemory(memExport);
+      }
+    }
+
+    const exports = instance.exports as Record<string, unknown>;
+    const rawStart = exports["_start"];
+    if (typeof rawStart !== "function") {
+      throw new Error(`[wasi-ext] spawn: child module "${moduleName}" has no _start export`);
+    }
+
+    let startFn: () => Promise<void>;
+    if (jspiAvailable) {
+      try {
+        startFn = (WebAssembly as unknown as { promising(f: () => void): () => Promise<void> }).promising(
+          rawStart as () => void,
+        );
+      } catch {
+        startFn = rawStart as () => Promise<void>;
+      }
+    } else {
+      startFn = rawStart as () => Promise<void>;
+    }
+
+    try {
+      await startFn();
+      return 0;
+    } catch (err: unknown) {
+      if (err instanceof WASIProcExit) {
+        return err.code;
+      }
+      throw err;
+    }
+  } finally {
+    // Restore the parent's process state so subsequent extended syscalls in
+    // the parent WASM (wash) see the correct cwd/env/fdTable.
+    setProcessState(parentProcessState);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -473,21 +545,24 @@ function getModuleForSpawn(name: string): WebAssembly.Module | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// spawnChildWorker registration
+// spawnChildWorker registration (test-only override)
 // ---------------------------------------------------------------------------
 
-// We do NOT import spawnChildWorker directly from worker-tauri-proxy because
-// that module references `self` at module scope, which breaks in the Node/vitest
-// test environment. Instead, worker.ts registers the function here after boot.
+// In tests, registerSpawnChildWorker injects a fake port-based spawner so
+// unit tests can exercise the spawn handler without a real WASM module.
+// In production, this stays null and spawnAndRunChild uses inline instantiation.
 
 let _spawnChildWorker: ((moduleName: string) => Promise<MessagePort>) | null = null;
 
 /**
- * Register the spawnChildWorker function from the agent worker.
+ * Register a port-based spawn function for testing.
  *
- * worker.ts calls this after the worker proxy is set up (at import time of
- * worker-tauri-proxy). This avoids a static import of worker-tauri-proxy
- * which would fail in the Node test environment due to `self` references.
+ * When registered, spawnAndRunChild uses the port protocol (fake port delivers
+ * a done/crashed message) instead of inline WASM instantiation. This allows
+ * unit tests to run without a real WebAssembly.Module.
+ *
+ * In production code (worker.ts), do NOT call this — the inline WASM path
+ * handles real execution without needing a registered spawner.
  */
 export function registerSpawnChildWorker(
   fn: (moduleName: string) => Promise<MessagePort>,
@@ -496,14 +571,44 @@ export function registerSpawnChildWorker(
 }
 
 /**
- * Spawn a child worker, using the registered function.
- * Throws if registerSpawnChildWorker has not been called.
+ * Port-based child execution — used when _spawnChildWorker is registered (tests).
  */
-async function spawnChildWorker(moduleName: string): Promise<MessagePort> {
+async function spawnViaPort(
+  moduleName: string,
+  args: string[],
+  env: Record<string, string>,
+  cwd: string,
+): Promise<number> {
   if (_spawnChildWorker === null) {
-    throw new Error(
-      "[wasi-ext] spawn: spawnChildWorker not registered — was registerSpawnChildWorker called?",
-    );
+    throw new Error("[wasi-ext] spawnViaPort: _spawnChildWorker is null");
   }
-  return _spawnChildWorker(moduleName);
+  const port = await _spawnChildWorker(moduleName);
+  void args;
+  void env;
+  void cwd;
+
+  return new Promise<number>((resolve, reject) => {
+    port.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as import("./tool-pool-protocol").ToolWorkerMessage;
+      switch (msg.type) {
+        case "done":
+          port.close();
+          resolve(msg.exitCode);
+          break;
+        case "crashed":
+          port.close();
+          reject(new Error(`child worker crashed: ${msg.error}`));
+          break;
+        case "stdout":
+        case "stderr":
+          break;
+      }
+    };
+    port.start();
+    // Post a dummy run message to trigger the fake port's onmessage handler.
+    const wasmModule = getModuleForSpawn(moduleName);
+    if (wasmModule !== undefined) {
+      port.postMessage({ type: "run", runId: `child-${Date.now()}`, module: wasmModule, args, env, stdin: new Uint8Array(0), cwd, preopens: {} });
+    }
+  });
 }

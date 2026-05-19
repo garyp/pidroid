@@ -451,7 +451,7 @@ describe("path_readlink extended syscall", () => {
     expect(view.getUint32(512, true)).toBe(4);
   });
 
-  it("returns ERRNO_NOTSUP for a non-sentinel path (no real symlinks)", async () => {
+  it("returns ERRNO_INVAL for a non-sentinel path (WASI 'not a symlink' semantics)", async () => {
     const imports = buildTauriFsImports();
     const mem = new WebAssembly.Memory({ initial: 1 });
     imports.setMemory(mem);
@@ -470,10 +470,10 @@ describe("path_readlink extended syscall", () => {
       512,
     );
 
-    expect(result).toBe(58); // ERRNO_NOTSUP
+    expect(result).toBe(28); // ERRNO_INVAL — "not a symlink" is INVAL per WASI spec
   });
 
-  it("returns ERRNO_NOTSUP for fd != 3 regardless of path content", async () => {
+  it("returns ERRNO_INVAL for fd != 3 regardless of path content", async () => {
     const imports = buildTauriFsImports();
     const mem = new WebAssembly.Memory({ initial: 1 });
     imports.setMemory(mem);
@@ -492,6 +492,6 @@ describe("path_readlink extended syscall", () => {
       512,
     );
 
-    expect(result).toBe(58); // ERRNO_NOTSUP — fd is not 3
+    expect(result).toBe(28); // ERRNO_INVAL — non-sentinel call returns "not a symlink"
   });
 });
