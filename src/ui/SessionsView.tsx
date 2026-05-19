@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 import { PiRpcClient } from "../pi-rpc/client";
-import { SessionList } from "./SessionList";
+import { SessionTree } from "./SessionTree";
 import type { SessionAction } from "./SessionList";
 
 export interface SessionsViewProps {
@@ -187,7 +187,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
       )}
       {!loading && !error && (
         <div style={{ flex: 1, overflowY: "auto" }}>
-          <SessionList
+          <SessionTree
             sessions={sessions}
             activeSessionPath={activeSessionPath}
             onSwitch={(path) => void handleSwitch(path)}
