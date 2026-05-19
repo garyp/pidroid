@@ -973,7 +973,14 @@ export function buildTauriFsImports(
 
   // ---- path_filestat_get: stat a path --------------------------------
   //
-  // T6: resolve path and return stat. Only MemFS paths supported; /work is T7.
+  // T6: resolve path and return stat. Dispatch priority:
+  //   1. Virtual coreutils binary paths (e.g. /usr/bin/echo) → synthetic
+  //      regular-file stat with size 0. wash calls path_filestat_get during
+  //      PATH lookup to confirm the executable exists before calling
+  //      wasi_ext_spawn; this must succeed so wash proceeds to spawn.
+  //   2. MemFS paths (/tmp/...) → real stat from MemFsRoot.
+  //   3. /work/... paths → ERRNO_NOTSUP (T7).
+  //   4. Everything else → ERRNO_NOENT.
   async function path_filestat_get(
     dirfd: number,
     _dirflags: number,
@@ -1001,6 +1008,17 @@ export function buildTauriFsImports(
       absPath = normalizePath(base, relPath);
     } catch {
       return ERRNO_INVAL;
+    }
+
+    // Virtual coreutils binary paths (e.g. /usr/bin/echo, /bin/ls).
+    // Must be checked BEFORE the /tmp and /work dispatch so that paths like
+    // "/usr/bin/echo" are recognised even when the "/" preopen is the dirfd.
+    // wash calls path_filestat_get during PATH lookup to confirm the binary
+    // exists and is a regular file before calling wasi_ext_spawn.
+    if (resolveToModule(absPath) !== null) {
+      const view = new DataView(mem.buffer);
+      writeFilestat(view, filestatPtr, { filetype: FILETYPE_REGULAR_FILE });
+      return ERRNO_SUCCESS;
     }
 
     if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {

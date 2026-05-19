@@ -685,6 +685,37 @@ describe("path_filestat_get", () => {
     const ret = await imports.path_filestat_get(5, 0, 512, pathLen, 2000);
     expect(ret).toBe(ERRNO_NOTSUP);
   });
+
+  // Regression test for phase-3c/T6 bug: path_filestat_get was missing the
+  // virtual-binary check, causing wash to get ERRNO_NOENT when looking up
+  // coreutils paths (e.g. /usr/bin/echo) during PATH search and reporting
+  // "command not found" even though path_open correctly returned a virtual fd.
+  it("returns synthetic regular-file stat for virtual coreutils binary paths (via '/' preopen)", async () => {
+    const state = makeProcessState();
+    const { imports, mem } = makeImports(state);
+    const view = new DataView(mem.buffer);
+    const statPtr = 2000;
+
+    // fd 3 = preopen-dir "/" in createInitialFdTable; wash uses this fd
+    // when opening paths under /usr/bin via the coreutils-root preopen.
+    const pathLen = writeStr(mem, 512, "usr/bin/echo");
+    const ret = await imports.path_filestat_get(3, 0, 512, pathLen, statPtr);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    // Must report a regular file (filetype=4) so wash treats it as executable.
+    expect(view.getUint8(statPtr + 16)).toBe(4); // FILETYPE_REGULAR_FILE
+  });
+
+  it("returns synthetic regular-file stat for /bin/<cmd> virtual binary paths", async () => {
+    const state = makeProcessState();
+    const { imports, mem } = makeImports(state);
+    const view = new DataView(mem.buffer);
+    const statPtr = 2000;
+
+    const pathLen = writeStr(mem, 512, "bin/ls");
+    const ret = await imports.path_filestat_get(3, 0, 512, pathLen, statPtr);
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint8(statPtr + 16)).toBe(4); // FILETYPE_REGULAR_FILE
+  });
 });
 
 // ---------------------------------------------------------------------------
