@@ -15,7 +15,7 @@ PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https
 - `npm run test:android` — builds + installs debug APK on an already-running emulator, then runs `tests/android/**/*.spec.ts` against it
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
-- `npm run android:dev` / `android:build` — Android (Java 21 wired via the npm script; do not override)
+- `npm run android:dev` / `android:build` — Android (npm script defaults `JAVA_HOME` to `/usr/lib64/jvm/java-21-openjdk-21` if unset, honoring any pre-exported value so CI's `JAVA_HOME` wins)
 - `npm run build` — `tsc --noEmit && vite build` (type-checks only; no `.js` files emitted)
 - `cargo test` / `cargo check` — from `src-tauri/`
 
