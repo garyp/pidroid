@@ -1,5 +1,6 @@
 mod approval_policy;
 mod asset_serving;
+mod deep_link;
 mod fs_bridge;
 mod llm_request;
 mod platform_info;
@@ -51,6 +52,7 @@ pub fn run() {
     let salt_path = ensure_vault_salt_path();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
         .manage(approvals)
@@ -78,7 +80,13 @@ pub fn run() {
             llm_request::llm_set_active_provider,
             // asset_serving
             asset_serving::asset_serving,
+            // deep_link
+            deep_link::get_current_deep_link,
         ])
+        .setup(|app| {
+            deep_link::setup_deep_link_handler(app)?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

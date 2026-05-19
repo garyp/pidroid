@@ -33,5 +33,14 @@
     ],
     "resources": ["resources/models.json", "resources/wasm/*"]
   },
-  "plugins": {}
+  "plugins": {
+    "deep-link": {
+      "mobile": [
+        { "scheme": ["pidroid"] }
+      ],
+      "desktop": {
+        "schemes": ["pidroid"]
+      }
+    }
+  }
 }

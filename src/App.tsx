@@ -8,6 +8,7 @@ import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
+import { getCurrentDeepLinks, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
 
@@ -57,6 +58,50 @@ export function App() {
     return () => {
       cancelled = true;
       worker?.terminate();
+    };
+  }, []);
+
+  // Deep-link subscription.  Registered once at mount, independent of the
+  // agent worker lifecycle.  For Phase 6 T6 we log received URIs to the
+  // console; OAuth routing (T7) will replace this handler.
+  useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+
+    function handleDeepLink(url: string): void {
+      try {
+        const { path, params } = parseDeepLinkUri(url);
+        console.log("[pidroid] deep-link received:", url, { path, params: Object.fromEntries(params) });
+        // TODO(T7): dispatch to OAuth handler based on `path`
+      } catch (err) {
+        console.warn("[pidroid] deep-link parse error:", err);
+      }
+    }
+
+    void (async () => {
+      // Handle any URI that cold-started the app.
+      try {
+        const coldStartUrls = await getCurrentDeepLinks();
+        if (coldStartUrls) {
+          for (const url of coldStartUrls) {
+            handleDeepLink(url);
+          }
+        }
+      } catch (err) {
+        // Non-Android environments (desktop dev) don't have the deep-link
+        // plugin wired up the same way; log and continue.
+        console.debug("[pidroid] get_current_deep_link unavailable:", err);
+      }
+
+      // Subscribe for deep links that arrive while the app is running.
+      try {
+        unsubscribe = await subscribeDeepLink(handleDeepLink);
+      } catch (err) {
+        console.warn("[pidroid] subscribeDeepLink failed:", err);
+      }
+    })();
+
+    return () => {
+      unsubscribe?.();
     };
   }, []);
 
