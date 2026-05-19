@@ -15,6 +15,11 @@ declare global {
         command: string,
         opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
       ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>;
+      /**
+       * Recursively remove every entry from the OPFS root so each test starts
+       * from a clean slate. Throws if any removal fails (fail fast).
+       */
+      clearOPFS: () => Promise<void>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

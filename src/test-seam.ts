@@ -21,4 +21,18 @@ window.__pidroidTest = {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] sendBash called before PiRpcClient was ready"));
   },
+  clearOPFS: async () => {
+    const root = await navigator.storage.getDirectory();
+    // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but
+    // some TS lib versions don't expose entries() — use the protocol directly
+    // (same pattern as src/stubs/node-fs.ts).
+    // Collect names first to avoid mutating the iterator mid-loop.
+    const names: string[] = [];
+    for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+      names.push(name);
+    }
+    for (const name of names) {
+      await root.removeEntry(name, { recursive: true });
+    }
+  },
 };

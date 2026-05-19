@@ -21,6 +21,33 @@ export const test = base.extend({
     page.on("pageerror", (err) => {
       console.log("[pageerror]", err.message);
     });
+
+    // Clear all OPFS state before every test so sessions, settings, and
+    // credentials written by one test cannot bleed into the next.
+    //
+    // Strategy: navigate to the app just long enough for window.__pidroidTest
+    // to be available (it's set synchronously during module evaluation, before
+    // the agent worker boots), call clearOPFS(), then navigate away so the
+    // test's own page.goto("/") starts from a fully clean OPFS.
+    //
+    // The agent worker only writes OPFS when a session is created (after a
+    // sendPrompt), so clearing at this point — before the worker finishes
+    // booting — is race-free in practice.
+    await page.goto("/");
+    // Wait for window.__pidroidTest to be set (set during main.tsx module
+    // evaluation, before React renders and before the worker starts).
+    await page.waitForFunction(() => typeof window.__pidroidTest !== "undefined", null, {
+      timeout: 15_000,
+    });
+    await page.evaluate(async () => {
+      // Fail fast: surface any OPFS clearing error as a test failure rather
+      // than silently continuing with stale state.
+      await window.__pidroidTest!.clearOPFS();
+    });
+    // Navigate away so the test's own page.goto("/") gets a clean boot with
+    // empty OPFS.
+    await page.goto("about:blank");
+
     await use(page);
   },
 });
