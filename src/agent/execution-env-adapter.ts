@@ -161,11 +161,26 @@ export class ExecutionEnvAdapter {
         );
       }
 
-      const envRecord: Record<string, string> = {};
+      // Start with a sensible default PATH so wash can locate coreutils binaries.
+      // The coreutils-root preopen provides /bin and /usr/bin entries in the WASI
+      // shim's fd table; wash needs PATH to know which directories to search.
+      // Caller-supplied env takes precedence via the merge below.
+      const envRecord: Record<string, string> = {
+        PATH: "/usr/bin:/bin:/usr/local/bin",
+      };
       if (options.env) {
         for (const [k, v] of Object.entries(options.env)) {
           if (v !== undefined) envRecord[k] = v;
         }
+      }
+
+      // Collect available child modules for subprocess spawning (T5).
+      // Only pass modules that were successfully loaded — getModule returns
+      // undefined for modules that failed to load at boot.
+      const childModules: Record<string, WebAssembly.Module> = {};
+      for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"]) {
+        const mod = this.bashToolEnv.getModule(name);
+        if (mod !== undefined) childModules[name] = mod;
       }
 
       const { runId, result } = await this.toolPool.run({
@@ -175,6 +190,7 @@ export class ExecutionEnvAdapter {
         stdin: new Uint8Array(),
         cwd: cwd ?? "/work",
         preopens: { "/tmp": "memfs", "/work": "tauri" },
+        childModules,
       });
 
       // Wire abort signal so the UI/agent can cancel a running command.
