@@ -31,7 +31,7 @@
 
 import type { invoke as TauriInvoke } from "@tauri-apps/api/core";
 import { handleExtendedSyscall, type ExtSyscallPayload } from "./wasi-ext-syscalls";
-import { getProcessState } from "./wasi-process-table";
+import { getProcessState, normalizePath } from "./wasi-process-table";
 import { resolveToModule } from "./coreutils-dispatch";
 
 // Re-export the invoke type so callers can inject a mock in tests.
@@ -49,6 +49,79 @@ const ERRNO_BADF = 8;
 const ERRNO_SUCCESS = 0;
 /** WASI errno — invalid argument */
 const ERRNO_INVAL = 28;
+/** WASI errno — no such file or directory */
+const ERRNO_NOENT = 44;
+/** WASI errno — file exists */
+const ERRNO_EXIST = 20;
+/** WASI errno — is a directory */
+const ERRNO_ISDIR = 31;
+/** WASI errno — not a directory */
+const ERRNO_NOTDIR = 54;
+/** WASI errno — directory not empty */
+const ERRNO_NOTEMPTY = 55;
+/** WASI errno — permission denied */
+const ERRNO_PERM = 63;
+/** WASI errno — invalid seek on stream/pipe */
+const ERRNO_SPIPE = 70;
+
+// ---------------------------------------------------------------------------
+// WASI oflags bits (path_open)
+// ---------------------------------------------------------------------------
+
+/** Create file if it does not exist */
+const O_CREAT = 0x0001;
+/** Fail if file already exists */
+const O_EXCL = 0x0004;
+/** Truncate file to length 0 */
+const O_TRUNC = 0x0008;
+/** Open as directory */
+const O_DIRECTORY = 0x0002;
+
+// ---------------------------------------------------------------------------
+// WASI filestat layout helpers
+// ---------------------------------------------------------------------------
+
+/** WASI filetype: regular file */
+const FILETYPE_REGULAR_FILE = 4;
+/** WASI filetype: directory */
+const FILETYPE_DIRECTORY = 3;
+
+/**
+ * Write a WASI wasi_filestat_t struct (64 bytes) into the memory view at `buf`.
+ *
+ * Layout (all little-endian):
+ *   offset  0: dev       u64 (device ID — 0)
+ *   offset  8: ino       u64 (inode — simple sequential number)
+ *   offset 16: filetype  u8  (3=dir, 4=file)
+ *   offset 17: padding   u8[7]
+ *   offset 24: nlink     u64 (link count — 1)
+ *   offset 32: size      u64 (byte size)
+ *   offset 40: atim      u64 (access time, nanoseconds)
+ *   offset 48: mtim      u64 (modification time, nanoseconds)
+ *   offset 56: ctim      u64 (change time, nanoseconds)
+ */
+function writeFilestat(
+  view: DataView,
+  buf: number,
+  opts: {
+    ino?: bigint;
+    filetype: number;
+    size?: bigint;
+    mtimeMs?: number;
+  },
+): void {
+  // Zero the entire 64-byte struct first.
+  new Uint8Array(view.buffer, buf, 64).fill(0);
+  view.setBigUint64(buf + 0, 0n, true);                          // dev
+  view.setBigUint64(buf + 8, opts.ino ?? 1n, true);              // ino
+  view.setUint8(buf + 16, opts.filetype);                        // filetype
+  view.setBigUint64(buf + 24, 1n, true);                         // nlink
+  view.setBigUint64(buf + 32, opts.size ?? 0n, true);            // size
+  const mtimNs = BigInt(Math.round((opts.mtimeMs ?? 0) * 1_000_000));
+  view.setBigUint64(buf + 40, mtimNs, true);                     // atim
+  view.setBigUint64(buf + 48, mtimNs, true);                     // mtim
+  view.setBigUint64(buf + 56, mtimNs, true);                     // ctim
+}
 
 // ---------------------------------------------------------------------------
 // Type aliases matching the WASI preview1 spec function signatures.
@@ -176,19 +249,62 @@ export function buildTauriFsImports(
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // Helper: read all iovec data from WASM memory into a concatenated Uint8Array.
+  // ---------------------------------------------------------------------------
+
+  function collectIovecs(iovsPtr: number, iovsLen: number): Uint8Array {
+    const view = getMemView();
+    const bytes = getMemBytes();
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < iovsLen; i++) {
+      const entryPtr = iovsPtr + i * 8;
+      const bufPtr = view.getUint32(entryPtr, true);
+      const bufLen = view.getUint32(entryPtr + 4, true);
+      chunks.push(bytes.subarray(bufPtr, bufPtr + bufLen));
+    }
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.length;
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helper: scatter-read bytes into iovec buffers. Returns number of bytes written.
+  // ---------------------------------------------------------------------------
+
+  function scatterToIovecs(
+    iovsPtr: number,
+    iovsLen: number,
+    data: Uint8Array,
+  ): number {
+    const view = getMemView();
+    const mem = getMemBytes();
+    let dataOff = 0;
+    for (let i = 0; i < iovsLen; i++) {
+      if (dataOff >= data.length) break;
+      const entryPtr = iovsPtr + i * 8;
+      const bufPtr = view.getUint32(entryPtr, true);
+      const bufLen = view.getUint32(entryPtr + 4, true);
+      const toWrite = Math.min(bufLen, data.length - dataOff);
+      mem.set(data.subarray(dataOff, dataOff + toWrite), bufPtr);
+      dataOff += toWrite;
+    }
+    return dataOff;
+  }
+
   // ---- fd_write: write iovec buffers from WASM memory -----------------
-  // In Slice 4b this handles fd 1 (stdout) and fd 2 (stderr) by relying on
-  // the shim's ConsoleStdout Fd objects that are wired up in entry.ts.
-  // For /work file descriptors (fd >= 5), a real Tauri invoke would be made.
   //
-  // For now we return ERRNO_BADF for any fd that isn't covered by the shim.
-  // The shim's own fd_write handles stdout/stderr correctly via the Fd table,
-  // so the Suspending wrapper for fd_write in the overlay import object will
-  // be shadowed for those fds by the per-call routing in the shim — but since
-  // we're overlaying the whole syscall, we must re-implement the iovec loop.
-  //
-  // Slice 4b proof-of-concept: the function is async and returns a Promise,
-  // which is the JSPI contract. The full Tauri-backed body is T5 work.
+  // T6: routes by fd kind via FdTable:
+  //   stdout/stderr  → FdTable.write() (postMessage callback)
+  //   memfs-file     → FdTable.write() (MemFS node)
+  //   work-file      → ERRNO_NOTSUP (T7)
+  //   stdin/preopen-dir/pipe/virtual-binary → ERRNO_BADF
+  //   unknown fd     → ERRNO_BADF
   async function fd_write(
     fd: number,
     iovsPtr: number,
@@ -196,45 +312,51 @@ export function buildTauriFsImports(
     nwrittenPtr: number,
   ): Promise<number> {
     const view = getMemView();
-    const bytes = getMemBytes();
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
 
-    // Read iovec array: each entry is { buf: u32, buf_len: u32 } (8 bytes).
-    let nwritten = 0;
-    for (let i = 0; i < iovsLen; i++) {
-      const entryPtr = iovsPtr + i * 8;
-      const buf = view.getUint32(entryPtr, true);
-      const bufLen = view.getUint32(entryPtr + 4, true);
-      const data = bytes.subarray(buf, buf + bufLen);
+    if (entry === undefined) {
+      console.warn(`[wasi-fs-tauri] fd_write: fd ${fd} not in fd table — ERRNO_BADF`);
+      view.setUint32(nwrittenPtr, 0, true);
+      return ERRNO_BADF;
+    }
 
-      if (fd === 1 || fd === 2) {
-        // stdout / stderr: the ConsoleStdout Fd objects in the shim handle
-        // the actual forwarding. However, since we're overriding the syscall
-        // entirely with a Suspending wrapper, we need to manually call into
-        // the shim's Fd objects. We don't have direct access to them here,
-        // so we fall back to ERRNO_NOTSUP for now and let the shim handle it.
-        //
-        // TODO(phase-3b/T5): thread the wasi.fds reference into this factory
-        // so stdout/stderr can be forwarded here directly, or change the
-        // overlay strategy to only replace /work-targeting fds.
-        //
-        // For Slice 4b the entry.ts intentionally does NOT include fd_write
-        // in the Suspending overlay (see entry.ts comment), so the shim
-        // handles stdout/stderr. This function exists only to prove the
-        // async/JSPI structure.
-        nwritten += data.byteLength;
-      } else {
-        // TODO(phase-3b/T5): real Tauri fs_bridge fd_write for /work fds.
-        view.setUint32(nwrittenPtr, nwritten, true);
+    if (
+      entry.kind === "stdout" ||
+      entry.kind === "stderr" ||
+      entry.kind === "memfs-file"
+    ) {
+      const data = collectIovecs(iovsPtr, iovsLen);
+      try {
+        const n = ps.fdTable.write(fd, data);
+        view.setUint32(nwrittenPtr, n, true);
+        return ERRNO_SUCCESS;
+      } catch (e) {
+        console.warn(`[wasi-fs-tauri] fd_write: write threw: ${String(e)}`);
+        view.setUint32(nwrittenPtr, 0, true);
         return ERRNO_BADF;
       }
     }
 
-    view.setUint32(nwrittenPtr, nwritten, true);
-    return ERRNO_SUCCESS;
+    if (entry.kind === "work-file") {
+      // T7 territory.
+      view.setUint32(nwrittenPtr, 0, true);
+      return ERRNO_NOTSUP;
+    }
+
+    // stdin, preopen-dir, pipe, virtual-binary: cannot write.
+    view.setUint32(nwrittenPtr, 0, true);
+    return ERRNO_BADF;
   }
 
   // ---- fd_read: read iovec buffers into WASM memory -------------------
-  // Symmetric to fd_write. Slice 4b proof-of-concept shape only.
+  //
+  // T6: routes by fd kind via FdTable:
+  //   stdin          → FdTable.read() (drain chunks)
+  //   memfs-file     → FdTable.read() (read from MemFS node at current offset)
+  //   work-file      → ERRNO_NOTSUP (T7)
+  //   stdout/stderr/preopen-dir/pipe/virtual-binary → ERRNO_BADF
+  //   unknown fd     → ERRNO_BADF
   async function fd_read(
     fd: number,
     iovsPtr: number,
@@ -242,20 +364,39 @@ export function buildTauriFsImports(
     nreadPtr: number,
   ): Promise<number> {
     const view = getMemView();
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
 
-    if (fd === 0) {
-      // stdin: the shim's OpenFile handles this. Since we're overriding the
-      // syscall, we'd need to forward to the shim's Fd. For Slice 4b,
-      // return 0 bytes read (EOF) for stdin.
-      //
-      // TODO(phase-3b/T5): forward to shim's stdin Fd or read from msg.stdin.
-      void iovsPtr;
-      void iovsLen;
+    if (entry === undefined) {
+      console.warn(`[wasi-fs-tauri] fd_read: fd ${fd} not in fd table — ERRNO_BADF`);
       view.setUint32(nreadPtr, 0, true);
-      return ERRNO_SUCCESS; // EOF = 0 bytes
+      return ERRNO_BADF;
     }
 
-    // TODO(phase-3b/T5): real Tauri fs_bridge fd_read for /work fds.
+    if (entry.kind === "stdin" || entry.kind === "memfs-file") {
+      // Compute total capacity of the iovec array so we don't read more than fits.
+      const memView = getMemView();
+      let totalCap = 0;
+      for (let i = 0; i < iovsLen; i++) {
+        totalCap += memView.getUint32(iovsPtr + i * 8 + 4, true);
+      }
+      const result = ps.fdTable.read(fd, totalCap);
+      if (result === "EOF") {
+        view.setUint32(nreadPtr, 0, true);
+        return ERRNO_SUCCESS; // EOF = 0 bytes
+      }
+      const n = scatterToIovecs(iovsPtr, iovsLen, result);
+      view.setUint32(nreadPtr, n, true);
+      return ERRNO_SUCCESS;
+    }
+
+    if (entry.kind === "work-file") {
+      // T7 territory.
+      view.setUint32(nreadPtr, 0, true);
+      return ERRNO_NOTSUP;
+    }
+
+    // stdout, stderr, preopen-dir, pipe, virtual-binary: cannot read.
     view.setUint32(nreadPtr, 0, true);
     return ERRNO_BADF;
   }
@@ -430,20 +571,23 @@ export function buildTauriFsImports(
 
   // ---- path_open: open a file path and return a new fd ----------------
   //
-  // T5 minimal implementation: handles virtual coreutils binary paths
-  // (e.g. /usr/bin/echo, /bin/ls) by allocating a "virtual-binary" fd in
-  // the process fd table. wash calls path_open to verify the executable
-  // exists before calling wasi_ext_spawn; returning a valid fd here lets
-  // the lookup proceed without hitting ENOTSUP.
+  // T6 implementation:
+  //   - Virtual coreutils binary paths (e.g. /usr/bin/ls) → virtual-binary fd (T5)
+  //   - /tmp/... paths → MemFS-backed fd
+  //   - /work/... paths → work-file fd (real I/O is T7)
+  //   - All other paths → ERRNO_NOTSUP
   //
-  // All other paths return ERRNO_NOTSUP — T6/T7 will implement real file
-  // path_open for /tmp and /work.
+  // oflags bits used:
+  //   O_CREAT     (0x1): create if not exists
+  //   O_DIRECTORY (0x2): open as directory
+  //   O_EXCL      (0x4): fail if exists (requires O_CREAT)
+  //   O_TRUNC     (0x8): truncate to 0 on open
   async function path_open(
-    _dirfd: number,
+    dirfd: number,
     _dirflags: number,
     pathPtr: number,
     pathLen: number,
-    _oflags: number,
+    oflags: number,
     _fsRightsBase: bigint,
     _fsRightsInheriting: bigint,
     _fdflags: number,
@@ -451,79 +595,528 @@ export function buildTauriFsImports(
   ): Promise<number> {
     const mem = getMemory();
     const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
-    const reqPath = new TextDecoder().decode(pathBytes);
+    const relPath = new TextDecoder().decode(pathBytes);
+
+    // Resolve against the dirfd's vpath to produce an absolute path.
+    const ps = getProcessState();
+    let absPath: string;
+    const dirEntry = ps.fdTable.getEntry(dirfd);
+    if (dirEntry === undefined) {
+      return ERRNO_BADF;
+    }
+    if (dirEntry.kind === "preopen-dir") {
+      try {
+        absPath = normalizePath(dirEntry.vpath, relPath);
+      } catch {
+        return ERRNO_INVAL;
+      }
+    } else if (dirEntry.kind === "memfs-file") {
+      // Shouldn't normally happen but be defensive.
+      return ERRNO_NOTDIR;
+    } else {
+      // Resolve relative to cwd for fds we can't determine a dir from.
+      try {
+        absPath = normalizePath(ps.cwd, relPath);
+      } catch {
+        return ERRNO_INVAL;
+      }
+    }
 
     // Check if this is a virtual coreutils binary path.
-    const resolved = resolveToModule(reqPath);
+    const resolved = resolveToModule(absPath);
     if (resolved !== null) {
-      const ps = getProcessState();
       const fd = ps.fdTable.openVirtualBinary(resolved.argv0);
       new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
       return ERRNO_SUCCESS;
     }
 
-    // Not a known virtual path; real path_open is T6/T7.
-    console.warn(`[wasi-fs-tauri] path_open: "${reqPath}" not a known virtual path — returning ERRNO_NOTSUP`);
+    const wantDir = (oflags & O_DIRECTORY) !== 0;
+    const wantCreate = (oflags & O_CREAT) !== 0;
+    const wantExcl = (oflags & O_EXCL) !== 0;
+    const wantTrunc = (oflags & O_TRUNC) !== 0;
+
+    // MemFS-backed: /tmp and its subtree.
+    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+      const memfs = ps.fdTable.memfsRoot;
+      const existing = memfs.resolve(absPath);
+
+      if (wantDir) {
+        // Opening a directory fd for readdir.
+        if (existing === undefined) {
+          if (wantCreate) {
+            try {
+              memfs.create(absPath, "dir");
+            } catch (e) {
+              const msg = String(e);
+              if (msg.includes("already exists")) return ERRNO_EXIST;
+              return ERRNO_INVAL;
+            }
+          } else {
+            return ERRNO_NOENT;
+          }
+        } else if (existing.kind !== "dir") {
+          return ERRNO_NOTDIR;
+        }
+        // Allocate a preopen-dir-style fd for this directory.
+        const fd = ps.fdTable["_nextFd"]++;
+        ps.fdTable["_table"].set(fd, { kind: "preopen-dir", vpath: absPath });
+        new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
+        return ERRNO_SUCCESS;
+      }
+
+      // Regular file open.
+      if (existing === undefined) {
+        if (!wantCreate) return ERRNO_NOENT;
+        // mkdir -p parents, create empty file.
+        try {
+          memfs.create(absPath, "file");
+        } catch (e) {
+          const msg = String(e);
+          if (msg.includes("already exists")) return ERRNO_EXIST;
+          return ERRNO_INVAL;
+        }
+      } else {
+        if (wantCreate && wantExcl) return ERRNO_EXIST;
+        if (existing.kind === "dir") return ERRNO_ISDIR;
+      }
+
+      // Re-resolve to get the node after possible creation.
+      const node = memfs.resolve(absPath);
+      if (!node || node.kind !== "file") return ERRNO_NOENT;
+
+      if (wantTrunc) {
+        node.contents = new Uint8Array(0);
+        node.mtimeMs = Date.now();
+      }
+
+      const fd = ps.fdTable["_nextFd"]++;
+      ps.fdTable["_table"].set(fd, { kind: "memfs-file", node, offset: 0 });
+      new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
+      return ERRNO_SUCCESS;
+    }
+
+    // /work/... paths → work-file fd (T7 for actual I/O).
+    if (absPath === "/work" || absPath.startsWith("/work/")) {
+      const fd = ps.fdTable.open(absPath, oflags);
+      new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
+      return ERRNO_SUCCESS;
+    }
+
+    // Unrecognized path.
+    console.warn(`[wasi-fs-tauri] path_open: "${absPath}" — no handler, returning ERRNO_NOTSUP`);
     return ERRNO_NOTSUP;
   }
 
   // ---- fd_close: close a file descriptor ------------------------------
   //
-  // T5 minimal implementation: closes virtual-binary fds from the process
-  // fd table. For all other fds, returns ERRNO_NOTSUP until T6.
+  // T6: closes any fd that exists in the process fd table.
+  // System fds (stdin/stdout/stderr/preopen-dir for the initial 6) succeed
+  // silently — wash's cleanup loops call fd_close on them and we must not
+  // fail. Dynamically-opened fds (memfs-file, work-file, virtual-binary,
+  // dynamic preopen-dir) are removed from the table.
   async function fd_close(fd: number): Promise<number> {
     const ps = getProcessState();
     const entry = ps.fdTable.getEntry(fd);
-    if (entry !== undefined && entry.kind === "virtual-binary") {
+    if (entry === undefined) {
+      console.warn(`[wasi-fs-tauri] fd_close: fd ${fd} not in fd table — returning ERRNO_BADF`);
+      return ERRNO_BADF;
+    }
+    // For non-initial fds (fd >= 6), remove from table.
+    if (fd >= 6) {
       ps.fdTable.close(fd);
-      return ERRNO_SUCCESS;
     }
-    // Also close memfs-file and work-file fds (allocated via open()).
-    if (entry !== undefined && (entry.kind === "memfs-file" || entry.kind === "work-file")) {
-      ps.fdTable.close(fd);
-      return ERRNO_SUCCESS;
-    }
-    // For system fds (stdin/stdout/stderr/preopen-dir) we can silently succeed
-    // rather than breaking wash's fd cleanup loops.
-    if (entry !== undefined) {
-      return ERRNO_SUCCESS;
-    }
-    console.warn(`[wasi-fs-tauri] fd_close: fd ${fd} not in fd table — returning ERRNO_BADF`);
-    return ERRNO_BADF;
+    // Initial fds (0-5): succeed silently — closing them is a no-op.
+    return ERRNO_SUCCESS;
   }
 
   // ---- fd_filestat_get: stat a file descriptor -----------------------
   //
-  // T5 minimal implementation: returns a plausible stat for virtual-binary
-  // fds so wash can confirm the executable "exists" and proceed to spawn.
-  // For all other fds, returns ERRNO_NOTSUP until T6.
-  //
-  // wasi_filestat layout (64 bytes):
-  //   offset  0: dev       u64
-  //   offset  8: ino       u64
-  //   offset 16: filetype  u8  (4 = regular file)
-  //   offset 17: padding   u8[7]
-  //   offset 24: nlink     u64
-  //   offset 32: size      u64  (0 — we have no real size)
-  //   offset 40: atim      u64
-  //   offset 48: mtim      u64
-  //   offset 56: ctim      u64
+  // T6: handles all known fd kinds.
+  //   virtual-binary  → regular file, size 0
+  //   memfs-file      → regular file, real size and mtime
+  //   preopen-dir     → directory, size 0
+  //   stdin/pipe      → regular file, size 0
+  //   stdout/stderr   → regular file, size 0
+  //   work-file       → regular file, size 0 (T7 for real stat)
   async function fd_filestat_get(fd: number, buf: number): Promise<number> {
     const ps = getProcessState();
     const entry = ps.fdTable.getEntry(fd);
-    if (entry !== undefined && entry.kind === "virtual-binary") {
-      const mem = getMemory();
-      const view = new DataView(mem.buffer);
-      // Zero the 64-byte stat struct first.
-      new Uint8Array(mem.buffer, buf, 64).fill(0);
-      // filetype = 4 (regular file)
-      view.setUint8(buf + 16, 4);
-      // nlink = 1
-      view.setBigUint64(buf + 24, 1n, true);
+    if (entry === undefined) {
+      console.warn(`[wasi-fs-tauri] fd_filestat_get: fd ${fd} not in table — ERRNO_BADF`);
+      return ERRNO_BADF;
+    }
+    const mem = getMemory();
+    const view = new DataView(mem.buffer);
+
+    switch (entry.kind) {
+      case "memfs-file":
+        writeFilestat(view, buf, {
+          filetype: FILETYPE_REGULAR_FILE,
+          size: BigInt(entry.node.contents.length),
+          mtimeMs: entry.node.mtimeMs,
+        });
+        return ERRNO_SUCCESS;
+
+      case "preopen-dir":
+        writeFilestat(view, buf, { filetype: FILETYPE_DIRECTORY });
+        return ERRNO_SUCCESS;
+
+      case "virtual-binary":
+      case "stdin":
+      case "stdout":
+      case "stderr":
+      case "pipe":
+        writeFilestat(view, buf, { filetype: FILETYPE_REGULAR_FILE });
+        return ERRNO_SUCCESS;
+
+      case "work-file":
+        // T7 will do a real stat. Return 0-size for now so callers don't error.
+        writeFilestat(view, buf, { filetype: FILETYPE_REGULAR_FILE });
+        return ERRNO_SUCCESS;
+    }
+  }
+
+  // ---- fd_seek: adjust seek position on a file descriptor -----------
+  //
+  // T6: routes via FdTable.seek() which handles SEEK_SET/CUR/END for
+  // memfs-file and work-file fds, returns ERRNO_SPIPE for streams.
+  async function fd_seek(
+    fd: number,
+    offset: bigint,
+    whence: number,
+    newOffsetPtr: number,
+  ): Promise<number> {
+    const view = getMemView();
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
+    if (entry === undefined) {
+      view.setBigUint64(newOffsetPtr, 0n, true);
+      return ERRNO_BADF;
+    }
+
+    // Stream fds (stdin/stdout/stderr/pipe): return SPIPE per WASI spec.
+    if (
+      entry.kind === "stdin" ||
+      entry.kind === "stdout" ||
+      entry.kind === "stderr" ||
+      entry.kind === "pipe"
+    ) {
+      view.setBigUint64(newOffsetPtr, 0n, true);
+      return ERRNO_SPIPE;
+    }
+
+    // preopen-dir: can't seek on a directory.
+    if (entry.kind === "preopen-dir") {
+      view.setBigUint64(newOffsetPtr, 0n, true);
+      return ERRNO_ISDIR;
+    }
+
+    // virtual-binary: not seekable.
+    if (entry.kind === "virtual-binary") {
+      view.setBigUint64(newOffsetPtr, 0n, true);
+      return ERRNO_SPIPE;
+    }
+
+    // memfs-file or work-file.
+    try {
+      const newOffset = ps.fdTable.seek(fd, Number(offset), whence);
+      if (newOffset === ERRNO_SPIPE) {
+        view.setBigUint64(newOffsetPtr, 0n, true);
+        return ERRNO_SPIPE;
+      }
+      view.setBigUint64(newOffsetPtr, BigInt(newOffset), true);
+      return ERRNO_SUCCESS;
+    } catch (e) {
+      console.warn(`[wasi-fs-tauri] fd_seek: ${String(e)}`);
+      view.setBigUint64(newOffsetPtr, 0n, true);
+      return ERRNO_INVAL;
+    }
+  }
+
+  // ---- fd_readdir: iterate directory entries -------------------------
+  //
+  // T6: for MemFS preopen-dir fds, writes WASI dirent entries into bufPtr.
+  // work-dir fds return ERRNO_NOTSUP (T7).
+  //
+  // WASI dirent layout (per entry):
+  //   offset  0: d_next    u64 (cookie for next entry = current index + 1)
+  //   offset  8: d_ino     u64 (inode number)
+  //   offset 16: d_namlen  u32 (byte length of name)
+  //   offset 20: d_type    u8  (3=dir, 4=file)
+  //   offset 21: padding   u8[3]
+  //   — followed by name bytes (d_namlen bytes, NOT null-terminated)
+  //
+  // cookie = 0 means start from the beginning.
+  async function fd_readdir(
+    fd: number,
+    bufPtr: number,
+    bufLen: number,
+    cookie: bigint,
+    nbufusedPtr: number,
+  ): Promise<number> {
+    const view = getMemView();
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
+
+    if (entry === undefined) {
+      view.setUint32(nbufusedPtr, 0, true);
+      return ERRNO_BADF;
+    }
+
+    if (entry.kind !== "preopen-dir") {
+      view.setUint32(nbufusedPtr, 0, true);
+      return entry.kind === "memfs-file" || entry.kind === "work-file"
+        ? ERRNO_NOTDIR
+        : ERRNO_BADF;
+    }
+
+    // For /work preopen-dir, T7 handles the real listing.
+    if (entry.vpath === "/work" || entry.vpath.startsWith("/work/")) {
+      view.setUint32(nbufusedPtr, 0, true);
+      return ERRNO_NOTSUP;
+    }
+
+    // MemFS directory listing.
+    let entries: [string, import("./wasi-fs-memfs").MemFsEntry][];
+    try {
+      entries = ps.fdTable.memfsRoot.list(entry.vpath);
+    } catch {
+      // vpath doesn't exist in MemFS (e.g., fresh /tmp with no children).
+      view.setUint32(nbufusedPtr, 0, true);
+      return ERRNO_SUCCESS; // empty listing — not an error
+    }
+
+    const mem = getMemBytes();
+    const startIndex = Number(cookie);
+    let bufOff = 0;
+
+    for (let i = startIndex; i < entries.length; i++) {
+      const [name, child] = entries[i]!;
+      const nameBytes = new TextEncoder().encode(name);
+      const entrySize = 24 + nameBytes.length; // 24-byte header + name
+
+      if (bufOff + entrySize > bufLen) {
+        // Buffer full — caller should call again with updated cookie.
+        break;
+      }
+
+      const base = bufPtr + bufOff;
+      // d_next (cookie for next entry)
+      view.setBigUint64(base + 0, BigInt(i + 1), true);
+      // d_ino (simple: use index + 1)
+      view.setBigUint64(base + 8, BigInt(i + 1), true);
+      // d_namlen
+      view.setUint32(base + 16, nameBytes.length, true);
+      // d_type
+      view.setUint8(base + 20, child.kind === "dir" ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
+      // padding
+      view.setUint8(base + 21, 0);
+      view.setUint8(base + 22, 0);
+      view.setUint8(base + 23, 0);
+      // name bytes
+      mem.set(nameBytes, base + 24);
+
+      bufOff += entrySize;
+    }
+
+    view.setUint32(nbufusedPtr, bufOff, true);
+    return ERRNO_SUCCESS;
+  }
+
+  // ---- path_create_directory: mkdir on MemFS -------------------------
+  //
+  // T6: creates a directory under /tmp. /work returns ERRNO_NOTSUP (T7).
+  async function path_create_directory(
+    dirfd: number,
+    pathPtr: number,
+    pathLen: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const relPath = new TextDecoder().decode(pathBytes);
+
+    const ps = getProcessState();
+    const dirEntry = ps.fdTable.getEntry(dirfd);
+    if (dirEntry === undefined) return ERRNO_BADF;
+
+    let base: string;
+    if (dirEntry.kind === "preopen-dir") {
+      base = dirEntry.vpath;
+    } else {
+      base = ps.cwd;
+    }
+
+    let absPath: string;
+    try {
+      absPath = normalizePath(base, relPath);
+    } catch {
+      return ERRNO_INVAL;
+    }
+
+    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+      const existing = ps.fdTable.memfsRoot.resolve(absPath);
+      if (existing !== undefined) return ERRNO_EXIST;
+      try {
+        ps.fdTable.memfsRoot.create(absPath, "dir");
+      } catch {
+        return ERRNO_INVAL;
+      }
       return ERRNO_SUCCESS;
     }
-    console.warn(`[wasi-fs-tauri] fd_filestat_get: fd ${fd} — returning ERRNO_NOTSUP`);
+
+    if (absPath === "/work" || absPath.startsWith("/work/")) {
+      return ERRNO_NOTSUP; // T7
+    }
+
     return ERRNO_NOTSUP;
+  }
+
+  // ---- path_filestat_get: stat a path --------------------------------
+  //
+  // T6: resolve path and return stat. Only MemFS paths supported; /work is T7.
+  async function path_filestat_get(
+    dirfd: number,
+    _dirflags: number,
+    pathPtr: number,
+    pathLen: number,
+    filestatPtr: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const relPath = new TextDecoder().decode(pathBytes);
+
+    const ps = getProcessState();
+    const dirEntry = ps.fdTable.getEntry(dirfd);
+    if (dirEntry === undefined) return ERRNO_BADF;
+
+    let base: string;
+    if (dirEntry.kind === "preopen-dir") {
+      base = dirEntry.vpath;
+    } else {
+      base = ps.cwd;
+    }
+
+    let absPath: string;
+    try {
+      absPath = normalizePath(base, relPath);
+    } catch {
+      return ERRNO_INVAL;
+    }
+
+    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+      const node = ps.fdTable.memfsRoot.resolve(absPath);
+      if (node === undefined) return ERRNO_NOENT;
+
+      const view = new DataView(mem.buffer);
+      if (node.kind === "file") {
+        writeFilestat(view, filestatPtr, {
+          filetype: FILETYPE_REGULAR_FILE,
+          size: BigInt(node.contents.length),
+          mtimeMs: node.mtimeMs,
+        });
+      } else {
+        writeFilestat(view, filestatPtr, {
+          filetype: FILETYPE_DIRECTORY,
+          mtimeMs: node.mtimeMs,
+        });
+      }
+      return ERRNO_SUCCESS;
+    }
+
+    if (absPath === "/work" || absPath.startsWith("/work/")) {
+      return ERRNO_NOTSUP; // T7
+    }
+
+    return ERRNO_NOENT;
+  }
+
+  // ---- path_unlink_file: remove a file from MemFS --------------------
+  //
+  // T6: only handles /tmp paths. /work is T7.
+  async function path_unlink_file(
+    dirfd: number,
+    pathPtr: number,
+    pathLen: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const relPath = new TextDecoder().decode(pathBytes);
+
+    const ps = getProcessState();
+    const dirEntry = ps.fdTable.getEntry(dirfd);
+    if (dirEntry === undefined) return ERRNO_BADF;
+
+    const base = dirEntry.kind === "preopen-dir" ? dirEntry.vpath : ps.cwd;
+    let absPath: string;
+    try {
+      absPath = normalizePath(base, relPath);
+    } catch {
+      return ERRNO_INVAL;
+    }
+
+    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+      const node = ps.fdTable.memfsRoot.resolve(absPath);
+      if (node === undefined) return ERRNO_NOENT;
+      if (node.kind === "dir") return ERRNO_ISDIR;
+      try {
+        ps.fdTable.memfsRoot.remove(absPath);
+      } catch (e) {
+        console.warn(`[wasi-fs-tauri] path_unlink_file: ${String(e)}`);
+        return ERRNO_PERM;
+      }
+      return ERRNO_SUCCESS;
+    }
+
+    if (absPath === "/work" || absPath.startsWith("/work/")) {
+      return ERRNO_NOTSUP; // T7
+    }
+
+    return ERRNO_NOENT;
+  }
+
+  // ---- path_remove_directory: remove an empty directory from MemFS --
+  //
+  // T6: only handles /tmp paths. /work is T7.
+  async function path_remove_directory(
+    dirfd: number,
+    pathPtr: number,
+    pathLen: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const relPath = new TextDecoder().decode(pathBytes);
+
+    const ps = getProcessState();
+    const dirEntry = ps.fdTable.getEntry(dirfd);
+    if (dirEntry === undefined) return ERRNO_BADF;
+
+    const base = dirEntry.kind === "preopen-dir" ? dirEntry.vpath : ps.cwd;
+    let absPath: string;
+    try {
+      absPath = normalizePath(base, relPath);
+    } catch {
+      return ERRNO_INVAL;
+    }
+
+    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+      const node = ps.fdTable.memfsRoot.resolve(absPath);
+      if (node === undefined) return ERRNO_NOENT;
+      if (node.kind !== "dir") return ERRNO_NOTDIR;
+      if (node.children.size > 0) return ERRNO_NOTEMPTY;
+      try {
+        ps.fdTable.memfsRoot.remove(absPath);
+      } catch (e) {
+        console.warn(`[wasi-fs-tauri] path_remove_directory: ${String(e)}`);
+        return ERRNO_PERM;
+      }
+      return ERRNO_SUCCESS;
+    }
+
+    if (absPath === "/work" || absPath.startsWith("/work/")) {
+      return ERRNO_NOTSUP; // T7
+    }
+
+    return ERRNO_NOENT;
   }
 
   const imports: TauriFsImportsWithControl = {
@@ -535,31 +1128,29 @@ export function buildTauriFsImports(
     fd_write,
     poll_oneoff,
 
-    // The remaining ~17 syscalls: stub with ERRNO_NOTSUP + warning.
-    // T5 implements path_open, fd_close, and fd_filestat_get minimally for
-    // virtual coreutils binary paths. T6/T7 will implement full file I/O.
+    // Stubs that remain ERRNO_NOTSUP (not needed for MemFS tier, deferred or T7).
     fd_pread: notImplemented("fd_pread"),
     fd_pwrite: notImplemented("fd_pwrite"),
     path_open,
     fd_close,
-    fd_seek: notImplemented("fd_seek"),
+    fd_seek,
     fd_tell: notImplemented("fd_tell"),
     fd_sync: notImplemented("fd_sync"),
     fd_datasync: notImplemented("fd_datasync"),
     fd_filestat_get,
     fd_filestat_set_size: notImplemented("fd_filestat_set_size"),
     fd_filestat_set_times: notImplemented("fd_filestat_set_times"),
-    path_filestat_get: notImplemented("path_filestat_get"),
+    path_filestat_get,
     path_filestat_set_times: notImplemented("path_filestat_set_times"),
-    path_create_directory: notImplemented("path_create_directory"),
-    path_remove_directory: notImplemented("path_remove_directory"),
-    path_unlink_file: notImplemented("path_unlink_file"),
+    path_create_directory,
+    path_remove_directory,
+    path_unlink_file,
     path_rename: notImplemented("path_rename"),
     path_link: notImplemented("path_link"),
     path_readlink,
     fd_allocate: notImplemented("fd_allocate"),
     fd_fdstat_set_flags: notImplemented("fd_fdstat_set_flags"),
-    fd_readdir: notImplemented("fd_readdir"),
+    fd_readdir,
   };
 
   return imports;
@@ -609,6 +1200,18 @@ export function buildTauriFsImports(
 export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
   "poll_oneoff",
   "path_readlink",
+  // T6: MemFS-tier syscalls — wired so JSPI can bridge async dispatch.
+  "path_open",
+  "fd_close",
+  "fd_read",
+  "fd_write",
+  "fd_seek",
+  "fd_readdir",
+  "path_create_directory",
+  "fd_filestat_get",
+  "path_filestat_get",
+  "path_unlink_file",
+  "path_remove_directory",
 ] as const;
 
 export function wrapWithSuspending(

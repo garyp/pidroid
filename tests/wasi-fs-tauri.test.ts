@@ -12,7 +12,7 @@
 
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { buildTauriFsImports, wrapWithSuspending } from "../src/agent/wasi-fs-tauri";
-import { setProcessState, FdTable } from "../src/agent/wasi-process-table";
+import { setProcessState, FdTable, createInitialFdTable } from "../src/agent/wasi-process-table";
 import { handleExtendedSyscall } from "../src/agent/wasi-ext-syscalls";
 
 const ERRNO_NOTSUP = 58;
@@ -70,15 +70,21 @@ const EXPECTED_SYSCALL_KEYS: string[] = [
 // Keys that wrapWithSuspending includes in the JSPI overlay.
 // Phase 3b/T4b: poll_oneoff (replaces busy-spin with JSPI-suspended setTimeout).
 // Phase 3c/T1: path_readlink (extended syscall dispatcher via "!" sentinel).
-//
-// path_open, fd_close, fd_filestat_get are intentionally NOT in WIRED_SYSCALLS.
-// The shim's synchronous path_open is used for the "/" coreutils-root preopen
-// (built in entry.ts); our path_readlink JSPI overlay handles wasi_ext_spawn
-// dispatch. Adding path_open to WIRED_SYSCALLS would override the shim's sync
-// MemFS/preopen routing for /tmp paths — which would break file I/O.
+// Phase 3c/T6: MemFS-tier syscalls added to WIRED_SYSCALLS so JSPI can bridge them.
 const EXPECTED_WRAPPED_KEYS: string[] = [
   "poll_oneoff",
   "path_readlink",
+  "path_open",
+  "fd_close",
+  "fd_read",
+  "fd_write",
+  "fd_seek",
+  "fd_readdir",
+  "path_create_directory",
+  "fd_filestat_get",
+  "path_filestat_get",
+  "path_unlink_file",
+  "path_remove_directory",
 ];
 
 describe("buildTauriFsImports", () => {
@@ -111,30 +117,24 @@ describe("buildTauriFsImports", () => {
     const imports = buildTauriFsImports();
     imports.setMemory(fakeMemory());
 
+    // These are the syscalls that remain as notImplemented() stubs returning ERRNO_NOTSUP.
+    // T6 implemented: path_open, fd_close, fd_read, fd_write, fd_seek, fd_readdir,
+    //   path_create_directory, fd_filestat_get, path_filestat_get, path_unlink_file,
+    //   path_remove_directory.
+    // Still stubs: the ones below.
     const stubKeys: Array<keyof typeof imports> = [
-      // poll_oneoff, path_readlink, path_open, fd_close, fd_filestat_get are NOT in
-      // this list — they have real implementations:
-      //   poll_oneoff: async sleep (T4b)
-      //   path_readlink: ext syscall dispatcher (T1)
-      //   path_open, fd_close, fd_filestat_get: virtual coreutils binary support (T5)
       "fd_pread",
       "fd_pwrite",
-      "fd_seek",
       "fd_tell",
       "fd_sync",
       "fd_datasync",
       "fd_filestat_set_size",
       "fd_filestat_set_times",
-      "path_filestat_get",
       "path_filestat_set_times",
-      "path_create_directory",
-      "path_remove_directory",
-      "path_unlink_file",
       "path_rename",
       "path_link",
       "fd_allocate",
       "fd_fdstat_set_flags",
-      "fd_readdir",
     ];
 
     for (const key of stubKeys) {
@@ -148,6 +148,15 @@ describe("buildTauriFsImports", () => {
     const imports = buildTauriFsImports();
     const mem = fakeMemory();
     imports.setMemory(mem);
+
+    // T6: fd_write now routes through ProcessState/FdTable — must be initialized.
+    const stdoutSink = vi.fn();
+    setProcessState({
+      pid: 1,
+      cwd: "/work",
+      env: new Map(),
+      fdTable: createInitialFdTable({ stdoutPostMessage: stdoutSink, stderrPostMessage: vi.fn() }),
+    });
 
     const view = new DataView(mem.buffer);
     const bytes = new Uint8Array(mem.buffer);
@@ -164,22 +173,30 @@ describe("buildTauriFsImports", () => {
     const ret = await imports.fd_write(1, 0, 1, 32);
     expect(ret).toBe(ERRNO_SUCCESS);
     expect(view.getUint32(32, true)).toBe(5); // nwritten = 5
+    expect(stdoutSink).toHaveBeenCalledOnce();
   });
 
-  it("fd_write to non-stdin/stdout fd: returns ERRNO_BADF", async () => {
+  it("fd_write to an unknown fd (not in table): returns ERRNO_BADF", async () => {
     const imports = buildTauriFsImports();
     const mem = fakeMemory();
     imports.setMemory(mem);
 
+    // T6: fd_write routes through ProcessState — must be initialized.
+    // Use an fd number that is NOT in the initial table (fd 99).
+    setProcessState({
+      pid: 1,
+      cwd: "/work",
+      env: new Map(),
+      fdTable: createInitialFdTable({ stdoutPostMessage: vi.fn(), stderrPostMessage: vi.fn() }),
+    });
+
     const view = new DataView(mem.buffer);
     const bytes = new Uint8Array(mem.buffer);
-
-    // Write "x" at offset 100.
     bytes[100] = 120; // "x"
     view.setUint32(0, 100, true); // buf pointer
     view.setUint32(4, 1, true);   // buf_len
 
-    const ret = await imports.fd_write(5, 0, 1, 32); // fd=5 is a /work fd
+    const ret = await imports.fd_write(99, 0, 1, 32); // fd=99 not in table
     expect(ret).toBe(ERRNO_BADF);
   });
 
@@ -188,18 +205,34 @@ describe("buildTauriFsImports", () => {
     const mem = fakeMemory();
     imports.setMemory(mem);
 
+    // T6: fd_read now routes through ProcessState/FdTable — must be initialized.
+    setProcessState({
+      pid: 1,
+      cwd: "/work",
+      env: new Map(),
+      fdTable: createInitialFdTable({ stdoutPostMessage: vi.fn(), stderrPostMessage: vi.fn() }),
+    });
+
     const view = new DataView(mem.buffer);
     const ret = await imports.fd_read(0, 0, 1, 16);
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(view.getUint32(16, true)).toBe(0); // nread = 0 (EOF)
+    expect(view.getUint32(16, true)).toBe(0); // nread = 0 (EOF — stdin empty)
   });
 
-  it("fd_read from non-stdin fd: returns ERRNO_BADF", async () => {
+  it("fd_read from an unknown fd (not in table): returns ERRNO_BADF", async () => {
     const imports = buildTauriFsImports();
     const mem = fakeMemory();
     imports.setMemory(mem);
 
-    const ret = await imports.fd_read(5, 0, 1, 16);
+    // T6: fd_read routes through ProcessState — must be initialized.
+    setProcessState({
+      pid: 1,
+      cwd: "/work",
+      env: new Map(),
+      fdTable: createInitialFdTable({ stdoutPostMessage: vi.fn(), stderrPostMessage: vi.fn() }),
+    });
+
+    const ret = await imports.fd_read(99, 0, 1, 16); // fd=99 not in table
     expect(ret).toBe(ERRNO_BADF);
   });
 
@@ -324,15 +357,11 @@ describe("wrapWithSuspending", () => {
     }
 
     // Only WIRED_SYSCALLS are overlaid. All other syscalls go to the shim.
-    expect(result).not.toHaveProperty("fd_read");
-    expect(result).not.toHaveProperty("fd_write");
-    expect(result).not.toHaveProperty("fd_seek");
-    // path_open/fd_close/fd_filestat_get have real async implementations in
-    // wasi-fs-tauri.ts but are NOT in WIRED_SYSCALLS — the shim's synchronous
-    // path_open handles the "/" coreutils-root preopen (T5 approach).
-    expect(result).not.toHaveProperty("path_open");
-    expect(result).not.toHaveProperty("fd_close");
-    expect(result).not.toHaveProperty("fd_filestat_get");
+    // Remaining stubs (fd_pread, fd_pwrite, etc.) are NOT in WIRED_SYSCALLS.
+    expect(result).not.toHaveProperty("fd_pread");
+    expect(result).not.toHaveProperty("fd_pwrite");
+    expect(result).not.toHaveProperty("fd_tell");
+    expect(result).not.toHaveProperty("fd_sync");
 
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");
