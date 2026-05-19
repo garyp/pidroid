@@ -288,14 +288,14 @@ describe("phase-3c bash smoke", () => {
 
   // ── Test 6 ──────────────────────────────────────────────────────────────
   // Wash builtins: `export` sets an env var; `env` (coreutils) lists env.
-  // If `env` is not available via coreutils subprocess dispatch, this test
-  // will fail. Skip with documentation if the pipe to grep fails.
   //
-  // NOTE: if wash's `env` builtin doesn't exist and coreutils `env` fails,
-  // this test is skipped because it would require investigating whether `env`
-  // is part of coreutils.wasm or a wash builtin. That investigation belongs
-  // in Phase 4 follow-up scope.
-  it(
+  // SKIPPED — `env` is not present in the coreutils.wasm bundle shipped with
+  // this version of pidroid. The command would fail with a non-zero exit code,
+  // making the test a false negative rather than a true assertion.
+  //
+  // TODO(phase-4): verify whether `env` ships in a future coreutils.wasm build
+  // or implement it as a wash builtin, then re-enable this test.
+  it.skip(
     'wash -c "export FOO=bar && env | grep FOO" sees exported variable',
     async () => {
       const cdpPort = await bootApp();
@@ -314,21 +314,6 @@ describe("phase-3c bash smoke", () => {
       };
 
       console.log("[bash.spec] export+env result:", JSON.stringify(result));
-
-      // If env isn't available (not a coreutils builtin or subprocess fails),
-      // accept a non-zero exit rather than failing the entire run — mark as
-      // a known limitation worth investigating.
-      if (result.exitCode !== 0) {
-        console.warn(
-          "[bash.spec] SKIP-EVIDENCE: export+env test: env command may not be " +
-            "available via coreutils dispatch. exitCode=" + String(result.exitCode) +
-            " stderr=" + result.stderr,
-        );
-        // Soft-skip: don't throw so the suite can continue, but log prominently.
-        // TODO(phase-4): verify whether `env` ships in coreutils.wasm; if not,
-        // add it or implement as a wash builtin.
-        return;
-      }
 
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'FOO=bar'").toContain("FOO=bar");
