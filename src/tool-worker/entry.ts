@@ -13,7 +13,7 @@
 // ERRNO_BADF since no real file Fd is registered — acceptable because
 // BashToolEnv already gates on `degraded` in the happy path).
 
-import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, PreopenDirectory } from "@bjorn3/browser_wasi_shim";
+import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDirectory, Inode } from "@bjorn3/browser_wasi_shim";
 import type { ToolRunRequest, ToolWorkerMessage } from "../agent/tool-pool-protocol";
 import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri";
 import { setProcessState, createInitialFdTable } from "../agent/wasi-process-table";
@@ -21,6 +21,7 @@ import { setProcessState, createInitialFdTable } from "../agent/wasi-process-tab
 // so they are present before wash makes its first path_readlink extended call.
 import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "../agent/wasi-ext-syscalls-impl";
 import { spawnChildWorkerFromToolWorker, toolWorkerInvoke } from "./spawn-proxy";
+import { COREUTILS_COMMANDS } from "../agent/coreutils-dispatch";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 
@@ -250,9 +251,14 @@ export async function runModule(
 
 /**
  * Build the preopen Fd entries from the preopens map.
- * "memfs" preopens get an empty in-memory Directory.
+ * "memfs" preopens get an empty MemFS Directory.
  * "tauri" preopens get an empty Directory stub — actual I/O is intercepted at
  * the syscall level by the JSPI-wrapped Tauri imports in wasi-fs-tauri.ts.
+ *
+ * A virtual "/" root preopen is always prepended as the first entry. This lets
+ * wash locate executables via the shim's synchronous path_open (e.g.
+ * path_open(fd_root, "usr/bin/echo")) before calling wasi_ext_spawn. Each
+ * coreutils command appears as an empty File under usr/bin/<cmd> and bin/<cmd>.
  *
  * TODO(phase-3b/T5): create a real Tauri-backed Fd class for "tauri" preopens
  * that routes path_open/fd_read/fd_write through fs_bridge.
@@ -260,7 +266,42 @@ export async function runModule(
 function buildPreopens(
   preopens: Readonly<Record<string, "memfs" | "tauri">>,
 ): PreopenDirectory[] {
-  return Object.entries(preopens).map(
+  const userPreopens = Object.entries(preopens).map(
     ([name, _kind]) => new PreopenDirectory(name, new Map()),
   );
+  return [buildCoreutilsRootPreopen(), ...userPreopens];
+}
+
+/**
+ * Build a PreopenDirectory for "/" containing virtual empty File entries for
+ * every coreutils command under usr/bin/<cmd> and bin/<cmd>.
+ *
+ * The files have zero-length data — their only purpose is to satisfy
+ * wash's path_open→fd_filestat_get→fd_close sequence that verifies the
+ * executable "exists" before wash calls wasi_ext_spawn. The actual command
+ * execution happens in the spawn extended syscall handler (wasi-ext-syscalls-impl.ts).
+ */
+function buildCoreutilsRootPreopen(): PreopenDirectory {
+  // Build the leaf File inodes (zero-length stubs). Each coreutils command
+  // gets its own File instance to avoid shared inode contention.
+  function makeBinEntries(): Map<string, File> {
+    const m = new Map<string, File>();
+    for (const cmd of COREUTILS_COMMANDS) {
+      m.set(cmd, new File(new Uint8Array(0)));
+    }
+    return m;
+  }
+
+  // bin/ directory: /bin/<cmd>
+  const binDir = new Directory(makeBinEntries() as Map<string, Inode>);
+  // usr/bin/ directory: /usr/bin/<cmd>
+  const usrBinDir = new Directory(makeBinEntries() as Map<string, Inode>);
+  const usrDir = new Directory(new Map<string, Inode>([["bin", usrBinDir]]));
+
+  const rootContents = new Map<string, Inode>([
+    ["bin", binDir],
+    ["usr", usrDir],
+  ]);
+
+  return new PreopenDirectory("/", rootContents);
 }
