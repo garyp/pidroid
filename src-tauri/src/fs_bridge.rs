@@ -218,21 +218,27 @@ pub async fn fs_copy_in(
 ///
 /// Only names on the allowlist (`models.json`) are served; anything else is
 /// rejected to prevent directory traversal or unintended file exposure.
+///
+/// # Platform portability
+///
+/// `BaseDirectory::Resource` resolves to a real filesystem path on desktop but
+/// returns an `asset://localhost/…` URL on Android (where resources live inside
+/// the APK). We use `include_bytes!` to embed the resource at compile time so
+/// the same code works on all platforms without JNI or additional dependencies.
 #[tauri::command]
-pub async fn read_resource(app: AppHandle, name: String) -> Result<String, String> {
+pub async fn read_resource(_app: AppHandle, name: String) -> Result<String, String> {
     const ALLOWED: &[&str] = &["models.json"];
     if !ALLOWED.contains(&name.as_str()) {
         return Err(format!("read_resource: name not allowlisted: {name}"));
     }
-    let resource_path = app
-        .path()
-        .resolve(
-            &format!("resources/{name}"),
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| format!("read_resource: cannot resolve resource path for {name}: {e}"))?;
-    std::fs::read_to_string(&resource_path)
-        .map_err(|e| format!("read_resource: failed to read {name} from {}: {e}", resource_path.display()))
+    match name.as_str() {
+        "models.json" => {
+            let bytes = include_bytes!("../resources/models.json");
+            String::from_utf8(bytes.to_vec())
+                .map_err(|e| format!("read_resource: models.json is not valid UTF-8: {e}"))
+        }
+        other => Err(format!("read_resource: {other} is not bundled yet")),
+    }
 }
 
 #[cfg(test)]

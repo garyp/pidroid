@@ -28,7 +28,10 @@ export class BashToolEnv {
     }
     for (const name of names) {
       try {
-        const bytes = await this.invoke("asset_serving", { name });
+        // Tauri IPC serialises Vec<u8> as a JSON number array; ensure we have
+        // a typed buffer before passing to WebAssembly.compile.
+        const raw = await this.invoke("asset_serving", { name });
+        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as number[]);
         const module = await WebAssembly.compile(bytes);
         this.modules.set(name, module);
       } catch (err) {
