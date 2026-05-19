@@ -287,15 +287,13 @@ describe("phase-3c bash smoke", () => {
   );
 
   // ── Test 6 ──────────────────────────────────────────────────────────────
-  // Wash builtins: `export` sets an env var; `env` (coreutils) lists env.
+  // Wash builtins: `export` sets an env var; `env` lists env vars.
   //
-  // SKIPPED — `env` is not present in the coreutils.wasm bundle shipped with
-  // this version of pidroid. The command would fail with a non-zero exit code,
-  // making the test a false negative rather than a true assertion.
-  //
-  // TODO(phase-4): verify whether `env` ships in a future coreutils.wasm build
-  // or implement it as a wash builtin, then re-enable this test.
-  it.skip(
+  // `env` is implemented as a spawn pseudo-builtin in wasi-ext-syscalls-impl.ts
+  // (Phase 3c deferred item 1). When wash calls wasi_ext_spawn with
+  // path=/usr/bin/env the handler reads the current process env and writes
+  // KEY=VALUE lines to stdout, then exits 0 — no coreutils.wasm needed.
+  it(
     'wash -c "export FOO=bar && env | grep FOO" sees exported variable',
     async () => {
       const cdpPort = await bootApp();

@@ -142,11 +142,11 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 >
 > **Phase 3c-followup (✅ Done — 2026-05-19):** Pipe MemFS sharing (`echo hello | cat` works on Android — commit `b97a12b`) and append redirect lazy-load (`echo line >> file` works) shipped. Tests 8 and 10 of `bash.spec.ts` un-skipped.
 >
-> **Remaining deferred items:**
-> - **`env` not in coreutils** — `coreutils.wasm` does not include `env`; `export FOO=bar && env | grep FOO` soft-skips. Fix: implement as a wash builtin or source an `env` binary.
+> **Remaining deferred items (Phase 3c-followup-2, 2026-05-19):**
+> - **`env` builtin** — ✅ CLOSED. Implemented as a spawn pseudo-builtin in `wasi-ext-syscalls-impl.ts`: when wash calls `wasi_ext_spawn` with path `/usr/bin/env` (or `/bin/env`), the handler reads `processState.env`, formats as `KEY=VALUE\n` lines, writes to fd 1, and exits 0 — no `coreutils.wasm` needed. `bash.spec.ts` Test 6 un-skipped.
 > - **Concurrent pipes** — wash uses sequential file-based pipes. Real concurrent pipes require a different child-process protocol. Out of scope.
-> - **Permission gate not wired to WASI fs path** — `permission-gate` fires at the agent tool layer. WASI syscalls bypass it; the actual security boundary is Rust (`fs_bridge` + `approval_policy`). Wiring JS-level checks into the WASI syscall layer is defense-in-depth, deferred.
-> - **MessagePort late-crash detection** — `worker.onerror` catches startup failures but not crashes after `entry.ts` evaluates. See TODO in `src/agent/worker-tauri-proxy.ts:109`.
+> - **Permission gate not wired to WASI fs path** — ✅ CLOSED (as documented-intentional). Rust is the actual security boundary: `fs_bridge::fs_write_file` calls `enforce_approval` before every write; `mapTauriError` maps `NeedsApproval:…` responses to `ERRNO_PERM`. Confirmed solid — see tests in `tests/wasi-fs-impl.test.ts` ("T8: path_open for /work dangerous path"). A JS-side check would be UX-only defence-in-depth and is intentionally deferred per the architecture spec. Comment added to `wasi-fs-tauri.ts` `path_open` handler.
+> - **MessagePort late-crash detection** — ✅ CLOSED. `spawnChildWorkerAndRespond` in `worker-tauri-host.ts` now keeps `childWorker.onerror` active after port transfer. Late crashes post `{ type: "crashed" }` through `port2` (→ arrives on `port1` which `spawnViaPort` holds), rejecting the pending run. Unit test added to `tests/worker-tauri-host.test.ts`. TODO in `worker-tauri-proxy.ts` updated.
 
 ---
 

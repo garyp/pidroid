@@ -371,6 +371,54 @@ registerExtSyscall("spawn", async (payload, ctx) => {
 
   console.log(`[wasi-ext] spawn: path=${path} args=${JSON.stringify(userArgs)} background=${background} n_redirects=${nRedirects}`);
 
+  // ── env pseudo-builtin ────────────────────────────────────────────────────
+  // `coreutils.wasm` does not include the `env` command.  Intercept it here
+  // BEFORE the resolveToModule step so `export FOO=bar && env` works as a
+  // wash sequence (wash calls wasi_ext_spawn with path=/usr/bin/env after the
+  // `export` builtin sets FOO in the process env).
+  //
+  // Behaviour: print each KEY=VALUE pair from the process env to fd 1, one per
+  // line, then exit 0 — identical to POSIX `env` with no arguments.
+  // If arguments are present they are ignored (we do not implement the
+  // `env VAR=val cmd` form; bash scripts rarely need it for the test case).
+  if (path === "/usr/bin/env" || path === "/bin/env" || path.endsWith("/env")) {
+    const childFdsEnv = ctx.processState.fdTable.clone();
+    if (nRedirects > 0 && redirectsPtr !== 0) {
+      applyRedirects(childFdsEnv, redirectsPtr, nRedirects, ctx.memory, ctx.processState.cwd);
+    }
+    // Build merged env (parent + extended_env from spawn call).
+    const mergedEnv = new Map(ctx.processState.env);
+    for (const [k, v] of Object.entries(extendedEnv)) {
+      mergedEnv.set(k, v);
+    }
+    // Format as KEY=VALUE\n lines.
+    const lines: string[] = [];
+    for (const [k, v] of mergedEnv) {
+      lines.push(`${k}=${v}`);
+    }
+    const envOutput = new TextEncoder().encode(lines.join("\n") + (lines.length > 0 ? "\n" : ""));
+    try {
+      childFdsEnv.write(1, envOutput);
+    } catch (err: unknown) {
+      console.warn(`[wasi-ext] env builtin: write to fd 1 failed: ${(err as Error).message}`);
+    }
+    // Flush any redirect-target work-file fds that captured the env output.
+    if (_invokeFn !== null) {
+      try {
+        await flushWorkFileFds(childFdsEnv, _invokeFn);
+      } catch (err: unknown) {
+        console.warn(`[wasi-ext] env builtin: flush failed: ${(err as Error).message}`);
+      }
+    }
+    const out = new ArrayBuffer(8);
+    const dv = new DataView(out);
+    dv.setInt32(0, 0, true); // exit_status = 0
+    dv.setInt32(4, 0, true); // child_pid = synthetic
+    ctx.writeOutput(new Uint8Array(out));
+    return ERRNO_SUCCESS;
+  }
+  // ─────────────────────────────────────────────────────────────────────────
+
   // Resolve path → WASM module.
   const resolved = resolveToModule(path);
   if (resolved === null) {

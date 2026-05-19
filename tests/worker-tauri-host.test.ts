@@ -200,7 +200,12 @@ describe("attachWorkerTauriHost — spawn_child_worker", () => {
     expect((response!.data as { error?: unknown }).error).toBeUndefined();
   });
 
-  it("sends child_worker_crashed when Worker.onerror fires during evaluation", async () => {
+  it("routes onerror after port transfer as { type: 'crashed' } on port2 (not child_worker_crashed proxy)", async () => {
+    // In practice, Worker.onerror for module-evaluation failures fires
+    // asynchronously — after the synchronous spawn_child_worker_response has
+    // already been posted, so `transferred` is already true.  The host must
+    // route the error through port2 (→ received on port1 by spawnViaPort)
+    // rather than the now-stale child_worker_crashed proxy path.
     const agentWorker = makeFakeAgentWorker();
     const { attachWorkerTauriHost } = await import("../src/lib/worker-tauri-host");
     attachWorkerTauriHost(agentWorker as unknown as Worker);
@@ -215,17 +220,25 @@ describe("attachWorkerTauriHost — spawn_child_worker", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Simulate the child worker failing to load.
+    // Simulate the child worker failing to load (fires after transfer).
     const childWorker = createdWorkers[0]!;
+    const channel = createdChannels[0]!;
     childWorker.simulateError("SyntaxError: unexpected token");
 
-    // The host should have posted a child_worker_crashed message.
-    const crashed = agentWorker.sentMessages.find(
+    // The host must NOT have sent a child_worker_crashed proxy message
+    // (pendingChildSpawns is already cleared at this point).
+    const crashedProxy = agentWorker.sentMessages.filter(
       (m) => (m.data as { kind?: string }).kind === "child_worker_crashed",
     );
-    expect(crashed).toBeDefined();
-    expect((crashed!.data as { spawnId: number }).spawnId).toBe(9);
-    expect((crashed!.data as { error: string }).error).toContain("SyntaxError");
+    expect(crashedProxy, "child_worker_crashed proxy must not fire when already transferred").toHaveLength(0);
+
+    // Instead, port2 must have received { type: "crashed" } so spawnViaPort
+    // can reject the pending run.
+    const port2CrashedMsg = channel.port2.sentMessages.find(
+      (m) => (m as { type?: string }).type === "crashed",
+    );
+    expect(port2CrashedMsg, "port2 must receive { type: 'crashed' } for evaluation-time crash").toBeDefined();
+    expect((port2CrashedMsg as { error?: string }).error).toContain("SyntaxError");
   });
 
   it("falls back to error message in spawn_child_worker_response when Worker constructor throws", async () => {
@@ -254,6 +267,50 @@ describe("attachWorkerTauriHost — spawn_child_worker", () => {
     expect(response).toBeDefined();
     expect((response!.data as { id: number }).id).toBe(11);
     expect((response!.data as { error: string }).error).toContain("Worker not available");
+  });
+
+  it("routes late crash (onerror after port transfer) as { type: 'crashed' } on port2", async () => {
+    const agentWorker = makeFakeAgentWorker();
+    const { attachWorkerTauriHost } = await import("../src/lib/worker-tauri-host");
+    attachWorkerTauriHost(agentWorker as unknown as Worker);
+
+    agentWorker.simulateMessage({
+      __tauri: true,
+      kind: "spawn_child_worker",
+      id: 17,
+      moduleName: "coreutils.wasm",
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Confirm the port was transferred successfully.
+    const response = agentWorker.sentMessages.find(
+      (m) => (m.data as { kind?: string }).kind === "spawn_child_worker_response",
+    );
+    expect(response).toBeDefined();
+    expect((response!.data as { error?: unknown }).error).toBeUndefined();
+
+    const childWorker = createdWorkers[0]!;
+    const channel = createdChannels[0]!;
+
+    // Now simulate a late crash (onerror fires AFTER the port was transferred).
+    childWorker.simulateError("RuntimeError: out of memory");
+
+    // The host should NOT have sent a child_worker_crashed proxy message
+    // (that's only for pre-transfer crashes).
+    const crashedProxy = agentWorker.sentMessages.filter(
+      (m) => (m.data as { kind?: string }).kind === "child_worker_crashed",
+    );
+    expect(crashedProxy, "child_worker_crashed proxy must not fire for late crashes").toHaveLength(0);
+
+    // Instead, port2 should have received a { type: "crashed" } protocol message
+    // so spawnViaPort (listening on port1) can reject the pending run.
+    const port2CrashedMsg = channel.port2.sentMessages.find(
+      (m) => (m as { type?: string }).type === "crashed",
+    );
+    expect(port2CrashedMsg, "port2 must receive { type: 'crashed' } for late crash").toBeDefined();
+    expect((port2CrashedMsg as { error?: string }).error).toContain("RuntimeError");
   });
 
   it("port2 relays messages from child worker to port2", async () => {

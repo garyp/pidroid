@@ -839,6 +839,18 @@ export function buildTauriFsImports(
     }
 
     // /work/... paths → work-file fd (T7 real I/O via invokeFn).
+    //
+    // Security note (Phase 3c deferred item 2): there is no JS-side prompt here
+    // for writes to dangerous sub-paths such as /work/extensions/foo.ts.  This
+    // is intentional — the actual security boundary is Rust.  When path_open
+    // creates a new file it calls `fs_write_file`; when a child WASM flushes
+    // a dirty work-file fd it calls `fs_write_file` or `fd_sync`.  Both
+    // dispatch through Tauri into `fs_bridge::fs_write_file`, which calls
+    // `enforce_approval` before touching disk.  A missing or forged approval
+    // token makes the Rust call return `NeedsApproval:…`, which
+    // `tauriErrToErrno` maps to ERRNO_PERM (63) — tested in
+    // tests/wasi-fs-impl.test.ts ("T8: path_open for /work dangerous path").
+    // A JS-side check would be defence-in-depth UX only; it is deferred.
     if (absPath === "/work" || absPath.startsWith("/work/")) {
       if (wantDir) {
         // Opening a directory fd for fd_readdir — allocate a preopen-dir entry.

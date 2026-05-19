@@ -106,11 +106,14 @@ port.addEventListener("message", (e: MessageEvent) => {
       // Reject the pending spawn so ToolPool.run() throws WorkerCrashedError
       // immediately instead of waiting the full 5-minute timeout.
       //
-      // TODO: late crashes (after the spawn already resolved — i.e. the worker
-      // loaded fine but then crashed during a run) still rely on the
-      // { type: "crashed" } protocol message from entry.ts. That message cannot
-      // fire if module evaluation never completed, which is the exact gap this
-      // path covers. Post-spawn crashes are not handled here.
+      // Post-spawn (late) crashes — where the child crashes AFTER entry.ts has
+      // already evaluated and the run is in progress — are handled by the host
+      // keeping childWorker.onerror active after transferring port1.  When it
+      // fires post-transfer, the host posts a protocol-level { type: "crashed" }
+      // message through port2, which arrives on port1 and is handled by
+      // spawnViaPort's port.onmessage (rejects the pending run Promise).
+      // See worker-tauri-host.ts spawnChildWorkerAndRespond.
+      // The 60 s inner timeout in spawnViaPort remains as a last-resort backstop.
       const spawnId = data.spawnId as number;
       const pending = pendingSpawns.get(spawnId);
       if (pending) {

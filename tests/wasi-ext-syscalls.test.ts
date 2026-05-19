@@ -951,4 +951,109 @@ describe("spawn handler", () => {
     const flushed = capturedWrites[capturedWrites.length - 1]!;
     expect(flushed.content).toBe("existing\nappended\n");
   });
+
+  // ── env pseudo-builtin ───────────────────────────────────────────────────
+  // Phase 3c deferred item 1: `env` is not in coreutils.wasm, so we intercept
+  // wasi_ext_spawn calls with path=/usr/bin/env (or /bin/env) and emit the
+  // current process env as KEY=VALUE lines to stdout.
+
+  it("env builtin: returns exit_status=0 and writes KEY=VALUE lines to stdout", async () => {
+    const stdoutChunks: Uint8Array[] = [];
+    const ctx = makeCtx("/work");
+    ctx.processState.env.set("FOO", "bar");
+    ctx.processState.env.set("HOME", "/root");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: (chunk: Uint8Array) => { stdoutChunks.push(chunk); },
+      stderrPostMessage: vi.fn(),
+    });
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/env",
+      args: [],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // handler returns ERRNO_SUCCESS
+
+    // exit_status must be 0.
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(0);
+
+    // stdout must contain FOO=bar and HOME=/root.
+    const allStdout = new TextDecoder().decode(
+      stdoutChunks.reduce((acc, c) => {
+        const m = new Uint8Array(acc.length + c.length);
+        m.set(acc); m.set(c, acc.length);
+        return m;
+      }, new Uint8Array(0)),
+    );
+    expect(allStdout).toContain("FOO=bar");
+    expect(allStdout).toContain("HOME=/root");
+  });
+
+  it("env builtin: /bin/env path also works (path alias)", async () => {
+    const stdoutChunks: Uint8Array[] = [];
+    const ctx = makeCtx("/work");
+    ctx.processState.env.set("X", "1");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: (chunk: Uint8Array) => { stdoutChunks.push(chunk); },
+      stderrPostMessage: vi.fn(),
+    });
+
+    const payload = makePayload("spawn", {
+      path: "/bin/env",
+      args: [],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    const allStdout = new TextDecoder().decode(
+      stdoutChunks.reduce((acc, c) => {
+        const m = new Uint8Array(acc.length + c.length);
+        m.set(acc); m.set(c, acc.length);
+        return m;
+      }, new Uint8Array(0)),
+    );
+    expect(allStdout).toContain("X=1");
+  });
+
+  it("env builtin: extended_env vars are included in output", async () => {
+    const stdoutChunks: Uint8Array[] = [];
+    const ctx = makeCtx("/work");
+    ctx.processState.env.set("BASE", "yes");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: (chunk: Uint8Array) => { stdoutChunks.push(chunk); },
+      stderrPostMessage: vi.fn(),
+    });
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/env",
+      args: [],
+      extended_env: { EXTRA: "val" },
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    const allStdout = new TextDecoder().decode(
+      stdoutChunks.reduce((acc, c) => {
+        const m = new Uint8Array(acc.length + c.length);
+        m.set(acc); m.set(c, acc.length);
+        return m;
+      }, new Uint8Array(0)),
+    );
+    expect(allStdout).toContain("BASE=yes");
+    expect(allStdout).toContain("EXTRA=val");
+  });
 });

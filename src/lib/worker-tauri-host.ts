@@ -289,21 +289,6 @@ function spawnChildWorkerAndRespond(
       { type: "module" },
     );
 
-    // Forward evaluation-time errors as a `child_worker_crashed` event so the
-    // spawn Promise (in wasi-ext-syscalls-impl.ts) rejects immediately rather
-    // than hanging until a timeout.
-    childWorker.onerror = (ev) => {
-      respond(
-        {
-          __tauri: true,
-          kind: "child_worker_crashed",
-          spawnId,
-          error: ev.message || `child worker (${moduleName}) failed to load`,
-        },
-        [],
-      );
-    };
-
     const channel = new MessageChannel();
     // port1 → caller (spawn handler posts "run", receives "done"/"crashed")
     // port2 → child worker (bridged via the relay pattern)
@@ -314,8 +299,42 @@ function spawnChildWorkerAndRespond(
     channel.port2.onmessage = (ev: MessageEvent) => childWorker.postMessage(ev.data);
     channel.port2.start();
 
+    // Track whether the port has been transferred to the caller.  Before
+    // transfer, an onerror rejects the spawn Promise via the `respond` channel.
+    // After transfer, it posts a protocol-level `{ type: "crashed" }` message
+    // through port2 so that spawnViaPort's port.onmessage handler sees it and
+    // rejects the pending run — preventing an indefinite JSPI suspension.
+    // (The 60 s inner timeout remains as a last-resort backstop.)
+    let transferred = false;
+
+    childWorker.onerror = (ev) => {
+      const errorMsg = ev.message || `child worker (${moduleName}) crashed`;
+      if (!transferred) {
+        // Crash during module evaluation — reject the spawn Promise directly.
+        respond(
+          {
+            __tauri: true,
+            kind: "child_worker_crashed",
+            spawnId,
+            error: errorMsg,
+          },
+          [],
+        );
+      } else {
+        // Late crash: the port was already handed to the caller.  Route a
+        // `{ type: "crashed" }` protocol message through port2 so it arrives
+        // on port1 (held by spawnViaPort) and is handled by its onmessage.
+        try {
+          channel.port2.postMessage({ type: "crashed", error: errorMsg });
+        } catch {
+          // port2 may already be closed — nothing more we can do.
+        }
+      }
+    };
+
     console.log(`[worker-tauri-host] spawning child worker for module: ${moduleName}`);
 
+    transferred = true;
     respond(
       {
         __tauri: true,
