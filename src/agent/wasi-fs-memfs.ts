@@ -53,11 +53,17 @@ function splitPath(absPath: string): string[] {
 // ---------------------------------------------------------------------------
 
 export class MemFsRoot {
-  private readonly _root: MemFsDir = {
-    kind: "dir",
-    children: new Map(),
-    mtimeMs: Date.now(),
-  };
+  private readonly _root: MemFsDir = (() => {
+    // Pre-create /tmp as a directory so WASI path_open for the "/tmp" preopen
+    // root always succeeds — even before any file has been written there.
+    // Without this, `cd /tmp` fails with ERRNO_NOENT because MemFS starts empty.
+    const tmpDir: MemFsDir = { kind: "dir", children: new Map(), mtimeMs: Date.now() };
+    return {
+      kind: "dir",
+      children: new Map([["tmp", tmpDir]]),
+      mtimeMs: Date.now(),
+    } as MemFsDir;
+  })();
 
   // -------------------------------------------------------------------------
   // resolve
