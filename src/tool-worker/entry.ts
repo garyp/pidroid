@@ -19,7 +19,7 @@ import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri"
 import { setProcessState, createInitialFdTable } from "../agent/wasi-process-table";
 // Side-effect import: registers getcwd, chdir, getpid, isatty, set_env, spawn handlers
 // so they are present before wash makes its first path_readlink extended call.
-import { registerModuleAccessor, registerSpawnChildWorker } from "../agent/wasi-ext-syscalls-impl";
+import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "../agent/wasi-ext-syscalls-impl";
 import { spawnChildWorkerFromToolWorker, toolWorkerInvoke } from "./spawn-proxy";
 import { COREUTILS_COMMANDS } from "../agent/coreutils-dispatch";
 
@@ -33,6 +33,13 @@ if (typeof self !== "undefined") {
   // can ask the main thread to create a fresh child Worker. This must happen
   // before any run message arrives so the first spawn call finds it registered.
   registerSpawnChildWorker(spawnChildWorkerFromToolWorker);
+
+  // Register the tool-worker-side invoke function so flushWorkFileFds (and any
+  // other code that needs to call Tauri commands from the tool worker) can
+  // post through the main-thread relay. The agent worker registers its own
+  // `invoke` from @tauri-apps/api/core, but module state isn't shared across
+  // workers — each worker registers what it has access to.
+  registerInvokeFn(toolWorkerInvoke as never);
 
   // Log to logcat so we can diagnose crashes even when the worker dies silently.
   console.log("[tool-worker] module loaded, installing onmessage handler");
