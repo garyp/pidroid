@@ -6,6 +6,19 @@ and fetched on demand by `scripts/fetch-wasm-bundle.mjs`. The binaries
 themselves are gitignored; only the lockfile + `tiny-exit.wasm` are
 committed.
 
+## Committed vs fetched files
+
+Only `tiny-exit.wasm` is committed to the repository (it is the test fixture).
+All other binaries (`wash.wasm`, `coreutils.wasm`, `findutils.wasm`, `diffutils.wasm`)
+are either fetched via `npm run wasm:fetch` or built via `npm run wasm:build-utils`.
+Do not commit binary `.wasm` files; they are gitignored.
+
+**Note:** `coreutils.wasm` is bundled but inert from the LLM's perspective until
+subprocess support lands (Phase 3 follow-up). WASI WASM modules cannot spawn other
+WASM modules without a host-side shim; until that shim exists wash can only run its
+own builtins. See `docs/superpowers/plans/2026-05-17-pidroid-phases-overview.md`
+for the full Phase 3 known limitations.
+
 ## Pinned bundle (current)
 
 | File | Pin | Size | Source |

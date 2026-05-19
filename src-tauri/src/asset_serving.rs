@@ -43,7 +43,7 @@ fn embedded_wasm(name: &str) -> Option<&'static [u8]> {
 }
 
 #[tauri::command]
-pub async fn asset_serving(_app: tauri::AppHandle, name: String) -> Result<Vec<u8>, String> {
+pub async fn asset_serving(name: String) -> Result<Vec<u8>, String> {
     if !ALLOWED.contains(&name.as_str()) {
         return Err(format!("asset_serving: name not allowlisted: {name}"));
     }

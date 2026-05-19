@@ -28,8 +28,9 @@ export class BashToolEnv {
     }
     for (const name of names) {
       try {
-        // Tauri IPC serialises Vec<u8> as a JSON number array; ensure we have
-        // a typed buffer before passing to WebAssembly.compile.
+        // Tauri's IPC may serialize binary returns as `number[]` in some paths;
+        // this wrap normalizes either shape into a true `Uint8Array` so
+        // `WebAssembly.compile` accepts it.
         const raw = await this.invoke("asset_serving", { name });
         const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as number[]);
         const module = await WebAssembly.compile(bytes);
@@ -38,6 +39,11 @@ export class BashToolEnv {
         // Missing one binary doesn't disable the whole env. bashOps.exec
         // surfaces a specific error only when an attempt to use that binary
         // is made (getModule returns undefined → caller throws).
+        // TODO: surface per-binary load failures via a new `bash_capabilities`
+        // Pi RPC event so the UI can show "limited shell — only wash builtins
+        // available" or similar. Full implementation: new event type + emit +
+        // client handler + UI banner. Deferred to Phase 3 follow-up; see
+        // docs/superpowers/plans/2026-05-17-pidroid-phases-overview.md.
         console.warn(
           `[BashToolEnv] failed to load ${name}: ${(err as Error).message}`,
         );

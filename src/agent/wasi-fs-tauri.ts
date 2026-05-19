@@ -135,6 +135,8 @@ export interface TauriFsImportsWithControl extends TauriFsImports {
  * ERRNO_NOTSUP with a clear "not implemented in Phase 3b/T4" message.
  */
 export function buildTauriFsImports(
+  // TODO(phase-3c): wire in real Tauri fs syscall invocations. The underscore
+  // prefix suppresses noUnusedParameters until Phase 3c adds real impls.
   _invokeFn?: InvokeFn,
 ): TauriFsImportsWithControl {
   // Linear memory, set after instantiation via setMemory().
@@ -421,6 +423,30 @@ export function buildTauriFsImports(
  * `Record<string, WebAssembly.Function>`) because `WebAssembly.Suspending` is
  * not in the standard TS lib yet.
  */
+// The single source of truth for which WASI fs syscalls are JSPI-wrapped
+// in the production overlay. Adding a syscall here means it will be installed;
+// removing it means it falls through to the shim's default (which busy-spins
+// for poll_oneoff, or behaves correctly for everything else).
+//
+// Only poll_oneoff is wired for Phase 3b/T4b:
+//   - All other WASI fs syscalls (fd_read, fd_write, path_open, fd_close, etc.)
+//     are intentionally left to the shim's synchronous Fd-table dispatch. The
+//     shim correctly routes MemFS, ConsoleStdout (stdout/stderr forwarding), and
+//     stdin fds without needing JSPI.
+//   - We cannot dispatch at the syscall level to selectively replace only
+//     Tauri-backed /work fds — we don't know the fd→preopen mapping without the
+//     shim's Fd table. The correct approach (TODO phase-3b/T5) is to implement a
+//     Tauri-backed Fd class inside browser_wasi_shim, not to wholesale override
+//     syscalls here.
+//   - poll_oneoff is the exception: the shim's built-in busy-spin blocks the JS
+//     event loop. Our async override uses setTimeout so the WASM coroutine
+//     suspends via JSPI while waiting, allowing Worker message-queue processing.
+//
+// When Phase 3c wires in the 22 fs syscalls, add their names here.
+export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
+  "poll_oneoff",
+] as const;
+
 export function wrapWithSuspending(
   imports: TauriFsImports,
 ): Record<string, unknown> {
@@ -440,25 +466,7 @@ export function wrapWithSuspending(
   }
 
   const result: Record<string, unknown> = {};
-  // Only poll_oneoff is in the JSPI overlay for Phase 3b/T4b.
-  //
-  // All other WASI fs syscalls (fd_read, fd_write, path_open, fd_close, etc.)
-  // are intentionally left to the shim's synchronous Fd-table dispatch. The
-  // shim correctly routes MemFS, ConsoleStdout (stdout/stderr forwarding), and
-  // stdin fds without needing JSPI.
-  //
-  // We cannot dispatch at the syscall level to selectively replace only
-  // Tauri-backed /work fds — we don't know the fd→preopen mapping without the
-  // shim's Fd table. The correct approach (TODO phase-3b/T5) is to implement a
-  // Tauri-backed Fd class inside browser_wasi_shim, not to wholesale override
-  // syscalls here.
-  //
-  // poll_oneoff is the exception: the shim's built-in busy-spin blocks the JS
-  // event loop. Our async override uses setTimeout so the WASM coroutine
-  // suspends via JSPI while waiting, allowing Worker message-queue processing.
-  const importKeys: Array<keyof TauriFsImports> = [
-    "poll_oneoff",
-  ];
+  const importKeys = WIRED_SYSCALLS;
 
   for (const key of importKeys) {
     const fn = imports[key];

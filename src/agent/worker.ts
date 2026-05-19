@@ -297,13 +297,10 @@ init().catch((err) => {
   console.error(
     "[pidroid] agent worker initialization failed: " + String(err) + "\nSTACK:\n" + stack,
   );
-  try {
-    (self as unknown as { postMessage(m: unknown): void }).postMessage({
-      type: "fatal",
-      error: String(err && (err as Error).message || err),
-    });
-  } catch {
-    // ignore; about to close anyway
-  }
+  // Do not postMessage here: the worker is about to close and any message
+  // posted at this point would not conform to the Pi RPC protocol, causing
+  // the client to log an "unknown event" warning. The console.error above
+  // surfaces the failure in logcat. The App's worker.onerror handler
+  // (worker-tauri-host.ts) will fire independently if the crash propagates.
   (self as unknown as { close(): void }).close();
 });
