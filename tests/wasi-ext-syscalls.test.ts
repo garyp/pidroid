@@ -551,7 +551,7 @@ describe("spawn handler", () => {
     expect(writeArgs.content).toBe("hi\n");
   });
 
-  it("returns exit_status=74 (ERRNO_IO) and writes to stderr when flush throws", async () => {
+  it("returns exit_status=29 (ERRNO_IO) and writes to stderr when flush throws", async () => {
     const enc = new TextEncoder();
 
     // Port that delivers one stdout chunk then "done".
@@ -613,10 +613,10 @@ describe("spawn handler", () => {
     const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0); // handler itself returns ERRNO_SUCCESS
 
-    // exit_status in the output buffer must be 74 (ERRNO_IO).
+    // exit_status in the output buffer must be 29 (ERRNO_IO = 29 per WASI spec).
     const written = ctx.written[0]!;
     const dv = new DataView(written.buffer, written.byteOffset, 8);
-    expect(dv.getInt32(0, true)).toBe(74);
+    expect(dv.getInt32(0, true)).toBe(29);
 
     // stderr must contain the flush-failure message.
     const stderrText = new TextDecoder().decode(
