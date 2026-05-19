@@ -2,9 +2,17 @@
 //
 // Fires a `pidroid://test?hello=world` URI via `adb shell am start` and
 // verifies that:
-//   1. The app receives the deep link (logcat contains the received URI).
-//   2. The Tauri event `pidroid://deep-link` is emitted to the main page.
+//   1. The app receives the deep link (CustomEvent arrives in the WebView).
+//   2. The `pidroid-deep-link` CustomEvent is dispatched on `window`.
 //   3. `parseDeepLinkUri` correctly extracts `path` and query params.
+//
+// ## Delivery path
+//
+// tao 0.35.2 panics with NullPtr("get_object_class") whenever a VIEW intent
+// arrives (tauri-apps/tao#1217, unfixed as of 2026-05-19). We bypass tao by
+// overriding MainActivity.onNewIntent + onCreate to call evaluateJavascript
+// and fire a `pidroid-deep-link` CustomEvent. The tests assert on the
+// CustomEvent rather than the old Tauri event.
 //
 // Requires:
 //   - An emulator/device attached (`adb devices` lists at least one).
@@ -23,6 +31,7 @@ import {
   forceStopApp,
   forwardWebViewCdp,
   listDevices,
+  removeAllForwards,
   startApp,
   waitFor,
 } from "./helpers/emulator";
@@ -46,18 +55,18 @@ async function adb(...args: string[]): Promise<string> {
   return stdout;
 }
 
-/** Fire a VIEW intent with the given URI — mimics an OAuth redirect. */
+/** Fire a VIEW intent with the given URI — mimics an OAuth redirect.
+ *
+ * We pass the full `am start` command as a single shell string with the URI
+ * single-quoted so the device shell does not split on `&` in query strings.
+ */
 async function sendDeepLink(uri: string): Promise<void> {
+  // Single-quote the URI so the Android device shell treats it as one token.
+  // URIs should not contain single quotes, so this is safe for pidroid:// URIs.
+  const quotedUri = `'${uri}'`;
   await adb(
     "shell",
-    "am",
-    "start",
-    "-W",
-    "-a",
-    "android.intent.action.VIEW",
-    "-d",
-    uri,
-    "app.pidroid",
+    `am start -W -a android.intent.action.VIEW -d ${quotedUri} app.pidroid`,
   );
 }
 
@@ -114,74 +123,69 @@ describe("phase-6 deep-link smoke", () => {
     expect(dump).toContain("pidroid");
   });
 
-  // SKIP REASON: upstream bug in `tao-0.35.2/src/platform_impl/android/ndk_glue.rs:511`.
-  // When an `am start -a android.intent.action.VIEW -d "pidroid://..."` arrives,
-  // even when the app is already running, tao's Android backend calls JNI
-  // `get_object_class` which returns NullPtr and panics — aborting the process
-  // before our `on_open_url` handler is invoked. This blocks deep-link delivery
-  // on the current tao version (Tauri 2 + tauri-plugin-deep-link 2.4.9).
-  //
-  // Fix path (deferred, tracked as Phase 6 follow-up):
-  //   - Upgrade tao when a fixed version is published, OR
-  //   - Patch tao locally and pin via Cargo [patch], OR
-  //   - Implement the deep-link intent handler in the Kotlin MainActivity directly
-  //     and bypass the plugin.
-  //
-  // The JS-side URI parser (`src/lib/deep-link.ts`) and unit tests still cover
-  // the parsing logic; only the platform delivery is blocked.
-  it.skip("deep link is received and logged when fired while running", async () => {
+  it("deep link is received as CustomEvent when fired while running", async () => {
     const testUri = "pidroid://test?hello=world";
     await clearLogcat();
 
-    // Arm a JS listener in the page so we can detect the Tauri event via CDP.
+    // Arm a JS listener that captures the CustomEvent detail into a global.
+    // We poll this global via CDP to detect arrival.
     await evaluateInTarget(
       cdpPort,
       "page",
       `
       window.__deepLinkReceived = null;
-      // Listen for the raw Tauri event directly so the spec doesn't depend on
-      // App.tsx routing being wired up yet.
-      (async () => {
-        const { listen } = await import("${/* Tauri API is not importable via CDP eval; use __TAURI__ */ ""}");
-        void 0; // no-op — fall through to the logcat approach
-      })().catch(() => {});
+      window.addEventListener('pidroid-deep-link', function(e) {
+        window.__deepLinkReceived = e.detail;
+      }, { once: true });
       `,
-    ).catch(() => {
-      // Importing Tauri APIs via CDP eval is not straightforward; we rely on
-      // the logcat check below for the primary assertion.
-    });
+    );
 
-    // Fire the deep link.
+    // Fire the deep link — triggers MainActivity.onNewIntent.
     await sendDeepLink(testUri);
 
-    // App.tsx's subscribeDeepLink handler logs "[pidroid] deep-link received:"
-    // (with a hyphen) to the JS console; in Android Tauri this surfaces as a
-    // `Tauri/Console` line in logcat. The Rust side intentionally doesn't log
-    // (no log backend wired up) — see the comment in deep_link.rs.
+    // Poll for the CustomEvent to arrive in the WebView.
+    const received = await waitFor(
+      cdpPort,
+      async () => {
+        const val = await evaluateInTarget(cdpPort, "page", "window.__deepLinkReceived");
+        return typeof val === "string" && val.length > 0 ? val : undefined;
+      },
+      { timeoutMs: 15_000, pollMs: 500, label: "pidroid-deep-link CustomEvent" },
+    );
+
+    expect(received).toContain("pidroid://test");
+    expect(received).toContain("hello=world");
+
+    // The App.tsx subscribeDeepLink handler also logs via console.log →
+    // Tauri/Console → logcat. Verify the JS parse worked too.
     const log = await waitFor(
       cdpPort,
       async () => {
         const l = await dumpLogcat();
         return l.includes("[pidroid] deep-link received:") ? l : undefined;
       },
-      { timeoutMs: 15_000, pollMs: 500, label: "deep link logcat entry" },
+      { timeoutMs: 10_000, pollMs: 500, label: "deep link logcat entry" },
     );
-
     expect(log).toContain("pidroid://test");
     expect(log).toContain("hello=world");
   }, 30_000);
 
-  it.skip("deep link on cold start is received", async () => {  // see SKIP REASON above
+  it("deep link on cold start is received via Kotlin bridge replay", async () => {
     const coldStartUri = "pidroid://oauth-callback?code=test&state=abc";
 
     // Force-stop so the next am-start is a cold launch with the URI.
     await forceStopApp();
+    // Remove stale CDP forwards from the hot-link test so forwardWebViewCdp
+    // doesn't accidentally reuse the old mapping.
+    await removeAllForwards();
     await clearLogcat();
 
     // Launch the app with a deep-link URI as the ACTION_VIEW target.
+    // MainActivity.onCreate captures intent.data into pendingDeepLinkUri.
     await sendDeepLink(coldStartUri);
 
     // Re-acquire CDP port since the app restarted.
+    // Give the app 60 s to boot — same budget as beforeAll.
     const newPort = await waitFor(
       0,
       async () => {
@@ -191,12 +195,12 @@ describe("phase-6 deep-link smoke", () => {
           return undefined;
         }
       },
-      { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (cold start)" },
+      { timeoutMs: 60_000, pollMs: 500, label: "WebView CDP socket (cold start)" },
     );
 
-    // The on_open_url Rust callback also fires for cold-start URIs (the
-    // initial intent). Its emit() reaches the JS subscriber after App.tsx
-    // mounts, which then console.logs as Tauri/Console.
+    // After App.tsx mounts, it calls subscribeDeepLink → notifyDeepLinkReady()
+    // → __deepLinkBridge.notifyReady() → dispatchDeepLinkToWebView(pendingUri).
+    // The handler in App.tsx then console.logs "[pidroid] deep-link received:".
     const log = await waitFor(
       newPort,
       async () => {

@@ -1,29 +1,45 @@
 /// Deep-link subscription helper for the `pidroid://` custom URL scheme.
 ///
-/// The Rust side (src-tauri/src/deep_link.rs) emits a `pidroid://deep-link`
-/// Tauri event whenever the OS delivers a `pidroid://` URI to the app.
-/// This module wraps that event subscription with a typed API.
+/// ## Delivery paths
 ///
-/// Usage:
+/// **Android (primary):** `MainActivity.kt` intercepts `android.intent.action.VIEW`
+/// intents and delivers them via `window.dispatchEvent(new CustomEvent('pidroid-deep-link',
+/// { detail: uri }))`. This bypasses `tauri-plugin-deep-link` and tao's JNI path which
+/// panics on tao ≤ 0.35.2 (tauri-apps/tao#1217). On cold start, the JS side calls
+/// `window.__deepLinkBridge.notifyReady()` after mounting to trigger replay of any
+/// URI that arrived before the WebView was ready.
+///
+/// **Desktop / non-Android (fallback):** `src-tauri/src/deep_link.rs` registers
+/// `tauri-plugin-deep-link`'s `on_open_url` callback which emits a
+/// `pidroid://deep-link` Tauri event. We still listen for this on non-Android
+/// platforms.
+///
+/// ## Usage
+///
 ///   const unsub = await subscribeDeepLink((url) => {
 ///     // handle url e.g. "pidroid://oauth-callback?code=…"
 ///   });
 ///   // later: unsub();
 ///
-/// On cold start (app launched via deep link) the Rust side also emits the
-/// event immediately in `setup_deep_link_handler`, so a subscriber installed
-/// at app mount should catch it.
+/// For cold start on Android, call `notifyDeepLinkReady()` once at app mount
+/// (after subscribing) so MainActivity can replay any pending URI.
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 
-const DEEP_LINK_EVENT = "pidroid://deep-link";
+/** Tauri event name used on non-Android platforms via tauri-plugin-deep-link. */
+const DEEP_LINK_TAURI_EVENT = "pidroid://deep-link";
+
+/** CustomEvent name dispatched by MainActivity.kt on Android. */
+const DEEP_LINK_CUSTOM_EVENT = "pidroid-deep-link";
 
 /**
  * Subscribe to incoming `pidroid://` deep-link URIs.
  *
- * The handler is called with the raw URI string each time a deep link is
- * received.  Returns a cleanup function that unsubscribes.
+ * Listens on both the Android CustomEvent path and the Tauri event path so the
+ * same code works on all platforms.
+ *
+ * Returns a cleanup function that unsubscribes both listeners.
  *
  * @example
  * const unsub = await subscribeDeepLink((url) => console.log("deep link:", url));
@@ -32,10 +48,52 @@ const DEEP_LINK_EVENT = "pidroid://deep-link";
 export async function subscribeDeepLink(
   handler: (url: string) => void,
 ): Promise<UnlistenFn> {
-  const unlisten = await listen<string>(DEEP_LINK_EVENT, (event) => {
+  // Android path: CustomEvent fired by MainActivity.kt's evaluateJavascript.
+  const customEventHandler = (event: Event) => {
+    const uri = (event as CustomEvent<string>).detail;
+    if (uri) {
+      console.log("[pidroid] deep-link received:", uri);
+      handler(uri);
+    }
+  };
+  window.addEventListener(DEEP_LINK_CUSTOM_EVENT, customEventHandler);
+
+  // Non-Android path: Tauri event emitted by tauri-plugin-deep-link Rust callback.
+  // On Android this listener will never fire (the Rust callback is not registered),
+  // but registering it is harmless.
+  const tauriUnlisten = await listen<string>(DEEP_LINK_TAURI_EVENT, (event) => {
+    console.log("[pidroid] deep-link received:", event.payload);
     handler(event.payload);
   });
-  return unlisten;
+
+  return () => {
+    window.removeEventListener(DEEP_LINK_CUSTOM_EVENT, customEventHandler);
+    tauriUnlisten();
+  };
+}
+
+/**
+ * Signal to the Kotlin side that the WebView is ready to receive deep-link URIs.
+ *
+ * Call this once at app mount **after** `subscribeDeepLink` has been called.
+ * On Android, this triggers replay of any cold-start URI that arrived before
+ * the WebView listener was registered. On non-Android platforms it is a no-op.
+ *
+ * @example
+ * useEffect(() => {
+ *   let unsub: (() => void) | undefined;
+ *   subscribeDeepLink(handleDeepLink).then((fn) => { unsub = fn; });
+ *   notifyDeepLinkReady();
+ *   return () => unsub?.();
+ * }, []);
+ */
+export function notifyDeepLinkReady(): void {
+  // window.__deepLinkBridge is injected by MainActivity.addJavascriptInterface.
+  // It is undefined on desktop / emulator when the bridge is not present.
+  const bridge = (window as unknown as Record<string, unknown>).__deepLinkBridge;
+  if (bridge && typeof (bridge as Record<string, unknown>).notifyReady === "function") {
+    (bridge as { notifyReady(): void }).notifyReady();
+  }
 }
 
 /**
@@ -72,6 +130,10 @@ export function parseDeepLinkUri(uri: string): { path: string; params: URLSearch
  * Returns `null` if the app was not launched via a deep link.  Call this once
  * at app mount in addition to `subscribeDeepLink` to handle the launch-time
  * case.
+ *
+ * @deprecated On Android, prefer `notifyDeepLinkReady()` — the Kotlin bridge
+ * replays cold-start URIs as CustomEvents. This function is kept for desktop
+ * compatibility and for the non-Android Tauri event path.
  */
 export async function getCurrentDeepLinks(): Promise<string[] | null> {
   return invoke<string[] | null>("get_current_deep_link");

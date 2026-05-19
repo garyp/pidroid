@@ -1,0 +1,167 @@
+package app.pidroid
+
+import android.content.Intent
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.activity.enableEdgeToEdge
+
+/**
+ * MainActivity — captures `pidroid://` deep-link VIEW intents and delivers them
+ * to the WebView via a CustomEvent, bypassing tao's crashing JNI path.
+ *
+ * ## Background
+ *
+ * tao 0.35.2 panics with `NullPtr("get_object_class")` in `ndk_glue.rs` whenever
+ * an `android.intent.action.VIEW` intent is processed — both on cold start (via
+ * `onActivityCreate` → `handle_intent`) and while the app is running (via
+ * `onNewIntent` → `handle_intent`). The upstream issue is tracked at
+ * tauri-apps/tao#1217 and is **not fixed** in any released version as of 2026-05-19.
+ *
+ * ## How we bypass tao
+ *
+ * ### Cold start (onCreate)
+ *
+ * tao's `onActivityCreate` calls `handle_intent(env, activity.getIntent())`. If the
+ * activity was launched with a VIEW intent, `handle_intent` panics. We prevent this
+ * by replacing the activity's intent with a plain MAIN intent **before** calling
+ * `super.onCreate(...)`. The VIEW intent data is saved in `pendingDeepLinkUri` and
+ * replayed after the WebView is ready (via `__deepLinkBridge.notifyReady()`).
+ *
+ * After calling `super`, we restore the VIEW intent via `setIntent(viewIntent)` so
+ * that standard Android APIs (e.g. `getIntent()`, `PluginManager.onNewIntent`) see
+ * the correct intent for the rest of the lifecycle.
+ *
+ * ### Hot delivery (onNewIntent)
+ *
+ * The crash originates in `WryActivity.onNewIntent` → `Rust.onNewIntent(intent)` →
+ * `ndk_glue::handle_intent`. We intercept VIEW intents and do NOT call
+ * `super.onNewIntent()` for them, preventing the intent from reaching tao's JNI path.
+ *
+ * ## Delivery mechanism
+ *
+ * Once the WebView is available (via `onWebViewCreate`), we call
+ * `webView.evaluateJavascript(...)` to dispatch a `pidroid-deep-link` CustomEvent
+ * on `window`. The JS side (`src/lib/deep-link.ts`) listens for this event.
+ *
+ * The `__deepLinkBridge` JavascriptInterface provides a `notifyReady()` callback
+ * so JS can signal it has registered a listener; at that point we replay any
+ * cold-start URI that arrived before the WebView was ready.
+ *
+ * ## Coordination with tauri-plugin-deep-link
+ *
+ * The `<intent-filter>` for `pidroid://` in AndroidManifest.xml is still required
+ * for Android to route VIEW intents to our activity. `tauri-plugin-deep-link` is
+ * kept as a Cargo dep for its AndroidManifest merge, but its Rust `on_open_url`
+ * callback is NOT registered on Android (see `src-tauri/src/deep_link.rs`).
+ */
+class MainActivity : TauriActivity() {
+
+    /** Reference captured in onWebViewCreate; null until the WebView is attached. */
+    private var wv: WebView? = null
+
+    /**
+     * Cold-start URI: set when the activity is launched via a VIEW intent and the
+     * WebView is not yet ready. Replayed in `DeepLinkBridge.notifyReady()`.
+     */
+    private var pendingDeepLinkUri: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+
+        // Capture and neutralise a cold-start VIEW intent BEFORE calling super.
+        //
+        // tao's onActivityCreate calls handle_intent(env, activity.getIntent()).
+        // If the activity was launched with ACTION_VIEW, handle_intent panics with
+        // NullPtr("get_object_class"). We prevent this by temporarily replacing the
+        // activity's intent with a harmless MAIN intent so tao sees it as a normal
+        // launch. After super returns we restore the original intent.
+        val originalIntent = intent
+        val isViewIntent = originalIntent?.action == Intent.ACTION_VIEW
+        if (isViewIntent) {
+            val uri = originalIntent?.data?.toString()
+            if (uri != null) {
+                pendingDeepLinkUri = uri
+            }
+            // Replace with a plain launch intent so tao does not panic.
+            val safeIntent = Intent(Intent.ACTION_MAIN)
+            safeIntent.setClass(this, MainActivity::class.java)
+            intent = safeIntent
+        }
+
+        super.onCreate(savedInstanceState)
+
+        // Restore the original VIEW intent so the rest of the app (plugin managers,
+        // PluginManager.onNewIntent etc.) sees the correct launch intent.
+        if (isViewIntent) {
+            setIntent(originalIntent)
+        }
+    }
+
+    /**
+     * Called by WryActivity after the WebView is created and attached.
+     * We capture the reference here and register the JavascriptInterface.
+     */
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        wv = webView
+        // Inject the JavascriptInterface so JS can call notifyReady().
+        webView.addJavascriptInterface(DeepLinkBridge(), "__deepLinkBridge")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        val uri = intent.data?.toString()
+        if (intent.action == Intent.ACTION_VIEW && uri != null) {
+            // CRITICAL: Do NOT call super.onNewIntent() for VIEW intents.
+            //
+            // The call chain is:
+            //   TauriActivity.onNewIntent → WryActivity.onNewIntent → Rust.onNewIntent(intent)
+            //     → ndk_glue::handle_intent → JNI get_object_class → NullPtr → PANIC
+            //
+            // By returning here without calling super, we prevent the crash entirely.
+            // We do update the activity's intent so standard getIntent() callers see it.
+            setIntent(intent)
+            dispatchDeepLinkToWebView(uri)
+        } else {
+            // Non-VIEW intents are safe to forward to the normal Tauri/WryActivity path.
+            super.onNewIntent(intent)
+        }
+    }
+
+    /**
+     * JavascriptInterface installed as `window.__deepLinkBridge`.
+     *
+     * JS calls `notifyReady()` once the `pidroid-deep-link` CustomEvent listener
+     * is registered. At that point we replay any cold-start URI.
+     *
+     * This is an inner class so it can access `pendingDeepLinkUri` and `wv`.
+     */
+    inner class DeepLinkBridge {
+        @JavascriptInterface
+        fun notifyReady() {
+            val uri = pendingDeepLinkUri ?: return
+            pendingDeepLinkUri = null
+            // evaluateJavascript must run on the UI thread.
+            wv?.post {
+                dispatchDeepLinkToWebView(uri)
+            }
+        }
+    }
+
+    /**
+     * Dispatch a `pidroid-deep-link` CustomEvent to the WebView.
+     *
+     * Uses `org.json.JSONObject.quote` to safely escape the URI string inside
+     * a JS literal (handles `&`, `?`, `=`, `#`, quotes, etc.).
+     *
+     * Must be called on the UI/main thread (WebView.evaluateJavascript contract).
+     * For calls from DeepLinkBridge.notifyReady (JavascriptInterface thread), use
+     * `wv?.post { dispatchDeepLinkToWebView(uri) }`.
+     */
+    private fun dispatchDeepLinkToWebView(uri: String) {
+        val wv = this.wv ?: return
+        val escaped = org.json.JSONObject.quote(uri)
+        val js = "(function(){ window.dispatchEvent(new CustomEvent('pidroid-deep-link', { detail: $escaped })); })();"
+        wv.evaluateJavascript(js, null)
+    }
+}

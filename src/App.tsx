@@ -8,7 +8,7 @@ import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
-import { getCurrentDeepLinks, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
+import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
 
@@ -112,6 +112,10 @@ export function App() {
       // Subscribe for deep links that arrive while the app is running.
       try {
         unsubscribe = await subscribeDeepLink(handleDeepLink);
+        // On Android: signal Kotlin that the CustomEvent listener is now
+        // registered. MainActivity will replay any cold-start URI that arrived
+        // before the WebView was ready (via __deepLinkBridge.notifyReady()).
+        notifyDeepLinkReady();
       } catch (err) {
         console.warn("[pidroid] subscribeDeepLink failed:", err);
       }
