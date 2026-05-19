@@ -46,7 +46,8 @@ export type FdEntry =
   | { kind: "memfs-file"; node: MemFsFile; offset: number }
   | { kind: "work-file"; path: string; offset: number } // Tauri-backed (T7)
   | { kind: "pipe"; tmpfile: string } // wash file-based pipe simulation
-  | { kind: "preopen-dir"; vpath: string }; // virtual root entries (/tmp, /work, /)
+  | { kind: "preopen-dir"; vpath: string } // virtual root entries (/tmp, /work, /)
+  | { kind: "virtual-binary"; argv0: string }; // virtual coreutils path (T5 path_open)
 
 // ---------------------------------------------------------------------------
 // FdTable
@@ -165,6 +166,24 @@ export class FdTable {
   }
 
   // -------------------------------------------------------------------------
+  // openVirtualBinary
+  // -------------------------------------------------------------------------
+
+  /**
+   * Allocate a new fd for a virtual coreutils binary path.
+   *
+   * The fd has kind "virtual-binary" with `argv0` set to the command name.
+   * Reads/writes on this fd are not meaningful — it exists only so wash can
+   * call path_open → fd_filestat_get → fd_close on the path before spawn,
+   * without hitting ENOTSUP and aborting the lookup.
+   */
+  openVirtualBinary(argv0: string): number {
+    const fd = this._nextFd++;
+    this._table.set(fd, { kind: "virtual-binary", argv0 });
+    return fd;
+  }
+
+  // -------------------------------------------------------------------------
   // close
   // -------------------------------------------------------------------------
 
@@ -255,6 +274,9 @@ export class FdTable {
 
       case "pipe":
         throw new Error(`[fd-table] ENOTSUP: pipe fd ${fd} reads not yet implemented (T6)`);
+
+      case "virtual-binary":
+        throw new Error(`[fd-table] EBADF: cannot read from virtual-binary fd ${fd} (argv0: ${entry.argv0})`);
     }
   }
 
@@ -312,6 +334,9 @@ export class FdTable {
 
       case "pipe":
         throw new Error(`[fd-table] ENOTSUP: pipe fd ${fd} writes not yet implemented (T6)`);
+
+      case "virtual-binary":
+        throw new Error(`[fd-table] EBADF: cannot write to virtual-binary fd ${fd} (argv0: ${entry.argv0})`);
     }
   }
 
@@ -378,6 +403,9 @@ export class FdTable {
 
       case "preopen-dir":
         throw new Error(`[fd-table] EISDIR: cannot seek on preopen-dir fd ${fd} (vpath: ${entry.vpath})`);
+
+      case "virtual-binary":
+        throw new Error(`[fd-table] EBADF: cannot seek on virtual-binary fd ${fd} (argv0: ${entry.argv0})`);
     }
   }
 

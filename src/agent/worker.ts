@@ -64,6 +64,8 @@ import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
 import type { AssetServingInvoke } from "./bash-tool-env";
+import { registerModuleAccessor, registerSpawnChildWorker } from "./wasi-ext-syscalls-impl";
+import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
@@ -157,6 +159,15 @@ async function init(): Promise<void> {
     "diffutils.wasm",
     "ripgrep.wasm",
   ]);
+  // Register the module accessor so wasi_ext_spawn can retrieve compiled modules
+  // by name without a direct dependency on BashToolEnv from the handler module.
+  registerModuleAccessor((name) => bashToolEnv.getModule(name));
+
+  // Register the child-worker spawner so wasi_ext_spawn can delegate to the
+  // main thread via the Tauri proxy. Registered here (not at import time) to
+  // avoid the proxy module's `self` reference from breaking the Node test env.
+  registerSpawnChildWorker(spawnChildWorker);
+
   const toolPool = new ToolPool();
   const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);
 

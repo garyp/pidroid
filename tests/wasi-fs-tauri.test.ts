@@ -70,9 +70,13 @@ const EXPECTED_SYSCALL_KEYS: string[] = [
 // Keys that wrapWithSuspending includes in the JSPI overlay.
 // Phase 3b/T4b: poll_oneoff (replaces busy-spin with JSPI-suspended setTimeout).
 // Phase 3c/T1: path_readlink (extended syscall dispatcher via "!" sentinel).
+// Phase 3c/T5: path_open, fd_close, fd_filestat_get (coreutils binary path lookup).
 const EXPECTED_WRAPPED_KEYS: string[] = [
   "poll_oneoff",
   "path_readlink",
+  "path_open",
+  "fd_close",
+  "fd_filestat_get",
 ];
 
 describe("buildTauriFsImports", () => {
@@ -106,17 +110,17 @@ describe("buildTauriFsImports", () => {
     imports.setMemory(fakeMemory());
 
     const stubKeys: Array<keyof typeof imports> = [
-      // poll_oneoff and path_readlink are NOT in this list — they have real
-      // implementations (poll_oneoff: async sleep; path_readlink: ext dispatcher).
+      // poll_oneoff, path_readlink, path_open, fd_close, fd_filestat_get are NOT in
+      // this list — they have real implementations:
+      //   poll_oneoff: async sleep (T4b)
+      //   path_readlink: ext syscall dispatcher (T1)
+      //   path_open, fd_close, fd_filestat_get: virtual coreutils binary support (T5)
       "fd_pread",
       "fd_pwrite",
-      "path_open",
-      "fd_close",
       "fd_seek",
       "fd_tell",
       "fd_sync",
       "fd_datasync",
-      "fd_filestat_get",
       "fd_filestat_set_size",
       "fd_filestat_set_times",
       "path_filestat_get",
@@ -320,14 +324,12 @@ describe("wrapWithSuspending", () => {
     // Only WIRED_SYSCALLS are overlaid. All other syscalls go to the shim.
     expect(result).not.toHaveProperty("fd_read");
     expect(result).not.toHaveProperty("fd_write");
-    expect(result).not.toHaveProperty("path_open");
-    expect(result).not.toHaveProperty("fd_close");
     expect(result).not.toHaveProperty("fd_seek");
 
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");
 
-    // Exactly EXPECTED_WRAPPED_KEYS.length syscalls were wrapped (poll_oneoff + path_readlink).
+    // Exactly EXPECTED_WRAPPED_KEYS.length syscalls were wrapped.
     expect(wrapped).toHaveLength(EXPECTED_WRAPPED_KEYS.length);
   });
 

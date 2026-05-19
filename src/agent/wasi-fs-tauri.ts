@@ -32,6 +32,7 @@
 import type { invoke as TauriInvoke } from "@tauri-apps/api/core";
 import { handleExtendedSyscall, type ExtSyscallPayload } from "./wasi-ext-syscalls";
 import { getProcessState } from "./wasi-process-table";
+import { resolveToModule } from "./coreutils-dispatch";
 
 // Re-export the invoke type so callers can inject a mock in tests.
 export type InvokeFn = typeof TauriInvoke;
@@ -422,6 +423,104 @@ export function buildTauriFsImports(
     return ERRNO_NOTSUP;
   }
 
+  // ---- path_open: open a file path and return a new fd ----------------
+  //
+  // T5 minimal implementation: handles virtual coreutils binary paths
+  // (e.g. /usr/bin/echo, /bin/ls) by allocating a "virtual-binary" fd in
+  // the process fd table. wash calls path_open to verify the executable
+  // exists before calling wasi_ext_spawn; returning a valid fd here lets
+  // the lookup proceed without hitting ENOTSUP.
+  //
+  // All other paths return ERRNO_NOTSUP — T6/T7 will implement real file
+  // path_open for /tmp and /work.
+  async function path_open(
+    _dirfd: number,
+    _dirflags: number,
+    pathPtr: number,
+    pathLen: number,
+    _oflags: number,
+    _fsRightsBase: bigint,
+    _fsRightsInheriting: bigint,
+    _fdflags: number,
+    openedFdPtr: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const reqPath = new TextDecoder().decode(pathBytes);
+
+    // Check if this is a virtual coreutils binary path.
+    const resolved = resolveToModule(reqPath);
+    if (resolved !== null) {
+      const ps = getProcessState();
+      const fd = ps.fdTable.openVirtualBinary(resolved.argv0);
+      new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
+      return ERRNO_SUCCESS;
+    }
+
+    // Not a known virtual path; real path_open is T6/T7.
+    console.warn(`[wasi-fs-tauri] path_open: "${reqPath}" not a known virtual path — returning ERRNO_NOTSUP`);
+    return ERRNO_NOTSUP;
+  }
+
+  // ---- fd_close: close a file descriptor ------------------------------
+  //
+  // T5 minimal implementation: closes virtual-binary fds from the process
+  // fd table. For all other fds, returns ERRNO_NOTSUP until T6.
+  async function fd_close(fd: number): Promise<number> {
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
+    if (entry !== undefined && entry.kind === "virtual-binary") {
+      ps.fdTable.close(fd);
+      return ERRNO_SUCCESS;
+    }
+    // Also close memfs-file and work-file fds (allocated via open()).
+    if (entry !== undefined && (entry.kind === "memfs-file" || entry.kind === "work-file")) {
+      ps.fdTable.close(fd);
+      return ERRNO_SUCCESS;
+    }
+    // For system fds (stdin/stdout/stderr/preopen-dir) we can silently succeed
+    // rather than breaking wash's fd cleanup loops.
+    if (entry !== undefined) {
+      return ERRNO_SUCCESS;
+    }
+    console.warn(`[wasi-fs-tauri] fd_close: fd ${fd} not in fd table — returning ERRNO_BADF`);
+    return ERRNO_BADF;
+  }
+
+  // ---- fd_filestat_get: stat a file descriptor -----------------------
+  //
+  // T5 minimal implementation: returns a plausible stat for virtual-binary
+  // fds so wash can confirm the executable "exists" and proceed to spawn.
+  // For all other fds, returns ERRNO_NOTSUP until T6.
+  //
+  // wasi_filestat layout (64 bytes):
+  //   offset  0: dev       u64
+  //   offset  8: ino       u64
+  //   offset 16: filetype  u8  (4 = regular file)
+  //   offset 17: padding   u8[7]
+  //   offset 24: nlink     u64
+  //   offset 32: size      u64  (0 — we have no real size)
+  //   offset 40: atim      u64
+  //   offset 48: mtim      u64
+  //   offset 56: ctim      u64
+  async function fd_filestat_get(fd: number, buf: number): Promise<number> {
+    const ps = getProcessState();
+    const entry = ps.fdTable.getEntry(fd);
+    if (entry !== undefined && entry.kind === "virtual-binary") {
+      const mem = getMemory();
+      const view = new DataView(mem.buffer);
+      // Zero the 64-byte stat struct first.
+      new Uint8Array(mem.buffer, buf, 64).fill(0);
+      // filetype = 4 (regular file)
+      view.setUint8(buf + 16, 4);
+      // nlink = 1
+      view.setBigUint64(buf + 24, 1n, true);
+      return ERRNO_SUCCESS;
+    }
+    console.warn(`[wasi-fs-tauri] fd_filestat_get: fd ${fd} — returning ERRNO_NOTSUP`);
+    return ERRNO_NOTSUP;
+  }
+
   const imports: TauriFsImportsWithControl = {
     setMemory(mem: WebAssembly.Memory) {
       memory = mem;
@@ -432,16 +531,17 @@ export function buildTauriFsImports(
     poll_oneoff,
 
     // The remaining ~17 syscalls: stub with ERRNO_NOTSUP + warning.
-    // TODO(phase-3b/T5): implement each one.
+    // T5 implements path_open, fd_close, and fd_filestat_get minimally for
+    // virtual coreutils binary paths. T6/T7 will implement full file I/O.
     fd_pread: notImplemented("fd_pread"),
     fd_pwrite: notImplemented("fd_pwrite"),
-    path_open: notImplemented("path_open"),
-    fd_close: notImplemented("fd_close"),
+    path_open,
+    fd_close,
     fd_seek: notImplemented("fd_seek"),
     fd_tell: notImplemented("fd_tell"),
     fd_sync: notImplemented("fd_sync"),
     fd_datasync: notImplemented("fd_datasync"),
-    fd_filestat_get: notImplemented("fd_filestat_get"),
+    fd_filestat_get,
     fd_filestat_set_size: notImplemented("fd_filestat_set_size"),
     fd_filestat_set_times: notImplemented("fd_filestat_set_times"),
     path_filestat_get: notImplemented("path_filestat_get"),
@@ -504,6 +604,10 @@ export function buildTauriFsImports(
 export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
   "poll_oneoff",
   "path_readlink",
+  // T5: path_open, fd_close, fd_filestat_get — needed for coreutils spawn path lookup.
+  "path_open",
+  "fd_close",
+  "fd_filestat_get",
 ] as const;
 
 export function wrapWithSuspending(

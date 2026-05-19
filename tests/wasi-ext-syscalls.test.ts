@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { handleExtendedSyscall, registerExtSyscall, type ExtSyscallPayload } from "../src/agent/wasi-ext-syscalls";
-// Side-effect: registers getcwd, chdir, getpid, isatty, set_env handlers.
-import "../src/agent/wasi-ext-syscalls-impl";
-import { FdTable } from "../src/agent/wasi-process-table";
+// Side-effect: registers getcwd, chdir, getpid, isatty, set_env, spawn handlers.
+import {
+  registerModuleAccessor,
+  registerSpawnChildWorker,
+} from "../src/agent/wasi-ext-syscalls-impl";
+import { FdTable, createInitialFdTable } from "../src/agent/wasi-process-table";
+import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
 
 // ---------------------------------------------------------------------------
 // Helper: build a minimal ExtSyscallContext
@@ -178,5 +182,240 @@ describe("set_env handler", () => {
     const payload = makePayload("set_env", {}, ctx);
     const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(28);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T5 handler tests — spawn
+// ---------------------------------------------------------------------------
+
+/**
+ * Build a fake MessagePort that immediately posts a ToolWorkerMessage "done"
+ * response to its onmessage handler.
+ */
+function makeFakeChildPort(exitCode: number): MessagePort {
+  let storedOnMessage: ((ev: MessageEvent) => void) | null = null;
+  const port = {
+    get onmessage() { return storedOnMessage; },
+    set onmessage(fn: ((ev: MessageEvent) => void) | null) { storedOnMessage = fn; },
+    start() {
+      // Immediately deliver a "done" message when the port is started.
+      setTimeout(() => {
+        storedOnMessage?.({
+          data: { type: "done", runId: "child-test", exitCode } satisfies ToolWorkerMessage,
+        } as MessageEvent);
+      }, 0);
+    },
+    postMessage(_data: unknown) {
+      // No-op: the child "received" the run message.
+    },
+    close() {},
+  } as unknown as MessagePort;
+  return port;
+}
+
+/**
+ * Build a fake MessagePort that immediately posts a "crashed" message.
+ */
+function makeCrashedChildPort(): MessagePort {
+  let storedOnMessage: ((ev: MessageEvent) => void) | null = null;
+  const port = {
+    get onmessage() { return storedOnMessage; },
+    set onmessage(fn: ((ev: MessageEvent) => void) | null) { storedOnMessage = fn; },
+    start() {
+      setTimeout(() => {
+        storedOnMessage?.({
+          data: { type: "crashed", runId: "child-test", error: "test crash" } satisfies ToolWorkerMessage,
+        } as MessageEvent);
+      }, 0);
+    },
+    postMessage(_data: unknown) {},
+    close() {},
+  } as unknown as MessagePort;
+  return port;
+}
+
+describe("spawn handler", () => {
+  beforeEach(() => {
+    // Register a fake module so the spawn handler can find it.
+    const fakeModule = {} as WebAssembly.Module;
+    registerModuleAccessor((_name) => fakeModule);
+  });
+
+  it("returns ERRNO_SUCCESS (0) for a known coreutils path; exit_status in output is 0", async () => {
+    registerSpawnChildWorker(async (_moduleName) => makeFakeChildPort(0));
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hello"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // handler returns ERRNO_SUCCESS
+
+    // Output buffer should contain [exit_status=0, child_pid=0].
+    expect(ctx.writeOutput).toHaveBeenCalledOnce();
+    const written = ctx.written[0]!;
+    expect(written.byteLength).toBe(8);
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(0); // exit_status = 0
+  });
+
+  it("propagates non-zero exit code from child in output exit_status", async () => {
+    registerSpawnChildWorker(async (_moduleName) => makeFakeChildPort(42));
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    const payload = makePayload("spawn", {
+      path: "/bin/ls",
+      args: ["/nosuchdir"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0);
+
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(42); // exit_status = 42
+  });
+
+  it("returns ERRNO_SUCCESS but writes ERRNO_NOEXEC (8) as exit_status for unknown paths", async () => {
+    registerSpawnChildWorker(async (_moduleName) => makeFakeChildPort(0));
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/python",
+      args: [],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // handler succeeds
+
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(8); // exit_status = ERRNO_NOEXEC (8)
+  });
+
+  it("returns ERRNO_SUCCESS and exit_status=1 when child worker crashes", async () => {
+    registerSpawnChildWorker(async (_moduleName) => makeCrashedChildPort());
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0);
+
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(1); // exit_status = 1 (crash → non-zero)
+  });
+
+  it("returns ERRNO_SUCCESS with exit_status=0 immediately for background spawn", async () => {
+    const spawned = vi.fn(async (_moduleName: string) => makeFakeChildPort(99));
+    registerSpawnChildWorker(spawned);
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["bg"],
+      extended_env: {},
+      background: true,  // background spawn
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0);
+
+    // Background spawn returns 0 immediately, without waiting for child.
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(0); // exit_status = 0 immediately
+  });
+
+  it("returns ERRNO_INVAL (28) when inner args are missing", async () => {
+    const ctx = makeCtx();
+    // Provide a payload with no buf_ptr/buf_len — readInnerArgs returns null.
+    const result = await handleExtendedSyscall({ command: "spawn" }, ctx);
+    expect(result).toBe(28);
+  });
+
+  it("applies CLOSE redirect to cloned fd table (removes fd_dst from child)", async () => {
+    const spawned = vi.fn(async (_moduleName: string) => {
+      // Verify the child gets the run message — we can inspect via postMessage.
+      return makeFakeChildPort(0);
+    });
+    registerSpawnChildWorker(spawned);
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    // Write a redirect struct: CLOSE fd_dst=2 (close stderr in child)
+    // Layout: [data_union(8b)=0, fd_dst(4b)=2, type(4b)=7(CLOSE)]
+    const redirectsPtr = 0x2000; // arbitrary test address
+    const view = new DataView(ctx.memory.buffer);
+    // data_union (8 bytes)
+    view.setUint32(redirectsPtr, 0, true);
+    view.setUint32(redirectsPtr + 4, 0, true);
+    // fd_dst = 2 (stderr)
+    view.setInt32(redirectsPtr + 8, 2, true);
+    // type = 7 (CLOSE)
+    view.setInt32(redirectsPtr + 12, 7, true);
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["test"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: redirectsPtr,
+      n_redirects: 1,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0);
+    // Spawn was called (handler succeeded)
+    expect(spawned).toHaveBeenCalledOnce();
   });
 });

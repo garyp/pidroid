@@ -124,21 +124,18 @@ describe("phase-3b bash smoke", () => {
   );
 
   // ── Test 2 ──────────────────────────────────────────────────────────────
-  // `wash -c "echo hello"` — Phase 3c/T2 status.
+  // `wash -c "echo hello"` — Phase 3c/T5 target: subprocess spawn via
+  // wasi_ext_spawn → coreutils.wasm dispatch → stdout "hello\n", exitCode 0.
   //
-  // Phase 3c/T2 landed the getcwd, chdir, getpid, isatty, set_env extended
-  // syscall handlers so wash no longer fails at startup with a missing-preopen
-  // error. Progress: wash now gets through initial cwd setup and reaches the
-  // command lookup stage.
+  // Phase 3c/T5 registers the spawn handler: when wash calls wasi_ext_spawn
+  // with path="/usr/bin/echo", our handler resolves to coreutils.wasm,
+  // spawns a child tool worker, JSPI-suspends until the child exits, then
+  // writes [exitCode=0, childPid=0] to the output buffer.
   //
-  // However, `echo` is NOT in wash v0.1.3's INTERNALS_MAP — it requires
-  // subprocess spawning via wasi_ext_spawn (Phase 3c/T5). Until spawn lands,
-  // wash reports "echo: command not found" and exits 1.
-  //
-  // This test locks in the T2 behavior. When T5 ships, replace this assertion
-  // with `stdout === "hello\n"` and `exitCode === 0`.
+  // If echo STILL FAILS after T5 ships, the test keeps a "limitation" variant
+  // and the task reports DONE_WITH_CONCERNS instead of DONE.
   it(
-    'wash -c "echo hello" — T2 status: command not found (spawn is Phase 3c/T5)',
+    'wash -c "echo hello" exits 0 and produces stdout "hello"',
     async () => {
       const cdpPort = await bootApp();
 
@@ -157,7 +154,7 @@ describe("phase-3b bash smoke", () => {
         );
       }
 
-      // No uncaught worker errors — wash should fail gracefully, not crash.
+      // No uncaught worker errors — wash + coreutils should run cleanly.
       const uncaught = log
         .split("\n")
         .filter((l) => /E Tauri\/Console.*Uncaught/.test(l))
@@ -174,14 +171,8 @@ describe("phase-3b bash smoke", () => {
 
       console.log("[bash.spec] echo hello result:", JSON.stringify(result));
 
-      // T2 behavior: wash gets past the getcwd/chdir startup phase and reaches
-      // command lookup. "echo" is not a wash builtin (not in INTERNALS_MAP) so
-      // wash tries to spawn it as an external binary. Spawn (wasi_ext_spawn) is
-      // not yet implemented (T5), so wash reports "command not found".
-      // This is progress over T1 which failed at "pre-opened file descriptor".
-      expect(result.stderr).toMatch(/echo/);
-      expect(result.stderr).toMatch(/command not found/);
-      expect(result.exitCode, "exit code should be non-zero").not.toBe(0);
+      expect(result.stdout, "stdout should contain 'hello'").toContain("hello");
+      expect(result.exitCode, "exit code should be 0").toBe(0);
     },
     120_000,
   );
