@@ -216,10 +216,27 @@ export interface TauriFsImportsWithControl extends TauriFsImports {
 /**
  * Map a Tauri fs_bridge error string to the appropriate WASI errno.
  *
- * "Fail fast, fail clear": we always map to a specific errno rather than
- * ERRNO_NOTSUP. Unrecognised errors fall through to ERRNO_IO.
+ * The most important case for T8 is the approval-required error emitted by
+ * `approval_policy.rs` when a write hits a dangerous path without a valid
+ * approval token. The exact format is:
+ *
+ *   NeedsApproval:{token}:{action}:{target}
+ *
+ * e.g. `NeedsApproval:abc123:write_extensions:extensions/foo.ts`
+ *
+ * This must map to ERRNO_PERM (63) so WASM callers get "permission denied"
+ * rather than the generic ERRNO_IO.
+ *
+ * "Fail fast, fail clear": every recognisable error class maps to a specific
+ * errno. Unrecognised errors fall through to ERRNO_IO.
  */
-function tauriErrToErrno(err: string): number {
+export function mapTauriError(err: string): number {
+  // Approval-required: emitted by approval_policy.rs check() as
+  // "NeedsApproval:{token}:{action}:{target}". The string may be prefixed
+  // with "Error: " when a JS Error object is stringified via String(err).
+  // Must be checked first, before the generic permission-denied patterns below.
+  if (/NeedsApproval:/i.test(err)) return ERRNO_PERM;
+
   const lower = err.toLowerCase();
   if (
     lower.includes("not found") ||
@@ -233,8 +250,7 @@ function tauriErrToErrno(err: string): number {
     lower.includes("access denied") ||
     lower.includes("eperm") ||
     lower.includes("escapes sandbox") ||
-    lower.includes("dangerous path") ||
-    lower.includes("approval")
+    lower.includes("dangerous path")
   ) {
     return ERRNO_PERM;
   }
@@ -249,6 +265,9 @@ function tauriErrToErrno(err: string): number {
   }
   return ERRNO_IO;
 }
+
+// Keep the old name as an alias so no call sites need updating.
+const tauriErrToErrno = mapTauriError;
 
 // ---------------------------------------------------------------------------
 // Path translation: WASI virtual path → Tauri-relative path

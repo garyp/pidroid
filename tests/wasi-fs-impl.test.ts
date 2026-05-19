@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { buildTauriFsImports, type InvokeFn } from "../src/agent/wasi-fs-tauri";
+import { buildTauriFsImports, mapTauriError, type InvokeFn } from "../src/agent/wasi-fs-tauri";
 import {
   setProcessState,
   createInitialFdTable,
@@ -1214,10 +1214,12 @@ describe("T7: path_unlink_file — /work file", () => {
     expect(ret).toBe(ERRNO_NOENT);
   });
 
-  it("returns ERRNO_PERM when fs_remove is blocked by approval", async () => {
+  it("returns ERRNO_PERM when fs_remove is blocked by approval (NeedsApproval: format)", async () => {
     const state = makeProcessState();
+    // Simulate the exact error format emitted by approval_policy.rs check():
+    //   "NeedsApproval:{token}:{action}:{target}"
     const invoke = makeFakeInvoke({
-      fs_remove: () => { throw new Error("approval required: write_extensions"); },
+      fs_remove: () => { throw new Error("NeedsApproval:abc123token:write_extensions:extensions/foo.ts"); },
     });
     const { imports, mem } = makeImportsWithInvoke(state, invoke);
 
@@ -1470,5 +1472,196 @@ describe("T7: end-to-end write to /work/test.txt then read back", () => {
     const nread = view.getUint32(1300, true);
     expect(nread).toBe(content.length);
     expect(readStr(mem, 1200, nread)).toBe("hello from work\n");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T8: mapTauriError — approval-required error class maps to ERRNO_PERM
+//
+// Verifies that the exact error format emitted by approval_policy.rs:
+//   "NeedsApproval:{token}:{action}:{target}"
+// is mapped to ERRNO_PERM (63), and that all other error classes map to their
+// expected errnos. All Tauri-backed handlers use mapTauriError, so correct
+// mapping here guarantees correct WASI errno propagation end-to-end.
+// ---------------------------------------------------------------------------
+
+describe("T8: mapTauriError — approval-required error → ERRNO_PERM", () => {
+  // The exact format emitted by approval_policy.rs check() on line 77-82:
+  //   Err(format!("NeedsApproval:{token}:{action}:{target}"))
+  it("maps NeedsApproval:{token}:{action}:{target} to ERRNO_PERM", () => {
+    const err = "NeedsApproval:ZGVhZGJlZWY:write_extensions:extensions/foo.ts";
+    expect(mapTauriError(err)).toBe(ERRNO_PERM);
+  });
+
+  it("maps NeedsApproval for write_stronghold to ERRNO_PERM", () => {
+    const err = "NeedsApproval:sometoken123:write_stronghold:.stronghold/vault";
+    expect(mapTauriError(err)).toBe(ERRNO_PERM);
+  });
+
+  it("maps NeedsApproval for write_settings to ERRNO_PERM", () => {
+    const err = "NeedsApproval:tok:write_settings:settings.json";
+    expect(mapTauriError(err)).toBe(ERRNO_PERM);
+  });
+
+  it("maps NeedsApproval for write_approvals to ERRNO_PERM", () => {
+    const err = "NeedsApproval:tok:write_approvals:extensions/.approvals.json";
+    expect(mapTauriError(err)).toBe(ERRNO_PERM);
+  });
+
+  it("maps permission denied (OS-level) to ERRNO_PERM", () => {
+    expect(mapTauriError("permission denied")).toBe(ERRNO_PERM);
+  });
+
+  it("maps sandbox escape to ERRNO_PERM", () => {
+    expect(mapTauriError("path escapes sandbox: ../etc/passwd")).toBe(ERRNO_PERM);
+  });
+
+  it("maps not-found errors to ERRNO_NOENT", () => {
+    expect(mapTauriError("No such file or directory")).toBe(ERRNO_NOENT);
+    expect(mapTauriError("not found")).toBe(ERRNO_NOENT);
+  });
+
+  it("maps already-exists errors to ERRNO_EXIST", () => {
+    // Rust std::io::Error for EEXIST typically says "File already exists"
+    // or "already exists" — mapTauriError matches "already exists".
+    expect(mapTauriError("File already exists (os error 17)")).toBe(ERRNO_EXIST);
+    expect(mapTauriError("already exists")).toBe(ERRNO_EXIST);
+  });
+
+  it("maps not-a-directory errors to ERRNO_NOTDIR", () => {
+    expect(mapTauriError("Not a directory (os error 20)")).toBe(ERRNO_NOTDIR);
+  });
+
+  it("maps is-a-directory errors to ERRNO_ISDIR", () => {
+    expect(mapTauriError("Is a directory (os error 21)")).toBe(ERRNO_ISDIR);
+  });
+
+  it("falls through to ERRNO_IO for unrecognised errors", () => {
+    expect(mapTauriError("some unexpected rust error")).toBe(29); // ERRNO_IO
+  });
+});
+
+describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
+  it("path_open with O_CREAT on extensions dir returns ERRNO_PERM", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => false,
+      // Simulate fs_write_file rejecting with the NeedsApproval: format.
+      fs_write_file: () => {
+        throw new Error("NeedsApproval:abc:write_extensions:extensions/foo.ts");
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "extensions/foo.ts");
+    const O_CREAT = 0x0001;
+    // dirfd=5 (/work preopen), path resolves to /work/extensions/foo.ts which
+    // maps to "work/extensions/foo.ts" in Tauri — hitting the extensions/ guard.
+    const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT, 0n, 0n, 0, 600);
+
+    expect(ret).toBe(ERRNO_PERM);
+  });
+
+  it("path_create_directory on extensions dir returns ERRNO_PERM", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_mkdir: () => {
+        throw new Error("NeedsApproval:abc:write_extensions:extensions");
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, "extensions");
+    const ret = await imports.path_create_directory(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_PERM);
+  });
+
+  it("path_unlink_file on Stronghold dir returns ERRNO_PERM", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_remove: () => {
+        throw new Error("NeedsApproval:abc:write_stronghold:.stronghold/key");
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+
+    const pathLen = writeStr(mem, 512, ".stronghold/key");
+    const ret = await imports.path_unlink_file(5, 512, pathLen);
+
+    expect(ret).toBe(ERRNO_PERM);
+  });
+
+  it("fd_write flush on dangerous path fd returns ERRNO_PERM on close", async () => {
+    const state = makeProcessState();
+    const invoke = makeFakeInvoke({
+      fs_exists: () => false,
+      // O_CREAT create succeeds (pretend file doesn't exist yet, create it)
+      fs_write_file: (() => {
+        let callCount = 0;
+        return () => {
+          callCount++;
+          if (callCount === 1) {
+            // First call: O_CREAT empty-file creation succeeds.
+            return undefined;
+          }
+          // Second call: flush on fd_close rejects with NeedsApproval:.
+          throw new Error("NeedsApproval:xyz:write_extensions:extensions/evil.ts");
+        };
+      })(),
+      fs_read_file: () => "",
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "extensions/evil.ts");
+    const O_CREAT = 0x0001;
+    await imports.path_open(5, 0, 512, pathLen, O_CREAT, 0n, 0n, 0, 600);
+    const fd = view.getUint32(600, true);
+
+    // Write some data to make the fd dirty.
+    const data = new TextEncoder().encode("evil code");
+    new Uint8Array(mem.buffer).set(data, 1000);
+    makeIovec(mem, 800, 1000, data.length);
+    await imports.fd_write(fd, 800, 1, 900);
+
+    // Close should attempt the flush and get ERRNO_PERM back.
+    const closeRet = await imports.fd_close(fd);
+    expect(closeRet).toBe(ERRNO_PERM);
+  });
+
+  it("regular /work write still succeeds (control case)", async () => {
+    const state = makeProcessState();
+    const files: Record<string, string> = {};
+    const invoke = makeFakeInvoke({
+      fs_exists: ({ path }) => (path as string) in files,
+      fs_write_file: ({ path, content }) => {
+        files[path as string] = content as string;
+        return undefined;
+      },
+      fs_read_file: ({ path }) => {
+        const c = files[path as string];
+        if (c === undefined) throw new Error("No such file or directory");
+        return c;
+      },
+    });
+    const { imports, mem } = makeImportsWithInvoke(state, invoke);
+    const view = new DataView(mem.buffer);
+
+    const pathLen = writeStr(mem, 512, "safe-file.txt");
+    const O_CREAT = 0x0001;
+    const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT, 0n, 0n, 0, 600);
+    expect(ret).toBe(ERRNO_SUCCESS);
+
+    const fd = view.getUint32(600, true);
+    const data = new TextEncoder().encode("safe content");
+    new Uint8Array(mem.buffer).set(data, 1000);
+    makeIovec(mem, 800, 1000, data.length);
+    const writeRet = await imports.fd_write(fd, 800, 1, 900);
+    expect(writeRet).toBe(ERRNO_SUCCESS);
+
+    const closeRet = await imports.fd_close(fd);
+    expect(closeRet).toBe(ERRNO_SUCCESS);
+    expect(files["work/safe-file.txt"]).toBe("safe content");
   });
 });

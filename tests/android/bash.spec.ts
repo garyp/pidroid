@@ -222,6 +222,38 @@ describe("phase-3b bash smoke", () => {
   );
 
   // ── Test 4 ──────────────────────────────────────────────────────────────
+  // T7+T8 end-to-end smoke: write a file to /work then read it back.
+  //
+  // Exercises the full Tauri fs_bridge path for a non-dangerous path (no
+  // approval enforcement fires). Confirms T7 /work writes work on-device
+  // and that T8's ERRNO_PERM mapping doesn't break normal I/O.
+  it(
+    'wash -c "echo hi > /work/test.txt && cat /work/test.txt" writes and reads /work',
+    async () => {
+      const cdpPort = await bootApp();
+
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendBashScript('echo hi > /work/test.txt && cat /work/test.txt'),
+      )) as string;
+
+      const result = JSON.parse(rawResult) as {
+        stdout: string;
+        stderr: string;
+        exitCode: number | null;
+        runId: string;
+      };
+
+      console.log("[bash.spec] /work write+read result:", JSON.stringify(result));
+
+      expect(result.exitCode, "exit code should be 0").toBe(0);
+      expect(result.stdout, "stdout should contain 'hi'").toContain("hi");
+    },
+    120_000,
+  );
+
+  // ── Test 5 ──────────────────────────────────────────────────────────────
   // Diagnostic: collect ALL WASI NOTSUP syscalls wash invoked across the
   // suite run so far. Skipped by default (always passes, burns ~120s for zero
   // CI signal). Enable by setting PIDROID_BASH_DIAGNOSTIC=1 when running the
