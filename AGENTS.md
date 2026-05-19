@@ -55,6 +55,26 @@ Unit tests are not sufficient because the JSPI bridge, WASM instantiation, Messa
 
 **Cycle budgets** (e.g., "3-cycle limit") mean *stop iterating after that many failed attempts*. They do NOT mean "skip Android if budget might be tight." Run at least once.
 
+## Test coverage requirements for new features
+
+Every new user-visible feature lands with three layers of test coverage. Unit tests alone are insufficient — we have a documented track record of bugs slipping past green unit suites because the integration surface (DOM, real wire protocol, real WebView, real WASI/JSPI) wasn't exercised.
+
+**Three-layer policy:**
+
+1. **Unit tests (vitest, Node env)** — pure logic, dispatch routers, type ladders, error mapping. Required for every new function/module with non-trivial behavior.
+
+2. **Playwright E2E (real React + real Pi RPC + mocked Tauri)** — required for any feature with user-visible UI (a button, a dropdown, a chat message, a list item). Tests against the actual DOM. Lives in `tests/e2e/*.spec.ts`. The Tauri IPC layer is mocked via `tests/e2e/fixtures/tauri-mock.ts`; everything above (React, Pi RPC client, worker, OPFS) is real.
+
+3. **Android emulator (vitest + CDP)** — required for any feature that depends on platform-specific behavior: WebView CSP, JSPI, WASI execution, MessagePort transfers, Tauri IPC's real Rust side, Android filesystem semantics. Lives in `tests/android/*.spec.ts`.
+
+**When in doubt about #3:** ask "could the WebView's CSP, sandbox, or platform quirks affect this code?" If yes (extensions via `new Function`, WASM execution, fs paths, worker spawning, etc.), add an Android test. If the bug "extension load works in unit tests but fails on Android because CSP blocks indirect eval" or "the symlink fix works on glibc but ENOTDIR on bionic" would silently slip past, you needed an Android test.
+
+**Phase planning:** every task in a phase plan should explicitly list which of the three layers it requires. The default is "all three." If only unit tests are needed (e.g., pure refactor of an internal helper), say so explicitly.
+
+**Test seam pattern for OPFS-dependent UI tests:** UI tests often need to seed OPFS state (skills, extensions, sessions). Use `window.__pidroidTest` helpers (`src/test-seam.ts`) for this. If a helper doesn't exist, add it — don't rely on shell-out workarounds.
+
+**Real wire vs synthetic event for UI tests:** when testing UI that responds to Pi RPC events, prefer triggering the **real** worker-emitted event (by causing the underlying condition — e.g., write a malformed extension to OPFS). Only use the synthetic event injection (`__pidroidTest.fire*`) for the UI rendering branch where the wire path is already covered by another test.
+
 ## Architecture
 
 **Two-process model inside the WebView:** UI on the main thread, `pi-coding-agent`'s `AgentSessionRuntime` in a Web Worker, connected by a typed `MessageChannel`-style protocol.

@@ -25,8 +25,8 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 | Phase 3: Security + bash | ✅ Done | — |
 | Phase 4a: Sessions (OPFS + runtime) | ✅ Done | — |
 | Phase 4b: Sessions polish (settings/banner/loader/scrub) | ✅ Done | — |
-| Phase 4c–z: Extensions + full §7 surface | ⏳ Pending | — |
-| Phase 5: Full UI | ⏳ Pending | — |
+| Phase 5: Extensions + slash commands + tree | ✅ Done | — |
+| Phase 4c–z: Full §7 surface beyond Phase 5 | ⏳ Pending | — |
 | Phase 6: Mobile polish + iOS | ⏳ Pending | — |
 
 ---
