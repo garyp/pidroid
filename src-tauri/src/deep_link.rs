@@ -16,29 +16,25 @@ use tauri_plugin_deep_link::DeepLinkExt;
 /// Tauri event (`pidroid://deep-link`) with the raw URI string as payload.
 /// The JS side subscribes via `@tauri-apps/api/event` `listen()`.
 pub fn setup_deep_link_handler(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    // `on_open_url` fires for BOTH:
+    //   - deep links delivered while the app is running (onNewIntent on Android)
+    //   - deep links that cold-started the app (the initial intent)
+    //
+    // Earlier versions of this code also called `app.deep_link().get_current()`
+    // for the cold-start case. On Android, calling that at setup time causes a
+    // panic inside `Java_app_pidroid_Rust_onActivityCreate` (the plugin's
+    // internal state isn't ready yet). Don't reintroduce that call — the
+    // on_open_url callback covers cold start too.
+    // Rust-side logging on Android Tauri doesn't reliably reach logcat
+    // without a log backend (tauri-plugin-log etc.). We don't want that
+    // dependency just for one event. The JS-side `subscribeDeepLink`
+    // handler does its own console.log which surfaces as Tauri/Console.
     let handle = app.handle().clone();
     app.deep_link().on_open_url(move |event| {
         for url in event.urls() {
-            let uri = url.to_string();
-            eprintln!("[pidroid] deep link received: {uri}");
-            if let Err(e) = handle.emit("pidroid://deep-link", uri.clone()) {
-                eprintln!("[pidroid] failed to emit deep-link event for {uri}: {e}");
-            }
+            let _ = handle.emit("pidroid://deep-link", url.to_string());
         }
     });
-
-    // Check for a deep link that was delivered on cold start (the app was
-    // launched *by* a deep-link rather than receiving one while running).
-    let handle2 = app.handle().clone();
-    if let Ok(Some(urls)) = app.deep_link().get_current() {
-        for url in urls {
-            let uri = url.to_string();
-            eprintln!("[pidroid] deep link on cold start: {uri}");
-            if let Err(e) = handle2.emit("pidroid://deep-link", uri.clone()) {
-                eprintln!("[pidroid] failed to emit cold-start deep-link event for {uri}: {e}");
-            }
-        }
-    }
 
     Ok(())
 }
