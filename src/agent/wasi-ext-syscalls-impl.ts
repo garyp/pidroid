@@ -35,6 +35,7 @@ import {
 import { normalizePath, setCwd, type FdTable } from "./wasi-process-table";
 import { flushWorkFileFds, type InvokeFn } from "./wasi-fs-tauri";
 import { resolveToModule } from "./coreutils-dispatch";
+import type { MemFsSnapshot } from "./wasi-fs-memfs";
 
 // WASI errno — invalid argument
 const ERRNO_INVAL = 28;
@@ -302,10 +303,22 @@ function applyRedirects(
             entry.node.contents = new Uint8Array(0);
             entry.offset = 0;
           }
+        } else if (type === REDIRECT_APPEND) {
+          // Mark this work-file fd as append-mode so spawnViaPort can
+          // async-load the existing file content into cachedContents before
+          // dispatching the child worker. The actual pre-load is deferred to
+          // spawnViaPort because applyRedirects is synchronous.
+          const entry = childFds.getEntry(newFd);
+          if (entry && entry.kind === "work-file") {
+            entry.appendMode = true;
+          }
+          // MemFS APPEND: for /tmp files, the existing content is already in
+          // the MemFS node — set the offset to end-of-file so writes append.
+          if (entry && entry.kind === "memfs-file") {
+            entry.offset = entry.node.contents.length;
+          }
         }
-        // REDIRECT_APPEND: leave cachedContents undefined so fd_write loads
-        // existing content before appending (correct lazy-load behaviour).
-        // REDIRECT_READ: no truncation needed.
+        // REDIRECT_READ: no truncation or offset adjustment needed.
 
         // Dup new fd into fd_dst (overwrites any existing fd_dst) then release
         // the raw newFd — the child only needs fd_dst.
@@ -556,11 +569,45 @@ async function spawnViaPort(
     throw new Error(`[wasi-ext] spawn: module "${moduleName}" not found — was it loaded by BashToolEnv?`);
   }
 
+  // Pre-load existing file content for REDIRECT_APPEND fds before dispatching
+  // the child. This implements lazy-load append semantics: we read the current
+  // file from Tauri, set cachedContents to the existing bytes, and position
+  // offset at end-of-file so subsequent writes append correctly.
+  //
+  // Fail fast: if the read fails for any reason other than ENOENT (file not yet
+  // created), log a warning and start from empty — same as WRITE semantics.
+  if (_invokeFn !== null) {
+    for (const [_fd, entry] of childFds.entries()) {
+      if (entry.kind === "work-file" && entry.appendMode === true && entry.cachedContents === undefined) {
+        try {
+          const existing: string = await _invokeFn("fs_read_file", { path: entry.path.replace(/^\/+/, "") || "." });
+          entry.cachedContents = new TextEncoder().encode(existing);
+          entry.offset = entry.cachedContents.length;
+        } catch {
+          // File doesn't exist yet — treat as empty (first append creates it).
+          entry.cachedContents = new Uint8Array(0);
+          entry.offset = 0;
+        }
+      }
+    }
+  }
+
+  // Serialize parent's MemFS tree to send to the child worker. Only include
+  // the snapshot when /tmp has entries — the root dir always has a "tmp" child
+  // even when empty, so check whether /tmp itself has any children.
+  let memfsSnapshot: MemFsSnapshot | undefined;
+  const tmpEntry = childFds.memfsRoot.resolve("/tmp");
+  if (tmpEntry && tmpEntry.kind === "dir" && tmpEntry.children.size > 0) {
+    memfsSnapshot = childFds.memfsRoot.serialize();
+  }
+
   // 60 s inner timeout: most real bash commands (grep, cat, echo, ls, …) finish
   // in well under a second. 60 s is generous enough to cover slow starts on a
   // cold emulator while still surfacing a hung child before the outer ToolPool
   // 5-minute timeout silently expires and blocks the whole JSPI suspension.
   const CHILD_TIMEOUT_MS = 60_000;
+
+  let memfsDiff: MemFsSnapshot | undefined;
 
   let exitCode = await new Promise<number>((resolve, reject) => {
     let settled = false;
@@ -586,6 +633,9 @@ async function spawnViaPort(
           settled = true;
           clearTimeout(timer);
           port.close();
+          // Capture memfsDiff before resolving so the merge below runs after the
+          // Promise settles.
+          memfsDiff = msg.memfsDiff;
           resolve(msg.exitCode);
           break;
         case "crashed":
@@ -620,6 +670,19 @@ async function spawnViaPort(
           break;
       }
     };
+    // Read stdin content from childFds fd 0 if it's a memfs-file (pipe PIPEIN
+    // redirect). Wash simulates pipes by writing the producer's stdout to a
+    // /tmp file, opening it into a fd, and duping that fd to fd 0 of the
+    // consumer via PIPEIN. The child worker needs this as actual stdin bytes
+    // (msg.stdin) because the browser_wasi_shim uses its own fds[0] (built from
+    // msg.stdin), not our FdTable, for fd_read on fd 0.
+    let stdinBytes = new Uint8Array(0);
+    const stdinEntry = childFds.getEntry(0);
+    if (stdinEntry && stdinEntry.kind === "memfs-file") {
+      // Read all content from the memfs node.
+      stdinBytes = stdinEntry.node.contents.slice();
+    }
+
     port.start();
     port.postMessage({
       type: "run",
@@ -627,11 +690,23 @@ async function spawnViaPort(
       module: wasmModule,
       args,
       env,
-      stdin: new Uint8Array(0),
+      stdin: stdinBytes,
       cwd,
       preopens: {},
+      ...(memfsSnapshot !== undefined ? { memfsSnapshot } : {}),
     });
   });
+
+  // Merge the child's MemFS diff back into the parent's MemFS root so that
+  // subsequent spawns (e.g. the consumer in a pipe) see the files written by
+  // the producer. Only applies the diff — does not replace the whole tree.
+  if (memfsDiff !== undefined) {
+    try {
+      childFds.memfsRoot.restore(memfsDiff);
+    } catch (err: unknown) {
+      console.warn(`[wasi-ext] spawn: failed to merge memfsDiff: ${(err as Error).message}`);
+    }
+  }
 
   // Flush any redirect-target work-file fds that accumulated buffered writes
   // from the child's stdout/stderr chunks. Without this, the dirty cachedContents

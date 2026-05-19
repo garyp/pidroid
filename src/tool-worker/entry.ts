@@ -112,6 +112,14 @@ export async function runModule(
     },
   });
 
+  // Rehydrate MemFS from snapshot if the parent sent one (pipe MemFS sharing).
+  // This pre-populates /tmp with pipe files written by earlier siblings so the
+  // child can read them as stdin. The restore() is a merge — existing entries
+  // (e.g. the default /tmp dir) are preserved.
+  if (msg.memfsSnapshot !== undefined) {
+    fdTable.memfsRoot.restore(msg.memfsSnapshot);
+  }
+
   setProcessState({ pid, cwd: msg.cwd, env: new Map(Object.entries(msg.env)), fdTable });
 
   // Register the child module accessor for the spawn handler (T5).
@@ -236,11 +244,15 @@ export async function runModule(
   try {
     await startFn();
     console.log("[tool-worker] _start returned (exit 0)");
-    post({ type: "done", runId: msg.runId, exitCode: 0 });
+    // Serialize child's MemFS and return it as a diff so the parent can merge
+    // any /tmp files written during this invocation (e.g. pipe producer files).
+    const memfsDiff = fdTable.memfsRoot.serialize();
+    post({ type: "done", runId: msg.runId, exitCode: 0, memfsDiff });
   } catch (err: unknown) {
     if (err instanceof WASIProcExit) {
       console.log("[tool-worker] WASIProcExit code:", err.code);
-      post({ type: "done", runId: msg.runId, exitCode: err.code });
+      const memfsDiff = fdTable.memfsRoot.serialize();
+      post({ type: "done", runId: msg.runId, exitCode: err.code, memfsDiff });
     } else {
       const message = err instanceof Error ? err.message : String(err);
       console.error("[tool-worker] _start threw:", message);

@@ -52,6 +52,13 @@ export type FdEntry =
       cachedContents?: Uint8Array;
       /** True when cachedContents has been modified and must be flushed to Tauri on close/sync. */
       dirty?: boolean;
+      /**
+       * True when this fd was opened with REDIRECT_APPEND.
+       * spawnViaPort pre-loads existing file content into cachedContents and
+       * sets offset to cachedContents.length before sending the run message
+       * to the child worker, so subsequent writes append correctly.
+       */
+      appendMode?: boolean;
     } // Tauri-backed (T7)
   | { kind: "pipe"; tmpfile: string } // wash file-based pipe simulation
   | { kind: "preopen-dir"; vpath: string } // virtual root entries (/tmp, /work, /)

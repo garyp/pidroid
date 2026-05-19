@@ -36,6 +36,26 @@ export interface MemFsDir {
 export type MemFsEntry = MemFsFile | MemFsDir;
 
 // ---------------------------------------------------------------------------
+// Snapshot types — JSON-serializable representation of the MemFS tree.
+// Used for passing MemFS state across Worker message boundaries (pipes).
+// ---------------------------------------------------------------------------
+
+export interface MemFsFileSnapshot {
+  kind: "file";
+  /** Base64-encoded file contents. */
+  contents: string;
+  mtimeMs: number;
+}
+
+export interface MemFsDirSnapshot {
+  kind: "dir";
+  children: Record<string, MemFsSnapshot>;
+  mtimeMs: number;
+}
+
+export type MemFsSnapshot = MemFsFileSnapshot | MemFsDirSnapshot;
+
+// ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
 
@@ -217,11 +237,131 @@ export class MemFsRoot {
   }
 
   // -------------------------------------------------------------------------
+  // serialize / restore (for pipe MemFS sharing across spawn)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Serialize the entire MemFS tree into a JSON-serializable snapshot.
+   *
+   * File contents are base64-encoded so the snapshot can be posted via
+   * Worker postMessage (structured-clone of Uint8Array would also work, but
+   * base64 keeps the snapshot JSON-stringify-able for logging and persistence).
+   */
+  serialize(): MemFsSnapshot {
+    return serializeEntry(this._root);
+  }
+
+  /**
+   * Restore the MemFS tree from a snapshot, merging it into the existing tree.
+   *
+   * Entries present in the snapshot overwrite existing entries at the same path.
+   * Entries NOT present in the snapshot are left untouched (merge, not replace).
+   * This enables both full-tree rehydration (from memfsSnapshot in the run
+   * message) and partial-diff application (from memfsDiff in the done message).
+   */
+  restore(snapshot: MemFsSnapshot): void {
+    restoreEntry(this._root, snapshot);
+  }
+
+  // -------------------------------------------------------------------------
   // Internal access (for tests and FdTable)
   // -------------------------------------------------------------------------
 
   /** Return the raw root dir node (used by FdTable for direct manipulation). */
   get root(): MemFsDir {
     return this._root;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Serialization helpers (module-private)
+// ---------------------------------------------------------------------------
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  // btoa operates on Latin-1 strings; build one byte at a time.
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(bin);
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const result = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    result[i] = bin.charCodeAt(i);
+  }
+  return result;
+}
+
+function serializeEntry(entry: MemFsEntry): MemFsSnapshot {
+  if (entry.kind === "file") {
+    return {
+      kind: "file",
+      contents: uint8ArrayToBase64(entry.contents),
+      mtimeMs: entry.mtimeMs,
+    };
+  } else {
+    const children: Record<string, MemFsSnapshot> = {};
+    for (const [name, child] of entry.children) {
+      children[name] = serializeEntry(child);
+    }
+    return { kind: "dir", children, mtimeMs: entry.mtimeMs };
+  }
+}
+
+function restoreEntry(dir: MemFsDir, snapshot: MemFsSnapshot): void {
+  if (snapshot.kind === "file") {
+    // Replacing the root dir with a file is not meaningful — ignore silently.
+    return;
+  }
+  for (const [name, childSnap] of Object.entries(snapshot.children)) {
+    if (childSnap.kind === "file") {
+      const existing = dir.children.get(name);
+      if (existing === undefined) {
+        // New entry — create it.
+        const node: MemFsFile = {
+          kind: "file",
+          contents: base64ToUint8Array(childSnap.contents),
+          mtimeMs: childSnap.mtimeMs,
+        };
+        dir.children.set(name, node);
+      } else if (existing.kind === "file") {
+        // Only overwrite if the snapshot has a STRICTLY NEWER mtimeMs.
+        // This prevents a child's diff (which received the file via snapshot and
+        // never modified it) from clobbering the parent's version that was
+        // written via stdout routing (childFds.write) after the snapshot was taken.
+        if (childSnap.mtimeMs > existing.mtimeMs) {
+          existing.contents = base64ToUint8Array(childSnap.contents);
+          existing.mtimeMs = childSnap.mtimeMs;
+        }
+      } else if (existing.kind === "dir") {
+        // Snapshot says file but existing is a dir: only replace if the snapshot
+        // is newer than the dir.
+        if (childSnap.mtimeMs > existing.mtimeMs) {
+          const node: MemFsFile = {
+            kind: "file",
+            contents: base64ToUint8Array(childSnap.contents),
+            mtimeMs: childSnap.mtimeMs,
+          };
+          dir.children.set(name, node);
+        }
+      }
+    } else {
+      // childSnap is a dir
+      let existing = dir.children.get(name);
+      if (existing === undefined || existing.kind === "file") {
+        const newDir: MemFsDir = {
+          kind: "dir",
+          children: new Map(),
+          mtimeMs: childSnap.mtimeMs,
+        };
+        dir.children.set(name, newDir);
+        existing = newDir;
+      }
+      // Recurse into the directory.
+      restoreEntry(existing as MemFsDir, childSnap);
+    }
   }
 }

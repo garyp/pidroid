@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { MemFsRoot, type MemFsFile, type MemFsDir } from "../src/agent/wasi-fs-memfs";
+import { MemFsRoot, type MemFsFile, type MemFsDir, type MemFsSnapshot } from "../src/agent/wasi-fs-memfs";
 
 // ---------------------------------------------------------------------------
 // MemFsRoot.resolve
@@ -221,5 +221,187 @@ describe("MemFsRoot.list", () => {
     const entries = root.list("/");
     const names = entries.map(([name]) => name);
     expect(names).toContain("etc");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MemFsRoot.serialize / restore (phase-3c-follow-up: pipe MemFS sharing)
+// ---------------------------------------------------------------------------
+
+describe("MemFsRoot.serialize", () => {
+  it("produces a JSON-serializable snapshot for an empty root", () => {
+    const root = new MemFsRoot();
+    const snap = root.serialize();
+    expect(snap.kind).toBe("dir");
+    // Should be JSON round-trippable without error.
+    expect(() => JSON.parse(JSON.stringify(snap))).not.toThrow();
+  });
+
+  it("includes /tmp directory in the snapshot", () => {
+    const root = new MemFsRoot();
+    const snap = root.serialize();
+    if (snap.kind !== "dir") throw new Error("expected dir");
+    expect(snap.children["tmp"]).toBeDefined();
+    expect(snap.children["tmp"]!.kind).toBe("dir");
+  });
+
+  it("serializes a file's contents as base64", () => {
+    const root = new MemFsRoot();
+    const file = root.create("/tmp/hello.txt", "file") as MemFsFile;
+    file.contents = new TextEncoder().encode("hello world");
+    const snap = root.serialize();
+    if (snap.kind !== "dir") throw new Error("expected dir");
+    const tmpSnap = snap.children["tmp"]!;
+    if (tmpSnap.kind !== "dir") throw new Error("expected dir");
+    const fileSnap = tmpSnap.children["hello.txt"]!;
+    expect(fileSnap.kind).toBe("file");
+    if (fileSnap.kind !== "file") throw new Error("expected file");
+    // Base64-decoding the stored content should round-trip to the original bytes.
+    const decoded = atob(fileSnap.contents);
+    expect(decoded).toBe("hello world");
+  });
+
+  it("serializes nested directories recursively", () => {
+    const root = new MemFsRoot();
+    root.create("/tmp/subdir/deep.txt", "file");
+    const snap = root.serialize();
+    if (snap.kind !== "dir") throw new Error("expected dir");
+    const tmpSnap = snap.children["tmp"]!;
+    if (tmpSnap.kind !== "dir") throw new Error("expected dir");
+    const subdirSnap = tmpSnap.children["subdir"]!;
+    expect(subdirSnap.kind).toBe("dir");
+    if (subdirSnap.kind !== "dir") throw new Error("expected dir");
+    expect(subdirSnap.children["deep.txt"]!.kind).toBe("file");
+  });
+});
+
+describe("MemFsRoot.restore", () => {
+  it("restores a file from a snapshot into a fresh root", () => {
+    const src = new MemFsRoot();
+    const file = src.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    file.contents = new TextEncoder().encode("piped data");
+    const snap = src.serialize();
+
+    const dst = new MemFsRoot();
+    dst.restore(snap);
+
+    const restored = dst.resolve("/tmp/pipe0.txt");
+    expect(restored?.kind).toBe("file");
+    if (!restored || restored.kind !== "file") throw new Error("expected file");
+    expect(new TextDecoder().decode(restored.contents)).toBe("piped data");
+  });
+
+  it("does not destroy existing entries not present in the snapshot", () => {
+    const dst = new MemFsRoot();
+    const existingFile = dst.create("/tmp/existing.txt", "file") as MemFsFile;
+    existingFile.contents = new TextEncoder().encode("keep me");
+
+    // Snapshot only contains /tmp/new.txt.
+    const src = new MemFsRoot();
+    const newFile = src.create("/tmp/new.txt", "file") as MemFsFile;
+    newFile.contents = new TextEncoder().encode("new data");
+    dst.restore(src.serialize());
+
+    // Both files should be present.
+    expect(dst.resolve("/tmp/existing.txt")).toBeDefined();
+    expect(dst.resolve("/tmp/new.txt")).toBeDefined();
+  });
+
+  it("overwrites an existing file only when the snapshot has a STRICTLY NEWER mtimeMs", () => {
+    const dst = new MemFsRoot();
+    const f = dst.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    f.contents = new TextEncoder().encode("old");
+    f.mtimeMs = 1000;
+
+    const src = new MemFsRoot();
+    const g = src.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    g.contents = new TextEncoder().encode("new");
+    g.mtimeMs = 2000; // strictly newer
+    dst.restore(src.serialize());
+
+    const resolved = dst.resolve("/tmp/pipe0.txt") as MemFsFile;
+    expect(new TextDecoder().decode(resolved.contents)).toBe("new");
+  });
+
+  it("does NOT overwrite an existing file when the snapshot has an older mtimeMs", () => {
+    const dst = new MemFsRoot();
+    const f = dst.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    f.contents = new TextEncoder().encode("current");
+    f.mtimeMs = 2000; // newer
+
+    const src = new MemFsRoot();
+    const g = src.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    g.contents = new TextEncoder().encode("stale");
+    g.mtimeMs = 1000; // older — must not clobber
+    dst.restore(src.serialize());
+
+    const resolved = dst.resolve("/tmp/pipe0.txt") as MemFsFile;
+    expect(new TextDecoder().decode(resolved.contents)).toBe("current");
+  });
+});
+
+describe("MemFsRoot serialize → restore round-trip", () => {
+  it("round-trips a multi-file /tmp tree faithfully", () => {
+    const src = new MemFsRoot();
+    const enc = new TextEncoder();
+
+    const f1 = src.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    f1.contents = enc.encode("line1\nline2\n");
+
+    const f2 = src.create("/tmp/subdir/nested.txt", "file") as MemFsFile;
+    f2.contents = enc.encode("nested content");
+
+    const snap = src.serialize();
+    const dst = new MemFsRoot();
+    dst.restore(snap);
+
+    const r1 = dst.resolve("/tmp/pipe0.txt") as MemFsFile;
+    expect(new TextDecoder().decode(r1.contents)).toBe("line1\nline2\n");
+
+    const r2 = dst.resolve("/tmp/subdir/nested.txt") as MemFsFile;
+    expect(new TextDecoder().decode(r2.contents)).toBe("nested content");
+  });
+
+  it("round-trips binary (non-UTF8) file contents", () => {
+    const src = new MemFsRoot();
+    const binary = new Uint8Array([0x00, 0x01, 0x80, 0xfe, 0xff]);
+    const f = src.create("/tmp/binary.bin", "file") as MemFsFile;
+    f.contents = binary;
+
+    const snap = src.serialize();
+    const dst = new MemFsRoot();
+    dst.restore(snap);
+
+    const r = dst.resolve("/tmp/binary.bin") as MemFsFile;
+    expect(r.contents).toEqual(binary);
+  });
+
+  it("snapshot is JSON.stringify / JSON.parse round-trippable", () => {
+    const src = new MemFsRoot();
+    const f = src.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    f.contents = new TextEncoder().encode("hello pipe");
+
+    const snap = src.serialize();
+    const jsonStr = JSON.stringify(snap);
+    const parsed = JSON.parse(jsonStr) as MemFsSnapshot;
+
+    const dst = new MemFsRoot();
+    dst.restore(parsed);
+
+    const r = dst.resolve("/tmp/pipe0.txt") as MemFsFile;
+    expect(new TextDecoder().decode(r.contents)).toBe("hello pipe");
+  });
+});
+
+describe("MemFsRoot.serialize performance guard", () => {
+  it("serializes an empty /tmp root quickly (no files in /tmp)", () => {
+    const root = new MemFsRoot();
+    // Empty root — should be trivial to serialize.
+    const snap = root.serialize();
+    expect(snap.kind).toBe("dir");
+    if (snap.kind !== "dir") throw new Error("expected dir");
+    const tmpSnap = snap.children["tmp"]!;
+    if (tmpSnap.kind !== "dir") throw new Error("expected dir");
+    expect(Object.keys(tmpSnap.children)).toHaveLength(0);
   });
 });

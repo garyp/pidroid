@@ -355,19 +355,12 @@ describe("phase-3c bash smoke", () => {
   // Pipe: `echo hello | cat`. Wash simulates pipes via a temp file: echo's
   // stdout is written to a /tmp pipe file, which cat reads as stdin.
   //
-  // SKIPPED — MemFS isolation bug:
-  // Each child tool worker (coreutils) creates its own fresh FdTable with a
-  // fresh MemFsRoot in entry.ts. When echo writes to `/tmp/pipe_NNN` via the
-  // parent's redirect-patched childFds, the write goes to the parent's MemFS.
-  // When cat spawns as a separate child worker, it gets a brand-new empty
-  // MemFsRoot — it cannot see the pipe file echo wrote. Cat reads 0 bytes.
-  //
-  // Fix requires passing MemFS node data through the ToolRunRequest message
-  // (serialise the relevant nodes as a snapshot) so the child worker can
-  // pre-populate its MemFsRoot before running. Tracked as:
-  // TODO(phase-3c-follow-up): pass MemFS pipe-file snapshot in ToolRunRequest
-  //   so child workers can read /tmp files created by the parent's spawns.
-  it.skip(
+  // Fixed (phase-3c-follow-up): spawnViaPort now serializes the parent's MemFS
+  // root and includes it as memfsSnapshot in the ToolRunRequest. entry.ts
+  // rehydrates it before running the child, so cat can read the pipe file that
+  // echo wrote. After cat exits, entry.ts sends the child's MemFS diff back in
+  // the "done" message and spawnViaPort merges it into the parent's MemFS.
+  it(
     'wash -c "echo hello | cat" pipes echo output through cat',
     async () => {
       const cdpPort = await bootApp();
@@ -428,20 +421,12 @@ describe("phase-3c bash smoke", () => {
   // Append redirect: write line1 with `>`, then append line2 with `>>`,
   // then cat the file.
   //
-  // SKIPPED — append lazy-load not implemented:
-  // REDIRECT_APPEND opens the work-file fd without truncating, but
-  // FdTable.write() starts from an empty cachedContents buffer rather than
-  // reading the existing file content from Tauri first. So the second spawn
-  // (echo line2 >>) overwrites from byte 0, producing only "line2\n".
-  //
-  // Fix: when a REDIRECT_APPEND fd is first written to, perform an async read
-  // of the existing file from Tauri (via invokeFn) to prime cachedContents
-  // before buffering the new bytes. This requires making FdTable.write() async
-  // for work-file entries, or pre-loading the contents in applyRedirects.
-  // Tracked as:
-  // TODO(phase-3c-follow-up): load existing work-file contents on first write
-  //   when the fd was opened with REDIRECT_APPEND so >> correctly appends.
-  it.skip(
+  // Fixed (phase-3c-follow-up): spawnViaPort now pre-loads existing file
+  // content from Tauri via invokeFn for any work-file fd opened with
+  // REDIRECT_APPEND (appendMode=true). cachedContents is initialized to the
+  // existing bytes and offset is set to cachedContents.length, so the child's
+  // stdout chunk is appended after the pre-loaded content on flush.
+  it(
     'wash -c "echo line1 > /work/a.txt && echo line2 >> /work/a.txt && cat /work/a.txt" appends and reads',
     async () => {
       const cdpPort = await bootApp();

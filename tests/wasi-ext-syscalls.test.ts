@@ -7,7 +7,8 @@ import {
   registerInvokeFn,
 } from "../src/agent/wasi-ext-syscalls-impl";
 import { FdTable, createInitialFdTable } from "../src/agent/wasi-process-table";
-import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
+import type { ToolRunRequest, ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
+import type { MemFsFile } from "../src/agent/wasi-fs-memfs";
 
 // ---------------------------------------------------------------------------
 // Helper: build a minimal ExtSyscallContext
@@ -709,5 +710,245 @@ describe("spawn handler", () => {
     const written = ctx.written[0]!;
     const dv = new DataView(written.buffer, written.byteOffset, 8);
     expect(dv.getInt32(0, true)).toBe(0); // exit_status = 0
+  });
+
+  // ── MemFS snapshot passing (phase-3c-follow-up: pipe sharing) ─────────────
+  // When the parent's /tmp has entries, spawnViaPort must include a
+  // memfsSnapshot in the "run" message so the child worker can rehydrate /tmp
+  // before executing.
+  it("includes memfsSnapshot in run message when parent /tmp has entries", async () => {
+    const capturedMessages: unknown[] = [];
+
+    // Fake port: captures the "run" message then delivers "done".
+    function makeCapturingPort(): MessagePort {
+      let handler: ((ev: MessageEvent) => void) | null = null;
+      return {
+        get onmessage() { return handler; },
+        set onmessage(fn) { handler = fn; },
+        start() {
+          setTimeout(() => {
+            handler?.({
+              data: { type: "done", runId: "child-test", exitCode: 0 } satisfies ToolWorkerMessage,
+            } as MessageEvent);
+          }, 0);
+        },
+        postMessage(data: unknown) { capturedMessages.push(data); },
+        close() {},
+      } as unknown as MessagePort;
+    }
+
+    registerSpawnChildWorker(async () => makeCapturingPort());
+
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    // Write a file into the parent's /tmp so spawnViaPort includes a snapshot.
+    const tmpFile = ctx.processState.fdTable.memfsRoot.create("/tmp/pipe0.txt", "file") as MemFsFile;
+    tmpFile.contents = new TextEncoder().encode("hello pipe");
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    // The "run" message (second captured message; first is... actually the only
+    // non-shutdown message) must contain a memfsSnapshot.
+    const runMsg = capturedMessages.find(
+      (m) => (m as Record<string, unknown>)["type"] === "run",
+    ) as ToolRunRequest | undefined;
+    expect(runMsg, "run message must be captured").toBeDefined();
+    expect(runMsg!.memfsSnapshot, "memfsSnapshot must be present when /tmp has files").toBeDefined();
+
+    // The snapshot must include the /tmp/pipe0.txt file.
+    const snap = runMsg!.memfsSnapshot!;
+    if (snap.kind !== "dir") throw new Error("expected dir");
+    const tmpSnap = snap.children["tmp"];
+    expect(tmpSnap).toBeDefined();
+    if (!tmpSnap || tmpSnap.kind !== "dir") throw new Error("expected dir");
+    expect(tmpSnap.children["pipe0.txt"]).toBeDefined();
+  });
+
+  it("omits memfsSnapshot in run message when parent /tmp is empty", async () => {
+    const capturedMessages: unknown[] = [];
+
+    function makeCapturingPort(): MessagePort {
+      let handler: ((ev: MessageEvent) => void) | null = null;
+      return {
+        get onmessage() { return handler; },
+        set onmessage(fn) { handler = fn; },
+        start() {
+          setTimeout(() => {
+            handler?.({
+              data: { type: "done", runId: "child-test", exitCode: 0 } satisfies ToolWorkerMessage,
+            } as MessageEvent);
+          }, 0);
+        },
+        postMessage(data: unknown) { capturedMessages.push(data); },
+        close() {},
+      } as unknown as MessagePort;
+    }
+
+    registerSpawnChildWorker(async () => makeCapturingPort());
+
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+    // /tmp is empty — no files written to it.
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    const runMsg = capturedMessages.find(
+      (m) => (m as Record<string, unknown>)["type"] === "run",
+    ) as ToolRunRequest | undefined;
+    expect(runMsg).toBeDefined();
+    expect(runMsg!.memfsSnapshot, "memfsSnapshot must be absent when /tmp is empty").toBeUndefined();
+  });
+
+  // ── APPEND redirect lazy-load (phase-3c-follow-up) ──────────────────────
+  // When REDIRECT_APPEND opens a /work file, spawnViaPort must async-load the
+  // existing file content from Tauri (via invokeFn) into cachedContents and
+  // position offset at end-of-file before dispatching the child, so writes
+  // through that fd append rather than overwrite.
+  it("APPEND redirect: pre-loads existing file content before child runs", async () => {
+    const enc = new TextEncoder();
+
+    // Port delivers "done" immediately (child just exits without writing).
+    registerSpawnChildWorker(async () => makeFakeChildPort(0));
+
+    // invokeFn returns existing content when fs_read_file is called.
+    const fakeInvoke = vi.fn(async (cmd: string, _args: unknown): Promise<string> => {
+      if (cmd === "fs_read_file") {
+        return "existing line\n";
+      }
+      return "";
+    });
+    registerInvokeFn(fakeInvoke as unknown as Parameters<typeof registerInvokeFn>[0]);
+
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    // Build an APPEND redirect: type=2, fd_dst=1, path="/work/a.txt"
+    const pathStr = "/work/a.txt";
+    const pathBytes = enc.encode(pathStr);
+    const pathAddr = 0x6000;
+    new Uint8Array(ctx.memory.buffer, pathAddr, pathBytes.length).set(pathBytes);
+
+    const redirectsPtr = 0x6100;
+    const view = new DataView(ctx.memory.buffer);
+    view.setUint32(redirectsPtr,      pathAddr,         true); // path_ptr
+    view.setUint32(redirectsPtr + 4,  pathBytes.length, true); // path_len
+    view.setInt32(redirectsPtr + 8,   1,                true); // fd_dst = 1
+    view.setInt32(redirectsPtr + 12,  2,                true); // type = 2 (APPEND)
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["appended line"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: redirectsPtr,
+      n_redirects: 1,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    // invokeFn must have been called with fs_read_file to load the existing content.
+    const readCall = fakeInvoke.mock.calls.find(([cmd]) => cmd === "fs_read_file");
+    expect(readCall, "fs_read_file must be called to pre-load existing content for APPEND").toBeDefined();
+  });
+
+  it("APPEND redirect: offset is at end-of-file after pre-load so writes append", async () => {
+    const enc = new TextEncoder();
+
+    // Port delivers a stdout chunk ("appended\n") then done.
+    function makeAppendPort(): MessagePort {
+      let handler: ((ev: MessageEvent) => void) | null = null;
+      return {
+        get onmessage() { return handler; },
+        set onmessage(fn) { handler = fn; },
+        start() {
+          setTimeout(() => {
+            handler?.({ data: { type: "stdout", runId: "c", chunk: enc.encode("appended\n") } as ToolWorkerMessage } as MessageEvent);
+            setTimeout(() => {
+              handler?.({ data: { type: "done", runId: "c", exitCode: 0 } as ToolWorkerMessage } as MessageEvent);
+            }, 0);
+          }, 0);
+        },
+        postMessage() {},
+        close() {},
+      } as unknown as MessagePort;
+    }
+
+    registerSpawnChildWorker(async () => makeAppendPort());
+
+    const capturedWrites: Array<{ path: string; content: string }> = [];
+    const fakeInvoke = vi.fn(async (cmd: string, args: unknown): Promise<string> => {
+      if (cmd === "fs_read_file") {
+        return "existing\n";
+      }
+      if (cmd === "fs_write_file") {
+        capturedWrites.push(args as { path: string; content: string });
+        return "";
+      }
+      return "";
+    });
+    registerInvokeFn(fakeInvoke as unknown as Parameters<typeof registerInvokeFn>[0]);
+
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    const pathStr = "/work/a.txt";
+    const pathBytes = enc.encode(pathStr);
+    const pathAddr = 0x7000;
+    new Uint8Array(ctx.memory.buffer, pathAddr, pathBytes.length).set(pathBytes);
+
+    const redirectsPtr = 0x7100;
+    const view = new DataView(ctx.memory.buffer);
+    view.setUint32(redirectsPtr,      pathAddr,         true);
+    view.setUint32(redirectsPtr + 4,  pathBytes.length, true);
+    view.setInt32(redirectsPtr + 8,   1,                true); // fd_dst = 1
+    view.setInt32(redirectsPtr + 12,  2,                true); // type = APPEND
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["appended"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: redirectsPtr,
+      n_redirects: 1,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    // The flushed content must contain both the pre-loaded content and the
+    // new bytes written by the child's stdout chunk.
+    expect(capturedWrites.length, "fs_write_file must be called to flush the appended content").toBeGreaterThan(0);
+    const flushed = capturedWrites[capturedWrites.length - 1]!;
+    expect(flushed.content).toBe("existing\nappended\n");
   });
 });
