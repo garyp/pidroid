@@ -1,88 +1,84 @@
 /**
  * Unit tests for ToolPool — run, abort, timeout, crash.
  *
- * Vitest runs in Node. The browser Worker global is not available natively.
- * We mock globalThis.Worker with a simple fake that:
- *   - Captures the onmessage handler assigned by ToolPool.
- *   - Exposes simulateMessage() so tests can push ToolWorkerMessages in.
- *   - Tracks terminate() calls.
- *   - Exposes lastMessage so tests can inspect what was sent to the worker.
+ * Vitest runs in Node. ToolPool now delegates worker spawning to the main
+ * thread via spawnToolWorker() (from worker-tauri-proxy). We mock that module
+ * to return fake MessagePort-like objects so tests remain self-contained.
  *
  * The actual src/tool-worker/entry.ts is NOT executed in unit tests;
- * it is exercised end-to-end on the Android emulator (Task 6).
+ * it is exercised end-to-end on the Android emulator.
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
 
 // ---------------------------------------------------------------------------
-// Fake Worker implementation
+// Fake MessagePort
+//
+// ToolPool.spawn requests a MessagePort via spawnToolWorker(). We hand back a
+// fake port that:
+//   - Captures the onmessage handler ToolPool assigns.
+//   - Exposes simulateMessage() so tests can push ToolWorkerMessages in.
+//   - Tracks close() calls (replaces the old terminate()).
+//   - Exposes sentMessages so tests can inspect what was posted.
 // ---------------------------------------------------------------------------
 
-type FakeWorkerInstance = {
+type FakePortInstance = {
   onmessage: ((ev: { data: unknown }) => void) | null;
-  onerror: ((ev: { message?: string }) => void) | null;
   postMessage: (data: unknown) => void;
-  terminate: () => void;
+  start: () => void;
+  close: () => void;
   simulateMessage: (msg: ToolWorkerMessage) => void;
-  terminated: boolean;
+  closed: boolean;
   sentMessages: unknown[];
 };
 
-let createdWorkers: FakeWorkerInstance[] = [];
+let createdPorts: FakePortInstance[] = [];
 
-function makeFakeWorkerClass() {
-  return class FakeWorker {
-    onmessage: ((ev: { data: unknown }) => void) | null = null;
-    onerror: ((ev: { message?: string }) => void) | null = null;
-    terminated = false;
-    sentMessages: unknown[] = [];
-
-    constructor(_url: URL | string, _opts?: WorkerOptions) {
-      // Register this instance so tests can access it.
-      createdWorkers.push(this as unknown as FakeWorkerInstance);
-    }
-
+function makeFakePort(): FakePortInstance {
+  const port: FakePortInstance = {
+    onmessage: null,
+    closed: false,
+    sentMessages: [],
+    start() { /* no-op */ },
     postMessage(data: unknown) {
       this.sentMessages.push(data);
-    }
-
-    terminate() {
-      this.terminated = true;
-    }
-
-    /** Test helper: deliver a message from the worker side to the pool. */
+    },
+    close() {
+      this.closed = true;
+    },
     simulateMessage(msg: ToolWorkerMessage) {
       this.onmessage?.({ data: msg });
-    }
-  } as unknown as typeof Worker;
+    },
+  };
+  createdPorts.push(port);
+  return port;
 }
 
 // ---------------------------------------------------------------------------
 // Setup / teardown
 // ---------------------------------------------------------------------------
 
-let originalWorker: typeof Worker | undefined;
-
 beforeEach(() => {
-  createdWorkers = [];
-  originalWorker = globalThis.Worker;
-  globalThis.Worker = makeFakeWorkerClass();
+  createdPorts = [];
+  vi.resetModules();
+  // Mock worker-tauri-proxy so spawnToolWorker() returns our fake port.
+  vi.doMock("../src/agent/worker-tauri-proxy", () => ({
+    spawnToolWorker: vi.fn(async () => makeFakePort()),
+  }));
 });
 
 afterEach(() => {
   vi.useRealTimers();
-  if (originalWorker !== undefined) {
-    globalThis.Worker = originalWorker;
-  }
+  vi.restoreAllMocks();
 });
 
 // ---------------------------------------------------------------------------
-// Helper: build minimal run opts (no real WASM needed — mock worker ignores it)
+// Helper: build minimal run opts (no real WASM needed — mock port ignores it)
 // ---------------------------------------------------------------------------
 
 function fakeModule(): WebAssembly.Module {
-  // Any object that satisfies the type; the mock worker never uses it.
+  // Any object that satisfies the type; the mock port never uses it.
   return {} as WebAssembly.Module;
 }
 
@@ -109,16 +105,16 @@ describe("ToolPool", () => {
     const { runId, result } = await pool.run(runOpts());
 
     expect(runId).toBe("run-1");
-    expect(createdWorkers).toHaveLength(1);
+    expect(createdPorts).toHaveLength(1);
 
-    const w = createdWorkers[0]!;
-    expect(w.sentMessages).toHaveLength(1);
-    const sent = w.sentMessages[0] as { type: string; runId: string };
+    const p = createdPorts[0]!;
+    expect(p.sentMessages).toHaveLength(1);
+    const sent = p.sentMessages[0] as { type: string; runId: string };
     expect(sent.type).toBe("run");
     expect(sent.runId).toBe("run-1");
 
     // Resolve the run so the promise doesn't leak.
-    w.simulateMessage({ type: "done", runId, exitCode: 0 });
+    p.simulateMessage({ type: "done", runId, exitCode: 0 });
     const r = await result;
     expect(r.exitCode).toBe(0);
   });
@@ -128,14 +124,14 @@ describe("ToolPool", () => {
     const pool = new ToolPool();
 
     const { runId, result } = await pool.run(runOpts());
-    const w = createdWorkers[0]!;
+    const p = createdPorts[0]!;
 
     // Send two stdout chunks and one stderr chunk, then done.
     const enc = new TextEncoder();
-    w.simulateMessage({ type: "stdout", runId, chunk: enc.encode("hel") });
-    w.simulateMessage({ type: "stdout", runId, chunk: enc.encode("lo\n") });
-    w.simulateMessage({ type: "stderr", runId, chunk: enc.encode("warn\n") });
-    w.simulateMessage({ type: "done", runId, exitCode: 0 });
+    p.simulateMessage({ type: "stdout", runId, chunk: enc.encode("hel") });
+    p.simulateMessage({ type: "stdout", runId, chunk: enc.encode("lo\n") });
+    p.simulateMessage({ type: "stderr", runId, chunk: enc.encode("warn\n") });
+    p.simulateMessage({ type: "done", runId, exitCode: 0 });
 
     const r = await result;
     expect(new TextDecoder().decode(r.stdout)).toBe("hello\n");
@@ -148,13 +144,13 @@ describe("ToolPool", () => {
     const pool = new ToolPool();
 
     const { runId, result } = await pool.run(runOpts());
-    const w = createdWorkers[0]!;
+    const p = createdPorts[0]!;
 
-    w.simulateMessage({ type: "crashed", runId, error: "OOM in WASM" });
+    p.simulateMessage({ type: "crashed", runId, error: "OOM in WASM" });
 
     await expect(result).rejects.toThrow("Tool worker crashed: OOM in WASM");
-    // Worker should have been terminated and slot freed.
-    expect(w.terminated).toBe(true);
+    // Port should have been closed and slot freed.
+    expect(p.closed).toBe(true);
   });
 
   it("frees the worker slot after completion so a second run reuses it", async () => {
@@ -162,15 +158,15 @@ describe("ToolPool", () => {
     const pool = new ToolPool();
 
     const { runId: r1, result: res1 } = await pool.run(runOpts());
-    const w1 = createdWorkers[0]!;
-    w1.simulateMessage({ type: "done", runId: r1, exitCode: 0 });
+    const p1 = createdPorts[0]!;
+    p1.simulateMessage({ type: "done", runId: r1, exitCode: 0 });
     await res1;
 
-    // Second run — same slot, same worker (not terminated).
+    // Second run — same slot, same port (not closed).
     const { runId: r2, result: res2 } = await pool.run(runOpts());
-    expect(createdWorkers).toHaveLength(1); // no new worker spawned
-    const w2 = createdWorkers[0]!;
-    w2.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
+    expect(createdPorts).toHaveLength(1); // no new port spawned
+    const p2 = createdPorts[0]!;
+    p2.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
     await res2;
 
     expect(r2).toBe("run-2");
@@ -191,8 +187,8 @@ describe("ToolPool", () => {
 
     // Clean up — resolve all pending runs.
     for (const { runId, result } of handles) {
-      createdWorkers
-        .find((w) => w.sentMessages.some((m) => (m as { runId: string }).runId === runId))
+      createdPorts
+        .find((p) => p.sentMessages.some((m) => (m as { runId: string }).runId === runId))
         ?.simulateMessage({ type: "done", runId, exitCode: 0 });
       await result;
     }
@@ -212,9 +208,9 @@ describe("ToolPool", () => {
     expect(r.killed).toBe("timeout");
     expect(r.exitCode).toBeNull();
 
-    // Worker should have been terminated.
-    const w = createdWorkers[0]!;
-    expect(w.terminated).toBe(true);
+    // Port should have been closed.
+    const p = createdPorts[0]!;
+    expect(p.closed).toBe(true);
   });
 
   it("spawns a replacement worker after a timeout", async () => {
@@ -226,48 +222,47 @@ describe("ToolPool", () => {
     vi.advanceTimersByTime(5 * 60 * 1000 + 1);
     await res1;
 
-    // After timeout, slot is freed — next run should spawn a new worker.
+    // After timeout, slot is freed — next run should spawn a new port.
     vi.useRealTimers();
     const { runId: r2, result: res2 } = await pool.run(runOpts());
-    expect(createdWorkers).toHaveLength(2); // new worker spawned
-    createdWorkers[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
+    expect(createdPorts).toHaveLength(2); // new port spawned
+    createdPorts[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
     await res2;
   });
 
-  it("rejects the pending run and frees the slot when worker.onerror fires", async () => {
-    const { ToolPool, WorkerCrashedError } = await import("../src/agent/tool-pool");
+  it("rejects the pending run and frees the slot when the tool worker sends crashed", async () => {
+    const { ToolPool } = await import("../src/agent/tool-pool");
     const pool = new ToolPool();
 
-    const { result } = await pool.run(runOpts());
-    const w = createdWorkers[0]!;
+    const { runId, result } = await pool.run(runOpts());
+    const p = createdPorts[0]!;
 
-    // Simulate a worker-level error (e.g. JSPI busy-spin, uncaught exception).
-    w.onerror?.({ message: "Script error in wash.wasm" });
+    // Simulate a tool worker crash via the protocol message.
+    p.simulateMessage({ type: "crashed", runId, error: "Script error in wash.wasm" });
 
-    await expect(result).rejects.toThrow("Worker crashed: Script error in wash.wasm");
-    await expect(result).rejects.toBeInstanceOf(WorkerCrashedError);
+    await expect(result).rejects.toThrow("Tool worker crashed: Script error in wash.wasm");
 
-    // Worker should have been terminated.
-    expect(w.terminated).toBe(true);
+    // Port should have been closed.
+    expect(p.closed).toBe(true);
 
     // Slot should be free — next run must succeed without "no free slots".
     const { runId: r2, result: res2 } = await pool.run(runOpts());
-    expect(createdWorkers).toHaveLength(2); // new worker spawned for freed slot
-    createdWorkers[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
+    expect(createdPorts).toHaveLength(2); // new port spawned for freed slot
+    createdPorts[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
     await res2;
   });
 
-  it("onerror without a pending run just frees the slot (no uncaught rejection)", async () => {
+  it("message after done (no pending run) is silently ignored", async () => {
     const { ToolPool } = await import("../src/agent/tool-pool");
     const pool = new ToolPool();
 
     // Kick off a run and complete it first.
     const { runId, result } = await pool.run(runOpts());
-    const w = createdWorkers[0]!;
-    w.simulateMessage({ type: "done", runId, exitCode: 0 });
+    const p = createdPorts[0]!;
+    p.simulateMessage({ type: "done", runId, exitCode: 0 });
     await result;
 
-    // Now fire onerror with no pending run. Should not throw.
-    expect(() => w.onerror?.({ message: "late error" })).not.toThrow();
+    // Late message with no pending run. Should not throw.
+    expect(() => p.simulateMessage({ type: "done", runId, exitCode: 0 })).not.toThrow();
   });
 });

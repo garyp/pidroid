@@ -440,33 +440,24 @@ export function wrapWithSuspending(
   }
 
   const result: Record<string, unknown> = {};
-  // Only wrap the TauriFsImports keys (exclude the control method setMemory).
+  // Only poll_oneoff is in the JSPI overlay for Phase 3b/T4b.
+  //
+  // All other WASI fs syscalls (fd_read, fd_write, path_open, fd_close, etc.)
+  // are intentionally left to the shim's synchronous Fd-table dispatch. The
+  // shim correctly routes MemFS, ConsoleStdout (stdout/stderr forwarding), and
+  // stdin fds without needing JSPI.
+  //
+  // We cannot dispatch at the syscall level to selectively replace only
+  // Tauri-backed /work fds — we don't know the fd→preopen mapping without the
+  // shim's Fd table. The correct approach (TODO phase-3b/T5) is to implement a
+  // Tauri-backed Fd class inside browser_wasi_shim, not to wholesale override
+  // syscalls here.
+  //
+  // poll_oneoff is the exception: the shim's built-in busy-spin blocks the JS
+  // event loop. Our async override uses setTimeout so the WASM coroutine
+  // suspends via JSPI while waiting, allowing Worker message-queue processing.
   const importKeys: Array<keyof TauriFsImports> = [
-    "fd_read",
-    "fd_write",
     "poll_oneoff",
-    "fd_pread",
-    "fd_pwrite",
-    "path_open",
-    "fd_close",
-    "fd_seek",
-    "fd_tell",
-    "fd_sync",
-    "fd_datasync",
-    "fd_filestat_get",
-    "fd_filestat_set_size",
-    "fd_filestat_set_times",
-    "path_filestat_get",
-    "path_filestat_set_times",
-    "path_create_directory",
-    "path_remove_directory",
-    "path_unlink_file",
-    "path_rename",
-    "path_link",
-    "path_readlink",
-    "fd_allocate",
-    "fd_fdstat_set_flags",
-    "fd_readdir",
   ];
 
   for (const key of importKeys) {

@@ -36,6 +36,7 @@ function fakeMemory(sizeBytes = 65536): WebAssembly.Memory {
 // Tests: buildTauriFsImports structure
 // ---------------------------------------------------------------------------
 
+// All keys returned by buildTauriFsImports (the complete async implementation set).
 const EXPECTED_SYSCALL_KEYS: string[] = [
   "fd_read",
   "fd_write",
@@ -62,6 +63,18 @@ const EXPECTED_SYSCALL_KEYS: string[] = [
   "fd_allocate",
   "fd_fdstat_set_flags",
   "fd_readdir",
+];
+
+// Keys that wrapWithSuspending includes in the JSPI overlay.
+// Only poll_oneoff is included for Phase 3b/T4b — all other WASI fs syscalls
+// are left to the shim's synchronous Fd-table dispatch:
+//   - fd_read/fd_write: shim's ConsoleStdout Fd objects forward stdout/stderr
+//     to ToolPool via postMessage; overriding discards data silently.
+//   - path_open, fd_close, etc.: shim handles MemFS correctly; our NOTSUP
+//     stubs would break wash's PATH resolution and cwd lookup.
+// poll_oneoff replaces the shim's busy-spin with a JSPI-suspended setTimeout.
+const EXPECTED_WRAPPED_KEYS: string[] = [
+  "poll_oneoff",
 ];
 
 describe("buildTauriFsImports", () => {
@@ -287,7 +300,7 @@ describe("wrapWithSuspending", () => {
     expect(() => wrapWithSuspending(imports)).toThrow("WebAssembly.Suspending is not available");
   });
 
-  it("wraps all TauriFsImports keys when a fake Suspending constructor is injected", () => {
+  it("wraps the expected subset of TauriFsImports keys when a fake Suspending constructor is injected", () => {
     // Inject a fake Suspending constructor that records what it wraps.
     const wrapped: unknown[] = [];
     class FakeSuspending {
@@ -300,17 +313,25 @@ describe("wrapWithSuspending", () => {
     const imports = buildTauriFsImports();
     const result = wrapWithSuspending(imports);
 
-    // Every expected syscall key should be present in the result.
-    for (const key of EXPECTED_SYSCALL_KEYS) {
+    // Every expected wrapped key should be present in the result.
+    for (const key of EXPECTED_WRAPPED_KEYS) {
       expect(result).toHaveProperty(key);
       expect(result[key]).toBeInstanceOf(FakeSuspending);
     }
 
+    // Only poll_oneoff is overlaid. All other syscalls go to the shim.
+    expect(result).not.toHaveProperty("fd_read");
+    expect(result).not.toHaveProperty("fd_write");
+    expect(result).not.toHaveProperty("path_readlink");
+    expect(result).not.toHaveProperty("path_open");
+    expect(result).not.toHaveProperty("fd_close");
+    expect(result).not.toHaveProperty("fd_seek");
+
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");
 
-    // All 25 syscalls were wrapped (24 original + poll_oneoff).
-    expect(wrapped).toHaveLength(EXPECTED_SYSCALL_KEYS.length);
+    // Exactly EXPECTED_WRAPPED_KEYS.length syscalls were wrapped.
+    expect(wrapped).toHaveLength(EXPECTED_WRAPPED_KEYS.length);
   });
 
   it("does not include setMemory in the wrapped output", () => {

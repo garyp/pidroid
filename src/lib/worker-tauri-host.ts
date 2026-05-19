@@ -10,6 +10,11 @@
 // but before the worker's first task begins, so no proxy messages are lost.
 
 import { invoke, transformCallback } from "@tauri-apps/api/core";
+// Import the tool-worker bundle URL for main-thread spawning (Android workaround).
+// On Android, nested workers (spawned from inside a worker) are rejected by
+// WebView 148. The agent worker requests spawning via the __tauri proxy; we
+// create the worker here on the main thread where it always succeeds.
+import toolWorkerUrl from "../tool-worker/entry.ts?worker&url";
 
 interface ProxyMessage {
   __tauri: true;
@@ -107,6 +112,48 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
             kind: "invoke_response",
             id,
             ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      case "spawn_tool_worker": {
+        // Android WebView 148 rejects nested workers (workers spawned from inside
+        // a worker). The agent worker delegates spawning to us here on the main
+        // thread. We spawn the tool worker, create a MessageChannel, wire one port
+        // to the tool worker, and transfer the other port to the agent worker.
+        const spawnId = msg.id as number;
+        try {
+          const toolWorker = new Worker(
+            new URL(toolWorkerUrl, import.meta.url),
+            { type: "module" },
+          );
+          const channel = new MessageChannel();
+          // port1 → agent worker (tool pool uses this to communicate)
+          // port2 → tool worker (tool worker uses self.onmessage / self.postMessage)
+          //
+          // Wire port2 as the tool worker's communication channel:
+          // Relay messages between the tool worker and port2 (plain clone — no
+          // transfer; correctness first, performance can be optimised later).
+          toolWorker.onmessage = (ev: MessageEvent) => channel.port2.postMessage(ev.data);
+          channel.port2.onmessage = (ev: MessageEvent) => toolWorker.postMessage(ev.data);
+          channel.port2.start();
+
+          // Transfer port1 to the agent worker so ToolPool can use it.
+          worker.postMessage(
+            {
+              __tauri: true,
+              kind: "spawn_tool_worker_response",
+              id: spawnId,
+              port: channel.port1,
+            },
+            [channel.port1],
+          );
+        } catch (err) {
+          worker.postMessage({
+            __tauri: true,
+            kind: "spawn_tool_worker_response",
+            id: spawnId,
             error: err instanceof Error ? err.message : String(err),
           });
         }

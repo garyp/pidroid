@@ -14,9 +14,11 @@
 //     { __tauri: true, kind: "register_callback", workerCallbackId, once }
 //     { __tauri: true, kind: "unregister_callback", workerCallbackId }
 //     { __tauri: true, kind: "convert_file_src", path, protocol }   (sync-ish, returns via response)
+//     { __tauri: true, kind: "spawn_tool_worker", id }   (Android nested-worker workaround)
 //   main → worker:
 //     { __tauri: true, kind: "invoke_response", id, ok, value, error }
 //     { __tauri: true, kind: "callback", workerCallbackId, args }
+//     { __tauri: true, kind: "spawn_tool_worker_response", id, port } (transfers MessagePort)
 //
 // Channel objects serialize as `__CHANNEL__:${id}` where id comes from
 // `transformCallback`. We hand out worker-local ids and let the host map
@@ -35,6 +37,13 @@ const workerCallbacks = new Map<number, (data: unknown) => void>();
 
 let invokeIdCounter = 1;
 const pendingInvokes = new Map<number, Pending>();
+
+type PendingSpawn = {
+  resolve: (port: MessagePort) => void;
+  reject: (err: Error) => void;
+};
+let spawnIdCounter = 1;
+const pendingSpawns = new Map<number, PendingSpawn>();
 
 // Tag for messages the proxy emits and consumes. Pi RPC messages have no
 // `__tauri` field, so this is a clean discriminator.
@@ -68,6 +77,18 @@ port.addEventListener("message", (e: MessageEvent) => {
       const handler = workerCallbacks.get(id);
       if (!handler) return;
       handler(data.args);
+      return;
+    }
+    case "spawn_tool_worker_response": {
+      const id = data.id as number;
+      const pending = pendingSpawns.get(id);
+      if (!pending) return;
+      pendingSpawns.delete(id);
+      if (data.error) {
+        pending.reject(new Error(String(data.error)));
+      } else {
+        pending.resolve(data.port as MessagePort);
+      }
       return;
     }
   }
@@ -154,5 +175,22 @@ const internals = {
 };
 
 (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = internals;
+
+/**
+ * Ask the main thread to spawn a tool worker and return a MessagePort connected
+ * to it. Used on Android where nested workers (workers spawned from inside a
+ * worker) are rejected by WebView 148 regardless of URL type.
+ *
+ * The main thread spawns a page-level Worker, creates a MessageChannel,
+ * wires one port to the tool worker, and transfers the other to us here.
+ * We communicate with the tool worker exclusively through that MessagePort.
+ */
+export function spawnToolWorker(): Promise<MessagePort> {
+  const id = spawnIdCounter++;
+  return new Promise<MessagePort>((resolve, reject) => {
+    pendingSpawns.set(id, { resolve, reject });
+    postProxy({ kind: "spawn_tool_worker", id });
+  });
+}
 
 export {};

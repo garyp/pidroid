@@ -219,7 +219,7 @@ describe("ExecutionEnvAdapter Operations", () => {
       ).rejects.toThrow("wash.wasm not bundled");
     });
 
-    it("round-trips through the ToolPool and calls onData with output", async () => {
+    it("routes shell expressions through wash and calls onData with output", async () => {
       const outputText = "file1.ts\nfile2.ts\n";
       const pool = makeMockToolPool({
         stdout: new TextEncoder().encode(outputText),
@@ -228,7 +228,8 @@ describe("ExecutionEnvAdapter Operations", () => {
       });
       const a = new ExecutionEnvAdapter(mockBashEnv, pool);
       const chunks: Buffer[] = [];
-      const result = await a.bashOps.exec("ls /work", "/work", {
+      // Use a shell expression (pipe) that must go through wash, not coreutils.
+      const result = await a.bashOps.exec("ls /work | sort", "/work", {
         onData: (c) => chunks.push(c),
       });
 
@@ -236,12 +237,58 @@ describe("ExecutionEnvAdapter Operations", () => {
       const runArgs = (pool.run as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(runArgs.args).toContain("wash");
       expect(runArgs.args).toContain("-c");
-      expect(runArgs.args).toContain("ls /work");
+      expect(runArgs.args).toContain("ls /work | sort");
       expect(runArgs.cwd).toBe("/work");
 
       expect(result.exitCode).toBe(0);
       const combinedOutput = chunks.map((c) => c.toString()).join("");
       expect(combinedOutput).toBe(outputText);
+    });
+
+    it("dispatches simple coreutils commands directly to coreutils.wasm", async () => {
+      const outputText = "hello\n";
+      const pool = makeMockToolPool({
+        stdout: new TextEncoder().encode(outputText),
+        stderr: new Uint8Array(),
+        exitCode: 0,
+      });
+      const a = new ExecutionEnvAdapter(mockBashEnv, pool);
+      const chunks: Buffer[] = [];
+      const result = await a.bashOps.exec("echo hello", "/work", {
+        onData: (c) => chunks.push(c),
+      });
+
+      expect(pool.run).toHaveBeenCalledOnce();
+      const runArgs = (pool.run as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      // coreutils dispatch: args = ["coreutils", "echo", "hello"]
+      expect(runArgs.args[0]).toBe("coreutils");
+      expect(runArgs.args[1]).toBe("echo");
+      expect(runArgs.args[2]).toBe("hello");
+      expect(runArgs.cwd).toBe("/work");
+
+      expect(result.exitCode).toBe(0);
+      const combinedOutput = chunks.map((c) => c.toString()).join("");
+      expect(combinedOutput).toBe(outputText);
+    });
+
+    it("falls back to wash when coreutils.wasm is unavailable", async () => {
+      // getModule returns wash module for "wash.wasm" but undefined for "coreutils.wasm"
+      const noCoreutilsEnv = makeMockBashToolEnv({
+        degraded: false,
+        getModule: vi.fn().mockImplementation((name: string) =>
+          name === "wash.wasm" ? ({} as WebAssembly.Module) : undefined
+        ),
+      });
+      const pool = makeMockToolPool();
+      const a = new ExecutionEnvAdapter(noCoreutilsEnv, pool);
+      const chunks: Buffer[] = [];
+      await a.bashOps.exec("echo hello", "/work", { onData: (c) => chunks.push(c) });
+
+      const runArgs = (pool.run as ReturnType<typeof vi.fn>).mock.calls[0][0];
+      // No coreutils module → falls back to wash
+      expect(runArgs.args).toContain("wash");
+      expect(runArgs.args).toContain("-c");
+      expect(runArgs.args).toContain("echo hello");
     });
 
     it("wires the AbortSignal to toolPool.abort", async () => {

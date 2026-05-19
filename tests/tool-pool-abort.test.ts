@@ -1,66 +1,63 @@
 /**
  * Focused abort tests for ToolPool.
  *
- * Uses the same Worker mock strategy as tool-pool.test.ts.
+ * Uses the same MessagePort mock strategy as tool-pool.test.ts.
  */
 
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
 
 // ---------------------------------------------------------------------------
-// Fake Worker (same shape as tool-pool.test.ts — duplicated intentionally so
-// each test file is self-contained and can run in isolation)
+// Fake MessagePort (same shape as tool-pool.test.ts — duplicated intentionally
+// so each test file is self-contained and can run in isolation)
 // ---------------------------------------------------------------------------
 
-type FakeWorkerInstance = {
+type FakePortInstance = {
   onmessage: ((ev: { data: unknown }) => void) | null;
-  onerror: ((ev: { message?: string }) => void) | null;
   postMessage: (data: unknown) => void;
-  terminate: () => void;
+  start: () => void;
+  close: () => void;
   simulateMessage: (msg: ToolWorkerMessage) => void;
-  terminated: boolean;
+  closed: boolean;
   sentMessages: unknown[];
 };
 
-let createdWorkers: FakeWorkerInstance[] = [];
+let createdPorts: FakePortInstance[] = [];
 
-function makeFakeWorkerClass() {
-  return class FakeWorker {
-    onmessage: ((ev: { data: unknown }) => void) | null = null;
-    onerror: ((ev: { message?: string }) => void) | null = null;
-    terminated = false;
-    sentMessages: unknown[] = [];
-
-    constructor(_url: URL | string, _opts?: WorkerOptions) {
-      createdWorkers.push(this as unknown as FakeWorkerInstance);
-    }
-
+function makeFakePort(): FakePortInstance {
+  const port: FakePortInstance = {
+    onmessage: null,
+    closed: false,
+    sentMessages: [],
+    start() { /* no-op */ },
     postMessage(data: unknown) {
       this.sentMessages.push(data);
-    }
-
-    terminate() {
-      this.terminated = true;
-    }
-
+    },
+    close() {
+      this.closed = true;
+    },
     simulateMessage(msg: ToolWorkerMessage) {
       this.onmessage?.({ data: msg });
-    }
-  } as unknown as typeof Worker;
+    },
+  };
+  createdPorts.push(port);
+  return port;
 }
 
-let originalWorker: typeof Worker | undefined;
+// ---------------------------------------------------------------------------
+// Setup / teardown
+// ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  createdWorkers = [];
-  originalWorker = globalThis.Worker;
-  globalThis.Worker = makeFakeWorkerClass();
+  createdPorts = [];
+  vi.resetModules();
+  vi.doMock("../src/agent/worker-tauri-proxy", () => ({
+    spawnToolWorker: vi.fn(async () => makeFakePort()),
+  }));
 });
 
 afterEach(() => {
-  if (originalWorker !== undefined) {
-    globalThis.Worker = originalWorker;
-  }
+  vi.restoreAllMocks();
 });
 
 function fakeModule(): WebAssembly.Module {
@@ -97,7 +94,7 @@ describe("ToolPool.abort", () => {
     expect(r.exitCode).toBeNull();
   });
 
-  it("terminates the underlying worker on abort", async () => {
+  it("closes the underlying port on abort", async () => {
     const { ToolPool } = await import("../src/agent/tool-pool");
     const pool = new ToolPool();
 
@@ -105,7 +102,7 @@ describe("ToolPool.abort", () => {
     pool.abort(runId);
     await result;
 
-    expect(createdWorkers[0]!.terminated).toBe(true);
+    expect(createdPorts[0]!.closed).toBe(true);
   });
 
   it("returns false when aborting an unknown runId", async () => {
@@ -120,7 +117,7 @@ describe("ToolPool.abort", () => {
     const pool = new ToolPool();
 
     const { runId, result } = await pool.run(runOpts());
-    createdWorkers[0]!.simulateMessage({ type: "done", runId, exitCode: 0 });
+    createdPorts[0]!.simulateMessage({ type: "done", runId, exitCode: 0 });
     await result;
 
     expect(pool.abort(runId)).toBe(false);
@@ -131,11 +128,11 @@ describe("ToolPool.abort", () => {
     const pool = new ToolPool();
 
     const { runId, result } = await pool.run(runOpts());
-    const w = createdWorkers[0]!;
+    const p = createdPorts[0]!;
     const enc = new TextEncoder();
 
     // Some output before abort.
-    w.simulateMessage({ type: "stdout", runId, chunk: enc.encode("partial") });
+    p.simulateMessage({ type: "stdout", runId, chunk: enc.encode("partial") });
 
     pool.abort(runId);
     const r = await result;
@@ -155,9 +152,9 @@ describe("ToolPool.abort", () => {
     // Slot is freed — second run should succeed.
     const { runId: r2, result: res2 } = await pool.run(runOpts());
     expect(r2).toBe("run-2");
-    // Spawned a new worker because abort terminated the old one.
-    expect(createdWorkers).toHaveLength(2);
-    createdWorkers[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
+    // Spawned a new port because abort closed the old one.
+    expect(createdPorts).toHaveLength(2);
+    createdPorts[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
     await res2;
   });
 });

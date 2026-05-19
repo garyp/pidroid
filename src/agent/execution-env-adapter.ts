@@ -24,6 +24,89 @@ function tauriPath(absolutePath: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// coreutils direct-dispatch helpers
+// ---------------------------------------------------------------------------
+
+// Commands from coreutils 0.8.0 that coreutils.wasm provides. This list is
+// used to decide whether to bypass wash and invoke coreutils directly.
+// Keep in sync with `coreutils --list` output.
+const COREUTILS_COMMANDS = new Set([
+  "arch", "b2sum", "base32", "base64", "basename", "basenc", "cat", "cksum",
+  "comm", "cp", "csplit", "cut", "date", "dir", "dircolors", "dirname",
+  "echo", "expand", "factor", "false", "fmt", "fold", "head", "join", "link",
+  "ln", "ls", "md5sum", "mkdir", "mv", "nl", "nproc", "numfmt", "od",
+  "paste", "pathchk", "pr", "printenv", "printf", "ptx", "pwd", "readlink",
+  "realpath", "rm", "rmdir", "seq", "sha1sum", "sha224sum", "sha256sum",
+  "sha384sum", "sha512sum", "shred", "shuf", "sleep", "sort", "split", "sum",
+  "tail", "tee", "touch", "tr", "true", "truncate", "tsort", "uname",
+  "unexpand", "uniq", "unlink", "vdir", "wc", "yes",
+]);
+
+/**
+ * If `command` is a simple invocation of a coreutils command (no shell
+ * metacharacters — no pipes, redirections, semicolons, backticks, $(), etc.),
+ * parse it with POSIX-style word splitting and return the argument array
+ * (e.g. `["echo", "hello"]` for `echo hello`). Returns null if the command
+ * uses shell syntax or isn't a known coreutils command.
+ *
+ * This is intentionally conservative: any shell metacharacter causes fallback
+ * to wash. Simple quoting (single/double quotes, backslash escape) is handled.
+ */
+function tryParseAsCoreutilsCommand(command: string): string[] | null {
+  // Reject if any shell metacharacter is present.
+  if (/[|;&<>`${}()\n]/.test(command)) return null;
+
+  // POSIX word split (handles single quotes, double quotes, backslash).
+  const words: string[] = [];
+  let i = 0;
+  const len = command.length;
+  while (i < len) {
+    // Skip whitespace.
+    while (i < len && /\s/.test(command[i]!)) i++;
+    if (i >= len) break;
+
+    let word = "";
+    while (i < len && !/\s/.test(command[i]!)) {
+      const ch = command[i]!;
+      if (ch === "'") {
+        // Single-quoted string: consume until closing '
+        i++;
+        while (i < len && command[i] !== "'") {
+          word += command[i++];
+        }
+        if (i < len) i++; // skip closing '
+      } else if (ch === '"') {
+        // Double-quoted string: backslash escapes only for \ and "
+        i++;
+        while (i < len && command[i] !== '"') {
+          if (command[i] === "\\" && i + 1 < len &&
+              (command[i + 1] === '"' || command[i + 1] === "\\")) {
+            i++;
+            word += command[i++];
+          } else {
+            word += command[i++];
+          }
+        }
+        if (i < len) i++; // skip closing "
+      } else if (ch === "\\") {
+        // Backslash escape outside quotes
+        i++;
+        if (i < len) word += command[i++];
+      } else {
+        word += ch;
+        i++;
+      }
+    }
+    if (word.length > 0) words.push(word);
+  }
+
+  if (words.length === 0) return null;
+  const cmdName = words[0]!;
+  if (!COREUTILS_COMMANDS.has(cmdName)) return null;
+  return words;
+}
+
+// ---------------------------------------------------------------------------
 // Adapter — exposes per-tool Operations interfaces required by
 // pi-coding-agent's createCodingTools (readOps, editOps, writeOps, grepOps,
 // lsOps, findOps, bashOps), all backed by Tauri fs_bridge IPC commands.
@@ -138,7 +221,19 @@ export class ExecutionEnvAdapter {
     },
   };
 
-  // Phase 3b: bash routes through ToolPool → WASM wash via JSPI.
+  // Phase 3b: bash routes through ToolPool → WASM via JSPI.
+  //
+  // Execution strategy:
+  //   1. Simple commands (single word or POSIX-word-splittable, no shell
+  //      metacharacters) whose first token is a known coreutils command are
+  //      dispatched directly to coreutils.wasm. This bypasses wash's
+  //      subprocess-spawning layer, which requires wasi_ext_spawn host
+  //      support that browser_wasi_shim does not provide.
+  //   2. Everything else falls back to wash.wasm -c <command>. These will
+  //      work for exit/variable expansion/conditionals but will fail if they
+  //      need external commands until TODO(phase-3b/T5) subprocess spawning
+  //      is implemented.
+  //
   // exec signature from @earendil-works/pi-coding-agent/dist/core/tools/bash.d.ts:
   //   exec(command, cwd, { onData, signal?, timeout?, env? }) → Promise<{ exitCode }>
   readonly bashOps: BashOperations = {
@@ -148,8 +243,8 @@ export class ExecutionEnvAdapter {
           "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
         );
       }
-      const module = this.bashToolEnv.getModule("wash.wasm");
-      if (!module) {
+      const washModule = this.bashToolEnv.getModule("wash.wasm");
+      if (!washModule) {
         throw new Error(
           "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
         );
@@ -162,13 +257,35 @@ export class ExecutionEnvAdapter {
         }
       }
 
+      // Determine the best runner for this command.
+      const coreutilsModule = this.bashToolEnv.getModule("coreutils.wasm");
+      const coreutilsArgs = coreutilsModule
+        ? tryParseAsCoreutilsCommand(command)
+        : null;
+
+      let module: WebAssembly.Module;
+      let args: string[];
+      let preopens: Record<string, "memfs" | "tauri">;
+
+      if (coreutilsArgs !== null) {
+        // Direct coreutils invocation — no shell needed, no preopens required.
+        module = coreutilsModule!;
+        args = ["coreutils", ...coreutilsArgs];
+        preopens = { "/tmp": "memfs", "/work": "tauri" };
+      } else {
+        // Fall back to wash for complex shell expressions.
+        module = washModule;
+        args = ["wash", "-c", command];
+        preopens = { "/tmp": "memfs", "/work": "tauri" };
+      }
+
       const { runId, result } = await this.toolPool.run({
         module,
-        args: ["wash", "-c", command],
+        args,
         env: envRecord,
         stdin: new Uint8Array(),
         cwd: cwd ?? "/work",
-        preopens: { "/tmp": "memfs", "/work": "tauri" },
+        preopens,
       });
 
       // Wire abort signal so the UI/agent can cancel a running command.

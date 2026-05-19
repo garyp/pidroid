@@ -36,6 +36,8 @@ Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`t
 
 **OPFS sync-handle priming.** `src/stubs/node-fs.ts` is OPFS-backed. Sync writes only work if a sync handle for the path is in the pool. Contract: `await initOPFSStub()` once at worker boot, then `await primeSyncHandle(pathParts)` **before** SessionManager creates a new file. Forgetting this throws "OPFS handle not primed."
 
+**Android WebView nested workers.** WebView 148 rejects any worker spawned from inside a worker (`ToolPool` runs inside the agent worker). The `onerror` fires immediately with all `ErrorEvent` fields undefined, before any tool-worker code runs. Blob: URL workarounds also fail for module workers and result in a `SyntaxError` for classic workers when the dev server returns HTML instead of a self-contained bundle. Fix: `ToolPool` delegates spawning to the main thread via the `__tauri` proxy (`worker-tauri-proxy.ts` → `worker-tauri-host.ts`). The main thread spawns the tool worker as a page-level Worker (which always succeeds), creates a `MessageChannel`, wires one port to the tool worker, and transfers the other to the agent worker. See `src/agent/tool-pool.ts` + `src/lib/worker-tauri-host.ts`.
+
 
 ## Architecture
 

@@ -23,10 +23,23 @@ type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 // (typeof self !== "undefined"). Importing this module in Node/vitest for
 // unit-testing runModule/handleRun skips this side-effectful assignment.
 if (typeof self !== "undefined") {
+  // Log to logcat so we can diagnose crashes even when the worker dies silently.
+  console.log("[tool-worker] module loaded, installing onmessage handler");
   self.onmessage = async (ev: MessageEvent) => {
     const msg = ev.data as ToolRunRequest;
     if (msg.type !== "run") return;
-    await handleRun(msg);
+    console.log("[tool-worker] received run message, runId:", msg.runId);
+    try {
+      await handleRun(msg);
+    } catch (err: unknown) {
+      // Unhandled rejection from handleRun would crash the worker silently.
+      // Catch it here and convert to a crash message so the ToolPool can
+      // reject cleanly instead of the worker dying with no explanation.
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[tool-worker] unhandled error in handleRun:", message);
+      const pm = (self as unknown as { postMessage(m: ToolWorkerMessage): void }).postMessage.bind(self);
+      pm({ type: "crashed", runId: msg.runId, error: `unhandled: ${message}` });
+    }
   };
 }
 
@@ -70,12 +83,23 @@ export async function runModule(
     typeof (WebAssembly as Record<string, unknown>)["promising"] === "function" &&
     typeof (WebAssembly as Record<string, unknown>)["Suspending"] === "function";
 
+  console.log("[tool-worker] JSPI available:", jspiAvailable, "args:", msg.args);
+
   let tauriFsAsync: ReturnType<typeof buildTauriFsImports> | null = null;
   let tauriFsOverlay: Record<string, unknown> = {};
 
   if (jspiAvailable) {
     tauriFsAsync = buildTauriFsImports();
-    tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
+    try {
+      tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
+    } catch (err: unknown) {
+      // wrapWithSuspending can throw if WebAssembly.Suspending construction
+      // fails at runtime (e.g. function signature mismatch). Fall back to
+      // shim-only mode rather than crashing the worker.
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn("[tool-worker] wrapWithSuspending failed, falling back to shim-only:", message);
+      tauriFsOverlay = {};
+    }
   }
 
   const importObject: WebAssembly.Imports = {
@@ -91,14 +115,17 @@ export async function runModule(
     },
   };
 
+  console.log("[tool-worker] instantiating WASM module...");
   let instance: WebAssembly.Instance;
   try {
     instance = await WebAssembly.instantiate(msg.module, importObject);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    console.error("[tool-worker] instantiate failed:", message);
     post({ type: "crashed", runId: msg.runId, error: `instantiate failed: ${message}` });
     return;
   }
+  console.log("[tool-worker] WASM instantiated OK");
 
   // Wire the instance into the WASI shim so it can access memory.
   wasi.inst = instance as Parameters<typeof wasi.start>[0];
@@ -119,20 +146,34 @@ export async function runModule(
     return;
   }
 
-  const startFn = jspiAvailable
-    ? (WebAssembly as unknown as { promising(f: () => void): () => Promise<void> }).promising(
+  let startFn: () => Promise<void>;
+  if (jspiAvailable) {
+    try {
+      startFn = (WebAssembly as unknown as { promising(f: () => void): () => Promise<void> }).promising(
         rawStart as () => void,
-      )
-    : (rawStart as () => Promise<void>);
+      );
+      console.log("[tool-worker] WebAssembly.promising applied to _start");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn("[tool-worker] WebAssembly.promising failed, falling back to direct call:", message);
+      startFn = rawStart as () => Promise<void>;
+    }
+  } else {
+    startFn = rawStart as () => Promise<void>;
+  }
 
+  console.log("[tool-worker] calling _start...");
   try {
     await startFn();
+    console.log("[tool-worker] _start returned (exit 0)");
     post({ type: "done", runId: msg.runId, exitCode: 0 });
   } catch (err: unknown) {
     if (err instanceof WASIProcExit) {
+      console.log("[tool-worker] WASIProcExit code:", err.code);
       post({ type: "done", runId: msg.runId, exitCode: err.code });
     } else {
       const message = err instanceof Error ? err.message : String(err);
+      console.error("[tool-worker] _start threw:", message);
       post({ type: "crashed", runId: msg.runId, error: message });
     }
   }

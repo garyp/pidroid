@@ -3,6 +3,11 @@ import type {
   ToolWorkerMessage,
   ToolRunResult,
 } from "./tool-pool-protocol";
+// On Android WebView 148, nested workers (workers spawned from inside a worker)
+// are rejected regardless of URL type or blob: wrapping. We delegate spawning
+// to the main thread via the Tauri proxy, which spawns a page-level Worker and
+// returns a MessagePort we can use to communicate with it.
+import { spawnToolWorker } from "./worker-tauri-proxy";
 
 const POOL_SIZE = 4;
 
@@ -29,62 +34,64 @@ type PendingRun = {
   timeoutHandle: ReturnType<typeof setTimeout>;
 };
 
+// A ToolWorkerPort wraps either a real Worker (unit tests) or a MessagePort
+// (production — spawned from the main thread). Both have postMessage and
+// onmessage; only Workers have terminate() and onerror.
+type ToolWorkerPort = {
+  postMessage(msg: unknown): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  close(): void;
+};
+
 export class ToolPool {
-  private readonly workers: (Worker | null)[] = new Array(POOL_SIZE).fill(null);
+  private readonly workers: (ToolWorkerPort | null)[] = new Array(POOL_SIZE).fill(null);
   private readonly slotInUse = new Array(POOL_SIZE).fill(false);
   private readonly pending = new Map<string, PendingRun>();
   private nextRunId = 1;
 
-  private spawn(slot: number): Worker {
-    const w = new Worker(
-      new URL("../tool-worker/entry.ts", import.meta.url),
-      { type: "module" },
-    );
-    w.onmessage = (ev) => this.handleMessage(ev.data as ToolWorkerMessage);
-    w.onerror = (ev) => this.handleWorkerError(slot, ev.message);
-    this.workers[slot] = w;
-    return w;
+  private async spawn(slot: number): Promise<ToolWorkerPort> {
+    // Delegates to the main thread via the Tauri proxy. On Android WebView 148,
+    // nested workers are rejected — only page-level workers succeed. The main
+    // thread (src/lib/worker-tauri-host.ts) spawns a real Worker and sends back
+    // a MessagePort connected to it. We communicate exclusively through that port.
+    console.log("[ToolPool] requesting tool worker spawn for slot", slot);
+    const port = await spawnToolWorker();
+    port.onmessage = (ev) => this.handleMessage(ev.data as ToolWorkerMessage);
+    port.start();
+    // NOTE: MessagePort has no onerror. Worker crashes are detected via the
+    // { type: "crashed" } protocol message from the tool worker itself.
+    this.workers[slot] = {
+      postMessage: (msg) => port.postMessage(msg),
+      onmessage: null,
+      close: () => port.close(),
+    };
+    return this.workers[slot]!;
   }
 
-  private handleWorkerError(slot: number, message: string | undefined): void {
-    const errorMessage = message ?? "unknown worker error";
-    console.error("[ToolPool] worker error in slot", slot, ":", errorMessage);
-
-    // Terminate the crashed worker and mark the slot free so a fresh worker
-    // is spawned on the next acquire.
+  private closeSlot(slot: number): void {
     const w = this.workers[slot];
     if (w) {
-      w.terminate();
+      w.close();
       this.workers[slot] = null;
     }
     this.slotInUse[slot] = false;
-
-    // Reject any run that was assigned to this slot.
-    for (const [runId, entry] of this.pending) {
-      if (entry.workerSlot === slot) {
-        clearTimeout(entry.timeoutHandle);
-        entry.reject(new WorkerCrashedError(errorMessage));
-        this.pending.delete(runId);
-        // Each slot runs at most one concurrent run, so stop after the first.
-        break;
-      }
-    }
   }
 
-  private acquireSlot(): number {
+  private async acquireSlot(): Promise<{ slot: number; worker: ToolWorkerPort }> {
     const idx = this.slotInUse.findIndex((b) => !b);
     if (idx < 0) throw new Error("ToolPool: no free slots");
     this.slotInUse[idx] = true;
-    if (!this.workers[idx]) this.spawn(idx);
-    return idx;
+    if (!this.workers[idx]) {
+      await this.spawn(idx);
+    }
+    return { slot: idx, worker: this.workers[idx]! };
   }
 
   async run(
     opts: Omit<ToolRunRequest, "type" | "runId">,
   ): Promise<{ runId: string; result: Promise<ToolRunResult> }> {
     const runId = `run-${this.nextRunId++}`;
-    const slot = this.acquireSlot();
-    const w = this.workers[slot]!;
+    const { slot, worker: w } = await this.acquireSlot();
 
     const result = new Promise<ToolRunResult>((resolve, reject) => {
       const entry: PendingRun = {
@@ -110,12 +117,7 @@ export class ToolPool {
     const entry = this.pending.get(runId);
     if (!entry) return false;
     clearTimeout(entry.timeoutHandle);
-    const w = this.workers[entry.workerSlot];
-    if (w) {
-      w.terminate();
-      this.workers[entry.workerSlot] = null;
-    }
-    this.slotInUse[entry.workerSlot] = false;
+    this.closeSlot(entry.workerSlot);
     entry.resolve({
       stdout: concat(entry.stdoutChunks),
       stderr: concat(entry.stderrChunks),
@@ -129,12 +131,7 @@ export class ToolPool {
   private killByTimeout(runId: string): void {
     const entry = this.pending.get(runId);
     if (!entry) return;
-    const w = this.workers[entry.workerSlot];
-    if (w) {
-      w.terminate();
-      this.workers[entry.workerSlot] = null;
-    }
-    this.slotInUse[entry.workerSlot] = false;
+    this.closeSlot(entry.workerSlot);
     entry.resolve({
       stdout: concat(entry.stdoutChunks),
       stderr: concat(entry.stderrChunks),
@@ -167,13 +164,8 @@ export class ToolPool {
       }
       case "crashed": {
         clearTimeout(entry.timeoutHandle);
-        // Kill the worker so a clean replacement is spawned on next acquire.
-        const w = this.workers[entry.workerSlot];
-        if (w) {
-          w.terminate();
-          this.workers[entry.workerSlot] = null;
-        }
-        this.slotInUse[entry.workerSlot] = false;
+        // Close the port so a clean replacement is spawned on next acquire.
+        this.closeSlot(entry.workerSlot);
         entry.reject(new Error(`Tool worker crashed: ${msg.error}`));
         this.pending.delete(msg.runId);
         break;
