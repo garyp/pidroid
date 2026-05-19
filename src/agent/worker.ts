@@ -64,7 +64,8 @@ import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
 import type { AssetServingInvoke } from "./bash-tool-env";
-import { registerModuleAccessor } from "./wasi-ext-syscalls-impl";
+import { registerModuleAccessor, registerSpawnChildWorker } from "./wasi-ext-syscalls-impl";
+import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
@@ -158,11 +159,15 @@ async function init(): Promise<void> {
     "diffutils.wasm",
     "ripgrep.wasm",
   ]);
-  // Register the module accessor so wasi_ext_spawn can retrieve compiled modules
-  // by name. In production the accessor is not used (entry.ts registers child
-  // modules from the ToolRunRequest.childModules map). This registration is kept
-  // as a fallback for any direct calls from the agent worker scope.
+  // Register the module accessor so the spawn handler can retrieve compiled
+  // modules by name when building the "run" message for the child worker.
   registerModuleAccessor((name) => bashToolEnv.getModule(name));
+
+  // Register the port-based spawn function so wasi_ext_spawn can ask the main
+  // thread to instantiate a fresh Worker for each child subprocess. The child
+  // runs in isolation — a WASM trap or long-running loop in the child cannot
+  // block or crash the parent tool worker.
+  registerSpawnChildWorker(spawnChildWorker);
 
   const toolPool = new ToolPool();
   const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);
