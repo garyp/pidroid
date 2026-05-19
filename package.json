@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "wasm:fetch": "node scripts/fetch-wasm-bundle.mjs",
+    "wasm:build-utils": "bash scripts/build-wasm-utils.sh",
     "prebuild": "npm run wasm:fetch",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",

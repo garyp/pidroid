@@ -9,6 +9,17 @@
 //! the APK and `std::fs::read` cannot open URLs). To work on both platforms we
 //! embed the WASM bytes at compile time with `include_bytes!`, which is zero-cost
 //! at runtime and requires no platform-specific code paths.
+//!
+//! # Optional binaries
+//!
+//! coreutils, findutils, and diffutils are included only when their .wasm files
+//! are present in `resources/wasm/` at build time. `build.rs` generates
+//! `wasm_bundles.rs` (in OUT_DIR) with an `optional_wasm()` function that
+//! returns `Some(bytes)` or `None` accordingly. wash and tiny-exit are always
+//! required; their absence causes a compile-time error via `include_bytes!`.
+
+// Include the build.rs-generated file that handles optional WASM binaries.
+include!(concat!(env!("OUT_DIR"), "/wasm_bundles.rs"));
 
 const ALLOWED: &[&str] = &[
     "wash.wasm",
@@ -25,10 +36,9 @@ fn embedded_wasm(name: &str) -> Option<&'static [u8]> {
     match name {
         "wash.wasm" => Some(include_bytes!("../resources/wasm/wash.wasm")),
         "tiny-exit.wasm" => Some(include_bytes!("../resources/wasm/tiny-exit.wasm")),
-        // The entries below are on the allowlist but the WASM binaries have not
-        // yet been bundled; they will return a "not bundled yet" error at runtime
-        // rather than a panic at compile time.
-        _ => None,
+        // coreutils, findutils, diffutils: conditionally included by build.rs.
+        // ripgrep: no WASI build available yet.
+        other => optional_wasm(other),
     }
 }
 
@@ -53,5 +63,20 @@ mod tests {
         assert_eq!(ALLOWED.len(), 6);
         assert!(ALLOWED.contains(&"tiny-exit.wasm"));
         assert!(ALLOWED.contains(&"wash.wasm"));
+        assert!(ALLOWED.contains(&"coreutils.wasm"));
+        assert!(ALLOWED.contains(&"findutils.wasm"));
+        assert!(ALLOWED.contains(&"diffutils.wasm"));
+    }
+
+    #[test]
+    fn always_present_binaries_are_embedded() {
+        assert!(embedded_wasm("wash.wasm").is_some(), "wash.wasm must be embedded");
+        assert!(embedded_wasm("tiny-exit.wasm").is_some(), "tiny-exit.wasm must be embedded");
+    }
+
+    #[test]
+    fn unlisted_name_is_rejected() {
+        // Non-allowlisted names must not be served.
+        assert!(embedded_wasm("../../etc/passwd").is_none());
     }
 }

@@ -11,9 +11,15 @@ committed.
 | File | Pin | Size | Source |
 |---|---|---|---|
 | `wash.wasm` | `v0.1.3` (sha256 `ac94d3cf2fa9d6…`) | 2.3 MB | https://github.com/antmicro/wash/releases/tag/v0.1.3 |
+| `coreutils.wasm` | `0.8.0` (sha256 `49a6306ed548cc…`) | 9.1 MB | https://github.com/uutils/coreutils/releases/tag/0.8.0 |
 
 The exact URLs and hashes are in `bundle.lock.json`. The fetch script
 verifies SHA256 on every download and refuses to write mismatched bytes.
+
+`coreutils.wasm` is extracted from the upstream release tarball
+(`coreutils-0.8.0-wasm32-wasip1.tar.gz`). The lockfile records both the
+archive hash (`sha256_archive`) and the extracted-file hash (`sha256`);
+the fetch script verifies both.
 
 ## How to populate the bundle
 
@@ -44,18 +50,62 @@ re-downloads.
 To find a new hash without copying bytes by hand: download the artifact
 manually, run `sha256sum <file>`, paste into the lockfile.
 
+## Files built from source
+
+`findutils.wasm` and `diffutils.wasm` have no upstream WASI release
+artifacts, so they must be built locally.
+
+### Prerequisites
+
+```sh
+# Install the wasm32-wasip1 target if not already present
+rustup target add wasm32-wasip1
+
+# Optional — enables wasm-opt -Oz post-build optimisation
+# Install binaryen from your package manager or https://github.com/WebAssembly/binaryen
+```
+
+### Build
+
+```sh
+npm run wasm:build-utils
+```
+
+This clones (or updates) the uutils forks into
+`~/.cache/pidroid-wasm-build/`, builds them, and copies the `.wasm`
+outputs here:
+
+| File | Source tag | Build cache |
+|---|---|---|
+| `findutils.wasm` | `uutils/findutils@v0.8.0` | `~/.cache/pidroid-wasm-build/findutils/` |
+| `diffutils.wasm` | `uutils/diffutils@v0.5.0` | `~/.cache/pidroid-wasm-build/diffutils/` |
+
+Note: Rust builds are not byte-reproducible by default. The tag and Rust
+toolchain version are pinned in `scripts/build-wasm-utils.sh`; that is
+the best we can do without a hermetic build environment.
+
+This step is NOT part of the normal `npm run build` pipeline (too slow,
+requires Rust). Run it once when you want to update the local binaries.
+
+## Compile-time gating (build.rs)
+
+`src-tauri/build.rs` generates `wasm_bundles.rs` in Cargo's `OUT_DIR`
+at build time. For each optional binary (coreutils, findutils, diffutils):
+
+- If the `.wasm` file is **present**, `build.rs` emits an
+  `include_bytes!` that embeds it into the binary.
+- If the `.wasm` file is **absent**, the generated function returns
+  `None`, and `asset_serving` returns a "not bundled yet" error at
+  runtime instead of failing to compile.
+
+`wash.wasm` and `tiny-exit.wasm` are always required; their absence
+causes a hard compile error.
+
 ## Files not yet pinned
 
 | File | Status |
 |---|---|
-| `coreutils.wasm` | uutils ships `coreutils-*-wasm32-wasip1.tar.gz` since v0.7.0 (2024-09) — extract → pin |
-| `findutils.wasm` | uutils releases lack WASI assets as of v0.8.0; build from source |
-| `diffutils.wasm` | uutils releases lack WASI assets; build from source |
 | `ripgrep.wasm` | mainstream ripgrep has no WASI build; custom build required |
-
-When ready to pin one of these: add an entry to `bundle.lock.json`,
-add the filename to `ALLOWED` in `src-tauri/src/asset_serving.rs`, and
-update the allowlist tripwire test count.
 
 ## Test fixture
 
