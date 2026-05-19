@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { handleExtendedSyscall, registerExtSyscall, type ExtSyscallPayload } from "../src/agent/wasi-ext-syscalls";
 // Side-effect: registers getcwd, chdir, getpid, isatty, set_env handlers.
 import "../src/agent/wasi-ext-syscalls-impl";
+import { FdTable } from "../src/agent/wasi-process-table";
 
 // ---------------------------------------------------------------------------
 // Helper: build a minimal ExtSyscallContext
@@ -9,7 +10,7 @@ import "../src/agent/wasi-ext-syscalls-impl";
 
 function makeCtx(cwd = "/work", pid = 42) {
   const written: Uint8Array[] = [];
-  const processState = { pid, cwd, env: new Map<string, string>() };
+  const processState = { pid, cwd, env: new Map<string, string>(), fdTable: new FdTable() };
   const memory = new WebAssembly.Memory({ initial: 1 });
   return {
     writeOutput: vi.fn((bytes: Uint8Array) => {

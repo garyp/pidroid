@@ -12,7 +12,7 @@
 
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { buildTauriFsImports, wrapWithSuspending } from "../src/agent/wasi-fs-tauri";
-import { setProcessState } from "../src/agent/wasi-process-table";
+import { setProcessState, FdTable } from "../src/agent/wasi-process-table";
 import { handleExtendedSyscall } from "../src/agent/wasi-ext-syscalls";
 
 const ERRNO_NOTSUP = 58;
@@ -352,7 +352,7 @@ describe("path_readlink extended syscall", () => {
   beforeEach(() => {
     // Provide a valid ProcessState so the real path_readlink implementation
     // can call getProcessState() without throwing.
-    setProcessState({ pid: 1, cwd: "/work", env: new Map() });
+    setProcessState({ pid: 1, cwd: "/work", env: new Map(), fdTable: new FdTable() });
   });
 
   it("dispatches to handleExtendedSyscall when fd=3 and path starts with '!'", async () => {

@@ -16,7 +16,7 @@
 import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDirectory } from "@bjorn3/browser_wasi_shim";
 import type { ToolRunRequest, ToolWorkerMessage } from "../agent/tool-pool-protocol";
 import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri";
-import { setProcessState } from "../agent/wasi-process-table";
+import { setProcessState, createInitialFdTable } from "../agent/wasi-process-table";
 // Side-effect import: registers getcwd, chdir, getpid, isatty, set_env handlers
 // so they are present before wash makes its first path_readlink extended call.
 import "../agent/wasi-ext-syscalls-impl";
@@ -62,10 +62,24 @@ export async function runModule(
   post: (m: ToolWorkerMessage) => void,
 ): Promise<void> {
   // Initialize per-run ProcessState so extended syscalls (path_readlink with
-  // "!" prefix) can access cwd, env, and pid. The pid is derived from the
-  // numeric suffix of runId (e.g. "run-3" → 3); fallback to 0.
+  // "!" prefix) can access cwd, env, pid, and the fd table. The pid is
+  // derived from the numeric suffix of runId (e.g. "run-3" → 3); fallback to 0.
   const pid = parseInt(msg.runId.replace(/^run-/, ""), 10) || 0;
-  setProcessState({ pid, cwd: msg.cwd, env: new Map(Object.entries(msg.env)) });
+
+  // Build the fd table with stdin/stdout/stderr/preopen fds populated.
+  // The postMessage callbacks are wired here so that syscall-level writes
+  // (e.g. from T6 fd_write) route to the same sinks as the ConsoleStdout fds.
+  const fdTable = createInitialFdTable({
+    stdin: msg.stdin.length > 0 ? msg.stdin : undefined,
+    stdoutPostMessage: (chunk) => {
+      post({ type: "stdout", runId: msg.runId, chunk: chunk.slice() });
+    },
+    stderrPostMessage: (chunk) => {
+      post({ type: "stderr", runId: msg.runId, chunk: chunk.slice() });
+    },
+  });
+
+  setProcessState({ pid, cwd: msg.cwd, env: new Map(Object.entries(msg.env)), fdTable });
 
   const stdoutFd = new ConsoleStdout((chunk) => {
     post({ type: "stdout", runId: msg.runId, chunk: chunk.slice() });
