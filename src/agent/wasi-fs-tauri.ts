@@ -803,8 +803,7 @@ export function buildTauriFsImports(
           return ERRNO_NOTDIR;
         }
         // Allocate a preopen-dir-style fd for this directory.
-        const fd = ps.fdTable["_nextFd"]++;
-        ps.fdTable["_table"].set(fd, { kind: "preopen-dir", vpath: absPath });
+        const fd = ps.fdTable.allocateFd({ kind: "preopen-dir", vpath: absPath });
         new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
         return ERRNO_SUCCESS;
       }
@@ -834,8 +833,7 @@ export function buildTauriFsImports(
         node.mtimeMs = Date.now();
       }
 
-      const fd = ps.fdTable["_nextFd"]++;
-      ps.fdTable["_table"].set(fd, { kind: "memfs-file", node, offset: 0 });
+      const fd = ps.fdTable.allocateFd({ kind: "memfs-file", node, offset: 0 });
       new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
       return ERRNO_SUCCESS;
     }
@@ -861,8 +859,7 @@ export function buildTauriFsImports(
             }
           }
         }
-        const fd = ps.fdTable["_nextFd"]++;
-        ps.fdTable["_table"].set(fd, { kind: "preopen-dir", vpath: absPath });
+        const fd = ps.fdTable.allocateFd({ kind: "preopen-dir", vpath: absPath });
         new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
         return ERRNO_SUCCESS;
       }
@@ -898,8 +895,7 @@ export function buildTauriFsImports(
       }
 
       // Allocate the work-file fd. Offset starts at 0; cachedContents lazily loaded on read.
-      const fd = ps.fdTable["_nextFd"]++;
-      ps.fdTable["_table"].set(fd, { kind: "work-file", path: absPath, offset: 0 });
+      const fd = ps.fdTable.allocateFd({ kind: "work-file", path: absPath, offset: 0 });
       new DataView(mem.buffer).setUint32(openedFdPtr, fd, true);
       return ERRNO_SUCCESS;
     }
@@ -1543,7 +1539,7 @@ export async function flushWorkFileFds(
   fdTable: import("./wasi-process-table").FdTable,
   invokeFn: InvokeFn,
 ): Promise<void> {
-  for (const [_fd, entry] of fdTable._table) {
+  for (const [_fd, entry] of fdTable.entries()) {
     if (
       entry.kind === "work-file" &&
       entry.dirty === true &&

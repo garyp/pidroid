@@ -482,6 +482,30 @@ export class FdTable {
   }
 
   // -------------------------------------------------------------------------
+  // allocateFd / entries
+  // -------------------------------------------------------------------------
+
+  /**
+   * Allocate the next available fd number, insert `entry`, and return the fd.
+   *
+   * Replaces the pattern `fdTable["_nextFd"]++ + fdTable["_table"].set(fd, entry)`
+   * that was scattered across wasi-fs-tauri.ts.
+   */
+  allocateFd(entry: FdEntry): number {
+    const fd = this._nextFd++;
+    this._table.set(fd, entry);
+    return fd;
+  }
+
+  /**
+   * Iterate over all open fds and their entries.
+   * Used by flushWorkFileFds (wasi-fs-tauri.ts) without exposing _table directly.
+   */
+  entries(): IterableIterator<[number, FdEntry]> {
+    return this._table.entries();
+  }
+
+  // -------------------------------------------------------------------------
   // setStdoutPostMessage / setStderrPostMessage
   // -------------------------------------------------------------------------
 
