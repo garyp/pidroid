@@ -265,4 +265,23 @@ describe("ToolPool", () => {
     // Late message with no pending run. Should not throw.
     expect(() => p.simulateMessage({ type: "done", runId, exitCode: 0 })).not.toThrow();
   });
+
+  it("rejects run() with the spawn error when spawnToolWorker rejects (startup failure fast-path)", async () => {
+    // The beforeEach mock sets spawnToolWorker to return a fake port.
+    // Override it for this test to reject instead.
+    const { spawnToolWorker } = await import("../src/agent/worker-tauri-proxy") as { spawnToolWorker: ReturnType<typeof vi.fn> };
+    spawnToolWorker.mockRejectedValueOnce(new Error("tool worker failed to load"));
+
+    const { ToolPool } = await import("../src/agent/tool-pool");
+    const pool = new ToolPool();
+
+    await expect(pool.run(runOpts())).rejects.toThrow("tool worker failed to load");
+
+    // The slot must have been freed — a subsequent run on a fresh pool succeeds.
+    spawnToolWorker.mockResolvedValueOnce(makeFakePort());
+    const pool2 = new ToolPool();
+    const { runId, result } = await pool2.run(runOpts());
+    createdPorts.at(-1)!.simulateMessage({ type: "done", runId, exitCode: 0 });
+    await result;
+  });
 });

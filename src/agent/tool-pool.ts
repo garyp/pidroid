@@ -82,7 +82,13 @@ export class ToolPool {
     if (idx < 0) throw new Error("ToolPool: no free slots");
     this.slotInUse[idx] = true;
     if (!this.workers[idx]) {
-      await this.spawn(idx);
+      try {
+        await this.spawn(idx);
+      } catch (err) {
+        // Free the slot so subsequent calls can retry — don't leave it stuck.
+        this.slotInUse[idx] = false;
+        throw err instanceof Error ? err : new Error(String(err));
+      }
     }
     return { slot: idx, worker: this.workers[idx]! };
   }

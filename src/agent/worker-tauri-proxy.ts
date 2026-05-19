@@ -19,6 +19,7 @@
 //     { __tauri: true, kind: "invoke_response", id, ok, value, error }
 //     { __tauri: true, kind: "callback", workerCallbackId, args }
 //     { __tauri: true, kind: "spawn_tool_worker_response", id, port } (transfers MessagePort)
+//     { __tauri: true, kind: "tool_worker_crashed", spawnId, error }  (startup failure fast-path)
 //
 // Channel objects serialize as `__CHANNEL__:${id}` where id comes from
 // `transformCallback`. We hand out worker-local ids and let the host map
@@ -88,6 +89,25 @@ port.addEventListener("message", (e: MessageEvent) => {
         pending.reject(new Error(String(data.error)));
       } else {
         pending.resolve(data.port as MessagePort);
+      }
+      return;
+    }
+    case "tool_worker_crashed": {
+      // The main thread's worker.onerror fired during module evaluation —
+      // before entry.ts could send its own { type: "crashed" } protocol message.
+      // Reject the pending spawn so ToolPool.run() throws WorkerCrashedError
+      // immediately instead of waiting the full 5-minute timeout.
+      //
+      // TODO: late crashes (after the spawn already resolved — i.e. the worker
+      // loaded fine but then crashed during a run) still rely on the
+      // { type: "crashed" } protocol message from entry.ts. That message cannot
+      // fire if module evaluation never completed, which is the exact gap this
+      // path covers. Post-spawn crashes are not handled here.
+      const spawnId = data.spawnId as number;
+      const pending = pendingSpawns.get(spawnId);
+      if (pending) {
+        pendingSpawns.delete(spawnId);
+        pending.reject(new Error(String(data.error ?? "tool worker failed to load")));
       }
       return;
     }

@@ -128,6 +128,22 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
             new URL(toolWorkerUrl, import.meta.url),
             { type: "module" },
           );
+
+          // Forward evaluation-time errors (e.g. import failure, syntax error in
+          // entry.ts) as a `tool_worker_crashed` proxy event so ToolPool can
+          // fail-fast instead of waiting the full 5-minute timeout. This fires
+          // even if the error occurs before entry.ts's own try/catch can run —
+          // which is precisely the gap the tool-worker's `{ type: "crashed" }`
+          // protocol message cannot cover.
+          toolWorker.onerror = (ev) => {
+            worker.postMessage({
+              __tauri: true,
+              kind: "tool_worker_crashed",
+              spawnId,
+              error: ev.message || "tool worker failed to load",
+            });
+          };
+
           const channel = new MessageChannel();
           // port1 → agent worker (tool pool uses this to communicate)
           // port2 → tool worker (tool worker uses self.onmessage / self.postMessage)
