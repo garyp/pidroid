@@ -39,6 +39,7 @@ function fakeMemory(sizeBytes = 65536): WebAssembly.Memory {
 const EXPECTED_SYSCALL_KEYS: string[] = [
   "fd_read",
   "fd_write",
+  "poll_oneoff",
   "fd_pread",
   "fd_pwrite",
   "path_open",
@@ -94,6 +95,7 @@ describe("buildTauriFsImports", () => {
     imports.setMemory(fakeMemory());
 
     const stubKeys: Array<keyof typeof imports> = [
+      // poll_oneoff is NOT in this list — it has a real implementation.
       "fd_pread",
       "fd_pwrite",
       "path_open",
@@ -191,6 +193,77 @@ describe("buildTauriFsImports", () => {
       "memory not set",
     );
   });
+
+  // ── poll_oneoff tests ──────────────────────────────────────────────────────
+
+  it("poll_oneoff: single relative clock subscription sleeps and writes SUCCESS event", async () => {
+    const imports = buildTauriFsImports();
+    const mem = fakeMemory();
+    imports.setMemory(mem);
+
+    const view = new DataView(mem.buffer);
+
+    // Build a single subscription at offset 0 (48 bytes):
+    //   userdata = 42n, tag = 0 (clock), clockid = 1 (monotonic),
+    //   timeout = 10_000_000n (10ms in nanoseconds), flags = 0 (relative)
+    view.setBigUint64(0, 42n, true);       // userdata
+    view.setUint8(8, 0);                   // tag = EVENTTYPE_CLOCK
+    view.setUint32(16, 1, true);           // clockid = MONOTONIC
+    view.setBigUint64(24, 10_000_000n, true); // timeout = 10ms in ns
+    view.setBigUint64(32, 0n, true);       // precision = 0
+    view.setUint16(40, 0, true);           // flags = 0 (relative)
+
+    // out buffer starts at offset 256, neventsPtr at offset 512
+    const outPtr = 256;
+    const neventsPtr = 512;
+
+    const ret = await imports.poll_oneoff(0, outPtr, 1, neventsPtr);
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+
+    // nevents should be 1
+    expect(view.getUint32(neventsPtr, true)).toBe(1);
+
+    // Event at outPtr (32 bytes):
+    //   userdata = 42n, error = ERRNO_SUCCESS (0), type = EVENTTYPE_CLOCK (0)
+    expect(view.getBigUint64(outPtr, true)).toBe(42n);      // userdata
+    expect(view.getUint16(outPtr + 8, true)).toBe(ERRNO_SUCCESS); // error
+    expect(view.getUint8(outPtr + 10)).toBe(0);             // type = clock
+  }, 5_000 /* generous timeout for the 10ms sleep */);
+
+  it("poll_oneoff: already-expired deadline returns immediately", async () => {
+    const imports = buildTauriFsImports();
+    const mem = fakeMemory();
+    imports.setMemory(mem);
+
+    const view = new DataView(mem.buffer);
+
+    // timeout = 0 (already expired)
+    view.setBigUint64(0, 1n, true);    // userdata
+    view.setUint8(8, 0);              // tag = clock
+    view.setUint32(16, 1, true);      // clockid = monotonic
+    view.setBigUint64(24, 0n, true);  // timeout = 0ns
+    view.setUint16(40, 0, true);      // flags = relative
+
+    const start = Date.now();
+    const ret = await imports.poll_oneoff(0, 128, 1, 256);
+    const elapsed = Date.now() - start;
+
+    expect(ret).toBe(ERRNO_SUCCESS);
+    expect(view.getUint32(256, true)).toBe(1);
+    // Should complete in < 50ms (no real sleep needed for expired deadline)
+    expect(elapsed).toBeLessThan(50);
+  });
+
+  it("poll_oneoff: ERRNO_INVAL when nsubscriptions = 0", async () => {
+    const imports = buildTauriFsImports();
+    const mem = fakeMemory();
+    imports.setMemory(mem);
+
+    const ERRNO_INVAL = 28;
+    const ret = await imports.poll_oneoff(0, 0, 0, 0);
+    expect(ret).toBe(ERRNO_INVAL);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -236,7 +309,7 @@ describe("wrapWithSuspending", () => {
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");
 
-    // All 24 syscalls were wrapped.
+    // All 25 syscalls were wrapped (24 original + poll_oneoff).
     expect(wrapped).toHaveLength(EXPECTED_SYSCALL_KEYS.length);
   });
 

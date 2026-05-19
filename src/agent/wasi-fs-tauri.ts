@@ -63,6 +63,8 @@ type AsyncSyscall<TArgs extends unknown[] = number[]> = (
 export interface TauriFsImports {
   fd_read: AsyncSyscall<[fd: number, iovs: number, iovsLen: number, nread: number]>;
   fd_write: AsyncSyscall<[fd: number, iovs: number, iovsLen: number, nwritten: number]>;
+  // Real async poll_oneoff implementation — replaces browser_wasi_shim's busy-spin.
+  poll_oneoff: AsyncSyscall<[inPtr: number, outPtr: number, nsubscriptions: number, neventsPtr: number]>;
   // Phase 3b/T4 stubs — throw ERRNO_NOTSUP until implemented.
   fd_pread: AsyncSyscall<[fd: number, iovs: number, iovsLen: number, offset: bigint, nread: number]>;
   fd_pwrite: AsyncSyscall<[fd: number, iovs: number, iovsLen: number, offset: bigint, nwritten: number]>;
@@ -244,6 +246,122 @@ export function buildTauriFsImports(
     return ERRNO_BADF;
   }
 
+  // ---- poll_oneoff: async sleep for clock subscriptions ----------------
+  //
+  // browser_wasi_shim's built-in poll_oneoff busy-spins while waiting for a
+  // clock timeout, locking the JS event loop and starving the Worker message
+  // queue. This async override uses `setTimeout` so the WASM coroutine
+  // suspends via JSPI, allowing other JS microtasks to run while we wait.
+  //
+  // WASI preview1 Subscription layout (48 bytes each):
+  //   offset  0: userdata   u64  (8 bytes)
+  //   offset  8: tag        u8   (eventtype: 0=clock, 1=fd_read, 2=fd_write)
+  //   offset  9: padding    u8[7]
+  //   offset 16: clockid    u32  (for tag=0: 0=realtime, 1=monotonic)
+  //   offset 20: padding    u32
+  //   offset 24: timeout    u64  (nanoseconds)
+  //   offset 32: precision  u64
+  //   offset 40: flags      u16  (bit 0: ABSTIME)
+  //   offset 42: padding    u8[6]
+  //
+  // Event layout (32 bytes each):
+  //   offset  0: userdata   u64
+  //   offset  8: error      u16
+  //   offset 10: type       u8
+  //   offset 11: padding    u8[5] + fd_readwrite union (16 bytes)
+  //
+  // For fd-based subscriptions (tag != 0) we return ERRNO_NOTSUP per spec
+  // contract — wash uses these less critically.
+  async function poll_oneoff(
+    inPtr: number,
+    outPtr: number,
+    nsubscriptions: number,
+    neventsPtr: number,
+  ): Promise<number> {
+    const view = getMemView();
+
+    if (nsubscriptions === 0) {
+      // WASI spec: ERRNO_INVAL if nsubscriptions == 0
+      return 28; // ERRNO_INVAL
+    }
+
+    // Process each subscription. We accumulate clock delays and write events.
+    let nevents = 0;
+    let maxDelayMs = 0;
+    // Track clock subscriptions by their index in the in array so we can
+    // write their events after sleeping.
+    const clockSubs: Array<{ userdata: bigint; outOffset: number }> = [];
+
+    for (let i = 0; i < nsubscriptions; i++) {
+      const subPtr = inPtr + i * 48;
+      const userdata = view.getBigUint64(subPtr, true);
+      const tag = view.getUint8(subPtr + 8);
+      const outOffset = outPtr + nevents * 32;
+
+      if (tag === 0 /* EVENTTYPE_CLOCK */) {
+        const clockid = view.getUint32(subPtr + 16, true);
+        const timeout = view.getBigUint64(subPtr + 24, true);
+        const flags = view.getUint16(subPtr + 40, true);
+
+        // Compute absolute end time in nanoseconds.
+        let endNs: bigint;
+        const ABSTIME_FLAG = 1;
+        if ((flags & ABSTIME_FLAG) !== 0) {
+          // Absolute timeout relative to the clock's epoch.
+          endNs = timeout;
+        } else {
+          // Relative timeout: current time + timeout.
+          let nowNs: bigint;
+          if (clockid === 1 /* CLOCKID_MONOTONIC */) {
+            nowNs = BigInt(Math.round(performance.now() * 1e6));
+          } else {
+            // CLOCKID_REALTIME (and others) — use Date.
+            nowNs = BigInt(Date.now()) * 1_000_000n;
+          }
+          endNs = nowNs + timeout;
+        }
+
+        // Compute how many ms to sleep (clamp to 0 for already-past deadlines).
+        let nowNsForDelay: bigint;
+        if (clockid === 1) {
+          nowNsForDelay = BigInt(Math.round(performance.now() * 1e6));
+        } else {
+          nowNsForDelay = BigInt(Date.now()) * 1_000_000n;
+        }
+        const remainNs = endNs > nowNsForDelay ? endNs - nowNsForDelay : 0n;
+        const delayMs = Number(remainNs / 1_000_000n);
+        if (delayMs > maxDelayMs) maxDelayMs = delayMs;
+
+        clockSubs.push({ userdata, outOffset });
+        nevents++;
+      } else {
+        // fd_read / fd_write subscription: return ERRNO_NOTSUP for now.
+        // TODO(phase-3b/T5): implement fd readiness polling.
+        console.warn(`[wasi-fs-tauri] poll_oneoff: fd subscription (tag=${tag}) not implemented — returning ERRNO_NOTSUP`);
+        // Write a NOTSUP event so the caller knows.
+        view.setBigUint64(outOffset, userdata, true);
+        view.setUint16(outOffset + 8, ERRNO_NOTSUP, true);
+        view.setUint8(outOffset + 10, tag);
+        nevents++;
+      }
+    }
+
+    // Sleep for the longest clock deadline (yields the JS event loop).
+    if (maxDelayMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, maxDelayMs));
+    }
+
+    // Write clock events (after the sleep, deadlines have passed).
+    for (const { userdata, outOffset } of clockSubs) {
+      view.setBigUint64(outOffset, userdata, true);
+      view.setUint16(outOffset + 8, ERRNO_SUCCESS, true);
+      view.setUint8(outOffset + 10, 0 /* EVENTTYPE_CLOCK */);
+    }
+
+    view.setUint32(neventsPtr, nevents, true);
+    return ERRNO_SUCCESS;
+  }
+
   const imports: TauriFsImportsWithControl = {
     setMemory(mem: WebAssembly.Memory) {
       memory = mem;
@@ -251,6 +369,7 @@ export function buildTauriFsImports(
 
     fd_read,
     fd_write,
+    poll_oneoff,
 
     // The remaining ~17 syscalls: stub with ERRNO_NOTSUP + warning.
     // TODO(phase-3b/T5): implement each one.
@@ -325,6 +444,7 @@ export function wrapWithSuspending(
   const importKeys: Array<keyof TauriFsImports> = [
     "fd_read",
     "fd_write",
+    "poll_oneoff",
     "fd_pread",
     "fd_pwrite",
     "path_open",

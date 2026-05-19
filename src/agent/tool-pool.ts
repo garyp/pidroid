@@ -5,6 +5,18 @@ import type {
 } from "./tool-pool-protocol";
 
 const POOL_SIZE = 4;
+
+/**
+ * Thrown when a worker's onerror fires while a run is pending.
+ * The message comes directly from the ErrorEvent so callers can distinguish
+ * worker crashes from normal tool errors.
+ */
+export class WorkerCrashedError extends Error {
+  constructor(message: string) {
+    super(`Worker crashed: ${message}`);
+    this.name = "WorkerCrashedError";
+  }
+}
 const TIMEOUT_MS = 5 * 60 * 1000;
 
 type PendingRun = {
@@ -29,10 +41,34 @@ export class ToolPool {
       { type: "module" },
     );
     w.onmessage = (ev) => this.handleMessage(ev.data as ToolWorkerMessage);
-    w.onerror = (ev) =>
-      console.error("[ToolPool] worker error:", ev.message);
+    w.onerror = (ev) => this.handleWorkerError(slot, ev.message);
     this.workers[slot] = w;
     return w;
+  }
+
+  private handleWorkerError(slot: number, message: string | undefined): void {
+    const errorMessage = message ?? "unknown worker error";
+    console.error("[ToolPool] worker error in slot", slot, ":", errorMessage);
+
+    // Terminate the crashed worker and mark the slot free so a fresh worker
+    // is spawned on the next acquire.
+    const w = this.workers[slot];
+    if (w) {
+      w.terminate();
+      this.workers[slot] = null;
+    }
+    this.slotInUse[slot] = false;
+
+    // Reject any run that was assigned to this slot.
+    for (const [runId, entry] of this.pending) {
+      if (entry.workerSlot === slot) {
+        clearTimeout(entry.timeoutHandle);
+        entry.reject(new WorkerCrashedError(errorMessage));
+        this.pending.delete(runId);
+        // Each slot runs at most one concurrent run, so stop after the first.
+        break;
+      }
+    }
   }
 
   private acquireSlot(): number {

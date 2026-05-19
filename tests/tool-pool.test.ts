@@ -233,4 +233,41 @@ describe("ToolPool", () => {
     createdWorkers[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
     await res2;
   });
+
+  it("rejects the pending run and frees the slot when worker.onerror fires", async () => {
+    const { ToolPool, WorkerCrashedError } = await import("../src/agent/tool-pool");
+    const pool = new ToolPool();
+
+    const { result } = await pool.run(runOpts());
+    const w = createdWorkers[0]!;
+
+    // Simulate a worker-level error (e.g. JSPI busy-spin, uncaught exception).
+    w.onerror?.({ message: "Script error in wash.wasm" });
+
+    await expect(result).rejects.toThrow("Worker crashed: Script error in wash.wasm");
+    await expect(result).rejects.toBeInstanceOf(WorkerCrashedError);
+
+    // Worker should have been terminated.
+    expect(w.terminated).toBe(true);
+
+    // Slot should be free — next run must succeed without "no free slots".
+    const { runId: r2, result: res2 } = await pool.run(runOpts());
+    expect(createdWorkers).toHaveLength(2); // new worker spawned for freed slot
+    createdWorkers[1]!.simulateMessage({ type: "done", runId: r2, exitCode: 0 });
+    await res2;
+  });
+
+  it("onerror without a pending run just frees the slot (no uncaught rejection)", async () => {
+    const { ToolPool } = await import("../src/agent/tool-pool");
+    const pool = new ToolPool();
+
+    // Kick off a run and complete it first.
+    const { runId, result } = await pool.run(runOpts());
+    const w = createdWorkers[0]!;
+    w.simulateMessage({ type: "done", runId, exitCode: 0 });
+    await result;
+
+    // Now fire onerror with no pending run. Should not throw.
+    expect(() => w.onerror?.({ message: "late error" })).not.toThrow();
+  });
 });

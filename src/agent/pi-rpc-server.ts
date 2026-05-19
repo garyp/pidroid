@@ -563,7 +563,7 @@ export function createPiRpcServer(
           });
           return;
         }
-        const chunks: Buffer[] = [];
+        const chunks: Uint8Array[] = [];
         const abortController = new AbortController();
         // We need the runId for the ack so the caller can send abort_bash.
         // BashOperations.exec doesn't return a runId directly — we expose it
@@ -576,7 +576,11 @@ export function createPiRpcServer(
           command.command,
           command.cwd ?? "/work",
           {
-            onData: (chunk: Buffer) => chunks.push(chunk),
+            // BashOperations types onData as (data: Buffer) but Buffer extends
+            // Uint8Array, so we receive a Uint8Array-compatible value. We store
+            // it as Uint8Array to avoid relying on the Buffer global which is not
+            // available in WebView contexts without an explicit import.
+            onData: (chunk: Buffer) => chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)),
             signal: abortController.signal,
             env: command.env,
           },
@@ -591,7 +595,13 @@ export function createPiRpcServer(
           pendingBashAborts.delete(command.id);
         }
 
-        const combined = Buffer.concat(chunks).toString();
+        // Concatenate Uint8Array chunks without Buffer (WebView-compatible).
+        let totalLen = 0;
+        for (const c of chunks) totalLen += c.byteLength;
+        const combined_u8 = new Uint8Array(totalLen);
+        let off = 0;
+        for (const c of chunks) { combined_u8.set(c, off); off += c.byteLength; }
+        const combined = new TextDecoder().decode(combined_u8);
         return ackResult({
           runId: command.id,
           stdout: combined,
