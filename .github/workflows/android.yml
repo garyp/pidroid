@@ -54,6 +54,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: Initialize Tauri Android project
+        # src-tauri/gen/android/ is gitignored; tauri android init generates
+        # it. Runs before the emulator-runner so test:android:build can find
+        # the Gradle project.
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
+        run: npx tauri android init
+
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
