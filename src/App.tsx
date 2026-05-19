@@ -32,6 +32,15 @@ export function App() {
       // __tauri-tagged messages, so it coexists with the Pi RPC channel.
       attachWorkerTauriHost(worker);
       const rpcClient = new PiRpcClient(worker as unknown as never);
+      // Record workerReady timing on the first session_switched event, which
+      // is the first observable signal that the worker boot sequence completed.
+      // Unsubscribed immediately after the first event so it doesn't linger.
+      const unsubPerfWorkerReady = rpcClient.subscribe((ev) => {
+        if (ev.type === "session_switched") {
+          window.__pidroidPerfTimings.workerReady = performance.now();
+          unsubPerfWorkerReady();
+        }
+      });
       // Expose client event dispatcher and bash helper for E2E tests.
       if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
         window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {

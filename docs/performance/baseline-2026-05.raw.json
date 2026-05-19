@@ -1,0 +1,14 @@
+{
+  "device": "sdk_gphone64_x86_64 (emulator-5554)",
+  "androidVersion": "16",
+  "sdk": "36",
+  "date": "2026-05-19",
+  "reactRenderStartMs": 160,
+  "firstPaintMs": 168,
+  "workerReadyMs": 4078,
+  "bashEchoMs": 55,
+  "bashEchoExitCode": 0,
+  "scroll100Longtasks": 0,
+  "scroll1000Longtasks": 0,
+  "longtaskSupported": true
+}

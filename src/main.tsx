@@ -6,6 +6,16 @@ import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
+
+// Initialise the perf-timings record as early as possible so any code that
+// reads it never sees `undefined`.  main.tsx is the first module to run.
+window.__pidroidPerfTimings = {
+  timeOrigin: performance.timeOrigin,
+  reactRenderStart: null,
+  firstPaint: null,
+  workerReady: null,
+};
+
 // Test seam — dead-code-eliminated in production builds (PIDROID_TEST_SEAM
 // is unset in production; bundled APKs set it at build time via the
 // test:android:build env). The separate module keeps auth imports out of
@@ -17,8 +27,16 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element in index.html");
 
+window.__pidroidPerfTimings.reactRenderStart = performance.now();
+
 ReactDOM.createRoot(root).render(
   <StrictMode>
     <App />
   </StrictMode>,
 );
+
+// Record firstPaint after React has synchronously committed the initial render.
+// requestAnimationFrame fires after the first paint frame is scheduled.
+requestAnimationFrame(() => {
+  window.__pidroidPerfTimings.firstPaint = performance.now();
+});

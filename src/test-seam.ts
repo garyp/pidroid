@@ -34,6 +34,7 @@ window.__pidroidTest = {
   setCredential,
   getCredential,
   removeCredential,
+  getPerfTimings: () => window.__pidroidPerfTimings,
   fireCredentialPersistFailed: (_message: string) => {
     console.warn("[test-seam] fireCredentialPersistFailed called before client was ready");
   },

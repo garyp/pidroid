@@ -1,5 +1,18 @@
+/** Internal performance timing markers recorded by main.tsx / App.tsx. */
+interface PerfTimings {
+  /** performance.timeOrigin — absolute epoch of the page's time origin (ms). */
+  timeOrigin: number;
+  /** performance.now() when ReactDOM.createRoot().render() was called. */
+  reactRenderStart: number | null;
+  /** performance.now() after the first React render commit (firstPaint marker). */
+  firstPaint: number | null;
+  /** performance.now() when the PiRpcClient received the worker_ready handshake. */
+  workerReady: number | null;
+}
+
 declare global {
   interface Window {
+    __pidroidPerfTimings: PerfTimings;
     __pidroidTest?: {
       setCredential: (provider: string, key: string) => Promise<void>;
       getCredential: (provider: string) => Promise<string | null>;
@@ -35,6 +48,12 @@ declare global {
        * from a clean slate. Throws if any removal fails (fail fast).
        */
       clearOPFS: () => Promise<void>;
+      /**
+       * Return internal performance timing markers recorded by main.tsx and App.tsx.
+       * All times are performance.now() values (ms since page time origin).
+       * null means the marker has not been recorded yet.
+       */
+      getPerfTimings: () => PerfTimings;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;
