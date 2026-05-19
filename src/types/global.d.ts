@@ -25,6 +25,12 @@ declare global {
        */
       writeOPFS: (parts: string[], content: string) => Promise<void>;
       /**
+       * Get the list of available slash commands via Pi RPC (built-ins + skills
+       * + extension commands). Only available after the PiRpcClient is wired up
+       * in App.tsx.
+       */
+      getCommands: () => Promise<{ name: string; description?: string; source: string }[]>;
+      /**
        * Recursively remove every entry from the OPFS root so each test starts
        * from a clean slate. Throws if any removal fails (fail fast).
        */

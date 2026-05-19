@@ -44,6 +44,10 @@ window.__pidroidTest = {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] sendBash called before PiRpcClient was ready"));
   },
+  getCommands: () => {
+    // Stub overwritten by App.tsx once PiRpcClient is constructed.
+    return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
+  },
   writeOPFS,
   clearOPFS: async () => {
     const root = await navigator.storage.getDirectory();

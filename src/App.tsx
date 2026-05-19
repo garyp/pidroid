@@ -41,6 +41,7 @@ export function App() {
           rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
         };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
+        window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
       }
       setClient(rpcClient);
     })();

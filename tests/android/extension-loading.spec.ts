@@ -26,7 +26,6 @@ import {
   evaluateInTarget,
   forceStopApp,
   forwardWebViewCdp,
-  listCdpTargets,
   listDevices,
   removeAllForwards,
   startApp,
@@ -89,30 +88,23 @@ async function waitForWorkerBoot(port: number): Promise<void> {
   );
 }
 
-// Script that calls get_commands via Pi RPC and returns the serialised list.
-// Polls until get_commands resolves (the worker must be up) or times out.
+// Script that calls get_commands via the test seam and returns the serialised list.
+// Polls until __pidroidTest.getCommands resolves (the worker must be up) or times out.
 const POLL_GET_COMMANDS = `
 (async () => {
-  const deadline = Date.now() + 15000;
-  // Wait for the sessions tab to appear — proxy for "client is mounted".
+  const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    const sessionsBtn = [...document.querySelectorAll('button.tab')]
-      .find(b => b.textContent.trim() === 'Sessions');
-    if (sessionsBtn) break;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  // Now poll until get_commands returns a non-empty list.
-  // We wait for /slash-dropdown-item to appear by filling "/" in the textarea.
-  const textarea = document.querySelector('textarea, [placeholder]');
-  if (!textarea) return 'no-textarea';
-  textarea.value = '/';
-  textarea.dispatchEvent(new Event('input', { bubbles: true }));
-  textarea.dispatchEvent(new Event('change', { bubbles: true }));
-  while (Date.now() < deadline) {
-    const items = document.querySelectorAll('.slash-dropdown-name');
-    const names = [...items].map(el => el.textContent.trim());
-    if (names.length >= 3) return JSON.stringify(names);
-    await new Promise(r => setTimeout(r, 200));
+    if (typeof window.__pidroidTest?.getCommands === 'function') {
+      try {
+        const cmds = await window.__pidroidTest.getCommands();
+        return JSON.stringify(cmds);
+      } catch (e) {
+        // Not ready yet — worker may still be booting; retry.
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+    }
+    await new Promise(r => setTimeout(r, 300));
   }
   return 'timeout';
 })()
@@ -200,30 +192,19 @@ describe("android extension loading — new Function CSP check", () => {
   });
 
   it("extension-registered command /android-test-cmd appears in get_commands", async () => {
-    // Wait for the tab bar to render first.
-    await waitFor(
-      cdpPort,
-      async (p) => {
-        const targets = await listCdpTargets(p);
-        const hasPage = targets.some((t) => t.type === "page");
-        return hasPage ? true : undefined;
-      },
-      { timeoutMs: 15_000, label: "page CDP target" },
-    );
-
     const result = (await evaluateInTarget(
       cdpPort,
       "page",
       POLL_GET_COMMANDS,
     )) as string;
 
-    expect(result, "get_commands must return a list").not.toBe("timeout");
-    expect(result, "get_commands must return a list").not.toBe("no-textarea");
+    expect(result, "get_commands timed out waiting for worker to be ready").not.toBe("timeout");
 
-    const commands = JSON.parse(result) as string[];
+    const commands = JSON.parse(result) as { name: string; description?: string; source: string }[];
+    const names = commands.map((c) => c.name);
     expect(
-      commands,
-      `Expected /android-test-cmd in command list: ${JSON.stringify(commands)}`,
+      names,
+      `Expected /android-test-cmd in command list: ${JSON.stringify(names)}`,
     ).toContain("/android-test-cmd");
   });
 });
