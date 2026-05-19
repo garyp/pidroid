@@ -7,8 +7,8 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { ToolPool } from "./tool-pool";
+import type { BashToolEnv } from "./bash-tool-env";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
@@ -31,11 +31,10 @@ export interface PiRpcServerOptions {
   /** Async hook called before SessionManager creates a new session file.
    *  Used to pre-prime OPFS sync handles for the about-to-be-written path. */
   primeOpfsFile?: (parts: string[]) => Promise<void>;
-  /** BashOperations.exec implementation from the ExecutionEnvAdapter.
-   *  Required to service `bash` Pi RPC commands. */
-  bashExec?: BashOperations["exec"];
-  /** ToolPool instance for servicing `abort_bash` commands. */
+  /** ToolPool instance for servicing `bash` and `abort_bash` commands. */
   toolPool?: ToolPool;
+  /** BashToolEnv for module lookup when servicing `bash` commands. */
+  bashToolEnv?: BashToolEnv;
 }
 
 let nextMessageId = 1;
@@ -93,9 +92,9 @@ export function createPiRpcServer(
   const { port, runtime, cwd = runtime.cwd } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
-  // Map from bash command.id → AbortController so abort_bash can cancel an
-  // in-flight bash execution.
-  const pendingBashAborts = new Map<string, AbortController>();
+  // Map from bash command.id → { runId, pool } so abort_bash can cancel an
+  // in-flight bash execution via ToolPool.abort().
+  const pendingBashAborts = new Map<string, { runId: string; pool: ToolPool }>();
 
   function requestUI<T>(method: ExtensionUIMethod, params: unknown): Promise<T> {
     const requestId = allocRequestId();
@@ -555,66 +554,75 @@ export function createPiRpcServer(
 
       // ── Phase 3b: Bash tool via WASM ToolPool ─────────────────────────────
       case "bash": {
-        if (!options.bashExec) {
+        if (!options.toolPool || !options.bashToolEnv) {
           sendResponse(port, {
             type: "response",
             id: command.id,
             success: false,
-            error: "bash: no bashExec configured on RPC server",
+            error: "bash: toolPool and bashToolEnv must be configured on RPC server",
           });
           return;
         }
-        const chunks: Uint8Array[] = [];
-        const abortController = new AbortController();
-        // We need the runId for the ack so the caller can send abort_bash.
-        // BashOperations.exec doesn't return a runId directly — we expose it
-        // via the ToolPool's run tracking. For the `abort_bash` command the
-        // client passes back the runId we include in our ackResult.
-        // Strategy: run exec normally; the runId is internal to the ToolPool.
-        // We include a sentinel runId in the result. abort_bash aborts via
-        // the AbortController's signal which the adapter wires to toolPool.abort.
-        const execResultPromise = options.bashExec(
-          command.command,
-          command.cwd ?? "/work",
-          {
-            // BashOperations types onData as (data: Buffer) but Buffer extends
-            // Uint8Array, so we receive a Uint8Array-compatible value. We store
-            // it as Uint8Array to avoid relying on the Buffer global which is not
-            // available in WebView contexts without an explicit import.
-            onData: (chunk: Buffer) => chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)),
-            signal: abortController.signal,
-            env: command.env,
-          },
-        );
+        if (options.bashToolEnv.degraded) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
+          });
+          return;
+        }
+        const washModule = options.bashToolEnv.getModule("wash.wasm");
+        if (!washModule) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
+          });
+          return;
+        }
 
-        // Stash the abort controller so abort_bash can cancel by command id.
-        pendingBashAborts.set(command.id, abortController);
-        let execResult: { exitCode: number | null };
+        const envRecord: Record<string, string> = {};
+        if (command.env) {
+          for (const [k, v] of Object.entries(command.env)) {
+            if (v !== undefined) envRecord[k] = v;
+          }
+        }
+
+        const { runId, result: runResult } = await options.toolPool.run({
+          module: washModule,
+          args: ["wash", "-c", command.command],
+          env: envRecord,
+          stdin: command.stdin ? new TextEncoder().encode(command.stdin) : new Uint8Array(),
+          cwd: command.cwd ?? "/work",
+          preopens: { "/tmp": "memfs", "/work": "tauri" },
+        });
+
+        // Stash the runId so abort_bash can cancel by command id.
+        const pendingAbortRunId = runId;
+        pendingBashAborts.set(command.id, { runId: pendingAbortRunId, pool: options.toolPool });
+
+        let final: Awaited<typeof runResult>;
         try {
-          execResult = await execResultPromise;
+          final = await runResult;
         } finally {
           pendingBashAborts.delete(command.id);
         }
 
-        // Concatenate Uint8Array chunks without Buffer (WebView-compatible).
-        let totalLen = 0;
-        for (const c of chunks) totalLen += c.byteLength;
-        const combined_u8 = new Uint8Array(totalLen);
-        let off = 0;
-        for (const c of chunks) { combined_u8.set(c, off); off += c.byteLength; }
-        const combined = new TextDecoder().decode(combined_u8);
+        const dec = new TextDecoder();
         return ackResult({
           runId: command.id,
-          stdout: combined,
-          stderr: "",
-          exitCode: execResult.exitCode,
+          stdout: dec.decode(final.stdout),
+          stderr: dec.decode(final.stderr),
+          exitCode: final.exitCode,
         });
       }
 
       case "abort_bash": {
         // command.runId is the original bash command's id (as returned in ackResult).
-        const ctrl = pendingBashAborts.get(command.runId);
-        if (ctrl) ctrl.abort();
+        const pending = pendingBashAborts.get(command.runId);
+        if (pending) pending.pool.abort(pending.runId);
         return ack();
       }
 

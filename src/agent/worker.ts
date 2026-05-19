@@ -251,8 +251,8 @@ async function init(): Promise<void> {
     primeOpfsFile: async (parts) => {
       await primeSyncHandle(parts);
     },
-    bashExec: adapter.bashOps.exec.bind(adapter.bashOps),
     toolPool,
+    bashToolEnv,
   });
 
   // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
