@@ -11,20 +11,22 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "preandroid:dev": "npm run wasm:fetch",
+    "android:sync-sources": "bash scripts/sync-android-sources.sh",
+    "preandroid:dev": "npm run wasm:fetch && npm run android:sync-sources",
     "android:dev": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 tauri android dev",
-    "preandroid:build": "npm run wasm:fetch",
+    "preandroid:build": "npm run wasm:fetch && npm run android:sync-sources",
     "android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 tauri android build",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "pretest:android:build": "npm run wasm:fetch",
+    "pretest:android:build": "npm run wasm:fetch && npm run android:sync-sources",
     "test:android:build": "JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21 PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 tauri android build --debug --apk --target x86_64",
     "test:android:install": "$HOME/Android/Sdk/platform-tools/adb install -r -d src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk",
     "test:android": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts",
     "test:android:bash": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts tests/android/bash.spec.ts",
-    "test:android:deep-link": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts tests/android/deep-link.spec.ts"
+    "test:android:deep-link": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts tests/android/deep-link.spec.ts",
+    "test:webdriver": "bash scripts/run-webdriver.sh"
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.4.2",
@@ -48,8 +50,13 @@
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.0",
+    "@wdio/cli": "^9.27.1",
+    "@wdio/local-runner": "^9.27.1",
+    "@wdio/mocha-framework": "^9.27.1",
+    "@wdio/spec-reporter": "^9.27.1",
     "typescript": "^5.6.0",
     "vite": "^5.4.0",
-    "vitest": "^1.6.0"
+    "vitest": "^1.6.0",
+    "webdriverio": "^9.27.1"
   }
 }
