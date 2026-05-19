@@ -2,13 +2,12 @@
  * OPFSResourceLoader — Phase 4b ResourceLoader implementation.
  *
  * Reads skills, prompts, and agent files from a configurable OPFS root
- * (defaults to `/resources`). Themes and extensions return empty — themes
- * are TUI-specific and extensions need a sandboxed exec environment that
- * hasn't been built yet.
+ * (defaults to `/resources`). Themes return empty — they are TUI-specific and
+ * no mobile-compatible theme format has been decided yet. Extensions are loaded
+ * from `/resources/extensions/*.js` via a CommonJS shim + loadExtensionFromFactory.
  *
  * TODO(phase-5): Load themes from `/resources/themes/` once we have a
  * mobile-compatible theme format.
- * TODO(phase-5): Load WASM-sandboxed extensions from `/resources/extensions/`.
  * TODO(phase-5): Use a proper YAML parser (e.g. yaml) for frontmatter once
  * usage grows beyond simple key: value pairs.
  */
@@ -16,10 +15,19 @@
 import type {
   ResourceLoader,
   LoadExtensionsResult,
+  ExtensionFactory,
   Skill,
   PromptTemplate,
 } from "@earendil-works/pi-coding-agent";
 import { createExtensionRuntime, createSyntheticSourceInfo } from "@earendil-works/pi-coding-agent";
+// loadExtensionFromFactory is exported from the core/extensions subpath but not
+// re-exported from the main package entry. Import directly from the dist path;
+// Vite resolves it at bundle time. The function itself does not use Node.js APIs
+// (only the surrounding module does for jiti/loadExtensionModule — which we bypass
+// by passing the factory directly).
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — deep subpath not in exports map; runtime resolution via Vite is fine
+import { loadExtensionFromFactory } from "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
 
 // Theme is an internal pi-coding-agent type not exposed from the package entry.
 // Infer it from the ResourceLoader interface so we stay type-safe without an
@@ -66,9 +74,68 @@ function parseFrontmatter(text: string): { meta: Record<string, string>; body: s
 export class OPFSResourceLoader implements ResourceLoader {
   constructor(private readonly root: string = "/resources") {}
 
+  private _extensionsResult: LoadExtensionsResult | null = null;
+
   getExtensions(): LoadExtensionsResult {
-    // TODO(phase-5): load WASM-sandboxed extensions from /resources/extensions/.
-    return { extensions: [], errors: [], runtime: createExtensionRuntime() };
+    // Returns the last result from loadExtensionsAsync(), or an empty result on
+    // first call before worker boot. Callers must await loadExtensionsAsync()
+    // at worker startup before calling createAgentSessionRuntime.
+    return this._extensionsResult ?? { extensions: [], errors: [], runtime: createExtensionRuntime() };
+  }
+
+  /**
+   * Load extension JS bundles from /resources/extensions/*.js in OPFS.
+   *
+   * Evaluates each bundle with a minimal CommonJS shim (module.exports = factory),
+   * calls loadExtensionFromFactory, and collects errors without throwing.
+   * Must be called once at worker startup before createAgentSessionRuntime.
+   */
+  async loadExtensionsAsync(cwd: string): Promise<LoadExtensionsResult> {
+    const dir = `${this.root}/extensions`;
+    if (!existsSync(dir)) {
+      this._extensionsResult = { extensions: [], errors: [], runtime: createExtensionRuntime() };
+      return this._extensionsResult;
+    }
+
+    const runtime = createExtensionRuntime();
+    // No-op EventBus shim — the real bus is bound by ExtensionRunner.bindCore().
+    const noopBus: { emit: () => void; on: () => () => void } = {
+      emit: () => {},
+      on: () => () => {},
+    };
+    const extensions: LoadExtensionsResult["extensions"] = [];
+    const errors: LoadExtensionsResult["errors"] = [];
+
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".js")) continue;
+      const extensionPath = `${dir}/${entry}`;
+      try {
+        const source = readFileSync(extensionPath, { encoding: "utf-8" }) as string;
+        // Minimal CommonJS shim: extension bundles use `module.exports = factory`
+        // or `exports.default = factory`. No require() support — bundles must be
+        // self-contained (single file, no dynamic imports).
+        const mod: { exports: unknown } = { exports: {} };
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
+        new Function("module", "exports", source)(mod, mod.exports);
+        const factory: ExtensionFactory | null =
+          typeof (mod.exports as { default?: unknown }).default === "function"
+            ? ((mod.exports as { default: ExtensionFactory }).default)
+            : typeof mod.exports === "function"
+              ? (mod.exports as ExtensionFactory)
+              : null;
+        if (!factory) {
+          throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const ext = await (loadExtensionFromFactory as any)(factory, cwd, noopBus, runtime, extensionPath);
+        extensions.push(ext as LoadExtensionsResult["extensions"][number]);
+      } catch (err) {
+        errors.push({ path: extensionPath, error: String(err) });
+      }
+    }
+
+    this._extensionsResult = { extensions, errors, runtime };
+    return this._extensionsResult;
   }
 
   getSkills(): { skills: Skill[]; diagnostics: [] } {

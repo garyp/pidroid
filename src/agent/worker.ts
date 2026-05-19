@@ -211,6 +211,12 @@ async function init(): Promise<void> {
   await primeSyncHandle(["settings", "project.json"]);
   const settingsStorage = new OPFSSettingsStorage();
 
+  // Create the resource loader once and prime extension bundles before the
+  // runtime is created, so getExtensions() returns real results when
+  // createAgentSessionRuntime calls it on first session creation.
+  const resourceLoader = new OPFSResourceLoader();
+  await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+
   const factory: CreateAgentSessionRuntimeFactory = async ({
     cwd,
     agentDir,
@@ -223,7 +229,7 @@ async function init(): Promise<void> {
       authStorage,
       settingsManager: SettingsManager.fromStorage(settingsStorage),
       modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
-      resourceLoader: new OPFSResourceLoader(),
+      resourceLoader,
       diagnostics: [],
     };
     const result = await createAgentSessionFromServices({

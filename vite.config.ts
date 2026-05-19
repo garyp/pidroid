@@ -81,6 +81,11 @@ const plainAliases: AliasOptions = {
       "@earendil-works/pi-tui": stub("pi-tui"),
       "@earendil-works/pi-ai/oauth": stub("pi-ai-oauth"),
       "extract-zip": stub("empty"),
+      // loadExtensionFromFactory is exported from the core/extensions subpath
+      // but not in the package exports map. Alias the internal path so Vite
+      // can resolve it without failing the exports-map check.
+      "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js":
+        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"),
 };
 
 export default defineConfig({
