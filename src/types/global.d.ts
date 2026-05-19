@@ -1,3 +1,34 @@
+/**
+ * Worker boot phase timings posted from the agent worker via a dedicated
+ * message and stored here for test-seam / perf-script access.
+ * All values are milliseconds elapsed since the worker's own time origin
+ * (i.e. performance.now() inside the worker), not the page time origin.
+ */
+interface WorkerBootTimings {
+  /** Time from worker start to the end of navigator.storage.persist(). */
+  persistMs: number;
+  /** Time spent in initOPFSStub() (walk OPFS + prime all existing sync handles). */
+  opfsInitMs: number;
+  /** Time to prime the models.json sync handle + write it to OPFS. */
+  modelsJsonMs: number;
+  /** Time spent in BashToolEnv.initialize() — fetch + compile all WASM modules. */
+  bashInitMs: number;
+  /** Time spent creating StrongholdAuthStorage. */
+  authStorageMs: number;
+  /** Time to prime settings handles + construct OPFSSettingsStorage. */
+  settingsMs: number;
+  /** Time spent in OPFSResourceLoader.loadExtensionsAsync(). */
+  resourceLoaderMs: number;
+  /** Time to create SessionManager + prime initial session file handle. */
+  sessionManagerMs: number;
+  /** Time spent in createAgentSessionRuntime(). */
+  runtimeMs: number;
+  /** Time spent in createPiRpcServer() (final wiring). */
+  rpcServerMs: number;
+  /** Total worker init() duration (sum of all above, approximately). */
+  totalMs: number;
+}
+
 /** Internal performance timing markers recorded by main.tsx / App.tsx. */
 interface PerfTimings {
   /** performance.timeOrigin — absolute epoch of the page's time origin (ms). */
@@ -8,6 +39,11 @@ interface PerfTimings {
   firstPaint: number | null;
   /** performance.now() when the PiRpcClient received the worker_ready handshake. */
   workerReady: number | null;
+  /**
+   * Detailed breakdown of the worker boot sequence posted from the agent worker.
+   * null until the worker posts the breakdown (shortly before worker_ready).
+   */
+  workerBootBreakdown: WorkerBootTimings | null;
 }
 
 declare global {

@@ -212,6 +212,24 @@ export type PiRpcEvent =
       degraded: boolean;
       loaded: string[];
       failed: Array<{ name: string; reason: string }>;
+    }
+  // Emitted near the end of worker init() with a phase-by-phase breakdown of
+  // how long each boot step took. All times are milliseconds.
+  // Stored by App.tsx into window.__pidroidPerfTimings.workerBootBreakdown so
+  // the perf baseline script can retrieve it via CDP.
+  | {
+      type: "worker_boot_breakdown";
+      persistMs: number;
+      opfsInitMs: number;
+      modelsJsonMs: number;
+      bashInitMs: number;
+      authStorageMs: number;
+      settingsMs: number;
+      resourceLoaderMs: number;
+      sessionManagerMs: number;
+      runtimeMs: number;
+      rpcServerMs: number;
+      totalMs: number;
     };
 
 export type MessageDelta =

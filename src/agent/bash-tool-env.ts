@@ -38,21 +38,32 @@ export class BashToolEnv {
       this.degraded = true;
       return;
     }
-    for (const name of names) {
-      try {
+    // Fetch + compile all WASM modules in parallel. Each binary is independent,
+    // so there is no ordering requirement. Running them concurrently cuts the
+    // serial sum (fetch₁ + compile₁ + fetch₂ + compile₂ + …) down to roughly
+    // max(fetchᵢ + compileᵢ) — a significant win for 5 modules totalling ~15 MB.
+    const results = await Promise.allSettled(
+      names.map(async (name) => {
         // Tauri's IPC may serialize binary returns as `number[]` in some paths;
         // this wrap normalizes either shape into a true `Uint8Array` so
         // `WebAssembly.compile` accepts it.
         const raw = await this.invoke("asset_serving", { name });
         const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as number[]);
         const module = await WebAssembly.compile(bytes);
-        this.modules.set(name, module);
-        this._loaded.push(name);
-      } catch (err) {
+        return { name, module };
+      }),
+    );
+    for (let idx = 0; idx < results.length; idx++) {
+      const result = results[idx]!;
+      if (result.status === "fulfilled") {
+        this.modules.set(result.value.name, result.value.module);
+        this._loaded.push(result.value.name);
+      } else {
         // Missing one binary doesn't disable the whole env. bashOps.exec
         // surfaces a specific error only when an attempt to use that binary
         // is made (getModule returns undefined → caller throws).
-        const reason = err instanceof Error ? err.message : String(err);
+        const name = names[idx]!;
+        const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
         console.warn(`[BashToolEnv] failed to load ${name}: ${reason}`);
         this._failed.push({ name, reason });
       }

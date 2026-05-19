@@ -14,6 +14,7 @@ window.__pidroidPerfTimings = {
   reactRenderStart: null,
   firstPaint: null,
   workerReady: null,
+  workerBootBreakdown: null,
 };
 
 // Test seam — dead-code-eliminated in production builds (PIDROID_TEST_SEAM

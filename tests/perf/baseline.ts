@@ -341,6 +341,20 @@ function makeScrollBenchScript(messageCount: number): string {
 // Main
 // ---------------------------------------------------------------------------
 
+interface WorkerBootBreakdown {
+  persistMs: number;
+  opfsInitMs: number;
+  modelsJsonMs: number;
+  bashInitMs: number;
+  authStorageMs: number;
+  settingsMs: number;
+  resourceLoaderMs: number;
+  sessionManagerMs: number;
+  runtimeMs: number;
+  rpcServerMs: number;
+  totalMs: number;
+}
+
 interface BenchmarkResult {
   device: string;
   androidVersion: string;
@@ -349,6 +363,7 @@ interface BenchmarkResult {
   reactRenderStartMs: number | null;
   firstPaintMs: number | null;
   workerReadyMs: number | null;
+  workerBootBreakdown: WorkerBootBreakdown | null;
   bashEchoMs: number | null;
   bashEchoExitCode: number | null | "error";
   scroll100Longtasks: number | null;
@@ -360,6 +375,7 @@ async function coldBootAndMeasure(): Promise<{
   reactRenderStartMs: number | null;
   firstPaintMs: number | null;
   workerReadyMs: number | null;
+  workerBootBreakdown: WorkerBootBreakdown | null;
 }> {
   console.log("[perf] Cold boot: force-stop + clear data...");
   await forceStopAndClear();
@@ -384,7 +400,12 @@ async function coldBootAndMeasure(): Promise<{
         "JSON.stringify(window.__pidroidPerfTimings ?? null)",
       ).catch(() => null);
       if (!raw || typeof raw !== "string") return null;
-      const t = JSON.parse(raw) as { reactRenderStart: number | null; firstPaint: number | null; workerReady: number | null } | null;
+      const t = JSON.parse(raw) as {
+        reactRenderStart: number | null;
+        firstPaint: number | null;
+        workerReady: number | null;
+        workerBootBreakdown: WorkerBootBreakdown | null;
+      } | null;
       if (!t || t.workerReady == null) return null;
       return t;
     },
@@ -392,10 +413,22 @@ async function coldBootAndMeasure(): Promise<{
   );
 
   console.log("[perf] Timings from device:", JSON.stringify(timings));
+  if (timings.workerBootBreakdown) {
+    const b = timings.workerBootBreakdown;
+    console.log(
+      `[perf] Worker boot breakdown: total=${b.totalMs.toFixed(0)}ms` +
+      ` persist=${b.persistMs.toFixed(0)} opfsInit=${b.opfsInitMs.toFixed(0)}` +
+      ` modelsJson=${b.modelsJsonMs.toFixed(0)} bashInit=${b.bashInitMs.toFixed(0)}` +
+      ` authStorage=${b.authStorageMs.toFixed(0)} settings=${b.settingsMs.toFixed(0)}` +
+      ` resourceLoader=${b.resourceLoaderMs.toFixed(0)} sessionManager=${b.sessionManagerMs.toFixed(0)}` +
+      ` runtime=${b.runtimeMs.toFixed(0)} rpcServer=${b.rpcServerMs.toFixed(0)}`,
+    );
+  }
   return {
     reactRenderStartMs: timings.reactRenderStart,
     firstPaintMs: timings.firstPaint,
     workerReadyMs: timings.workerReady,
+    workerBootBreakdown: timings.workerBootBreakdown ?? null,
   };
 }
 
@@ -487,6 +520,7 @@ async function main(): Promise<void> {
     reactRenderStartMs: boot.reactRenderStartMs != null ? Math.round(boot.reactRenderStartMs) : null,
     firstPaintMs: boot.firstPaintMs != null ? Math.round(boot.firstPaintMs) : null,
     workerReadyMs: boot.workerReadyMs != null ? Math.round(boot.workerReadyMs) : null,
+    workerBootBreakdown: boot.workerBootBreakdown,
     bashEchoMs: bash.ms,
     bashEchoExitCode: bash.exitCode,
     scroll100Longtasks: scroll100.longtasks,
@@ -520,6 +554,25 @@ function printMarkdownTable(r: BenchmarkResult): void {
   console.log(`| bash echo hello exit code | ${na(r.bashEchoExitCode)} | 0 |`);
   console.log(`| 100-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll100Longtasks) : "N/A — no longtask API"} | 0 |`);
   console.log(`| 1000-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll1000Longtasks) : "N/A — no longtask API"} | 0 |`);
+
+  if (r.workerBootBreakdown) {
+    const b = r.workerBootBreakdown;
+    console.log();
+    console.log("### Worker boot breakdown\n");
+    console.log("| Phase | Duration |");
+    console.log("|---|---|");
+    console.log(`| navigator.storage.persist() | ${b.persistMs.toFixed(0)} ms |`);
+    console.log(`| OPFS init (initOPFSStub) | ${b.opfsInitMs.toFixed(0)} ms |`);
+    console.log(`| models.json prime + write | ${b.modelsJsonMs.toFixed(0)} ms |`);
+    console.log(`| BashToolEnv.initialize (WASM fetch+compile, parallel) | ${b.bashInitMs.toFixed(0)} ms |`);
+    console.log(`| StrongholdAuthStorage.create | ${b.authStorageMs.toFixed(0)} ms |`);
+    console.log(`| Settings handles prime | ${b.settingsMs.toFixed(0)} ms |`);
+    console.log(`| OPFSResourceLoader.loadExtensionsAsync | ${b.resourceLoaderMs.toFixed(0)} ms |`);
+    console.log(`| SessionManager.create + prime | ${b.sessionManagerMs.toFixed(0)} ms |`);
+    console.log(`| createAgentSessionRuntime | ${b.runtimeMs.toFixed(0)} ms |`);
+    console.log(`| createPiRpcServer (final wiring) | ${b.rpcServerMs.toFixed(0)} ms |`);
+    console.log(`| **Total (worker init)** | **${b.totalMs.toFixed(0)} ms** |`);
+  }
 }
 
 function writeResultsToFile(r: BenchmarkResult): void {

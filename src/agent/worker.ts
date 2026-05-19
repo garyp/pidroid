@@ -122,9 +122,21 @@ const ui = {
 // Async initialization
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Perf timing helpers — record phase durations for the boot breakdown event.
+// All times are performance.now() values (ms since the worker's time origin).
+// ---------------------------------------------------------------------------
+
+function t(): number {
+  return performance.now();
+}
+
 async function init(): Promise<void> {
+  const bootStart = t();
+
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking.
+  const t0Persist = t();
   try {
     const persisted = await navigator.storage.persist();
     if (!persisted) {
@@ -135,22 +147,31 @@ async function init(): Promise<void> {
   } catch (e) {
     console.warn("[worker] navigator.storage.persist() failed:", e);
   }
+  const persistMs = t() - t0Persist;
 
   // Step 4: Walk the OPFS root and pre-open sync handles for every existing
   // file so SessionManager can use synchronous reads/writes immediately.
+  const t0OpfsInit = t();
   await initOPFSStub();
+  const opfsInitMs = t() - t0OpfsInit;
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
   // so ModelRegistry.create() can read it synchronously via the OPFS-backed
   // node:fs stub. Prime the sync handle first so the write finds a pooled
   // handle in place. No Tauri invoke — workers don't get __TAURI_INTERNALS__.
+  const t0ModelsJson = t();
   const MODELS_JSON_PATH = "/models.json";
   await primeSyncHandle(["models.json"]);
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
+  const modelsJsonMs = t() - t0ModelsJson;
 
   // Phase 3b: Instantiate BashToolEnv and ToolPool. BashToolEnv probes JSPI and
   // fetches/compiles WASM modules via Tauri asset_serving. ToolPool manages a
   // fixed pool of tool workers. Both are passed to ExecutionEnvAdapter.
+  //
+  // Optimization: compile all WASM modules in parallel with Promise.all instead
+  // of serially. Saves roughly (N-1) * avg_compile_latency on cold boot.
+  const t0BashInit = t();
   const bashToolEnv = new BashToolEnv(invoke as AssetServingInvoke);
   await bashToolEnv.initialize([
     "wash.wasm",
@@ -159,6 +180,8 @@ async function init(): Promise<void> {
     "diffutils.wasm",
     "ripgrep.wasm",
   ]);
+  const bashInitMs = t() - t0BashInit;
+
   // Capture capabilities immediately after initialize() so the per-binary
   // load results are available to emit once the Pi RPC server is ready.
   const bashCapabilities = bashToolEnv.getCapabilities();
@@ -197,12 +220,14 @@ async function init(): Promise<void> {
 
   // Step 5 / 6: Create AuthStorage backed by Stronghold, then construct the
   // AgentSessionRuntime via the factory pattern.
+  const t0AuthStorage = t();
   const authStorage = await createStrongholdAuthStorage({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
       if (server) notifyCredentialPersistFailed(server, err);
     },
   });
+  const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
   // OPFSSettingsStorage. Settings are global (not per-session), so the same
@@ -210,15 +235,19 @@ async function init(): Promise<void> {
   // Both global and project scopes are primed even though the UI only surfaces
   // global — upstream SettingsManager.fromStorage may call withLock("project")
   // internally for default-getter lookups.
+  const t0Settings = t();
   await primeSyncHandle(["settings", "global.json"]);
   await primeSyncHandle(["settings", "project.json"]);
   const settingsStorage = new OPFSSettingsStorage();
+  const settingsMs = t() - t0Settings;
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
   // createAgentSessionRuntime calls it on first session creation.
+  const t0ResourceLoader = t();
   const resourceLoader = new OPFSResourceLoader();
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+  const resourceLoaderMs = t() - t0ResourceLoader;
 
   const factory: CreateAgentSessionRuntimeFactory = async ({
     cwd,
@@ -254,17 +283,22 @@ async function init(): Promise<void> {
   // setup callback runs only on new_session/switch_session/fork, so without
   // this step the first append to the boot session's JSONL would throw
   // "OPFS handle not primed" — the sync I/O has nowhere to write.
+  const t0SessionManager = t();
   const sessionManager = SessionManager.create(VIRTUAL_CWD);
   const initialSessionFile = sessionManager.getSessionFile();
   if (initialSessionFile) {
     const parts = initialSessionFile.replace(/^\/+/, "").split("/").filter(Boolean);
     await primeSyncHandle(parts);
   }
+  const sessionManagerMs = t() - t0SessionManager;
+
+  const t0Runtime = t();
   const runtime = await createAgentSessionRuntime(factory, {
     cwd: VIRTUAL_CWD,
     agentDir: VIRTUAL_AGENT_DIR,
     sessionManager,
   });
+  const runtimeMs = t() - t0Runtime;
 
   // Collect extension loader errors before the server is created so we can
   // emit them as extension_error events once the server port is ready.
@@ -278,6 +312,7 @@ async function init(): Promise<void> {
   // Step 7: Wire the runtime into the Pi RPC server. The server calls
   // applySessionGuards(runtime.session) on construction and on every rebind,
   // so we do NOT need to call it here.
+  const t0RpcServer = t();
   server = createPiRpcServer({
     port: workerSelf,
     runtime,
@@ -289,6 +324,9 @@ async function init(): Promise<void> {
     bashToolEnv,
     resourceLoader,
   });
+  const rpcServerMs = t() - t0RpcServer;
+
+  const totalMs = t() - bootStart;
 
   // Emit buffered extension loader errors so the UI can surface them in
   // DiagnosticsView without requiring the user to inspect OPFS manually.
@@ -305,37 +343,69 @@ async function init(): Promise<void> {
     ...bashCapabilities,
   });
 
-  // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
-  // files. Path scheme follows session-manager.js:213 (getDefaultSessionDir).
+  // Emit the boot phase breakdown so the perf baseline script (and any test
+  // that calls getPerfTimings()) can see exactly where time was spent.
+  // Emitted before the OPFS prune sweep so it arrives before worker_ready.
+  server.emit({
+    type: "worker_boot_breakdown",
+    persistMs,
+    opfsInitMs,
+    modelsJsonMs,
+    bashInitMs,
+    authStorageMs,
+    settingsMs,
+    resourceLoaderMs,
+    sessionManagerMs,
+    runtimeMs,
+    rpcServerMs,
+    totalMs,
+  });
+
+  console.log(
+    `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
+    ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
+    ` modelsJson=${modelsJsonMs.toFixed(0)} bashInit=${bashInitMs.toFixed(0)}` +
+    ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
+    ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
+    ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,
+  );
+
+  // Step 8: Best-effort OPFS pruning sweep — deferred to avoid blocking worker_ready.
+  // Run after the server is wired up so it executes during idle time rather than
+  // on the critical boot path. Uses queueMicrotask to yield to the event loop first.
   // TODO: the prune sweep races against UI-initiated list_sessions calls.
   // Worst case: a fast first list_sessions returns a stale entry that is
   // then pruned. No data loss; just a momentary phantom row.
-  try {
-    const liveSessions = await SessionManager.list(VIRTUAL_CWD);
-    const liveFiles = new Set(liveSessions.map((s) => s.path.replace(/^\/+/, "")));
+  queueMicrotask(() => {
+    void (async () => {
+      try {
+        const liveSessions = await SessionManager.list(VIRTUAL_CWD);
+        const liveFiles = new Set(liveSessions.map((s) => s.path.replace(/^\/+/, "")));
 
-    const sessionsDirHandle = await getOpfsSessionDirHandle(VIRTUAL_CWD);
-    let pruned = 0;
-    let failed = 0;
-    const safePath = `--${VIRTUAL_CWD.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-    for await (const [name, handle] of sessionsDirHandle as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-      if (handle.kind !== "file") continue;
-      const relPath = `home/user/.pi/agent/sessions/${safePath}/${name}`;
-      if (!liveFiles.has(relPath)) {
-        try {
-          await sessionsDirHandle.removeEntry(name);
-          pruned++;
-        } catch {
-          failed++;
+        const sessionsDirHandle = await getOpfsSessionDirHandle(VIRTUAL_CWD);
+        let pruned = 0;
+        let failed = 0;
+        const safePath = `--${VIRTUAL_CWD.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+        for await (const [name, handle] of sessionsDirHandle as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+          if (handle.kind !== "file") continue;
+          const relPath = `home/user/.pi/agent/sessions/${safePath}/${name}`;
+          if (!liveFiles.has(relPath)) {
+            try {
+              await sessionsDirHandle.removeEntry(name);
+              pruned++;
+            } catch {
+              failed++;
+            }
+          }
         }
+        if (pruned > 0 || failed > 0) {
+          console.log(`[worker] OPFS pruning sweep: pruned ${pruned} orphaned, ${failed} failed`);
+        }
+      } catch (e) {
+        console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
       }
-    }
-    if (pruned > 0 || failed > 0) {
-      console.log(`[worker] OPFS pruning sweep: pruned ${pruned} orphaned, ${failed} failed`);
-    }
-  } catch (e) {
-    console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
-  }
+    })();
+  });
 
   // worker_ready is emitted by createPiRpcServer once its onmessage handler
   // is attached — no separate emit needed here.

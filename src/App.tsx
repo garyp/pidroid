@@ -36,10 +36,27 @@ export function App() {
       // Record workerReady timing on the first session_switched event, which
       // is the first observable signal that the worker boot sequence completed.
       // Unsubscribed immediately after the first event so it doesn't linger.
+      // Also capture the worker_boot_breakdown event so getPerfTimings() exposes
+      // the per-phase breakdown to the perf baseline script and test seam.
       const unsubPerfWorkerReady = rpcClient.subscribe((ev) => {
         if (ev.type === "session_switched") {
           window.__pidroidPerfTimings.workerReady = performance.now();
           unsubPerfWorkerReady();
+        }
+        if (ev.type === "worker_boot_breakdown") {
+          window.__pidroidPerfTimings.workerBootBreakdown = {
+            persistMs: ev.persistMs,
+            opfsInitMs: ev.opfsInitMs,
+            modelsJsonMs: ev.modelsJsonMs,
+            bashInitMs: ev.bashInitMs,
+            authStorageMs: ev.authStorageMs,
+            settingsMs: ev.settingsMs,
+            resourceLoaderMs: ev.resourceLoaderMs,
+            sessionManagerMs: ev.sessionManagerMs,
+            runtimeMs: ev.runtimeMs,
+            rpcServerMs: ev.rpcServerMs,
+            totalMs: ev.totalMs,
+          };
         }
       });
       // Expose client event dispatcher and bash helper for E2E tests.
