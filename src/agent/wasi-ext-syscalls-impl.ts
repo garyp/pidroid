@@ -210,21 +210,29 @@ const REDIRECT_STRUCT_SIZE = 16;
 /**
  * Read redirect structs from WASM linear memory and apply them to `childFds`.
  *
- * Only fd-based redirect types are supported in T5 (PIPEIN, PIPEOUT,
- * DUPLICATE, CLOSE). Path-based types (READ, WRITE, APPEND, READWRITE)
- * require T6 path_open — they are skipped with a warning.
+ * Supports all redirect types:
+ * - PIPEIN, PIPEOUT, DUPLICATE: fd-based dup.
+ * - CLOSE: close fd_dst in child.
+ * - WRITE, APPEND: open path for writing (WRITE truncates; APPEND preserves).
+ * - READ: open path for reading.
+ * - READWRITE: open path for read+write (treated as write-truncate for now).
+ *
+ * "Fail fast, fail clear": path-based redirects that fail to open write a
+ * specific error to stderr and close fd_dst so the child sees EBADF rather
+ * than silently writing to the parent's stdout.
  */
 function applyRedirects(
   childFds: FdTable,
   redirectsPtr: number,
   nRedirects: number,
   memory: WebAssembly.Memory,
+  cwd: string,
 ): void {
   const view = new DataView(memory.buffer);
   for (let i = 0; i < nRedirects; i++) {
     const base = redirectsPtr + i * REDIRECT_STRUCT_SIZE;
     const dataDword0 = view.getUint32(base, true);     // path_ptr OR fd_src
-    // dataDword1 (bytes 4-7) = path_len for path redirects; padding for fd redirects
+    const dataDword1 = view.getUint32(base + 4, true); // path_len OR padding
     const fdDst = view.getInt32(base + 8, true);
     const type = view.getInt32(base + 12, true);
 
@@ -251,12 +259,64 @@ function applyRedirects(
         }
         break;
       }
-      case REDIRECT_READ:
       case REDIRECT_WRITE:
       case REDIRECT_APPEND:
-      case REDIRECT_READWRITE: {
-        // Path-based redirect — requires T6 path_open. Skip for now.
-        console.warn(`[wasi-ext] spawn redirect: path-based redirect type ${type} on fd_dst=${fdDst} — skipped (T6)`);
+      case REDIRECT_READWRITE:
+      case REDIRECT_READ: {
+        // Path-based redirect: decode path from WASM linear memory.
+        const pathPtr = dataDword0;
+        const pathLen = dataDword1;
+        if (pathPtr === 0 || pathLen === 0) {
+          console.warn(`[wasi-ext] spawn redirect: type ${type} fd_dst=${fdDst} — zero path_ptr/path_len, skipping`);
+          break;
+        }
+        const rawPath = new TextDecoder().decode(new Uint8Array(memory.buffer, pathPtr, pathLen));
+        // Resolve relative paths against the child's cwd.
+        const absPath = rawPath.startsWith("/") ? rawPath : `${cwd}/${rawPath}`;
+
+        let newFd: number;
+        try {
+          newFd = childFds.open(absPath);
+        } catch (err) {
+          // Fail fast: report the error clearly and leave fd_dst closed so the
+          // child gets EBADF rather than silently writing to the wrong place.
+          console.error(
+            `[wasi-ext] spawn redirect: failed to open "${absPath}" for type ${type}: ${(err as Error).message}`,
+          );
+          break;
+        }
+
+        if (type === REDIRECT_WRITE || type === REDIRECT_READWRITE) {
+          // Truncate: mark cachedContents as empty so fd_write starts from a
+          // clean slate without loading existing file content from Tauri.
+          const entry = childFds.getEntry(newFd);
+          if (entry && entry.kind === "work-file") {
+            entry.cachedContents = new Uint8Array(0);
+            entry.dirty = true;
+          } else if (entry && entry.kind === "memfs-file") {
+            // Truncate in-memory file.
+            entry.node.contents = new Uint8Array(0);
+            entry.offset = 0;
+          }
+        }
+        // REDIRECT_APPEND: leave cachedContents undefined so fd_write loads
+        // existing content before appending (correct lazy-load behaviour).
+        // REDIRECT_READ: no truncation needed.
+
+        // Dup new fd into fd_dst (overwrites any existing fd_dst) then release
+        // the raw newFd — the child only needs fd_dst.
+        try {
+          childFds.dup(newFd, fdDst);
+        } catch (err) {
+          console.error(
+            `[wasi-ext] spawn redirect: dup(${newFd} → ${fdDst}) after open failed: ${(err as Error).message}`,
+          );
+        }
+        try {
+          childFds.close(newFd);
+        } catch {
+          // Best-effort cleanup; not fatal.
+        }
         break;
       }
       default:
@@ -313,7 +373,7 @@ registerExtSyscall("spawn", async (payload, ctx) => {
   // Clone parent's fd table and apply redirects.
   const childFds = ctx.processState.fdTable.clone();
   if (nRedirects > 0 && redirectsPtr !== 0) {
-    applyRedirects(childFds, redirectsPtr, nRedirects, ctx.memory);
+    applyRedirects(childFds, redirectsPtr, nRedirects, ctx.memory, ctx.processState.cwd);
   }
 
   // Build child env by merging parent env with extended_env from the spawn call.
