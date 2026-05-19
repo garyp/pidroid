@@ -48,10 +48,10 @@ export function ChatView({ client }: { client: PiRpcClient }) {
     });
   }, [client, fetchCommands]);
 
-  // Derive the SlashCommand[] that the dropdown component expects (name + description only).
+  // Derive the SlashCommand[] that the dropdown component expects (name + optional description).
   const slashCommands: SlashCommand[] = slashCommandInfos.map((c) => ({
     name: c.name,
-    description: c.description ?? "",
+    description: c.description,
   }));
 
   /** Append a synthetic assistant message from a local (non-RPC) source. */
@@ -80,8 +80,14 @@ export function ChatView({ client }: { client: PiRpcClient }) {
           appendAssistantMessage(action.text, action.isError);
           return;
 
-        case "clear_messages":
-          setMessages([]);
+        case "new_session":
+          // Start a fresh agent session. The UI clears naturally when the
+          // `session_switched` event fires (handled in the subscriber above).
+          try {
+            await client.newSession();
+          } catch (err) {
+            appendAssistantMessage(`/clear error: ${String(err)}`, true);
+          }
           return;
 
         case "run_bash":

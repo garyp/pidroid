@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 
 export interface SlashCommand {
   name: string;
-  description: string;
+  description?: string;
 }
 
 export interface SlashCommandDropdownProps {
@@ -77,7 +77,9 @@ export function SlashCommandDropdown({
             onMouseEnter={() => onHighlightChange(i)}
           >
             <span className="slash-dropdown-name">{cmd.name}</span>
-            <span className="slash-dropdown-desc">{cmd.description}</span>
+            {cmd.description && (
+              <span className="slash-dropdown-desc">{cmd.description}</span>
+            )}
           </li>
         );
       })}

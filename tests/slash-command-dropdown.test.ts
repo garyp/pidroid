@@ -5,12 +5,13 @@
  * in Editor.tsx / SlashCommandDropdown.tsx without requiring a DOM renderer.
  */
 import { describe, expect, it } from "vitest";
+import type { SlashCommand } from "../src/ui/SlashCommandDropdown";
 
 // ---------------------------------------------------------------------------
 // Pure helpers replicated from Editor.tsx for testability
 // ---------------------------------------------------------------------------
 
-const COMMANDS = [
+const COMMANDS: SlashCommand[] = [
   { name: "/bash", description: "Run a bash command" },
   { name: "/help", description: "Show available commands" },
   { name: "/clear", description: "Clear the chat history" },
@@ -24,9 +25,9 @@ function deriveSlashFilter(value: string): string {
 
 /** Filter commands that start with the given filter string. */
 function filterCommands(
-  commands: typeof COMMANDS,
+  commands: SlashCommand[],
   filter: string,
-): typeof COMMANDS {
+): SlashCommand[] {
   if (!filter) return [];
   return commands.filter((cmd) => cmd.name.startsWith(filter));
 }
@@ -133,5 +134,31 @@ describe("selection value", () => {
     expect(newValue).toBe("/bash ");
     // After the space the filter would be empty → dropdown hidden.
     expect(deriveSlashFilter(newValue)).toBe("");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SlashCommand type — description is optional (Item 2: type ladder fix)
+// ---------------------------------------------------------------------------
+
+describe("SlashCommand optional description", () => {
+  it("accepts a command with description present", () => {
+    const cmd: SlashCommand = { name: "/bash", description: "Run a bash command" };
+    expect(cmd.description).toBe("Run a bash command");
+  });
+
+  it("accepts a command without description (optional field)", () => {
+    const cmd: SlashCommand = { name: "/no-desc" };
+    expect(cmd.description).toBeUndefined();
+  });
+
+  it("filterCommands works with commands that have no description", () => {
+    const mixed: SlashCommand[] = [
+      { name: "/with-desc", description: "Has a description" },
+      { name: "/no-desc" },
+    ];
+    const results = filterCommands(mixed, "/");
+    expect(results).toHaveLength(2);
+    expect(results[1]!.description).toBeUndefined();
   });
 });

@@ -77,9 +77,9 @@ describe("routeSlashCommand — /help", () => {
 // ---------------------------------------------------------------------------
 
 describe("routeSlashCommand — /clear", () => {
-  it("returns clear_messages", () => {
+  it("returns new_session (starts a fresh agent session, not just display-clear)", () => {
     const action = routeSlashCommand("/clear", BUILTIN_COMMANDS);
-    expect(action.type).toBe("clear_messages");
+    expect(action.type).toBe("new_session");
   });
 });
 

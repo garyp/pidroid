@@ -7,6 +7,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
+import { stripFrontmatter } from "./frontmatter";
 import type { ToolPool } from "./tool-pool";
 import type { BashToolEnv } from "./bash-tool-env";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
@@ -100,6 +101,10 @@ export function createPiRpcServer(
   // Map from bash command.id → { runId, pool } so abort_bash can cancel an
   // in-flight bash execution via ToolPool.abort().
   const pendingBashAborts = new Map<string, { runId: string; pool: ToolPool }>();
+  // Cache for get_skill_content: skill name → parsed SkillContentResult.
+  // Invalidated on session_switched events (different sessions may have different
+  // resource loaders / skill files installed).
+  const skillContentCache = new Map<string, SkillContentResult>();
 
   function requestUI<T>(method: ExtensionUIMethod, params: unknown): Promise<T> {
     const requestId = allocRequestId();
@@ -293,6 +298,9 @@ export function createPiRpcServer(
     applySessionGuards(newSession);
     unsubscribeSession = currentSession.subscribe(handleSessionEvent);
     subscribeExtensionErrors(currentSession);
+    // Invalidate skill content cache — the new session may have different
+    // skill files (e.g., different extension set or resource root).
+    skillContentCache.clear();
     sendEvent(port, {
       type: "session_switched",
       sessionPath: currentSession.sessionFile,
@@ -711,6 +719,11 @@ export function createPiRpcServer(
           });
           return;
         }
+        // Return cached result if available (cache is invalidated on session_switched).
+        const cached = skillContentCache.get(command.name);
+        if (cached) {
+          return ackResult(cached);
+        }
         const { skills } = options.resourceLoader.getSkills();
         const skill = skills.find((s) => s.name === command.name);
         if (!skill) {
@@ -737,10 +750,8 @@ export function createPiRpcServer(
           });
           return;
         }
-        // Strip YAML frontmatter block (---\n...\n---\n) to expose only the body.
-        const frontmatterRe = /^---\n[\s\S]*?\n---\n?/;
-        const body = raw.replace(frontmatterRe, "").trimStart();
-        const result: SkillContentResult = { content: body };
+        const result: SkillContentResult = { content: stripFrontmatter(raw) };
+        skillContentCache.set(command.name, result);
         return ackResult(result);
       }
     }

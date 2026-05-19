@@ -7,7 +7,7 @@
  * - Returns an RPC error when readFileSync throws.
  * - Returns an RPC error when no resource loader is configured.
  */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { SkillContentResult } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
@@ -128,6 +128,26 @@ function setup(skills: ReturnType<typeof makeSkill>[]) {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe("get_skill_content RPC handler — caching", () => {
+  beforeEach(() => {
+    mockReadFileSync.mockReset();
+  });
+  it("calls readFileSync only once for two consecutive requests for the same skill", async () => {
+    const { client } = setup([
+      makeSkill("cached-skill", "/resources/skills/cached-skill/SKILL.md"),
+    ]);
+    mockReadFileSync.mockReturnValue("---\nname: cached-skill\n---\nCached body.\n");
+
+    const result1: SkillContentResult = await client.getSkillContent("cached-skill");
+    const result2: SkillContentResult = await client.getSkillContent("cached-skill");
+
+    expect(result1.content).toBe("Cached body.\n");
+    expect(result2.content).toBe("Cached body.\n");
+    // readFileSync should have been called exactly once; second call hits the cache.
+    expect(mockReadFileSync).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("get_skill_content RPC handler", () => {
   it("returns body text with frontmatter stripped", async () => {

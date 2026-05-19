@@ -16,8 +16,12 @@ import type { SkillContentResult, SlashCommandInfo } from "../pi-rpc/types";
 export type SlashCommandAction =
   /** Append a synthetic assistant message (no RPC call). */
   | { type: "show_message"; text: string; isError?: boolean }
-  /** Clear the message list. */
-  | { type: "clear_messages" }
+  /**
+   * Start a fresh agent session. Clears agent context + JSONL (not just the
+   * displayed messages). The UI clears naturally when the `session_switched`
+   * event fires after the new session is created.
+   */
+  | { type: "new_session" }
   /** Run a bash command; show result as assistant message. */
   | { type: "run_bash"; command: string }
   /** Fetch skill content then sendPrompt with expanded text. */
@@ -60,7 +64,7 @@ export function routeSlashCommand(
   }
 
   if (commandToken === "/clear") {
-    return { type: "clear_messages" };
+    return { type: "new_session" };
   }
 
   if (commandToken === "/bash") {

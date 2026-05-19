@@ -35,32 +35,11 @@ import { loadExtensionFromFactory } from "@earendil-works/pi-coding-agent/dist/c
 // internal import that may break across package versions.
 type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
+import { parseFrontmatter } from "./frontmatter";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
 type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
-
-// TODO: handle CRLF line endings; currently \r\n files fall through as no-frontmatter.
-const FRONTMATTER_RE = /^---\n([\s\S]*?)\n---\n?/;
-
-/**
- * Parse YAML-like frontmatter from the start of a markdown file.
- * Only handles simple `key: value` pairs — no nesting, arrays, or quotes.
- * Returns the parsed metadata and the body text after the frontmatter block.
- */
-function parseFrontmatter(text: string): { meta: Record<string, string>; body: string } {
-  const m = text.match(FRONTMATTER_RE);
-  if (!m) return { meta: {}, body: text };
-  const meta: Record<string, string> = {};
-  for (const line of m[1]!.split("\n")) {
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    const k = line.slice(0, idx).trim();
-    const v = line.slice(idx + 1).trim();
-    if (k) meta[k] = v;
-  }
-  return { meta, body: text.slice(m[0]!.length) };
-}
 
 /**
  * OPFS-backed ResourceLoader. Reads bundled / user-installed skills, prompts,
