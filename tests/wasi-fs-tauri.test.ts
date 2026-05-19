@@ -1,21 +1,13 @@
 /**
  * Unit tests for wasi-fs-tauri.ts (Phase 3b/T4b).
  *
- * These tests exercise the structure of the factory — that it returns the
- * expected keys, that setMemory() wires in memory, and that wrapWithSuspending
- * produces the right structure.
+ * These tests exercise the structure and per-syscall behavior of the factory.
+ * JSPI itself is exercised by tests/jspi-roundtrip.test.ts — vitest runs with
+ * --experimental-wasm-jspi so WebAssembly.Suspending / .promising are live.
  *
- * We do NOT try to round-trip a real WASM with JSPI in vitest's Node env:
- * - `WebAssembly.Suspending` is a browser-only JSPI primitive absent in Node.
- * - The actual end-to-end test (tiny-exit.wasm running through entry.ts)
- *   lives in the Android emulator suite (tests/android/).
- *
- * What we CAN test in Node:
- * 1. buildTauriFsImports() returns all expected keys.
- * 2. setMemory() stores the memory and subsequent fd_write/fd_read calls use it.
- * 3. Stub syscalls (fd_pread, path_open, etc.) return ERRNO_NOTSUP (58).
- * 4. wrapWithSuspending() throws when WebAssembly.Suspending is absent.
- * 5. wrapWithSuspending() wraps all TauriFsImports keys when a fake Suspending is injected.
+ * Real tiny-exit.wasm running through the tool worker end-to-end still lives
+ * in the Android emulator suite (tests/android/) since browser_wasi_shim
+ * needs an actual Web Worker host.
  */
 
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
