@@ -19,7 +19,8 @@ import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri"
 import { setProcessState, createInitialFdTable } from "../agent/wasi-process-table";
 // Side-effect import: registers getcwd, chdir, getpid, isatty, set_env, spawn handlers
 // so they are present before wash makes its first path_readlink extended call.
-import { registerModuleAccessor } from "../agent/wasi-ext-syscalls-impl";
+import { registerModuleAccessor, registerSpawnChildWorker } from "../agent/wasi-ext-syscalls-impl";
+import { spawnChildWorkerFromToolWorker } from "./spawn-proxy";
 import { COREUTILS_COMMANDS } from "../agent/coreutils-dispatch";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
@@ -28,6 +29,11 @@ type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 // (typeof self !== "undefined"). Importing this module in Node/vitest for
 // unit-testing runModule/handleRun skips this side-effectful assignment.
 if (typeof self !== "undefined") {
+  // Register the tool-worker-side spawn function so the wasi_ext_spawn handler
+  // can ask the main thread to create a fresh child Worker. This must happen
+  // before any run message arrives so the first spawn call finds it registered.
+  registerSpawnChildWorker(spawnChildWorkerFromToolWorker);
+
   // Log to logcat so we can diagnose crashes even when the worker dies silently.
   console.log("[tool-worker] module loaded, installing onmessage handler");
   self.onmessage = async (ev: MessageEvent) => {

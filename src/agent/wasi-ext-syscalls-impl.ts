@@ -327,7 +327,7 @@ registerExtSyscall("spawn", async (payload, ctx) => {
 
   // Background spawn: start child and return immediately with exit_status=0.
   if (background) {
-    spawnViaPort(moduleName, childArgs, childEnv, ctx.processState.cwd).catch((err: unknown) => {
+    spawnViaPort(moduleName, childArgs, childEnv, ctx.processState.cwd, childFds).catch((err: unknown) => {
       console.warn(`[wasi-ext] spawn: background child failed: ${(err as Error).message}`);
     });
     const out = new ArrayBuffer(8);
@@ -339,7 +339,7 @@ registerExtSyscall("spawn", async (payload, ctx) => {
   // Foreground spawn: JSPI-suspend until child exits.
   let exitCode: number;
   try {
-    exitCode = await spawnViaPort(moduleName, childArgs, childEnv, ctx.processState.cwd);
+    exitCode = await spawnViaPort(moduleName, childArgs, childEnv, ctx.processState.cwd, childFds);
   } catch (err: unknown) {
     console.error(`[wasi-ext] spawn: child worker error: ${(err as Error).message}`);
     // Treat a crash as exit code 1 rather than bubbling to the parent.
@@ -445,6 +445,7 @@ async function spawnViaPort(
   args: string[],
   env: Record<string, string>,
   cwd: string,
+  childFds: FdTable,
 ): Promise<number> {
   if (_spawnChildWorker === null) {
     throw new Error(
@@ -472,10 +473,23 @@ async function spawnViaPort(
           reject(new Error(`child worker crashed: ${msg.error}`));
           break;
         case "stdout":
+          // Route child stdout through the parent's cloned fd table (fd 1)
+          // so it reaches wash's downstream collectors — mirrors the old
+          // spawnAndRunChild behaviour where child and parent shared the same
+          // fd table reference.
+          try {
+            childFds.write(1, msg.chunk);
+          } catch (err: unknown) {
+            console.warn(`[wasi-ext] spawn: child stdout write failed: ${(err as Error).message}`);
+          }
+          break;
         case "stderr":
-          // Child stdout/stderr arrive here; the child's fd table already routes
-          // them through the ToolPool's postMessage callbacks registered in entry.ts,
-          // so no additional forwarding is needed from this side.
+          // Route child stderr through the parent's cloned fd table (fd 2).
+          try {
+            childFds.write(2, msg.chunk);
+          } catch (err: unknown) {
+            console.warn(`[wasi-ext] spawn: child stderr write failed: ${(err as Error).message}`);
+          }
           break;
       }
     };

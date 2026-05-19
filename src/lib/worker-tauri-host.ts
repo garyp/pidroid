@@ -156,10 +156,9 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
           // port1 → agent worker (tool pool uses this to communicate)
           // port2 → tool worker (tool worker uses self.onmessage / self.postMessage)
           //
-          // Wire port2 as the tool worker's communication channel:
-          // Relay messages between the tool worker and port2 (plain clone — no
-          // transfer; correctness first, performance can be optimised later).
-          toolWorker.onmessage = (ev: MessageEvent) => channel.port2.postMessage(ev.data);
+          // Wire port2 as the tool worker's communication channel via a relay
+          // that intercepts spawn_child_worker requests from the tool worker.
+          toolWorker.onmessage = makeToolWorkerRelayHandler(toolWorker, channel.port2);
           channel.port2.onmessage = (ev: MessageEvent) => toolWorker.postMessage(ev.data);
           channel.port2.start();
 
@@ -192,50 +191,9 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
         // the agent sends via the returned port.
         const childSpawnId = msg.id as number;
         const moduleName = msg.moduleName as string;
-        try {
-          const childWorker = new Worker(
-            new URL(toolWorkerUrl, import.meta.url),
-            { type: "module" },
-          );
-
-          // Forward evaluation-time errors as a `child_worker_crashed` event so
-          // the agent worker's spawnChildWorker() Promise rejects immediately
-          // rather than hanging until a timeout.
-          childWorker.onerror = (ev) => {
-            worker.postMessage({
-              __tauri: true,
-              kind: "child_worker_crashed",
-              spawnId: childSpawnId,
-              error: ev.message || `child worker (${moduleName}) failed to load`,
-            });
-          };
-
-          const channel = new MessageChannel();
-          // port1 → agent worker (spawn handler uses this to send "run" + receive "done")
-          // port2 → child worker (relayed via the same bridge pattern as the primary)
-          childWorker.onmessage = (ev: MessageEvent) => channel.port2.postMessage(ev.data);
-          channel.port2.onmessage = (ev: MessageEvent) => childWorker.postMessage(ev.data);
-          channel.port2.start();
-
-          console.log(`[worker-tauri-host] spawning child worker for module: ${moduleName}`);
-
-          worker.postMessage(
-            {
-              __tauri: true,
-              kind: "spawn_child_worker_response",
-              id: childSpawnId,
-              port: channel.port1,
-            },
-            [channel.port1],
-          );
-        } catch (err) {
-          worker.postMessage({
-            __tauri: true,
-            kind: "spawn_child_worker_response",
-            id: childSpawnId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+        spawnChildWorkerAndRespond(childSpawnId, moduleName, (response, transfer) => {
+          worker.postMessage(response, transfer);
+        });
         return;
       }
       default:
@@ -243,7 +201,143 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
     }
   }
 
+  /**
+   * Build a relay handler for a tool worker.
+   *
+   * Messages that look like spawn_child_worker requests (from spawn-proxy.ts in
+   * the tool worker) are intercepted here on the main thread: a fresh child
+   * Worker is created and a port is returned directly to the requesting tool
+   * worker. All other messages are forwarded to port2 (→ agent worker).
+   *
+   * This is necessary because tool workers cannot reach worker-tauri-proxy.ts
+   * (which only runs in the agent worker), so they use spawn-proxy.ts instead.
+   * The main thread is the only place that can create new Workers on Android.
+   */
+  function makeToolWorkerRelayHandler(
+    toolWorker: Worker,
+    port2: MessagePort,
+  ): (ev: MessageEvent) => void {
+    return (ev: MessageEvent) => {
+      const data = ev.data;
+      if (isProxyMessage(data) && data.kind === "spawn_child_worker") {
+        // Tool worker is requesting a child worker for a subprocess spawn.
+        const id = data.id as number;
+        const moduleName = data.moduleName as string;
+        spawnChildWorkerAndRespond(id, moduleName, (response, transfer) => {
+          toolWorker.postMessage(response, transfer);
+        });
+        return;
+      }
+      // Default: forward to port2 (agent worker side).
+      port2.postMessage(data);
+    };
+  }
+
   return () => {
     worker.onmessage = originalOnMessage;
+  };
+}
+
+/**
+ * Create a fresh child Worker for a subprocess, wire it up, and call
+ * `respond` with the spawn_child_worker_response message (and transfer list).
+ *
+ * Used by both:
+ * - The agent worker path (spawn_child_worker from worker-tauri-proxy.ts)
+ * - The tool worker path (spawn_child_worker from spawn-proxy.ts), intercepted
+ *   in makeToolWorkerRelayHandler.
+ *
+ * `respond` is called with the postMessage payload and transfer list so the
+ * caller can route the response to the correct target (agent worker or tool
+ * worker).
+ */
+function spawnChildWorkerAndRespond(
+  spawnId: number,
+  moduleName: string,
+  respond: (message: Record<string, unknown>, transfer: Transferable[]) => void,
+): void {
+  try {
+    const childWorker = new Worker(
+      new URL(toolWorkerUrl, import.meta.url),
+      { type: "module" },
+    );
+
+    // Forward evaluation-time errors as a `child_worker_crashed` event so the
+    // spawn Promise (in wasi-ext-syscalls-impl.ts) rejects immediately rather
+    // than hanging until a timeout.
+    childWorker.onerror = (ev) => {
+      respond(
+        {
+          __tauri: true,
+          kind: "child_worker_crashed",
+          spawnId,
+          error: ev.message || `child worker (${moduleName}) failed to load`,
+        },
+        [],
+      );
+    };
+
+    const channel = new MessageChannel();
+    // port1 → caller (spawn handler posts "run", receives "done"/"crashed")
+    // port2 → child worker (bridged via the relay pattern)
+    //
+    // The child worker may itself need to spawn grandchildren — use the same
+    // intercepting relay so nested spawns also work.
+    childWorker.onmessage = makeChildWorkerRelayHandler(childWorker, channel.port2);
+    channel.port2.onmessage = (ev: MessageEvent) => childWorker.postMessage(ev.data);
+    channel.port2.start();
+
+    console.log(`[worker-tauri-host] spawning child worker for module: ${moduleName}`);
+
+    respond(
+      {
+        __tauri: true,
+        kind: "spawn_child_worker_response",
+        id: spawnId,
+        port: channel.port1,
+      },
+      [channel.port1],
+    );
+  } catch (err) {
+    respond(
+      {
+        __tauri: true,
+        kind: "spawn_child_worker_response",
+        id: spawnId,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      [],
+    );
+  }
+}
+
+/**
+ * Build a relay handler for a child Worker (created by spawnChildWorkerAndRespond).
+ *
+ * Intercepts spawn_child_worker requests from the child so grandchild spawns
+ * (deeply nested subprocess chains) are also handled on the main thread.
+ * All other messages are forwarded to port2 (the caller's MessagePort).
+ */
+function makeChildWorkerRelayHandler(
+  childWorker: Worker,
+  port2: MessagePort,
+): (ev: MessageEvent) => void {
+  return (ev: MessageEvent) => {
+    const data = ev.data;
+    if (
+      typeof data === "object" &&
+      data !== null &&
+      (data as { __tauri?: unknown }).__tauri === true &&
+      (data as { kind?: unknown }).kind === "spawn_child_worker"
+    ) {
+      const id = (data as Record<string, unknown>).id as number;
+      const moduleName = (data as Record<string, unknown>).moduleName as string;
+      spawnChildWorkerAndRespond(id, moduleName, (response, transfer) => {
+        childWorker.postMessage(response, transfer);
+      });
+      return;
+    }
+    // Default: forward to port2 (caller side).
+    port2.postMessage(data);
   };
 }
