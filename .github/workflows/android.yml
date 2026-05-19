@@ -1,0 +1,65 @@
+name: Android (emulator)
+
+on:
+  schedule:
+    - cron: '0 4 * * *'  # daily at 04:00 UTC
+  workflow_dispatch:
+
+jobs:
+  android-emulator:
+    name: bash smoke on Android emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install npm deps
+        run: npm ci
+
+      - name: Set up Rust + Android 64-bit target (emulator)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+
+      - name: Cache cargo + WASM bundle
+        uses: actions/cache@v4
+        with:
+          path: |
+            src-tauri/target
+            src-tauri/resources/wasm
+          key: cargo-android-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/resources/wasm/bundle.lock.json') }}
+          restore-keys: cargo-android-${{ runner.os }}-
+
+      - name: Fetch WASM bundle
+        run: npm run wasm:fetch
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run android suite on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          script: npm run test:android:bash
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}

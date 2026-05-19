@@ -21,6 +21,8 @@ PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https
 
 ## Critical gotchas (read these before editing)
 
+**CI: PR check + nightly emulator + manual APK builds.** The fast suite runs on every PR + push to main. The Android emulator suite runs nightly + on `workflow_dispatch`. APK builds can be triggered manually from the Actions tab for any commit; tag pushes (`v*.*.*`) auto-publish to GitHub Releases. Debug APKs only (no release signing yet).
+
 **Test seam flags.**
 - `PIDROID_MOCK_LLM=1` — swaps the worker's `./llm-fetch` import for `src/stubs/llm-fetch-mock.ts` (canned SSE responses; no real LLM calls).
 - `PIDROID_TEST_SEAM=1` — exposes `window.__pidroidTest` (set/get/removeCredential and similar helpers) so browser/emulator tests can drive auth state without a UI.

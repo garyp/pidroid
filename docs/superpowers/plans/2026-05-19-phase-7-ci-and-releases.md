@@ -2,11 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use `- [ ]` checkboxes for tracking.
 
-**Goal:** Every PR and push to `main` runs the full test matrix in GitHub Actions. Tagged `v*.*.*` releases auto-build a signed Android APK and publish it as a GitHub Release asset.
+**Goal:** Every PR and push to `main` runs the full test matrix in GitHub Actions. Manual `workflow_dispatch` triggers build a debug APK artifact. Tagged `v*.*.*` releases also publish the debug APK to GitHub Releases.
+
+**Revised requirements (2026-05-19):**
+- **Debug APKs only** — no release signing, no keystore secrets. Side-loadable debug builds are sufficient.
+- **64-bit only** — `aarch64-linux-android` (real devices) + `x86_64-linux-android` (emulator). 32-bit targets dropped.
+- **`workflow_dispatch`** triggers an APK build + upload as a workflow artifact (downloadable from Actions tab).
+- **Tag-triggered releases** (`v*.*.*`) build the APK and attach it to a GitHub Release via `softprops/action-gh-release`.
+- **Fast suite gates APK builds** — the APK build job declares `needs: test` so a failing test suite aborts the APK build.
 
 **Architecture:** Three workflow files under `.github/workflows/`. Heavy reuse of cached state: npm modules, Cargo target dir, the pinned WASM bundle. Android emulator jobs are gated behind a manual trigger / scheduled cron because cold-booting an emulator in GHA takes 5+ minutes per run and isn't worth it on every PR. The fast suite (unit + Playwright + Cargo) runs on every PR — Android-emulator-in-CI runs nightly + on demand.
 
-**Tech Stack:** GitHub Actions, `tauri-action` for cross-platform release builds, the Reactive Circus `android-emulator-runner` action for emulator-based testing, GitHub Releases API for asset upload.
+**Tech Stack:** GitHub Actions, `tauri android build` CLI for APK builds, the Reactive Circus `android-emulator-runner` action for emulator-based testing, GitHub Releases API for asset upload.
 
 ---
 
@@ -19,15 +26,21 @@
    - The fast suite (unit + Playwright + Cargo) catches >95% of regressions in <5 min.
    - Anyone who needs an Android run can trigger it manually from the PR.
 
-3. **Signing key handling:** stored as repo secrets — `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. The release workflow decodes the keystore to a temp file, builds the APK with `tauri android build --apk --release`, then deletes the temp file. Never logged.
+3. **Debug APKs only (revised):** No release signing infrastructure needed. `tauri android build --apk --debug` produces a side-loadable APK. Release signing deferred until Play Store publishing is needed.
 
-4. **WASM bundle in CI:** `npm run wasm:fetch` is already idempotent + hash-verified. Cache `src-tauri/resources/wasm/` keyed by `src-tauri/resources/wasm/bundle.lock.json` hash so subsequent runs skip the download. Tarballs (coreutils) reduce to ~5s on cache miss; the cached path is ~1s.
+4. **64-bit only (revised):** `aarch64-linux-android` (real devices) + `x86_64-linux-android` (emulator). 32-bit targets (`armv7-linux-androideabi`, `i686-linux-android`) dropped — not needed for current use cases.
 
-5. **No iOS CI** per Phase 6's "iOS deferred" scope.
+5. **WASM bundle in CI:** `npm run wasm:fetch` is already idempotent + hash-verified. Cache `src-tauri/resources/wasm/` keyed by `src-tauri/resources/wasm/bundle.lock.json` hash so subsequent runs skip the download. Tarballs (coreutils) reduce to ~5s on cache miss; the cached path is ~1s.
 
-6. **Release versioning:** semver tags `v*.*.*`. Workflow refuses to run on non-tagged pushes. Build extracts version from `package.json` and verifies it matches the tag.
+6. **No iOS CI** per Phase 6's "iOS deferred" scope.
 
-7. **PR APKs (optional, deferred):** the workflow does NOT publish APKs for unmerged PRs in this phase. Lower priority; revisit if there's demand for "side-load this PR's build."
+7. **Release versioning:** semver tags `v*.*.*`. `scripts/extract-version.sh` reads `package.json` and (in a tag context) asserts the tag matches. Used to derive the APK filename for tagged releases.
+
+8. **APK naming:**
+   - `workflow_dispatch`: `pidroid-<short-sha>-debug.apk` (uploaded as workflow artifact, retained 30 days)
+   - `push: tags: ['v*.*.*']`: `pidroid-<version>-debug.apk` (uploaded as artifact AND attached to GitHub Release)
+
+9. **`--target` flag syntax:** `npx tauri android build --target aarch64 --target x86_64` (each target as a separate flag; confirmed via `tauri android build --help`).
 
 ---
 
@@ -38,11 +51,11 @@
 └── workflows/
     ├── ci.yml          # PR + push to main: typecheck, unit, e2e, cargo
     ├── android.yml     # nightly + manual: emulator-based android suite
-    └── release.yml     # on v*.*.* tag: build signed APK, attach to release
+    └── build-apk.yml   # workflow_dispatch (artifact) + v*.*.* tag (release)
 ```
 
 Plus one helper shell script:
-- `scripts/extract-version.sh` — reads `package.json` `version` field, asserts it matches `$GITHUB_REF_NAME` for release builds. Used by release.yml.
+- `scripts/extract-version.sh` — reads `package.json` `version` field, optionally asserts it matches `$GITHUB_REF_NAME` for tagged builds.
 
 ---
 
@@ -471,15 +484,18 @@ Full suite green, both workflows confirmed running. Update phases-overview to ma
 
 ## Self-review checklist
 
-- [x] Three workflows: fast (PR), android (nightly + manual), release (tag-driven)
-- [x] No secrets in plaintext anywhere
+- [x] Three workflows: fast (PR), android (nightly + manual), build-apk (dispatch + tag)
+- [x] No secrets needed — debug APKs only, no keystore
 - [x] Caching for npm, cargo, WASM bundle
-- [x] Tag-vs-package.json version assertion in release flow
+- [x] Tag-vs-package.json version assertion in `scripts/extract-version.sh`
 - [x] iOS scope cleanly excluded
-- [x] Documentation for the signing setup so a fresh maintainer can configure secrets
+- [x] Fast suite gates APK build (`needs: test` in build-apk.yml)
+- [x] 64-bit only: `aarch64-linux-android` + `x86_64-linux-android`
+- [x] `workflow_dispatch` → workflow artifact; `push: tags` → workflow artifact + GitHub Release
 
 ## Open questions for execution time
 
 - Should the fast workflow ALSO build the debug APK as a sanity check (catches Rust-side Android-specific compile errors)? Adds ~3 min; might be worth it.
 - Whether to publish PR-build APKs as workflow artifacts (so PR reviewers can install the branch's APK). Out of scope for Phase 7; revisit if there's demand.
 - Whether the Android emulator suite should run on `pull_request` for PRs that touch `src/agent/**`, `src/tool-worker/**`, or `src-tauri/src/**` (path-filter trigger). Worth considering as a follow-up.
+- Release signing: when Play Store publishing is required, add keystore secrets + `--release` flag to `build-apk.yml`.

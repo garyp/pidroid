@@ -1,5 +1,8 @@
 # PiDroid
 
+[![CI](https://github.com/garyp/pidroid/actions/workflows/ci.yml/badge.svg)](https://github.com/garyp/pidroid/actions/workflows/ci.yml)
+[![Build APK](https://github.com/garyp/pidroid/actions/workflows/build-apk.yml/badge.svg)](https://github.com/garyp/pidroid/actions/workflows/build-apk.yml)
+
 Native mobile UI for the [Pi AI coding agent](https://pi.dev), running entirely on-device. Built with Tauri 2.x (Rust + WebView), React 19, and TypeScript.
 
 ## Prerequisites

@@ -27,7 +27,7 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 | Phase 4b: Sessions polish (settings/banner/loader/scrub) | ✅ Done | — |
 | Phase 5: Extensions + slash commands + tree | ✅ Done | — |
 | Phase 6: Android polish (iOS deferred) | ⏳ Pending | — |
-| Phase 7: GitHub Actions CI + release publishing | ⏳ Pending | — |
+| Phase 7: GitHub Actions CI + APK builds | ✅ Done (pending first GHA run) | — |
 
 ---
 
@@ -290,18 +290,20 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 
 ---
 
-## Phase 7: GitHub Actions CI + release publishing
+## Phase 7: GitHub Actions CI + APK builds
 
 **Prerequisites:** Phase 5 complete; GitHub repo set up (✅ at `garyp/pidroid`).
 
-**Goal:** Every PR runs the test matrix automatically; tagged releases publish signed Android APKs to GitHub Releases.
+**Goal:** Every PR runs the test matrix automatically; manual dispatch builds a debug APK artifact; tagged releases publish the debug APK to GitHub Releases.
 
 **Delivers:**
-- **PR CI workflow:** runs typecheck (`tsc --noEmit`), Rust check (`cargo check`), unit tests (`vitest run`), Playwright E2E (`test:e2e`), and `cargo test` on every PR + push to main.
-- **Android emulator job (CI):** spins up an Android emulator in the CI runner (GitHub Actions macOS or Linux runner with KVM), runs `npm run test:android:bash`. May be optional/manual-trigger if cycle time is too long.
-- **Release workflow:** triggered on `v*.*.*` git tags. Builds the release-signed APK via `tauri android build --apk`, uploads to GitHub Releases as a tagged asset. Signing key sourced from repo secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD).
+- **PR CI workflow (`ci.yml`):** runs typecheck (`tsc --noEmit`), Rust check (`cargo check`), unit tests (`vitest run`), Playwright E2E (`test:e2e`), and `cargo test` on every PR + push to main.
+- **Android emulator job (`android.yml`):** nightly cron + `workflow_dispatch`. Spins up an x86_64 emulator via `reactivecircus/android-emulator-runner@v2`, runs `npm run test:android:bash`.
+- **APK build workflow (`build-apk.yml`):** `workflow_dispatch` → uploads debug APK as workflow artifact; `push: tags: ['v*.*.*']` → additionally attaches to a GitHub Release. Fast suite gates APK build (`needs: test`). **Debug APKs only** (no signing). **64-bit only**: `aarch64-linux-android` + `x86_64-linux-android`.
 - **WASM bundle handling in CI:** `npm run wasm:fetch` runs in CI to grab pinned `wash.wasm`, `coreutils.wasm` from upstream releases per the lockfile. Cache the fetched bundle by lockfile hash so subsequent runs are fast.
-- **Optional: APK artifact on every PR** (so anyone can side-load a build of the PR's branch). Lower-priority; consider after the basic workflow lands.
+- **`scripts/extract-version.sh`**: reads `package.json` version, validates against git tag in tag contexts.
+
+> **Phase 7 (✅ Done — 2026-05-19):** All three workflow files written + pushed. `--target` multi-flag syntax confirmed via `tauri android build --help`. `scripts/extract-version.sh` tested locally. README CI badges added. AGENTS.md CI cadence note added. GHA run not yet triggered (user will do via workflow_dispatch).
 
 **Spec sections covered:** spec §11 Layer 5/6 (CI integration tests), §13 (release packaging).
 
