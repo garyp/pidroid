@@ -90,6 +90,10 @@ const plainAliases: AliasOptions = {
       // not in the exports map. Alias the path for the same reason as above.
       "@earendil-works/pi-coding-agent/dist/core/prompt-templates.js":
         resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js"),
+      // loadThemeFromPath lives in modes/interactive/theme/theme.js which is
+      // not in the exports map. Alias the path for the same reason as above.
+      "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js":
+        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"),
 };
 
 export default defineConfig({

@@ -6,6 +6,10 @@
  * is present, loads each allowlisted WASM via the Tauri `asset_serving`
  * command, compiles into a WebAssembly.Module, and caches by name. Tool
  * Workers receive these cached modules in their `Run` message.
+ *
+ * After initialize() resolves, call getCapabilities() to retrieve a summary
+ * of which binaries loaded and which failed. The worker emits this as a
+ * `bash_capabilities` Pi RPC event so the UI can surface degraded-shell hints.
  */
 
 export type AssetServingInvoke = (
@@ -13,9 +17,17 @@ export type AssetServingInvoke = (
   args: { name: string },
 ) => Promise<Uint8Array<ArrayBuffer>>;
 
+export interface BashCapabilities {
+  degraded: boolean;
+  loaded: string[];
+  failed: Array<{ name: string; reason: string }>;
+}
+
 export class BashToolEnv {
   private readonly modules = new Map<string, WebAssembly.Module>();
   degraded = false;
+  private _loaded: string[] = [];
+  private _failed: Array<{ name: string; reason: string }> = [];
 
   constructor(private readonly invoke: AssetServingInvoke) {}
 
@@ -35,23 +47,33 @@ export class BashToolEnv {
         const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as number[]);
         const module = await WebAssembly.compile(bytes);
         this.modules.set(name, module);
+        this._loaded.push(name);
       } catch (err) {
         // Missing one binary doesn't disable the whole env. bashOps.exec
         // surfaces a specific error only when an attempt to use that binary
         // is made (getModule returns undefined → caller throws).
-        // TODO: surface per-binary load failures via a new `bash_capabilities`
-        // Pi RPC event so the UI can show "limited shell — only wash builtins
-        // available" or similar. Full implementation: new event type + emit +
-        // client handler + UI banner. Deferred to Phase 3 follow-up; see
-        // docs/superpowers/plans/2026-05-17-pidroid-phases-overview.md.
-        console.warn(
-          `[BashToolEnv] failed to load ${name}: ${(err as Error).message}`,
-        );
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(`[BashToolEnv] failed to load ${name}: ${reason}`);
+        this._failed.push({ name, reason });
       }
     }
   }
 
   getModule(name: string): WebAssembly.Module | undefined {
     return this.modules.get(name);
+  }
+
+  /**
+   * Returns a summary of which binaries loaded and which failed.
+   * Call after initialize() has resolved. The worker emits this snapshot as a
+   * `bash_capabilities` Pi RPC event so the UI can surface degraded-shell hints
+   * without waiting for a user to invoke a missing binary.
+   */
+  getCapabilities(): BashCapabilities {
+    return {
+      degraded: this.degraded,
+      loaded: [...this._loaded],
+      failed: [...this._failed],
+    };
   }
 }

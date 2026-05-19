@@ -9,6 +9,9 @@
 
 import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 
+/** Maximum number of `extension_error` events retained for late-subscriber replay. */
+const EXTENSION_ERROR_BUFFER_LIMIT = 50;
+
 export interface RpcClientPort {
   postMessage(data: unknown): void;
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -42,6 +45,19 @@ export class PiRpcClient {
    *  ChatView can hydrate the header on mount when the name was set while
    *  the component was unmounted (e.g., while the Sessions tab was open). */
   private _lastSessionName: string | undefined = undefined;
+  /**
+   * Ring buffer of the last EXTENSION_ERROR_BUFFER_LIMIT `extension_error`
+   * events. Used to replay boot-time errors to late-mounting subscribers
+   * (e.g. DiagnosticsView opening after the worker already emitted them).
+   * Cleared on attach() so a reconnected worker starts with a fresh buffer.
+   */
+  private _extensionErrorBuffer: Array<Extract<PiRpcEvent, { type: "extension_error" }>> = [];
+  /**
+   * Latest `bash_capabilities` event, cached for replay to late subscribers.
+   * Single-shot — the worker emits exactly one per boot; only the last matters.
+   * Cleared on attach() like the other boot-time caches.
+   */
+  private _lastBashCapabilities: Extract<PiRpcEvent, { type: "bash_capabilities" }> | null = null;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -64,6 +80,9 @@ export class PiRpcClient {
     // don't read stale state from the previous worker's session.
     this._lastSessionSwitched = null;
     this._lastSessionName = undefined;
+    // Reset boot-time event caches — the new worker hasn't emitted them yet.
+    this._extensionErrorBuffer = [];
+    this._lastBashCapabilities = null;
     // TODO(reconnect): in-flight `this.pending` entries from the old worker
     // will never be resolved — the new worker has a fresh session and won't
     // reply with those IDs. When reconnect becomes a real feature, decide
@@ -310,10 +329,34 @@ export class PiRpcClient {
     });
   }
 
-  /** Subscribe to extension loader error notifications from the worker. */
+  /** Subscribe to extension loader error notifications from the worker.
+   *  Replays any buffered boot-time events immediately so late-mounting
+   *  subscribers (e.g. DiagnosticsView) receive errors emitted before mount. */
   onExtensionError(handler: (source: string, message: string) => void): () => void {
+    // Replay buffered events before wiring up the live subscription so the
+    // handler sees errors emitted before this call.
+    for (const ev of this._extensionErrorBuffer) {
+      handler(ev.source, ev.message);
+    }
     return this.subscribe((ev) => {
       if (ev.type === "extension_error") handler(ev.source, ev.message);
+    });
+  }
+
+  /** Subscribe to bash capabilities notification from the worker (emitted once
+   *  at boot after BashToolEnv.initialize() completes). Replays the cached
+   *  event immediately if it was received before this subscribe call. */
+  onBashCapabilities(
+    handler: (caps: { degraded: boolean; loaded: string[]; failed: Array<{ name: string; reason: string }> }) => void,
+  ): () => void {
+    const notify = (ev: Extract<PiRpcEvent, { type: "bash_capabilities" }>) =>
+      handler({ degraded: ev.degraded, loaded: ev.loaded, failed: ev.failed });
+    // Replay cached event if available.
+    if (this._lastBashCapabilities) {
+      notify(this._lastBashCapabilities);
+    }
+    return this.subscribe((ev) => {
+      if (ev.type === "bash_capabilities") notify(ev as Extract<PiRpcEvent, { type: "bash_capabilities" }>);
     });
   }
 
@@ -385,6 +428,18 @@ export class PiRpcClient {
     // Cache the latest session name so ChatView can hydrate on mount.
     if (event.type === "session_info_changed") {
       this._lastSessionName = event.name;
+    }
+    // Buffer extension_error events for late-subscriber replay. The buffer is
+    // bounded to EXTENSION_ERROR_BUFFER_LIMIT events; older entries are dropped.
+    if (event.type === "extension_error") {
+      this._extensionErrorBuffer.push(event as Extract<PiRpcEvent, { type: "extension_error" }>);
+      if (this._extensionErrorBuffer.length > EXTENSION_ERROR_BUFFER_LIMIT) {
+        this._extensionErrorBuffer.shift();
+      }
+    }
+    // Cache latest bash_capabilities for late-subscriber replay (single-shot).
+    if (event.type === "bash_capabilities") {
+      this._lastBashCapabilities = event as Extract<PiRpcEvent, { type: "bash_capabilities" }>;
     }
     if (event.type === "extension_ui_request" && this.uiHandler) {
       const handler = this.uiHandler;

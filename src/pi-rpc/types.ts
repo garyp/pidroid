@@ -202,7 +202,17 @@ export type PiRpcEvent =
   // Emitted from the worker when a Stronghold write fails. The UI surfaces
   // this so users know their newly-entered credential wasn't actually
   // saved to disk.
-  | { type: "credential_persist_failed"; message: string };
+  | { type: "credential_persist_failed"; message: string }
+  // Emitted once at worker boot after BashToolEnv.initialize() completes.
+  // Surfaces per-binary load results so the UI can indicate degraded shell
+  // capability (e.g. missing findutils) without requiring the user to try
+  // a command first.
+  | {
+      type: "bash_capabilities";
+      degraded: boolean;
+      loaded: string[];
+      failed: Array<{ name: string; reason: string }>;
+    };
 
 export type MessageDelta =
   | { type: "text_start"; contentIndex: number }

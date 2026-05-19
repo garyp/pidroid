@@ -159,6 +159,9 @@ async function init(): Promise<void> {
     "diffutils.wasm",
     "ripgrep.wasm",
   ]);
+  // Capture capabilities immediately after initialize() so the per-binary
+  // load results are available to emit once the Pi RPC server is ready.
+  const bashCapabilities = bashToolEnv.getCapabilities();
   // Register the module accessor so the spawn handler can retrieve compiled
   // modules by name when building the "run" message for the child worker.
   registerModuleAccessor((name) => bashToolEnv.getModule(name));
@@ -292,6 +295,15 @@ async function init(): Promise<void> {
   for (const err of pendingExtensionErrors) {
     server.emit({ type: "extension_error", ...err });
   }
+
+  // Emit bash capabilities so the UI can show a degraded-shell hint without
+  // waiting for the user to invoke a missing binary (e.g. findutils.wasm not
+  // bundled). Emitted after extension errors so the client sees a consistent
+  // boot sequence: extension_error* then bash_capabilities.
+  server.emit({
+    type: "bash_capabilities",
+    ...bashCapabilities,
+  });
 
   // Step 8: Best-effort OPFS pruning sweep — remove orphaned session JSONL
   // files. Path scheme follows session-manager.js:213 (getDefaultSessionDir).

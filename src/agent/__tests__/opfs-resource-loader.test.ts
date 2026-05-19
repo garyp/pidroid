@@ -137,4 +137,5 @@ describe("OPFSResourceLoader", () => {
     const another = skills.find((s) => s.name === "another");
     expect(another?.disableModelInvocation).toBe(true);
   });
+
 });

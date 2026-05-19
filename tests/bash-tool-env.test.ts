@@ -55,4 +55,29 @@ describe("BashToolEnv", () => {
     // Individual load failure warns but doesn't disable the whole env or throw.
     expect(env.getModule("tiny-exit.wasm")).toBeUndefined();
   });
+
+  it("getCapabilities() reports loaded and failed binary names", async () => {
+    (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce(TINY_EXIT_BYTES)
+      .mockRejectedValueOnce(new Error("not bundled"));
+    const env = new BashToolEnv(invoke);
+    await env.initialize(["tiny-exit.wasm", "missing.wasm"]);
+    const caps = env.getCapabilities();
+    expect(caps.degraded).toBe(false);
+    expect(caps.loaded).toEqual(["tiny-exit.wasm"]);
+    expect(caps.failed).toEqual([{ name: "missing.wasm", reason: "not bundled" }]);
+  });
+
+  it("getCapabilities() reports degraded with empty arrays when JSPI is absent", async () => {
+    (WebAssembly as Record<string, unknown>).promising = undefined;
+    const invoke = vi.fn();
+    const env = new BashToolEnv(invoke);
+    await env.initialize(["tiny-exit.wasm"]);
+    const caps = env.getCapabilities();
+    expect(caps.degraded).toBe(true);
+    expect(caps.loaded).toEqual([]);
+    expect(caps.failed).toEqual([]);
+  });
 });

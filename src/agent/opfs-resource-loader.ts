@@ -30,6 +30,14 @@ import { createExtensionRuntime, createSyntheticSourceInfo } from "@earendil-wor
 // @ts-ignore — deep subpath not in exports map; runtime resolution via Vite is fine
 import { loadExtensionFromFactory } from "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
 
+// loadThemeFromPath reads a theme JSON file and constructs a Theme instance.
+// It is not re-exported from the main package entry — import directly from the
+// dist subpath. Uses node:fs internally which the Vite alias redirects to our
+// OPFS-backed stub (src/stubs/node-fs.ts) at bundle time.
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — deep subpath not in exports map; runtime resolution via Vite is fine
+import { loadThemeFromPath } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+
 // Theme is an internal pi-coding-agent type not exposed from the package entry.
 // Infer it from the ResourceLoader interface so we stay type-safe without an
 // internal import that may break across package versions.
@@ -219,9 +227,33 @@ export class OPFSResourceLoader implements ResourceLoader {
   }
 
   getThemes(): ThemesResult {
-    // TODO(phase-5): load themes from /resources/themes/ once we have a
-    // mobile-compatible theme format.
-    return { themes: [], diagnostics: [] };
+    // Loads Theme instances from /resources/themes/*.json. Each JSON file is
+    // parsed via loadThemeFromPath (which uses the OPFS-backed node:fs stub via
+    // the Vite node:fs alias at bundle time). Malformed JSON or invalid theme
+    // schemas emit a diagnostic and are skipped. Themes are not yet surfaced in
+    // the UI (no theme picker exists yet); this loader populates the structure
+    // for future use.
+    const dir = `${this.root}/themes`;
+    if (!existsSync(dir)) return { themes: [], diagnostics: [] };
+
+    const themes: ThemesResult["themes"] = [];
+    const diagnostics: ResourceDiagnostic[] = [];
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".json")) continue;
+      const filePath = `${dir}/${entry}`;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const theme = (loadThemeFromPath as any)(filePath) as ThemesResult["themes"][number];
+        themes.push(theme);
+      } catch (err) {
+        diagnostics.push({
+          type: "error",
+          message: `Failed to load theme "${entry}": ${String(err)}`,
+          path: filePath,
+        });
+      }
+    }
+    return { themes, diagnostics };
   }
 
   getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> } {
