@@ -39,7 +39,19 @@ if (typeof self !== "undefined") {
   // post through the main-thread relay. The agent worker registers its own
   // `invoke` from @tauri-apps/api/core, but module state isn't shared across
   // workers — each worker registers what it has access to.
-  registerInvokeFn(toolWorkerInvoke as never);
+  //
+  // toolWorkerInvoke<T>(cmd, args?) matches the InvokeFn contract but its
+  // args parameter is narrower (Record<string, unknown>) than Tauri's full
+  // InvokeArgs (which also allows number[] | ArrayBuffer | Uint8Array).
+  // The tool-worker relay only forwards named-key maps (all real fs_bridge
+  // commands use Record args), so we accept the full InvokeArgs type and
+  // assert it to Record at the boundary. Non-Record payloads are a misuse of
+  // the relay that can't arise in practice.
+  const invokeFn: import("../agent/wasi-fs-tauri").InvokeFn = <T>(
+    cmd: string,
+    args?: import("@tauri-apps/api/core").InvokeArgs,
+  ) => toolWorkerInvoke<T>(cmd, args as Record<string, unknown> | undefined);
+  registerInvokeFn(invokeFn);
 
   // Log to logcat so we can diagnose crashes even when the worker dies silently.
   console.log("[tool-worker] module loaded, installing onmessage handler");
@@ -141,7 +153,13 @@ export async function runModule(
   if (jspiAvailable) {
     // Pass toolWorkerInvoke so the Tauri-backed /work fs syscalls can call
     // fs_bridge commands via the main-thread relay (T7).
-    tauriFsAsync = buildTauriFsImports(toolWorkerInvoke as Parameters<typeof buildTauriFsImports>[0]);
+    // Same adapter as the registerInvokeFn call above — accepts the full
+    // InvokeArgs type required by InvokeFn, narrows to Record at the boundary.
+    const tauriInvokeFn: import("../agent/wasi-fs-tauri").InvokeFn = <T>(
+      cmd: string,
+      args?: import("@tauri-apps/api/core").InvokeArgs,
+    ) => toolWorkerInvoke<T>(cmd, args as Record<string, unknown> | undefined);
+    tauriFsAsync = buildTauriFsImports(tauriInvokeFn);
     try {
       tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
     } catch (err: unknown) {
