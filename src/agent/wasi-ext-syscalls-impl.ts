@@ -39,6 +39,9 @@ import { resolveToModule } from "./coreutils-dispatch";
 // WASI errno — invalid argument
 const ERRNO_INVAL = 28;
 
+// WASI errno — I/O error (matches ERRNO_IO = 29 in browser_wasi_shim/wasi_defs)
+const ERRNO_IO = 29;
+
 // ---------------------------------------------------------------------------
 // readInnerArgs: decode the inner command-specific JSON from WASM memory
 // ---------------------------------------------------------------------------
@@ -402,8 +405,15 @@ registerExtSyscall("spawn", async (payload, ctx) => {
   try {
     exitCode = await spawnViaPort(moduleName, childArgs, childEnv, ctx.processState.cwd, childFds);
   } catch (err: unknown) {
-    console.error(`[wasi-ext] spawn: child worker error: ${(err as Error).message}`);
-    // Treat a crash as exit code 1 rather than bubbling to the parent.
+    const msg = (err as Error).message;
+    console.error(`[wasi-ext] spawn: child worker error: ${msg}`);
+    // A timeout means the child hung; map to ERRNO_IO (74) so the caller sees a
+    // real I/O error rather than a silent success or an arbitrary exit code 1.
+    if (msg.includes("timed out")) {
+      return ERRNO_IO;
+    }
+    // Any other crash (e.g., module evaluation failure): surface as exit code 1
+    // so wash can report it without aborting the parent WASI instance.
     exitCode = 1;
   }
 
@@ -546,15 +556,42 @@ async function spawnViaPort(
     throw new Error(`[wasi-ext] spawn: module "${moduleName}" not found — was it loaded by BashToolEnv?`);
   }
 
+  // 60 s inner timeout: most real bash commands (grep, cat, echo, ls, …) finish
+  // in well under a second. 60 s is generous enough to cover slow starts on a
+  // cold emulator while still surfacing a hung child before the outer ToolPool
+  // 5-minute timeout silently expires and blocks the whole JSPI suspension.
+  const CHILD_TIMEOUT_MS = 60_000;
+
   let exitCode = await new Promise<number>((resolve, reject) => {
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      // Best-effort: ask the child to shut down cleanly before abandoning it.
+      try {
+        port.postMessage({ type: "shutdown" });
+      } catch {
+        // port may already be closed — ignore
+      }
+      port.close();
+      reject(new Error(`child worker timed out after ${CHILD_TIMEOUT_MS / 1000}s without posting done`));
+    }, CHILD_TIMEOUT_MS);
+
     port.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as import("./tool-pool-protocol").ToolWorkerMessage;
       switch (msg.type) {
         case "done":
+          if (settled) break;
+          settled = true;
+          clearTimeout(timer);
           port.close();
           resolve(msg.exitCode);
           break;
         case "crashed":
+          if (settled) break;
+          settled = true;
+          clearTimeout(timer);
           port.close();
           reject(new Error(`child worker crashed: ${msg.error}`));
           break;
@@ -600,7 +637,7 @@ async function spawnViaPort(
   // from the child's stdout/stderr chunks. Without this, the dirty cachedContents
   // would be garbage-collected and the file never created (buffered-redirect-not-flushed bug).
   // IMPORTANT: this flush is load-bearing — a failure means the redirect target
-  // file was never written. Override exitCode with ERRNO_IO (74) so the caller
+  // file was never written. Override exitCode with ERRNO_IO (29) so the caller
   // sees a real error rather than silent data loss.
   if (_invokeFn !== null) {
     try {
@@ -614,8 +651,8 @@ async function spawnViaPort(
       } catch {
         // Best-effort stderr write; the important part is exitCode is non-zero.
       }
-      // ERRNO_IO (74) — redirect target file was never written.
-      exitCode = 74;
+      // ERRNO_IO (29) — redirect target file was never written.
+      exitCode = ERRNO_IO;
     }
   }
 
