@@ -86,7 +86,9 @@ export type PiRpcCommand =
   // Abort an in-flight bash run identified by runId (returned in the ack).
   | { id: string; type: "abort_bash"; runId: string }
   // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
-  | { id: string; type: "get_commands" };
+  | { id: string; type: "get_commands" }
+  // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
+  | { id: string; type: "get_skill_content"; name: string };
 
 /**
  * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.
@@ -98,6 +100,15 @@ export interface SlashCommandInfo {
   name: string;
   description?: string;
   source: SlashCommandSource;
+}
+
+/**
+ * Result shape for `get_skill_content`.
+ * Returns the raw template body (placeholders intact) and an optional hint.
+ */
+export interface SkillContentResult {
+  content: string;
+  argumentHint?: string;
 }
 
 // ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.

@@ -18,6 +18,7 @@ import type {
   PiRpcEvent,
   PiRpcResponse,
   RequestPlatformApprovalParams,
+  SkillContentResult,
   SlashCommandInfo,
 } from "../pi-rpc/types";
 
@@ -685,6 +686,52 @@ export function createPiRpcServer(
         }
 
         return ackResult([...builtins, ...skillCommands, ...extensionCommands]);
+      }
+
+      case "get_skill_content": {
+        // Read the raw template body for a named skill. The caller supplies the
+        // short name (without the /skill: prefix). Returns 404-style RPC error
+        // if the skill is not found so the UI can surface a clear message.
+        if (!options.resourceLoader) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: `Skill not found: ${command.name} (no resource loader configured)`,
+          });
+          return;
+        }
+        const { skills } = options.resourceLoader.getSkills();
+        const skill = skills.find((s) => s.name === command.name);
+        if (!skill) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: `Skill not found: ${command.name}`,
+          });
+          return;
+        }
+        // Read the raw template content from the skill's SKILL.md file.
+        // Strip frontmatter so the agent receives only the body.
+        const { readFileSync } = await import("../stubs/node-fs");
+        let raw: string;
+        try {
+          raw = readFileSync(skill.filePath, { encoding: "utf-8" }) as string;
+        } catch (err) {
+          sendResponse(port, {
+            type: "response",
+            id: command.id,
+            success: false,
+            error: `Failed to read skill content for "${command.name}": ${String(err)}`,
+          });
+          return;
+        }
+        // Strip YAML frontmatter block (---\n...\n---\n) to expose only the body.
+        const frontmatterRe = /^---\n[\s\S]*?\n---\n?/;
+        const body = raw.replace(frontmatterRe, "").trimStart();
+        const result: SkillContentResult = { content: body };
+        return ackResult(result);
       }
     }
   }

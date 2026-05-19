@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 
 export interface RpcClientPort {
   postMessage(data: unknown): void;
@@ -292,6 +292,14 @@ export class PiRpcClient {
   sendGetCommands(): Promise<SlashCommandInfo[]> {
     return this.sendWithResult<SlashCommandInfo[]>({
       type: "get_commands",
+    } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
+  /** Get the raw template content for a named skill (short name, without /skill: prefix). */
+  getSkillContent(name: string): Promise<SkillContentResult> {
+    return this.sendWithResult<SkillContentResult>({
+      type: "get_skill_content",
+      name,
     } as Omit<import("./types").PiRpcCommand, "id">);
   }
 

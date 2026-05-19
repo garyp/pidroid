@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { PiRpcEvent } from "../pi-rpc/types";
+import type { PiRpcEvent, SlashCommandInfo } from "../pi-rpc/types";
+import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatMessage } from "./MessageList";
 import { Editor } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
@@ -15,18 +16,19 @@ export function ChatView({ client }: { client: PiRpcClient }) {
   );
   const [queueCount, setQueueCount] = useState(0);
   const [isCompacting, setIsCompacting] = useState(false);
-  const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
+  // Full SlashCommandInfo is kept so the dispatch logic can read `source`.
+  const [slashCommandInfos, setSlashCommandInfos] = useState<SlashCommandInfo[]>([]);
 
   /** Fetch the current slash command list from the worker and cache it. */
   const fetchCommands = useCallback(async () => {
     try {
       const cmds = await client.sendGetCommands();
-      setSlashCommands(cmds.map((c) => ({ name: c.name, description: c.description ?? "" })));
+      setSlashCommandInfos(cmds);
     } catch (err) {
       // Fail fast, fail clear: log the error and leave the dropdown empty so
       // the user isn't shown a broken or stale list.
       console.error("[pidroid] get_commands failed:", err);
-      setSlashCommands([]);
+      setSlashCommandInfos([]);
     }
   }, [client]);
 
@@ -46,8 +48,93 @@ export function ChatView({ client }: { client: PiRpcClient }) {
     });
   }, [client, fetchCommands]);
 
+  // Derive the SlashCommand[] that the dropdown component expects (name + description only).
+  const slashCommands: SlashCommand[] = slashCommandInfos.map((c) => ({
+    name: c.name,
+    description: c.description ?? "",
+  }));
+
+  /** Append a synthetic assistant message from a local (non-RPC) source. */
+  const appendAssistantMessage = useCallback((text: string, isError = false): void => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        role: "assistant" as const,
+        text,
+        complete: true,
+        ...(isError ? { isError: true } : {}),
+      },
+    ]);
+  }, []);
+
   const onSend = useCallback(
     async (text: string) => {
+      if (!text.trim()) return;
+
+      // ── Slash command dispatch ────────────────────────────────────────────
+      const action = routeSlashCommand(text, slashCommandInfos);
+
+      switch (action.type) {
+        case "show_message":
+          appendAssistantMessage(action.text, action.isError);
+          return;
+
+        case "clear_messages":
+          setMessages([]);
+          return;
+
+        case "run_bash":
+          try {
+            const result = await client.sendBash(action.command);
+            const outputParts: string[] = [];
+            if (result.stdout) outputParts.push(result.stdout);
+            if (result.stderr) outputParts.push(result.stderr);
+            const output = outputParts.join("\n") || "(no output)";
+            appendAssistantMessage(`exit ${result.exitCode ?? "?"}\n${output}`);
+          } catch (err) {
+            appendAssistantMessage(`/bash error: ${String(err)}`, true);
+          }
+          return;
+
+        case "run_skill": {
+          try {
+            const skillContent = await client.getSkillContent(action.skillName);
+            const expanded = expandSkillTemplate(skillContent, action.argsText);
+            // Show the original slash command as the user message, then prompt
+            // with the expanded content.
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `local-user-${Date.now()}`,
+                role: "user" as const,
+                text: action.originalText,
+                complete: true,
+              },
+            ]);
+            setIsStreaming(true);
+            try {
+              await client.sendPrompt(expanded);
+            } catch (promptErr) {
+              appendAssistantMessage(`Error: ${String(promptErr)}`, true);
+              setIsStreaming(false);
+            }
+          } catch (err) {
+            appendAssistantMessage(String(err), true);
+          }
+          return;
+        }
+
+        case "send_prompt":
+          // Extension commands — fall through to the regular prompt path below.
+          break;
+
+        case "not_a_command":
+          // Not a slash command — fall through to the regular prompt path.
+          break;
+      }
+
+      // ── Regular prompt (and extension commands passed through) ────────────
       const userId = `local-user-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
@@ -70,7 +157,7 @@ export function ChatView({ client }: { client: PiRpcClient }) {
         setIsStreaming(false);
       }
     },
-    [client],
+    [client, slashCommandInfos, appendAssistantMessage],
   );
 
   return (
