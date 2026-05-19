@@ -38,6 +38,22 @@ Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`t
 
 **Android WebView nested workers.** WebView 148 rejects any worker spawned from inside a worker (`ToolPool` runs inside the agent worker). The `onerror` fires immediately with all `ErrorEvent` fields undefined, before any tool-worker code runs. Blob: URL workarounds also fail for module workers and result in a `SyntaxError` for classic workers when the dev server returns HTML instead of a self-contained bundle. Fix: `ToolPool` delegates spawning to the main thread via the `__tauri` proxy (`worker-tauri-proxy.ts` → `worker-tauri-host.ts`). The main thread spawns the tool worker as a page-level Worker (which always succeeds), creates a `MessageChannel`, wires one port to the tool worker, and transfers the other to the agent worker. See `src/agent/tool-pool.ts` + `src/lib/worker-tauri-host.ts`.
 
+## Subagents: Android verification is mandatory for worker-side changes
+
+If you modify any of these, you MUST run `npm run test:android:bash` (or full `npm run test:android` if you also touched non-bash Android specs) before reporting DONE:
+
+- `src/agent/**` (agent worker, tool pool, WASI shim, bash tool env, fs syscall impls)
+- `src/tool-worker/**`
+- `src-tauri/src/**` (Rust commands, asset serving, fs_bridge)
+- `src/lib/worker-tauri-host.ts` / `src/agent/worker-tauri-proxy.ts`
+
+Unit tests are not sufficient because the JSPI bridge, WASM instantiation, MessagePort transfers, and Tauri-IPC plumbing only fully exercise on a real Android WebView. A green unit suite + red Android suite has happened multiple times in this project. Don't trust unit tests alone for worker-touching changes.
+
+**Time budget:** `npm run test:android:bash` is ~90s (build APK delta + install + run bash spec only). `npm run test:android` is ~5min (all 5 Android spec files). Both are in your budget — do not skip to save tokens or time.
+
+**If the emulator isn't running:** `$HOME/Android/Sdk/platform-tools/adb devices` checks; if empty, attempt to start the emulator via `emulator -list-avds` + `emulator -avd <name> -no-snapshot-load &` + `adb wait-for-device`. If you genuinely can't start one, REPORT BLOCKED — do not silently skip verification.
+
+**Cycle budgets** (e.g., "3-cycle limit") mean *stop iterating after that many failed attempts*. They do NOT mean "skip Android if budget might be tight." Run at least once.
 
 ## Architecture
 
