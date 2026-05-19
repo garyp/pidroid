@@ -15,11 +15,14 @@
 //     { __tauri: true, kind: "unregister_callback", workerCallbackId }
 //     { __tauri: true, kind: "convert_file_src", path, protocol }   (sync-ish, returns via response)
 //     { __tauri: true, kind: "spawn_tool_worker", id }   (Android nested-worker workaround)
+//     { __tauri: true, kind: "spawn_child_worker", id, moduleName }  (child subprocess worker)
 //   main → worker:
 //     { __tauri: true, kind: "invoke_response", id, ok, value, error }
 //     { __tauri: true, kind: "callback", workerCallbackId, args }
 //     { __tauri: true, kind: "spawn_tool_worker_response", id, port } (transfers MessagePort)
 //     { __tauri: true, kind: "tool_worker_crashed", spawnId, error }  (startup failure fast-path)
+//     { __tauri: true, kind: "spawn_child_worker_response", id, port } (transfers MessagePort)
+//     { __tauri: true, kind: "child_worker_crashed", spawnId, error }  (child startup failure)
 //
 // Channel objects serialize as `__CHANNEL__:${id}` where id comes from
 // `transformCallback`. We hand out worker-local ids and let the host map
@@ -45,6 +48,11 @@ type PendingSpawn = {
 };
 let spawnIdCounter = 1;
 const pendingSpawns = new Map<number, PendingSpawn>();
+
+// Separate pending map for child-worker spawn requests so they don't
+// collide with the primary tool-worker spawn id space.
+let childSpawnIdCounter = 1;
+const pendingChildSpawns = new Map<number, PendingSpawn>();
 
 // Tag for messages the proxy emits and consumes. Pi RPC messages have no
 // `__tauri` field, so this is a clean discriminator.
@@ -108,6 +116,30 @@ port.addEventListener("message", (e: MessageEvent) => {
       if (pending) {
         pendingSpawns.delete(spawnId);
         pending.reject(new Error(String(data.error ?? "tool worker failed to load")));
+      }
+      return;
+    }
+    case "spawn_child_worker_response": {
+      const id = data.id as number;
+      const pending = pendingChildSpawns.get(id);
+      if (!pending) return;
+      pendingChildSpawns.delete(id);
+      if (data.error) {
+        pending.reject(new Error(String(data.error)));
+      } else {
+        pending.resolve(data.port as MessagePort);
+      }
+      return;
+    }
+    case "child_worker_crashed": {
+      // The main thread's worker.onerror fired for the child worker during
+      // module evaluation. Reject the pending spawnChildWorker() call so the
+      // T5 spawn handler fails fast instead of hanging.
+      const spawnId = data.spawnId as number;
+      const pending = pendingChildSpawns.get(spawnId);
+      if (pending) {
+        pendingChildSpawns.delete(spawnId);
+        pending.reject(new Error(String(data.error ?? "child worker failed to load")));
       }
       return;
     }
@@ -210,6 +242,28 @@ export function spawnToolWorker(): Promise<MessagePort> {
   return new Promise<MessagePort>((resolve, reject) => {
     pendingSpawns.set(id, { resolve, reject });
     postProxy({ kind: "spawn_tool_worker", id });
+  });
+}
+
+/**
+ * Ask the main thread to spawn a child tool worker for a subprocess (e.g.
+ * coreutils.wasm) and return a MessagePort connected to it.
+ *
+ * The moduleName is informational — used by the host for logging. The actual
+ * WebAssembly.Module bytes are sent via the "run" message the caller (T5's
+ * spawn handler) posts through the returned port.
+ *
+ * Used on Android where nested workers are rejected by WebView 148. On the
+ * desktop the same path is used for consistency.
+ *
+ * Rejects immediately if the child worker fails to evaluate (import error,
+ * syntax error, etc.) via the `child_worker_crashed` proxy message.
+ */
+export function spawnChildWorker(moduleName: string): Promise<MessagePort> {
+  const id = childSpawnIdCounter++;
+  return new Promise<MessagePort>((resolve, reject) => {
+    pendingChildSpawns.set(id, { resolve, reject });
+    postProxy({ kind: "spawn_child_worker", id, moduleName });
   });
 }
 

@@ -8,6 +8,14 @@
 //
 // Attach with `attachWorkerTauriHost(worker)` after the Worker is constructed
 // but before the worker's first task begins, so no proxy messages are lost.
+//
+// Wire format additions for child-worker spawning (spawn_child_worker):
+//   worker → main:
+//     { __tauri: true, kind: "spawn_child_worker", id, moduleName }
+//   main → worker:
+//     { __tauri: true, kind: "spawn_child_worker_response", id, port }
+//     { __tauri: true, kind: "spawn_child_worker_response", id, error }
+//     { __tauri: true, kind: "child_worker_crashed", spawnId, error }
 
 import { invoke, transformCallback } from "@tauri-apps/api/core";
 // Import the tool-worker bundle URL for main-thread spawning (Android workaround).
@@ -170,6 +178,61 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
             __tauri: true,
             kind: "spawn_tool_worker_response",
             id: spawnId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      case "spawn_child_worker": {
+        // Spawns a fresh tool worker for a subprocess (e.g. coreutils.wasm).
+        // Semantics are identical to spawn_tool_worker: the main thread creates
+        // a new Worker instance and wires a MessageChannel to it, returning
+        // port1 to the agent worker. The moduleName is informational (passed
+        // for logging); the actual module bytes travel in the "run" message
+        // the agent sends via the returned port.
+        const childSpawnId = msg.id as number;
+        const moduleName = msg.moduleName as string;
+        try {
+          const childWorker = new Worker(
+            new URL(toolWorkerUrl, import.meta.url),
+            { type: "module" },
+          );
+
+          // Forward evaluation-time errors as a `child_worker_crashed` event so
+          // the agent worker's spawnChildWorker() Promise rejects immediately
+          // rather than hanging until a timeout.
+          childWorker.onerror = (ev) => {
+            worker.postMessage({
+              __tauri: true,
+              kind: "child_worker_crashed",
+              spawnId: childSpawnId,
+              error: ev.message || `child worker (${moduleName}) failed to load`,
+            });
+          };
+
+          const channel = new MessageChannel();
+          // port1 → agent worker (spawn handler uses this to send "run" + receive "done")
+          // port2 → child worker (relayed via the same bridge pattern as the primary)
+          childWorker.onmessage = (ev: MessageEvent) => channel.port2.postMessage(ev.data);
+          channel.port2.onmessage = (ev: MessageEvent) => childWorker.postMessage(ev.data);
+          channel.port2.start();
+
+          console.log(`[worker-tauri-host] spawning child worker for module: ${moduleName}`);
+
+          worker.postMessage(
+            {
+              __tauri: true,
+              kind: "spawn_child_worker_response",
+              id: childSpawnId,
+              port: channel.port1,
+            },
+            [channel.port1],
+          );
+        } catch (err) {
+          worker.postMessage({
+            __tauri: true,
+            kind: "spawn_child_worker_response",
+            id: childSpawnId,
             error: err instanceof Error ? err.message : String(err),
           });
         }
