@@ -26,6 +26,23 @@ jobs:
       - name: Install npm deps
         run: npm ci
 
+      - name: Install Tauri Linux dependencies
+        # Tauri 2's Rust build for the desktop target pulls in webkit2gtk via
+        # wry. ubuntu-latest doesn't have these system libs preinstalled, so
+        # cargo check fails with "Package glib-2.0 was not found". This is
+        # the standard Tauri-on-Linux dep set from their docs. ~90s install.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            build-essential \
+            pkg-config \
+            libssl-dev
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
