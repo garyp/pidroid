@@ -124,22 +124,22 @@ describe("phase-3b bash smoke", () => {
   );
 
   // ── Test 2 ──────────────────────────────────────────────────────────────
-  // `wash -c "echo hello"` exits 0 and stdout contains "hello".
-  // Also collects the WASI NOTSUP syscall list as a diagnostic artifact.
+  // `wash -c "echo hello"` — Phase 3c/T2 status.
+  //
+  // Phase 3c/T2 landed the getcwd, chdir, getpid, isatty, set_env extended
+  // syscall handlers so wash no longer fails at startup with a missing-preopen
+  // error. Progress: wash now gets through initial cwd setup and reaches the
+  // command lookup stage.
+  //
+  // However, `echo` is NOT in wash v0.1.3's INTERNALS_MAP — it requires
+  // subprocess spawning via wasi_ext_spawn (Phase 3c/T5). Until spawn lands,
+  // wash reports "echo: command not found" and exits 1.
+  //
+  // This test locks in the T2 behavior. When T5 ships, replace this assertion
+  // with `stdout === "hello\n"` and `exitCode === 0`.
   it(
-    'wash -c "echo hello" fails with clear error (subprocess support is Phase 3 follow-up)',
+    'wash -c "echo hello" — T2 status: command not found (spawn is Phase 3c/T5)',
     async () => {
-      // External commands (echo, ls, cat, etc.) cannot run via wash today.
-      // WASI WASM modules cannot spawn other WASM modules — that capability
-      // has to come from the host via custom imports. Until that subprocess
-      // shim lands (Phase 3 follow-up), wash can only run its own builtins
-      // (exit, cd, set, unset, export, ...).
-      //
-      // This test locks in the current behavior: wash reports a clear error
-      // referencing the missing preopen, exits non-zero, and the error
-      // surfaces through the RPC bash response. When subprocess support
-      // lands this test should be replaced by one that asserts
-      // `stdout === "hello\n"` and `exitCode === 0`.
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
@@ -174,11 +174,13 @@ describe("phase-3b bash smoke", () => {
 
       console.log("[bash.spec] echo hello result:", JSON.stringify(result));
 
-      // Wash should surface a clear error pointing at the missing preopen.
-      // Don't assert on the exact phrasing — wash may improve it — but it
-      // must mention "echo" and indicate failure (preopen / file descriptor).
+      // T2 behavior: wash gets past the getcwd/chdir startup phase and reaches
+      // command lookup. "echo" is not a wash builtin (not in INTERNALS_MAP) so
+      // wash tries to spawn it as an external binary. Spawn (wasi_ext_spawn) is
+      // not yet implemented (T5), so wash reports "command not found".
+      // This is progress over T1 which failed at "pre-opened file descriptor".
       expect(result.stderr).toMatch(/echo/);
-      expect(result.stderr).toMatch(/pre-opened|preopen|file descriptor/);
+      expect(result.stderr).toMatch(/command not found/);
       expect(result.exitCode, "exit code should be non-zero").not.toBe(0);
     },
     120_000,
