@@ -54,7 +54,22 @@ Measure these metrics on a real Pixel emulator (and a real device if available):
 
 ---
 
-## Task 2: Message list virtualization
+## Task 2: Message list virtualization — SKIPPED
+
+**Decision:** Task 2 is skipped based on the Task 1 baseline (commit `b80f81a`):
+
+> 100-msg scroll longtasks: 0  
+> 1000-msg scroll longtasks: 0
+
+Scrolling is smooth at 1000+ messages without virtualization. Adding `@tanstack/react-virtual` would be premature optimization. Revisit if:
+
+- A real device (vs the emulator we tested on) shows different scroll behavior
+- Sessions routinely exceed 10,000 messages
+- A new feature (e.g. embedded images, charts) per-message dramatically changes the per-row cost
+
+The OG plan section is preserved below for reference but marked skipped.
+
+### Original plan (skipped — preserved for reference)
 
 **Files:**
 - Modify: `src/ui/ChatView.tsx` (or wherever the message list lives)
@@ -208,7 +223,18 @@ Register `pidroid://oauth-callback` as a deep-link handler so OAuth providers ca
 
 ---
 
-## Task 7: OAuth flow
+## Task 7: OAuth flow — BLOCKED (tao deep-link panic)
+
+**Status:** Blocked until the tao `get_object_class` NullPtr panic is resolved (see Task 6's SKIP REASON in `tests/android/deep-link.spec.ts`). The OAuth callback flow depends on `pidroid://oauth-callback?code=...` URIs being delivered to our handler. Today they crash the app before our handler runs.
+
+Unblock paths:
+- Wait for upstream tao to fix the panic
+- Patch tao locally via Cargo `[patch]`
+- Implement deep-link intent capture in Kotlin `MainActivity` directly, bypassing the plugin + tao layer
+
+When unblocked, the OAuth implementation work below applies.
+
+### Original plan (blocked — preserved for reference)
 
 **Files:**
 - Create: `src/oauth/` — OAuth client logic
