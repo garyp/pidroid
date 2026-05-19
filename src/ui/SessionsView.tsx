@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 import { PiRpcClient } from "../pi-rpc/client";
 import { SessionTree } from "./SessionTree";
-import type { SessionAction } from "./SessionList";
+import type { SessionAction } from "./SessionTree";
 
 export interface SessionsViewProps {
   client: PiRpcClient;
@@ -104,7 +104,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
     switch (action) {
       case "rename": {
         // NOTE: setSessionName operates on the currently active session.
-        // The SessionList only enables this action for the active row (see SessionList.tsx).
+        // SessionTree only enables this action for the active row.
         const newName = window.prompt("New session name:", session.name ?? "");
         if (newName === null) return; // cancelled
         const trimmed = newName.trim();
@@ -120,7 +120,7 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
 
       case "fork": {
         // clone() calls fork-at-leaf on the active session (server handles leaf resolution).
-        // NOTE: Same active-session limitation as rename — the SessionList disables this
+        // NOTE: Same active-session limitation as rename — SessionTree disables this
         // for non-active rows.
         try {
           await client.clone();

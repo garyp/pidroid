@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
-import type { SessionAction } from "./SessionList";
+
+/** Actions available on a session row (rename, fork, export, delete). */
+export type SessionAction = "rename" | "fork" | "export" | "delete";
 
 // ---------------------------------------------------------------------------
 // Tree data model
