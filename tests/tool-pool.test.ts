@@ -10,50 +10,9 @@
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
-
-// ---------------------------------------------------------------------------
-// Fake MessagePort
-//
-// ToolPool.spawn requests a MessagePort via spawnToolWorker(). We hand back a
-// fake port that:
-//   - Captures the onmessage handler ToolPool assigns.
-//   - Exposes simulateMessage() so tests can push ToolWorkerMessages in.
-//   - Tracks close() calls (replaces the old terminate()).
-//   - Exposes sentMessages so tests can inspect what was posted.
-// ---------------------------------------------------------------------------
-
-type FakePortInstance = {
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  postMessage: (data: unknown) => void;
-  start: () => void;
-  close: () => void;
-  simulateMessage: (msg: ToolWorkerMessage) => void;
-  closed: boolean;
-  sentMessages: unknown[];
-};
+import { type FakePortInstance, makeFakePort } from "./helpers/fake-message-port";
 
 let createdPorts: FakePortInstance[] = [];
-
-function makeFakePort(): FakePortInstance {
-  const port: FakePortInstance = {
-    onmessage: null,
-    closed: false,
-    sentMessages: [],
-    start() { /* no-op */ },
-    postMessage(data: unknown) {
-      this.sentMessages.push(data);
-    },
-    close() {
-      this.closed = true;
-    },
-    simulateMessage(msg: ToolWorkerMessage) {
-      this.onmessage?.({ data: msg });
-    },
-  };
-  createdPorts.push(port);
-  return port;
-}
 
 // ---------------------------------------------------------------------------
 // Setup / teardown
@@ -64,7 +23,11 @@ beforeEach(() => {
   vi.resetModules();
   // Mock worker-tauri-proxy so spawnToolWorker() returns our fake port.
   vi.doMock("../src/agent/worker-tauri-proxy", () => ({
-    spawnToolWorker: vi.fn(async () => makeFakePort()),
+    spawnToolWorker: vi.fn(async () => {
+      const port = makeFakePort();
+      createdPorts.push(port);
+      return port;
+    }),
   }));
 });
 
@@ -278,10 +241,11 @@ describe("ToolPool", () => {
     await expect(pool.run(runOpts())).rejects.toThrow("tool worker failed to load");
 
     // The slot must have been freed — a subsequent run on a fresh pool succeeds.
-    spawnToolWorker.mockResolvedValueOnce(makeFakePort());
+    const recoveryPort = makeFakePort();
+    spawnToolWorker.mockResolvedValueOnce(recoveryPort);
     const pool2 = new ToolPool();
     const { runId, result } = await pool2.run(runOpts());
-    createdPorts.at(-1)!.simulateMessage({ type: "done", runId, exitCode: 0 });
+    recoveryPort.simulateMessage({ type: "done", runId, exitCode: 0 });
     await result;
   });
 });

@@ -213,9 +213,11 @@ describe("phase-3b bash smoke", () => {
 
   // ── Test 4 ──────────────────────────────────────────────────────────────
   // Diagnostic: collect ALL WASI NOTSUP syscalls wash invoked across the
-  // suite run so far. This test always passes — it just surfaces the punch
-  // list. Run it last so it can pick up syscalls from tests 2+3.
-  it("(diagnostic) collect WASI NOTSUP syscalls from logcat", async () => {
+  // suite run so far. Skipped by default (always passes, burns ~120s for zero
+  // CI signal). Enable by setting PIDROID_BASH_DIAGNOSTIC=1 when running the
+  // Android test suite manually.
+  const runDiagnostic = process.env["PIDROID_BASH_DIAGNOSTIC"] === "1";
+  it.skipIf(!runDiagnostic)("(diagnostic) collect WASI NOTSUP syscalls from logcat", async () => {
     await bootApp();
     // Run both echo hello and exit 7 again so we get syscall data even if
     // the earlier tests were skipped or aborted.

@@ -5,44 +5,9 @@
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
-
-// ---------------------------------------------------------------------------
-// Fake MessagePort (same shape as tool-pool.test.ts — duplicated intentionally
-// so each test file is self-contained and can run in isolation)
-// ---------------------------------------------------------------------------
-
-type FakePortInstance = {
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  postMessage: (data: unknown) => void;
-  start: () => void;
-  close: () => void;
-  simulateMessage: (msg: ToolWorkerMessage) => void;
-  closed: boolean;
-  sentMessages: unknown[];
-};
+import { type FakePortInstance, makeFakePort } from "./helpers/fake-message-port";
 
 let createdPorts: FakePortInstance[] = [];
-
-function makeFakePort(): FakePortInstance {
-  const port: FakePortInstance = {
-    onmessage: null,
-    closed: false,
-    sentMessages: [],
-    start() { /* no-op */ },
-    postMessage(data: unknown) {
-      this.sentMessages.push(data);
-    },
-    close() {
-      this.closed = true;
-    },
-    simulateMessage(msg: ToolWorkerMessage) {
-      this.onmessage?.({ data: msg });
-    },
-  };
-  createdPorts.push(port);
-  return port;
-}
 
 // ---------------------------------------------------------------------------
 // Setup / teardown
@@ -52,7 +17,11 @@ beforeEach(() => {
   createdPorts = [];
   vi.resetModules();
   vi.doMock("../src/agent/worker-tauri-proxy", () => ({
-    spawnToolWorker: vi.fn(async () => makeFakePort()),
+    spawnToolWorker: vi.fn(async () => {
+      const port = makeFakePort();
+      createdPorts.push(port);
+      return port;
+    }),
   }));
 });
 

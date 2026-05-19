@@ -271,18 +271,37 @@ describe("ExecutionEnvAdapter Operations", () => {
     });
 
     it("wires the AbortSignal to toolPool.abort", async () => {
-      const pool = makeMockToolPool({ exitCode: 0 });
+      // Build a pool whose result Promise never resolves until toolPool.abort is called.
+      let resolveRun!: (v: { exitCode: number; stdout: Uint8Array; stderr: Uint8Array }) => void;
+      const deferredResult = new Promise<{ exitCode: number; stdout: Uint8Array; stderr: Uint8Array }>(
+        (res) => { resolveRun = res; },
+      );
+      const pool = {
+        run: vi.fn().mockResolvedValue({ runId: "run-deferred", result: deferredResult }),
+        abort: vi.fn().mockImplementation(() => {
+          // Simulate abort by resolving with exit code 130 (SIGINT convention).
+          resolveRun({ exitCode: 130, stdout: new Uint8Array(), stderr: new Uint8Array() });
+          return true;
+        }),
+      } as unknown as ToolPool;
+
       const a = new ExecutionEnvAdapter(mockBashEnv, pool);
       const controller = new AbortController();
-      const chunks: Buffer[] = [];
+
       const execPromise = a.bashOps.exec("sleep 60", "/work", {
-        onData: (c) => chunks.push(c),
+        onData: () => {},
         signal: controller.signal,
       });
-      // The pool returns immediately in the mock, but we can verify abort was wired
-      // by aborting the signal after exec resolves and checking abort was callable.
-      const r = await execPromise;
-      expect(r.exitCode).toBe(0);
+
+      // pool.run() resolves via microtask (mockResolvedValue). The adapter
+      // attaches the abort listener after awaiting run(), so we need to flush
+      // the microtask queue before firing the signal.
+      await new Promise<void>((r) => setTimeout(r, 0));
+      controller.abort();
+
+      const result = await execPromise;
+      expect(pool.abort).toHaveBeenCalledWith("run-deferred");
+      expect(result.exitCode).toBe(130);
     });
 
     it("handles non-zero exit codes", async () => {
