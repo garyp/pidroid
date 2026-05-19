@@ -70,13 +70,15 @@ const EXPECTED_SYSCALL_KEYS: string[] = [
 // Keys that wrapWithSuspending includes in the JSPI overlay.
 // Phase 3b/T4b: poll_oneoff (replaces busy-spin with JSPI-suspended setTimeout).
 // Phase 3c/T1: path_readlink (extended syscall dispatcher via "!" sentinel).
-// Phase 3c/T5: path_open, fd_close, fd_filestat_get (coreutils binary path lookup).
+//
+// path_open, fd_close, fd_filestat_get are intentionally NOT in WIRED_SYSCALLS.
+// The shim's synchronous path_open is used for the "/" coreutils-root preopen
+// (built in entry.ts); our path_readlink JSPI overlay handles wasi_ext_spawn
+// dispatch. Adding path_open to WIRED_SYSCALLS would override the shim's sync
+// MemFS/preopen routing for /tmp paths — which would break file I/O.
 const EXPECTED_WRAPPED_KEYS: string[] = [
   "poll_oneoff",
   "path_readlink",
-  "path_open",
-  "fd_close",
-  "fd_filestat_get",
 ];
 
 describe("buildTauriFsImports", () => {
@@ -325,6 +327,12 @@ describe("wrapWithSuspending", () => {
     expect(result).not.toHaveProperty("fd_read");
     expect(result).not.toHaveProperty("fd_write");
     expect(result).not.toHaveProperty("fd_seek");
+    // path_open/fd_close/fd_filestat_get have real async implementations in
+    // wasi-fs-tauri.ts but are NOT in WIRED_SYSCALLS — the shim's synchronous
+    // path_open handles the "/" coreutils-root preopen (T5 approach).
+    expect(result).not.toHaveProperty("path_open");
+    expect(result).not.toHaveProperty("fd_close");
+    expect(result).not.toHaveProperty("fd_filestat_get");
 
     // setMemory should NOT be in the wrapped output (it's a control method).
     expect(result).not.toHaveProperty("setMemory");

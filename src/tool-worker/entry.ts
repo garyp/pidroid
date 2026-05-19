@@ -13,13 +13,14 @@
 // ERRNO_BADF since no real file Fd is registered — acceptable because
 // BashToolEnv already gates on `degraded` in the happy path).
 
-import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDirectory } from "@bjorn3/browser_wasi_shim";
+import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDirectory, Inode } from "@bjorn3/browser_wasi_shim";
 import type { ToolRunRequest, ToolWorkerMessage } from "../agent/tool-pool-protocol";
 import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri";
 import { setProcessState, createInitialFdTable } from "../agent/wasi-process-table";
-// Side-effect import: registers getcwd, chdir, getpid, isatty, set_env handlers
+// Side-effect import: registers getcwd, chdir, getpid, isatty, set_env, spawn handlers
 // so they are present before wash makes its first path_readlink extended call.
-import "../agent/wasi-ext-syscalls-impl";
+import { registerModuleAccessor } from "../agent/wasi-ext-syscalls-impl";
+import { COREUTILS_COMMANDS } from "../agent/coreutils-dispatch";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 
@@ -80,6 +81,11 @@ export async function runModule(
   });
 
   setProcessState({ pid, cwd: msg.cwd, env: new Map(Object.entries(msg.env)), fdTable });
+
+  // Register the child module accessor for the spawn handler (T5).
+  // Uses the childModules map that was passed with this run request (if any).
+  const childModulesMap = msg.childModules ?? {};
+  registerModuleAccessor((name: string) => childModulesMap[name]);
 
   const stdoutFd = new ConsoleStdout((chunk) => {
     post({ type: "stdout", runId: msg.runId, chunk: chunk.slice() });
@@ -209,16 +215,53 @@ export async function runModule(
  * "tauri" preopens get an empty Directory stub — actual I/O is intercepted at
  * the syscall level by the JSPI-wrapped Tauri imports in wasi-fs-tauri.ts.
  *
+ * A virtual "/" root preopen is always prepended as the first entry. This lets
+ * wash locate executables via the shim's synchronous path_open (e.g.
+ * path_open(fd_root, "usr/bin/echo")) before calling wasi_ext_spawn. Each
+ * coreutils command appears as an empty File under usr/bin/<cmd> and bin/<cmd>.
+ *
  * TODO(phase-3b/T5): create a real Tauri-backed Fd class for "tauri" preopens
  * that routes path_open/fd_read/fd_write through fs_bridge.
  */
 function buildPreopens(
   preopens: Readonly<Record<string, "memfs" | "tauri">>,
 ): PreopenDirectory[] {
-  return Object.entries(preopens).map(
+  const userPreopens = Object.entries(preopens).map(
     ([name, _kind]) => new PreopenDirectory(name, new Map()),
   );
+  return [buildCoreutilsRootPreopen(), ...userPreopens];
 }
 
-// Suppress unused-import warnings for Directory (used by PreopenDirectory internally).
-void Directory;
+/**
+ * Build a PreopenDirectory for "/" containing virtual empty File entries for
+ * every coreutils command under usr/bin/<cmd> and bin/<cmd>.
+ *
+ * The files have zero-length data — their only purpose is to satisfy
+ * wash's path_open→fd_filestat_get→fd_close sequence that verifies the
+ * executable "exists" before wash calls wasi_ext_spawn. The actual command
+ * execution happens in the spawn extended syscall handler (wasi-ext-syscalls-impl.ts).
+ */
+function buildCoreutilsRootPreopen(): PreopenDirectory {
+  // Build the leaf File inodes (zero-length stubs). Each coreutils command
+  // gets its own File instance to avoid shared inode contention.
+  function makeBinEntries(): Map<string, File> {
+    const m = new Map<string, File>();
+    for (const cmd of COREUTILS_COMMANDS) {
+      m.set(cmd, new File(new Uint8Array(0)));
+    }
+    return m;
+  }
+
+  // bin/ directory: /bin/<cmd>
+  const binDir = new Directory(makeBinEntries() as Map<string, Inode>);
+  // usr/bin/ directory: /usr/bin/<cmd>
+  const usrBinDir = new Directory(makeBinEntries() as Map<string, Inode>);
+  const usrDir = new Directory(new Map<string, Inode>([["bin", usrBinDir]]));
+
+  const rootContents = new Map<string, Inode>([
+    ["bin", binDir],
+    ["usr", usrDir],
+  ]);
+
+  return new PreopenDirectory("/", rootContents);
+}
