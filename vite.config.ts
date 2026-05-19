@@ -86,6 +86,10 @@ const plainAliases: AliasOptions = {
       // can resolve it without failing the exports-map check.
       "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js":
         resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"),
+      // substituteArgs / parseCommandArgs live in core/prompt-templates which is
+      // not in the exports map. Alias the path for the same reason as above.
+      "@earendil-works/pi-coding-agent/dist/core/prompt-templates.js":
+        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js"),
 };
 
 export default defineConfig({

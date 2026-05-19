@@ -18,6 +18,7 @@ import type {
   ExtensionFactory,
   Skill,
   PromptTemplate,
+  ResourceDiagnostic,
 } from "@earendil-works/pi-coding-agent";
 import { createExtensionRuntime, createSyntheticSourceInfo } from "@earendil-works/pi-coding-agent";
 // loadExtensionFromFactory is exported from the core/extensions subpath but not
@@ -138,19 +139,52 @@ export class OPFSResourceLoader implements ResourceLoader {
     return this._extensionsResult;
   }
 
-  getSkills(): { skills: Skill[]; diagnostics: [] } {
+  getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {
     const dir = `${this.root}/skills`;
     if (!existsSync(dir)) return { skills: [], diagnostics: [] };
 
     const skills: Skill[] = [];
+    const diagnostics: ResourceDiagnostic[] = [];
     for (const entry of readdirSync(dir)) {
       const skillPath = `${dir}/${entry}`;
       const skillFile = `${skillPath}/SKILL.md`;
       if (!existsSync(skillFile)) continue;
-      const raw = readFileSync(skillFile, { encoding: "utf-8" }) as string;
+      let raw: string;
+      try {
+        raw = readFileSync(skillFile, { encoding: "utf-8" }) as string;
+      } catch (err) {
+        diagnostics.push({
+          type: "error",
+          message: `Failed to read SKILL.md: ${String(err)}`,
+          path: skillFile,
+        });
+        continue;
+      }
       const { meta } = parseFrontmatter(raw);
+
+      // Use frontmatter name, falling back to the directory name.
+      const name = meta["name"] ?? entry;
+
+      // Validate: name must not contain '/' or whitespace characters.
+      if (/[/\s]/.test(name)) {
+        diagnostics.push({
+          type: "error",
+          message: `Skill name "${name}" contains invalid characters (no '/' or whitespace allowed). Skipping.`,
+          path: skillFile,
+        });
+        continue;
+      }
+
+      if (!meta["description"]) {
+        diagnostics.push({
+          type: "warning",
+          message: `Skill "${name}" is missing a description field.`,
+          path: skillFile,
+        });
+      }
+
       skills.push({
-        name: meta["name"] ?? entry,
+        name,
         description: meta["description"] ?? "",
         filePath: skillFile,
         baseDir: skillPath,
@@ -163,19 +197,32 @@ export class OPFSResourceLoader implements ResourceLoader {
         disableModelInvocation: meta["disable-model-invocation"] === "true",
       });
     }
-    return { skills, diagnostics: [] };
+    return { skills, diagnostics };
   }
 
-  getPrompts(): { prompts: PromptTemplate[]; diagnostics: [] } {
+  getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] } {
     const dir = `${this.root}/prompts`;
     if (!existsSync(dir)) return { prompts: [], diagnostics: [] };
 
     const prompts: PromptTemplate[] = [];
+    const diagnostics: ResourceDiagnostic[] = [];
     for (const entry of readdirSync(dir)) {
       if (!entry.endsWith(".md")) continue;
       const filePath = `${dir}/${entry}`;
-      const raw = readFileSync(filePath, { encoding: "utf-8" }) as string;
+      let raw: string;
+      try {
+        raw = readFileSync(filePath, { encoding: "utf-8" }) as string;
+      } catch (err) {
+        diagnostics.push({
+          type: "error",
+          message: `Failed to read prompt file: ${String(err)}`,
+          path: filePath,
+        });
+        continue;
+      }
       const { meta, body } = parseFrontmatter(raw);
+      // content is kept verbatim (raw template with $1, $@, {{args}}, etc. intact).
+      // Substitution happens at invocation time (Phase 5 T4).
       prompts.push({
         name: meta["name"] ?? entry.replace(/\.md$/, ""),
         description: meta["description"] ?? "",
@@ -189,7 +236,7 @@ export class OPFSResourceLoader implements ResourceLoader {
         filePath,
       });
     }
-    return { prompts, diagnostics: [] };
+    return { prompts, diagnostics };
   }
 
   getThemes(): ThemesResult {
