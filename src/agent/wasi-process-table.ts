@@ -329,9 +329,21 @@ export class FdTable {
       }
 
       case "work-file": {
-        throw new Error(
-          `[fd-table] ENOTSUP: write to work-file fd ${fd} (path: ${entry.path}) not yet implemented (T7)`,
-        );
+        // Buffer the write into cachedContents so spawn-redirect targets
+        // accumulate the child's output before the flush on done (T7 fix).
+        if (entry.cachedContents === undefined) {
+          entry.cachedContents = new Uint8Array(0);
+        }
+        const end = entry.offset + bytes.length;
+        if (end > entry.cachedContents.length) {
+          const grown = new Uint8Array(end);
+          grown.set(entry.cachedContents);
+          entry.cachedContents = grown;
+        }
+        entry.cachedContents.set(bytes, entry.offset);
+        entry.offset = end;
+        entry.dirty = true;
+        return bytes.length;
       }
 
       case "stdin":

@@ -4,6 +4,7 @@ import { handleExtendedSyscall, registerExtSyscall, type ExtSyscallPayload } fro
 import {
   registerModuleAccessor,
   registerSpawnChildWorker,
+  registerInvokeFn,
 } from "../src/agent/wasi-ext-syscalls-impl";
 import { FdTable, createInitialFdTable } from "../src/agent/wasi-process-table";
 import type { ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
@@ -417,6 +418,113 @@ describe("spawn handler", () => {
     expect(result).toBe(0);
     // Spawn was called (handler succeeded)
     expect(spawned).toHaveBeenCalledOnce();
+  });
+
+  // ── WRITE redirect flush (buffered-redirect-not-flushed bug fix) ────────
+  // Regression test: after commit dfec30d the redirect intercepts stdout but
+  // never flushes. childFds.write(1, chunk) now buffers into work-file
+  // cachedContents; flushWorkFileFds() must call fs_write_file after done.
+  it("flushes work-file redirect target to Tauri after child exits (write + done)", async () => {
+    const enc = new TextEncoder();
+    const chunk = enc.encode("hi\n");
+
+    // Fake port: delivers two "stdout" chunks then "done".
+    function makeChunkingPort(): MessagePort {
+      let storedOnMessage: ((ev: MessageEvent) => void) | null = null;
+      const port = {
+        get onmessage() { return storedOnMessage; },
+        set onmessage(fn: ((ev: MessageEvent) => void) | null) { storedOnMessage = fn; },
+        start() {
+          setTimeout(() => {
+            storedOnMessage?.({
+              data: { type: "stdout", runId: "child-test", chunk: chunk.slice() } satisfies ToolWorkerMessage,
+            } as MessageEvent);
+            setTimeout(() => {
+              storedOnMessage?.({
+                data: { type: "done", runId: "child-test", exitCode: 0 } satisfies ToolWorkerMessage,
+              } as MessageEvent);
+            }, 0);
+          }, 0);
+        },
+        postMessage(_data: unknown) {},
+        close() {},
+      } as unknown as MessagePort;
+      return port;
+    }
+
+    registerSpawnChildWorker(async () => makeChunkingPort());
+
+    // Register a fake invokeFn so flushWorkFileFds calls it.
+    const fakeInvoke = vi.fn(async (_cmd: string, _args: unknown) => "");
+    registerInvokeFn(fakeInvoke as unknown as Parameters<typeof registerInvokeFn>[0]);
+
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    // Write path "/work/test.txt" into WASM memory.
+    const pathStr = "/work/test.txt";
+    const pathBytes = enc.encode(pathStr);
+    const pathAddr = 0x4000;
+    new Uint8Array(ctx.memory.buffer, pathAddr, pathBytes.length).set(pathBytes);
+
+    // WRITE redirect: fd_dst=1 → /work/test.txt
+    const redirectsPtr = 0x4100;
+    const view = new DataView(ctx.memory.buffer);
+    view.setUint32(redirectsPtr,      pathAddr,        true); // path_ptr
+    view.setUint32(redirectsPtr + 4,  pathBytes.length, true); // path_len
+    view.setInt32(redirectsPtr + 8,   1,               true); // fd_dst = 1
+    view.setInt32(redirectsPtr + 12,  1,               true); // type = WRITE
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: redirectsPtr,
+      n_redirects: 1,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // ERRNO_SUCCESS
+
+    // fs_write_file must have been called with the buffered stdout contents.
+    const writeCall = fakeInvoke.mock.calls.find(
+      ([cmd]) => cmd === "fs_write_file",
+    );
+    expect(writeCall, "fs_write_file must be called to flush the redirect").toBeDefined();
+    const writeArgs = writeCall![1] as { path: string; content: string };
+    expect(writeArgs.path).toBe("work/test.txt");
+    expect(writeArgs.content).toBe("hi\n");
+  });
+
+  it("does NOT call fs_write_file when spawn has no redirects (control)", async () => {
+    registerSpawnChildWorker(async () => makeFakeChildPort(0));
+
+    const fakeInvoke = vi.fn(async (_cmd: string, _args: unknown) => "");
+    registerInvokeFn(fakeInvoke as unknown as Parameters<typeof registerInvokeFn>[0]);
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["no-redirect"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    await handleExtendedSyscall(payload, ctx);
+
+    const writeFileCall = fakeInvoke.mock.calls.find(([cmd]) => cmd === "fs_write_file");
+    expect(writeFileCall, "fs_write_file must NOT be called when there are no redirects").toBeUndefined();
   });
 
   // ── WRITE redirect (T7 fix) ──────────────────────────────────────────────

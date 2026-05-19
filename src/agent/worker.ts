@@ -64,7 +64,7 @@ import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
 import type { AssetServingInvoke } from "./bash-tool-env";
-import { registerModuleAccessor, registerSpawnChildWorker } from "./wasi-ext-syscalls-impl";
+import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "./wasi-ext-syscalls-impl";
 import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
@@ -168,6 +168,10 @@ async function init(): Promise<void> {
   // runs in isolation — a WASM trap or long-running loop in the child cannot
   // block or crash the parent tool worker.
   registerSpawnChildWorker(spawnChildWorker);
+
+  // Register the Tauri invoke function so spawnViaPort can flush dirty
+  // redirect-target work-file fds after a child exits (buffered-redirect fix).
+  registerInvokeFn(invoke);
 
   const toolPool = new ToolPool();
   const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);

@@ -33,6 +33,7 @@ import {
 } from "./wasi-ext-syscalls";
 
 import { normalizePath, setCwd, type FdTable } from "./wasi-process-table";
+import { flushWorkFileFds, type InvokeFn } from "./wasi-fs-tauri";
 import { resolveToModule } from "./coreutils-dispatch";
 
 // WASI errno — invalid argument
@@ -482,6 +483,27 @@ export function registerSpawnChildWorker(
   _spawnChildWorker = fn;
 }
 
+// ---------------------------------------------------------------------------
+// Tauri invoke registration for spawn redirect flush
+// ---------------------------------------------------------------------------
+
+// worker.ts registers the invoke function after BashToolEnv.initialize() so
+// spawnViaPort can flush dirty work-file fds (redirect targets) to Tauri after
+// the child exits.
+
+let _invokeFn: InvokeFn | null = null;
+
+/**
+ * Register the Tauri invoke function for use by the spawn handler.
+ *
+ * worker.ts calls this with the same invoke function it passes to
+ * buildTauriFsImports, so spawnViaPort can flush redirect-target work-file
+ * fds after a child exits.
+ */
+export function registerInvokeFn(fn: InvokeFn): void {
+  _invokeFn = fn;
+}
+
 /**
  * Run a child WASM module in a separate Worker via the registered spawn function.
  *
@@ -520,7 +542,7 @@ async function spawnViaPort(
     throw new Error(`[wasi-ext] spawn: module "${moduleName}" not found — was it loaded by BashToolEnv?`);
   }
 
-  return new Promise<number>((resolve, reject) => {
+  const exitCode = await new Promise<number>((resolve, reject) => {
     port.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as import("./tool-pool-protocol").ToolWorkerMessage;
       switch (msg.type) {
@@ -537,6 +559,10 @@ async function spawnViaPort(
           // so it reaches wash's downstream collectors — mirrors the old
           // spawnAndRunChild behaviour where child and parent shared the same
           // fd table reference.
+          //
+          // If fd 1 is a work-file redirect target, FdTable.write() buffers
+          // the chunk into cachedContents (dirty=true). flushWorkFileFds()
+          // below persists it to Tauri after the child exits.
           try {
             childFds.write(1, msg.chunk);
           } catch (err: unknown) {
@@ -565,4 +591,19 @@ async function spawnViaPort(
       preopens: {},
     });
   });
+
+  // Flush any redirect-target work-file fds that accumulated buffered writes
+  // from the child's stdout/stderr chunks. Without this, the dirty cachedContents
+  // would be garbage-collected and the file never created (buffered-redirect-not-flushed bug).
+  if (_invokeFn !== null) {
+    try {
+      await flushWorkFileFds(childFds, _invokeFn);
+    } catch (err: unknown) {
+      // Log with enough detail that it shows up in stderr-level logcat.
+      // Don't fail the spawn — the child already exited; this is cleanup.
+      console.error(`[wasi-ext spawn] redirect flush failed: ${(err as Error).message}`);
+    }
+  }
+
+  return exitCode;
 }

@@ -412,13 +412,21 @@ describe("FdTable.write", () => {
     expect(() => table.write(3, new Uint8Array([1]))).toThrow(/EISDIR/);
   });
 
-  it("write to work-file throws NOTSUP", () => {
+  it("write to work-file buffers into cachedContents and sets dirty (T7 redirect fix)", () => {
     const table = createInitialFdTable({
       stdoutPostMessage: vi.fn(),
       stderrPostMessage: vi.fn(),
     });
     const fd = table.open("/work/foo.txt");
-    expect(() => table.write(fd, new Uint8Array([1]))).toThrow(/ENOTSUP/);
+    const data = new Uint8Array([104, 105, 10]); // "hi\n"
+    const n = table.write(fd, data);
+    expect(n).toBe(3);
+    const entry = table.getEntry(fd);
+    expect(entry?.kind).toBe("work-file");
+    if (entry?.kind === "work-file") {
+      expect(entry.dirty).toBe(true);
+      expect(entry.cachedContents).toEqual(data);
+    }
   });
 });
 

@@ -1525,6 +1525,45 @@ export function buildTauriFsImports(
 }
 
 // ---------------------------------------------------------------------------
+// flushWorkFileFds
+// ---------------------------------------------------------------------------
+
+/**
+ * Flush all dirty work-file entries in `fdTable` to Tauri via `invokeFn`.
+ *
+ * Called by the spawn handler after a foreground child exits to persist any
+ * buffered writes that accumulated through childFds.write() during stdout
+ * routing (the buffered-redirect-not-flushed bug fix, T7).
+ *
+ * "Fail fast, fail clear": flush failures are logged with the path so they
+ * appear in logcat; the error is re-thrown so the caller can surface it in
+ * stderr. The flush does NOT abort silently.
+ */
+export async function flushWorkFileFds(
+  fdTable: import("./wasi-process-table").FdTable,
+  invokeFn: InvokeFn,
+): Promise<void> {
+  for (const [_fd, entry] of fdTable._table) {
+    if (
+      entry.kind === "work-file" &&
+      entry.dirty === true &&
+      entry.cachedContents !== undefined
+    ) {
+      const content = new TextDecoder().decode(entry.cachedContents);
+      try {
+        await invokeFn("fs_write_file", { path: toTauriPath(entry.path), content });
+        entry.dirty = false;
+      } catch (err) {
+        console.error(
+          `[wasi-fs-tauri] flushWorkFileFds: failed to flush "${entry.path}": ${String(err)}`,
+        );
+        throw err;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // wrapWithSuspending
 // ---------------------------------------------------------------------------
 
