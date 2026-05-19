@@ -21,13 +21,13 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 |-------|--------|-----|
 | Phase 1: Hello World | ✅ Done | `v0.1.0-phase1` |
 | Phase 2: Real LLM + hand-rolled tools | ✅ Done | `v0.2.0-phase2` |
-| Phase 2.5: Replace tools with pi-coding-agent | 🔧 Planned | — |
+| Phase 2.5: Replace tools with pi-coding-agent | ✅ Done | — |
 | Phase 3: Security + bash | ✅ Done | — |
 | Phase 4a: Sessions (OPFS + runtime) | ✅ Done | — |
 | Phase 4b: Sessions polish (settings/banner/loader/scrub) | ✅ Done | — |
 | Phase 5: Extensions + slash commands + tree | ✅ Done | — |
-| Phase 4c–z: Full §7 surface beyond Phase 5 | ⏳ Pending | — |
-| Phase 6: Mobile polish + iOS | ⏳ Pending | — |
+| Phase 6: Android polish (iOS deferred) | ⏳ Pending | — |
+| Phase 7: GitHub Actions CI + release publishing | ⏳ Pending | — |
 
 ---
 
@@ -140,13 +140,13 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 
 > **Phase 3c complete (2026-05-19):** bash subprocess shim (`wash → coreutils` via `wasi_ext_spawn` + main-thread tool-worker spawning), 22 WASI fs syscalls implemented (MemFS for `/tmp`, Tauri `fs_bridge` for `/work`), `fs_bridge` dangerous-path enforcement mapped to `ERRNO_PERM` at the WASI layer. Bash on Android can now run wash builtins, dispatch to coreutils for external commands, read/write `/work` files, and run sequential commands. Android smoke suite: 8/11 tests passing; 3 skipped (2 known deferred items + 1 opt-in diagnostic). All other test suites green (498 unit, 16 E2E, 28 Rust).
 >
-> **Deferred items (Phase 3c follow-up):**
-> - **Pipe isolation** — MemFS is per-worker; child WASM workers start with a fresh empty MemFsRoot. `echo hello | cat` fails because cat's child worker cannot see the `/tmp/pipe_NNN` file that echo wrote. Fix: serialise the relevant MemFS nodes into the `ToolRunRequest` message so child workers can pre-populate their MemFsRoot. Tracked as `TODO(phase-3c-follow-up): pass MemFS pipe-file snapshot in ToolRunRequest`.
-> - **Append redirect** (`>>`) — `REDIRECT_APPEND` opens the fd without truncating but does not pre-load existing content before buffering. The second spawn overwrites from byte 0. Fix: async-read the existing work-file into `cachedContents` before the first write when the fd was opened with REDIRECT_APPEND. Tracked as `TODO(phase-3c-follow-up): load existing work-file contents on first write when opened with REDIRECT_APPEND`.
-> - **`env` not in coreutils** — `coreutils.wasm` does not include `env`; `export FOO=bar && env | grep FOO` soft-skips with a logged warning. If needed, implement as a wash builtin or source an `env` binary.
-> - **Concurrent pipes** — wash uses sequential file-based pipes (`cmd1 > /tmp/pipe0; cmd2 < /tmp/pipe0`). Real concurrent pipes require a different child-process protocol. Out of scope.
-> - **Permission gate not wired to WASI fs path** — `permission-gate` fires at the agent tool layer. WASI syscalls bypass it; actual security boundary is Rust (`fs_bridge` + `approval_policy`). Wiring JS-level checks into the WASI syscall layer is deferred.
-> - **MessagePort late-crash detection** — `worker.onerror` catches startup failures but not crashes after `entry.ts` evaluates. See TODO in `src/agent/worker-tauri-proxy.ts`.
+> **Phase 3c-followup (✅ Done — 2026-05-19):** Pipe MemFS sharing (`echo hello | cat` works on Android — commit `b97a12b`) and append redirect lazy-load (`echo line >> file` works) shipped. Tests 8 and 10 of `bash.spec.ts` un-skipped.
+>
+> **Remaining deferred items:**
+> - **`env` not in coreutils** — `coreutils.wasm` does not include `env`; `export FOO=bar && env | grep FOO` soft-skips. Fix: implement as a wash builtin or source an `env` binary.
+> - **Concurrent pipes** — wash uses sequential file-based pipes. Real concurrent pipes require a different child-process protocol. Out of scope.
+> - **Permission gate not wired to WASI fs path** — `permission-gate` fires at the agent tool layer. WASI syscalls bypass it; the actual security boundary is Rust (`fs_bridge` + `approval_policy`). Wiring JS-level checks into the WASI syscall layer is defense-in-depth, deferred.
+> - **MessagePort late-crash detection** — `worker.onerror` catches startup failures but not crashes after `entry.ts` evaluates. See TODO in `src/agent/worker-tauri-proxy.ts:109`.
 
 ---
 
@@ -269,22 +269,41 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 
 ---
 
-## Phase 6: Mobile Polish + iOS
+## Phase 6: Android Polish (iOS deferred)
 
 **Prerequisites:** Phase 5 complete (full UI in place)
 
-**Goal:** App Store quality on Android; iOS target added.
+**Goal:** Play Store quality on Android. iOS is explicitly deferred — Android-only is sufficient for the near term.
 
 **Delivers:**
-- iOS target: Tauri iOS plugin, WKWebView (WASM-compatible), Rust uses Tauri iOS plugin facilities. JS code unchanged.
 - Playwright + Tauri WebDriver integration tests (spec §11 Layer 5): cold launch → settings → chat → permission flow → tool result → session switch.
-- Cross-platform smoke tests on Android device + iOS simulator (spec §11 Layer 6).
+- Real-Android-device smoke tests beyond the emulator (spec §11 Layer 6).
 - Performance profiling: message list virtualisation at scale, Worker startup time, WASM module load time.
-- Background session architecture (spec §4 background-session readiness): Agent Worker moves to hidden WebView hosted by a foreground Android Service; UI ↔ Agent transport becomes Tauri IPC. `PiRpcClient` reconnection path (already designed). iOS limited — local notifications when agent emits `agent_end`.
+- Background session architecture (spec §4): Agent Worker moves to a hidden WebView hosted by a foreground Android Service; UI ↔ Agent transport becomes Tauri IPC. `PiRpcClient` reconnection path (already designed in `client.ts:67`).
 - Deep-link handling: `pidroid://oauth-callback` for OAuth (spec §10.7).
-- OAuthFlow: Tauri WebView plugin window for OAuth, isolated from agent WebView, CSP allows only IdP domain.
+- OAuthFlow: Tauri WebView plugin window for OAuth, isolated from the agent WebView, CSP allows only the IdP domain.
 
-**Spec sections covered:** §4 (background-session readiness), §10.7 (deep-link, OAuthFlow), §11 (Layers 5-6), §13 (iOS target, background sessions as v2 features)
+**Explicitly deferred:**
+- iOS target (Tauri iOS plugin, WKWebView). Tracked for "Phase 6+" or whenever an iOS push happens. JS code is portable; the Rust + Tauri side will need iOS-specific adapters.
+
+**Spec sections covered:** §4 (background-session readiness), §10.7 (deep-link, OAuthFlow), §11 (Layers 5-6), §13 (background sessions). iOS bits from §13 are deferred.
+
+---
+
+## Phase 7: GitHub Actions CI + release publishing
+
+**Prerequisites:** Phase 5 complete; GitHub repo set up (✅ at `garyp/pidroid`).
+
+**Goal:** Every PR runs the test matrix automatically; tagged releases publish signed Android APKs to GitHub Releases.
+
+**Delivers:**
+- **PR CI workflow:** runs typecheck (`tsc --noEmit`), Rust check (`cargo check`), unit tests (`vitest run`), Playwright E2E (`test:e2e`), and `cargo test` on every PR + push to main.
+- **Android emulator job (CI):** spins up an Android emulator in the CI runner (GitHub Actions macOS or Linux runner with KVM), runs `npm run test:android:bash`. May be optional/manual-trigger if cycle time is too long.
+- **Release workflow:** triggered on `v*.*.*` git tags. Builds the release-signed APK via `tauri android build --apk`, uploads to GitHub Releases as a tagged asset. Signing key sourced from repo secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD).
+- **WASM bundle handling in CI:** `npm run wasm:fetch` runs in CI to grab pinned `wash.wasm`, `coreutils.wasm` from upstream releases per the lockfile. Cache the fetched bundle by lockfile hash so subsequent runs are fast.
+- **Optional: APK artifact on every PR** (so anyone can side-load a build of the PR's branch). Lower-priority; consider after the basic workflow lands.
+
+**Spec sections covered:** spec §11 Layer 5/6 (CI integration tests), §13 (release packaging).
 
 ---
 
