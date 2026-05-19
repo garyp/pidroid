@@ -35,21 +35,26 @@ fn validated_path_impl(root: &Path, raw: &str) -> Result<PathBuf, String> {
     }
     let joined = root.join(raw.trim_start_matches('/'));
     let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
-    // Canonicalize only as far as the existing portion of the path
+    // Canonicalize only as far as the deepest existing *directory* in the path.
+    // Using is_dir() rather than exists() is intentional: canonicalize() on a
+    // regular file fails with ENOTDIR on Android's bionic libc (the kernel's
+    // realpath(3) implementation traverses the path component-by-component and
+    // returns ENOTDIR if the last component is not a directory). Walking up to
+    // the nearest existing directory and re-appending the suffix avoids this.
     let canonical_joined = {
-        let existing = {
+        let existing_dir = {
             let mut p = joined.clone();
             loop {
-                if p.exists() { break p; }
+                if p.is_dir() { break p; }
                 match p.parent() {
                     Some(parent) => p = parent.to_path_buf(),
                     None => break joined.clone(),
                 }
             }
         };
-        let canonical_existing = existing.canonicalize().map_err(|e| e.to_string())?;
-        // Re-append the non-existing suffix
-        let suffix = joined.strip_prefix(&existing).unwrap_or(Path::new(""));
+        let canonical_existing = existing_dir.canonicalize().map_err(|e| e.to_string())?;
+        // Re-append the non-existing suffix (filename + any missing intermediate dirs)
+        let suffix = joined.strip_prefix(&existing_dir).unwrap_or(Path::new(""));
         canonical_existing.join(suffix)
     };
     if !canonical_joined.starts_with(&canonical_root) {
