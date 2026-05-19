@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { handleExtendedSyscall, registerExtSyscall } from "../src/agent/wasi-ext-syscalls";
+import { handleExtendedSyscall, registerExtSyscall, type ExtSyscallPayload } from "../src/agent/wasi-ext-syscalls";
 // Side-effect: registers getcwd, chdir, getpid, isatty, set_env handlers.
 import "../src/agent/wasi-ext-syscalls-impl";
 
@@ -10,16 +10,46 @@ import "../src/agent/wasi-ext-syscalls-impl";
 function makeCtx(cwd = "/work", pid = 42) {
   const written: Uint8Array[] = [];
   const processState = { pid, cwd, env: new Map<string, string>() };
+  const memory = new WebAssembly.Memory({ initial: 1 });
   return {
     writeOutput: vi.fn((bytes: Uint8Array) => {
       written.push(bytes.slice());
       return bytes.length;
     }),
-    memory: new WebAssembly.Memory({ initial: 1 }),
+    memory,
     processState,
     written,
   };
 }
+
+/**
+ * Build the two-level __syscall payload that wasi_ext_lib.c produces.
+ *
+ * Writes `innerArgs` JSON into `ctx.memory` at a fixed test address (0x1000),
+ * then returns the outer payload object with buf_ptr/buf_len pointing there.
+ *
+ * This mirrors how wasi_ext_lib.c works: inner JSON is in WASM linear memory
+ * at buf_ptr, outer JSON is the path_readlink path string.
+ */
+function makePayload(
+  command: string,
+  innerArgs: Record<string, unknown>,
+  ctx: ReturnType<typeof makeCtx>,
+): ExtSyscallPayload {
+  const innerJson = JSON.stringify(innerArgs);
+  const innerBytes = new TextEncoder().encode(innerJson);
+  const bufPtr = 0x1000; // fixed test address in the first WASM page
+  new Uint8Array(ctx.memory.buffer, bufPtr, innerBytes.length).set(innerBytes);
+  return {
+    command,
+    buf_ptr: `0x${bufPtr.toString(16)}`,
+    buf_len: innerBytes.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dispatcher tests (T1 regression)
+// ---------------------------------------------------------------------------
 
 describe("handleExtendedSyscall", () => {
   beforeEach(() => {
@@ -47,13 +77,15 @@ describe("handleExtendedSyscall", () => {
 });
 
 // ---------------------------------------------------------------------------
-// T2 handler tests
+// T2 handler tests — all use the two-level __syscall protocol
 // ---------------------------------------------------------------------------
 
 describe("getcwd handler", () => {
   it("writes cwd bytes to output and returns 0", async () => {
     const ctx = makeCtx("/my/dir");
-    const result = await handleExtendedSyscall({ command: "getcwd" }, ctx);
+    // getcwd inner args are just {buf_len: N}; handler ignores them and writes cwd.
+    const payload = makePayload("getcwd", { buf_len: 256 }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.writeOutput).toHaveBeenCalledOnce();
     const written = ctx.written[0]!;
@@ -64,23 +96,32 @@ describe("getcwd handler", () => {
 describe("chdir handler", () => {
   it("updates processState.cwd and returns 0", async () => {
     const ctx = makeCtx("/home/user");
-    const result = await handleExtendedSyscall({ command: "chdir", dir: "docs" }, ctx);
+    const payload = makePayload("chdir", { dir: "docs" }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.processState.cwd).toBe("/home/user/docs");
   });
 
-  it("returns ERRNO_INVAL (28) when 'dir' field is missing", async () => {
+  it("returns ERRNO_INVAL (28) when inner JSON is missing 'dir'", async () => {
     const ctx = makeCtx("/home/user");
-    const result = await handleExtendedSyscall({ command: "chdir" }, ctx);
+    const payload = makePayload("chdir", {}, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(28);
     // cwd should not have changed
     expect(ctx.processState.cwd).toBe("/home/user");
   });
 
+  it("returns ERRNO_INVAL (28) when outer payload is missing buf_ptr/buf_len", async () => {
+    const ctx = makeCtx("/home/user");
+    const result = await handleExtendedSyscall({ command: "chdir" }, ctx);
+    expect(result).toBe(28);
+    expect(ctx.processState.cwd).toBe("/home/user");
+  });
+
   it("returns ERRNO_INVAL for a path that exceeds MAX_CWD_LEN", async () => {
     const ctx = makeCtx("/");
-    const longDir = "a".repeat(5000);
-    const result = await handleExtendedSyscall({ command: "chdir", dir: longDir }, ctx);
+    const payload = makePayload("chdir", { dir: "a".repeat(5000) }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(28);
   });
 });
@@ -88,7 +129,8 @@ describe("chdir handler", () => {
 describe("getpid handler", () => {
   it("writes 4-byte little-endian pid and returns 0", async () => {
     const ctx = makeCtx("/work", 1234);
-    const result = await handleExtendedSyscall({ command: "getpid" }, ctx);
+    const payload = makePayload("getpid", {}, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.writeOutput).toHaveBeenCalledOnce();
     const written = ctx.written[0]!;
@@ -101,7 +143,8 @@ describe("getpid handler", () => {
 describe("isatty handler", () => {
   it("writes 0 (not a TTY) and returns 0", async () => {
     const ctx = makeCtx();
-    const result = await handleExtendedSyscall({ command: "isatty", fd: 1 }, ctx);
+    const payload = makePayload("isatty", { fd: 1 }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.writeOutput).toHaveBeenCalledOnce();
     const written = ctx.written[0]!;
@@ -114,7 +157,8 @@ describe("isatty handler", () => {
 describe("set_env handler", () => {
   it("sets a key-value pair in processState.env and returns 0", async () => {
     const ctx = makeCtx();
-    const result = await handleExtendedSyscall({ command: "set_env", key: "FOO", value: "bar" }, ctx);
+    const payload = makePayload("set_env", { key: "FOO", value: "bar" }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.processState.env.get("FOO")).toBe("bar");
   });
@@ -122,14 +166,16 @@ describe("set_env handler", () => {
   it("deletes the key when value is omitted (unset)", async () => {
     const ctx = makeCtx();
     ctx.processState.env.set("BAZ", "old");
-    const result = await handleExtendedSyscall({ command: "set_env", key: "BAZ" }, ctx);
+    const payload = makePayload("set_env", { key: "BAZ" }, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(0);
     expect(ctx.processState.env.has("BAZ")).toBe(false);
   });
 
-  it("returns ERRNO_INVAL (28) when 'key' field is missing", async () => {
+  it("returns ERRNO_INVAL (28) when inner JSON is missing 'key'", async () => {
     const ctx = makeCtx();
-    const result = await handleExtendedSyscall({ command: "set_env" }, ctx);
+    const payload = makePayload("set_env", {}, ctx);
+    const result = await handleExtendedSyscall(payload, ctx);
     expect(result).toBe(28);
   });
 });
