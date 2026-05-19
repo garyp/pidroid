@@ -16,6 +16,7 @@
 import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDirectory } from "@bjorn3/browser_wasi_shim";
 import type { ToolRunRequest, ToolWorkerMessage } from "../agent/tool-pool-protocol";
 import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri";
+import { setProcessState } from "../agent/wasi-process-table";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 
@@ -57,6 +58,12 @@ export async function runModule(
   msg: ToolRunRequest,
   post: (m: ToolWorkerMessage) => void,
 ): Promise<void> {
+  // Initialize per-run ProcessState so extended syscalls (path_readlink with
+  // "!" prefix) can access cwd, env, and pid. The pid is derived from the
+  // numeric suffix of runId (e.g. "run-3" → 3); fallback to 0.
+  const pid = parseInt(msg.runId.replace(/^run-/, ""), 10) || 0;
+  setProcessState({ pid, cwd: msg.cwd, env: new Map(Object.entries(msg.env)) });
+
   const stdoutFd = new ConsoleStdout((chunk) => {
     post({ type: "stdout", runId: msg.runId, chunk: chunk.slice() });
   });

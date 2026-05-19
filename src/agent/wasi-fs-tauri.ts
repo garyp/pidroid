@@ -30,6 +30,8 @@
 // `degraded = true` if absent.
 
 import type { invoke as TauriInvoke } from "@tauri-apps/api/core";
+import { handleExtendedSyscall, type ExtSyscallPayload } from "./wasi-ext-syscalls";
+import { getProcessState } from "./wasi-process-table";
 
 // Re-export the invoke type so callers can inject a mock in tests.
 export type InvokeFn = typeof TauriInvoke;
@@ -44,6 +46,8 @@ const ERRNO_NOTSUP = 58;
 const ERRNO_BADF = 8;
 /** WASI errno — success */
 const ERRNO_SUCCESS = 0;
+/** WASI errno — invalid argument */
+const ERRNO_INVAL = 28;
 
 // ---------------------------------------------------------------------------
 // Type aliases matching the WASI preview1 spec function signatures.
@@ -154,6 +158,13 @@ export function buildTauriFsImports(
       throw new Error("wasi-fs-tauri: memory not set — call setMemory() before the first syscall");
     }
     return new Uint8Array(memory.buffer);
+  }
+
+  function getMemory(): WebAssembly.Memory {
+    if (!memory) {
+      throw new Error("wasi-fs-tauri: memory not set — call setMemory() before the first syscall");
+    }
+    return memory;
   }
 
   function notImplemented(name: string): () => Promise<number> {
@@ -364,6 +375,53 @@ export function buildTauriFsImports(
     return ERRNO_SUCCESS;
   }
 
+  // ---- path_readlink: extended syscall sentinel + real readlink stub ------
+  //
+  // wash tunnels all custom syscalls through path_readlink on fd 3 with a
+  // "!" prefix. We detect that sentinel and dispatch to handleExtendedSyscall.
+  // All other path_readlink calls return ERRNO_NOTSUP (no real symlinks).
+  //
+  // The writeOutput closure caps bytes at bufLen and writes nread into the
+  // output pointer so wash can read the response.
+  async function path_readlink(
+    fd: number,
+    pathPtr: number,
+    pathLen: number,
+    bufPtr: number,
+    bufLen: number,
+    nreadPtr: number,
+  ): Promise<number> {
+    const mem = getMemory();
+    const pathBytes = new Uint8Array(mem.buffer, pathPtr, pathLen);
+    const path = new TextDecoder().decode(pathBytes);
+
+    // Sentinel: "!" prefix on fd 3 means an extended syscall, not a real readlink.
+    if (fd === 3 && path.startsWith("!")) {
+      let payload: ExtSyscallPayload;
+      try {
+        payload = JSON.parse(path.slice(1)) as ExtSyscallPayload;
+      } catch {
+        return ERRNO_INVAL;
+      }
+
+      const writeOutput = (bytes: Uint8Array): number => {
+        const n = Math.min(bytes.length, bufLen);
+        new Uint8Array(mem.buffer, bufPtr, n).set(bytes.subarray(0, n));
+        new DataView(mem.buffer).setUint32(nreadPtr, n, true);
+        return n;
+      };
+
+      return handleExtendedSyscall(payload, {
+        writeOutput,
+        memory: mem,
+        processState: getProcessState(),
+      });
+    }
+
+    // Real readlink not supported; we don't have symlinks.
+    return ERRNO_NOTSUP;
+  }
+
   const imports: TauriFsImportsWithControl = {
     setMemory(mem: WebAssembly.Memory) {
       memory = mem;
@@ -393,7 +451,7 @@ export function buildTauriFsImports(
     path_unlink_file: notImplemented("path_unlink_file"),
     path_rename: notImplemented("path_rename"),
     path_link: notImplemented("path_link"),
-    path_readlink: notImplemented("path_readlink"),
+    path_readlink,
     fd_allocate: notImplemented("fd_allocate"),
     fd_fdstat_set_flags: notImplemented("fd_fdstat_set_flags"),
     fd_readdir: notImplemented("fd_readdir"),
@@ -445,6 +503,7 @@ export function buildTauriFsImports(
 // When Phase 3c wires in the 22 fs syscalls, add their names here.
 export const WIRED_SYSCALLS: ReadonlyArray<keyof TauriFsImports> = [
   "poll_oneoff",
+  "path_readlink",
 ] as const;
 
 export function wrapWithSuspending(
