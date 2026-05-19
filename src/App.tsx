@@ -32,11 +32,12 @@ export function App() {
       // __tauri-tagged messages, so it coexists with the Pi RPC channel.
       attachWorkerTauriHost(worker);
       const rpcClient = new PiRpcClient(worker as unknown as never);
-      // Expose client event dispatcher for E2E tests.
+      // Expose client event dispatcher and bash helper for E2E tests.
       if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
         window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {
           rpcClient._dispatchEventForTesting({ type: "credential_persist_failed", message });
         };
+        window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
       }
       setClient(rpcClient);
     })();

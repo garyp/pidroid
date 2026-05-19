@@ -6,6 +6,15 @@ declare global {
       removeCredential: (provider: string) => Promise<void>;
       /** Fire a synthetic `credential_persist_failed` event on the active PiRpcClient. */
       fireCredentialPersistFailed: (message: string) => void;
+      /**
+       * Run a bash command through the Pi RPC bash command.
+       * Only available after the PiRpcClient is wired up in App.tsx.
+       * Returns stdout (combined with stderr), exitCode, and runId.
+       */
+      sendBash: (
+        command: string,
+        opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
+      ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

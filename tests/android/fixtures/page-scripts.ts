@@ -2,6 +2,33 @@
 // Only scripts longer than ~5 lines live here; short one-liners stay inline.
 
 /**
+ * Wait for window.__pidroidTest.sendBash to become available (App.tsx wires it
+ * up after the PiRpcClient is constructed), then run a bash command via Pi RPC
+ * and return JSON-serialised result: { stdout, stderr, exitCode, runId }.
+ *
+ * Accepts a JSON-serialised { command, cwd? } object injected as the first
+ * argument via template interpolation at the call site.
+ */
+export function makeSendBashScript(command: string, cwd?: string): string {
+  const optsJson = JSON.stringify({ cwd });
+  return `
+(async () => {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (typeof window.__pidroidTest?.sendBash === 'function') break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (typeof window.__pidroidTest?.sendBash !== 'function') {
+    throw new Error('window.__pidroidTest.sendBash not available after 15s');
+  }
+  const opts = ${optsJson};
+  const result = await window.__pidroidTest.sendBash(${JSON.stringify(command)}, opts.cwd ? { cwd: opts.cwd } : undefined);
+  return JSON.stringify(result);
+})()
+`.trim();
+}
+
+/**
  * Clicks the Sessions tab and waits for the Pi RPC list_sessions response to
  * settle, then resolves with "no-sessions" or "has-sessions". Used by
  * boot.spec.ts to verify the Pi RPC round-trip without eval-inside-worker.

@@ -17,4 +17,8 @@ window.__pidroidTest = {
   fireCredentialPersistFailed: (_message: string) => {
     console.warn("[test-seam] fireCredentialPersistFailed called before client was ready");
   },
+  sendBash: (_command: string, _opts?: { cwd?: string; env?: Record<string, string>; stdin?: string }) => {
+    // Stub overwritten by App.tsx once PiRpcClient is constructed.
+    return Promise.reject(new Error("[test-seam] sendBash called before PiRpcClient was ready"));
+  },
 };
