@@ -17,6 +17,9 @@ import { WASI, WASIProcExit, ConsoleStdout, File, OpenFile, Directory, PreopenDi
 import type { ToolRunRequest, ToolWorkerMessage } from "../agent/tool-pool-protocol";
 import { buildTauriFsImports, wrapWithSuspending } from "../agent/wasi-fs-tauri";
 import { setProcessState } from "../agent/wasi-process-table";
+// Side-effect import: registers getcwd, chdir, getpid, isatty, set_env handlers
+// so they are present before wash makes its first path_readlink extended call.
+import "../agent/wasi-ext-syscalls-impl";
 
 type SelfWithPostMessage = { postMessage(m: ToolWorkerMessage): void };
 
