@@ -44,7 +44,14 @@ if (typeof self !== "undefined") {
   // Log to logcat so we can diagnose crashes even when the worker dies silently.
   console.log("[tool-worker] module loaded, installing onmessage handler");
   self.onmessage = async (ev: MessageEvent) => {
-    const msg = ev.data as ToolRunRequest;
+    const msg = ev.data as ToolRunRequest | { type: "shutdown" };
+    // Shutdown message: the parent spawn handler sent this when the requested
+    // module was not found. Terminate cleanly to avoid leaking the Worker.
+    if (msg.type === "shutdown") {
+      console.log("[tool-worker] received shutdown, closing");
+      self.close();
+      return;
+    }
     if (msg.type !== "run") return;
     console.log("[tool-worker] received run message, runId:", msg.runId);
     try {

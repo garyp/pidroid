@@ -373,6 +373,57 @@ describe("spawn handler", () => {
     expect(dv.getInt32(0, true)).toBe(0); // exit_status = 0 immediately
   });
 
+  it("posts shutdown to child port and returns exit_status=1 when module not found", async () => {
+    // Register a module accessor that returns undefined for every name.
+    registerModuleAccessor((_name) => undefined);
+
+    const shutdownMessages: unknown[] = [];
+    let portClosed = false;
+
+    const fakePort: MessagePort = {
+      get onmessage() { return null; },
+      set onmessage(_fn) {},
+      start() {},
+      postMessage(data: unknown) { shutdownMessages.push(data); },
+      close() { portClosed = true; },
+    } as unknown as MessagePort;
+
+    registerSpawnChildWorker(async (_moduleName) => fakePort);
+
+    const ctx = makeCtx();
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: vi.fn(),
+    });
+
+    // /usr/bin/echo resolves via resolveToModule — the module accessor then
+    // returns undefined, exercising the "module not found" path in spawnViaPort.
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: 0,
+      n_redirects: 0,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // handler returns ERRNO_SUCCESS
+
+    // The child port must have received a shutdown message before being closed.
+    expect(shutdownMessages).toHaveLength(1);
+    expect((shutdownMessages[0] as { type: string }).type).toBe("shutdown");
+    expect(portClosed).toBe(true);
+
+    // The spawn handler caught the throw and set exit_status=1.
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(1);
+
+    // Restore for subsequent tests.
+    registerModuleAccessor((_name) => ({} as WebAssembly.Module));
+  });
+
   it("returns ERRNO_INVAL (28) when inner args are missing", async () => {
     const ctx = makeCtx();
     // Provide a payload with no buf_ptr/buf_len — readInnerArgs returns null.
@@ -498,6 +549,86 @@ describe("spawn handler", () => {
     const writeArgs = writeCall![1] as { path: string; content: string };
     expect(writeArgs.path).toBe("work/test.txt");
     expect(writeArgs.content).toBe("hi\n");
+  });
+
+  it("returns exit_status=74 (ERRNO_IO) and writes to stderr when flush throws", async () => {
+    const enc = new TextEncoder();
+
+    // Port that delivers one stdout chunk then "done".
+    function makeChunkPort(): MessagePort {
+      let handler: ((ev: MessageEvent) => void) | null = null;
+      return {
+        get onmessage() { return handler; },
+        set onmessage(fn) { handler = fn; },
+        start() {
+          setTimeout(() => {
+            handler?.({ data: { type: "stdout", runId: "c", chunk: enc.encode("hi\n") } as ToolWorkerMessage } as MessageEvent);
+            setTimeout(() => {
+              handler?.({ data: { type: "done", runId: "c", exitCode: 0 } as ToolWorkerMessage } as MessageEvent);
+            }, 0);
+          }, 0);
+        },
+        postMessage() {},
+        close() {},
+      } as unknown as MessagePort;
+    }
+
+    registerSpawnChildWorker(async () => makeChunkPort());
+
+    // invokeFn that throws to simulate an I/O failure during flush.
+    const failingInvoke = vi.fn(async (_cmd: string, _args: unknown): Promise<string> => {
+      throw new Error("disk full");
+    });
+    registerInvokeFn(failingInvoke as unknown as Parameters<typeof registerInvokeFn>[0]);
+
+    const stderrChunks: Uint8Array[] = [];
+    const ctx = makeCtx("/work");
+    ctx.processState.fdTable = createInitialFdTable({
+      stdoutPostMessage: vi.fn(),
+      stderrPostMessage: (chunk) => { stderrChunks.push(chunk.slice()); },
+    });
+
+    // Set up a WRITE redirect → /work/out.txt so flushWorkFileFds is triggered.
+    const pathStr = "/work/out.txt";
+    const pathBytes = enc.encode(pathStr);
+    const pathAddr = 0x5000;
+    new Uint8Array(ctx.memory.buffer, pathAddr, pathBytes.length).set(pathBytes);
+
+    const redirectsPtr = 0x5100;
+    const view = new DataView(ctx.memory.buffer);
+    view.setUint32(redirectsPtr,      pathAddr,          true); // path_ptr
+    view.setUint32(redirectsPtr + 4,  pathBytes.length,  true); // path_len
+    view.setInt32(redirectsPtr + 8,   1,                 true); // fd_dst = 1 (stdout)
+    view.setInt32(redirectsPtr + 12,  1,                 true); // type = WRITE
+
+    const payload = makePayload("spawn", {
+      path: "/usr/bin/echo",
+      args: ["hi"],
+      extended_env: {},
+      background: false,
+      redirects_ptr: redirectsPtr,
+      n_redirects: 1,
+    }, ctx);
+
+    const result = await handleExtendedSyscall(payload, ctx);
+    expect(result).toBe(0); // handler itself returns ERRNO_SUCCESS
+
+    // exit_status in the output buffer must be 74 (ERRNO_IO).
+    const written = ctx.written[0]!;
+    const dv = new DataView(written.buffer, written.byteOffset, 8);
+    expect(dv.getInt32(0, true)).toBe(74);
+
+    // stderr must contain the flush-failure message.
+    const stderrText = new TextDecoder().decode(
+      stderrChunks.reduce((acc, c) => {
+        const merged = new Uint8Array(acc.length + c.length);
+        merged.set(acc);
+        merged.set(c, acc.length);
+        return merged;
+      }, new Uint8Array(0)),
+    );
+    expect(stderrText).toContain("redirect flush failed");
+    expect(stderrText).toContain("disk full");
   });
 
   it("does NOT call fs_write_file when spawn has no redirects (control)", async () => {

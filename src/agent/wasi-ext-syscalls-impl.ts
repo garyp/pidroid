@@ -538,11 +538,15 @@ async function spawnViaPort(
 
   const wasmModule = getModuleForSpawn(moduleName);
   if (wasmModule === undefined) {
+    // Send a shutdown message before closing the port so the child Worker can
+    // call self.close() and terminate, rather than sitting idle forever waiting
+    // for a "run" message that will never come.
+    port.postMessage({ type: "shutdown" });
     port.close();
     throw new Error(`[wasi-ext] spawn: module "${moduleName}" not found — was it loaded by BashToolEnv?`);
   }
 
-  const exitCode = await new Promise<number>((resolve, reject) => {
+  let exitCode = await new Promise<number>((resolve, reject) => {
     port.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as import("./tool-pool-protocol").ToolWorkerMessage;
       switch (msg.type) {
@@ -595,13 +599,23 @@ async function spawnViaPort(
   // Flush any redirect-target work-file fds that accumulated buffered writes
   // from the child's stdout/stderr chunks. Without this, the dirty cachedContents
   // would be garbage-collected and the file never created (buffered-redirect-not-flushed bug).
+  // IMPORTANT: this flush is load-bearing — a failure means the redirect target
+  // file was never written. Override exitCode with ERRNO_IO (74) so the caller
+  // sees a real error rather than silent data loss.
   if (_invokeFn !== null) {
     try {
       await flushWorkFileFds(childFds, _invokeFn);
     } catch (err: unknown) {
-      // Log with enough detail that it shows up in stderr-level logcat.
-      // Don't fail the spawn — the child already exited; this is cleanup.
-      console.error(`[wasi-ext spawn] redirect flush failed: ${(err as Error).message}`);
+      const msg = `wasi-ext: redirect flush failed: ${(err as Error).message}\n`;
+      console.error(`[wasi-ext spawn] ${msg}`);
+      // Write to stderr so wash/the caller sees a clear error, not silent success.
+      try {
+        childFds.write(2, new TextEncoder().encode(msg));
+      } catch {
+        // Best-effort stderr write; the important part is exitCode is non-zero.
+      }
+      // ERRNO_IO (74) — redirect target file was never written.
+      exitCode = 74;
     }
   }
 

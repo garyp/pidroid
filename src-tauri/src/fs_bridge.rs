@@ -60,6 +60,20 @@ fn validated_path_impl(root: &Path, raw: &str) -> Result<PathBuf, String> {
     if !canonical_joined.starts_with(&canonical_root) {
         return Err(format!("path escapes sandbox: {raw}"));
     }
+    // If the final path already exists as any filesystem entry (file, symlink,
+    // etc.), canonicalize it one more time to resolve any symlink in the last
+    // component. The walk-up above only canonicalized up to the deepest existing
+    // *directory*, so a symlink that is itself a leaf (e.g. escape → /etc/passwd)
+    // would not have been resolved yet. Re-checking starts_with after full
+    // canonicalization closes that gap.
+    if canonical_joined.exists() {
+        let final_canonical = canonical_joined.canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !final_canonical.starts_with(&canonical_root) {
+            return Err(format!("path escapes sandbox (via symlink): {raw}"));
+        }
+        return Ok(final_canonical);
+    }
     Ok(canonical_joined)
 }
 
@@ -308,6 +322,34 @@ mod tests {
         // Create work/ so the existing-prefix walk finds it
         fs::create_dir(root.join("work")).unwrap();
         assert!(validated_path_impl(root, "work/../../etc/passwd").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn symlink_escape_via_leaf_is_rejected() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        // Create a file outside the sandbox that the symlink will point to.
+        let outside_file = target_dir.path().join("secret.txt");
+        fs::write(&outside_file, "secret").unwrap();
+        // Create work/ inside the sandbox so the walk-up stops there.
+        fs::create_dir(sandbox.path().join("work")).unwrap();
+        // Create a symlink inside work/ that points outside the sandbox.
+        let link_path = sandbox.path().join("work").join("escape");
+        std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
+        // validated_path_impl must reject this — the final canonicalize check
+        // should detect that work/escape resolves to a path outside the sandbox.
+        let result = validated_path_impl(sandbox.path(), "work/escape");
+        assert!(
+            result.is_err(),
+            "symlink escaping sandbox must be rejected, but got: {:?}",
+            result,
+        );
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("escapes sandbox"),
+            "error message should mention 'escapes sandbox', got: {err}",
+        );
     }
 
     #[test]
