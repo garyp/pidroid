@@ -188,11 +188,14 @@ describe("get_commands RPC handler", () => {
   });
 
   it("includes extension-contributed commands from extensionRunner.getRegisteredCommands()", async () => {
+    // pi-coding-agent's invocationName is the bare command name (no slash);
+    // the server prepends "/" so the wire shape matches builtins + skills.
+    // The fixture uses the real bare shape so this test exercises that path.
     const { port1, port2 } = createInMemoryChannel();
     const session = makeFakeSession({
       getRegisteredCommands: vi.fn().mockReturnValue([
-        makeResolvedCommand("/my-extension-cmd", "Extension command"),
-        makeResolvedCommand("/another-ext-cmd"),
+        makeResolvedCommand("my-extension-cmd", "Extension command"),
+        makeResolvedCommand("another-ext-cmd"),
       ]),
     });
     const runtime = makeFakeRuntime(session);
@@ -203,8 +206,29 @@ describe("get_commands RPC handler", () => {
     const commands = await client.sendGetCommands();
     const extCommands = commands.filter((c) => c.source === "extension");
     expect(extCommands).toHaveLength(2);
+    // Server should have prepended "/" to make the wire name match the router.
     expect(extCommands.find((c) => c.name === "/my-extension-cmd")).toBeDefined();
     expect(extCommands.find((c) => c.name === "/another-ext-cmd")).toBeDefined();
+  });
+
+  it("does not double-prepend slash when invocationName already has one", async () => {
+    // Defensive: if pi-coding-agent ever changes to include the slash itself,
+    // we should not produce "//foo".
+    const { port1, port2 } = createInMemoryChannel();
+    const session = makeFakeSession({
+      getRegisteredCommands: vi.fn().mockReturnValue([
+        makeResolvedCommand("/already-slashed"),
+      ]),
+    });
+    const runtime = makeFakeRuntime(session);
+    const resourceLoader = makeResourceLoader([]);
+    createPiRpcServer({ port: port2 as any, runtime, resourceLoader });
+    const client = new PiRpcClient(port1 as any);
+
+    const commands = await client.sendGetCommands();
+    const extCommands = commands.filter((c) => c.source === "extension");
+    expect(extCommands.find((c) => c.name === "/already-slashed")).toBeDefined();
+    expect(extCommands.find((c) => c.name === "//already-slashed")).toBeUndefined();
   });
 
   it("propagates getSkills() errors to the RPC caller", async () => {

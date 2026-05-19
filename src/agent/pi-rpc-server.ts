@@ -668,13 +668,23 @@ export function createPiRpcServer(
         // ExtensionRunner.getRegisteredCommands() returns ResolvedCommand[] — each
         // has an invocationName (the slash-command name) and an optional description.
         // Falls back to empty if runner is not yet initialised or unavailable.
+        //
+        // NOTE: pi-coding-agent's `invocationName` is the bare command name
+        // (e.g. "hello"), but the UI router and the rest of our wire protocol
+        // identify slash commands by their leading-slash form ("/hello"). We
+        // prepend the slash here so the router's `c.name === commandToken`
+        // comparison matches. Builtins and skills are emitted with the slash
+        // elsewhere — this keeps the wire shape consistent.
         const extensionCommands: SlashCommandInfo[] = [];
         try {
           const runner = currentSession.extensionRunner;
           if (runner && typeof runner.getRegisteredCommands === "function") {
             for (const cmd of runner.getRegisteredCommands()) {
+              const slashName = cmd.invocationName.startsWith("/")
+                ? cmd.invocationName
+                : `/${cmd.invocationName}`;
               extensionCommands.push({
-                name: cmd.invocationName,
+                name: slashName,
                 description: cmd.description,
                 source: "extension",
               });
