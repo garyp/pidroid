@@ -293,15 +293,21 @@ describe("phase-3c bash smoke", () => {
   // (Phase 3c deferred item 1). When wash calls wasi_ext_spawn with
   // path=/usr/bin/env the handler reads the current process env and writes
   // KEY=VALUE lines to stdout, then exits 0 — no coreutils.wasm needed.
+  //
+  // Asserts directly on env's stdout rather than piping through `grep` —
+  // grep is not in our bundled coreutils.wasm (uutils ships coreutils;
+  // grep/sed/awk are separate utilities). Sticking to `env` keeps this
+  // test focused on the env-builtin behavior without coupling to a
+  // utility we haven't yet bundled.
   it(
-    'wash -c "export FOO=bar && env | grep FOO" sees exported variable',
+    'wash -c "export FOO=bar && env" includes the exported variable',
     async () => {
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeSendBashScript('export FOO=bar && env | grep FOO'),
+        makeSendBashScript('export FOO=bar && env'),
       )) as string;
 
       const result = JSON.parse(rawResult) as {
