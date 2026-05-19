@@ -76,6 +76,7 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
       getDefaultProvider: vi.fn().mockReturnValue("anthropic"),
       getDefaultThinkingLevel: vi.fn().mockReturnValue("medium"),
       getCompactionEnabled: vi.fn().mockReturnValue(true),
+      getRetryEnabled: vi.fn().mockReturnValue(false),
     },
     ...overrides,
   } as any;
@@ -560,12 +561,31 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(session.settingsManager.getDefaultProvider).toHaveBeenCalled();
     expect(session.settingsManager.getDefaultThinkingLevel).toHaveBeenCalled();
     expect(session.settingsManager.getCompactionEnabled).toHaveBeenCalled();
+    expect(session.settingsManager.getRetryEnabled).toHaveBeenCalled();
     expect(result).toEqual({
       defaultModel: "claude-opus",
       defaultProvider: "anthropic",
       defaultThinkingLevel: "medium",
       autoCompaction: true,
+      autoRetry: false,
     });
+  });
+
+  it("get_current_settings includes autoRetry in result", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    session.settingsManager = {
+      getDefaultModel: vi.fn().mockReturnValue("claude-opus"),
+      getDefaultProvider: vi.fn().mockReturnValue("anthropic"),
+      getDefaultThinkingLevel: vi.fn().mockReturnValue("medium"),
+      getCompactionEnabled: vi.fn().mockReturnValue(true),
+      getRetryEnabled: vi.fn().mockReturnValue(true),
+    };
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.getCurrentSettings();
+    expect(session.settingsManager.getRetryEnabled).toHaveBeenCalled();
+    expect(result.autoRetry).toBe(true);
   });
 
   it("get_current_settings reflects unset fields when settingsManager returns undefined", async () => {
@@ -575,6 +595,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       getDefaultProvider: vi.fn().mockReturnValue(undefined),
       getDefaultThinkingLevel: vi.fn().mockReturnValue(undefined),
       getCompactionEnabled: vi.fn().mockReturnValue(undefined),
+      getRetryEnabled: vi.fn().mockReturnValue(undefined),
     };
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
@@ -585,6 +606,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       defaultProvider: undefined,
       defaultThinkingLevel: undefined,
       autoCompaction: undefined,
+      autoRetry: undefined,
     });
   });
 });

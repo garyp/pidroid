@@ -24,4 +24,46 @@ test.describe("settings persistence", () => {
       { timeout: 5_000 },
     );
   });
+
+  test("auto-compaction toggle persists across page reload", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Open settings and toggle auto-compaction on
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const checkbox = page.locator('#auto-compaction');
+    const initialChecked = await checkbox.isChecked();
+    await checkbox.setChecked(!initialChecked);
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.locator(".settings-status")).toContainText(/saved/i, {
+      timeout: 5_000,
+    });
+
+    // Reload and verify persistence
+    await page.reload();
+    await waitForWorkerBoot(page);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.locator('#auto-compaction')).toBeChecked({ checked: !initialChecked });
+  });
+
+  test("auto-retry toggle persists across page reload", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Open settings and toggle auto-retry on
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const checkbox = page.locator('#auto-retry');
+    const initialChecked = await checkbox.isChecked();
+    await checkbox.setChecked(!initialChecked);
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.locator(".settings-status")).toContainText(/saved/i, {
+      timeout: 5_000,
+    });
+
+    // Reload and verify persistence
+    await page.reload();
+    await waitForWorkerBoot(page);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.locator('#auto-retry')).toBeChecked({ checked: !initialChecked });
+  });
 });

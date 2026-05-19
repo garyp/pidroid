@@ -114,6 +114,7 @@ export interface CurrentSettingsResult {
   defaultProvider?: string;
   defaultThinkingLevel?: ThinkingLevel;
   autoCompaction?: boolean;
+  autoRetry?: boolean;
 }
 
 /**
