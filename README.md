@@ -14,11 +14,14 @@ Native mobile UI for the [Pi AI coding agent](https://pi.dev), running entirely 
 ## Commands
 
 ```bash
-npm test                  # run unit/integration tests
-npm run dev               # Vite dev server only (browser)
-npm run tauri dev         # Tauri desktop app
-npm run android:dev       # Android emulator (requires running emulator; uses Java 21 automatically)
-npm run build             # production frontend build
+npm test                       # run unit/integration tests (vitest, node env)
+npm run test:e2e               # Playwright E2E (real React + mocked Tauri IPC)
+npm run test:android           # Android emulator tests (needs running emulator)
+npm run test:webdriver:local   # WebDriver integration tests via Podman + Xvfb
+npm run dev                    # Vite dev server only (browser)
+npm run tauri dev              # Tauri desktop app
+npm run android:dev            # Android emulator (requires running emulator; uses Java 21 automatically)
+npm run build                  # production frontend build
 ```
 
 ## Architecture
@@ -33,4 +36,7 @@ npm run build             # production frontend build
 - ✅ Phase 1: Tauri scaffold + Pi RPC + mock LLM + React chat UI + Android target
 - ✅ Phase 2 / 2.5: Real LLM providers, pi-coding-agent tools via Operations adapters, Tauri Rust bridges
 - ✅ Phase 3a: Stronghold credentials, approval_policy enforcement, llm_request streaming proxy, extension_ui_request/response plumbing, permission-gate extension
-- ⏳ Phase 3b+: Bash tool, WASM tools, sessions
+- ✅ Phase 3b: Bash tool, WASM tools
+- ✅ Phase 4a: Sessions + OPFS persistence
+- ✅ Phase 5: CI/CD (PR checks, nightly emulator, manual APK builds, tag-triggered releases)
+- ⏳ Phase 6: Android polish — background sessions (5a–5d shipped; 5e notification UX pending), deep-link, Google OAuth, perf. Final verification (Task 9) pending.

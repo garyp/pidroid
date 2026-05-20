@@ -56,6 +56,8 @@ Measure these metrics on a real Pixel emulator (and a real device if available):
 
 ## Task 2: Message list virtualization — SKIPPED
 
+> **STATUS: SKIPPED** — see decision below.
+
 **Decision:** Task 2 is skipped based on the Task 1 baseline (commit `b80f81a`):
 
 > 100-msg scroll longtasks: 0  
@@ -175,19 +177,23 @@ The UI WebView and the agent WebView talk over Tauri IPC (Rust mediates). The ag
 
 ### Subtasks
 
-This is genuinely a multi-day task. Break into:
+**5a. Foreground Service declaration + minimal Rust glue.** ✅ SHIPPED (`9a2476b`)
+Declare the Service in AndroidManifest, write a Kotlin stub that just starts a notification. No agent work yet. Uses `dataSync` foreground service type; `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_DATA_SYNC` + `SYSTEM_ALERT_WINDOW` permissions declared in the local Tauri plugin's AndroidManifest.
 
-**5a. Foreground Service declaration + minimal Rust glue.** Declare the Service in AndroidManifest, write a Kotlin stub that just starts a notification. No agent work yet.
+**5b. Hidden WebView in the Service.** ✅ SHIPPED (`d4c3457`)
+`AgentService` creates a 1×1 px transparent WebView via `WindowManager TYPE_APPLICATION_OVERLAY` and loads `agent-only.html` (a minimal Vite multi-entry page that boots only the agent worker, no React UI). COOP/COEP headers enable JSPI inside the service WebView. Known limitation at 5b: no `__TAURI_INTERNALS__` injection yet (addressed in 5c).
 
-**5b. Hidden WebView in the Service.** Use Android's `WebView` class from Kotlin to create a WebView attached to the Service. Load a minimal HTML that boots the agent worker.
+**5c. UI ↔ Service IPC (initial proxy path).** ✅ SHIPPED (`f36e1f4`)
+IPC bridge via `TauriIpcBridge` JavascriptInterface routing service WebView calls through the main WebView's existing Wry connection. Known limitation: proxy requires main Activity to be alive — dies under memory pressure. Superseded by 5c-direct.
 
-**5c. UI ↔ Service IPC.** Replace the in-WebView MessageChannel between UI and Agent with Tauri IPC commands that the Rust side relays. The Rust side knows about both WebViews (UI + Service) and routes messages.
+**5c-direct. Direct Rust IPC (replaces proxy).** ✅ SHIPPED (`a84dcef`)
+`TauriIpcBridge.invoke()` now calls a JNI function `serviceInvoke(callId, cmd, argsJson)` in `service_ipc.rs` which dispatches through Tauri's invoke_handler directly. Results route back via `AgentService.onDirectIpcResult` → `evaluateJavascript` on the service WebView. Requires only `SERVICE_APP_HANDLE` and `JVM_STORE` (both process-lifetime) — survives main Activity destruction. Deletes the `MainWebViewHolder.ServiceIpcResultBridge` intermediate from 5c.
 
-**5d. Reconnection logic.** When the UI WebView comes to the foreground, it reconnects to the Service. The `PiRpcClient` needs to discover an existing session (via Rust) rather than always booting a new agent.
+**5d. Reconnection logic / UI wiring.** ✅ SHIPPED (`a84dcef`)
+`service_lifecycle.rs` adds `get_agent_service_status` / `start` / `stop_agent_service` / `agent_send` / `agent_recv` Tauri commands. `service-transport.ts` provides `ServiceRpcPortImpl` wrapping those commands for `PiRpcClient`. `App.tsx` service-mode boot: query status → start if needed → poll `agent_ready` → attach `ServiceRpcPort`. Desktop falls back to in-process Worker path (no regression).
 
-**5e. Notification UX.** The persistent notification should let the user tap to bring the app to the foreground. Tap target.
-
-Each subtask is ~1 day. T5 alone may be 1 week.
+**5e. Notification UX.** ⏳ IN FLIGHT (not yet shipped)
+The persistent notification should allow the user to tap to bring the app to the foreground. Pending.
 
 ### Test
 
@@ -195,11 +201,13 @@ Smoke test: start a long-running bash command, background the app for 2 minutes,
 
 ### Commit
 
-Multiple, one per subtask. Final: `feat(android): background sessions via foreground Service`
+Multiple per subtask as listed above. Final subtask still pending (5e).
 
 ---
 
 ## Task 6: Deep-link handling
+
+> **STATUS: SHIPPED** (`b6808b7`, `c82a781`, `57b1b10`) — with workaround for tao#1217.
 
 **Files:**
 - Modify: `src-tauri/gen/android/app/src/main/AndroidManifest.xml` — register `pidroid://oauth-callback`
@@ -217,85 +225,91 @@ Register `pidroid://oauth-callback` as a deep-link handler so OAuth providers ca
 3. UI subscribes; routes to the OAuth flow handler (Task 7).
 4. Test by manually opening `pidroid://oauth-callback?code=test` from a terminal: `adb shell am start -W -a android.intent.action.VIEW -d "pidroid://oauth-callback?code=test" app.pidroid`.
 
-### Commit
+### tao#1217 workaround (`57b1b10`)
 
-`feat(android): register pidroid:// deep-link scheme`
+`tao 0.35.2` panics with `NullPtr("get_object_class")` in `ndk_glue.rs` whenever `android.intent.action.VIEW` arrives — both cold-start and hot delivery. The workaround overrides `MainActivity.onCreate` (neutralises the VIEW intent before calling `super`) and `onNewIntent` (intercepts VIEW intents before they reach `WryActivity.Rust.onNewIntent`). URIs are delivered to the WebView via `evaluateJavascript` as a `pidroid-deep-link` CustomEvent. A `__deepLinkBridge` JavascriptInterface provides `notifyReady()` for cold-start replay after the JS listener is registered. The plugin's `on_open_url` / `get_current()` Rust APIs are gated behind `#[cfg(not(android))]` since they are no longer used on Android.
+
+All three deep-link emulator tests pass with this workaround in place.
+
+### Commits
+
+- `b6808b7` — initial deep-link scheme registration + JS helpers
+- `c82a781` — Tauri plugin wiring; Android tests skipped for tao bug
+- `57b1b10` — Kotlin MainActivity bypass; Android tests unskipped and passing
 
 ---
 
-## Task 7: OAuth flow — BLOCKED (tao deep-link panic)
+## Task 7: OAuth flow
 
-**Status:** Blocked until the tao `get_object_class` NullPtr panic is resolved (see Task 6's SKIP REASON in `tests/android/deep-link.spec.ts`). The OAuth callback flow depends on `pidroid://oauth-callback?code=...` URIs being delivered to our handler. Today they crash the app before our handler runs.
-
-Unblock paths:
-- Wait for upstream tao to fix the panic
-- Patch tao locally via Cargo `[patch]`
-- Implement deep-link intent capture in Kotlin `MainActivity` directly, bypassing the plugin + tao layer
-
-When unblocked, the OAuth implementation work below applies.
-
-### Original plan (blocked — preserved for reference)
+> **STATUS: SHIPPED** (`3b85f0b`, `327fa6f`) — Google OAuth fully shipped; generic provider registry in place.
 
 **Files:**
 - Create: `src/oauth/` — OAuth client logic
-- Modify: `src/ui/SettingsView.tsx` — replace "paste API key" with "Sign in with <provider>"
-- Modify: `src-tauri/src/oauth_window.rs` — Tauri command to open an OAuth WebView window
+- Modify: `src/ui/SettingsView.tsx` — replace "paste API key" with "Sign in with Google"
+- Modify: `src-tauri/src/oauth_window.rs` — Tauri command to open the OAuth URL in system browser
 - Modify: `src/pi-rpc/types.ts` — OAuth-related commands/events
 
 ### Goal
 
-User clicks "Sign in with Anthropic" (or Google etc.); a separate Tauri WebView window opens to the provider's auth page; on success, the redirect to `pidroid://oauth-callback?code=...` flows back through Task 6's deep-link handler; we exchange the code for a token; token goes into Stronghold.
+User clicks "Sign in with Google"; the system browser opens to the Google auth page; on success, the redirect to `pidroid://oauth-callback?code=...` flows back through Task 6's deep-link handler; code is exchanged for a token; token goes into Stronghold.
 
-### Steps
+### Provider choice
 
-1. Pick the first provider (Anthropic recommended — it's our primary use case). Implement just that one in Phase 6; add others incrementally.
-2. Implement the Authorization Code + PKCE flow in `src/oauth/anthropic.ts`. Generate code_verifier, store in memory, build the authorize URL, open it via Tauri command.
-3. Tauri command `oauth_open_window(url)` creates a new WebView window scoped to the IdP domain (CSP allows only the IdP). User completes auth there.
-4. The IdP redirects to `pidroid://oauth-callback?code=...`. Deep-link handler routes to OAuth code-exchange logic.
-5. Exchange code for token; persist in Stronghold via the existing credential API.
-6. Settings UI updates: replace "Anthropic API Key" input with "Sign in with Anthropic" button. Show signed-in status.
-7. Tests: unit tests for PKCE generation, code exchange. E2E tests for the redirect flow (mocked IdP).
+Google OAuth chosen instead of Anthropic. Per the commit message for `3b85f0b`: Anthropic sent cease-and-desist to third-party OAuth integrations in March 2026 and blocked workspace tokens for third-party apps. **Note: this claim from the implementing agent is unverified and worth fact-checking before relying on it strategically.** Google Identity Platform is stable, supports RFC 8252 private-use URI schemes (`pidroid://oauth-callback`), and the Gemini API accepts user OAuth credentials.
 
 ### Subtasks
 
-7a. PKCE + URL construction
-7b. Tauri OAuth window command
-7c. Deep-link → code exchange
-7d. Settings UI
-7e. Tests
+**7a. PKCE + URL construction.** ✅ SHIPPED (`3b85f0b`) — code_verifier, code_challenge (SHA-256 + base64url, RFC 7636), CSRF state token. In-flight state tracked in memory with single-use enforcement.
 
-### Commit
+**7b. Tauri OAuth window command.** ✅ SHIPPED (`3b85f0b`) — `oauth_open_url` opens the IdP URL via `tauri-plugin-opener` (system browser, RFC 8252 native-app best practice). `oauth_token_exchange` posts to a hardcoded Google token endpoint allowlist — no arbitrary endpoint injection from JS possible.
 
-Multiple, one per subtask. Final: `feat(oauth): Anthropic OAuth flow with PKCE + deep-link`
+**7c. Deep-link → code exchange.** ✅ SHIPPED (`3b85f0b`) — `App.tsx` routes `pidroid://oauth-callback` URIs to `handleOAuthCallback`, which validates CSRF state, exchanges the code, decodes the id_token for email/name, and writes all tokens to Stronghold.
+
+**7d. Settings UI.** ✅ SHIPPED (`3b85f0b`) — Google Sign-In section with "Sign in with Google" button when signed out; shows email/display name + "Sign out" when signed in. Polls Stronghold for completion after `oauth_open_url` fires.
+
+**7e. Tests.** ✅ SHIPPED (`3b85f0b`) — 35 unit tests (PKCE, code_challenge known-answer, state token lifecycle, callback parsing). 3 Playwright E2E tests (sign-in full flow, sign-out, CSRF rejection).
+
+**Generic provider registry.** ✅ SHIPPED (`327fa6f`) — `OAuthProviderConfig` interface + `OAUTH_PROVIDERS` registry in `src/oauth/registry.ts`. Callback handler is provider-agnostic. `oauth_token_refresh` command + generic `ALLOWED_TOKEN_ENDPOINTS` in Rust. `src/oauth/refresh.ts` adds `ensureFreshToken(providerId)` with 60s expiry window and `OAuthRefreshError` fail-fast on 4xx.
+
+### Commits
+
+- `3b85f0b` — Google OAuth 2.0 + PKCE flow (subtasks 7a–7e)
+- `327fa6f` — generic provider registry, token injection, refresh rotation
 
 ---
 
 ## Task 8: Performance polish based on Task 1 measurements
 
-**Files:** TBD based on what Task 1 measures.
+> **STATUS: SHIPPED** (`975e3fc`) — target hit (2865ms vs 3000ms goal).
+
+**Files:** `src/agent/worker.ts`, `src/agent/bash-tool-env.ts` (parallel WASM compile), `src/App.tsx` (capture breakdown event), `src/pi-rpc/types.ts` (new event), `types/global.d.ts`.
 
 ### Goal
 
-Address whatever Task 1 surfaced. Common culprits:
-- Worker boot delays: OPFS init, BashToolEnv module compile
-- React re-renders on every chat message: memoization opportunities
-- Bundle size impacting first-paint: code-splitting Settings/Diagnostics/Sessions tabs
+Address whatever Task 1 surfaced. Task 1 baseline: worker boot 4078ms (MISS — target <3000ms). Identified culprit: `BashToolEnv.initialize` compiled 5 WASM modules serially.
 
-Don't speculate; let the data drive.
+### What shipped
+
+- `BashToolEnv.initialize` now compiles all 5 WASM modules concurrently via `Promise.allSettled()`. Boot time: 4078ms → ~2865ms (bashInit alone: ~3900ms → ~2630ms). **Target met.**
+- Worker emits a `worker_boot_breakdown` Pi RPC event with per-phase deltas (stronghold, OPFS, modelRegistry, bashInit, etc.). `App.tsx` captures it into `window.__pidroidPerfTimings.workerBootBreakdown`.
+- OPFS prune sweep deferred to `queueMicrotask()` (off critical path).
+- `docs/performance/baseline-2026-05.md` updated with T8 findings.
 
 ### Commit
 
-Per-fix commits. Tag: `perf(*)`.
+`975e3fc` — perf(T8): parallel WASM compile + boot breakdown instrumentation
 
 ---
 
 ## Task 9: Final verification + phases-overview update
 
+> **STATUS: PENDING** — explicit blocker for marking Phase 6 done.
+
 `npx tsc --noEmit && npx vitest run && npm run test:e2e && npm run test:android && cargo test --manifest-path src-tauri/Cargo.toml`. All green.
 
 Run the real-device smoke checklist on at least one device.
 
-Update phases-overview.md to mark Phase 6 done. Note iOS as the explicit deferral.
+Update `docs/superpowers/plans/2026-05-17-pidroid-phases-overview.md` to mark Phase 6 done. Note iOS as the explicit deferral. Note Task 5e (notification UX) as a known outstanding item.
 
 `docs(phase-6): Phase 6 complete — Android polish (iOS deferred)`
 
