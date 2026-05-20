@@ -101,52 +101,36 @@ jobs:
           chmod +x /tmp/patch-product-image.sh
 
           # ---- main test runner: install WebView 138 at runtime, run smoke tests ----
-          # Strategy: runtime bind-mount with packages.xml entry removal to force PM
-          # fresh-scan on restart.
+          # Strategy: bind-mount WITHOUT disable-verity/remount to stay in init's
+          # mount namespace. With overlayfs (remount), System Server may get a snapshot
+          # of the namespace taken before our bind-mount. Without overlayfs, the
+          # bind-mount is visible to all processes sharing init's namespace.
           #
-          # The system.img uses Android Dynamic Partitions (super partition), so we
-          # cannot inject the APK offline without lpunpack/lpadd. Instead:
-          #
-          #   1. Root the device.
-          #   2. Disable dm-verity (reboot) + remount (needed so /product is writable
-          #      via overlayfs, which makes the bind-mount target accessible as a
-          #      regular mount point).
-          #   3. Push the APK to /data/local/tmp (data partition, no space limit).
-          #   4. Bind-mount it over /product/app/webview/webview.apk.
-          #   5. Remove the com.android.webview entry from /data/system/packages.xml
-          #      so PM treats it as a fresh first-time install (not a signature-checked
-          #      upgrade) when the framework restarts.
-          #   6. stop + clear boot_completed + start → PM rescans, finds WebView 138,
-          #      registers it without checking old signature.
-          #   7. Verify version 138.x is active.
+          # Steps:
+          #   1. adb root (no reboot).
+          #   2. Push APK to /data/local/tmp.
+          #   3. Bind-mount over system WebView path (no write to /product, just VFS).
+          #   4. mv packages.xml → .bak (PM fresh-install bypass for old-cert check).
+          #   5. stop + boot_completed=0 + start → PM rescans, finds WebView 138.
+          #   6. Verify.
           cat > /tmp/run-android-tests.sh << 'RUN_EOF'
           #!/bin/sh
           set -eu
 
-          echo "=== Installing WebView 138 (bind-mount + packages.xml refresh) ==="
+          echo "=== Installing WebView 138 (bind-mount in init namespace) ==="
 
-          # ---- wait_for_boot: poll sys.boot_completed (max 180s) ----
-          wait_for_boot() {
-            label="$1"
+          # ---- wait_for_framework: poll boot_completed after stop/start ----
+          wait_for_framework() {
             i=0
             until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
-              i=$((i+1)); [ "$i" -lt 90 ] || { echo "ERROR: boot timeout after $label"; exit 1; }
+              i=$((i+1)); [ "$i" -lt 60 ] || { echo "ERROR: framework restart timeout"; exit 1; }
               sleep 2
             done
-            echo "Boot completed after $label (waited ~$((i*2))s)"
+            echo "Framework restarted (waited ~$((i*2))s)"
           }
 
           adb root
           adb wait-for-device
-
-          echo "--- Disabling dm-verity + reboot ---"
-          adb disable-verity || true
-          adb reboot
-          adb wait-for-device
-          wait_for_boot "disable-verity reboot"
-
-          echo "--- Re-rooting and remounting ---"
-          adb root && adb wait-for-device && adb remount
 
           WEBVIEW_PATH=$(adb shell pm path com.android.webview 2>/dev/null | sed 's/^package://' | tr -d '\r')
           echo "System WebView path: $WEBVIEW_PATH"
@@ -156,44 +140,24 @@ jobs:
           adb push /tmp/webview-138.apk /data/local/tmp/webview-138.apk
           adb shell chmod 644 /data/local/tmp/webview-138.apk
 
-          echo "--- Bind-mounting over system WebView path ---"
+          echo "--- Bind-mounting /data/local/tmp/webview-138.apk over $WEBVIEW_PATH ---"
           adb shell mount --bind /data/local/tmp/webview-138.apk "$WEBVIEW_PATH"
+          echo "  After bind-mount: $(adb shell ls -la "$WEBVIEW_PATH")"
 
-          echo "--- Backing up packages.xml so PM does a fresh full rescan on next start ---"
-          # When packages.xml is missing, PackageManagerService rebuilds it from
-          # scratch by scanning all system and data apps. This bypasses the
-          # signature-match check that would fail because the bind-mounted 138 APK
-          # has a different signing cert than the original 133 APK that was recorded
-          # in packages.xml. On a fresh scan, PM uses the APK's own cert as-is.
+          echo "--- Backing up packages.xml (PM fresh-install on next start) ---"
           adb shell mv /data/system/packages.xml /data/system/packages.xml.bak
-          echo "packages.xml moved to .bak"
 
-          echo "--- Verifying bind-mount before restart ---"
-          adb shell ls -la "$WEBVIEW_PATH" || true
-          adb shell "grep -a 'versionCode' /proc/1/fd/$(adb shell ls -la /proc/1/fd 2>/dev/null | grep -c .) 2>/dev/null" || true
-          # Check APK version in the bind-mounted file using aapt if available.
-          adb shell "aapt2 dump badging '$WEBVIEW_PATH' 2>/dev/null | grep versionCode" || \
-            adb shell "aapt dump badging '$WEBVIEW_PATH' 2>/dev/null | grep versionCode" || true
-
-          echo "--- Restarting framework (full PM rescan since packages.xml is gone) ---"
+          echo "--- Restarting framework ---"
           adb shell stop
           sleep 10
-          # Verify bind-mount is still in place after stop.
-          adb shell ls -la "$WEBVIEW_PATH" || true
           adb shell setprop sys.boot_completed 0
           adb shell start
-          # PM full rescan takes longer than a normal restart (~90s budget).
-          i=0
-          until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
-            i=$((i+1)); [ "$i" -lt 60 ] || { echo "ERROR: framework restart timeout"; exit 1; }
-            sleep 2
-          done
-          echo "Framework restarted (waited ~$((i*2))s)"
+          wait_for_framework
 
-          echo "--- WebView state after restart ---"
+          echo "--- Diagnostics ---"
           adb shell ls -la "$WEBVIEW_PATH" || true
-          adb shell pm list packages 2>/dev/null | grep webview || true
-          adb shell dumpsys webviewupdate 2>/dev/null | head -30 || true
+          adb shell pm list packages -s 2>/dev/null | grep -i webview || echo "(none)"
+          adb shell dumpsys webviewupdate 2>/dev/null | head -25 || true
 
           echo "--- Verifying WebView version ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
@@ -212,16 +176,15 @@ jobs:
           # Use the AOSP "default" (eng) target.
           #
           # WebView 138 is installed at runtime by run-android-tests.sh:
-          #   1. adb root + disable-verity + reboot + remount (overlayfs on /product)
-          #   2. adb push APK to /data/local/tmp (no overlayfs, no space limit)
-          #   3. mount --bind over the system WebView path (avoids overlayfs quota)
-          #   4. mv packages.xml → .bak so PM does a fresh full rescan on restart
-          #      (avoids the signature-mismatch rejection for the new APK cert)
-          #   5. stop + setprop boot_completed 0 + start → wait for PM rescan
+          #   1. adb root (no reboot/remount — avoids overlayfs namespace fork)
+          #   2. adb push APK to /data/local/tmp (data partition, no limit)
+          #   3. mount --bind over the system WebView path (VFS-only, no write to /product)
+          #   4. mv packages.xml → .bak (PM fresh-install bypass for old-cert check)
+          #   5. stop + boot_completed=0 + start → PM rescans, finds WebView 138
           #   6. verify WebView 138, run smoke tests
           #
-          # -writable-system is required so that `adb remount` can make /system
-          # writable (needed to establish the bind-mount target on the overlayfs).
+          # -writable-system is kept in case future steps need remount, but is not
+          # required for the bind-mount approach.
           api-level: 36
           target: default
           arch: x86_64
