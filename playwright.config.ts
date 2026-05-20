@@ -49,7 +49,7 @@ export default defineConfig({
       // PIDROID_MOCK_LLM=1 swaps llm-fetch.ts for the mock so the worker never
       // reaches the real Anthropic API. PIDROID_TEST_SEAM=1 exposes
       // window.__pidroidTest for credential helpers.
-      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npx vite --port ${PORT} --strictPort`,
+      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 VITE_GOOGLE_OAUTH_CLIENT_ID=test-google-client-id npx vite --port ${PORT} --strictPort`,
       url: `http://localhost:${PORT}`,
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
@@ -57,7 +57,7 @@ export default defineConfig({
     {
       // PIDROID_MOCK_LEAK_KEY=1 makes the mock LLM embed a fake credential in
       // every reply so the assistant-scrub spec can verify server-side redaction.
-      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 PIDROID_MOCK_LEAK_KEY=1 npx vite --port ${LEAK_PORT} --strictPort`,
+      command: `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 PIDROID_MOCK_LEAK_KEY=1 VITE_GOOGLE_OAUTH_CLIENT_ID=test-google-client-id npx vite --port ${LEAK_PORT} --strictPort`,
       url: `http://localhost:${LEAK_PORT}`,
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,

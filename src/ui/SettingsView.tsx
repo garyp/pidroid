@@ -1,5 +1,11 @@
 import { useState, useEffect } from "react";
 import { getCredential, setCredential } from "../lib/auth";
+import {
+  buildGoogleAuthorizeUrl,
+  getGoogleSignInState,
+  googleSignOut,
+} from "../oauth";
+import { invoke } from "@tauri-apps/api/core";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type { ThinkingLevel } from "../pi-rpc/types";
 
@@ -33,6 +39,13 @@ export function SettingsView({ client }: Props) {
   const [originalAutoRetry, setOriginalAutoRetry] = useState<boolean>(false);
   const [status, setStatus] = useState<string>("");
 
+  // Google OAuth sign-in state
+  type GoogleState =
+    | { signedIn: false }
+    | { signedIn: true; email: string | null; displayName: string | null; expiresAt: number };
+  const [googleState, setGoogleState] = useState<GoogleState>({ signedIn: false });
+  const [googleBusy, setGoogleBusy] = useState(false);
+
   useEffect(() => {
     async function loadSettings() {
       // Load API keys from Stronghold
@@ -48,6 +61,14 @@ export function SettingsView({ client }: Props) {
       setKeys(saved);
 
       // Load persisted settings (model, thinking level) from worker
+      // Load Google OAuth sign-in state
+      try {
+        const gs = await getGoogleSignInState();
+        setGoogleState(gs);
+      } catch {
+        // Not signed in or vault unavailable — treat as signed out.
+      }
+
       try {
         const current = await client.getCurrentSettings();
         if (current.defaultProvider && KNOWN_PROVIDERS.includes(current.defaultProvider as Provider)) {
@@ -76,6 +97,55 @@ export function SettingsView({ client }: Props) {
     }
     loadSettings();
   }, [client]);
+
+  async function handleGoogleSignIn() {
+    setGoogleBusy(true);
+    setStatus("Opening sign-in…");
+    try {
+      const url = await buildGoogleAuthorizeUrl();
+      // Open the Google auth page in the system browser.
+      // The OAuth callback will arrive as a pidroid://oauth-callback deep-link
+      // and be handled by App.tsx's handleDeepLink → handleOAuthCallback.
+      await invoke("oauth_open_url", { url });
+      setStatus("Waiting for sign-in in browser…");
+      // Poll Stronghold every 500 ms for up to 3 minutes to detect when the
+      // OAuth callback has been handled and the token has been written.
+      const deadline = Date.now() + 3 * 60 * 1000;
+      const poll = async (): Promise<void> => {
+        const gs = await getGoogleSignInState();
+        if (gs.signedIn) {
+          setGoogleState(gs);
+          setStatus("Signed in.");
+          setGoogleBusy(false);
+          return;
+        }
+        if (Date.now() > deadline) {
+          setStatus("Sign-in timed out. Try again.");
+          setGoogleBusy(false);
+          return;
+        }
+        setTimeout(() => void poll(), 500);
+      };
+      void poll();
+    } catch (err) {
+      setStatus(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+      setGoogleBusy(false);
+    }
+  }
+
+  async function handleGoogleSignOut() {
+    setGoogleBusy(true);
+    setStatus("Signing out…");
+    try {
+      await googleSignOut();
+      setGoogleState({ signedIn: false });
+      setStatus("Signed out.");
+    } catch (err) {
+      setStatus(`Sign-out failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setGoogleBusy(false);
+    }
+  }
 
   async function handleSave() {
     setStatus("Saving…");
@@ -129,6 +199,39 @@ export function SettingsView({ client }: Props) {
             />
           </div>
         ))}
+      </section>
+
+      <section>
+        <h3>Google Sign-In (Gemini API)</h3>
+        {googleState.signedIn ? (
+          <div className="settings-row oauth-signed-in">
+            <span className="oauth-identity">
+              {googleState.displayName
+                ? `${googleState.displayName} (${googleState.email ?? ""})`
+                : (googleState.email ?? "Signed in")}
+            </span>
+            <button
+              className="oauth-signout-btn"
+              onClick={() => void handleGoogleSignOut()}
+              disabled={googleBusy}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <div className="settings-row">
+            <button
+              className="oauth-signin-btn"
+              onClick={() => void handleGoogleSignIn()}
+              disabled={googleBusy}
+            >
+              Sign in with Google
+            </button>
+            <span className="settings-hint">
+              Authenticate with your Google account to use the Gemini API without an API key.
+            </span>
+          </div>
+        )}
       </section>
 
       <section>

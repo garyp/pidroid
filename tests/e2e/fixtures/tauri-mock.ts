@@ -61,6 +61,7 @@ export const tauriMockInitScript = `
       case "plugin:stronghold|initialize":
       case "plugin:stronghold|load":
       case "plugin:stronghold|destroy":
+      case "plugin:stronghold|save":
         return null;
       case "plugin:stronghold|save_store_record": {
         // If the test has set the failure flag, reject once then clear it.
@@ -170,6 +171,9 @@ export const tauriMockInitScript = `
         return null;
       case "platform_info":
         return { platform: "test", os: "browser", arch: "x64" };
+      case "get_current_deep_link":
+        // No cold-start deep link in tests — return null.
+        return null;
       case "llm_request":
         // Mock fetch handles the real streaming. If anything still reaches
         // here, fail loudly so we notice during tests.

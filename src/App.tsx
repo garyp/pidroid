@@ -9,6 +9,7 @@ import { SettingsView } from "./ui/SettingsView";
 import { PiRpcClient } from "./pi-rpc/client";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
+import { handleOAuthCallback } from "./oauth";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
 
@@ -86,9 +87,17 @@ export function App() {
 
     function handleDeepLink(url: string): void {
       try {
-        const { path, params } = parseDeepLinkUri(url);
-        console.log("[pidroid] deep-link received:", url, { path, params: Object.fromEntries(params) });
-        // TODO(T7): dispatch to OAuth handler based on `path`
+        const { path } = parseDeepLinkUri(url);
+        console.log("[pidroid] deep-link received:", url, { path });
+        if (path === "oauth-callback") {
+          handleOAuthCallback(url).then(() => {
+            console.log("[pidroid] OAuth callback handled successfully");
+          }).catch((err: unknown) => {
+            console.error("[pidroid] OAuth callback error:", err);
+            // Surface the error visibly — the user needs to know sign-in failed.
+            alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+          });
+        }
       } catch (err) {
         console.warn("[pidroid] deep-link parse error:", err);
       }

@@ -3,6 +3,7 @@ mod asset_serving;
 mod deep_link;
 mod fs_bridge;
 mod llm_request;
+mod oauth_window;
 mod platform_info;
 
 use approval_policy::ApprovalStore;
@@ -82,6 +83,9 @@ pub fn run() {
             asset_serving::asset_serving,
             // deep_link
             deep_link::get_current_deep_link,
+            // oauth_window
+            oauth_window::oauth_open_url,
+            oauth_window::oauth_token_exchange,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;
