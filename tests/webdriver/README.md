@@ -33,11 +33,8 @@ Verify it is in PATH (or export TAURI_DRIVER_BIN to its full path):
 
 ### 2. Install WebKitWebDriver (Linux only)
 
-On openSUSE:
-
-```sh
-sudo zypper install webkit2gtk3-webdriver
-```
+On openSUSE, `webkit2gtk3-webdriver` is not packaged. Use the
+[local container loop](#local-loop-opensuse--any-non-ubuntu-host) instead.
 
 On Debian/Ubuntu:
 
@@ -103,6 +100,48 @@ directly to the Android WebView's DevTools socket. That suite already covers:
 If `tauri-driver` gains Android support in a future release, the
 `happy-path.spec.ts` tests should work with minimal changes (capability tweak
 only) because the UI is identical across platforms.
+
+## Local loop (openSUSE / any non-Ubuntu host)
+
+On openSUSE (and any other host where `WebKitWebDriver` is not packaged),
+use the podman-based local loop. It spins up an Ubuntu 24.04 container that
+mirrors the CI environment exactly.
+
+**Prerequisites:** podman or docker must be installed (no sudo needed with rootless podman).
+
+```sh
+npm run test:webdriver:local
+```
+
+What happens:
+
+1. **Image build** (first run only, ~10 min): pulls Ubuntu 24.04, installs all
+   system packages (`webkit2gtk-driver`, Xvfb, Tauri build deps), Node 24 via
+   NodeSource, Rust stable via rustup, and `tauri-driver` via `cargo install`.
+   Subsequent runs skip all of this thanks to layer cache.
+
+2. **npm install**: uses the `pidroid-webdriver-npm` named volume for the npm
+   package cache — fast after the first run.
+
+3. **cargo build**: incremental build of the Tauri desktop binary. The
+   `src-tauri/target/` directory lives inside the bind-mounted repo, so the
+   build is incremental between container runs (~seconds after the first build).
+
+4. **Test run**: starts Xvfb on `:99`, then runs `scripts/run-webdriver.sh`
+   (same script used by CI).
+
+Typical times after the first run: **~2 min** (incremental cargo + test run).
+
+You can pass wdio args through:
+
+```sh
+npm run test:webdriver:local -- --spec tests/webdriver/happy-path.spec.ts
+```
+
+Named volumes (`pidroid-webdriver-cargo-vol`, `pidroid-webdriver-npm`) persist
+between runs. The container is removed after each run (`--rm`). The image is
+tagged `pidroid-webdriver:latest`; rebuilds are triggered automatically when
+`docker/webdriver.Containerfile` changes.
 
 ## CI
 
