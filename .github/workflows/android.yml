@@ -54,6 +54,31 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Cache the WebView 138 APK so we only download ~189 MB (gzip-compressed)
+      # once per cache key lifetime rather than on every run.
+      # Source: android.googlesource.com/platform/external/chromium-webview (AOSP)
+      # Branch: android16-qpr2-release  Version: 138.0.7204.67  ABI: x86_64
+      # APK SHA-256: 0ca26682a8fd7ba254abf7070986167120f60d33e3b03d1ebb9adc8ed7586a1b
+      - name: Cache WebView 138 APK
+        id: cache-webview
+        uses: actions/cache@v4
+        with:
+          path: /tmp/webview-138.apk
+          key: webview-138.0.7204.67-x86_64
+
+      - name: Download WebView 138 APK (AOSP, x86_64)
+        if: steps.cache-webview.outputs.cache-hit != 'true'
+        run: |
+          # Download com.android.webview 138.0.7204.67 (x86_64) from AOSP git.
+          # Gitiles serves binary blobs as base64 text with gzip content-encoding,
+          # so we decode after download. Verified SHA-256 guards against corruption
+          # or unexpected upstream changes.
+          curl -fsSL --compressed \
+            "https://android.googlesource.com/platform/external/chromium-webview/+/refs/heads/android16-qpr2-release/138.0.7204.67/x86_64/webview.apk?format=TEXT" \
+            | base64 -d > /tmp/webview-138.apk
+          echo "0ca26682a8fd7ba254abf7070986167120f60d33e3b03d1ebb9adc8ed7586a1b  /tmp/webview-138.apk" | sha256sum -c -
+          echo "WebView 138 APK downloaded and verified ($(du -sh /tmp/webview-138.apk | cut -f1))"
+
       - name: Initialize Tauri Android project
         # src-tauri/gen/android/ is gitignored; tauri android init generates
         # it. Runs before the emulator-runner so test:android:build can find
@@ -65,13 +90,41 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # google_apis_playstore image ships Play Store, which auto-updates
-          # the bundled WebView at boot. Required for JSPI (Chromium 137+).
-          # The plain google_apis image's WebView is stuck at install-time
-          # version and causes "JSPI not supported" failures in the bash spec.
+          # Use the AOSP "default" target (not google_apis_playstore).
+          #
+          # Background: all system images bundle WebView 134 as the stub. The
+          # google_apis_playstore target uses com.google.android.webview (Google
+          # production key), which Play Store auto-updates on a device with a
+          # signed-in Google account — but CI has no such account, so it stays at
+          # 134. Chromium 137+ is required for JSPI (WebAssembly.Suspending).
+          #
+          # The "default" AOSP target uses com.android.webview (AOSP test key).
+          # AOSP publishes a prebuilt 138.0.7204.67 for x86_64 in
+          # android.googlesource.com/platform/external/chromium-webview
+          # (branch android16-qpr2-release). Both the system image and the
+          # prebuilt use the same AOSP test platform key, so `adb install -r`
+          # is accepted and `cmd webviewupdate` recognises the package as valid.
+          #
+          # The app has no Play Services dependencies — it uses Tauri + OPFS +
+          # Stronghold, all of which work identically on the default image.
           api-level: 36
-          target: google_apis_playstore
+          target: default
           arch: x86_64
-          script: npm run test:android:bash
+          # Install WebView 138 before running the test suite so JSPI is available.
+          script: |
+            set -euo pipefail
+
+            echo "=== Installing WebView 138 ==="
+            adb install -r /tmp/webview-138.apk
+            adb shell cmd webviewupdate set-webview-implementation com.android.webview
+
+            # Confirm the active provider and version before running tests.
+            ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
+            echo "$ACTIVE"
+            echo "$ACTIVE" | grep -q "138\." \
+              || { echo "ERROR: WebView 138 not active after install"; exit 1; }
+
+            echo "=== Running bash smoke tests ==="
+            npm run test:android:bash
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
