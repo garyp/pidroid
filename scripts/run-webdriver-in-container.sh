@@ -7,8 +7,9 @@
 # Steps:
 #   1. npm install (uses the /npm-cache volume, fast after first run)
 #   2. Fetch WASM bundle (idempotent; skips if already cached in OPFS/container)
-#   3. cargo build -- Tauri desktop binary (incremental; fast after first run)
-#   4. bash scripts/run-webdriver.sh
+#   3. npm run build — build the Vite frontend to dist/
+#   4. cargo build with tauri/custom-protocol — embed the frontend
+#   5. bash scripts/run-webdriver.sh
 
 set -euo pipefail
 
@@ -19,16 +20,12 @@ set -euo pipefail
 # The cargo binary at /cargo/bin/cargo respects the runtime CARGO_HOME.
 export CARGO_HOME=/cargo-cache-vol
 
-# tauri-driver is installed into /cargo/bin at image build time.
-# Verify it is reachable before spending time on the cargo build.
-TAURI_DRIVER_BIN="${TAURI_DRIVER_BIN:-/cargo/bin/tauri-driver}"
-if [[ ! -x "$TAURI_DRIVER_BIN" ]]; then
-  echo "[container] ERROR: tauri-driver not found at $TAURI_DRIVER_BIN" >&2
-  echo "  The container image may be stale. Rebuild with:" >&2
-  echo "    podman build -t pidroid-webdriver:latest -f docker/webdriver.Containerfile docker/" >&2
+# Verify WebKitWebDriver is available (required by the test suite).
+if ! command -v WebKitWebDriver >/dev/null 2>&1; then
+  echo "[container] ERROR: WebKitWebDriver not found in PATH." >&2
+  echo "  The image should have webkit2gtk-driver installed." >&2
   exit 1
 fi
-export TAURI_DRIVER_BIN
 
 # ── npm install ───────────────────────────────────────────────────────────────
 echo "[container] running npm install..."
@@ -38,12 +35,23 @@ npm install --no-fund --no-audit
 echo "[container] fetching WASM bundle (idempotent)..."
 npm run wasm:fetch
 
+# ── Build frontend ────────────────────────────────────────────────────────────
+# The Tauri binary must embed the frontend assets (no Vite dev server in the
+# container). Build the Vite bundle into dist/ first.
+echo "[container] building Vite frontend (dist/)..."
+npm run build
+
 # ── Build Tauri desktop binary ────────────────────────────────────────────────
-# Matches what CI does: debug binary only, no bundle (no .deb/.AppImage needed).
-# The src-tauri/target directory lives inside the bind-mounted /work so the
-# build is incremental between container runs.
-echo "[container] building Tauri desktop binary (debug)..."
-cargo build --manifest-path src-tauri/Cargo.toml
+# Debug binary with the tauri/custom-protocol feature so the frontend is
+# embedded via Tauri's asset server (tauri:// protocol) rather than fetched
+# from http://localhost:1420. Without this feature the WebView tries to connect
+# to the Vite dev server, which is not running in the container, and
+# WebKitWebDriver's session creation fails because the page never loads.
+#
+# src-tauri/target lives inside the bind-mounted /work so the build is
+# incremental between container runs.
+echo "[container] building Tauri desktop binary (debug, custom-protocol)..."
+cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
 # ── Run WebDriver suite ───────────────────────────────────────────────────────
 echo "[container] running WebDriver test suite..."

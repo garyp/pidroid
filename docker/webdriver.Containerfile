@@ -4,8 +4,11 @@
 #
 # Build once (cached); re-run via scripts/test-webdriver-local.sh.
 #
-# Heavy steps (tauri-driver cargo install) happen at image-build time so that
-# subsequent container runs are fast (only the app build + test run).
+# Note: tauri-driver is NOT used. The test infrastructure uses the "connect to
+# target" approach: the Tauri app is launched with WEBKIT_INSPECTOR_SERVER set,
+# and WebKitWebDriver connects to it via --target. This avoids the
+# "launch binary" path which requires the browser to handle --automation (which
+# Tauri/Wry apps do not implement). See wdio.conf.ts for details.
 
 FROM ubuntu:24.04
 
@@ -28,6 +31,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Virtual display + readiness check utility
     xvfb \
     x11-utils \
+    # D-Bus session bus (required for WebKit automation / remote inspector).
+    # dbus-run-session provides a private per-process session bus without
+    # requiring a full desktop session.
+    dbus \
     # Toolchain bootstrapping
     curl \
     ca-certificates \
@@ -43,13 +50,13 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
   && node --version && npm --version
 
 # ── Rust stable (rustup) ───────────────────────────────────────────────────────
-# RUSTUP_HOME and the initial CARGO_HOME are baked into the image so that the
-# toolchain and tauri-driver binary survive the volume mount at runtime.
+# RUSTUP_HOME and the initial CARGO_HOME are baked into the image so the
+# toolchain survives the volume mount at runtime.
 #
 # At runtime the pidroid-webdriver-cargo named volume is mounted at
 # /cargo-cache-vol to provide a persistent cargo registry cache across runs
-# (avoids re-downloading crates). The toolchain and tauri-driver binary stay
-# at /cargo and are never overwritten by the volume.
+# (avoids re-downloading crates). The toolchain stays at /cargo and is never
+# overwritten by the volume.
 ENV CARGO_HOME=/cargo
 ENV RUSTUP_HOME=/rustup
 ENV PATH="/cargo/bin:/rustup/bin:${PATH}"
@@ -57,12 +64,6 @@ ENV PATH="/cargo/bin:/rustup/bin:${PATH}"
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --default-toolchain stable --profile minimal --no-modify-path \
   && rustc --version && cargo --version
-
-# ── tauri-driver (baked into image to avoid re-compiling on every run) ─────────
-# This step takes ~5 min on first image build. Subsequent `podman build` calls
-# are skipped by layer cache unless the Containerfile changes above this line.
-RUN cargo install tauri-driver --locked \
-  && command -v tauri-driver
 
 # ── Environment for container runs ────────────────────────────────────────────
 # At runtime, the cargo registry volume is mounted at /cargo-cache-vol.
@@ -74,8 +75,9 @@ ENV npm_config_cache=/npm-cache
 ENV DISPLAY=:99
 
 # ── Entrypoint ─────────────────────────────────────────────────────────────────
-# Starts Xvfb on :99, then exec's the given command so signals propagate
-# correctly and the container exits with the command's exit code.
+# Starts Xvfb on :99, then wraps the command with dbus-run-session (private
+# D-Bus session bus for WebKit automation), so signals propagate correctly and
+# the container exits with the command's exit code.
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

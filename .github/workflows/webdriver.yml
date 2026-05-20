@@ -43,7 +43,8 @@ jobs:
             build-essential \
             pkg-config \
             libssl-dev \
-            xvfb
+            xvfb \
+            dbus
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -64,22 +65,28 @@ jobs:
       - name: Fetch WASM bundle
         run: npm run wasm:fetch
 
-      - name: Build Tauri desktop binary (debug)
-        # Build only the Rust binary — no need for a full bundle (no .deb/.AppImage).
-        # The debug binary is faster to build and sufficient for WebDriver tests.
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+      - name: Build Vite frontend
+        # Build the frontend into dist/ so the Tauri binary can embed it via
+        # the custom-protocol feature. Without this, the binary falls back to
+        # fetching from the Vite dev server (http://localhost:1420) which is
+        # not running in CI.
+        run: npm run build
 
-      - name: Install tauri-driver
-        run: cargo install tauri-driver --locked
+      - name: Build Tauri desktop binary (debug, custom-protocol)
+        # Build with the tauri/custom-protocol feature so the frontend is
+        # embedded. The debug binary is faster to build and sufficient for
+        # WebDriver tests.
+        run: cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
-      - name: Run WebDriver tests (under Xvfb)
+      - name: Run WebDriver tests (under Xvfb + dbus-run-session)
         # Xvfb provides a virtual display so WebKitWebDriver can render the app
-        # without a real monitor.
+        # without a real monitor. dbus-run-session provides a D-Bus session bus
+        # which WebKit needs for its automation remote-inspector protocol.
         run: |
           Xvfb :99 -screen 0 1280x800x24 &
           XVFB_PID=$!
           export DISPLAY=:99
-          npm run test:webdriver || { kill $XVFB_PID 2>/dev/null; exit 1; }
+          dbus-run-session -- npm run test:webdriver || { kill $XVFB_PID 2>/dev/null; exit 1; }
           kill $XVFB_PID 2>/dev/null || true
 
       - name: Upload test artifacts on failure

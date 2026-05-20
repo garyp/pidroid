@@ -7,18 +7,30 @@
 //
 // Platform support:
 //   Linux  — requires `WebKitWebDriver` (webkit2gtk-4_1-webdriver package).
-//             tauri-driver wraps it automatically.
+//             We use the "connect to target" mode rather than the "launch
+//             binary" mode:  the Tauri app is launched with
+//             WEBKIT_INSPECTOR_SERVER=127.0.0.1:<PORT>, and WebKitWebDriver is
+//             started with --target=127.0.0.1:<PORT> so it connects to the
+//             already-running WebKit inspector rather than spawning its own
+//             browser.  This is required because the "launch binary" path in
+//             WebKitWebDriver only works for binaries that handle the
+//             --automation flag the way MiniBrowser does; Tauri/Wry apps do
+//             not implement that protocol.
 //   Windows — requires Microsoft Edge Driver; tauri-driver wraps it.
 //   macOS  — NOT supported by tauri-driver 2.0.6 (see README).
 //   Android — NOT supported by tauri-driver (desktop-only).
 //             For Android WebView tests use `npm run test:android` instead.
 //
 // Prerequisites:
-//   1. Build the desktop app: `npm run build && cargo tauri build` (or the
-//      dev binary: `cargo build --manifest-path src-tauri/Cargo.toml`).
+//   1. Build the desktop app with the custom-protocol feature so the frontend
+//      is embedded (no Vite dev server needed):
+//        npm run build && cargo build --manifest-path src-tauri/Cargo.toml \
+//          --features tauri/custom-protocol
+//      The container script (scripts/run-webdriver-in-container.sh) does this.
 //   2. Linux: install WebKitWebDriver (`webkit2gtk3-webdriver` on openSUSE,
 //      `webkit2gtk-driver` on Debian/Ubuntu).
-//   3. tauri-driver must be in PATH: `cargo install tauri-driver`.
+//   3. A D-Bus session bus must be running (the container entrypoint wraps
+//      commands with `dbus-run-session` for this).
 //
 // The tests use PIDROID_MOCK_LLM=1 and PIDROID_TEST_SEAM=1 so no real API
 // key is needed and responses are fast canned SSE replies.
@@ -32,14 +44,15 @@ import { existsSync } from "node:fs";
 // wdio always runs from the project root (where wdio.conf.ts lives).
 const PROJECT_ROOT = process.cwd();
 
-// The compiled Tauri binary. Default points at the debug build; override with
-// PIDROID_APP_BINARY if you want to test a release build.
+// The compiled Tauri binary. Must be built with the tauri/custom-protocol
+// feature so the frontend is embedded (not loaded from a Vite dev server).
+// Override with PIDROID_APP_BINARY if you want to test a specific build.
 function resolveAppBinary(): string {
   if (process.env.PIDROID_APP_BINARY) return process.env.PIDROID_APP_BINARY;
-  // Tauri outputs to src-tauri/target/debug/pi-droid (bundle name from tauri.conf.json)
+  // Tauri outputs to src-tauri/target/debug/<productName lowercased>
   const candidates = [
-    resolve(PROJECT_ROOT, "src-tauri/target/debug/pi-droid"),
     resolve(PROJECT_ROOT, "src-tauri/target/debug/pidroid"),
+    resolve(PROJECT_ROOT, "src-tauri/target/debug/pi-droid"),
     resolve(PROJECT_ROOT, "src-tauri/target/debug/PiDroid"),
   ];
   const found = candidates.find(existsSync);
@@ -47,7 +60,8 @@ function resolveAppBinary(): string {
     throw new Error(
       [
         "Tauri desktop binary not found. Build it first:",
-        "  cargo build --manifest-path src-tauri/Cargo.toml",
+        "  npm run build",
+        "  cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol",
         `Searched: ${candidates.join(", ")}`,
       ].join("\n"),
     );
@@ -55,71 +69,103 @@ function resolveAppBinary(): string {
   return found;
 }
 
-// ── tauri-driver lifecycle ────────────────────────────────────────────────────
+// ── Process lifecycle ─────────────────────────────────────────────────────────
 
-const TAURI_DRIVER_PORT = 4444;
-const TAURI_DRIVER_NATIVE_PORT = 4445;
+// Port on which the Tauri app's WebKit remote inspector listens.
+// WebKitWebDriver connects to this port via --target.
+const WEBKIT_INSPECTOR_PORT = parseInt(
+  process.env.WEBKIT_INSPECTOR_PORT ?? "9222",
+  10,
+);
 
-let tauriDriverProc: ReturnType<typeof spawn> | undefined;
+// Port on which WebKitWebDriver listens (wdio connects here directly).
+const WEBKITWEBDRIVER_PORT = parseInt(
+  process.env.WEBKITWEBDRIVER_PORT ?? "4445",
+  10,
+);
 
-function startTauriDriver(): void {
-  const tauriDriverBin =
-    process.env.TAURI_DRIVER_BIN ??
-    resolve(process.env.HOME ?? "~", ".cargo/bin/tauri-driver");
+let appProc: ReturnType<typeof spawn> | undefined;
+let wdProc: ReturnType<typeof spawn> | undefined;
 
-  if (!existsSync(tauriDriverBin)) {
-    throw new Error(
-      [
-        `tauri-driver not found at ${tauriDriverBin}.`,
-        "Install it with: cargo install tauri-driver",
-        "Or set TAURI_DRIVER_BIN to the full path.",
-      ].join("\n"),
-    );
-  }
-
-  tauriDriverProc = spawn(
-    tauriDriverBin,
-    [
-      "--port", String(TAURI_DRIVER_PORT),
-      "--native-port", String(TAURI_DRIVER_NATIVE_PORT),
-    ],
-    {
-      stdio: "pipe",
-      env: {
-        ...process.env,
-        // Ensure the mock LLM and test seam flags propagate to the app
-        // process that tauri-driver launches.
-        PIDROID_MOCK_LLM: "1",
-        PIDROID_TEST_SEAM: "1",
-      },
+function startApp(): void {
+  const appBinary = resolveAppBinary();
+  appProc = spawn(appBinary, [], {
+    stdio: "pipe",
+    env: {
+      ...process.env,
+      // Enable WebKit remote inspector so WebKitWebDriver can connect.
+      WEBKIT_INSPECTOR_SERVER: `127.0.0.1:${WEBKIT_INSPECTOR_PORT}`,
+      // Enable WebKit automation mode in the Tauri/Wry WebContext.
+      // Must be exactly "true" — tauri-runtime-wry checks for this string.
+      TAURI_WEBVIEW_AUTOMATION: "true",
+      // Propagate test-seam and mock-LLM flags to the app process.
+      PIDROID_MOCK_LLM: "1",
+      PIDROID_TEST_SEAM: "1",
     },
-  );
+  });
 
-  tauriDriverProc.stdout?.on("data", (d: Buffer) => {
-    process.stdout.write(`[tauri-driver] ${d.toString()}`);
+  appProc.stdout?.on("data", (d: Buffer) => {
+    process.stdout.write(`[pidroid] ${d.toString()}`);
   });
-  tauriDriverProc.stderr?.on("data", (d: Buffer) => {
-    process.stderr.write(`[tauri-driver] ${d.toString()}`);
+  appProc.stderr?.on("data", (d: Buffer) => {
+    process.stderr.write(`[pidroid] ${d.toString()}`);
   });
-  tauriDriverProc.on("exit", (code, signal) => {
+  appProc.on("exit", (code, signal) => {
     if (code !== 0 && code !== null) {
-      console.error(`[tauri-driver] exited with code ${code ?? signal}`);
+      console.error(`[pidroid] exited with code ${code ?? signal}`);
     }
-    tauriDriverProc = undefined;
+    appProc = undefined;
   });
 }
 
-function stopTauriDriver(): void {
-  if (tauriDriverProc) {
-    tauriDriverProc.kill("SIGTERM");
-    tauriDriverProc = undefined;
+function stopApp(): void {
+  if (appProc) {
+    appProc.kill("SIGTERM");
+    appProc = undefined;
+  }
+}
+
+function startWebKitWebDriver(): void {
+  const wdBin =
+    process.env.WEBKIT_WEBDRIVER_BIN ?? "WebKitWebDriver";
+
+  wdProc = spawn(
+    wdBin,
+    [
+      `--port=${WEBKITWEBDRIVER_PORT}`,
+      "--host=127.0.0.1",
+      // Connect to the inspector of the already-running Tauri app.
+      // This avoids the "launch binary" code path in WebKitWebDriver that
+      // requires the browser to handle the --automation flag (which Tauri
+      // apps do not implement).
+      `--target=127.0.0.1:${WEBKIT_INSPECTOR_PORT}`,
+    ],
+    { stdio: "pipe" },
+  );
+
+  wdProc.stdout?.on("data", (d: Buffer) => {
+    process.stdout.write(`[WebKitWebDriver] ${d.toString()}`);
+  });
+  wdProc.stderr?.on("data", (d: Buffer) => {
+    process.stderr.write(`[WebKitWebDriver] ${d.toString()}`);
+  });
+  wdProc.on("exit", (code, signal) => {
+    if (code !== 0 && code !== null) {
+      console.error(`[WebKitWebDriver] exited with code ${code ?? signal}`);
+    }
+    wdProc = undefined;
+  });
+}
+
+function stopWebKitWebDriver(): void {
+  if (wdProc) {
+    wdProc.kill("SIGTERM");
+    wdProc = undefined;
   }
 }
 
 // ── WebDriverIO config ────────────────────────────────────────────────────────
 
-// WebdriverIO.Config = Options.Testrunner & Capabilities.WithRequestedTestrunnerCapabilities
-// (declared as an augmentable interface in @wdio/types/build/index.d.ts)
 export const config: WebdriverIO.Config = {
   runner: "local",
   framework: "mocha",
@@ -129,16 +175,15 @@ export const config: WebdriverIO.Config = {
   // specific tsconfig so @wdio/globals/types are in scope.
   tsConfigPath: "./tsconfig.webdriver.json",
   capabilities: [
-    // tauri-driver wraps WebKitWebDriver (Linux) or Edge Driver (Windows).
-    // "tauri:options" is a Tauri-specific vendor extension not in @wdio/types;
-    // cast to suppress the unknown property error.
-    {
-      browserName: "wry",
-      "tauri:options": { application: resolveAppBinary() },
-    } as unknown as WebdriverIO.Capabilities,
+    // When using the --target approach (connecting to an existing WebKit
+    // inspector), WebKitWebDriver matches any browser regardless of name.
+    // The Tauri/Wry WebKit context reports browserName="wry" in the session
+    // response, but the request must NOT include browserName (an empty string
+    // is rejected; omitting the key entirely matches any available browser).
+    {} as unknown as WebdriverIO.Capabilities,
   ],
   hostname: "localhost",
-  port: TAURI_DRIVER_PORT,
+  port: WEBKITWEBDRIVER_PORT,
   path: "/",
 
   logLevel: "warn",
@@ -162,16 +207,28 @@ export const config: WebdriverIO.Config = {
     timeout: 60_000,
   },
 
-  // Start tauri-driver before the suite, stop it after.
+  // Start the app and WebKitWebDriver before the suite, stop them after.
+  // Order matters: the app must start first so its inspector server is up
+  // before WebKitWebDriver tries to connect to it.
   onPrepare(): void {
-    startTauriDriver();
-    // Give tauri-driver a moment to bind its port before WebDriverIO connects.
-    // A fixed sleep is acceptable here because tauri-driver is local; 1s is
-    // very generous. A proper healthcheck would require polling the WebDriver
-    // endpoint, which wdio does automatically via connectionRetryCount.
+    startApp();
+    // Give the Tauri app a moment to initialize its WebView and inspector server
+    // before WebKitWebDriver connects. The connectionRetryCount/Timeout in wdio
+    // handles transient failures if WebKitWebDriver takes slightly longer to
+    // establish the session.
+    // A fixed sleep is acceptable here (local processes, 2 s is generous).
+    // TODO: replace with a proper poll of the inspector HTTP endpoint.
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) { /* busy wait */ }
+
+    startWebKitWebDriver();
+    // Give WebKitWebDriver a moment to bind its port.
+    const deadline2 = Date.now() + 1_000;
+    while (Date.now() < deadline2) { /* busy wait */ }
   },
 
   onComplete(): void {
-    stopTauriDriver();
+    stopWebKitWebDriver();
+    stopApp();
   },
 };

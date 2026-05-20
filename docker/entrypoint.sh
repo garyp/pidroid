@@ -56,4 +56,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-exec "$@"
+# ── Start a D-Bus session bus ──────────────────────────────────────────────────
+# WebKit automation requires a working session bus so the remote-inspector
+# protocol (webkit_web_context_set_automation_allowed + WEBKIT_INSPECTOR_SERVER)
+# can register on D-Bus.  dbus-run-session creates a private session bus just
+# for the lifetime of the command, sets DBUS_SESSION_BUS_ADDRESS, and exits
+# when the command exits.
+exec dbus-run-session -- "$@"
