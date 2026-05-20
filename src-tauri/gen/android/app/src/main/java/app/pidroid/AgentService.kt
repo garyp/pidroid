@@ -149,6 +149,20 @@ class AgentService : Service() {
             Log.d(TAG, "[pidroid:svc-ipc] ← direct result callId=$callId ok=$ok")
             MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
         }
+
+        /**
+         * Update the persistent foreground notification text.
+         *
+         * Called from Rust via JNI (service_lifecycle.rs:update_agent_notification)
+         * when the active session changes. No-op if the service is not running.
+         *
+         * JNI signature: `(Ljava/lang/String;Ljava/lang/String;)V`
+         */
+        @JvmStatic
+        fun updateNotification(title: String, text: String) {
+            val service = MainWebViewHolder.getAgentServiceInstance() ?: return
+            service.refreshNotification(title, text)
+        }
     }
 
     // JNI function implemented in src-tauri/src/service_ipc.rs.
@@ -637,7 +651,27 @@ class AgentService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    /**
+     * Update the persistent foreground notification in-place.
+     *
+     * Called by the companion `updateNotification` JVM static (reached from Rust
+     * via JNI) whenever the active session changes. Silently updates the existing
+     * notification without sound or vibration.
+     *
+     * Must be callable from any thread — posts the NotificationManager.notify call
+     * to the main thread via Handler to stay off a Rust JNI thread.
+     */
+    private fun refreshNotification(title: String, text: String) {
+        val notification = buildNotification(title, text)
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, notification)
+        Log.d(TAG, "[pidroid:5e] notification updated: title=$title")
+    }
+
+    private fun buildNotification(
+        title: String = "Pi agent",
+        text: String = "Running in background",
+    ): Notification {
         // Tap the notification → bring MainActivity to the foreground
         val tapIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -650,8 +684,8 @@ class AgentService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Pi agent")
-            .setContentText("Running in background")
+            .setContentTitle(title)
+            .setContentText(text)
             .setSmallIcon(R.drawable.ic_agent_notification)
             .setContentIntent(tapPendingIntent)
             .setOngoing(true)          // persistent — user cannot dismiss

@@ -90,12 +90,13 @@ pub fn run() {
             oauth_window::oauth_open_url,
             oauth_window::oauth_token_exchange,
             oauth_window::oauth_token_refresh,
-            // service_lifecycle (Phase 6 Task 5d)
+            // service_lifecycle (Phase 6 Task 5d / 5e)
             service_lifecycle::get_agent_service_status,
             service_lifecycle::start_agent_service,
             service_lifecycle::stop_agent_service,
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
+            service_lifecycle::update_agent_notification,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;

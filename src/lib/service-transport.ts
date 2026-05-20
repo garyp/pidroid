@@ -127,3 +127,17 @@ export async function startAgentService(): Promise<void> {
 export async function stopAgentService(): Promise<void> {
   return invoke<void>("stop_agent_service");
 }
+
+/**
+ * Update the persistent foreground notification to show the current session name.
+ *
+ * On Android this refreshes the existing notification in-place (no sound/vibration)
+ * so the user can see which session is active while the app is backgrounded.
+ * On non-Android this is a no-op (desktop has no foreground service).
+ *
+ * @param title  Notification title, e.g. "PiDroid agent"
+ * @param text   Notification body, e.g. the session name or "New session"
+ */
+export async function updateAgentNotification(title: string, text: string): Promise<void> {
+  return invoke<void>("update_agent_notification", { title, text });
+}

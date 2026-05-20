@@ -22,8 +22,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 // ── Import under test (after mocks are registered) ───────────────────────────
-const { createServicePort, getAgentServiceStatus, startAgentService, stopAgentService } =
-  await import("../src/lib/service-transport");
+const {
+  createServicePort,
+  getAgentServiceStatus,
+  startAgentService,
+  stopAgentService,
+  updateAgentNotification,
+} = await import("../src/lib/service-transport");
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -156,5 +161,21 @@ describe("lifecycle command wrappers", () => {
   it("stopAgentService calls stop_agent_service", async () => {
     await stopAgentService();
     expect(mockInvoke).toHaveBeenCalledWith("stop_agent_service");
+  });
+
+  it("updateAgentNotification calls update_agent_notification with title and text", async () => {
+    await updateAgentNotification("PiDroid agent", "My session");
+    expect(mockInvoke).toHaveBeenCalledWith("update_agent_notification", {
+      title: "PiDroid agent",
+      text: "My session",
+    });
+  });
+
+  it("updateAgentNotification passes through arbitrary title/text values", async () => {
+    await updateAgentNotification("Title", "New session");
+    expect(mockInvoke).toHaveBeenCalledWith("update_agent_notification", {
+      title: "Title",
+      text: "New session",
+    });
   });
 });

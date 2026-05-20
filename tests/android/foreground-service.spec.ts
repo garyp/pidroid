@@ -341,6 +341,66 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
     ).toBe(true);
   }, 90_000);
 
+  // ── Test 8 (Phase 6 Task 5e) ─────────────────────────────────────────────
+  // Notification reflects current session name after update_agent_notification
+  // is invoked via the JS test seam.
+  //
+  // Verification uses `adb shell dumpsys notification | grep -A 5 pidroid` to
+  // check the notification text visible to the OS notification manager.
+  //
+  // Note: dumpsys notification text format varies across API levels. We match
+  // a loose pattern that covers both "android.text=<value>" and raw dump lines.
+  it("notification text updates when update_agent_notification is called (5e)", async () => {
+    // Obtain the main WebView's CDP port (already set up in beforeAll).
+    const port = await waitFor(
+      0,
+      async () => {
+        try {
+          return await forwardWebViewCdp();
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: 10_000, pollMs: 300, label: "main WebView CDP (test 8)" },
+    );
+
+    // Call update_agent_notification via __TAURI_INTERNALS__.invoke in the main WebView.
+    const sessionLabel = "T5e-test-session";
+    await evaluateInTarget(
+      port,
+      "page",
+      `(async () => {
+        try {
+          await window.__TAURI_INTERNALS__.invoke(
+            'update_agent_notification',
+            { title: 'PiDroid agent', text: ${JSON.stringify(sessionLabel)} },
+          );
+          return 'ok';
+        } catch (e) {
+          return String(e);
+        }
+      })()`,
+    );
+
+    // Give the JNI → Kotlin notification refresh a moment to propagate.
+    await new Promise((r) => setTimeout(r, 1_500));
+
+    // Verify via dumpsys notification.
+    const dump = await adb("shell", "dumpsys", "notification", "--noredact");
+    const relevant = dump
+      .split("\n")
+      .filter((l) => l.toLowerCase().includes("pidroid"))
+      .join("\n");
+
+    console.log("[foreground-service.spec] notification dump (pidroid lines):\n", relevant);
+
+    expect(
+      dump.includes(sessionLabel),
+      `Expected notification dump to contain '${sessionLabel}'. ` +
+      `pidroid lines:\n${relevant}`,
+    ).toBe(true);
+  }, 60_000);
+
   // ── Test 7 (Phase 6 Task 5d) ─────────────────────────────────────────────
   // Reconnection: after MainActivity is destroyed and recreated, the UI
   // re-attaches to the still-running AgentService without restarting the worker.

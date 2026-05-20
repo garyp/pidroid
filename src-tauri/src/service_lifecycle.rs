@@ -125,6 +125,26 @@ pub fn agent_send(_app: AppHandle, msg: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Update the persistent foreground notification to show the current session name.
+///
+/// On Android: calls `AgentService.updateNotification(title, text)` via JNI.
+/// This refreshes the existing notification in-place (no sound/vibration) so
+/// the user can see which session is active while the app is backgrounded.
+///
+/// On non-Android: no-op (desktop has no foreground service).
+#[tauri::command]
+pub fn update_agent_notification(title: String, text: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        jni_update_notification(title, text)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (title, text);
+        Ok(())
+    }
+}
+
 /// Relay a Pi RPC message from the service WebView to the UI WebView.
 ///
 /// Called by the service WebView's agent bridge (agent-only-entry.ts invokes
@@ -212,5 +232,46 @@ fn jni_get_service_running() -> Result<bool, String> {
             .call_static_method(cls, "getAgentServiceRunning", "()Z", &[])
             .map_err(|e| e.to_string())?;
         result.z().map_err(|e| e.to_string())
+    })
+}
+
+/// Call `AgentService.updateNotification(title, text)` via JNI.
+///
+/// `AgentService.updateNotification` is a `@JvmStatic` companion method that
+/// looks up the live service instance and calls `refreshNotification(title, text)`.
+///
+/// Returns `Ok(())` silently if the JVM is not yet initialised (the service hasn't
+/// started yet, e.g. called during early app boot). The notification will be updated
+/// once the session name is known and the service is running.
+#[cfg(target_os = "android")]
+fn jni_update_notification(title: String, text: String) -> Result<(), String> {
+    // If the JVM isn't initialised yet (AgentService hasn't called getServiceInvokeKey
+    // yet), treat this as a no-op rather than an error. The notification will be
+    // refreshed when the next session_switched / session_info_changed fires.
+    {
+        let guard = crate::service_ipc::JVM_STORE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            return Ok(());
+        }
+    }
+    with_jvm(|env| {
+        let cls = env
+            .find_class("app/pidroid/AgentService")
+            .map_err(|e| e.to_string())?;
+        let j_title = env.new_string(&title).map_err(|e| e.to_string())?;
+        let j_text = env.new_string(&text).map_err(|e| e.to_string())?;
+        env.call_static_method(
+            cls,
+            "updateNotification",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[
+                jni::objects::JValue::Object(j_title.as_ref()),
+                jni::objects::JValue::Object(j_text.as_ref()),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     })
 }

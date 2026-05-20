@@ -79,6 +79,14 @@ object MainWebViewHolder {
     }
 
     /**
+     * Return the live AgentService instance, or null if the service is not running.
+     *
+     * Used by `AgentService.updateNotification` (companion method, called from Rust
+     * via JNI) to reach the live service without holding a direct reference in Rust.
+     */
+    fun getAgentServiceInstance(): AgentService? = agentService
+
+    /**
      * Store the application context so service lifecycle JNI calls can use it.
      * Called by MainActivity.onCreate(). applicationContext is a process singleton
      * and safe to hold beyond the Activity lifecycle.
