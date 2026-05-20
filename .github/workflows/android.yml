@@ -13,6 +13,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Free disk space
+        # ubuntu-latest runners have ~14 GB. The google_apis system image
+        # (~2 GB), WebView APK (332 MB), Rust target, and emulator together
+        # exhaust the runner. Remove large pre-installed items we don't use.
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+            "$AGENT_TOOLSDIRECTORY" /usr/local/.ghcup
+          sudo apt-get clean
+          docker system prune -af 2>/dev/null || true
+          df -h /
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
