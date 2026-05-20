@@ -227,6 +227,33 @@ export const config: WebdriverIO.Config = {
     while (Date.now() < deadline2) { /* busy wait */ }
   },
 
+  // Navigate back to the app after session creation.
+  // WebKitGTK's WebDriver automation session creation issues a navigation to
+  // about:blank as a W3C-spec preamble (§8.1 Create Session). The Tauri app
+  // initially loads http://tauri.localhost/ (the embedded dist/ served via
+  // Wry's custom-protocol bridge on Linux/WebKitGTK), but the session creation
+  // overwrites this with the blank page. Without this hook every selector finds
+  // nothing.
+  // Note: on macOS/iOS the scheme is tauri://localhost; on Linux/WebKitGTK it
+  // is http://tauri.localhost/ — use the latter since this suite only runs on
+  // Linux (see platform notes at the top of this file).
+  async before(): Promise<void> {
+    await browser.url('http://tauri.localhost/');
+    // Wait for body to be non-empty so subsequent assertions see real content.
+    // Use browser.execute (innerText) to match the same visibility semantics
+    // used by the test specs themselves.
+    await browser.waitUntil(
+      async () => {
+        const text = await browser.execute(() => document.body.innerText);
+        return String(text).length > 0;
+      },
+      {
+        timeout: 30_000,
+        timeoutMsg: 'App did not render (body still empty after 30s)',
+      },
+    );
+  },
+
   onComplete(): void {
     stopWebKitWebDriver();
     stopApp();
