@@ -32,6 +32,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 url = "2"
+# Used only on Android: JNI bindings for the AgentService IPC bridge.
+# jni is already a transitive dependency (via wry); we declare it directly
+# here so we can use it in service_ipc.rs without relying on re-export paths.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

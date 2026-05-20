@@ -107,6 +107,16 @@ class MainActivity : TauriActivity() {
         wv = webView
         // Inject the JavascriptInterface so JS can call notifyReady().
         webView.addJavascriptInterface(DeepLinkBridge(), "__deepLinkBridge")
+        // Register the main WebView globally so AgentService's TauriIpcBridge
+        // can inject the runCallback interceptor and route results back.
+        // Phase 6 Task 5c.
+        MainWebViewHolder.set(webView)
+        // Register the ServiceIpcResultBridge so the main WebView's JS can
+        // deliver IPC results back to AgentService.
+        webView.addJavascriptInterface(
+            MainWebViewHolder.ServiceIpcResultBridge(),
+            "__pidroidServiceIpcBridge",
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
