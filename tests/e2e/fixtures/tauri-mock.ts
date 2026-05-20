@@ -174,6 +174,20 @@ export const tauriMockInitScript = `
       case "get_current_deep_link":
         // No cold-start deep link in tests — return null.
         return null;
+      // ── Phase 6 Task 5d: AgentService commands ─────────────────────────────
+      // On desktop and in E2E tests there is no foreground AgentService, so
+      // get_agent_service_status always reports not-running. start_agent_service,
+      // stop_agent_service, and update_agent_notification are no-ops. agent_send /
+      // agent_recv are never called because the in-process Worker path is taken.
+      case "get_agent_service_status":
+        return { running: false, agent_ready: false };
+      case "start_agent_service":
+      case "stop_agent_service":
+      case "update_agent_notification":
+        return null;
+      case "agent_send":
+      case "agent_recv":
+        throw new Error("[tauri-mock] agent_send/agent_recv called in E2E test — service mode should not be active");
       case "oauth_token_refresh":
         // Default: return a canned refresh response so tests that don't
         // override this command still succeed. Individual tests override via
