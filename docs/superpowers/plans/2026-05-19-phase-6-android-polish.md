@@ -303,7 +303,18 @@ Address whatever Task 1 surfaced. Task 1 baseline: worker boot 4078ms (MISS — 
 
 ## Task 9: Final verification + phases-overview update
 
-> **STATUS: PENDING** — explicit blocker for marking Phase 6 done.
+> **STATUS: SHIPPED** — commit `e38e3b05b903b3f28bd4674a93b2b48c80c4f710` — 2026-05-20
+
+All suites green on HEAD `e38e3b05`:
+
+| Suite | Result | Duration |
+|---|---|---|
+| `tsc --noEmit` | pass | ~2s |
+| `vitest run` (unit) | 733 passed / 52 files | 2.55s |
+| `playwright test` (E2E) | 43 passed | 46.4s |
+| `cargo check` | pass | 0.48s |
+| `cargo test` | 33 passed | 2.95s |
+| `npm run test:android` | 36 passed / 1 skipped / 8 files | 491s |
 
 `npx tsc --noEmit && npx vitest run && npm run test:e2e && npm run test:android && cargo test --manifest-path src-tauri/Cargo.toml`. All green.
 
