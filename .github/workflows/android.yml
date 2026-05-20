@@ -99,21 +99,27 @@ jobs:
           # Fail on error; no pipefail (dash doesn't support it).
           set -eu
 
-          echo "=== Installing WebView 138 via adb root + system-image replacement ==="
+          echo "=== Installing WebView 138 via bind-mount (bypasses overlayfs space limit) ==="
           # Strategy: `adb install -r` fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE
-          # because the API 36 default system image's com.android.webview is signed
-          # with a different platform test key than the AOSP prebuilt APK.
+          # because the system image's com.android.webview is signed with a different
+          # platform test key than the AOSP prebuilt APK.
           #
-          # The AOSP "default" emulator image supports `adb root` + `adb
-          # disable-verity` (reboot) + `adb remount`, letting us overwrite the system
-          # APK directly, bypassing all package-manager signature checks.
+          # Writing directly to the overlayfs-mounted /product (after disable-verity +
+          # remount) fails with "No space left on device": the overlayfs scratch on the
+          # super partition is only ~100 MB, smaller than the 332 MB prebuilt.
+          #
+          # Fix: push the APK to /data/local/tmp (no overlayfs, ample space), then
+          # bind-mount it over the system WebView path. Restart the framework with
+          # `adb shell stop && adb shell start` (no reboot; bind-mount persists in the
+          # kernel mount namespace through the cycle) so the package manager rescans.
           #
           # Steps:
           #   1. Root + disable dm-verity (reboot required to take effect).
-          #   2. Re-root + remount /system read-write.
-          #   3. Overwrite the existing WebView APK on /system.
-          #   4. Reboot so the package manager rescans /system.
-          #   5. Verify version 138.x is active.
+          #   2. Re-root + remount (needed to make the system WebView path bind-mountable).
+          #   3. Push the APK to /data/local/tmp (data partition, no overlayfs).
+          #   4. Bind-mount /data/local/tmp/webview.apk over the system WebView path.
+          #   5. `adb shell stop && adb shell start` → PM rescans → WebView 138 active.
+          #   6. Verify version 138.x is active.
 
           # ---- wait_for_boot: poll sys.boot_completed (max 180s) ----
           wait_for_boot() {
@@ -130,6 +136,20 @@ jobs:
             echo "Device booted after $label (waited ~$((i*2))s)"
           }
 
+          # ---- wait_for_framework: poll init.svc.zygote after `stop/start` (max 60s) ----
+          wait_for_framework() {
+            i=0
+            until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
+              i=$((i+1))
+              if [ "$i" -ge 30 ]; then
+                echo "ERROR: framework did not restart after stop/start"
+                exit 1
+              fi
+              sleep 2
+            done
+            echo "Framework restarted (waited ~$((i*2))s)"
+          }
+
           adb root
           adb wait-for-device
 
@@ -139,21 +159,32 @@ jobs:
           adb wait-for-device
           wait_for_boot "disable-verity reboot"
 
-          echo "--- Re-rooting and remounting /system ---"
+          echo "--- Re-rooting and remounting ---"
           adb root
           adb wait-for-device
           adb remount
 
-          echo "--- Pushing WebView 138 APK ---"
+          echo "--- Querying system WebView APK path ---"
           WEBVIEW_PATH=$(adb shell pm path com.android.webview | sed 's/^package://' | tr -d '\r')
-          echo "Existing WebView APK path: $WEBVIEW_PATH"
-          adb push /tmp/webview-138.apk "$WEBVIEW_PATH"
-          adb shell chmod 644 "$WEBVIEW_PATH"
+          echo "System WebView APK path: $WEBVIEW_PATH"
+          if [ -z "$WEBVIEW_PATH" ]; then
+            echo "ERROR: could not determine system WebView path via pm path com.android.webview"
+            exit 1
+          fi
 
-          echo "--- Rebooting so package manager rescans /system ---"
-          adb reboot
-          adb wait-for-device
-          wait_for_boot "WebView replacement reboot"
+          echo "--- Pushing WebView 138 APK to /data/local/tmp (data partition, no overlayfs) ---"
+          adb push /tmp/webview-138.apk /data/local/tmp/webview-138.apk
+          adb shell chmod 644 /data/local/tmp/webview-138.apk
+
+          echo "--- Bind-mounting /data/local/tmp/webview-138.apk over $WEBVIEW_PATH ---"
+          adb shell mount --bind /data/local/tmp/webview-138.apk "$WEBVIEW_PATH"
+
+          echo "--- Restarting Android framework (stop + start, no reboot; bind-mount persists) ---"
+          adb shell stop
+          # Give services a moment to stop before polling for restart.
+          sleep 5
+          adb shell start
+          wait_for_framework
 
           echo "--- Verifying WebView version ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
@@ -169,27 +200,31 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # Use the google_apis (userdebug) target.
+          # Use the AOSP "default" (eng) target with a bind-mount WebView install.
           #
           # Background: all system images bundle WebView 134 as the stub.
           # Chromium 137+ is required for JSPI (WebAssembly.Suspending).
           #
-          # The "default" (AOSP/eng) target places WebView at
+          # Space problem: the "default" target places WebView at
           # /product/app/webview/webview.apk. After adb root + disable-verity +
-          # remount, /product is overlayfs-backed with scratch space on the "super"
-          # partition. The AOSP prebuilt 138.0.7204.67 (x86_64) is ~332 MB and
-          # exhausts that scratch space, giving "No space left on device".
+          # remount, /product is overlayfs-backed. The scratch space for the overlayfs
+          # upper layer is allocated on the super partition (the fiemap/Binder path to
+          # allocate scratch on /data fails on emulators). The super partition free
+          # space is only ~100 MB — too small for the 332 MB WebView 138 prebuilt.
           #
-          # The google_apis (userdebug) target also supports adb root /
-          # disable-verity / remount but places WebView under /system (where the
-          # partition is larger and there is more free space for overlayfs). The
-          # install flow is identical; only the target and WebView path differ.
+          # Fix: push the APK to /data/local/tmp (the data partition, which is
+          # writable without overlayfs and has ample free space), then bind-mount it
+          # over the system WebView path. Use `adb shell stop && adb shell start`
+          # to restart the Android framework in-place (no full reboot needed) so the
+          # package manager rescans the WebView path from the bind-mount. The
+          # bind-mount survives the `stop/start` cycle because it is in the kernel
+          # mount namespace, which only resets on a hardware reboot.
           #
           # `-writable-system` is required so that `adb remount` can make /system
           # writable. Without it, remount fails with "Device must be bootloader
           # unlocked" on modern (verified-boot) emulator images.
           api-level: 36
-          target: google_apis
+          target: default
           arch: x86_64
           emulator-options: -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           # The script is a single-line call to the pre-written file because
