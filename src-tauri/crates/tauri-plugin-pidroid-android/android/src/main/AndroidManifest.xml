@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Manifest fragment for the tauri-plugin-pidroid-android local plugin.
+
+    This fragment is merged into the app manifest by the Android Gradle plugin.
+    It adds the permissions and components that PiDroid requires beyond the
+    Tauri-generated baseline.
+
+    Activity override:
+      The app manifest declares `<activity android:name=".MainActivity">` which
+      resolves to `app.pidroid.MainActivity`. This plugin ships that class in its
+      android/src/main/java/app/pidroid/ source set so it is compiled into the
+      app. No tools:replace is needed on the <activity> element — the class name
+      already matches the app manifest's declaration.
+
+    Permissions:
+      FOREGROUND_SERVICE            — required to call startForegroundService() on API 26+
+      FOREGROUND_SERVICE_DATA_SYNC  — required for foregroundServiceType="dataSync" on API 34+
+      SYSTEM_ALERT_WINDOW           — required for TYPE_APPLICATION_OVERLAY in AgentService
+                                      (special permission; user must grant manually)
+-->
+<manifest
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Required to call startForegroundService() on API 26+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+    <!-- Required for foregroundServiceType="dataSync" on API 34+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!--
+        Required for WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY in AgentService.
+        This is a "special permission" (AppOpsManager.OP_SYSTEM_ALERT_WINDOW) that cannot
+        be auto-granted. The user must grant it manually:
+          Settings → Apps → PiDroid → Display over other apps → Allow
+        Or via adb for development:
+          adb shell appops set app.pidroid SYSTEM_ALERT_WINDOW allow
+        AgentService.createHiddenWebView() guards against missing permission at runtime
+        and skips WebView creation (with a logcat warning) rather than crashing.
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application>
+        <!--
+            AgentService — foreground service that hosts the Pi agent worker so it
+            survives the user backgrounding the app.
+
+            android:foregroundServiceType="dataSync":
+              Covers ongoing background computation (LLM streaming + tool execution).
+              Does NOT require a user-visible permission prompt on any Android version.
+              "specialUse" would require Play Store justification; dataSync does not.
+
+            android:exported="false": no other app should start our service.
+            android:stopWithTask="false": service keeps running when the user swipes
+              the app away from recents (we want this — the agent should survive).
+        -->
+        <service
+            android:name="app.pidroid.AgentService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"
+            android:stopWithTask="false" />
+    </application>
+
+</manifest>

@@ -54,6 +54,7 @@ pub fn run() {
     let salt_path = ensure_vault_salt_path();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_pidroid_android::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
