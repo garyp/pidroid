@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Full AndroidManifest.xml for app.pidroid.
+
+    This file is the SOURCE OF TRUTH for the Android manifest. It lives in
+    src-tauri/android/ and is rsynced into src-tauri/gen/android/ before each
+    Android build by scripts/sync-android-sources.sh (invoked via the
+    pre-android:* npm hooks).
+
+    It merges the Tauri-generated baseline manifest (deep-link intent-filter,
+    INTERNET permission, FileProvider, activity declaration) with the PiDroid
+    additions (foreground service permissions, AgentService declaration).
+
+    After `tauri android init` regenerates gen/android/app/src/main/AndroidManifest.xml,
+    the sync script overwrites it with this file.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Required to call startForegroundService() on API 26+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+    <!-- Required for foregroundServiceType="dataSync" on API 34+ -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!--
+        Required for WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY in AgentService.
+        This is a "special permission" (AppOpsManager.OP_SYSTEM_ALERT_WINDOW) that cannot
+        be auto-granted. The user must grant it manually:
+          Settings → Apps → PiDroid → Display over other apps → Allow
+        Or via adb for development:
+          adb shell appops set app.pidroid SYSTEM_ALERT_WINDOW allow
+        AgentService.createHiddenWebView() guards against missing permission at runtime
+        and skips WebView creation (with a logcat warning) rather than crashing.
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- AndroidTV support -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.pidroid"
+        android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:launchMode="singleTask"
+            android:label="@string/main_activity_title"
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <!-- AndroidTV support -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+            <intent-filter >
+                <action android:name="android.intent.action.VIEW" />
+                <!-- ChromeOS ARC++ uses a different action for deep links -->
+                <action android:name="org.chromium.arc.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pidroid" />
+            </intent-filter>
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+        </activity>
+
+        <provider
+          android:name="androidx.core.content.FileProvider"
+          android:authorities="${applicationId}.fileprovider"
+          android:exported="false"
+          android:grantUriPermissions="true">
+          <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+        </provider>
+
+        <!--
+            AgentService — foreground service that hosts the Pi agent worker so it
+            survives the user backgrounding the app.
+
+            android:foregroundServiceType="dataSync":
+              Covers ongoing background computation (LLM streaming + tool execution).
+              Does NOT require a user-visible permission prompt on any Android version.
+              "specialUse" would require Play Store justification; dataSync does not.
+
+            android:exported="false": no other app should start our service.
+            android:stopWithTask="false": service keeps running when the user swipes
+              the app away from recents (we want this — the agent should survive).
+        -->
+        <service
+            android:name="app.pidroid.AgentService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"
+            android:stopWithTask="false" />
+    </application>
+
+</manifest>

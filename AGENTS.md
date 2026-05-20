@@ -15,7 +15,7 @@ PiDroid is a native mobile (Android-first) UI for the [Pi AI coding agent](https
 - `npm run test:android` — builds + installs debug APK on an already-running emulator, then runs `tests/android/**/*.spec.ts` against it
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
-- `npm run android:dev` / `android:build` — Android; pre-scripts fetch WASM only (no sync step needed since the plugin handles Kotlin/manifest). `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset.
+- `npm run android:dev` / `android:build` — Android; pre-scripts fetch WASM then run `android:sync-sources` (rsyncs `src-tauri/android/` → `src-tauri/gen/android/`). `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset.
 - `npm run build` — `tsc --noEmit && vite build` (type-checks only; no `.js` files emitted)
 - `cargo test` / `cargo check` — from `src-tauri/`
 
@@ -36,13 +36,20 @@ Both Playwright (`playwright.config.ts`) and the Android vitest global setup (`t
 
 **`llm_set_active_provider` must run on the main thread** (workers have no Tauri IPC for one-shot setup) — it's invoked from `App.tsx` after credential migration.
 
-**Android custom sources:** The custom Android code is split between two places.
+**Android custom sources (shadow-dir pattern):** All custom Android files live in `src-tauri/android/`, mirroring the layout of `src-tauri/gen/android/`. Before every Android build, `scripts/sync-android-sources.sh` rsyncs that tree into `src-tauri/gen/android/` (invoked via the `pre-android:dev`, `pre-android:build`, and `pretest:android:build` npm hooks). The entire `src-tauri/gen/` directory is gitignored. Edit only in `src-tauri/android/` — never in `gen/`.
 
-*Manifest fragment + resources*: Permissions (FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC, SYSTEM_ALERT_WINDOW) and the AgentService `<service>` declaration live in the local Tauri plugin at `src-tauri/crates/tauri-plugin-pidroid-android/android/src/main/AndroidManifest.xml`. The plugin is registered in `src-tauri/Cargo.toml` (path dep) and in `src-tauri/src/lib.rs` (`.plugin(tauri_plugin_pidroid_android::init())`). Tauri's Gradle plugin merges the plugin's library module into the app at build time — no manual sync step is needed.
+The shadow tree currently contains:
+- `app/src/main/AndroidManifest.xml` — full merged manifest (INTERNET + foreground-service permissions + deep-link intent-filter + AgentService declaration)
+- `app/src/main/java/app/pidroid/MainActivity.kt` — tao#1217 deep-link bypass
+- `app/src/main/java/app/pidroid/AgentService.kt` — foreground service (Tasks 5a–5e)
+- `app/src/main/java/app/pidroid/MainWebViewHolder.kt` — main WebView ref + service IPC routing
+- `app/src/main/res/drawable/ic_agent_notification.xml` — notification icon
 
-*Kotlin classes*: `MainActivity.kt`, `AgentService.kt`, and `MainWebViewHolder.kt` live in `src-tauri/gen/android/app/src/main/java/app/pidroid/` alongside the Tauri-generated sources. These files reference `TauriActivity`, `Rust`, and `WryActivity` — classes that Tauri's build system **code-generates** into `src-tauri/gen/android/app/src/main/java/app/pidroid/generated/` under `package app.pidroid` (the app module). They are NOT part of the upstream `tauri-android` Gradle library (which only ships `app.tauri.*`). Because the generated classes are in the app module, a plugin library module cannot depend on them without creating a circular Gradle dependency (app → plugin → app). Moving `MainActivity.kt` et al. into the plugin was explored and correctly rejected: the plugin library would have to depend on `app.pidroid.TauriActivity`, which is in the app module, and the app module already depends on the plugin. This is a structural constraint of Tauri's Android codegen, not a design choice. `tauri android init` does NOT overwrite these files (it only regenerates the `generated/` subdirectory). They are tracked in git via specific `.gitignore` exceptions. `ic_agent_notification.xml` lives in `src-tauri/gen/android/app/src/main/res/drawable/` and is similarly tracked.
+After `tauri android init` regenerates `gen/android/` from scratch, run `npm run android:sync-sources` (or trigger any `pre-android:*` hook) to restore the custom files before building.
 
-Do NOT edit anything under `src-tauri/gen/` except the tracked files listed above. Never edit auto-generated files in `generated/` — those are regenerated on every `tauri android init`.
+Why not a Tauri plugin: Tauri's codegen stamps `TauriActivity`, `WryActivity`, and `Rust` into the app module under `package app.pidroid`. A library module (plugin) that referenced `TauriActivity` would depend on the app module, and the app module already depends on the plugin — a circular Gradle dependency. This is a structural constraint of Tauri's Android codegen. The shadow-dir pattern avoids this cleanly: all custom files compile as part of the app module alongside the generated sources.
+
+Do NOT edit anything under `src-tauri/gen/` directly — those are either auto-generated or overwritten by the sync script.
 
 **Foreground Service for background sessions (Phase 6 Tasks 5a–5d, complete).** `AgentService.kt` is a foreground Android Service that hosts the Pi agent worker in a hidden 1×1 WebView (Task 5b) so it survives the user backgrounding the app. The service is started by `MainActivity.onCreate()` and kept alive by the persistent notification (do not attempt to hide it). The Tauri IPC bridge (Task 5c, revised) routes service WebView IPC calls via **direct Rust dispatch**: `TauriIpcBridge.invoke()` calls the JNI function `serviceInvoke(callId, cmd, argsJson)` (implemented in `src-tauri/src/service_ipc.rs`), which dispatches via `webview.on_message(InvokeRequest)` on the "main" Wry WebView — no round-trip through the main Activity WebView's JS context. Results come back via `AgentService.onDirectIpcResult` (static JVM method) → `MainWebViewHolder.onServiceIpcResult` → `evaluateJavascript("window.__tauriServiceCallback(...)")`. This path requires only `SERVICE_APP_HANDLE` (set at Tauri startup) and `JVM_STORE` (captured at first JNI call) — both process-lifetime — so it survives main Activity destruction under memory pressure. The UI reconnects by polling `get_agent_service_status()` on mount (Task 5d).
 
