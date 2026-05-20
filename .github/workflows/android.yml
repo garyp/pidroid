@@ -87,6 +87,85 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
         run: npx tauri android init
 
+      # Write the WebView install + test script to a file BEFORE the emulator
+      # starts. The android-emulator-runner action executes each line of its
+      # `script:` parameter as a separate `sh -c "<line>"` invocation, so shell
+      # function definitions inside `script:` result in a syntax error. Putting
+      # the full script in a file avoids that limitation.
+      - name: Write WebView install script
+        run: |
+          cat > /tmp/install-webview-and-test.sh << 'SCRIPT_EOF'
+          #!/bin/sh
+          # Fail on error; no pipefail (dash doesn't support it).
+          set -eu
+
+          echo "=== Installing WebView 138 via adb root + system-image replacement ==="
+          # Strategy: `adb install -r` fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE
+          # because the API 36 default system image's com.android.webview is signed
+          # with a different platform test key than the AOSP prebuilt APK.
+          #
+          # The AOSP "default" emulator image supports `adb root` + `adb
+          # disable-verity` (reboot) + `adb remount`, letting us overwrite the system
+          # APK directly, bypassing all package-manager signature checks.
+          #
+          # Steps:
+          #   1. Root + disable dm-verity (reboot required to take effect).
+          #   2. Re-root + remount /system read-write.
+          #   3. Overwrite the existing WebView APK on /system.
+          #   4. Reboot so the package manager rescans /system.
+          #   5. Verify version 138.x is active.
+
+          # ---- wait_for_boot: poll sys.boot_completed (max 180s) ----
+          wait_for_boot() {
+            label="$1"
+            i=0
+            until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
+              i=$((i+1))
+              if [ "$i" -ge 90 ]; then
+                echo "ERROR: device did not finish booting after $label"
+                exit 1
+              fi
+              sleep 2
+            done
+            echo "Device booted after $label (waited ~$((i*2))s)"
+          }
+
+          adb root
+          adb wait-for-device
+
+          echo "--- Disabling dm-verity (reboot required) ---"
+          adb disable-verity || true
+          adb reboot
+          adb wait-for-device
+          wait_for_boot "disable-verity reboot"
+
+          echo "--- Re-rooting and remounting /system ---"
+          adb root
+          adb wait-for-device
+          adb remount
+
+          echo "--- Pushing WebView 138 APK ---"
+          WEBVIEW_PATH=$(adb shell pm path com.android.webview | sed 's/^package://' | tr -d '\r')
+          echo "Existing WebView APK path: $WEBVIEW_PATH"
+          adb push /tmp/webview-138.apk "$WEBVIEW_PATH"
+          adb shell chmod 644 "$WEBVIEW_PATH"
+
+          echo "--- Rebooting so package manager rescans /system ---"
+          adb reboot
+          adb wait-for-device
+          wait_for_boot "WebView replacement reboot"
+
+          echo "--- Verifying WebView version ---"
+          ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
+          echo "$ACTIVE"
+          echo "$ACTIVE" | grep -q "138\." \
+            || { echo "ERROR: WebView 138 not active after install"; exit 1; }
+
+          echo "=== Running bash smoke tests ==="
+          npm run test:android:bash
+          SCRIPT_EOF
+          chmod +x /tmp/install-webview-and-test.sh
+
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -98,100 +177,22 @@ jobs:
           # signed-in Google account — but CI has no such account, so it stays at
           # 134. Chromium 137+ is required for JSPI (WebAssembly.Suspending).
           #
-          # The "default" AOSP target uses com.android.webview. AOSP publishes a
-          # prebuilt 138.0.7204.67 for x86_64 in the chromium-webview repo
-          # (branch android16-qpr2-release). However, the system image's
-          # com.android.webview and the prebuilt APK are signed with *different*
-          # platform test keys, so `adb install -r` fails with
-          # INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+          # The "default" AOSP target uses com.android.webview (AOSP platform key).
+          # AOSP publishes a prebuilt 138.0.7204.67 for x86_64 in the
+          # chromium-webview repo (branch android16-qpr2-release). The system image
+          # APK and prebuilt are signed with *different* keys, so `adb install -r`
+          # fails. Fix: adb root + disable-verity + remount + direct push.
           #
-          # Fix: the "default" AOSP emulator image allows `adb root` + `adb
-          # remount`. We overwrite the /system APK directly (no signature check
-          # for a push), then reboot so the package manager rescans /system.
-          #
-          # The app has no Play Services dependencies — it uses Tauri + OPFS +
-          # Stronghold, all of which work identically on the default image.
+          # `-writable-system` is required so that `adb remount` can make /system
+          # writable. Without it, remount fails with "Device must be bootloader
+          # unlocked" on modern (verified-boot) emulator images.
           api-level: 36
           target: default
           arch: x86_64
-          # `-writable-system` is required so that `adb remount` can make /system
-          # writable. Without it, remount fails with "Device must be bootloader
-          # unlocked" on modern (verified-boot) emulator images. The remaining
-          # flags match the emulator-runner defaults.
           emulator-options: -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          # Install WebView 138 before running the test suite so JSPI is available.
-          script: |
-            # emulator-runner runs this via dash (sh), which doesn't support
-            # `pipefail`. Stick to `-eu` and check pipe exit codes inline.
-            set -eu
-
-            echo "=== Installing WebView 138 via adb root + system-image replacement ==="
-            # `adb install -r` fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE because
-            # the API 36 default system image's com.android.webview is signed with a
-            # different platform test key than the AOSP android16-qpr2-release prebuilt.
-            #
-            # The AOSP "default" (non-playstore) emulator image supports `adb root` +
-            # `adb disable-verity` + `adb remount`, which lets us overwrite the system
-            # APK directly, bypassing all package-manager signature checks. Steps:
-            #   1. Gain root access (emulator restarts adbd as root).
-            #   2. Disable dm-verity and reboot (verity blocks any /system
-            #      modification even with -writable-system).
-            #   3. Re-root and remount /system read-write.
-            #   4. Discover the existing WebView APK path via `pm path`.
-            #   5. Push the new APK over it and fix permissions.
-            #   6. Reboot so the package manager re-scans /system.
-            #   7. Verify the active provider version is 138.x.
-
-            wait_for_boot() {
-              local label="$1"
-              local i=0
-              until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
-                i=$((i+1))
-                if [ "$i" -ge 90 ]; then
-                  echo "ERROR: device did not finish booting after $label"
-                  exit 1
-                fi
-                sleep 2
-              done
-              echo "Device booted after $label (waited ~$((i*2))s)"
-            }
-
-            adb root
-            adb wait-for-device
-
-            # Disable dm-verity so the modified /system partition still mounts.
-            # Required on Android 10+ even with -writable-system. A reboot is
-            # required to actually take effect.
-            adb disable-verity
-            adb reboot
-            adb wait-for-device
-            wait_for_boot "disable-verity reboot"
-
-            # Re-root (adbd resets on reboot) and remount /system read-write.
-            adb root
-            adb wait-for-device
-            adb remount
-
-            # Find the on-device path of the existing WebView APK.
-            WEBVIEW_PATH=$(adb shell pm path com.android.webview | sed 's/^package://' | tr -d '\r')
-            echo "Existing WebView APK path: $WEBVIEW_PATH"
-
-            # Push the 138 APK over the system slot and restore permissions.
-            adb push /tmp/webview-138.apk "$WEBVIEW_PATH"
-            adb shell chmod 644 "$WEBVIEW_PATH"
-
-            # Reboot so the package manager rescans /system and picks up the new APK.
-            adb reboot
-            adb wait-for-device
-            wait_for_boot "WebView replacement reboot"
-
-            # Confirm the active provider and version before running tests.
-            ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
-            echo "$ACTIVE"
-            echo "$ACTIVE" | grep -q "138\." \
-              || { echo "ERROR: WebView 138 not active after install"; exit 1; }
-
-            echo "=== Running bash smoke tests ==="
-            npm run test:android:bash
+          # The script is a single-line call to the pre-written file because
+          # android-emulator-runner executes each `script:` line as a separate
+          # `sh -c` invocation (shell functions defined inline cause syntax errors).
+          script: sh /tmp/install-webview-and-test.sh
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
