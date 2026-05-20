@@ -227,29 +227,47 @@ export const config: WebdriverIO.Config = {
     while (Date.now() < deadline2) { /* busy wait */ }
   },
 
-  // Navigate back to the app after session creation.
-  // WebKitGTK's WebDriver automation session creation issues a navigation to
-  // about:blank as a W3C-spec preamble (§8.1 Create Session). The Tauri app
-  // initially loads http://tauri.localhost/ (the embedded dist/ served via
-  // Wry's custom-protocol bridge on Linux/WebKitGTK), but the session creation
-  // overwrites this with the blank page. Without this hook every selector finds
-  // nothing.
+  // Navigate to the app after WebDriver session creation.
+  // WebKitGTK's WebDriver session creation issues a navigation to about:blank
+  // as a W3C-spec preamble (§8.1 Create Session). The Tauri app initially
+  // loads http://tauri.localhost/ but the session creation overwrites this with
+  // the blank page. Without this hook every selector finds nothing.
+  //
+  // Fix B: wait for the React .status element (rendered by App.tsx immediately
+  // when React mounts, before the worker finishes booting) rather than
+  // body.innerText > 0. The body can be non-empty with native WebKit loading
+  // indicators before React runs, causing a false positive that leaves the
+  // subsequent 15s Step 2 window too short.
+  //
   // Note: on macOS/iOS the scheme is tauri://localhost; on Linux/WebKitGTK it
   // is http://tauri.localhost/ — use the latter since this suite only runs on
   // Linux (see platform notes at the top of this file).
   async before(): Promise<void> {
     await browser.url('http://tauri.localhost/');
-    // Wait for body to be non-empty so subsequent assertions see real content.
-    // Use browser.execute (innerText) to match the same visibility semantics
-    // used by the test specs themselves.
+    // Wait for React to mount by targeting the .status element that App.tsx
+    // renders unconditionally while client===null. 90s matches
+    // WORKER_BOOT_TIMEOUT — the headless container is slower than the emulator.
     await browser.waitUntil(
       async () => {
-        const text = await browser.execute(() => document.body.innerText);
-        return String(text).length > 0;
+        try {
+          const statusExists = await $(".status").isExisting();
+          if (statusExists) return true;
+        } catch {
+          // Element query can throw before the page is ready — retry.
+        }
+        try {
+          // .status disappears once the worker boots and setClient() is called;
+          // in that case the Chat tab renders instead.
+          const chatTabExists = await $("button.tab=Chat").isExisting();
+          return chatTabExists;
+        } catch {
+          return false;
+        }
       },
       {
-        timeout: 30_000,
-        timeoutMsg: 'App did not render (body still empty after 30s)',
+        timeout: 90_000,
+        timeoutMsg: "React did not mount: neither .status nor Chat tab appeared within 90s",
+        interval: 500,
       },
     );
   },

@@ -59,42 +59,34 @@ describe("PiDroid happy path", function () {
   // to avoid the test being killed mid-wait.
   this.timeout(120_000);
 
+  // ── Per-test navigation ───────────────────────────────────────────────────
+  //
+  // Fix C: navigate to the app URL before every test so each test starts from
+  // a known page URL, regardless of any navigation the previous test may have
+  // triggered. We do NOT wait for React to boot here — that wait happens in
+  // the first test (which has the longest timeout). For tests 2–5 the app is
+  // already booted and the navigation is nearly instant.
+  //
+  // We use `browser.url` only (no extra waitUntil) to keep the hook fast.
+  // The individual tests are responsible for waiting on the elements they need.
+  beforeEach(async function () {
+    await browser.url('http://tauri.localhost/');
+  });
+
   // ── Boot ──────────────────────────────────────────────────────────────────
 
   it("app launches and renders the four tabs", async function () {
-    // ── Step 1: confirm React mounted ──────────────────────────────────────
-    // The app renders a "Booting agent…" div immediately (before the worker
-    // is ready). If this times out, React itself failed to mount — the issue
-    // is in main.tsx / React hydration, not worker boot speed.
-    await browser.waitUntil(
-      async () => {
-        const bodyText = await browser.execute(() => document.body.innerText);
-        return String(bodyText).length > 0;
-      },
-      {
-        timeout: 10_000,
-        timeoutMsg: "Page body is empty after 10 s — React did not mount",
-        interval: 200,
-      },
-    );
-
-    // ── Step 2: confirm setClient was called (tabs or booting message visible)
-    // setClient(rpcClient) is called synchronously after new Worker() in
-    // App.tsx, before the worker finishes its init(). Tabs should appear within
-    // a few seconds at most (after the ~4 s tryStartService guard).
-    await browser.waitUntil(
-      async () => {
-        const bodyText = await browser.execute(() => document.body.innerText);
-        const text = String(bodyText);
-        // Either the tabs have appeared or we still see the loading message.
-        return text.includes("Chat") || text.includes("Booting agent");
-      },
-      {
-        timeout: 15_000,
-        timeoutMsg: "Neither tabs nor loading message appeared — setClient was not called",
-        interval: 300,
-      },
-    );
+    // ── Step 1+2: confirm React mounted and .status element is present ─────
+    // App.tsx renders <div className="status">Booting agent…</div> when
+    // client===null and the Chat tab once setClient() is called. Targeting the
+    // React DOM element directly avoids false positives from native WebKit
+    // loading indicators that can make body.innerText non-empty before React
+    // mounts. 90 s matches WORKER_BOOT_TIMEOUT — the headless container is
+    // slower than the emulator (no JIT, no AES-NI for Argon2 KDF).
+    await $(".status").waitForDisplayed({
+      timeout: 90_000,
+      timeoutMsg: "React .status element never rendered (worker boot stalled or React failed to mount?)",
+    });
 
     // Dump perf timings so we can see where time was spent even on success.
     await dumpPerfTimings("before tab assertion");
