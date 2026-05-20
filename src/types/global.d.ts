@@ -97,6 +97,46 @@ declare global {
        */
       ensureFreshToken: (providerId: string) => Promise<string>;
       /**
+       * Read the stored OAuth token set for a provider.
+       * Returns null if no access token is stored (user not signed in).
+       * Used by Android tests to assert Stronghold state after token exchange.
+       */
+      getStoredOAuthTokenSet: (providerId: string) => Promise<{
+        accessToken: string;
+        refreshToken: string | null;
+        expiresAt: number;
+      } | null>;
+      /**
+       * Start an OAuth authorization flow for the given provider (default: "google").
+       * Seeds the in-flight state map (as if the user clicked Sign In) and returns
+       * the state token from the authorize URL. Allows Android tests to synthesize
+       * an OAuth callback without opening the system browser.
+       * Throws if the provider's client ID env variable is not set.
+       */
+      startOAuthFlow: (providerId?: string) => Promise<string>;
+      /**
+       * Trigger an OAuth callback flow directly in the page's JS context, bypassing
+       * the `oauth_token_exchange` Tauri IPC call.
+       *
+       * Validates the CSRF `state` token via `consumeInFlightState`, stores the
+       * canned token data to Stronghold, and decodes the id_token for identity
+       * extraction. Used by Android emulator tests where `__TAURI_INTERNALS__.invoke`
+       * cannot be patched after page load (native Android bridge object).
+       *
+       * @param state - The state token returned by `startOAuthFlow`.
+       * @param cannedTokenJson - JSON string with shape
+       *   `{ access_token, refresh_token?, expires_in, token_type, id_token? }`.
+       * @param _providerId - Ignored (provider is derived from state). Reserved for
+       *   future multi-provider tests.
+       * @returns The provider id that was activated (e.g. "google").
+       * @throws if `state` is not in the in-flight map (CSRF mismatch).
+       */
+      triggerOAuthCallbackDirect: (
+        state: string,
+        cannedTokenJson: string,
+        _providerId?: string,
+      ) => Promise<string>;
+      /**
        * True if the app is running in service mode (agent worker is in AgentService
        * hidden WebView, communicating via Tauri IPC agent_send/agent_recv).
        * False if running in in-process worker mode (desktop or fallback).

@@ -5,6 +5,7 @@ import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
+import { removeCredentialInMemory, setCredentialInMemory } from "../lib/auth";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
@@ -772,6 +773,27 @@ export function createPiRpcServer(
         const result: SkillContentResult = { content: stripFrontmatter(raw) };
         skillContentCache.set(command.name, result);
         return ackResult(result);
+      }
+
+      // ── Test-seam-only credential helpers ──────────────────────────────────
+      // On Android, main-thread stronghold.save() blocks indefinitely while the
+      // worker holds the iota_stronghold snapshot RwLock. These commands route
+      // credential writes through the worker where Stronghold is fully usable.
+      // They are part of the protocol type union but never called in production
+      // because the test-seam helpers that send them are only wired up when
+      // PIDROID_TEST_SEAM=1.
+
+      case "test_set_credential": {
+        // Use the no-flush variant to avoid deadlocking with the
+        // StrongholdAuthStorageBackend.persistChain's pending save() calls.
+        await setCredentialInMemory(command.key, command.value);
+        return ackResult(undefined);
+      }
+
+      case "test_remove_credential": {
+        // Use the no-flush variant — same rationale as test_set_credential.
+        await removeCredentialInMemory(command.key);
+        return ackResult(undefined);
       }
     }
   }

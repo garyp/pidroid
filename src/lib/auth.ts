@@ -92,3 +92,40 @@ export async function listProviders(): Promise<string[]> {
   const { store } = await openStore();
   return readIndex(store);
 }
+
+/**
+ * Write a credential to the in-memory Stronghold store WITHOUT flushing to disk.
+ *
+ * Intended exclusively for the test seam (PIDROID_TEST_SEAM=1). Calling
+ * `stronghold.save()` while the agent worker is running can deadlock because
+ * the `StrongholdAuthStorageBackend.persistChain` may hold the iota_stronghold
+ * snapshot RwLock write, blocking any concurrent save(). Skipping the flush
+ * is safe for test purposes since all assertions within the same app session
+ * read from the same in-memory store.
+ *
+ * The credential is still readable via `getCredential` immediately after this call.
+ * It will NOT survive an app restart.
+ */
+export async function setCredentialInMemory(provider: string, value: string): Promise<void> {
+  const { store } = await openStore();
+  await store.insert(`credentials/${provider}`, encode(value));
+  const index = await readIndex(store);
+  if (!index.includes(provider)) {
+    index.push(provider);
+    await store.insert(INDEX_KEY, encode(JSON.stringify(index)));
+  }
+  // Intentionally NO stronghold.save() — see function docs above.
+}
+
+/**
+ * Remove a credential from the in-memory Stronghold store WITHOUT flushing to disk.
+ *
+ * Same rationale as `setCredentialInMemory`. Safe for test seam use only.
+ */
+export async function removeCredentialInMemory(provider: string): Promise<void> {
+  const { store } = await openStore();
+  await store.remove(`credentials/${provider}`);
+  const index = (await readIndex(store)).filter((p) => p !== provider);
+  await store.insert(INDEX_KEY, encode(JSON.stringify(index)));
+  // Intentionally NO stronghold.save() — see setCredentialInMemory docs.
+}
