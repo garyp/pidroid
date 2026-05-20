@@ -244,57 +244,98 @@ export async function withCdpSession<T>(
  * socket. The `/json/list` response lists both page targets. We must connect to
  * the MAIN app WebView (the one NOT serving from appassets.androidplatform.net)
  * so that `window.__pidroidTest` and the tab bar are accessible.
+ *
+ * Retries on ECONNREFUSED by re-running forwardWebViewCdp to obtain a fresh port
+ * mapping. WebView 148 on cold CI emulators can drop the forwarded port briefly
+ * after app boot. Backoff: 1s → 2s → 4s (3 retries, max 4 attempts total).
  */
 export async function evaluateInTarget(
   port: number,
   targetType: "page" | "worker",
   expression: string,
 ): Promise<unknown> {
-  const targets = await listCdpTargets(port);
-  let target: CdpTarget | undefined;
-  if (targetType === "page") {
-    // Prefer the main app WebView page (NOT the service WebView's agent-only.html).
-    // Both pages appear in the same /json/list when both WebViews are in the same process.
-    target =
-      targets.find(
-        (t) =>
-          t.type === "page" &&
-          !(t.url?.includes("appassets.androidplatform.net") ?? false),
-      ) ?? targets.find((t) => t.type === "page");
-  } else {
-    target = targets.find((t) => t.type === targetType);
-  }
-  if (!target) throw new Error(`No CDP target of type ${targetType}`);
-  return withCdpSession(target, async (call) => {
-    await call("Runtime.enable");
-    const r = (await call("Runtime.evaluate", {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    })) as {
-      result: { type: string; value?: unknown; description?: string };
-      exceptionDetails?: {
-        text?: string;
-        exception?: { description?: string; value?: unknown };
-      };
-    };
-    // A thrown promise rejection inside an awaitPromise:true eval surfaces
-    // as exceptionDetails — we want this to bubble up so tests fail loudly
-    // rather than silently asserting on `undefined`.
-    if (r.exceptionDetails) {
-      const desc =
-        r.exceptionDetails.exception?.description ??
-        (r.exceptionDetails.exception?.value as string | undefined) ??
-        r.exceptionDetails.text ??
-        "unknown CDP exception";
-      throw new Error(`evaluateInTarget exception: ${desc}`);
+  const MAX_ATTEMPTS = 4;
+  let currentPort = port;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      const targets = await listCdpTargets(currentPort);
+      let target: CdpTarget | undefined;
+      if (targetType === "page") {
+        // Prefer the main app WebView page (NOT the service WebView's agent-only.html).
+        // Both pages appear in the same /json/list when both WebViews are in the same process.
+        target =
+          targets.find(
+            (t) =>
+              t.type === "page" &&
+              !(t.url?.includes("appassets.androidplatform.net") ?? false),
+          ) ?? targets.find((t) => t.type === "page");
+      } else {
+        target = targets.find((t) => t.type === targetType);
+      }
+      if (!target) throw new Error(`No CDP target of type ${targetType}`);
+      return await withCdpSession(target, async (call) => {
+        await call("Runtime.enable");
+        const r = (await call("Runtime.evaluate", {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        })) as {
+          result: { type: string; value?: unknown; description?: string };
+          exceptionDetails?: {
+            text?: string;
+            exception?: { description?: string; value?: unknown };
+          };
+        };
+        // A thrown promise rejection inside an awaitPromise:true eval surfaces
+        // as exceptionDetails — we want this to bubble up so tests fail loudly
+        // rather than silently asserting on `undefined`.
+        if (r.exceptionDetails) {
+          const desc =
+            r.exceptionDetails.exception?.description ??
+            (r.exceptionDetails.exception?.value as string | undefined) ??
+            r.exceptionDetails.text ??
+            "unknown CDP exception";
+          throw new Error(`evaluateInTarget exception: ${desc}`);
+        }
+        if (r.result.type === "undefined") return undefined;
+        // Use `value` when present (including when it's null or false).
+        // Fall back to `description` only when `value` is absent (undefined).
+        // Note: `??` would convert null → description (wrong); use explicit check.
+        return "value" in r.result ? r.result.value : r.result.description;
+      });
+    } catch (err) {
+      lastError = err;
+      const isConnRefused =
+        err instanceof Error &&
+        (err.message.includes("ECONNREFUSED") || err.message.includes("connect ECONNREFUSED") || (err as NodeJS.ErrnoException).code === "ECONNREFUSED");
+
+      if (!isConnRefused || attempt === MAX_ATTEMPTS - 1) {
+        // Non-retryable error, or retries exhausted — fail immediately.
+        throw err;
+      }
+
+      const backoffMs = 1_000 * Math.pow(2, attempt); // 1s, 2s, 4s
+      console.warn(
+        `[evaluateInTarget] ECONNREFUSED on port ${currentPort} (attempt ${attempt + 1}/${MAX_ATTEMPTS}), ` +
+          `re-forwarding CDP and retrying in ${backoffMs}ms…`,
+      );
+      await new Promise((r) => setTimeout(r, backoffMs));
+
+      // Re-run forwardWebViewCdp to obtain a fresh port mapping.
+      try {
+        currentPort = await forwardWebViewCdp();
+      } catch (fwdErr) {
+        throw new Error(
+          `evaluateInTarget: CDP reconnect failed after ECONNREFUSED on port ${currentPort}: ${String(fwdErr)}`,
+        );
+      }
     }
-    if (r.result.type === "undefined") return undefined;
-    // Use `value` when present (including when it's null or false).
-    // Fall back to `description` only when `value` is absent (undefined).
-    // Note: `??` would convert null → description (wrong); use explicit check.
-    return "value" in r.result ? r.result.value : r.result.description;
-  });
+  }
+
+  // Should be unreachable, but TypeScript needs a definite return/throw.
+  throw lastError ?? new Error("evaluateInTarget: exhausted retries");
 }
 
 /** True touchscreen tap via adb (uses device-space coordinates). */
