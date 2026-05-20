@@ -109,77 +109,94 @@ jobs:
           echo "=== Pre-launch: patching system image with WebView 138 ==="
 
           SYSIMG_DIR="${ANDROID_HOME}/system-images/android-36/default/x86_64"
+          DISK_IMG="${SYSIMG_DIR}/system.img"
 
-          echo "--- System image directory contents ---"
-          ls "$SYSIMG_DIR/"
-
-          # The API 36 default image has system.img + vendor.img (no separate product.img).
-          # The /product filesystem is a subdirectory within system.img (at ./product/).
-          # The WebView APK lives at ./product/app/webview/webview.apk inside system.img.
-          TARGET_IMG="${SYSIMG_DIR}/system.img"
-          WEBVIEW_REL="product/app/webview/webview.apk"
-
-          if [ ! -f "$TARGET_IMG" ]; then
-            echo "ERROR: system.img not found at $TARGET_IMG"
+          if [ ! -f "$DISK_IMG" ]; then
+            echo "ERROR: system.img not found at $DISK_IMG"
+            ls "$SYSIMG_DIR/" || true
             exit 1
           fi
+          echo "system.img: $(du -sh "$DISK_IMG" | cut -f1)"
 
-          echo "system.img original: $(du -sh "$TARGET_IMG" | cut -f1), type: $(file -b "$TARGET_IMG" | cut -c1-60)"
+          # system.img is a GPT disk image containing multiple ext4 partitions.
+          # Map all partitions as /dev/mapper/loopNpM devices via kpartx.
+          echo "--- Mapping partitions ---"
+          KPARTX_OUT=$(sudo kpartx -av "$DISK_IMG")
+          echo "$KPARTX_OUT"
+          LOOP_BASE=$(echo "$KPARTX_OUT" | awk '{print $3}' | grep 'p[0-9]' | head -1 | sed 's/p[0-9]*$//')
+          echo "Loop base: $LOOP_BASE"
 
-          # Android system images are Android sparse images (simg).
-          # Convert to raw ext4 first so e2fsck/resize2fs/losetup can handle it.
-          RAW_IMG="/tmp/system_raw.img"
+          # Print partition labels for diagnostics.
+          for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
+            LABEL=$(sudo blkid -o value -s PARTLABEL "$P" 2>/dev/null || echo "")
+            FSTYPE=$(sudo blkid -o value -s TYPE "$P" 2>/dev/null || echo "")
+            echo "  $P LABEL='$LABEL' FSTYPE='$FSTYPE'"
+          done
 
-          if file "$TARGET_IMG" | grep -q "Android sparse image"; then
-            echo "--- Converting sparse image to raw ext4 ---"
-            simg2img "$TARGET_IMG" "$RAW_IMG"
-          else
-            echo "--- Image is already raw ext4, copying ---"
-            cp "$TARGET_IMG" "$RAW_IMG"
+          # Find product partition: prefer PARTLABEL=product, else scan for webview.apk.
+          PRODUCT_DEV=""
+          for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
+            LABEL=$(sudo blkid -o value -s PARTLABEL "$P" 2>/dev/null || echo "")
+            if echo "$LABEL" | grep -iq "^product$"; then
+              PRODUCT_DEV="$P"; break
+            fi
+          done
+          if [ -z "$PRODUCT_DEV" ]; then
+            for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
+              FSTYPE=$(sudo blkid -o value -s TYPE "$P" 2>/dev/null || echo "")
+              [ "$FSTYPE" = "ext4" ] || continue
+              MT=$(mktemp -d)
+              sudo mount -o ro "$P" "$MT" 2>/dev/null || { rmdir "$MT"; continue; }
+              if find "$MT" -name "webview.apk" -maxdepth 6 2>/dev/null | grep -q .; then
+                PRODUCT_DEV="$P"; sudo umount "$MT"; rmdir "$MT"; break
+              fi
+              sudo umount "$MT"; rmdir "$MT"
+            done
           fi
+          if [ -z "$PRODUCT_DEV" ]; then
+            echo "ERROR: product partition not found"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
+          fi
+          echo "Product partition: $PRODUCT_DEV ($(sudo blockdev --getsize64 "$PRODUCT_DEV") bytes)"
 
-          # Grow the raw image by 512 MB to make room for the larger APK.
-          EXTRA_MB=512
-          echo "--- Extending raw image by ${EXTRA_MB} MB ---"
-          dd if=/dev/zero bs=1M count=${EXTRA_MB} >> "$RAW_IMG"
-
-          echo "--- Running e2fsck on raw image ---"
-          # exit code 1 = corrected errors (acceptable); 2+ = fatal
-          sudo e2fsck -f -y "$RAW_IMG" || [ $? -le 1 ]
-
-          echo "--- Resizing ext4 filesystem to fill the new space ---"
-          sudo resize2fs "$RAW_IMG"
-
-          echo "--- Mounting raw image via loopback ---"
-          LOOP_DEV=$(sudo losetup -f --show "$RAW_IMG")
+          # Try to mount the product partition directly for in-place replacement.
+          # This only works if there is enough free space in the ext4 for the new APK.
           MNT=$(mktemp -d)
-          sudo mount -o rw "$LOOP_DEV" "$MNT"
+          sudo mount -o rw "$PRODUCT_DEV" "$MNT"
 
-          echo "--- Probing for WebView APK in the mounted image ---"
-          FULL_PATH="${MNT}/${WEBVIEW_REL}"
-          if [ ! -f "$FULL_PATH" ]; then
-            echo "Not found at ${WEBVIEW_REL}; searching..."
-            find "$MNT" -name "webview.apk" 2>/dev/null || echo "(no webview.apk found)"
-            sudo umount "$MNT"; sudo losetup -d "$LOOP_DEV"; rmdir "$MNT"
-            exit 1
+          WV_FILE=$(find "$MNT" -name "webview.apk" 2>/dev/null | head -1)
+          if [ -z "$WV_FILE" ]; then
+            echo "ERROR: webview.apk not found on product partition"
+            sudo umount "$MNT"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
           fi
-          echo "Found WebView APK at: $FULL_PATH ($(du -sh "$FULL_PATH" | cut -f1))"
 
-          echo "--- Replacing WebView APK inside the image ---"
-          sudo cp /tmp/webview-138.apk "$FULL_PATH"
-          sudo chmod 644 "$FULL_PATH"
+          OLD_SIZE=$(du -sh "$WV_FILE" | cut -f1)
+          FREE_KB=$(df -k "$MNT" | tail -1 | awk '{print $4}')
+          NEW_SIZE_KB=$(( 332 * 1024 ))   # 332 MB in KB
+          echo "WebView old: $OLD_SIZE, free on partition: ${FREE_KB} KB, needed: ${NEW_SIZE_KB} KB"
 
-          echo "--- Unmounting ---"
+          if [ "$FREE_KB" -lt "$NEW_SIZE_KB" ]; then
+            echo "Not enough free space for in-place replacement."
+            echo "Removing old APK to free its blocks first."
+            sudo rm -f "$WV_FILE"
+            FREE_KB=$(df -k "$MNT" | tail -1 | awk '{print $4}')
+            echo "Free after removal: ${FREE_KB} KB"
+            if [ "$FREE_KB" -lt "$NEW_SIZE_KB" ]; then
+              echo "ERROR: still not enough free space (${FREE_KB} KB < ${NEW_SIZE_KB} KB)"
+              sudo umount "$MNT"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
+            fi
+          fi
+
+          sudo cp /tmp/webview-138.apk "$WV_FILE"
+          sudo chmod 644 "$WV_FILE"
+          echo "Replaced WebView APK: $(du -sh "$WV_FILE" | cut -f1)"
+
           sudo umount "$MNT"
-          sudo losetup -d "$LOOP_DEV"
           rmdir "$MNT"
+          sudo kpartx -dv "$DISK_IMG" || true
+          # Detach the loopback device that kpartx created.
+          LOOP_DEV=$(sudo losetup -j "$DISK_IMG" | cut -d: -f1 | head -1)
+          [ -n "$LOOP_DEV" ] && sudo losetup -d "$LOOP_DEV" || true
 
-          # Replace the original system.img with our patched raw image.
-          # The emulator accepts both sparse and raw ext4 — raw is fine.
-          cp "$RAW_IMG" "$TARGET_IMG"
-          rm "$RAW_IMG"
-
-          echo "system.img after patch: $(du -sh "$TARGET_IMG" | cut -f1)"
           echo "=== system.img patched successfully ==="
           PATCH_EOF
           chmod +x /tmp/patch-product-image.sh
