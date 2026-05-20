@@ -98,12 +98,16 @@ jobs:
           # signed-in Google account — but CI has no such account, so it stays at
           # 134. Chromium 137+ is required for JSPI (WebAssembly.Suspending).
           #
-          # The "default" AOSP target uses com.android.webview (AOSP test key).
-          # AOSP publishes a prebuilt 138.0.7204.67 for x86_64 in
-          # android.googlesource.com/platform/external/chromium-webview
-          # (branch android16-qpr2-release). Both the system image and the
-          # prebuilt use the same AOSP test platform key, so `adb install -r`
-          # is accepted and `cmd webviewupdate` recognises the package as valid.
+          # The "default" AOSP target uses com.android.webview. AOSP publishes a
+          # prebuilt 138.0.7204.67 for x86_64 in the chromium-webview repo
+          # (branch android16-qpr2-release). However, the system image's
+          # com.android.webview and the prebuilt APK are signed with *different*
+          # platform test keys, so `adb install -r` fails with
+          # INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+          #
+          # Fix: the "default" AOSP emulator image allows `adb root` + `adb
+          # remount`. We overwrite the /system APK directly (no signature check
+          # for a push), then reboot so the package manager rescans /system.
           #
           # The app has no Play Services dependencies — it uses Tauri + OPFS +
           # Stronghold, all of which work identically on the default image.
@@ -116,19 +120,51 @@ jobs:
             # `pipefail`. Stick to `-eu` and check pipe exit codes inline.
             set -eu
 
-            echo "=== Installing WebView 138 ==="
-            # The system com.android.webview is signed with the API 36 default
-            # image's platform key; the AOSP android16-qpr2-release prebuilt is
-            # signed with a different platform key. `adb install -r` therefore
-            # fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+            echo "=== Installing WebView 138 via adb root + system-image replacement ==="
+            # `adb install -r` fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE because
+            # the API 36 default system image's com.android.webview is signed with a
+            # different platform test key than the AOSP android16-qpr2-release prebuilt.
             #
-            # Workaround: uninstall the user-level instance first (the system
-            # /system partition remains intact), then install the new APK as
-            # a user-level package. This avoids signature checking against the
-            # system slot.
-            adb shell pm uninstall --user 0 com.android.webview || true
-            adb install -r /tmp/webview-138.apk
-            adb shell cmd webviewupdate set-webview-implementation com.android.webview
+            # The AOSP "default" (non-playstore) emulator image supports `adb root` and
+            # `adb remount`, which lets us overwrite the system APK directly, bypassing
+            # all package-manager signature checks. Steps:
+            #   1. Gain root access (emulator restarts adbd as root).
+            #   2. Remount /system read-write.
+            #   3. Discover the existing WebView APK path via `pm path`.
+            #   4. Push the new APK over it and fix permissions.
+            #   5. Reboot so the package manager re-scans /system.
+            #   6. Wait for the device, then verify the active provider version.
+
+            adb root
+            adb wait-for-device
+
+            # `adb remount` makes /system (and /vendor) writable. On emulator it
+            # succeeds silently; any "already remounted" output is fine.
+            adb remount
+
+            # Find the on-device path of the existing WebView APK.
+            WEBVIEW_PATH=$(adb shell pm path com.android.webview | sed 's/^package://' | tr -d '\r')
+            echo "Existing WebView APK path: $WEBVIEW_PATH"
+
+            # Push the 138 APK over the system slot and restore permissions.
+            adb push /tmp/webview-138.apk "$WEBVIEW_PATH"
+            adb shell chmod 644 "$WEBVIEW_PATH"
+
+            # Reboot so the package manager rescans /system and picks up the new APK.
+            # (~25 s on the emulator — cheaper than the alternative.)
+            adb reboot
+            adb wait-for-device
+
+            # Wait for the system to fully boot (boot_completed property = 1).
+            BOOT_WAIT=0
+            until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
+              BOOT_WAIT=$((BOOT_WAIT+1))
+              if [ "$BOOT_WAIT" -ge 60 ]; then
+                echo "ERROR: device did not finish booting after reboot"; exit 1
+              fi
+              sleep 2
+            done
+            echo "Device booted (waited ~$((BOOT_WAIT*2))s)"
 
             # Confirm the active provider and version before running tests.
             ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
