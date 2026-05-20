@@ -46,9 +46,13 @@ interface IdTokenPayload {
  * `consumeInFlightState` scans all in-flight flows and returns the provider
  * id that matches the received state token.
  *
+ * @returns The registry id of the provider that was activated (e.g. "google").
+ *   The caller (App.tsx) should use this to invoke `llm_set_active_provider` on
+ *   the Rust side and `client.setActiveProvider()` on the worker side so that
+ *   inference requests immediately use the new provider's OAuth token.
  * @throws on any error (CSRF mismatch, network failure, unexpected response).
  */
-export async function handleOAuthCallback(callbackUri: string): Promise<void> {
+export async function handleOAuthCallback(callbackUri: string): Promise<string> {
   const url = new URL(callbackUri);
 
   // Fail fast on OAuth error responses (e.g. user denied, invalid_request).
@@ -118,6 +122,11 @@ export async function handleOAuthCallback(callbackUri: string): Promise<void> {
 
   if (email) await setCredential(keys.email, email);
   if (displayName) await setCredential(keys.displayName, displayName);
+
+  // Return the provider id so App.tsx can activate the provider on both the
+  // Rust side (llm_set_active_provider Tauri command) and the worker side
+  // (set_active_provider Pi RPC command) without having to re-derive it.
+  return providerId;
 }
 
 /**

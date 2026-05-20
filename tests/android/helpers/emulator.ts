@@ -361,6 +361,21 @@ export async function screenshot(toPath: string): Promise<void> {
   await writeFile(toPath, stdout as unknown as Buffer);
 }
 
+/**
+ * The log line emitted by src/agent/worker.ts at the end of a successful boot.
+ *
+ * Used as a readiness marker in specs that poll logcat.
+ * Kept as a constant so a future edit to the actual console.log in worker.ts
+ * surfaces here as a compile-time failure instead of silently breaking every
+ * logcat poll (see commit 15ce873 for the original race this guards against).
+ *
+ * IMPORTANT: if you change the log line in src/agent/worker.ts:417, update
+ * this constant too — otherwise all three callers in bash.spec.ts and
+ * foreground-service.spec.ts will silently time out.
+ */
+export const AGENT_WORKER_BOOT_MARKER =
+  "[pidroid] agent worker started (Phase 4a";
+
 /** Wait until `condition(port)` resolves truthy or until ms elapse. */
 export async function waitFor<T>(
   port: number,

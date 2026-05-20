@@ -40,6 +40,11 @@ async function waitForAgentReady(timeoutMs = 15_000, pollMs = 300): Promise<Agen
 
 export function App() {
   const [client, setClient] = useState<PiRpcClient | null>(null);
+  // clientRef mirrors client state so closures registered once (e.g. the
+  // deep-link handler) can always read the current client without being
+  // re-registered every time the client changes (which would re-subscribe
+  // the Tauri deep-link plugin listener unnecessarily).
+  const clientRef = useRef<PiRpcClient | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
   // Keep a ref to the service port so we can dispose it on cleanup.
   const servicePortRef = useRef<ServiceRpcPort | null>(null);
@@ -129,6 +134,7 @@ export function App() {
             window.__pidroidTest.serviceMode = true;
           }
 
+          clientRef.current = rpcClient;
           setClient(rpcClient);
           console.log("[pidroid] attached to AgentService via Tauri-IPC transport (5d)");
           return;
@@ -187,6 +193,7 @@ export function App() {
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
         window.__pidroidTest.serviceMode = false;
       }
+      clientRef.current = rpcClient;
       setClient(rpcClient);
     })();
 
@@ -210,8 +217,31 @@ export function App() {
         const { path } = parseDeepLinkUri(url);
         console.log("[pidroid] deep-link received:", url, { path });
         if (path === "oauth-callback") {
-          handleOAuthCallback(url).then(() => {
-            console.log("[pidroid] OAuth callback handled successfully");
+          handleOAuthCallback(url).then((providerId) => {
+            console.log("[pidroid] OAuth callback handled successfully; activating provider:", providerId);
+            // Activate the provider on both:
+            //   1. The Rust side (llm_set_active_provider) — gates which URL the
+            //      Rust request handler allows.  Must run on the main thread.
+            //   2. The worker side (set_active_provider Pi RPC) — updates the
+            //      worker-local activeProviderId so llm-fetch.ts injects the
+            //      OAuth bearer token into inference requests immediately.
+            // Fail fast: log clearly if either side fails so the user knows
+            // their sign-in succeeded but provider activation did not.
+            invoke("llm_set_active_provider", { provider: providerId }).catch((err: unknown) => {
+              console.error("[pidroid] llm_set_active_provider after OAuth failed:", err);
+            });
+            // clientRef.current always holds the latest PiRpcClient even though
+            // this handler closure was registered once (empty dep array).  Using
+            // the state variable `client` here would always read null because the
+            // deep-link effect runs before the worker boots.
+            const rpcClient = clientRef.current;
+            if (rpcClient) {
+              rpcClient.setActiveProvider(providerId).catch((err: unknown) => {
+                console.error("[pidroid] set_active_provider RPC after OAuth failed:", err);
+              });
+            } else {
+              console.warn("[pidroid] set_active_provider skipped: RPC client not yet ready");
+            }
           }).catch((err: unknown) => {
             console.error("[pidroid] OAuth callback error:", err);
             // Surface the error visibly — the user needs to know sign-in failed.

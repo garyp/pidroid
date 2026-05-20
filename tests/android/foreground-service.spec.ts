@@ -42,6 +42,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  AGENT_WORKER_BOOT_MARKER,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -211,7 +212,10 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
       0,
       async () => {
         const l = await dumpLogcat();
-        const booted = l.includes("[pidroid] agent worker started");
+        // Use long-form marker to avoid the race fixed in commit 15ce873: the
+        // short form "[pidroid] agent worker started" appears in App.tsx's error
+        // message too, which could cause a false-positive match.
+        const booted = l.includes(AGENT_WORKER_BOOT_MARKER);
         const failed = l.includes("[pidroid] agent worker initialization failed");
         if (booted || failed) return l;
         return undefined;
@@ -239,8 +243,8 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
     ).toBe(false);
 
     expect(
-      log.includes("[pidroid] agent worker started"),
-      "Expected '[pidroid] agent worker started' in logcat (worker.ts boot marker). " +
+      log.includes(AGENT_WORKER_BOOT_MARKER),
+      `Expected '${AGENT_WORKER_BOOT_MARKER}' in logcat (worker.ts boot marker). ` +
       "Worker may still be initialising or IPC bridge may have failed.",
     ).toBe(true);
   }, 120_000);
@@ -472,18 +476,21 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
     );
 
     // Wait for AgentService worker to re-boot.
+    // Use long-form marker to avoid the race fixed in commit 15ce873: the
+    // short form "[pidroid] agent worker started" appears in App.tsx's error
+    // message too, which could cause a false-positive match.
     const log = await waitFor(
       0,
       async () => {
         const l = await dumpLogcat();
-        if (l.includes("[pidroid] agent worker started")) return l;
+        if (l.includes(AGENT_WORKER_BOOT_MARKER)) return l;
         return undefined;
       },
       { timeoutMs: 90_000, pollMs: 1_000, label: "agent worker started (restart)" },
     );
 
     expect(
-      log.includes("[pidroid] agent worker started"),
+      log.includes(AGENT_WORKER_BOOT_MARKER),
       "Agent worker did not boot after restart",
     ).toBe(true);
 

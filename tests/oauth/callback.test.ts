@@ -3,6 +3,11 @@
  *
  * These tests exercise the PKCE state tracking and callback URL parsing
  * without making any network calls or Stronghold writes.
+ *
+ * A separate suite ("handleOAuthCallback returns provider ID") verifies the
+ * Fix 1 contract: after a successful token exchange, handleOAuthCallback()
+ * returns the provider id so App.tsx can call setActiveProvider() on both
+ * the Rust side and the worker side.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,5 +138,78 @@ describe("in-flight OAuth state", () => {
   afterEach(() => {
     Object.assign(import.meta.env, originalEnv);
     vi.unstubAllEnvs();
+  });
+});
+
+// ── handleOAuthCallback returns provider id (Fix 1) ───────────────────────────
+//
+// Verifies that a successful token exchange causes handleOAuthCallback() to
+// return the provider's registry id.  App.tsx uses the returned id to call
+// both invoke("llm_set_active_provider", ...) and client.setActiveProvider()
+// so that inference requests immediately use the OAuth bearer token.
+
+// Mock Tauri invoke (token exchange) and auth (Stronghold writes).
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const credStore: Record<string, string> = {};
+vi.mock("../../src/lib/auth", () => ({
+  getCredential: vi.fn(async (key: string) => credStore[key] ?? null),
+  setCredential: vi.fn(async (key: string, value: string) => { credStore[key] = value; }),
+  removeCredential: vi.fn(async (key: string) => { delete credStore[key]; }),
+}));
+
+import { invoke } from "@tauri-apps/api/core";
+import type { Mock } from "vitest";
+import { handleOAuthCallback } from "../../src/oauth/callback-handler";
+
+describe("handleOAuthCallback returns provider id", () => {
+  beforeEach(() => {
+    cancelInFlightOAuth();
+    vi.stubEnv("VITE_GOOGLE_OAUTH_CLIENT_ID", "fake-client-id");
+    // Clear credential store.
+    for (const k of Object.keys(credStore)) delete credStore[k];
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    cancelInFlightOAuth();
+  });
+
+  it("returns 'google' after a successful token exchange", async () => {
+    // Start an OAuth flow so there is valid in-flight state to consume.
+    const authorizeUrl = await buildGoogleAuthorizeUrl();
+    const state = new URL(authorizeUrl).searchParams.get("state")!;
+
+    // Stub the Tauri token-exchange command to return a canned token response.
+    (invoke as Mock).mockResolvedValueOnce({
+      access_token: "ya29.test-access-token",
+      expires_in: 3600,
+      token_type: "Bearer",
+      // Minimal OIDC id_token (three base64url-encoded JSON segments).
+      id_token: [
+        btoa(JSON.stringify({ alg: "RS256" })).replace(/=/g, ""),
+        btoa(JSON.stringify({ sub: "12345", email: "user@example.com", name: "Test User" }))
+          .replace(/=/g, "")
+          .replace(/\+/g, "-")
+          .replace(/\//g, "_"),
+        "fakesig",
+      ].join("."),
+    });
+
+    const callbackUri = `pidroid://oauth-callback?code=auth-code-123&state=${state}`;
+    const providerId = await handleOAuthCallback(callbackUri);
+
+    // Fix 1 assertion: provider id is returned so App.tsx can activate it.
+    expect(providerId).toBe("google");
+    // Sanity check: token was persisted under the correct Stronghold key.
+    expect(credStore["oauth.google.access_token"]).toBe("ya29.test-access-token");
+  });
+
+  it("throws on OAuth error response (does not return provider id)", async () => {
+    await expect(
+      handleOAuthCallback("pidroid://oauth-callback?error=access_denied"),
+    ).rejects.toThrow(/access_denied/);
   });
 });

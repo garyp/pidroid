@@ -259,6 +259,17 @@ export class PiRpcClient {
   // Phase 4a typed helpers — Model
   // ---------------------------------------------------------------------------
 
+  /**
+   * Activate a provider's OAuth token injection path in the worker.
+   *
+   * Call this alongside `invoke("llm_set_active_provider", ...)` after a
+   * successful OAuth sign-in.  The worker's llm-fetch.ts uses `activeProviderId`
+   * to inject the correct OAuth bearer token into inference requests.
+   */
+  setActiveProvider(providerId: string): Promise<void> {
+    return this.send({ type: "set_active_provider", providerId } as Omit<PiRpcCommand, "id">);
+  }
+
   /** AgentSession.cycleModel(direction?) */
   cycleModel(direction?: "forward" | "backward"): Promise<void> {
     return this.send({ type: "cycle_model", direction } as Omit<PiRpcCommand, "id">);

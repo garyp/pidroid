@@ -80,6 +80,11 @@ export type PiRpcCommand =
   | { id: string; type: "cycle_thinking_level" }
   // SettingsManager — read current persisted defaults
   | { id: string; type: "get_current_settings" }
+  // Activate a provider after OAuth sign-in.  Mirrors the main-thread
+  // `invoke("llm_set_active_provider", ...)` but updates the worker-side
+  // `activeProviderId` in llm-fetch.ts so OAuth token injection is used for
+  // all subsequent inference calls without requiring a manual Settings change.
+  | { id: string; type: "set_active_provider"; providerId: string }
   // Phase 3b: Bash tool via WASM ToolPool
   // Run a bash command through the ToolPool; resolves with stdout/stderr/exitCode.
   | { id: string; type: "bash"; command: string; cwd?: string; env?: Record<string, string>; stdin?: string }

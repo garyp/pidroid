@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  AGENT_WORKER_BOOT_MARKER,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -95,7 +96,10 @@ async function bootApp(): Promise<number> {
     cdpPort,
     async () => {
       const log = await dumpLogcat();
-      return log.includes("[pidroid] agent worker started") ? true : undefined;
+      // Use long-form marker to avoid the race fixed in commit 15ce873: the
+      // short form "[pidroid] agent worker started" appears in App.tsx's error
+      // message too, which could cause a false-positive match.
+      return log.includes(AGENT_WORKER_BOOT_MARKER) ? true : undefined;
     },
     { timeoutMs: 90_000, pollMs: 500, label: "agent worker boot marker" },
   );

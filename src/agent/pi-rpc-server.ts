@@ -337,6 +337,19 @@ export function createPiRpcServer(
         }
         return ack();
 
+      case "set_active_provider":
+        // Activate the provider's OAuth token injection path after sign-in.
+        // Called from App.tsx immediately after handleOAuthCallback() resolves
+        // so that inference requests issued right after OAuth complete use the
+        // new provider's bearer token without requiring a manual Settings change.
+        // Fail fast: if the providerId is empty/invalid, reject loudly so the
+        // caller knows activation did not succeed.
+        if (!command.providerId) {
+          throw new Error("set_active_provider: providerId must be a non-empty string");
+        }
+        setLlmActiveProvider(command.providerId);
+        return ack();
+
       case "extension_ui_response": {
         const pending = pendingUI.get(command.requestId);
         if (pending) {
