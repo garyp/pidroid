@@ -88,6 +88,18 @@ const MOCK_LEAK_KEY =
 // one of the patterns in scrub-credentials.ts to prove that the scrub fires.
 const FAKE_LEAKED_KEY = "sk-ant-AAAAAAAAAAAAAAAAAAAAAAA";
 
+/**
+ * No-op shim for the OAuth token-injection path.
+ *
+ * In E2E tests the worker uses the mock LLM fetch (canned SSE responses)
+ * which bypasses the Tauri channel entirely, so OAuth token injection is
+ * irrelevant. This stub keeps `pi-rpc-server.ts` happy when it imports
+ * `setLlmActiveProvider` from the aliased module.
+ */
+export function setLlmActiveProvider(_providerId: string | null): void {
+  // no-op in E2E mock environment
+}
+
 export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Response> {
   const userText = extractUserText(init.body as BodyInit | null | undefined);
   const replyText = MOCK_LEAK_KEY

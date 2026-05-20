@@ -5,6 +5,7 @@ import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
+import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
@@ -329,6 +330,11 @@ export function createPiRpcServer(
 
       case "set_model":
         await currentSession.setModel(command.model as any);
+        // Keep the worker-side OAuth token injector in sync with the active
+        // provider so ensureFreshToken() looks up the correct Stronghold key.
+        if (command.model && typeof command.model === "object" && "provider" in command.model) {
+          setLlmActiveProvider(String((command.model as { provider: unknown }).provider));
+        }
         return ack();
 
       case "extension_ui_response": {

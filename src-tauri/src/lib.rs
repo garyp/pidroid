@@ -5,6 +5,7 @@ mod fs_bridge;
 mod llm_request;
 mod oauth_window;
 mod platform_info;
+mod service_ipc;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
@@ -86,9 +87,19 @@ pub fn run() {
             // oauth_window
             oauth_window::oauth_open_url,
             oauth_window::oauth_token_exchange,
+            oauth_window::oauth_token_refresh,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;
+            // Store the per-launch invoke key so AgentService can retrieve it
+            // via the `Java_app_pidroid_AgentService_getServiceInvokeKey` JNI
+            // function and inject it into the service WebView. This key is
+            // required for the service WebView's TauriIpcBridge to route IPC
+            // messages through the main WebView's registered handler.
+            //
+            // The key is set once here; subsequent calls to OnceLock::set are
+            // no-ops (key never changes within a single app lifetime).
+            let _ = service_ipc::SERVICE_INVOKE_KEY.set(app.invoke_key().to_owned());
             Ok(())
         })
         .run(tauri::generate_context!())

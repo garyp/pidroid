@@ -14,8 +14,13 @@ import "./worker-tauri-proxy";
 // Polyfill globalThis.fetch BEFORE any imports that may call it.
 // Routes through Rust llm_request: validates URL against active provider,
 // streams chunks back via Tauri Channel. CSP connect-src 'none' stays.
-import { llmFetch } from "./llm-fetch";
+import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
 (globalThis as any).fetch = llmFetch;
+// Initialize the OAuth token injector with the default provider so that
+// ensureFreshToken() can look up the correct Stronghold key from worker boot.
+// App.tsx's llm_set_active_provider call runs on the main thread; this mirrors
+// it on the worker side for OAuth token injection only.
+setLlmActiveProvider("anthropic");
 
 // API shape note (from Phase 4a Step 0 spike):
 //

@@ -20,130 +20,153 @@
  * ## Environment variable
  * Set `VITE_GOOGLE_OAUTH_CLIENT_ID` in your `.env` (or in CI secrets) to the
  * client ID issued by the Google Cloud Console. If the variable is absent,
- * `buildGoogleAuthorizeUrl` will throw so the missing config is caught early.
+ * `buildAuthorizeUrl` will throw so the missing config is caught early.
+ *
+ * ## Generic registry
+ * This module now delegates to the provider registry. The Google provider
+ * config lives in `src/oauth/registry.ts`. The PKCE flow helpers here are
+ * thin wrappers that look up the google config and call the generic helpers.
  */
 
 import { computeCodeChallenge, generateCodeVerifier, generateStateToken } from "./pkce";
+import { getProviderConfig, resolveClientId } from "./registry";
+import type { OAuthProviderConfig } from "./types";
 
-/** Google OAuth 2.0 authorization endpoint. */
-const GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+/** Stronghold credential keys for the Google OAuth token set. */
+export { credentialKeysForProvider as GOOGLE_CREDENTIAL_KEYS } from "./types";
 
-/** Google token endpoint. */
+/** The `pidroid://` redirect URI registered with Google Cloud Console. */
+export { OAUTH_REDIRECT_URI as REDIRECT_URI } from "./registry";
+
+/** Google token endpoint URL (used by callback-handler.ts and refresh.ts). */
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 
 /**
- * Scopes requested:
- * - `openid`        — basic identity (sub claim)
- * - `email`         — user email for display in Settings
- * - `profile`       — display name / picture
- * - `https://www.googleapis.com/auth/generative-language` — Gemini API access
- */
-const OAUTH_SCOPES = [
-  "openid",
-  "email",
-  "profile",
-  "https://www.googleapis.com/auth/generative-language",
-].join(" ");
-
-/** The `pidroid://` redirect URI registered with Google Cloud Console. */
-export const REDIRECT_URI = "pidroid://oauth-callback";
-
-/** Stronghold credential keys used by the Google OAuth token storage. */
-export const GOOGLE_CREDENTIAL_KEYS = {
-  accessToken: "oauth.google.access_token",
-  refreshToken: "oauth.google.refresh_token",
-  expiresAt: "oauth.google.expires_at",
-  email: "oauth.google.email",
-  displayName: "oauth.google.display_name",
-} as const;
-
-/**
- * In-flight OAuth state. Kept in memory only — a new PKCE/state pair is
- * generated for each authorization attempt and discarded after the callback.
- * Never persisted; an app restart invalidates any in-progress flow.
+ * In-flight OAuth state — keyed by provider id so multiple providers can
+ * have concurrent in-flight flows (though the UI currently allows only one
+ * at a time). Kept in memory only; an app restart invalidates any in-progress
+ * flow.
  */
 interface InFlightState {
   codeVerifier: string;
   stateToken: string;
+  /** The provider whose flow is in-flight. */
+  providerId: string;
 }
 
-let inFlight: InFlightState | null = null;
+const inFlightMap = new Map<string, InFlightState>();
 
 /**
- * Build the Google authorization URL for the OAuth 2.0 PKCE flow.
+ * Build the authorization URL for the named provider's OAuth 2.0 PKCE flow.
  *
  * Generates a fresh code_verifier and state token, stores them in memory
- * (replacing any previous in-flight state), and returns the URL to open in
- * the system browser via `oauth_open_url`.
+ * (replacing any previous in-flight state for this provider), and returns
+ * the URL to open in the system browser via `oauth_open_url`.
+ *
+ * @param providerId - Registry id of the provider (default: "google").
+ * @throws if the provider's client ID env variable is not set.
+ */
+export async function buildAuthorizeUrl(providerId: string = "google"): Promise<string> {
+  const config = getProviderConfig(providerId);
+  return buildAuthorizeUrlForConfig(config);
+}
+
+/**
+ * Build the Google authorization URL — legacy entry point kept for
+ * backwards compatibility with existing SettingsView.tsx callers.
  *
  * @throws if `VITE_GOOGLE_OAUTH_CLIENT_ID` is not set.
  */
 export async function buildGoogleAuthorizeUrl(): Promise<string> {
-  const clientId = import.meta.env.VITE_GOOGLE_OAUTH_CLIENT_ID as string | undefined;
-  if (!clientId) {
-    throw new Error(
-      "VITE_GOOGLE_OAUTH_CLIENT_ID is not set. " +
-        "Create a Google OAuth 2.0 client at https://console.cloud.google.com and add it to .env.",
-    );
-  }
+  return buildAuthorizeUrl("google");
+}
 
+async function buildAuthorizeUrlForConfig(config: OAuthProviderConfig): Promise<string> {
+  const clientId = resolveClientId(config);
   const codeVerifier = generateCodeVerifier();
   const stateToken = generateStateToken();
   const codeChallenge = await computeCodeChallenge(codeVerifier);
 
   // Store in memory for validation when the callback arrives.
-  inFlight = { codeVerifier, stateToken };
+  inFlightMap.set(config.id, { codeVerifier, stateToken, providerId: config.id });
 
   const params = new URLSearchParams({
     response_type: "code",
     client_id: clientId,
-    redirect_uri: REDIRECT_URI,
-    scope: OAUTH_SCOPES,
+    redirect_uri: config.redirectUri,
+    scope: config.scopes.join(" "),
     state: stateToken,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
-    // Ask Google to always show the account chooser, so switching accounts works.
+    // Ask the IdP to always show the account chooser so switching accounts works.
     prompt: "select_account",
     // Request offline access so we get a refresh_token.
     access_type: "offline",
   });
 
-  return `${GOOGLE_AUTHORIZE_URL}?${params.toString()}`;
+  return `${config.authorizeUrl}?${params.toString()}`;
 }
 
 /**
- * Validate that the callback state token matches the in-flight one.
+ * Validate that the callback state token matches the in-flight one for any
+ * registered provider, then consume and return the matching provider id and
+ * code_verifier.
  *
- * Call this from the callback handler before the code exchange. Throws if
- * there is no in-flight state or if the token does not match (CSRF).
+ * The state token identifies the provider because each provider generates an
+ * independent random token. On mismatch, throws a CSRF error.
  *
- * @returns The stored code_verifier for the token exchange.
+ * Single-use contract: ALL in-flight state entries are cleared on every call,
+ * regardless of whether the state matched. This mirrors the original single-
+ * variable design and prevents replay: once a callback arrives (legitimate or
+ * attacker-injected), any pending flow is considered consumed.
+ *
+ * @returns `{ providerId, codeVerifier }`.
+ * @throws if no matching in-flight state is found or the token mismatches.
  */
-export function consumeInFlightState(receivedState: string): string {
-  if (!inFlight) {
+export function consumeInFlightState(receivedState: string): { providerId: string; codeVerifier: string } {
+  if (inFlightMap.size === 0) {
     throw new Error(
       "OAuth callback received but no in-flight authorization was started. " +
         "The app may have been restarted mid-flow.",
     );
   }
-  const { codeVerifier, stateToken } = inFlight;
-  // Always clear in-flight state regardless of outcome (single-use).
-  inFlight = null;
-  if (receivedState !== stateToken) {
-    throw new Error(
-      `OAuth state mismatch — possible CSRF attack. ` +
-        `Expected "${stateToken}", got "${receivedState}".`,
-    );
+
+  // Search for a matching entry.
+  for (const [providerId, state] of inFlightMap) {
+    if (state.stateToken === receivedState) {
+      // Match found — consume only this entry.
+      inFlightMap.delete(providerId);
+      return { providerId, codeVerifier: state.codeVerifier };
+    }
   }
-  return codeVerifier;
+
+  // No match — CSRF mismatch. Clear ALL in-flight entries (single-use
+  // contract: a mismatched callback invalidates all pending flows).
+  inFlightMap.clear();
+  throw new Error(
+    `OAuth state mismatch — possible CSRF attack. ` +
+      `Received state "${receivedState}" did not match any in-flight authorization.`,
+  );
 }
 
-/** Check whether there is an in-flight OAuth authorization in progress. */
+/** Check whether there is an in-flight OAuth authorization in progress for any provider. */
 export function hasInFlightOAuth(): boolean {
-  return inFlight !== null;
+  return inFlightMap.size > 0;
+}
+
+/**
+ * Check whether there is an in-flight OAuth authorization for a specific provider.
+ */
+export function hasInFlightOAuthFor(providerId: string): boolean {
+  return inFlightMap.has(providerId);
 }
 
 /** Cancel any in-flight OAuth authorization (e.g. user navigated away). */
 export function cancelInFlightOAuth(): void {
-  inFlight = null;
+  inFlightMap.clear();
+}
+
+/** Cancel the in-flight authorization for a specific provider. */
+export function cancelInFlightOAuthFor(providerId: string): void {
+  inFlightMap.delete(providerId);
 }

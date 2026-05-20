@@ -1,10 +1,31 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { ensureFreshToken, OAuthRefreshError } from "../oauth/refresh";
+import { getStoredOAuthTokenSet } from "../oauth/refresh";
 
 type LlmEvent =
   | { kind: "headers"; status: number; headers: Record<string, string> }
   | { kind: "chunk"; data: number[] }
   | { kind: "end" }
   | { kind: "error"; message: string };
+
+/**
+ * Active provider id for OAuth token injection.
+ *
+ * Set by `setLlmActiveProvider()` (called from App.tsx on startup and on
+ * provider change). The worker reads this to decide whether to inject an
+ * OAuth token into the request headers.
+ */
+let activeProviderId: string | null = null;
+
+/**
+ * Track the active provider so the OAuth token injection path knows which
+ * Stronghold key to look up.
+ *
+ * Called from App.tsx alongside `invoke("llm_set_active_provider", ...)`.
+ */
+export function setLlmActiveProvider(providerId: string | null): void {
+  activeProviderId = providerId;
+}
 
 export async function llmFetch(
   url: string,
@@ -18,6 +39,36 @@ export async function llmFetch(
       for (const [k, v] of init.headers) headers[k] = v;
     } else {
       Object.assign(headers, init.headers as Record<string, string>);
+    }
+  }
+
+  // G2 + G3: If the active provider has an OAuth token stored, inject it as
+  // `Authorization: Bearer <token>`, refreshing the token first if it is
+  // within 60 seconds of expiry or already expired.
+  //
+  // This check is generic — the provider id is the only thing that varies.
+  // No Google-specific code here; `ensureFreshToken` consults the registry.
+  //
+  // Failure contract: if the refresh token is revoked (OAuthRefreshError),
+  // we rethrow immediately — do NOT fall back to an API key. The user
+  // explicitly chose OAuth and must be told to sign in again.
+  if (activeProviderId) {
+    const tokenSet = await getStoredOAuthTokenSet(activeProviderId);
+    if (tokenSet) {
+      // Provider has an OAuth token — use it instead of the API key path.
+      try {
+        const freshToken = await ensureFreshToken(activeProviderId);
+        // Inject (or override) the Authorization header with the OAuth token.
+        headers["authorization"] = `Bearer ${freshToken}`;
+      } catch (err) {
+        if (err instanceof OAuthRefreshError) {
+          // Refresh token revoked — fail clearly, do not silently fall back.
+          throw new Error(
+            `OAuth sign-in required: ${err.message} Please go to Settings and sign in again.`,
+          );
+        }
+        throw err;
+      }
     }
   }
 

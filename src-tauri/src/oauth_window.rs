@@ -1,11 +1,12 @@
-/// OAuth helper commands: open an IdP URL in the system browser and exchange
-/// an authorization code for tokens at the token endpoint.
+/// OAuth helper commands: open an IdP URL in the system browser, exchange an
+/// authorization code for tokens, and refresh an access token using a
+/// refresh token.
 ///
 /// ## Why system browser (not a Tauri WebView)?
 ///
 /// RFC 8252 (OAuth 2.0 for Native Apps) §8.12 recommends the system browser
 /// for mobile OAuth flows:
-/// - The system browser shares the user's existing session cookies, so Google
+/// - The system browser shares the user's existing session cookies, so the IdP
 ///   can skip re-authentication for already-signed-in users.
 /// - An embedded WebView inside our app would be subject to our app's CSP
 ///   (`connect-src 'none'`), which blocks JS-initiated network requests.
@@ -17,21 +18,40 @@
 /// Android routes back to our app via the `<intent-filter>` registered in
 /// AndroidManifest.xml.
 ///
-/// ## Token exchange
+/// ## Token exchange and refresh
 ///
 /// The JS renderer cannot make direct HTTP requests (CSP `connect-src 'none'`),
-/// so the token exchange also goes through Tauri. `oauth_token_exchange`
-/// is restricted to `https://oauth2.googleapis.com/token` only — no other
-/// token endpoint is accepted. This keeps the Rust security boundary tight.
+/// so all token operations go through Tauri. `oauth_token_exchange` and
+/// `oauth_token_refresh` are each restricted to the set of token endpoints
+/// in `ALLOWED_TOKEN_ENDPOINTS` — no other endpoint is accepted. This keeps
+/// the Rust security boundary tight while remaining provider-agnostic.
+///
+/// ## Adding a new provider
+///
+/// Add its token endpoint URL to `ALLOWED_TOKEN_ENDPOINTS` below.
+/// No other Rust changes are needed — the JS registry drives everything else.
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
-/// The only token endpoint we will POST to. Hard-coded to prevent the JS
-/// side from redirecting the exchange to an attacker-controlled endpoint.
-const ALLOWED_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+/// Allowlist of OAuth 2.0 token endpoints this app may POST to.
+///
+/// Security invariant: the JS side passes a `token_url` string; if it is not
+/// in this list the command returns an error. This prevents the JS layer from
+/// redirecting a token exchange to an attacker-controlled endpoint.
+///
+/// When adding a new provider, add its token URL here.
+const ALLOWED_TOKEN_ENDPOINTS: &[&str] = &[
+    "https://oauth2.googleapis.com/token",
+    // Future: "https://github.com/login/oauth/access_token",
+    //         "https://auth.mistral.ai/oauth/token",
+];
+
+fn is_allowed_token_endpoint(url: &str) -> bool {
+    ALLOWED_TOKEN_ENDPOINTS.contains(&url)
+}
 
 // ── oauth_open_url ────────────────────────────────────────────────────────────
 
@@ -60,7 +80,7 @@ pub async fn oauth_open_url(app: AppHandle, url: String) -> Result<(), String> {
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenExchangeRequest {
-    /// Must equal `ALLOWED_TOKEN_ENDPOINT`; rejected otherwise.
+    /// Must be in `ALLOWED_TOKEN_ENDPOINTS`; rejected otherwise.
     pub token_url: String,
     pub client_id: String,
     pub code: String,
@@ -68,8 +88,8 @@ pub struct TokenExchangeRequest {
     pub code_verifier: String,
 }
 
-/// Partial token response shape. Fields not used by the Rust layer are left
-/// for the JS side to parse via serde_json::Value passthrough.
+/// Partial token response shape. Fields not consumed by the Rust layer are
+/// passed through to the JS side via serde passthrough.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct TokenExchangeResponse {
     pub access_token: String,
@@ -83,10 +103,10 @@ pub struct TokenExchangeResponse {
     pub id_token: Option<String>,
 }
 
-/// Exchange an authorization code for tokens at the Google token endpoint.
+/// Exchange an authorization code for tokens at the provider's token endpoint.
 ///
 /// Enforces:
-/// - `token_url` must equal `ALLOWED_TOKEN_ENDPOINT` (hard-coded allowlist).
+/// - `token_url` must be in `ALLOWED_TOKEN_ENDPOINTS`.
 /// - Request uses `grant_type=authorization_code` with PKCE `code_verifier`.
 /// - Response must contain `access_token` and `expires_in`.
 ///
@@ -94,16 +114,14 @@ pub struct TokenExchangeResponse {
 /// identity decoding and persist tokens to Stronghold.
 #[tauri::command]
 pub async fn oauth_token_exchange(req: TokenExchangeRequest) -> Result<TokenExchangeResponse, String> {
-    // Hard-code the allowlist: only the Google token endpoint is permitted.
-    if req.token_url != ALLOWED_TOKEN_ENDPOINT {
+    if !is_allowed_token_endpoint(&req.token_url) {
         return Err(format!(
             "oauth_token_exchange: token_url '{}' is not in the allowlist. \
-             Only '{}' is accepted.",
-            req.token_url, ALLOWED_TOKEN_ENDPOINT
+             Allowed endpoints: {:?}",
+            req.token_url, ALLOWED_TOKEN_ENDPOINTS
         ));
     }
 
-    // Validate that code and code_verifier are non-empty before sending.
     if req.code.is_empty() {
         return Err("oauth_token_exchange: authorization code is empty".to_string());
     }
@@ -137,10 +155,118 @@ pub async fn oauth_token_exchange(req: TokenExchangeRequest) -> Result<TokenExch
         ));
     }
 
-    // Parse response into our typed struct — fail fast on unexpected shape.
     serde_json::from_str::<TokenExchangeResponse>(&body).map_err(|e| {
         format!(
             "oauth_token_exchange: failed to parse token response: {e}. Body: {body}"
         )
     })
+}
+
+// ── oauth_token_refresh ───────────────────────────────────────────────────────
+
+/// Parameters for a refresh-token grant.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenRefreshRequest {
+    /// Must be in `ALLOWED_TOKEN_ENDPOINTS`; rejected otherwise.
+    pub token_url: String,
+    pub client_id: String,
+    pub refresh_token: String,
+}
+
+/// Token refresh response shape (same fields as exchange response, id_token
+/// is typically absent on refresh but included for completeness).
+#[derive(Serialize, Deserialize, Debug)]
+pub struct TokenRefreshResponse {
+    pub access_token: String,
+    /// New refresh token if the provider rotates them on use; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    pub expires_in: u64,
+    pub token_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// Refresh an access token using a refresh token.
+///
+/// Enforces:
+/// - `token_url` must be in `ALLOWED_TOKEN_ENDPOINTS`.
+/// - Uses `grant_type=refresh_token`.
+///
+/// Returns the full refresh response so the JS layer can update Stronghold.
+/// On a 4xx response the error string includes the HTTP status code so the
+/// JS layer can detect revoked tokens.
+#[tauri::command]
+pub async fn oauth_token_refresh(req: TokenRefreshRequest) -> Result<TokenRefreshResponse, String> {
+    if !is_allowed_token_endpoint(&req.token_url) {
+        return Err(format!(
+            "oauth_token_refresh: token_url '{}' is not in the allowlist. \
+             Allowed endpoints: {:?}",
+            req.token_url, ALLOWED_TOKEN_ENDPOINTS
+        ));
+    }
+
+    if req.refresh_token.is_empty() {
+        return Err("oauth_token_refresh: refresh_token is empty".to_string());
+    }
+
+    let client = Client::new();
+    let response = client
+        .post(&req.token_url)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", &req.client_id),
+            ("refresh_token", &req.refresh_token),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("oauth_token_refresh: network error: {e}"))?;
+
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("oauth_token_refresh: failed to read response body: {e}"))?;
+
+    if !status.is_success() {
+        // Include the HTTP status code in the error message so the JS layer
+        // can detect 4xx (revoked/expired refresh token) vs 5xx (server error).
+        return Err(format!(
+            "oauth_token_refresh: token endpoint returned {status}: {body}"
+        ));
+    }
+
+    serde_json::from_str::<TokenRefreshResponse>(&body).map_err(|e| {
+        format!(
+            "oauth_token_refresh: failed to parse token refresh response: {e}. Body: {body}"
+        )
+    })
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn google_token_endpoint_is_allowed() {
+        assert!(is_allowed_token_endpoint("https://oauth2.googleapis.com/token"));
+    }
+
+    #[test]
+    fn arbitrary_endpoint_is_rejected() {
+        assert!(!is_allowed_token_endpoint("https://evil.example.com/token"));
+    }
+
+    #[test]
+    fn http_endpoint_is_rejected() {
+        assert!(!is_allowed_token_endpoint("http://oauth2.googleapis.com/token"));
+    }
+
+    #[test]
+    fn empty_endpoint_is_rejected() {
+        assert!(!is_allowed_token_endpoint(""));
+    }
 }

@@ -90,6 +90,12 @@ declare global {
        * null means the marker has not been recorded yet.
        */
       getPerfTimings: () => PerfTimings;
+      /**
+       * Ensure the OAuth access token for a provider is fresh (refreshing via
+       * oauth_token_refresh if within 60s of expiry). Returns the fresh token.
+       * Throws OAuthRefreshError if the refresh token is revoked.
+       */
+      ensureFreshToken: (providerId: string) => Promise<string>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

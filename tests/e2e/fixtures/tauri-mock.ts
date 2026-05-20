@@ -174,6 +174,15 @@ export const tauriMockInitScript = `
       case "get_current_deep_link":
         // No cold-start deep link in tests — return null.
         return null;
+      case "oauth_token_refresh":
+        // Default: return a canned refresh response so tests that don't
+        // override this command still succeed. Individual tests override via
+        // addInitScript-injected patched invoke.
+        return {
+          access_token: "ya29.refreshed-default",
+          expires_in: 3600,
+          token_type: "Bearer",
+        };
       case "llm_request":
         // Mock fetch handles the real streaming. If anything still reaches
         // here, fail loudly so we notice during tests.

@@ -2,6 +2,11 @@
  * OAuth callback handler: parse the redirect URI, verify CSRF state,
  * exchange the authorization code for tokens, and persist them to Stronghold.
  *
+ * This module is deliberately provider-agnostic. The provider is identified
+ * by the `state` parameter in the callback URI (the in-flight state map in
+ * `google.ts` maps state tokens to provider IDs). This allows the same
+ * callback handler to serve all providers registered in the registry.
+ *
  * Called by App.tsx's deep-link handler for `pidroid://oauth-callback*` URIs.
  * "Fail fast, fail clear" — every error path throws; callers catch and surface
  * the message to the user.
@@ -9,15 +14,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCredential, removeCredential, setCredential } from "../lib/auth";
-import {
-  consumeInFlightState,
-  GOOGLE_CREDENTIAL_KEYS,
-  GOOGLE_TOKEN_URL,
-  REDIRECT_URI,
-} from "./google";
+import { consumeInFlightState } from "./google";
+import { getProviderConfig, resolveClientId } from "./registry";
+import { credentialKeysForProvider } from "./types";
 
-/** Shape of the token response from Google's token endpoint. */
-interface GoogleTokenResponse {
+/** Shape of the token response from an OAuth token endpoint. */
+interface TokenResponse {
   access_token: string;
   refresh_token?: string;
   expires_in: number;
@@ -26,8 +28,8 @@ interface GoogleTokenResponse {
   id_token?: string;
 }
 
-/** Shape of the Google ID token payload (subset we decode locally). */
-interface GoogleIdTokenPayload {
+/** Shape of a JWT payload (subset decoded for identity extraction). */
+interface IdTokenPayload {
   sub: string;
   email?: string;
   name?: string;
@@ -36,9 +38,13 @@ interface GoogleIdTokenPayload {
 /**
  * Handle the `pidroid://oauth-callback` deep-link URI.
  *
- * Validates the CSRF state, exchanges the code for tokens, decodes the
- * id_token to extract the user's email and display name, and writes
- * everything to Stronghold.
+ * Validates the CSRF state, looks up the provider, exchanges the code for
+ * tokens using the generic token exchange command, and writes everything to
+ * Stronghold.
+ *
+ * The `state` parameter encodes no explicit provider id — instead,
+ * `consumeInFlightState` scans all in-flight flows and returns the provider
+ * id that matches the received state token.
  *
  * @throws on any error (CSRF mismatch, network failure, unexpected response).
  */
@@ -61,23 +67,23 @@ export async function handleOAuthCallback(callbackUri: string): Promise<void> {
     throw new Error("OAuth callback missing 'state' parameter.");
   }
 
-  // Validate CSRF state token and retrieve code_verifier. Throws on mismatch.
-  const codeVerifier = consumeInFlightState(state);
+  // Validate CSRF state token and retrieve the provider id + code_verifier.
+  // Throws on mismatch or no in-flight state.
+  const { providerId, codeVerifier } = consumeInFlightState(state);
 
-  const clientId = import.meta.env.VITE_GOOGLE_OAUTH_CLIENT_ID as string | undefined;
-  if (!clientId) {
-    throw new Error("VITE_GOOGLE_OAUTH_CLIENT_ID is not set.");
-  }
+  // Look up the provider config — fails fast if the id is unknown.
+  const config = getProviderConfig(providerId);
+  const clientId = resolveClientId(config);
 
-  // Exchange authorization code for tokens at the token endpoint.
+  // Exchange authorization code for tokens at the provider's token endpoint.
   // Note: Tauri's CSP blocks direct XHR/fetch from the renderer, so the token
   // exchange goes through the dedicated oauth_token_exchange Tauri command which
-  // whitelists only the Google token endpoint. See src-tauri/src/oauth_window.rs.
-  const tokenResponse = await invoke<GoogleTokenResponse>("oauth_token_exchange", {
-    tokenUrl: GOOGLE_TOKEN_URL,
+  // validates the token URL against the provider allowlist.
+  const tokenResponse = await invoke<TokenResponse>("oauth_token_exchange", {
+    tokenUrl: config.tokenUrl,
     clientId,
     code,
-    redirectUri: REDIRECT_URI,
+    redirectUri: config.redirectUri,
     codeVerifier,
   });
 
@@ -86,55 +92,90 @@ export async function handleOAuthCallback(callbackUri: string): Promise<void> {
   // Compute expiry timestamp (now + expires_in seconds, in milliseconds).
   const expiresAt = Date.now() + tokenResponse.expires_in * 1000;
 
-  // Decode id_token to extract email + display name (no signature verification
-  // needed — we got this directly from Google's token endpoint over TLS).
-  const identity = tokenResponse.id_token ? decodeIdToken(tokenResponse.id_token) : null;
+  const keys = credentialKeysForProvider(providerId);
 
   // Persist tokens to Stronghold.
-  await setCredential(GOOGLE_CREDENTIAL_KEYS.accessToken, tokenResponse.access_token);
-  await setCredential(GOOGLE_CREDENTIAL_KEYS.expiresAt, String(expiresAt));
+  await setCredential(keys.accessToken, tokenResponse.access_token);
+  await setCredential(keys.expiresAt, String(expiresAt));
   if (tokenResponse.refresh_token) {
-    await setCredential(GOOGLE_CREDENTIAL_KEYS.refreshToken, tokenResponse.refresh_token);
+    await setCredential(keys.refreshToken, tokenResponse.refresh_token);
   }
-  if (identity?.email) {
-    await setCredential(GOOGLE_CREDENTIAL_KEYS.email, identity.email);
+
+  // If the token response includes an id_token (OIDC), extract identity from it.
+  // Otherwise, if the provider has a fetchIdentity hook, use it.
+  let email: string | null = null;
+  let displayName: string | null = null;
+
+  if (tokenResponse.id_token) {
+    const identity = decodeIdToken(tokenResponse.id_token);
+    email = identity?.email ?? null;
+    displayName = identity?.name ?? null;
+  } else if (config.fetchIdentity) {
+    const identity = await config.fetchIdentity(tokenResponse.access_token);
+    email = identity.email;
+    displayName = identity.displayName;
   }
-  if (identity?.name) {
-    await setCredential(GOOGLE_CREDENTIAL_KEYS.displayName, identity.name);
-  }
+
+  if (email) await setCredential(keys.email, email);
+  if (displayName) await setCredential(keys.displayName, displayName);
 }
 
 /**
- * Sign out by clearing all Google OAuth tokens from Stronghold.
+ * Sign out by clearing all OAuth tokens for a provider from Stronghold.
+ *
+ * @param providerId - Registry id of the provider (default: "google").
+ */
+export async function oauthSignOut(providerId: string = "google"): Promise<void> {
+  const keys = credentialKeysForProvider(providerId);
+  await removeCredential(keys.accessToken);
+  await removeCredential(keys.refreshToken);
+  await removeCredential(keys.expiresAt);
+  await removeCredential(keys.email);
+  await removeCredential(keys.displayName);
+}
+
+/**
+ * Sign out Google — legacy entry point kept for backwards compatibility
+ * with SettingsView.tsx.
  */
 export async function googleSignOut(): Promise<void> {
-  await removeCredential(GOOGLE_CREDENTIAL_KEYS.accessToken);
-  await removeCredential(GOOGLE_CREDENTIAL_KEYS.refreshToken);
-  await removeCredential(GOOGLE_CREDENTIAL_KEYS.expiresAt);
-  await removeCredential(GOOGLE_CREDENTIAL_KEYS.email);
-  await removeCredential(GOOGLE_CREDENTIAL_KEYS.displayName);
+  return oauthSignOut("google");
 }
 
 /**
- * Check whether the user is currently signed in with Google.
+ * Check whether the user is currently signed in for a given provider.
+ *
  * Returns `{ signedIn: false }` or `{ signedIn: true, email, displayName, expiresAt }`.
+ *
+ * @param providerId - Registry id of the provider (default: "google").
+ */
+export async function getOAuthSignInState(providerId: string = "google"): Promise<
+  | { signedIn: false }
+  | { signedIn: true; email: string | null; displayName: string | null; expiresAt: number }
+> {
+  const keys = credentialKeysForProvider(providerId);
+  const accessToken = await getCredential(keys.accessToken);
+  if (!accessToken) return { signedIn: false };
+  const expiresAtStr = await getCredential(keys.expiresAt);
+  const expiresAt = expiresAtStr ? Number(expiresAtStr) : 0;
+  const email = await getCredential(keys.email);
+  const displayName = await getCredential(keys.displayName);
+  return { signedIn: true, email, displayName, expiresAt };
+}
+
+/**
+ * Legacy entry point kept for backwards compatibility with SettingsView.tsx.
  */
 export async function getGoogleSignInState(): Promise<
   | { signedIn: false }
   | { signedIn: true; email: string | null; displayName: string | null; expiresAt: number }
 > {
-  const accessToken = await getCredential(GOOGLE_CREDENTIAL_KEYS.accessToken);
-  if (!accessToken) return { signedIn: false };
-  const expiresAtStr = await getCredential(GOOGLE_CREDENTIAL_KEYS.expiresAt);
-  const expiresAt = expiresAtStr ? Number(expiresAtStr) : 0;
-  const email = await getCredential(GOOGLE_CREDENTIAL_KEYS.email);
-  const displayName = await getCredential(GOOGLE_CREDENTIAL_KEYS.displayName);
-  return { signedIn: true, email, displayName, expiresAt };
+  return getOAuthSignInState("google");
 }
 
 // ── Internals ─────────────────────────────────────────────────────────────────
 
-function validateTokenResponse(resp: GoogleTokenResponse): void {
+function validateTokenResponse(resp: TokenResponse): void {
   if (!resp.access_token) {
     throw new Error("Token exchange response missing access_token.");
   }
@@ -146,10 +187,10 @@ function validateTokenResponse(resp: GoogleTokenResponse): void {
 /**
  * Decode a JWT id_token payload without verifying the signature.
  *
- * Safe here because the token was received directly from Google's token
+ * Safe here because the token was received directly from the IdP's token
  * endpoint over a TLS connection — we trust the delivery channel.
  */
-function decodeIdToken(idToken: string): GoogleIdTokenPayload | null {
+function decodeIdToken(idToken: string): IdTokenPayload | null {
   try {
     const parts = idToken.split(".");
     if (parts.length !== 3) return null;
@@ -157,7 +198,7 @@ function decodeIdToken(idToken: string): GoogleIdTokenPayload | null {
     const payload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
     const decoded = atob(padded);
-    return JSON.parse(decoded) as GoogleIdTokenPayload;
+    return JSON.parse(decoded) as IdTokenPayload;
   } catch {
     return null;
   }

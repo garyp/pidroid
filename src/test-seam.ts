@@ -9,6 +9,7 @@
 // fireCredentialPersistFailed is a stub here; App.tsx overwrites it once the
 // PiRpcClient is created so E2E tests can simulate worker events.
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
+import { ensureFreshToken } from "./oauth/refresh";
 
 /**
  * Write a UTF-8 string to an OPFS path from the main thread.
@@ -50,6 +51,7 @@ window.__pidroidTest = {
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
   },
   writeOPFS,
+  ensureFreshToken,
   clearOPFS: async () => {
     const root = await navigator.storage.getDirectory();
     // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but
