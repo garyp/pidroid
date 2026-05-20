@@ -87,146 +87,105 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
         run: npx tauri android init
 
-      # Write the pre-launch image-patching script and the test runner script to
-      # files BEFORE the emulator starts. Both files are used by the
-      # android-emulator-runner action (pre-emulator-launch-script and script:).
+      # Write the emulator scripts to files BEFORE the emulator starts.
+      # android-emulator-runner executes each `script:` line as a separate
+      # `sh -c` invocation, so shell functions defined inline cause syntax errors.
+      # Putting the full scripts in files avoids that limitation.
       - name: Write emulator scripts
         run: |
-          # ---- pre-launch: patch the product image directly on the host ----
-          # Strategy: instead of fighting overlayfs scratch-space limits at runtime
-          # (the super partition has ~100 MB free, the WebView 138 APK is ~332 MB),
-          # we inject the APK into the raw product.img on the host filesystem BEFORE
-          # the emulator boots. The emulator loads the modified image, so the package
-          # manager sees WebView 138 on the first boot — no adb root, no disable-verity,
-          # no stop/start dance needed.
-          #
-          # product.img is a raw ext4 image at a known SDK path. We grow it, mount it
-          # with losetup on a loop device, overwrite the WebView APK in-place, then
-          # unmount. resize2fs needs e2fsck to succeed first, so we run that.
-          cat > /tmp/patch-product-image.sh << 'PATCH_EOF'
-          #!/bin/sh
-          set -eu
-          echo "=== Pre-launch: patching system image with WebView 138 ==="
-
-          SYSIMG_DIR="${ANDROID_HOME}/system-images/android-36/default/x86_64"
-          DISK_IMG="${SYSIMG_DIR}/system.img"
-
-          if [ ! -f "$DISK_IMG" ]; then
-            echo "ERROR: system.img not found at $DISK_IMG"
-            ls "$SYSIMG_DIR/" || true
-            exit 1
-          fi
-          echo "system.img: $(du -sh "$DISK_IMG" | cut -f1)"
-
-          # system.img is a GPT disk image containing multiple ext4 partitions.
-          # Map all partitions as /dev/mapper/loopNpM devices via kpartx.
-          echo "--- Mapping partitions ---"
-          KPARTX_OUT=$(sudo kpartx -av "$DISK_IMG")
-          echo "$KPARTX_OUT"
-          LOOP_BASE=$(echo "$KPARTX_OUT" | awk '{print $3}' | grep 'p[0-9]' | head -1 | sed 's/p[0-9]*$//')
-          echo "Loop base: $LOOP_BASE"
-
-          # Print partition labels for diagnostics.
-          for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
-            LABEL=$(sudo blkid -o value -s PARTLABEL "$P" 2>/dev/null || echo "")
-            FSTYPE=$(sudo blkid -o value -s TYPE "$P" 2>/dev/null || echo "")
-            echo "  $P LABEL='$LABEL' FSTYPE='$FSTYPE'"
-          done
-
-          # Find product partition: prefer PARTLABEL=product, else scan for webview.apk.
-          PRODUCT_DEV=""
-          for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
-            LABEL=$(sudo blkid -o value -s PARTLABEL "$P" 2>/dev/null || echo "")
-            if echo "$LABEL" | grep -iq "^product$"; then
-              PRODUCT_DEV="$P"; break
-            fi
-          done
-          if [ -z "$PRODUCT_DEV" ]; then
-            for P in $(ls /dev/mapper/${LOOP_BASE}p* 2>/dev/null | sort); do
-              FSTYPE=$(sudo blkid -o value -s TYPE "$P" 2>/dev/null || echo "")
-              [ "$FSTYPE" = "ext4" ] || continue
-              MT=$(mktemp -d)
-              sudo mount -o ro "$P" "$MT" 2>/dev/null || { rmdir "$MT"; continue; }
-              if find "$MT" -name "webview.apk" -maxdepth 6 2>/dev/null | grep -q .; then
-                PRODUCT_DEV="$P"; sudo umount "$MT"; rmdir "$MT"; break
-              fi
-              sudo umount "$MT"; rmdir "$MT"
-            done
-          fi
-          if [ -z "$PRODUCT_DEV" ]; then
-            echo "ERROR: product partition not found"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
-          fi
-          echo "Product partition: $PRODUCT_DEV ($(sudo blockdev --getsize64 "$PRODUCT_DEV") bytes)"
-
-          # Try to mount the product partition directly for in-place replacement.
-          # This only works if there is enough free space in the ext4 for the new APK.
-          MNT=$(mktemp -d)
-          sudo mount -o rw "$PRODUCT_DEV" "$MNT"
-
-          WV_FILE=$(find "$MNT" -name "webview.apk" 2>/dev/null | head -1)
-          if [ -z "$WV_FILE" ]; then
-            echo "ERROR: webview.apk not found on product partition"
-            sudo umount "$MNT"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
-          fi
-
-          OLD_SIZE=$(du -sh "$WV_FILE" | cut -f1)
-          FREE_KB=$(df -k "$MNT" | tail -1 | awk '{print $4}')
-          NEW_SIZE_KB=$(( 332 * 1024 ))   # 332 MB in KB
-          echo "WebView old: $OLD_SIZE, free on partition: ${FREE_KB} KB, needed: ${NEW_SIZE_KB} KB"
-
-          if [ "$FREE_KB" -lt "$NEW_SIZE_KB" ]; then
-            echo "Not enough free space for in-place replacement."
-            echo "Removing old APK to free its blocks first."
-            sudo rm -f "$WV_FILE"
-            FREE_KB=$(df -k "$MNT" | tail -1 | awk '{print $4}')
-            echo "Free after removal: ${FREE_KB} KB"
-            if [ "$FREE_KB" -lt "$NEW_SIZE_KB" ]; then
-              echo "ERROR: still not enough free space (${FREE_KB} KB < ${NEW_SIZE_KB} KB)"
-              sudo umount "$MNT"; sudo kpartx -dv "$DISK_IMG" || true; exit 1
-            fi
-          fi
-
-          sudo cp /tmp/webview-138.apk "$WV_FILE"
-          sudo chmod 644 "$WV_FILE"
-          echo "Replaced WebView APK: $(du -sh "$WV_FILE" | cut -f1)"
-
-          sudo umount "$MNT"
-          rmdir "$MNT"
-          sudo kpartx -dv "$DISK_IMG" || true
-          # Detach the loopback device that kpartx created.
-          LOOP_DEV=$(sudo losetup -j "$DISK_IMG" | cut -d: -f1 | head -1)
-          [ -n "$LOOP_DEV" ] && sudo losetup -d "$LOOP_DEV" || true
-
-          echo "=== system.img patched successfully ==="
-          PATCH_EOF
+          # pre-emulator-launch-script: no-op (image patching not needed; the
+          # system.img uses Android Dynamic Partitions / super format which requires
+          # lpunpack to access. Runtime bind-mount is used instead.)
+          printf '#!/bin/sh\necho "Pre-launch: runtime install, no image patching"\n' \
+            > /tmp/patch-product-image.sh
           chmod +x /tmp/patch-product-image.sh
 
-          # ---- main test runner: verify WebView version, run smoke tests ----
-          # The android-emulator-runner action executes each line of its `script:`
-          # parameter as a separate `sh -c` invocation (shell functions defined inline
-          # cause syntax errors). Putting the full script in a file avoids that.
+          # ---- main test runner: install WebView 138 at runtime, run smoke tests ----
+          # Strategy: runtime bind-mount with packages.xml entry removal to force PM
+          # fresh-scan on restart.
+          #
+          # The system.img uses Android Dynamic Partitions (super partition), so we
+          # cannot inject the APK offline without lpunpack/lpadd. Instead:
+          #
+          #   1. Root the device.
+          #   2. Disable dm-verity (reboot) + remount (needed so /product is writable
+          #      via overlayfs, which makes the bind-mount target accessible as a
+          #      regular mount point).
+          #   3. Push the APK to /data/local/tmp (data partition, no space limit).
+          #   4. Bind-mount it over /product/app/webview/webview.apk.
+          #   5. Remove the com.android.webview entry from /data/system/packages.xml
+          #      so PM treats it as a fresh first-time install (not a signature-checked
+          #      upgrade) when the framework restarts.
+          #   6. stop + clear boot_completed + start → PM rescans, finds WebView 138,
+          #      registers it without checking old signature.
+          #   7. Verify version 138.x is active.
           cat > /tmp/run-android-tests.sh << 'RUN_EOF'
           #!/bin/sh
           set -eu
 
-          echo "=== Verifying WebView 138 is active ==="
+          echo "=== Installing WebView 138 (bind-mount + packages.xml refresh) ==="
+
+          # ---- wait_for_boot: poll sys.boot_completed (max 180s) ----
+          wait_for_boot() {
+            label="$1"
+            i=0
+            until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
+              i=$((i+1)); [ "$i" -lt 90 ] || { echo "ERROR: boot timeout after $label"; exit 1; }
+              sleep 2
+            done
+            echo "Boot completed after $label (waited ~$((i*2))s)"
+          }
+
+          adb root
           adb wait-for-device
-          # Wait for full boot before querying webviewupdate.
+
+          echo "--- Disabling dm-verity + reboot ---"
+          adb disable-verity || true
+          adb reboot
+          adb wait-for-device
+          wait_for_boot "disable-verity reboot"
+
+          echo "--- Re-rooting and remounting ---"
+          adb root && adb wait-for-device && adb remount
+
+          WEBVIEW_PATH=$(adb shell pm path com.android.webview 2>/dev/null | sed 's/^package://' | tr -d '\r')
+          echo "System WebView path: $WEBVIEW_PATH"
+          [ -n "$WEBVIEW_PATH" ] || { echo "ERROR: could not find com.android.webview"; exit 1; }
+
+          echo "--- Pushing WebView 138 to /data/local/tmp ---"
+          adb push /tmp/webview-138.apk /data/local/tmp/webview-138.apk
+          adb shell chmod 644 /data/local/tmp/webview-138.apk
+
+          echo "--- Bind-mounting over system WebView path ---"
+          adb shell mount --bind /data/local/tmp/webview-138.apk "$WEBVIEW_PATH"
+
+          echo "--- Backing up packages.xml so PM does a fresh full rescan on next start ---"
+          # When packages.xml is missing, PackageManagerService rebuilds it from
+          # scratch by scanning all system and data apps. This bypasses the
+          # signature-match check that would fail because the bind-mounted 138 APK
+          # has a different signing cert than the original 133 APK that was recorded
+          # in packages.xml. On a fresh scan, PM uses the APK's own cert as-is.
+          adb shell mv /data/system/packages.xml /data/system/packages.xml.bak
+          echo "packages.xml moved to .bak"
+
+          echo "--- Restarting framework (full PM rescan since packages.xml is gone) ---"
+          adb shell stop
+          sleep 10
+          adb shell setprop sys.boot_completed 0
+          adb shell start
+          # PM full rescan takes longer than a normal restart (~90s budget).
           i=0
           until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
-            i=$((i+1))
-            if [ "$i" -ge 90 ]; then
-              echo "ERROR: device did not finish booting"
-              exit 1
-            fi
+            i=$((i+1)); [ "$i" -lt 60 ] || { echo "ERROR: framework restart timeout"; exit 1; }
             sleep 2
           done
-          echo "Device booted (waited ~$((i*2))s)"
+          echo "Framework restarted (waited ~$((i*2))s)"
 
+          echo "--- Verifying WebView version ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
           echo "$ACTIVE"
           echo "$ACTIVE" | grep -q "138\." \
-            || { echo "ERROR: WebView 138 not active after image patch"; exit 1; }
+            || { echo "ERROR: WebView 138 not active"; exit 1; }
 
           echo "=== Running bash smoke tests ==="
           npm run test:android:bash
@@ -236,24 +195,23 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # Use the AOSP "default" (eng) target. WebView 138 is injected into
-          # the product.img directly on the host before the emulator boots (see
-          # pre-emulator-launch-script below), so the package manager sees it on
-          # first boot with no adb root / disable-verity / stop+start dance.
+          # Use the AOSP "default" (eng) target.
           #
-          # Background: all system images bundle WebView 134 as the stub.
-          # Chromium 137+ is required for JSPI (WebAssembly.Suspending).
+          # WebView 138 is installed at runtime by run-android-tests.sh:
+          #   1. adb root + disable-verity + reboot + remount (overlayfs on /product)
+          #   2. adb push APK to /data/local/tmp (no overlayfs, no space limit)
+          #   3. mount --bind over the system WebView path (avoids overlayfs quota)
+          #   4. mv packages.xml → .bak so PM does a fresh full rescan on restart
+          #      (avoids the signature-mismatch rejection for the new APK cert)
+          #   5. stop + setprop boot_completed 0 + start → wait for PM rescan
+          #   6. verify WebView 138, run smoke tests
           #
-          # Why pre-image-patching instead of adb push at runtime: after
-          # disable-verity + remount, /product is overlayfs-backed with scratch
-          # space only on the super partition (~100 MB free). The 138 prebuilt
-          # is ~332 MB — exhausts that scratch, causing "No space left on device".
+          # -writable-system is required so that `adb remount` can make /system
+          # writable (needed to establish the bind-mount target on the overlayfs).
           api-level: 36
           target: default
           arch: x86_64
-          # -writable-system is no longer needed for the install itself, but
-          # keeping it doesn't hurt and preserves symmetry with local dev flows.
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           pre-emulator-launch-script: sh /tmp/patch-product-image.sh
           # The script is a single-line call to the pre-written file because
           # android-emulator-runner executes each `script:` line as a separate
