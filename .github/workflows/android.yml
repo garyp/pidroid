@@ -129,7 +129,14 @@ jobs:
             echo "Framework restarted (waited ~$((i*2))s)"
           }
 
-          adb root
+          # adb root can fail with "closed" immediately after boot if adbd hasn't
+          # finished its startup sequence. Retry a few times.
+          i=0
+          until adb root 2>/dev/null; do
+            i=$((i+1)); [ "$i" -lt 10 ] || { echo "ERROR: adb root failed after $i attempts"; exit 1; }
+            echo "  adb root attempt $i failed, retrying..."
+            sleep 3
+          done
           adb wait-for-device
 
           WEBVIEW_PATH=$(adb shell pm path com.android.webview 2>/dev/null | sed 's/^package://' | tr -d '\r')
