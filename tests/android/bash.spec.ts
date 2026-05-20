@@ -51,13 +51,20 @@ async function bootApp(): Promise<number> {
   );
   // Wait for the agent worker boot marker so we know BashToolEnv.initialize()
   // has completed before we inspect logcat or send bash commands.
+  //
+  // Timeout is 90s (up from 60s) to accommodate the T5d service-mode boot path.
+  // On Android, App.tsx first tries to start AgentService and waits up to 15s
+  // for the service WebView worker to boot (waitForAgentReady). If that times
+  // out (e.g. no SYSTEM_ALERT_WINDOW permission, or dev-server not yet reachable),
+  // App.tsx falls back to the in-process worker, which boots in ~3-5s. Worst
+  // case: 15s service timeout + 5s in-process boot = ~20s. 90s gives 4x headroom.
   await waitFor(
     cdpPort,
     async () => {
       const log = await dumpLogcat();
       return log.includes("[pidroid] agent worker started") ? true : undefined;
     },
-    { timeoutMs: 60_000, pollMs: 500, label: "agent worker boot marker" },
+    { timeoutMs: 90_000, pollMs: 500, label: "agent worker boot marker" },
   );
   return cdpPort;
 }

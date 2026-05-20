@@ -25,7 +25,7 @@ type Tab = "chat" | "sessions" | "settings" | "diagnostics";
  * Poll `get_agent_service_status` until `agent_ready` is true or timeout.
  * Returns the final status.
  */
-async function waitForAgentReady(timeoutMs = 60_000, pollMs = 300): Promise<AgentServiceStatus> {
+async function waitForAgentReady(timeoutMs = 15_000, pollMs = 300): Promise<AgentServiceStatus> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const status = await getAgentServiceStatus();
@@ -33,8 +33,8 @@ async function waitForAgentReady(timeoutMs = 60_000, pollMs = 300): Promise<Agen
     await new Promise((r) => setTimeout(r, pollMs));
   }
   throw new Error(
-    "[pidroid] Timed out waiting for AgentService worker to become ready. " +
-    "Check logcat for '[pidroid] agent worker started'.",
+    "[pidroid] Timed out waiting for AgentService worker to become ready " +
+    `(${timeoutMs}ms). Check logcat for '[pidroid] agent worker started'.`,
   );
 }
 
