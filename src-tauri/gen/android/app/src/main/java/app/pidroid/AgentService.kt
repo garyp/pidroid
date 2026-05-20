@@ -51,17 +51,17 @@ import androidx.core.app.NotificationCompat
  * returns without creating the WebView. The agent worker will not boot, but
  * the foreground service and notification continue running.
  *
- * ### __TAURI_INTERNALS__ gap — RESOLVED in 5c
+ * ### __TAURI_INTERNALS__ gap — resolved in 5c
  *
  * The agent-only WebView is a raw Android WebView, not a Wry-managed window.
  * Wry only injects __TAURI_INTERNALS__ into the main HTML document. As of
  * 5c, agent-only-entry.ts installs its own __TAURI_INTERNALS__ stub that
- * routes invoke() calls through TauriIpcBridge (see Step 4 of 5c above).
+ * routes invoke() calls through TauriIpcBridge (registered as `window.__tauriBridge`).
  * The agent worker's worker-tauri-proxy.ts forwards IPC to the page, and
  * attachWorkerTauriHost() (called in agent-only-entry.ts) relays the
  * responses back to the worker, matching the same pattern used in App.tsx.
  *
- * ## 5c: Tauri IPC bridge for the service WebView (implemented)
+ * ## 5c: Tauri IPC bridge for the service WebView (implemented, revised to direct dispatch)
  *
  * The service WebView is a raw Android WebView — Wry never injects `__TAURI_INTERNALS__`
  * into it. To give the agent worker full Tauri IPC access (Stronghold, fs_*, llm_request,
@@ -78,24 +78,31 @@ import androidx.core.app.NotificationCompat
  *      (onPageFinished). The `agent-only-entry.ts` stub uses it when constructing
  *      IPC messages.
  *
- *   4. When `TauriIpcBridge.invoke()` is called, it calls
- *      `Rust.ipc(MAIN_WEBVIEW_ID, tauri_localhost_url, message_json)` where `message_json`
- *      is a valid Tauri IPC message (cmd, callback=0, error=0, payload, __TAURI_INVOKE_KEY__).
- *      This routes through the main WebView's registered IPC handler, which processes the
- *      command and calls `window.__TAURI_INTERNALS__.runCallback(X, result)` on the MAIN
- *      WebView's JS context.
+ *   4. When `TauriIpcBridge.invoke()` is called, it calls the JNI function
+ *      `serviceInvoke(callId, cmd, argsJson)` (implemented in service_ipc.rs). Rust
+ *      calls `webview.on_message(InvokeRequest { cmd, payload })` on the "main" Wry
+ *      WebView, dispatching through the full Tauri command router (ACL, plugins, app
+ *      commands) — **no round-trip through the main Activity WebView's JS context**.
  *
- *   5. The result is relayed back to the service WebView:
- *      - `TauriIpcBridge` intercepts the callback by patching the main WebView's JS before
- *        making the call, reading the result, and calling
- *        `serviceWebView.evaluateJavascript("window.__tauriServiceCallback(callId, ok, json)")`.
+ *   5. When the command completes, Rust calls the static JVM method
+ *      `AgentService.onDirectIpcResult(callId, ok, resultJson)`, which routes via
+ *      `MainWebViewHolder.onServiceIpcResult` → `onServiceIpcResult` →
+ *      `evaluateJavascript("window.__tauriServiceCallback(callId, ok, json)")` on the
+ *      service WebView. The response is delivered to the JS caller via the promise
+ *      that `__TAURI_INTERNALS__.invoke()` returned.
  *
- *   NOTE: The main WebView's capabilities/default.json already grants `stronghold:default`,
- *   fs permissions, etc. for the "main" window — so routing through webview "0" with
- *   is_local=true inherits those permissions. No capability changes are needed for 5c.
+ *   ## Survival guarantee
+ *   This path requires only `SERVICE_APP_HANDLE` (set at Tauri startup, process
+ *   lifetime) and `JVM_STORE` (captured from the first JNI call). Neither reference
+ *   is tied to the main Activity — the IPC path survives main Activity destruction
+ *   under memory pressure.
  *
- * ## 5d: Reconnection logic (not yet implemented)
- * TODO(5d): Expose a "get existing session" Rust command so the UI reconnects on resume.
+ * ## 5d: Reconnection logic (implemented)
+ * MainActivity.onCreate() calls MainWebViewHolder.startAgentService() which starts
+ * this service. The UI calls `get_agent_service_status()` on mount; if the service
+ * is running and `agent_ready=true`, it attaches to the existing worker via the
+ * Tauri-IPC transport (agent_send / agent_recv). Pi RPC messages are relayed via
+ * a 100 ms polling loop in this service (see drainAgentSendQueue).
  *
  * Lifecycle:
  *  - Started by MainActivity via startForegroundService() when the app launches.
@@ -113,31 +120,35 @@ class AgentService : Service() {
         const val ACTION_STOP = "app.pidroid.action.STOP_AGENT"
 
         /**
-         * The webview ID wry assigns to the first (main) Wry-managed WebView.
-         * wry's COUNTER starts at 0 and increments per-WebView; the main app
-         * WebView is always created first and receives ID "0".
-         *
-         * This is used by TauriIpcBridge to route IPC calls through the main
-         * WebView's registered IPC handler (`Rust.ipc(MAIN_WEBVIEW_ID, url, msg)`).
-         *
-         * If Tauri ever changes how webview IDs are assigned, this constant must
-         * be updated. The current behaviour is stable across Tauri 2.x / wry 0.55.
+         * Poll interval for draining AGENT_SEND_QUEUE (Rust side) and delivering
+         * messages to the service WebView. 100 ms is low enough for interactive
+         * responsiveness; idle polling costs essentially nothing since the queue
+         * is almost always empty.
          */
-        private const val MAIN_WEBVIEW_ID = "0"
+        private const val POLL_INTERVAL_MS = 100L
 
         /**
-         * The Tauri app origin URL used when routing IPC calls through the main
-         * WebView's handler. The handler checks `is_local_url` using this value.
+         * Deliver a direct-dispatch IPC result from Rust back to the service WebView.
+         *
+         * Called by the Rust `deliver_direct_result` function (service_ipc.rs) via JNI
+         * when a Tauri command completes. Routes to the live AgentService instance's
+         * `onServiceIpcResult` to forward to the service WebView via evaluateJavascript.
+         *
+         * This is a `@JvmStatic` companion method so Rust can call it without holding
+         * a reference to the specific AgentService instance — the singleton
+         * `MainWebViewHolder` holds the live reference.
+         *
+         * Thread safety: called from a Tokio worker thread (Rust side). The inner
+         * `onServiceIpcResult` posts to the main thread via `agentWebView.post`.
+         *
+         * JNI signature used by Rust:
+         *   `(Ljava/lang/String;ZLjava/lang/String;)V`
          */
-        private const val TAURI_LOCALHOST_URL = "http://tauri.localhost/"
-
-        /**
-         * Monotonically increasing callback ID counter used by TauriIpcBridge
-         * to allocate unique (callback, error) ID pairs for each IPC call.
-         * Using a large starting value reduces the risk of colliding with the
-         * main WebView's own callback IDs (which start at low numbers).
-         */
-        val nextCallbackId = java.util.concurrent.atomic.AtomicInteger(100_000)
+        @JvmStatic
+        fun onDirectIpcResult(callId: String, ok: Boolean, resultJson: String) {
+            Log.d(TAG, "[pidroid:svc-ipc] ← direct result callId=$callId ok=$ok")
+            MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
+        }
     }
 
     // JNI function implemented in src-tauri/src/service_ipc.rs.
@@ -149,12 +160,67 @@ class AgentService : Service() {
     // from MainActivity which is only created after Tauri's setup hook runs).
     private external fun getServiceInvokeKey(): String
 
+    /**
+     * JNI function implemented in src-tauri/src/service_ipc.rs.
+     *
+     * Drains the AGENT_SEND_QUEUE of messages pushed by the UI via `agent_send`
+     * and returns them as a JSON array string (e.g. `["msg1","msg2"]` or `[]`).
+     *
+     * Called by the poll loop (see startMessagePollLoop). For each message, the
+     * poll loop calls deliverToServiceWebView(msg).
+     */
+    private external fun pollAgentSendMessages(): String
+
+    /**
+     * JNI function implemented in src-tauri/src/service_ipc.rs.
+     *
+     * Dispatches a Tauri IPC call **directly** from Rust — no round-trip through
+     * the main Activity WebView's JS context. The Rust side calls
+     * `webview.on_message(InvokeRequest { cmd, payload })` on the "main" Wry
+     * WebView, which dispatches through the full Tauri command router (ACL,
+     * plugins, app commands). When the command completes, Rust calls the static
+     * method `AgentService.onDirectIpcResult(callId, ok, resultJson)` via JNI.
+     *
+     * ## Survival guarantee
+     *
+     * Unlike the original 5c proxy (`Rust.ipc` through main Activity WebView JS),
+     * this path requires only `SERVICE_APP_HANDLE` (set at Tauri startup, process
+     * lifetime) and `JVM_STORE` (captured from the first JNI call). Neither
+     * reference is tied to the main Activity — this path survives main Activity
+     * destruction under memory pressure.
+     *
+     * @param callId      Opaque string from JS (UUID); used to match the async response.
+     * @param cmd         Full Tauri command string, e.g. `"fs_read_file"` or
+     *                    `"plugin:stronghold|initialize"`.
+     * @param payloadJson JSON-encoded argument object from the `invoke(cmd, args)` call.
+     */
+    private external fun serviceInvoke(callId: String, cmd: String, payloadJson: String)
+
     private var agentWebView: WebView? = null
     private var windowManager: WindowManager? = null
 
     // Invoke key injected at page-load time. Set once in onWebViewReady() when
     // getServiceInvokeKey() returns a non-empty value.
     private var serviceInvokeKey: String = ""
+
+    /**
+     * Handler for the agent-send poll loop. Uses the main thread looper so
+     * deliverToServiceWebView can call evaluateJavascript safely.
+     * Initialised lazily in startMessagePollLoop().
+     */
+    private var pollHandler: android.os.Handler? = null
+
+    /**
+     * Runnable that drains AGENT_SEND_QUEUE and reschedules itself.
+     * Cancelled in stopMessagePollLoop() (called from onDestroy).
+     */
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            drainAgentSendQueue()
+            // Reschedule — only if the handler is still set (i.e. service alive)
+            pollHandler?.postDelayed(this, POLL_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -164,6 +230,7 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopMessagePollLoop()
         MainWebViewHolder.clearAgentService()
         tearDownWebView()
     }
@@ -183,10 +250,93 @@ class AgentService : Service() {
                 if (agentWebView == null) {
                     createHiddenWebView()
                 }
+                // Start the agent-send poll loop if not already running.
+                startMessagePollLoop()
             }
         }
         // START_STICKY: if the OS kills us, restart with null intent (re-promotes to fg)
         return START_STICKY
+    }
+
+    // -------------------------------------------------------------------------
+    // Agent-send poll loop (Phase 6 Task 5d)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Start the polling loop that drains AGENT_SEND_QUEUE and delivers
+     * messages to the service WebView. No-op if already running.
+     */
+    private fun startMessagePollLoop() {
+        if (pollHandler != null) return
+        pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        pollHandler?.post(pollRunnable)
+        Log.d(TAG, "[pidroid:5d] agent-send poll loop started")
+    }
+
+    /**
+     * Stop the polling loop. Called from onDestroy.
+     */
+    private fun stopMessagePollLoop() {
+        pollHandler?.removeCallbacks(pollRunnable)
+        pollHandler = null
+    }
+
+    /**
+     * Drain AGENT_SEND_QUEUE and deliver each message to the service WebView.
+     * Called by pollRunnable on every tick.
+     *
+     * `pollAgentSendMessages()` is a JNI call that drains the Rust queue atomically
+     * and returns a JSON array of messages. We parse the JSON and call
+     * `agentWebView.evaluateJavascript("window.__agentBridgeRecv(msg)")` for each.
+     *
+     * Called on the main thread (by pollRunnable), so evaluateJavascript is safe.
+     */
+    private fun drainAgentSendQueue() {
+        val wv = agentWebView ?: return
+        try {
+            val json = pollAgentSendMessages()
+            if (json == "[]" || json.isBlank()) return
+
+            // Parse the JSON array. Using org.json which is always available.
+            val arr = org.json.JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val msg = arr.getString(i)
+                val escaped = org.json.JSONObject.quote(msg)
+                wv.evaluateJavascript(
+                    "window.__agentBridgeRecv != null && window.__agentBridgeRecv($escaped)",
+                    null,
+                )
+                Log.d(TAG, "[pidroid:5d] delivered agent_send msg (${msg.length} chars) to service WebView")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[pidroid:5d] drainAgentSendQueue error: ${e.message}")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Public API for MainWebViewHolder (Phase 6 Task 5d)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Deliver a single Pi RPC message from AGENT_SEND_QUEUE to the service WebView.
+     *
+     * Called by MainWebViewHolder.deliverToServiceWebView() (which is exposed to
+     * Rust via JNI). However, with the polling approach this method is not called
+     * directly from Rust — the poll loop calls drainAgentSendQueue() instead.
+     * Kept here for completeness and as a direct-delivery fallback.
+     *
+     * Must be called on the main thread (evaluateJavascript contract).
+     */
+    fun deliverToServiceWebView(msg: String) {
+        val wv = agentWebView ?: run {
+            Log.w(TAG, "[pidroid:5d] deliverToServiceWebView: service WebView not ready")
+            return
+        }
+        val escaped = org.json.JSONObject.quote(msg)
+        wv.evaluateJavascript(
+            "window.__agentBridgeRecv != null && window.__agentBridgeRecv($escaped)",
+            null,
+        )
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -378,7 +528,7 @@ class AgentService : Service() {
     }
 
     // -------------------------------------------------------------------------
-    // TauriIpcBridge (Phase 6 Task 5c)
+    // TauriIpcBridge (Phase 6 Task 5c, revised: direct Rust dispatch)
     // -------------------------------------------------------------------------
 
     /**
@@ -388,32 +538,27 @@ class AgentService : Service() {
      * `window.__tauriBridge.invoke(callId, cmd, argsJson)` for every Tauri IPC
      * call the agent worker makes (via worker-tauri-proxy → page → this bridge).
      *
-     * This bridge:
-     *  1. Constructs a valid Tauri brownfield IPC message:
-     *       { cmd, callback: 0, error: 0, payload, __TAURI_INVOKE_KEY__ }
-     *     (callback/error 0 are unused placeholders — the Tauri invoke handler
-     *     populates the response through the OwnedInvokeResponder path, not via
-     *     runCallback.)
-     *  2. Routes it through the MAIN WebView's registered IPC handler via
-     *     `Rust.ipc(MAIN_WEBVIEW_ID, TAURI_LOCALHOST_URL, messageJson)`.
-     *  3. Intercepts the response by injecting a one-shot JS patch into the MAIN
-     *     WebView before the call, which reads `window.__TAURI_INTERNALS__.runCallback`.
-     *  4. Delivers the response to the service WebView via evaluateJavascript:
-     *       window.__tauriServiceCallback(callId, ok, resultJson)
+     * This bridge calls `serviceInvoke(callId, cmd, argsJson)` — a JNI function
+     * implemented in Rust (service_ipc.rs) that dispatches directly via
+     * `webview.on_message(InvokeRequest { cmd, payload })` on the "main" Wry
+     * WebView. The full Tauri command router handles the request (ACL, plugins,
+     * app commands, Stronghold). When the command completes, Rust calls the static
+     * method `AgentService.onDirectIpcResult(callId, ok, resultJson)` via JNI,
+     * which routes here via `MainWebViewHolder.onServiceIpcResult` →
+     * `onServiceIpcResult` → `evaluateJavascript("window.__tauriServiceCallback")`.
+     *
+     * ## Survival guarantee
+     *
+     * Unlike the original proxy (Rust.ipc through main Activity WebView JS), this
+     * path requires only `SERVICE_APP_HANDLE` (set at Tauri startup, process
+     * lifetime) and `JVM_STORE` (captured from the first JNI call). Neither
+     * reference is tied to the main Activity — this path survives main Activity
+     * destruction under memory pressure.
      *
      * ## Thread safety
-     * JavascriptInterface methods are called on a background thread. We jump back
-     * to the main thread via `agentWebView.post { ... }` for evaluateJavascript.
-     *
-     * ## Why callback=0?
-     * The Tauri IPC handler validates the invoke_key and then dispatches the command.
-     * The response travels via the OwnedInvokeResponder registered in the Tauri
-     * runtime's message_handler, which calls runCallback(callback_id, result) on the
-     * MAIN WebView's JS context. We intercept this by temporarily patching the MAIN
-     * WebView's __TAURI_INTERNALS__.runCallback before the call.
-     *
-     * This inner class accesses `agentWebView` and `serviceInvokeKey` from the outer
-     * AgentService instance.
+     * JavascriptInterface methods are called on a background thread. `serviceInvoke`
+     * is a JNI call that immediately returns — the response is delivered asynchronously
+     * from a Tokio worker thread via `onDirectIpcResult`.
      */
     inner class TauriIpcBridge {
 
@@ -430,149 +575,24 @@ class AgentService : Service() {
         @JavascriptInterface
         fun invoke(callId: String, cmd: String, argsJson: String) {
             Log.d(TAG, "[pidroid:svc-ipc] → invoke callId=$callId cmd=$cmd")
-
-            // Build the Tauri IPC message body.
-            // callback/error IDs are set to 0 — they are dummy placeholders.
-            // The response comes back through the runCallback interception below.
-            val callbackId = acquireCallbackId()
-            val messageJson = buildIpcMessage(cmd, callbackId, argsJson)
-
-            // Patch the main WebView's __TAURI_INTERNALS__.runCallback to
-            // intercept this specific callback, then route the call.
-            // All of this must happen on the main thread (WebView.evaluateJavascript
-            // contract), so we post to the main WebView's handler.
-            //
-            // The patch is a one-shot: it wraps the real runCallback, intercepts
-            // one call matching callbackId, then restores itself. If the callback
-            // never fires (command error, no response) the patch stays in place but
-            // causes no harm — the next call to runCallback for any other id passes
-            // through to the real implementation.
-            val serviceWebView = agentWebView ?: run {
-                Log.e(TAG, "[pidroid:svc-ipc] invoke: service WebView is null, dropping callId=$callId")
-                return
-            }
-
-            serviceWebView.post {
-                // Step 1: Patch the main WebView's runCallback to intercept callbackId.
-                // We inject JS that wraps __TAURI_INTERNALS__.runCallback.
-                // When the intercepted callback fires, it:
-                //   a) Restores the original runCallback.
-                //   b) Calls window.__tauriServiceCallback(callId, true, resultJson) on
-                //      the SERVICE WebView via evaluateJavascript.
-                //   c) Falls through to the original for any non-intercepted ids.
-                //
-                // The patch is scoped to main webview via a unique sentinel key in
-                // window.__tauriServiceCallbackPending to avoid collisions.
-                val interceptJs = buildInterceptScript(callId, callbackId)
-
-                // We need access to the main WebView to inject the patch. Since we
-                // don't hold a direct reference, we use evaluateJavascript on the
-                // main WebView via the Kotlin-side MainWebViewHolder singleton.
-                val mainWv = MainWebViewHolder.get()
-                if (mainWv == null) {
-                    // Main WebView not yet available — deliver an error to JS.
-                    Log.e(TAG, "[pidroid:svc-ipc] main WebView not available for callId=$callId")
-                    serviceWebView.evaluateJavascript(
-                        "window.__tauriServiceCallback(${escapeJsonString(callId)}, false, ${escapeJsonString("main WebView not available")})",
-                        null,
-                    )
-                    return@post
-                }
-
-                // Inject the runCallback interceptor into the main WebView.
-                mainWv.evaluateJavascript(interceptJs, null)
-
-                // Step 2: Route the IPC message through the main WebView's
-                // registered Rust IPC handler.
-                Rust.ipc(MAIN_WEBVIEW_ID, TAURI_LOCALHOST_URL, messageJson)
-                Log.d(TAG, "[pidroid:svc-ipc] Rust.ipc dispatched for callId=$callId cmd=$cmd")
-            }
-        }
-
-        /**
-         * Allocate a unique callback ID for the main WebView's runCallback
-         * interception. Uses a simple atomic counter; safe for concurrent calls.
-         */
-        private fun acquireCallbackId(): Int =
-            AgentService.nextCallbackId.getAndIncrement()
-
-        /**
-         * Build the Tauri brownfield IPC message JSON.
-         *
-         * Wire format (from tauri-2.x/scripts/ipc-protocol.js):
-         * ```json
-         * {
-         *   "cmd": "<command>",
-         *   "callback": <int>,
-         *   "error": <int>,
-         *   "payload": { ... args ... },
-         *   "__TAURI_INVOKE_KEY__": "<key>"
-         * }
-         * ```
-         *
-         * callback and error share the same ID — the interceptor on the main
-         * WebView handles both success and error cases by checking whether Tauri
-         * called the callback or the error id.
-         */
-        private fun buildIpcMessage(cmd: String, callbackId: Int, argsJson: String): String {
-            val argsValue = if (argsJson.isBlank() || argsJson == "null") "{}" else argsJson
-            // error uses callbackId + 1 so we can distinguish ok/err
-            val errorId = callbackId + 1
-            return """{"cmd":${escapeJsonString(cmd)},"callback":$callbackId,"error":$errorId,"payload":$argsValue,"__TAURI_INVOKE_KEY__":${escapeJsonString(serviceInvokeKey)}}"""
-        }
-
-        /**
-         * Build the JS snippet that patches `window.__TAURI_INTERNALS__.runCallback`
-         * on the MAIN WebView to intercept a specific callback ID.
-         *
-         * When the intercepted ID fires:
-         *   1. The patch is removed (one-shot).
-         *   2. `window.__tauriServiceCallback(callId, ok, json)` is called on the
-         *      SERVICE WebView via AgentService's evaluateJavascript.
-         *
-         * For any other callback ID the original runCallback is called normally
-         * (pass-through), preserving the main app's IPC behaviour.
-         */
-        private fun buildInterceptScript(callId: String, callbackId: Int): String {
-            val errorId = callbackId + 1
-            val escapedCallId = escapeJsonString(callId)
-            return """
-(function() {
-  var internals = window.__TAURI_INTERNALS__;
-  if (!internals) return;
-  var origRunCallback = internals.runCallback;
-  function intercepted(id, data) {
-    if (id === $callbackId || id === $errorId) {
-      // Restore original immediately so subsequent calls are unaffected.
-      internals.runCallback = origRunCallback;
-      // Deliver result to AgentService via the JavascriptInterface registered
-      // on the main WebView as window.__pidroidServiceIpcBridge.
-      var bridge = window.__pidroidServiceIpcBridge;
-      if (bridge) {
-        bridge.onResult($escapedCallId, id === $callbackId, JSON.stringify(data));
-      }
-    } else {
-      origRunCallback.call(internals, id, data);
-    }
-  }
-  internals.runCallback = intercepted;
-})();
-""".trim()
+            serviceInvoke(callId, cmd, argsJson)
         }
     }
 
 
     // -------------------------------------------------------------------------
-    // Main WebView result relay
+    // Direct-dispatch IPC result delivery
     // -------------------------------------------------------------------------
 
     /**
-     * Called by the main WebView's JS `window.__pidroidServiceIpcResult(callId, ok, json)`
-     * (registered as `window.__pidroidServiceIpcBridge` on the MAIN WebView by MainActivity).
+     * Delivers a direct-dispatch IPC result to the service WebView.
      *
-     * This method is NOT a JavascriptInterface — it is called from Kotlin directly
-     * by `MainWebViewHolder.onServiceIpcResult(callId, ok, json)`, which is invoked
-     * from the `ServiceIpcResultBridge` JavascriptInterface on the main WebView.
+     * Called from Kotlin by `MainWebViewHolder.onServiceIpcResult(callId, ok, json)`,
+     * which is invoked from the static companion method `onDirectIpcResult` when Rust
+     * calls it via JNI after a `serviceInvoke` command completes.
+     *
+     * This method is NOT a JavascriptInterface — it runs the `evaluateJavascript` call
+     * on the main thread via `wv.post { ... }` so it is safe to call from any thread.
      */
     fun onServiceIpcResult(callId: String, ok: Boolean, resultJson: String) {
         val wv = agentWebView ?: return

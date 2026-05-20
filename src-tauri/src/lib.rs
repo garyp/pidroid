@@ -6,6 +6,7 @@ mod llm_request;
 mod oauth_window;
 mod platform_info;
 mod service_ipc;
+mod service_lifecycle;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
@@ -89,18 +90,33 @@ pub fn run() {
             oauth_window::oauth_open_url,
             oauth_window::oauth_token_exchange,
             oauth_window::oauth_token_refresh,
+            // service_lifecycle (Phase 6 Task 5d)
+            service_lifecycle::get_agent_service_status,
+            service_lifecycle::start_agent_service,
+            service_lifecycle::stop_agent_service,
+            service_lifecycle::agent_send,
+            service_lifecycle::agent_recv,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;
             // Store the per-launch invoke key so AgentService can retrieve it
             // via the `Java_app_pidroid_AgentService_getServiceInvokeKey` JNI
-            // function and inject it into the service WebView. This key is
-            // required for the service WebView's TauriIpcBridge to route IPC
-            // messages through the main WebView's registered handler.
+            // function and inject it into the service WebView's JS context.
+            // Also used in every synthesised `InvokeRequest` for direct dispatch.
             //
             // The key is set once here; subsequent calls to OnceLock::set are
             // no-ops (key never changes within a single app lifetime).
             let _ = service_ipc::SERVICE_INVOKE_KEY.set(app.invoke_key().to_owned());
+
+            // Store the AppHandle for the direct-Rust-dispatch path (5c revised).
+            // `SERVICE_APP_HANDLE` is used by `Java_app_pidroid_AgentService_serviceInvoke`
+            // to look up the "main" Wry WebView and call `on_message` — bypassing the
+            // main Activity WebView JS proxy and surviving main Activity destruction.
+            #[cfg(target_os = "android")]
+            {
+                let _ = service_ipc::SERVICE_APP_HANDLE.set(app.handle().clone());
+            }
+
             Ok(())
         })
         .run(tauri::generate_context!())

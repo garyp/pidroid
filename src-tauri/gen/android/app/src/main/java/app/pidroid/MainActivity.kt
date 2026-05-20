@@ -96,6 +96,22 @@ class MainActivity : TauriActivity() {
         if (isViewIntent) {
             setIntent(originalIntent)
         }
+
+        // Store the application context for service lifecycle JNI calls.
+        // Must be done after super.onCreate() so applicationContext is valid.
+        // Phase 6 Task 5d.
+        MainWebViewHolder.setApplicationContext(applicationContext)
+
+        // Start the foreground AgentService when the main Activity is created.
+        // The service creates the hidden WebView and boots the agent worker so it
+        // can survive the user backgrounding the app.
+        //
+        // startForegroundService is idempotent when the service is already running
+        // (onStartCommand is called again but the service continues; the WebView is
+        // only created once because createHiddenWebView() is guarded by agentWebView == null).
+        //
+        // Phase 6 Task 5d.
+        MainWebViewHolder.startAgentService()
     }
 
     /**
@@ -107,16 +123,10 @@ class MainActivity : TauriActivity() {
         wv = webView
         // Inject the JavascriptInterface so JS can call notifyReady().
         webView.addJavascriptInterface(DeepLinkBridge(), "__deepLinkBridge")
-        // Register the main WebView globally so AgentService's TauriIpcBridge
-        // can inject the runCallback interceptor and route results back.
+        // Register the main WebView globally so AgentService can hold it as
+        // a weak reference (used for fallback only; IPC uses direct Rust dispatch).
         // Phase 6 Task 5c.
         MainWebViewHolder.set(webView)
-        // Register the ServiceIpcResultBridge so the main WebView's JS can
-        // deliver IPC results back to AgentService.
-        webView.addJavascriptInterface(
-            MainWebViewHolder.ServiceIpcResultBridge(),
-            "__pidroidServiceIpcBridge",
-        )
     }
 
     override fun onNewIntent(intent: Intent) {

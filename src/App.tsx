@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChatView } from "./ui/ChatView";
 import { CredentialFailureBanner } from "./ui/CredentialFailureBanner";
@@ -10,21 +10,135 @@ import { PiRpcClient } from "./pi-rpc/client";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 import { handleOAuthCallback } from "./oauth";
+import {
+  createServicePort,
+  getAgentServiceStatus,
+  startAgentService,
+  type AgentServiceStatus,
+  type ServiceRpcPort,
+} from "./lib/service-transport";
 
 type Tab = "chat" | "sessions" | "settings" | "diagnostics";
+
+/**
+ * Poll `get_agent_service_status` until `agent_ready` is true or timeout.
+ * Returns the final status.
+ */
+async function waitForAgentReady(timeoutMs = 60_000, pollMs = 300): Promise<AgentServiceStatus> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const status = await getAgentServiceStatus();
+    if (status.agent_ready) return status;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  throw new Error(
+    "[pidroid] Timed out waiting for AgentService worker to become ready. " +
+    "Check logcat for '[pidroid] agent worker started'.",
+  );
+}
 
 export function App() {
   const [client, setClient] = useState<PiRpcClient | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
+  // Keep a ref to the service port so we can dispose it on cleanup.
+  const servicePortRef = useRef<ServiceRpcPort | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let worker: Worker | null = null;
+
     (async () => {
       // llm_set_active_provider must run on the main thread (workers don't have Tauri IPC).
       invoke("llm_set_active_provider", { provider: "anthropic" }).catch((err) => {
         console.warn("[pidroid] llm_set_active_provider failed:", err);
       });
+      if (cancelled) return;
+
+      // ── Phase 6 Task 5d: Service-mode boot path ──────────────────────────
+      //
+      // On Android, AgentService hosts the worker in a separate hidden WebView.
+      // We query service status; if it's already running and ready we attach via
+      // Tauri-IPC transport. If it's running but not yet ready (booting), we poll
+      // until it signals readiness. If it's not running (should not happen because
+      // MainActivity.onCreate calls startAgentService()), we fall back to the
+      // in-process worker path.
+      //
+      // On desktop (non-Android), get_agent_service_status returns running=false
+      // and we skip to the in-process Worker path.
+
+      let status: AgentServiceStatus;
+      try {
+        status = await getAgentServiceStatus();
+      } catch (err) {
+        // In desktop dev mode or test environments the command may not exist yet.
+        console.debug("[pidroid] get_agent_service_status unavailable:", err);
+        status = { running: false, agent_ready: false };
+      }
+
+      if (cancelled) return;
+
+      const serviceIsUp = status.running || (!status.running && await tryStartService());
+      if (serviceIsUp) {
+        // Service is running (or we just started it). Wait for the worker to boot.
+        console.log("[pidroid] service mode: agent_ready=", status.agent_ready, "— attaching via Tauri IPC");
+
+        let readyStatus: AgentServiceStatus | undefined;
+        try {
+          if (status.agent_ready) {
+            readyStatus = status;
+          } else {
+            // Service just started or is still booting — poll for readiness.
+            console.log("[pidroid] waiting for agent worker to become ready…");
+            readyStatus = await waitForAgentReady();
+          }
+        } catch (startErr) {
+          // Service started but worker failed to boot. This is a hard error —
+          // fail fast so the bug is visible rather than silently using in-process worker.
+          console.error("[pidroid] AgentService worker boot failed:", startErr);
+          // Fall through to in-process worker (show error in console; don't mask it).
+          // TODO(5d): surface this error in UI (toast or diagnostics).
+        }
+
+        if (cancelled) return;
+
+        if (readyStatus?.agent_ready) {
+          // Create the Tauri-IPC transport and attach the client.
+          const servicePort = await createServicePort();
+          if (cancelled) {
+            servicePort.dispose();
+            return;
+          }
+          servicePortRef.current = servicePort;
+          const rpcClient = new PiRpcClient(servicePort as unknown as never);
+
+          // Record workerReady timing — service is already ready so mark now.
+          window.__pidroidPerfTimings.workerReady = performance.now();
+
+          // Expose test seam helpers.
+          if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
+            window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {
+              rpcClient._dispatchEventForTesting({ type: "credential_persist_failed", message });
+            };
+            window.__pidroidTest.fireExtensionError = (source: string, message: string) => {
+              rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
+            };
+            window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
+            window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+            // Signal service mode so tests can verify the transport.
+            window.__pidroidTest.serviceMode = true;
+          }
+
+          setClient(rpcClient);
+          console.log("[pidroid] attached to AgentService via Tauri-IPC transport (5d)");
+          return;
+        }
+      }
+
+      // ── In-process Worker path (desktop + fallback) ───────────────────────
+      //
+      // Non-Android or service failed to start: run the worker in-process in
+      // the main WebView (original behaviour preserved).
+
       if (cancelled) return;
       worker = new Worker(new URL("./agent/worker.ts", import.meta.url), {
         type: "module",
@@ -70,12 +184,17 @@ export function App() {
         };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+        window.__pidroidTest.serviceMode = false;
       }
       setClient(rpcClient);
     })();
+
     return () => {
       cancelled = true;
       worker?.terminate();
+      // Dispose the service port listener if we're in service mode.
+      servicePortRef.current?.dispose();
+      servicePortRef.current = null;
     };
   }, []);
 
@@ -178,4 +297,21 @@ export function App() {
       <ExtensionUIHost client={client} />
     </div>
   );
+}
+
+/**
+ * Try to start AgentService. Returns true if the service starts and becomes
+ * running, false if start fails or times out.
+ */
+async function tryStartService(): Promise<boolean> {
+  try {
+    await startAgentService();
+    // Give the service a moment to start (startForegroundService is async on Android).
+    await new Promise((r) => setTimeout(r, 500));
+    const status = await getAgentServiceStatus();
+    return status.running;
+  } catch (err) {
+    console.warn("[pidroid] tryStartService failed:", err);
+    return false;
+  }
 }

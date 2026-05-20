@@ -1,4 +1,4 @@
-// Service WebView IPC bridge — Phase 6 Task 5c.
+// Service WebView IPC bridge — Phase 6 Task 5c (revised: direct Rust dispatch).
 //
 // # Problem
 //
@@ -7,14 +7,27 @@
 // do not receive Wry's `__TAURI_INTERNALS__` init script, so the agent worker
 // cannot call Tauri commands (Stronghold, fs_*, llm_request, etc.).
 //
-// # Solution
+// # Solution (direct Rust dispatch — survives main Activity destruction)
 //
 // We install a JS `__TAURI_INTERNALS__` stub in agent-only-entry.ts that
 // forwards every invoke() call through a `TauriIpcBridge` JavascriptInterface
-// registered on the service WebView. The bridge calls `Rust.ipc("0", url, msg)`
-// on the main app WebView (which IS registered with the Tauri IPC handler) with
-// the correct `__TAURI_INVOKE_KEY__`. Responses are delivered back to the
-// service WebView via `evaluateJavascript`.
+// registered on the service WebView. The bridge calls the JNI function
+// `Java_app_pidroid_AgentService_serviceInvoke` which dispatches **directly**
+// to the registered Tauri command handlers via the main Wry WebView's
+// `on_message` path — no round-trip through the main Activity WebView's JS.
+//
+// # Why not the proxy approach (5c original)
+//
+// The original 5c implementation routed IPC calls through the main WebView's
+// JS context (`Rust.ipc("0", url, message)`), which required `MainWebViewHolder`
+// to hold a live reference to the main Activity's WebView. When Android destroys
+// the main Activity under memory pressure (while the foreground service keeps
+// running), that reference becomes stale — and the proxy path breaks.
+//
+// Direct Rust dispatch requires only `SERVICE_APP_HANDLE` (set once at Tauri
+// setup time and valid for the entire process lifetime) and `SERVICE_JAVA_VM`
+// (stored in `JVM_STORE`, captured from the first JNI call). Neither depends
+// on the main Activity being alive.
 //
 // # Invoke key bootstrap
 //
@@ -22,15 +35,41 @@
 // `Webview::on_message`. We store it in `SERVICE_INVOKE_KEY` during the Tauri
 // setup hook (see lib.rs). AgentService retrieves it via the JNI function
 // `Java_app_pidroid_AgentService_getServiceInvokeKey` and injects it into the
-// service WebView's JS context before any IPC calls are made.
+// service WebView's JS context before any IPC calls are made. It is also
+// embedded in each synthesised `InvokeRequest` for the ACL check.
 //
-// # Whitelist vs. re-use Tauri invoke router
+// # Command coverage
 //
-// This implementation re-uses the Tauri invoke router (Option B from the spec).
-// The TauriIpcBridge calls `Rust.ipc("0", ...)` — routing through the main
-// WebView's registered IPC handler — so ALL registered commands and plugins
-// (including tauri-plugin-stronghold) work automatically. The main WebView's
-// ACL (capabilities/default.json) already grants the necessary permissions.
+// All commands are handled because we call `webview.on_message()` on the real
+// Wry "main" WebView, which has the full registered invoke_handler and all
+// plugins (including tauri-plugin-stronghold). The "main" window's ACL
+// (capabilities/default.json) grants `stronghold:default`, `fs_*`, etc. — the
+// same ACL that the main app WebView uses.
+//
+// Dispatched via the main webview's on_message (plugin "" = app commands):
+//   fs_read_file, fs_write_file, fs_mkdir, fs_readdir, fs_stat,
+//   fs_remove, fs_exists, fs_realpath, fs_copy_in, read_resource,
+//   llm_request, llm_set_active_provider, asset_serving,
+//   approval_request, approval_grant, approval_revoke,
+//   platform_info, get_current_deep_link,
+//   oauth_open_url, oauth_token_exchange, oauth_token_refresh,
+//   agent_recv (service → UI relay)
+//
+// Plugin commands (plugin "stronghold"):
+//   initialize, destroy, save, create_client, load_client,
+//   get_store_record, save_store_record, remove_store_record,
+//   save_secret, remove_secret, execute_procedure
+//
+// Any unregistered command is rejected by the invoke handler with an error.
+//
+// # Result delivery
+//
+// When the Tauri command completes (on a Tokio worker thread), the
+// `OwnedInvokeResponder` closure attaches to the JVM via `JVM_STORE` /
+// `JavaVM::attach_current_thread` and calls the static Kotlin method
+// `AgentService.onDirectIpcResult(callId, ok, json)`, which in turn calls
+// `onServiceIpcResult` on the live AgentService instance (if any) to forward
+// the result to the service WebView via `evaluateJavascript`.
 //
 // Security note: the invoke_key is injected only into the service WebView by
 // our own Kotlin code. It is not exposed to arbitrary web pages. The security
@@ -39,8 +78,62 @@
 use std::sync::OnceLock;
 
 /// Per-launch Tauri invoke key. Set once during Tauri's setup hook in lib.rs.
-/// AgentService's JNI function reads this to inject the key into the service WebView.
+/// AgentService's JNI function reads this to inject the key into the service WebView
+/// and to construct `InvokeRequest`s for direct Rust dispatch.
 pub static SERVICE_INVOKE_KEY: OnceLock<String> = OnceLock::new();
+
+/// The main Tauri `AppHandle`. Set once during Tauri's setup hook in lib.rs.
+/// Used by `Java_app_pidroid_AgentService_serviceInvoke` to look up the "main"
+/// Wry WebView and call `on_message` for direct command dispatch without any
+/// round-trip through the main Activity's WebView.
+///
+/// `AppHandle<tauri::Wry>` is `Send + Sync`, so it is safe to store in a static.
+#[cfg(target_os = "android")]
+pub static SERVICE_APP_HANDLE: OnceLock<tauri::AppHandle<tauri::Wry>> = OnceLock::new();
+
+/// Agent-worker ready flag. Set by `agent_recv` when it detects a "worker_ready"
+/// message from the service WebView. Cleared by `stop_agent_service`.
+/// Read by `get_agent_service_status` to report `agent_ready`.
+pub static AGENT_WORKER_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Pending messages queued by `agent_send` (UI → service WebView).
+///
+/// AgentService polls this queue by calling the
+/// `Java_app_pidroid_AgentService_pollAgentSendMessages` JNI export on a
+/// per-frame timer. Polled messages are delivered to the service WebView via
+/// evaluateJavascript("window.__agentBridgeRecv(msg)").
+///
+/// Using a polling queue avoids needing to call Kotlin from Rust (which would
+/// require storing a JavaVM handle directly). The polling interval is set by
+/// AgentService (see poll loop in AgentService.kt).
+pub static AGENT_SEND_QUEUE: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Newtype wrapping a raw JavaVM pointer so we can store it in a `Mutex` static.
+///
+/// # Safety
+/// `*mut jni::sys::JavaVM` is a pointer to a process-global JVM structure.
+/// The JNI specification guarantees that `JavaVM` is usable from any thread,
+/// so both `Send` and `Sync` are sound here. Access is serialised by the
+/// surrounding `Mutex`, so aliasing is never possible.
+#[cfg(target_os = "android")]
+pub struct JvmPtr(pub *mut jni::sys::JavaVM);
+#[cfg(target_os = "android")]
+unsafe impl Send for JvmPtr {}
+#[cfg(target_os = "android")]
+unsafe impl Sync for JvmPtr {}
+
+/// Android JavaVM handle, captured once when
+/// `Java_app_pidroid_AgentService_getServiceInvokeKey` is first called.
+/// Service lifecycle JNI helpers (service_lifecycle.rs) use this to attach
+/// threads and call Kotlin static methods without ndk-context.
+///
+/// Stored as a `JvmPtr` newtype so the `Mutex` can be declared `Sync`
+/// (raw pointers are not `Send`, but `JvmPtr` provides the needed impl).
+#[cfg(target_os = "android")]
+pub static JVM_STORE: std::sync::Mutex<Option<JvmPtr>> =
+    std::sync::Mutex::new(None);
 
 /// JNI function: `AgentService.getServiceInvokeKey()`.
 ///
@@ -53,6 +146,9 @@ pub static SERVICE_INVOKE_KEY: OnceLock<String> = OnceLock::new();
 /// if the key hasn't been set yet (app startup race — AgentService should wait
 /// for the key before creating the service WebView).
 ///
+/// Also captures the JavaVM on first call so that service_lifecycle.rs can
+/// make Kotlin JNI calls without depending on ndk-context.
+///
 /// # Safety
 /// Safe to call from any thread. `OnceLock::get` is lock-free after
 /// initialization.
@@ -62,8 +158,332 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_getServiceInvokeKey(
     env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) -> jni::sys::jstring {
+    // Capture the JavaVM on first call. Subsequent calls are no-ops (already set).
+    if let Ok(mut guard) = JVM_STORE.lock() {
+        if guard.is_none() {
+            if let Ok(vm) = env.get_java_vm() {
+                *guard = Some(JvmPtr(vm.get_java_vm_pointer()));
+            }
+        }
+    }
+
     let key = SERVICE_INVOKE_KEY.get().map(|k| k.as_str()).unwrap_or("");
     env.new_string(key)
         .expect("service_ipc: failed to create JString for invoke key")
         .into_raw()
+}
+
+/// JNI function: `AgentService.pollAgentSendMessages()` → `String`.
+///
+/// Called from Kotlin on a periodic timer (see AgentService.kt poll loop).
+/// Returns a JSON array of pending messages that the UI pushed via `agent_send`.
+/// Drains the queue atomically — messages returned here are removed.
+///
+/// Kotlin iterates the array and calls:
+///   `agentWebView.evaluateJavascript("window.__agentBridgeRecv(<msg>)", null)`
+/// for each element.
+///
+/// Returns `"[]"` (empty JSON array) if there are no pending messages.
+///
+/// # Safety
+/// Safe to call from any thread.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_pidroid_AgentService_pollAgentSendMessages(
+    env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) -> jni::sys::jstring {
+    let msgs: Vec<String> = {
+        let mut q = AGENT_SEND_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *q)
+    };
+    let json = if msgs.is_empty() {
+        "[]".to_string()
+    } else {
+        serde_json::to_string(&msgs).unwrap_or_else(|_| "[]".to_string())
+    };
+    env.new_string(json)
+        .expect("service_ipc: failed to create JString for agent send messages")
+        .into_raw()
+}
+
+/// JNI function: `AgentService.serviceInvoke(callId, cmd, payloadJson)`.
+///
+/// Called from the Kotlin `TauriIpcBridge.invoke()` JavascriptInterface when the
+/// service WebView's `__TAURI_INTERNALS__` stub makes a Tauri IPC call.
+///
+/// This replaces the original 5c proxy approach (`Rust.ipc("0", url, message)`
+/// routed through the main Activity WebView's JS). Instead, this function
+/// dispatches **directly** to the registered Tauri command handlers via the main
+/// Wry `Webview::on_message` — no round-trip through JS or the main Activity.
+///
+/// **Survival guarantee:** only `SERVICE_APP_HANDLE` (process-lifetime) and
+/// `JVM_STORE` (captured at first JNI call) are required — both survive main
+/// Activity destruction.
+///
+/// # Arguments
+///
+/// - `call_id`      — opaque string matching the JS-side pending call (UUID from
+///                    `service-tauri-internals.ts`).
+/// - `cmd`          — full Tauri command string:
+///                    `"fs_read_file"` or `"plugin:stronghold|initialize"`.
+/// - `payload_json` — JSON-encoded argument object for the command (the `args`
+///                    parameter from `invoke(cmd, args)`).
+///
+/// # Result delivery
+///
+/// When the Tauri command completes (on any thread), the `OwnedInvokeResponder`
+/// closure calls `deliver_direct_result(call_id, ok, json)` which attaches to
+/// the JVM and invokes `AgentService.onDirectIpcResult(callId, ok, json)` —
+/// a static Kotlin method that routes the result to the live service instance's
+/// `onServiceIpcResult`, which calls `evaluateJavascript` on the service WebView.
+///
+/// # Fail-fast on unknown commands
+///
+/// If `SERVICE_APP_HANDLE` is not set or the main WebView is unavailable, an
+/// error is delivered immediately (no silent no-op). This mirrors the project's
+/// "fail fast, fail clear" guideline.
+///
+/// # Safety
+/// Safe to call from any JNI thread.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    call_id: jni::objects::JString,
+    cmd: jni::objects::JString,
+    payload_json: jni::objects::JString,
+) {
+    use tauri::Manager as _;
+    use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponse, InvokeResponseBody};
+
+    // Capture the JavaVM on first call (may already be set from getServiceInvokeKey).
+    if let Ok(mut guard) = JVM_STORE.lock() {
+        if guard.is_none() {
+            if let Ok(vm) = env.get_java_vm() {
+                *guard = Some(JvmPtr(vm.get_java_vm_pointer()));
+            }
+        }
+    }
+
+    // Decode JString arguments — fail fast if JNI gives us garbage.
+    let call_id: String = match env.get_string(&call_id) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            eprintln!("service_ipc: serviceInvoke: invalid call_id JString: {e:?}");
+            return;
+        }
+    };
+    let cmd: String = match env.get_string(&cmd) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            eprintln!("service_ipc: serviceInvoke: invalid cmd JString: {e:?}");
+            return;
+        }
+    };
+    let payload_json_str: String = match env.get_string(&payload_json) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            eprintln!("service_ipc: serviceInvoke: invalid payload_json JString: {e:?}");
+            return;
+        }
+    };
+
+    eprintln!("service_ipc: serviceInvoke callId={call_id} cmd={cmd}");
+
+    // Validate and parse the payload as JSON.
+    let payload_value: serde_json::Value =
+        if payload_json_str.is_empty() || payload_json_str == "null" {
+            serde_json::Value::Object(Default::default())
+        } else {
+            match serde_json::from_str(&payload_json_str) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!(
+                        "service_ipc: serviceInvoke: invalid payload JSON \
+                         callId={call_id} cmd={cmd}: {e}"
+                    );
+                    deliver_direct_result(&call_id, false, &format!("service_ipc: invalid payload JSON: {e}"));
+                    return;
+                }
+            }
+        };
+
+    // Retrieve the AppHandle — set during Tauri's setup hook.
+    let app = match SERVICE_APP_HANDLE.get() {
+        Some(a) => a.clone(),
+        None => {
+            eprintln!(
+                "service_ipc: serviceInvoke: SERVICE_APP_HANDLE not set \
+                 (Tauri setup race?). Dropping callId={call_id}"
+            );
+            deliver_direct_result(&call_id, false, "service_ipc: Tauri AppHandle not initialised");
+            return;
+        }
+    };
+
+    // Retrieve the invoke key — embedded in every InvokeRequest for ACL validation.
+    let invoke_key = match SERVICE_INVOKE_KEY.get() {
+        Some(k) => k.clone(),
+        None => {
+            eprintln!(
+                "service_ipc: serviceInvoke: SERVICE_INVOKE_KEY not set. \
+                 Dropping callId={call_id}"
+            );
+            deliver_direct_result(&call_id, false, "service_ipc: invoke key not initialised");
+            return;
+        }
+    };
+
+    // Retrieve the "main" Wry WebView — routing through it gives us the correct
+    // ACL context (capabilities/default.json, "main" window) and the full plugin
+    // invoke_handler (including tauri-plugin-stronghold).
+    let webview = match app.get_webview_window("main") {
+        Some(wv) => wv,
+        None => {
+            eprintln!(
+                "service_ipc: serviceInvoke: 'main' Wry WebView not found. \
+                 Dropping callId={call_id}"
+            );
+            deliver_direct_result(&call_id, false, "service_ipc: main WebView not available");
+            return;
+        }
+    };
+
+    // Construct the InvokeRequest. The callback/error IDs (0/1) are placeholders;
+    // the OwnedInvokeResponder closure below receives InvokeResponse directly
+    // and never touches format_callback, so the IDs are never used as JS callback IDs.
+    let request = tauri::webview::InvokeRequest {
+        cmd: cmd.clone(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        // `http://tauri.localhost/` is recognised as a local origin by Wry on Android.
+        url: "http://tauri.localhost/".parse().expect("static URL is valid"),
+        body: InvokeBody::Json(payload_value),
+        headers: Default::default(),
+        invoke_key,
+    };
+
+    // Clone call_id for the responder closure (moves into the async closure).
+    let call_id_for_responder = call_id.clone();
+
+    // Dispatch through the main WebView's on_message. This runs the full Tauri
+    // dispatch pipeline: ACL check → plugin/app command router → handler → us.
+    //
+    // The OwnedInvokeResponder signature is:
+    //   FnOnce(Webview<R>, String, InvokeResponse, CallbackFn, CallbackFn) + Send + 'static
+    //
+    // The closure may be called on any thread (Tokio worker or main thread for
+    // sync commands). `deliver_direct_result` handles thread-attach via JVM_STORE.
+    webview.on_message(
+        request,
+        Box::new(move |_webview, _cmd, response, _callback, _error| {
+            let (ok, json) = match response {
+                InvokeResponse::Ok(body) => {
+                    let json_str = match body {
+                        InvokeResponseBody::Json(s) => s,
+                        InvokeResponseBody::Raw(bytes) => {
+                            // Encode raw bytes as a base64 JSON string. Tauri's own
+                            // protocol.rs does the same when returning binary responses
+                            // over the fetch bridge. The JS side receives a string.
+                            use base64::Engine as _;
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            format!("\"{}\"", b64)
+                        }
+                    };
+                    (true, json_str)
+                }
+                InvokeResponse::Err(err) => {
+                    // InvokeError contains a serde_json::Value; convert to string.
+                    let json_str = err.0.to_string();
+                    (false, json_str)
+                }
+            };
+            eprintln!(
+                "service_ipc: responder callId={call_id_for_responder} ok={ok} len={}",
+                json.len()
+            );
+            deliver_direct_result(&call_id_for_responder, ok, &json);
+        }),
+    );
+}
+
+/// Deliver an IPC result to the service WebView via JNI.
+///
+/// Attaches the current thread to the JVM (using `JVM_STORE`) and calls the
+/// static Kotlin method `AgentService.onDirectIpcResult(callId, ok, resultJson)`.
+/// That method routes the result to the live `AgentService` instance (if any),
+/// which then calls `evaluateJavascript("window.__tauriServiceCallback(...)")` on
+/// the service WebView to resolve the pending `invoke()` Promise in JS.
+///
+/// This function is a no-op (with a log error) if the JVM is not yet captured.
+/// In normal operation the JVM is always available by the time any command result
+/// arrives because `getServiceInvokeKey()` (called before the service WebView
+/// loads) always runs before any `serviceInvoke()` call.
+#[cfg(target_os = "android")]
+fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
+    let vm_ptr = {
+        let guard = JVM_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(jvmptr) => jvmptr.0,
+            None => {
+                eprintln!(
+                    "service_ipc: deliver_direct_result: JVM not available for callId={call_id}"
+                );
+                return;
+            }
+        }
+    };
+
+    // SAFETY: vm_ptr was captured from a valid JNI call and lives for the process
+    // lifetime (Android JVM is a process singleton).
+    let vm = match unsafe { jni::JavaVM::from_raw(vm_ptr) } {
+        Ok(vm) => vm,
+        Err(e) => {
+            eprintln!(
+                "service_ipc: deliver_direct_result: JavaVM::from_raw failed \
+                 callId={call_id}: {e:?}"
+            );
+            return;
+        }
+    };
+
+    // Attach the current thread to the JVM so we can make JNI calls.
+    // `attach_current_thread` returns an `AttachGuard` that automatically detaches
+    // when dropped — correct behaviour for Tokio worker threads.
+    let mut env = match vm.attach_current_thread() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!(
+                "service_ipc: deliver_direct_result: attach_current_thread failed \
+                 callId={call_id}: {e:?}"
+            );
+            return;
+        }
+    };
+
+    let result = (|| -> Result<(), jni::errors::Error> {
+        let cls = env.find_class("app/pidroid/AgentService")?;
+        let call_id_jstr = env.new_string(call_id)?;
+        let result_json_jstr = env.new_string(result_json)?;
+        env.call_static_method(
+            cls,
+            "onDirectIpcResult",
+            "(Ljava/lang/String;ZLjava/lang/String;)V",
+            &[
+                jni::objects::JValue::Object(call_id_jstr.as_ref()),
+                jni::objects::JValue::Bool(ok as jni::sys::jboolean),
+                jni::objects::JValue::Object(result_json_jstr.as_ref()),
+            ],
+        )?;
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        eprintln!(
+            "service_ipc: deliver_direct_result: JNI call to onDirectIpcResult failed \
+             callId={call_id}: {e:?}"
+        );
+    }
 }

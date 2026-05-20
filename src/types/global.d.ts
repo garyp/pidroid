@@ -96,6 +96,14 @@ declare global {
        * Throws OAuthRefreshError if the refresh token is revoked.
        */
       ensureFreshToken: (providerId: string) => Promise<string>;
+      /**
+       * True if the app is running in service mode (agent worker is in AgentService
+       * hidden WebView, communicating via Tauri IPC agent_send/agent_recv).
+       * False if running in in-process worker mode (desktop or fallback).
+       * Set by App.tsx after the transport is selected.
+       * Phase 6 Task 5d.
+       */
+      serviceMode?: boolean;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;
