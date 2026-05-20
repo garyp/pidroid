@@ -144,8 +144,16 @@ jobs:
           adb shell mount --bind /data/local/tmp/webview-138.apk "$WEBVIEW_PATH"
           echo "  After bind-mount: $(adb shell ls -la "$WEBVIEW_PATH")"
 
-          echo "--- Backing up packages.xml (PM fresh-install on next start) ---"
+          echo "--- Clearing PM database (force fresh rescan) ---"
+          # Remove packages.xml AND packages-backup.xml to force complete rescan.
           adb shell mv /data/system/packages.xml /data/system/packages.xml.bak
+          adb shell rm -f /data/system/packages-backup.xml
+          # Also remove disable_packages.xml and hidden API usage to avoid cached state.
+          adb shell rm -f /data/system/disable_packages.xml
+          echo "  PM database cleared"
+
+          echo "--- Clearing logcat buffer ---"
+          adb shell logcat -c 2>/dev/null || true
 
           echo "--- Restarting framework ---"
           adb shell stop
@@ -154,10 +162,14 @@ jobs:
           adb shell start
           wait_for_framework
 
+          echo "--- Logcat for PackageManager during restart ---"
+          adb shell logcat -d -t 200 2>/dev/null | grep -i "packagemanager\|WebView\|webview\|com.android.webview" | tail -30 || true
+
           echo "--- Diagnostics ---"
           adb shell ls -la "$WEBVIEW_PATH" || true
           adb shell pm list packages -s 2>/dev/null | grep -i webview || echo "(none)"
           adb shell dumpsys webviewupdate 2>/dev/null | head -25 || true
+          adb shell dumpsys package com.android.webview 2>/dev/null | head -20 || echo "(not found)"
 
           echo "--- Verifying WebView version ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
