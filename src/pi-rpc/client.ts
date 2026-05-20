@@ -91,8 +91,12 @@ export class PiRpcClient {
     // reply with those IDs. When reconnect becomes a real feature, decide
     // whether to reject them immediately or re-issue them onto outboundQueue
     // (depends on whether the new worker continues the same session).
-    // Clear any in-flight worker-test pending entries — they won't be answered
-    // by the new worker.
+    // Reject any in-flight worker-test pending entries before clearing — they
+    // won't be answered by the new worker, and a silent clear would leave the
+    // caller's Promise hanging forever.
+    for (const waiter of this.pendingWorkerTest.values()) {
+      waiter.reject(new Error("PiRpcClient.attach() while worker-test request was in flight"));
+    }
     this.pendingWorkerTest.clear();
     port.onmessage = ({ data }) => this.onMessage(data as PiRpcWireMessage);
   }
@@ -394,11 +398,21 @@ export class PiRpcClient {
    * agent_send/agent_recv Tauri IPC in service mode) so the message always
    * reaches the worker's OPFS context regardless of which WebView hosts it.
    *
-   * Only used when PIDROID_TEST_SEAM=1 is active.
+   * Only used when PIDROID_TEST_SEAM=1 is active. The worker-side handler is
+   * stripped from production builds, so a production call to this method
+   * would post a message no one is listening for and hang forever; the
+   * assertion below fails loudly instead.
    *
    * @internal
    */
   _sendWorkerTestMessage(payload: Record<string, unknown>): Promise<void> {
+    if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
+      return Promise.reject(
+        new Error(
+          "_sendWorkerTestMessage called without PIDROID_TEST_SEAM=1 — the worker handler is not registered in this build",
+        ),
+      );
+    }
     const seq = this.nextWorkerTestSeq++;
     return new Promise<void>((resolve, reject) => {
       this.pendingWorkerTest.set(seq, { resolve, reject });

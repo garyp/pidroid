@@ -595,8 +595,15 @@ impl Builder {
         //   • the change is stripped entirely from release builds by `cfg`.
         #[cfg(debug_assertions)]
         {
-            let _ = iota_stronghold::engine::snapshot::try_set_encrypt_work_factor(1);
-            eprintln!("[pidroid:stronghold] debug build: set encrypt work factor to 1");
+            // Make the discard explicit: log success or fall back to the secure
+            // production default (N=19) on error.
+            match iota_stronghold::engine::snapshot::try_set_encrypt_work_factor(1) {
+                Ok(()) => eprintln!("[pidroid:stronghold] debug build: set encrypt work factor to 1"),
+                Err(e) => eprintln!(
+                    "[pidroid:stronghold] debug build: could NOT set encrypt work factor to 1 (using secure default): {:?}",
+                    e
+                ),
+            }
         }
 
         let plugin_builder = PluginBuilder::new("stronghold").setup(move |app, _api| {

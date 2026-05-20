@@ -440,6 +440,12 @@ init().catch((err) => {
 // (main-thread OPFS and service-WebView OPFS are different origins on
 // Android; routing writes through the worker collapses both origins into one).
 //
+// Path policy: `writeResource` accepts any `parts` path under the worker's
+// OPFS root.  There is intentionally NO namespace restriction — a test
+// passing `parts: ["models.json"]` will overwrite the cached models file.
+// This is acceptable because the entire handler is stripped from production
+// builds by the `PIDROID_TEST_SEAM` env gate; only test code can reach it.
+//
 // Wire format (main → worker):
 //   { __pidroidWorkerTest: true, seq: number, op: "writeResource", parts: string[], content: string }
 //   { __pidroidWorkerTest: true, seq: number, op: "clearResources" }

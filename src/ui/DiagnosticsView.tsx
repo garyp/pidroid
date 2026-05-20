@@ -192,52 +192,63 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     });
   }
 
-  // Probe 11: OPFS API exists (main thread)
+  // Probes 11–14 run in the main WebView origin (http://tauri.localhost/).
+  // On Android in service mode the agent worker lives in a different origin
+  // (https://appassets.androidplatform.net/) with its own OPFS storage.
+  // These results reflect OPFS availability in the *main* WebView, not the
+  // agent's actual storage — a "pass" here does NOT guarantee the agent's
+  // OPFS is healthy. The worker's OPFS is exercised by the agent's own
+  // boot path (BashToolEnv, SessionManager) and validated via the Android
+  // test suite, not here.
+
+  // Probe 11: OPFS API exists (main WebView)
   results.push({
-    name: "navigator.storage.getDirectory",
+    name: "navigator.storage.getDirectory (main WebView)",
     status: typeof navigator.storage?.getDirectory === "function" ? "pass" : "fail",
     detail: `typeof === ${typeof navigator.storage?.getDirectory}`,
   });
 
-  // Probe 12: Get OPFS root (main thread, async)
+  // Probe 12: Get OPFS root (main WebView)
   try {
     const root = await navigator.storage.getDirectory();
     results.push({
-      name: "navigator.storage.getDirectory()",
+      name: "navigator.storage.getDirectory() (main WebView)",
       status: "pass",
       detail: `root kind=${root.kind} name="${root.name}"`,
     });
   } catch (err) {
     results.push({
-      name: "navigator.storage.getDirectory()",
+      name: "navigator.storage.getDirectory() (main WebView)",
       status: "fail",
       detail: `threw: ${String(err)}`,
     });
   }
 
-  // Probe 13: createSyncAccessHandle method exists on FileHandle prototype
+  // Probe 13: createSyncAccessHandle method exists on FileHandle prototype (main WebView)
   try {
     const root = await navigator.storage.getDirectory();
     const fh = await root.getFileHandle("__diag_probe", { create: true });
     const hasMethod = typeof (fh as any).createSyncAccessHandle === "function";
     try { await root.removeEntry("__diag_probe"); } catch {}
     results.push({
-      name: "createSyncAccessHandle method on FileHandle",
+      name: "createSyncAccessHandle method on FileHandle (main WebView)",
       status: hasMethod ? "pass" : "fail",
       detail: `typeof fh.createSyncAccessHandle === ${typeof (fh as any).createSyncAccessHandle}`,
     });
   } catch (err) {
     results.push({
-      name: "createSyncAccessHandle method on FileHandle",
+      name: "createSyncAccessHandle method on FileHandle (main WebView)",
       status: "fail",
       detail: `setup threw: ${String(err)}`,
     });
   }
 
-  // Probe 14: createSyncAccessHandle actually works in a Worker (definitive test)
+  // Probe 14: createSyncAccessHandle actually works in a Worker spawned from
+  // the main WebView (definitive test for THIS WebView's OPFS — not the
+  // agent's, which runs in a separate WebView/origin on Android service mode).
   const workerResult = await probeOpfsInWorker();
   results.push({
-    name: "createSyncAccessHandle in Worker (round-trip)",
+    name: "createSyncAccessHandle in main-WebView Worker (round-trip)",
     status: workerResult.status,
     detail: workerResult.detail,
   });
