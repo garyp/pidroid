@@ -21,8 +21,16 @@ window.__pidroidPerfTimings = {
 // is unset in production; bundled APKs set it at build time via the
 // test:android:build env). The separate module keeps auth imports out of
 // the non-test bundle.
+//
+// IMPORTANT: this MUST be a non-blocking `void import(...)`, not `await
+// import(...)`. Top-level await would block ReactDOM.createRoot() below
+// until the chunk loads, and under WebDriver's TAURI_WEBVIEW_AUTOMATION
+// mode the custom-protocol fetch for the chunk stalls, leaving React
+// unmounted forever. The test seam attaches helpers to `window.__pidroidTest`;
+// any test code that uses those helpers waits for `.status` to appear first
+// (~hundreds of ms), well after the 4 KB chunk has loaded in the background.
 if (import.meta.env.PIDROID_TEST_SEAM === "1") {
-  await import("./test-seam");
+  void import("./test-seam");
 }
 
 const root = document.getElementById("root");
