@@ -7,8 +7,30 @@
   Changes from the Tauri-generated baseline:
     - Added FOREGROUND_SERVICE + FOREGROUND_SERVICE_DATA_SYNC permissions (Task 5a)
     - Declared AgentService with foregroundServiceType="dataSync" (Task 5a)
+    - Added SYSTEM_ALERT_WINDOW permission (Task 5b)
 
-  TODO(5b): Add SYSTEM_ALERT_WINDOW permission if the hidden WebView requires it.
+  SYSTEM_ALERT_WINDOW (Task 5b):
+    Required for WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, which is
+    the only WindowManager type that works from a Service context. Types like
+    TYPE_APPLICATION require a valid Activity window token that a Service cannot
+    provide.
+
+    This is a "special permission" (AppOpsManager.OP_SYSTEM_ALERT_WINDOW) that
+    CANNOT be auto-granted. The user must grant it manually or via adb:
+
+      Settings → Apps → PiDroid → Display over other apps → Allow
+
+    or:
+
+      adb shell appops set app.pidroid SYSTEM_ALERT_WINDOW allow
+
+    AgentService.createHiddenWebView() checks Settings.canDrawOverlays(context)
+    at runtime and logs a warning + skips WebView creation if not granted. The
+    foreground service and notification still start; only the agent worker is
+    unavailable.
+
+    TODO(5c): Evaluate whether a hidden Activity approach can replace
+    TYPE_APPLICATION_OVERLAY to eliminate this user-action requirement.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
@@ -16,6 +38,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Required for foregroundServiceType="dataSync" on API 34+ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!--
+        Required for TYPE_APPLICATION_OVERLAY (WindowManager) in AgentService.
+        This is a special permission that must be granted manually by the user:
+          Settings → Apps → PiDroid → Display over other apps → Allow
+        Or via adb for development: adb shell appops set app.pidroid SYSTEM_ALERT_WINDOW allow
+        AgentService guards against missing permission at runtime and skips
+        WebView creation (with a logcat warning) rather than crashing.
+    -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

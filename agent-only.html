@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!-- No viewport, no React, no UI — this page is loaded only inside the
+         AgentService hidden WebView. It boots the agent worker and nothing else.
+         The worker communicates back via Tauri IPC once the bridge (5c) is wired. -->
+  </head>
+  <body>
+    <script type="module" src="/src/agent-only-entry.ts"></script>
+  </body>
+</html>

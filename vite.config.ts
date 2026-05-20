@@ -118,6 +118,15 @@ export default defineConfig({
     host: host || false,
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
     watch: { ignored: ["**/src-tauri/**"] },
+    // COOP/COEP headers enable SharedArrayBuffer and are required for JSPI
+    // (WebAssembly.promising / WebAssembly.Suspending). The Android emulator
+    // WebView receives these headers when loading from the dev server at
+    // http://10.0.2.2:1420. Both the main app (index.html) and the agent-only
+    // page (agent-only.html) need them so workers inside both pages can use JSPI.
+    headers: {
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    },
   },
   worker: {
     format: "es",
@@ -126,5 +135,14 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: true,
+    rollupOptions: {
+      input: {
+        // Main app entry (index.html at repo root, served as /)
+        main: "index.html",
+        // Agent-only entry for AgentService's hidden WebView (Phase 6 Task 5b).
+        // No React UI — boots only the agent worker.
+        agentOnly: "agent-only.html",
+      },
+    },
   },
 });
