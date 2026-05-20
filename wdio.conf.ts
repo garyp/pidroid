@@ -133,7 +133,7 @@ export const config: WebdriverIO.Config = {
     // "tauri:options" is a Tauri-specific vendor extension not in @wdio/types;
     // cast to suppress the unknown property error.
     {
-      browserName: "",
+      browserName: "wry",
       "tauri:options": { application: resolveAppBinary() },
     } as unknown as WebdriverIO.Capabilities,
   ],

@@ -33,48 +33,19 @@ if [[ ! -x "$TAURI_DRIVER_BIN" ]]; then
   exit 1
 fi
 
-# ── Start tauri-driver ──────────────────────────────────────────────────────
-
-TAURI_DRIVER_PID=""
-
-cleanup() {
-  if [[ -n "$TAURI_DRIVER_PID" ]]; then
-    echo "[run-webdriver] stopping tauri-driver (pid $TAURI_DRIVER_PID)"
-    kill "$TAURI_DRIVER_PID" 2>/dev/null || true
-    wait "$TAURI_DRIVER_PID" 2>/dev/null || true
-    TAURI_DRIVER_PID=""
-  fi
-}
-
-trap cleanup EXIT INT TERM
-
-echo "[run-webdriver] starting tauri-driver on port $TAURI_DRIVER_PORT..."
-PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 \
-  "$TAURI_DRIVER_BIN" \
-  --port "$TAURI_DRIVER_PORT" \
-  --native-port "$TAURI_DRIVER_NATIVE_PORT" \
-  &
-TAURI_DRIVER_PID=$!
-
-# Give tauri-driver a moment to bind its port before wdio tries to connect.
-# 2s is generous; the server is local and starts near-instantly.
-sleep 2
-
-# Verify tauri-driver started (the process should still be alive).
-if ! kill -0 "$TAURI_DRIVER_PID" 2>/dev/null; then
-  echo "ERROR: tauri-driver exited prematurely" >&2
-  exit 1
-fi
-
 # ── Run WebDriverIO ─────────────────────────────────────────────────────────
+#
+# tauri-driver is spawned by wdio.conf.ts's onPrepare/onComplete hooks so it
+# stays inside wdio's own lifecycle. Spawning it from the shell wrapper too
+# would double-launch (the second instance fails to bind the same port and
+# leaves the first one serving stale state).
+#
+# TAURI_DRIVER_BIN/PORT are exported so wdio.conf.ts picks them up.
+export TAURI_DRIVER_BIN
+export TAURI_DRIVER_PORT
+export TAURI_DRIVER_NATIVE_PORT
+export PIDROID_MOCK_LLM=1
+export PIDROID_TEST_SEAM=1
 
-echo "[run-webdriver] running wdio..."
-# wdio.conf.ts also manages tauri-driver lifecycle (onPrepare/onComplete), but
-# the shell wrapper provides belt-and-suspenders cleanup via the trap above.
-set +e
-npx wdio run wdio.conf.ts "$@"
-WDIO_EXIT=$?
-set -e
-
-# cleanup() will kill tauri-driver via trap EXIT.
-exit $WDIO_EXIT
+echo "[run-webdriver] running wdio (tauri-driver spawned by wdio.conf.ts)..."
+exec npx wdio run wdio.conf.ts "$@"

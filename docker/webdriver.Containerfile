@@ -62,7 +62,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 # This step takes ~5 min on first image build. Subsequent `podman build` calls
 # are skipped by layer cache unless the Containerfile changes above this line.
 RUN cargo install tauri-driver --locked \
-  && tauri-driver --version
+  && command -v tauri-driver
 
 # ── Environment for container runs ────────────────────────────────────────────
 # At runtime, the cargo registry volume is mounted at /cargo-cache-vol.
