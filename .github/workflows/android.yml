@@ -15,8 +15,8 @@ jobs:
 
       - name: Free disk space
         # ubuntu-latest runners have ~14 GB. The google_apis system image
-        # (~2 GB), WebView APK (332 MB), Rust target, and emulator together
-        # exhaust the runner. Remove large pre-installed items we don't use.
+        # (~2 GB), WebView APK (143 MB), Rust target, and emulator together
+        # approach the limit. Remove large pre-installed items we don't use.
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
@@ -66,35 +66,32 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Cache the WebView 138 APK so we only download ~189 MB (gzip-compressed)
-      # once per cache key lifetime rather than on every run.
-      # Source: android.googlesource.com/platform/external/chromium-webview (AOSP)
-      # Branch: android16-qpr2-release  Version: 138.0.7204.67  ABI: x86_64
-      # APK SHA-256: 0ca26682a8fd7ba254abf7070986167120f60d33e3b03d1ebb9adc8ed7586a1b
-      - name: Cache WebView 138 APK
+      # Cache the Google WebView APK so we only download once per cache key lifetime.
+      # Source: JonaNorman/WebViewPackage (mirrors official Google-signed APKs)
+      # Tag: google  Version: 146.0.7680.164  Package: com.google.android.webview
+      # ABI: x86 (Google's published x86 split APK; no x86_64 split is available)
+      # APK SHA-256: abcf3cce67ad7c4c3fd88be5e0a170c16b7c9aed9f3817395b09964b98eee801
+      - name: Cache Google WebView APK
         id: cache-webview
         uses: actions/cache@v4
         with:
-          path: /tmp/webview-138.apk
-          key: webview-138.0.7204.67-x86_64
+          path: /tmp/google-webview.apk
+          key: google-webview-146.0.7680.164-x86
 
-      - name: Download WebView 138 APK (AOSP, x86_64)
+      - name: Download Google WebView APK (JonaNorman/WebViewPackage, x86)
         if: steps.cache-webview.outputs.cache-hit != 'true'
         run: |
-          # Download com.android.webview 138.0.7204.67 (x86_64) from AOSP git.
-          # Gitiles serves binary blobs as base64 text with gzip content-encoding,
-          # so we decode after download. Verified SHA-256 guards against corruption
-          # or unexpected upstream changes.
-          # Retry on transient 5xx from Gitiles (see run 26168698497 which hit
-          # a 503). curl --retry handles 408/429/500/502/503/504 + connection
-          # failures; combined with backoff, this covers the typical brownouts.
-          curl -fsSL --compressed \
+          # Download com.google.android.webview 146.0.7680.164 (x86) from
+          # JonaNorman/WebViewPackage, which mirrors official Google-signed APKs.
+          # This is a direct HTTPS GitHub Releases URL — no auth required.
+          # curl --retry covers transient 5xx/connection failures.
+          curl -fsSL \
             --retry 5 --retry-delay 5 --retry-max-time 120 \
             --retry-all-errors \
-            "https://android.googlesource.com/platform/external/chromium-webview/+/refs/heads/android16-qpr2-release/138.0.7204.67/x86_64/webview.apk?format=TEXT" \
-            | base64 -d > /tmp/webview-138.apk
-          echo "0ca26682a8fd7ba254abf7070986167120f60d33e3b03d1ebb9adc8ed7586a1b  /tmp/webview-138.apk" | sha256sum -c -
-          echo "WebView 138 APK downloaded and verified ($(du -sh /tmp/webview-138.apk | cut -f1))"
+            "https://github.com/JonaNorman/WebViewPackage/releases/download/google/146.0.7680.164_min32_x86.apk" \
+            -o /tmp/google-webview.apk
+          echo "abcf3cce67ad7c4c3fd88be5e0a170c16b7c9aed9f3817395b09964b98eee801  /tmp/google-webview.apk" | sha256sum -c -
+          echo "Google WebView APK downloaded and verified ($(du -sh /tmp/google-webview.apk | cut -f1))"
 
       - name: Initialize Tauri Android project
         # src-tauri/gen/android/ is gitignored; tauri android init generates
@@ -108,38 +105,13 @@ jobs:
       # android-emulator-runner executes each `script:` line as a separate
       # `sh -c` invocation, so shell functions defined inline cause syntax errors.
       # Putting the full script in a file avoids that limitation.
-      - name: Write emulator scripts
+      - name: Write emulator script
         run: |
-          # ---- main test runner: install WebView 138 + run smoke tests ----
-          #
-          # Strategy: default (AOSP userdebug) target + pm install to /data/app.
-          #
-          # Why default (not google_apis): the WebView 138 APK from AOSP is signed with
-          # the AOSP test key. The default AOSP image also uses the AOSP test key for
-          # com.android.webview, so pm install -r accepts the APK as a signed upgrade.
-          # The google_apis image uses a Google-signed WebView, so AOSP-signed APKs
-          # fail the signature check there.
-          #
-          # Why pm install (not adb push to /product): overlayfs upper layers on the
-          # emulator only have a few hundred MB of space. WebView 138 is 332 MB, which
-          # exhausts the overlay. pm install -r installs to /data/app/ (ample space)
-          # as a "data override" of the system version, which PM/WebViewUpdate respects.
-          # -d allows downgrade in case the system image already ships a newer version.
-          #
-          # Why no disable-verity + reboot: pm install does not need write access to
-          # the system partition. Skipping the reboot saves ~5 minutes.
-          #
-          # Steps:
-          #   1. adb root (for pm install to succeed with system packages).
-          #   2. Push APK to /data/local/tmp (always writable).
-          #   3. pm install -r -d (install/upgrade WebView, allow downgrade).
-          #   4. cmd webviewupdate set-webview-implementation com.android.webview.
-          #   5. Verify WebView >= 130 is active (JSPI requires 130+); run tests.
           cat > /tmp/run-android-tests.sh << 'RUN_EOF'
           #!/bin/sh
           set -eu
 
-          echo "=== Installing WebView 138 (default target + pm install to /data/app) ==="
+          echo "=== Installing Google WebView 146 (google_apis target + pm install) ==="
 
           # adb root can fail with "closed" immediately after boot if adbd hasn't
           # finished its startup sequence. Retry a few times.
@@ -156,32 +128,67 @@ jobs:
           echo "--- Step 1: root ---"
           do_adb_root
 
-          echo "--- Step 2: push WebView 138 APK to /data/local/tmp ---"
-          adb push /tmp/webview-138.apk /data/local/tmp/webview-138.apk
-          echo "  Pushed: $(adb shell ls -la /data/local/tmp/webview-138.apk)"
+          echo "--- Step 2: find system WebView package name ---"
+          # The google_apis image ships com.google.android.webview.
+          # Confirm via dumpsys webviewupdate before we attempt to install.
+          SYSTEM_PKG=$(adb shell dumpsys webviewupdate 2>/dev/null \
+            | grep -oE "com\.[a-z.]+webview[a-z.]*" | head -1 || true)
+          echo "  System WebView package: '${SYSTEM_PKG}'"
+          if [ -z "$SYSTEM_PKG" ]; then
+            echo "ERROR: could not determine system WebView package name"
+            exit 1
+          fi
 
-          echo "--- Step 3: pm install -r -d (install/upgrade, allow downgrade) ---"
-          # -r = replace existing (upgrade); -d = allow version downgrade
-          # Installing to /data/app/ overrides the system version without touching
-          # the read-only /product partition.
-          adb shell pm install -r -d /data/local/tmp/webview-138.apk \
-            || { echo "ERROR: pm install of WebView 138 failed"; exit 1; }
+          echo "--- Step 3: verify APK package name matches ---"
+          # Extract the package name from the APK via pm path approach:
+          # push it first, then use pm dump on the file. Alternatively use
+          # aapt if available. We use a lightweight approach: push and
+          # pm install --dry-run is not a thing, so we inspect via aapt2
+          # bundled with the emulator's build-tools, or fall back to unzip+grep.
+          APK_PKG=$(aapt2 dump packagename /tmp/google-webview.apk 2>/dev/null \
+            || aapt dump badging /tmp/google-webview.apk 2>/dev/null \
+               | grep "^package:" | grep -oP "name='[^']+'" | cut -d"'" -f2 \
+            || true)
+          # aapt/aapt2 may not be on PATH in the runner during the emulator script.
+          # Fall back to reading the manifest directly from the APK zip.
+          if [ -z "$APK_PKG" ]; then
+            APK_PKG=$(unzip -p /tmp/google-webview.apk AndroidManifest.xml 2>/dev/null \
+              | strings | grep "com\.google\.android\.webview" | head -1 || true)
+          fi
+          echo "  APK package name: '${APK_PKG}'"
+          if [ -z "$APK_PKG" ]; then
+            echo "WARNING: could not extract APK package name — proceeding anyway"
+          elif [ "$APK_PKG" != "$SYSTEM_PKG" ]; then
+            echo "ERROR: APK package name '${APK_PKG}' does not match system WebView '${SYSTEM_PKG}'"
+            echo "BLOCKED: package name mismatch — install would fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE"
+            exit 1
+          else
+            echo "  Package names match: ${APK_PKG} == ${SYSTEM_PKG}"
+          fi
+
+          echo "--- Step 4: push APK to /data/local/tmp ---"
+          adb push /tmp/google-webview.apk /data/local/tmp/google-webview.apk
+          echo "  Pushed: $(adb shell ls -la /data/local/tmp/google-webview.apk)"
+
+          echo "--- Step 5: pm install -r -d ---"
+          # -r = replace existing; -d = allow downgrade (system may ship a newer version)
+          # Installs to /data/app/ — no system partition writes needed.
+          adb shell pm install -r -d /data/local/tmp/google-webview.apk \
+            || { echo "ERROR: pm install failed"; exit 1; }
           echo "  pm install succeeded"
 
-          echo "--- Step 4: activate com.android.webview as the WebView provider ---"
-          adb shell cmd webviewupdate set-webview-implementation com.android.webview || true
+          echo "--- Step 6: activate as WebView provider ---"
+          adb shell cmd webviewupdate set-webview-implementation "${SYSTEM_PKG}" || true
           sleep 2
 
           echo "--- Diagnostics ---"
-          adb shell pm list packages -s 2>/dev/null | grep -i webview || echo "(none listed)"
           adb shell dumpsys webviewupdate 2>/dev/null | head -30 || true
-          adb shell dumpsys package com.android.webview 2>/dev/null | grep -E "versionName|codePath" | head -5 || echo "(not found)"
 
-          echo "--- Verifying WebView version ---"
-          ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
+          echo "--- Step 7: verify WebView >= 137 is active ---"
+          ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package" || echo "")
           echo "$ACTIVE"
-          echo "$ACTIVE" | grep -q "138\." \
-            || { echo "ERROR: WebView 138 not active"; exit 1; }
+          echo "$ACTIVE" | grep -qE "14[0-9]\." \
+            || { echo "ERROR: WebView 140+ not active (need Chromium 137+ for JSPI)"; exit 1; }
 
           echo "=== Running bash smoke tests ==="
           npm run test:android:bash
@@ -191,21 +198,14 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # Use the default (AOSP userdebug) target.
-          #
-          # WebView 138 is installed at runtime by run-android-tests.sh via
-          # pm install -r -d to /data/app/ (no system partition writes needed).
-          #
-          # The AOSP image's com.android.webview is signed with the AOSP test key,
-          # which matches the WebView 138 APK from android.googlesource.com.
-          # pm install -r accepts it as a signature-compatible upgrade/downgrade.
+          # google_apis: userdebug build with GMS, no Play Store.
+          # Ships com.google.android.webview (Google-signed). The APK from
+          # JonaNorman/WebViewPackage is also Google-signed, so pm install -r
+          # accepts it as a signature-compatible upgrade/downgrade.
           api-level: 36
-          target: default
+          target: google_apis
           arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          # The script is a single-line call to the pre-written file because
-          # android-emulator-runner executes each `script:` line as a separate
-          # `sh -c` invocation (shell functions defined inline cause syntax errors).
           script: sh /tmp/run-android-tests.sh
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
