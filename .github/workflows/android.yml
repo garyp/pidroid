@@ -12,6 +12,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Pull the WebView APK at ci/webview/*.apk (tracked via git-lfs).
+          lfs: true
 
       - name: Free disk space
         # ubuntu-latest runners have ~14 GB. The google_apis system image
@@ -66,32 +69,23 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # Cache the Google WebView APK so we only download once per cache key lifetime.
-      # Source: JonaNorman/WebViewPackage (mirrors official Google-signed APKs)
-      # Tag: google  Version: 146.0.7680.164  Package: com.google.android.webview
-      # ABI: x86 (Google's published x86 split APK; no x86_64 split is available)
-      # APK SHA-256: abcf3cce67ad7c4c3fd88be5e0a170c16b7c9aed9f3817395b09964b98eee801
-      - name: Cache Google WebView APK
-        id: cache-webview
-        uses: actions/cache@v4
-        with:
-          path: /tmp/google-webview.apk
-          key: google-webview-146.0.7680.164-x86
-
-      - name: Download Google WebView APK (JonaNorman/WebViewPackage, x86)
-        if: steps.cache-webview.outputs.cache-hit != 'true'
+      # The Google-signed WebView APK is bundled in the repo via git-lfs at
+      # ci/webview/. We previously tried JonaNorman/WebViewPackage but that
+      # repo only ships arm32/arm32+64/x86 — no x86_64 variant, which the
+      # API 36 x86_64 emulator requires. APKMirror has Google-signed x86_64
+      # builds but is hard to script (Cloudflare + token-gated URLs), so we
+      # download the file manually and commit it once.
+      #
+      # Package: com.google.android.webview
+      # Version: 148.0.7778.120
+      # ABI:     x86_64
+      # SHA-256: fa266a40fe981cb302fc24a7817e28ff278b1b39a1467a1dedcc3de59bf32877
+      - name: Stage WebView APK for emulator install
         run: |
-          # Download com.google.android.webview 146.0.7680.164 (x86) from
-          # JonaNorman/WebViewPackage, which mirrors official Google-signed APKs.
-          # This is a direct HTTPS GitHub Releases URL — no auth required.
-          # curl --retry covers transient 5xx/connection failures.
-          curl -fsSL \
-            --retry 5 --retry-delay 5 --retry-max-time 120 \
-            --retry-all-errors \
-            "https://github.com/JonaNorman/WebViewPackage/releases/download/google/146.0.7680.164_min32_x86.apk" \
-            -o /tmp/google-webview.apk
-          echo "abcf3cce67ad7c4c3fd88be5e0a170c16b7c9aed9f3817395b09964b98eee801  /tmp/google-webview.apk" | sha256sum -c -
-          echo "Google WebView APK downloaded and verified ($(du -sh /tmp/google-webview.apk | cut -f1))"
+          APK=ci/webview/com.google.android.webview_148.0.7778.120-x86_64.apk
+          echo "fa266a40fe981cb302fc24a7817e28ff278b1b39a1467a1dedcc3de59bf32877  $APK" | sha256sum -c -
+          cp "$APK" /tmp/google-webview.apk
+          echo "Staged $APK ($(du -sh /tmp/google-webview.apk | cut -f1))"
 
       - name: Initialize Tauri Android project
         # src-tauri/gen/android/ is gitignored; tauri android init generates
@@ -111,7 +105,7 @@ jobs:
           #!/bin/sh
           set -eu
 
-          echo "=== Installing Google WebView 146 (google_apis target + pm install) ==="
+          echo "=== Installing Google WebView 148 (google_apis target + pm install) ==="
 
           # adb root can fail with "closed" immediately after boot if adbd hasn't
           # finished its startup sequence. Retry a few times.
@@ -170,14 +164,12 @@ jobs:
           adb push /tmp/google-webview.apk /data/local/tmp/google-webview.apk
           echo "  Pushed: $(adb shell ls -la /data/local/tmp/google-webview.apk)"
 
-          echo "--- Step 5: pm install -r -d --abi x86 ---"
-          # -r = replace existing; -d = allow downgrade (system may ship a newer version)
-          # --abi x86: restrict ABI selection to x86 so the package manager doesn't
-          #   reject the x86-only APK on this x86_64 emulator with INSTALL_FAILED_INTERNAL_ERROR
-          #   (Error deriving application ABI: multiArch app's native libs don't support
-          #   all natively supported ABIs of the device).
+          echo "--- Step 5: pm install -r -d ---"
+          # -r = replace existing; -d = allow downgrade (system may ship a newer version).
+          # The bundled APK is x86_64 so no --abi flag is needed; the package
+          # manager picks libs that match the device's natively-supported ABIs.
           # Installs to /data/app/ — no system partition writes needed.
-          adb shell pm install --abi x86 -r -d /data/local/tmp/google-webview.apk \
+          adb shell pm install -r -d /data/local/tmp/google-webview.apk \
             || { echo "ERROR: pm install failed"; exit 1; }
           echo "  pm install succeeded"
 
@@ -203,9 +195,10 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # google_apis: userdebug build with GMS, no Play Store.
-          # Ships com.google.android.webview (Google-signed). The APK from
-          # JonaNorman/WebViewPackage is also Google-signed, so pm install -r
-          # accepts it as a signature-compatible upgrade/downgrade.
+          # Ships com.google.android.webview (Google-signed). The bundled APK
+          # at ci/webview/ is also Google-signed (APKMirror upload of a
+          # production Chrome WebView build), so pm install -r accepts it as
+          # a signature-compatible upgrade/downgrade.
           api-level: 36
           target: google_apis
           arch: x86_64
