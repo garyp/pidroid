@@ -333,32 +333,6 @@ export class PiRpcClient {
     } as Omit<import("./types").PiRpcCommand, "id">);
   }
 
-  // ---------------------------------------------------------------------------
-  // Test-seam-only credential helpers
-  //
-  // On Android, main-thread stronghold.save() blocks indefinitely while the
-  // worker holds the iota_stronghold snapshot RwLock. These methods route
-  // credential writes through the worker where Stronghold is fully usable.
-  // They are only called from window.__pidroidTest when PIDROID_TEST_SEAM=1.
-  // ---------------------------------------------------------------------------
-
-  /** Write a Stronghold credential via the worker (bypasses main-thread save() deadlock). */
-  testSetCredential(key: string, value: string): Promise<void> {
-    return this.send({
-      type: "test_set_credential",
-      key,
-      value,
-    } as Omit<import("./types").PiRpcCommand, "id">);
-  }
-
-  /** Remove a Stronghold credential via the worker (bypasses main-thread save() deadlock). */
-  testRemoveCredential(key: string): Promise<void> {
-    return this.send({
-      type: "test_remove_credential",
-      key,
-    } as Omit<import("./types").PiRpcCommand, "id">);
-  }
-
   /** Subscribe to Stronghold persist-failure notifications from the worker. */
   onCredentialPersistFailed(handler: (message: string) => void): () => void {
     return this.subscribe((ev) => {

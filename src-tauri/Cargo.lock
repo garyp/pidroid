@@ -4656,8 +4656,6 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-stronghold"
 version = "2.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6307f47fcf548531743f6f12dbde075014bd8a22c5f8c14201e571de52cbd057"
 dependencies = [
  "hex",
  "iota-crypto",
@@ -4671,6 +4669,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.18",
+ "tokio",
  "zeroize",
 ]
 

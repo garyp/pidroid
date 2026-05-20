@@ -93,16 +93,7 @@ export type PiRpcCommand =
   // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
-  | { id: string; type: "get_skill_content"; name: string }
-  // Test-seam-only: write a Stronghold credential from the worker side.
-  // On Android the main thread cannot call stronghold.save() while the worker
-  // holds the snapshot RwLock write-access, so credential writes from test code
-  // must be routed through the worker. Only compiled/exercised when
-  // PIDROID_TEST_SEAM=1 is set at build time; harmless in production (the Pi RPC
-  // client and server simply never send/handle these commands).
-  | { id: string; type: "test_set_credential"; key: string; value: string }
-  // Test-seam-only: remove a Stronghold credential from the worker side.
-  | { id: string; type: "test_remove_credential"; key: string };
+  | { id: string; type: "get_skill_content"; name: string };
 
 /**
  * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.

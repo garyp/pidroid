@@ -123,17 +123,13 @@ window.__pidroidTest = {
     const keys = credentialKeysForProvider(providerId);
 
     // 3. Persist tokens to Stronghold (mirrors handleOAuthCallback).
-    //
-    // Use window.__pidroidTest.setCredential rather than the directly imported
-    // setCredential from auth.ts. App.tsx overrides window.__pidroidTest.setCredential
-    // with a worker-routed version (via rpcClient.testSetCredential) after the
-    // worker boots. On Android, the main-thread stronghold.save() deadlocks while
-    // the worker holds the snapshot RwLock; routing through the worker avoids this.
-    const set = window.__pidroidTest!.setCredential;
-    await set(keys.accessToken, tokenResponse.access_token);
-    await set(keys.expiresAt, String(expiresAt));
+    //    Now that the Stronghold blocking-sync deadlock is fixed at the Rust
+    //    level (spawn_blocking in tauri-plugin-stronghold), we call setCredential
+    //    directly — no worker detour needed.
+    await setCredential(keys.accessToken, tokenResponse.access_token);
+    await setCredential(keys.expiresAt, String(expiresAt));
     if (tokenResponse.refresh_token) {
-      await set(keys.refreshToken, tokenResponse.refresh_token);
+      await setCredential(keys.refreshToken, tokenResponse.refresh_token);
     }
 
     // 4. Decode id_token for identity fields if present.
@@ -144,8 +140,8 @@ window.__pidroidTest = {
           const payload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
           const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
           const decoded = JSON.parse(atob(padded)) as { email?: string; name?: string };
-          if (decoded.email) await set(keys.email, decoded.email);
-          if (decoded.name) await set(keys.displayName, decoded.name);
+          if (decoded.email) await setCredential(keys.email, decoded.email);
+          if (decoded.name) await setCredential(keys.displayName, decoded.name);
         }
       } catch {
         // Best-effort id_token decode — don't fail the whole flow.

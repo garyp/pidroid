@@ -41,3 +41,13 @@ jni = { version = "0.21", default-features = false }
 [dev-dependencies]
 tempfile = "3"
 
+# Patch tauri-plugin-stronghold to wrap all blocking iota_stronghold calls in
+# tokio::task::spawn_blocking. The upstream plugin calls std::sync::Mutex and
+# iota_stronghold's std::sync::RwLock directly inside async Tokio command
+# handlers, which starves the thread pool when two callers (main thread and
+# agent worker) hold/need the snapshot lock concurrently (the production
+# deadlock scenario). The vendored copy adds spawn_blocking around every
+# command that touches the collection or calls stronghold.save().
+[patch.crates-io]
+tauri-plugin-stronghold = { path = "vendor/tauri-plugin-stronghold" }
+

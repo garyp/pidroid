@@ -130,12 +130,6 @@ export function App() {
             };
             window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-            // Route credential writes through the worker to avoid the
-            // main-thread stronghold.save() RwLock deadlock on Android.
-            window.__pidroidTest.setCredential = (key: string, value: string) =>
-              rpcClient.testSetCredential(key, value);
-            window.__pidroidTest.removeCredential = (key: string) =>
-              rpcClient.testRemoveCredential(key);
             // Signal service mode so tests can verify the transport.
             window.__pidroidTest.serviceMode = true;
           }
@@ -197,12 +191,6 @@ export function App() {
         };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-        // Route credential writes through the worker to avoid the
-        // main-thread stronghold.save() RwLock deadlock on Android.
-        window.__pidroidTest.setCredential = (key: string, value: string) =>
-          rpcClient.testSetCredential(key, value);
-        window.__pidroidTest.removeCredential = (key: string) =>
-          rpcClient.testRemoveCredential(key);
         window.__pidroidTest.serviceMode = false;
       }
       clientRef.current = rpcClient;
