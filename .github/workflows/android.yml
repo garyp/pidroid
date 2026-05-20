@@ -107,7 +107,7 @@ jobs:
         run: |
           # ---- main test runner: install WebView 138 + run smoke tests ----
           #
-          # Strategy: default (AOSP userdebug) target + -writable-system + adb remount.
+          # Strategy: default (AOSP userdebug) target + disable-verity + adb remount.
           #
           # Why default (not google_apis): the WebView 138 APK from AOSP is signed with
           # the AOSP test key. The default AOSP image also uses the AOSP test key for
@@ -116,22 +116,23 @@ jobs:
           # WebView (com.google.android.webview / Chrome), so AOSP-signed APKs cannot
           # become the active WebView provider there — they fail the signature check.
           #
-          # Why -writable-system (no disable-verity + reboot): the emulator flag
-          # -writable-system starts the image with a writable overlay on the system
-          # partitions, so `adb remount` works immediately after `adb root` without
-          # needing disable-verity + a full reboot cycle. This saves ~5 minutes.
+          # Why disable-verity + reboot (not just -writable-system): -writable-system
+          # makes /system writable but does NOT affect the /product partition (which is
+          # a separate dm-verity-protected partition on API 36). adb disable-verity +
+          # reboot enables overlayfs on ALL partitions including /product, allowing
+          # adb remount to make /product/app/webview/webview.apk writable.
           #
           # Steps:
-          #   1. adb root + adb remount (-writable-system already active).
-          #   2. Locate the existing com.android.webview path on /product.
-          #   3. adb push WebView 138 APK over the existing path.
+          #   1. adb root + adb disable-verity → reboot (enables overlayfs on /product).
+          #   2. After reboot: adb root + adb remount (writable /product via overlayfs).
+          #   3. Locate the existing com.android.webview path and push WebView 138 APK.
           #   4. adb shell stop + start (PM rescans the APK, registers version 138).
           #   5. Verify; run smoke tests.
           cat > /tmp/run-android-tests.sh << 'RUN_EOF'
           #!/bin/sh
           set -eu
 
-          echo "=== Installing WebView 138 (default target + -writable-system + overwrite) ==="
+          echo "=== Installing WebView 138 (default target + disable-verity + overlayfs push) ==="
 
           # ---- wait_for_boot: poll sys.boot_completed ----
           wait_for_boot() {
@@ -155,22 +156,28 @@ jobs:
             adb wait-for-device
           }
 
-          echo "--- Step 1: root + remount (-writable-system makes this work immediately) ---"
+          echo "--- Step 1: disable-verity (enables overlayfs on /product on next boot) ---"
+          do_adb_root
+          adb disable-verity
+          echo "--- Rebooting for overlayfs to take effect on /product ---"
+          adb reboot
+          sleep 15
+          adb wait-for-device
+          wait_for_boot
+
+          echo "--- Step 2: re-root and remount (overlayfs makes /product writable) ---"
           do_adb_root
           adb remount
           echo "  Remount done"
 
-          echo "--- Step 2: locate existing com.android.webview APK path ---"
+          echo "--- Step 3: locate existing com.android.webview APK path and push ---"
           WEBVIEW_PATH=$(adb shell pm path com.android.webview 2>/dev/null | sed 's/^package://' | tr -d '\r\n ')
           echo "  System WebView path: ${WEBVIEW_PATH:-(not found)}"
           if [ -z "$WEBVIEW_PATH" ]; then
-            # Fallback: on some AOSP images the APK lives at a well-known path
-            # even if PM hasn't listed it yet. Try the canonical location.
-            WEBVIEW_PATH=/product/app/WebView/WebView.apk
+            # Fallback: canonical location on AOSP images
+            WEBVIEW_PATH=/product/app/webview/webview.apk
             echo "  Falling back to canonical path: $WEBVIEW_PATH"
           fi
-
-          echo "--- Step 3: push WebView 138 APK over existing path ---"
           adb push /tmp/webview-138.apk "$WEBVIEW_PATH"
           adb shell chmod 644 "$WEBVIEW_PATH"
           echo "  Pushed: $(adb shell ls -la "$WEBVIEW_PATH")"
@@ -207,15 +214,15 @@ jobs:
           # Use the default (AOSP userdebug) target.
           #
           # WebView 138 is installed at runtime by run-android-tests.sh via:
-          #   adb root → adb remount → push over existing com.android.webview APK
+          #   disable-verity → reboot → adb remount → push over existing APK path
           #   → PM restart (stop/start)
           #
           # The AOSP image's WebView is signed with the AOSP test key, which matches
           # the WebView 138 APK downloaded from android.googlesource.com. This means
           # the push is a signature-compatible upgrade — no `cmd webviewupdate` needed.
           #
-          # -writable-system starts the emulator with system partitions in a writable
-          # overlay state, so `adb remount` works immediately (no disable-verity + reboot).
+          # -writable-system is required so that adb remount can set up overlayfs.
+          # (Without it, even after disable-verity the remount may fail.)
           api-level: 36
           target: default
           arch: x86_64
