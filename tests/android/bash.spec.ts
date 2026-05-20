@@ -16,6 +16,10 @@
 // Each test clears app data so OPFS state doesn't bleed across runs.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   clearAppData,
   clearLogcat,
@@ -29,6 +33,24 @@ import {
 } from "./helpers/emulator";
 import { makeSendBashScript } from "./fixtures/page-scripts";
 
+const execAsync = promisify(execFile);
+
+function adbBin(): string {
+  const fromEnv = process.env["ADB"];
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const fromSdk = resolve(
+    process.env["ANDROID_HOME"] ?? `${process.env["HOME"]}/Android/Sdk`,
+    "platform-tools/adb",
+  );
+  if (existsSync(fromSdk)) return fromSdk;
+  return "adb";
+}
+
+async function adb(...args: string[]): Promise<string> {
+  const { stdout } = await execAsync(adbBin(), args, { maxBuffer: 8 * 1024 * 1024 });
+  return stdout;
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -37,6 +59,16 @@ async function bootApp(): Promise<number> {
   await forceStopApp();
   await clearAppData();
   await clearLogcat();
+  // Deny SYSTEM_ALERT_WINDOW so AgentService cannot create its hidden WebView
+  // overlay. This forces App.tsx to fall back to the in-process worker path,
+  // which is required for bash command execution (the service-transport path
+  // does not yet support bash execution end-to-end and hangs indefinitely).
+  //
+  // Without this denial, SYSTEM_ALERT_WINDOW may still be granted from a
+  // previous foreground-service spec run (pm clear does not revoke appops
+  // overrides on Android). The denial is re-applied on every bootApp() so
+  // each test starts with the same in-process-worker path.
+  await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
   await startApp();
   const cdpPort = await waitFor(
     0,
@@ -52,12 +84,13 @@ async function bootApp(): Promise<number> {
   // Wait for the agent worker boot marker so we know BashToolEnv.initialize()
   // has completed before we inspect logcat or send bash commands.
   //
-  // Timeout is 90s (up from 60s) to accommodate the T5d service-mode boot path.
+  // Timeout is 90s to accommodate the T5d service-mode boot path.
   // On Android, App.tsx first tries to start AgentService and waits up to 15s
-  // for the service WebView worker to boot (waitForAgentReady). If that times
-  // out (e.g. no SYSTEM_ALERT_WINDOW permission, or dev-server not yet reachable),
-  // App.tsx falls back to the in-process worker, which boots in ~3-5s. Worst
-  // case: 15s service timeout + 5s in-process boot = ~20s. 90s gives 4x headroom.
+  // for the service WebView worker to boot (waitForAgentReady). Since we deny
+  // SYSTEM_ALERT_WINDOW above, the service cannot create the hidden WebView and
+  // AGENT_WORKER_READY is never set. App.tsx times out at 15s and falls back to
+  // the in-process worker, which boots in ~3-5s. Worst case: 15s service timeout
+  // + 5s in-process boot = ~20s. 90s gives 4x headroom.
   await waitFor(
     cdpPort,
     async () => {

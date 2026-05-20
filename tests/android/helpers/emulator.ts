@@ -97,9 +97,29 @@ export async function forwardWebViewCdp(): Promise<number> {
   if (pids.length === 0) {
     throw new Error("WebView devtools socket not found — is the app launched?");
   }
-  // Verify the highest-PID socket actually responds to a /json/list before
-  // returning. The socket can appear on adb's side before the WebView's
-  // DevTools server is up.
+
+  // Phase 6 Task 5b introduced a second WebView (AgentService's hidden WebView).
+  // Both WebViews expose devtools sockets on debug builds (Android enables
+  // WebView remote debugging for all WebViews when the app is debuggable).
+  //
+  // We must connect to the MAIN app WebView, not the service WebView, because:
+  //   - window.__pidroidTest is only set in the main WebView.
+  //   - CDP evaluations in the service WebView context would give wrong results.
+  //
+  // Identification:
+  //   - Service WebView: serves agent-only.html from
+  //     https://appassets.androidplatform.net/agent-only.html
+  //   - Main app WebView (release): serves from http://tauri.localhost/
+  //   - Main app WebView (debug/test): serves from http://localhost:1420/
+  //     (Vite dev server, reached via `adb reverse tcp:1420 tcp:1420`)
+  //
+  // Strategy: forward each devtools socket, fetch /json/list, and return the
+  // port whose page target is NOT served from appassets.androidplatform.net
+  // (i.e. NOT the service WebView). Fall back to any socket with a page if
+  // the service WebView is the only one found (shouldn't happen in normal tests).
+
+  let fallbackPort: number | undefined;
+
   for (const pid of pids) {
     const socketName = `webview_devtools_remote_${pid}`;
     const port = 9000 + Math.floor(Math.random() * 1000);
@@ -109,14 +129,39 @@ export async function forwardWebViewCdp(): Promise<number> {
         signal: AbortSignal.timeout(2_000),
       });
       const list = (await r.json()) as CdpTarget[];
-      if (Array.isArray(list) && list.some((t) => t.type === "page")) {
+      if (!Array.isArray(list)) {
+        await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+        continue;
+      }
+      const hasPage = list.some((t) => t.type === "page");
+      if (!hasPage) {
+        await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+        continue;
+      }
+      // Prefer the socket that does NOT serve from appassets.androidplatform.net
+      // (that's the service WebView). The main app WebView serves from either
+      // tauri.localhost (release) or localhost:1420 (debug/test with Vite dev server).
+      const isMainAppWebView = list.some(
+        (t) =>
+          t.type === "page" &&
+          !(t.url?.includes("appassets.androidplatform.net") ?? false),
+      );
+      if (isMainAppWebView) {
         return port;
       }
-      // Stale socket — tear down and try next PID.
-      await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+      // All pages are from appassets (service WebView) — keep as fallback.
+      if (fallbackPort === undefined) {
+        fallbackPort = port;
+      } else {
+        await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
+      }
     } catch {
       await adb("forward", "--remove", `tcp:${port}`).catch(() => undefined);
     }
+  }
+
+  if (fallbackPort !== undefined) {
+    return fallbackPort;
   }
   throw new Error("No WebView devtools socket served a /json/list");
 }
@@ -189,14 +234,36 @@ export async function withCdpSession<T>(
   });
 }
 
-/** Evaluate JS in either the page (main thread) or worker target. */
+/** Evaluate JS in either the page (main thread) or worker target.
+ *
+ * When Phase 6 Task 5b is active, the app process hosts TWO WebViews:
+ *   - Main app WebView: tauri.localhost (release) or localhost:1420 (debug/test)
+ *   - Service WebView: appassets.androidplatform.net/agent-only.html
+ *
+ * Both share the same Chrome renderer process and therefore the same CDP devtools
+ * socket. The `/json/list` response lists both page targets. We must connect to
+ * the MAIN app WebView (the one NOT serving from appassets.androidplatform.net)
+ * so that `window.__pidroidTest` and the tab bar are accessible.
+ */
 export async function evaluateInTarget(
   port: number,
   targetType: "page" | "worker",
   expression: string,
 ): Promise<unknown> {
   const targets = await listCdpTargets(port);
-  const target = targets.find((t) => t.type === targetType);
+  let target: CdpTarget | undefined;
+  if (targetType === "page") {
+    // Prefer the main app WebView page (NOT the service WebView's agent-only.html).
+    // Both pages appear in the same /json/list when both WebViews are in the same process.
+    target =
+      targets.find(
+        (t) =>
+          t.type === "page" &&
+          !(t.url?.includes("appassets.androidplatform.net") ?? false),
+      ) ?? targets.find((t) => t.type === "page");
+  } else {
+    target = targets.find((t) => t.type === targetType);
+  }
   if (!target) throw new Error(`No CDP target of type ${targetType}`);
   return withCdpSession(target, async (call) => {
     await call("Runtime.enable");
@@ -223,7 +290,10 @@ export async function evaluateInTarget(
       throw new Error(`evaluateInTarget exception: ${desc}`);
     }
     if (r.result.type === "undefined") return undefined;
-    return r.result.value ?? r.result.description;
+    // Use `value` when present (including when it's null or false).
+    // Fall back to `description` only when `value` is absent (undefined).
+    // Note: `??` would convert null → description (wrong); use explicit check.
+    return "value" in r.result ? r.result.value : r.result.description;
   });
 }
 

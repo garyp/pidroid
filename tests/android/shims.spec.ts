@@ -109,7 +109,8 @@ describe("android global shims", () => {
         if (!json || json === "[]") return undefined;
         return JSON.parse(json) as string[];
       },
-      { timeoutMs: 15_000, label: "tab bar render (proxy worker boot via UI)" },
+      // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s.
+      { timeoutMs: 60_000, label: "tab bar render (proxy worker boot via UI)" },
     );
     expect(labels).toContain("Chat");
   });

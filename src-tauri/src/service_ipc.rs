@@ -97,6 +97,18 @@ pub static SERVICE_APP_HANDLE: OnceLock<tauri::AppHandle<tauri::Wry>> = OnceLock
 pub static AGENT_WORKER_READY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Service running flag. Set by `Java_app_pidroid_AgentService_notifyServiceStarted`
+/// (called from `AgentService.onCreate()`) and cleared by
+/// `Java_app_pidroid_AgentService_notifyServiceStopped` (called from `AgentService.onDestroy()`).
+///
+/// Using a Rust-side atomic avoids the JNI round-trip to `ActivityManager.getRunningServices()`
+/// that `jni_get_service_running()` uses. More importantly, `notifyServiceStarted` also
+/// captures `JVM_STORE` early — before `getServiceInvokeKey()` is called — so that
+/// `get_agent_service_status` and `start_agent_service` can make JNI calls immediately
+/// after app mount without hitting "JVM not yet initialised" errors.
+pub static AGENT_SERVICE_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Pending messages queued by `agent_send` (UI → service WebView).
 ///
 /// AgentService polls this queue by calling the
@@ -135,6 +147,31 @@ unsafe impl Sync for JvmPtr {}
 pub static JVM_STORE: std::sync::Mutex<Option<JvmPtr>> =
     std::sync::Mutex::new(None);
 
+/// Newtype wrapping a raw JNI global reference (jobject) for safe cross-thread storage.
+///
+/// JNI global references remain valid across threads and until explicitly deleted.
+/// We store the `AgentService` class global ref here so `deliver_direct_result` can
+/// use it from Tokio threads without calling `find_class`, which only works with the
+/// app class loader (available on the thread that first loaded the class, not on
+/// arbitrary Tokio threads).
+#[cfg(target_os = "android")]
+pub struct GlobalClassRef(pub jni::sys::jobject);
+#[cfg(target_os = "android")]
+unsafe impl Send for GlobalClassRef {}
+#[cfg(target_os = "android")]
+unsafe impl Sync for GlobalClassRef {}
+
+/// Global reference to the `app.pidroid.AgentService` JNI class.
+///
+/// Set once during `Java_app_pidroid_AgentService_notifyServiceStarted` (called from
+/// `AgentService.onCreate`) and also during `Java_app_pidroid_AgentService_getServiceInvokeKey`.
+/// Both run on the Android main thread where the app class loader is available.
+/// `deliver_direct_result` and `jni_update_notification` use this ref on Tokio threads
+/// to avoid `find_class` failures that occur when the bootstrap class loader is active.
+#[cfg(target_os = "android")]
+pub static AGENT_SERVICE_CLASS: std::sync::Mutex<Option<GlobalClassRef>> =
+    std::sync::Mutex::new(None);
+
 /// JNI function: `AgentService.getServiceInvokeKey()`.
 ///
 /// Called from Kotlin via:
@@ -155,7 +192,7 @@ pub static JVM_STORE: std::sync::Mutex<Option<JvmPtr>> =
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_app_pidroid_AgentService_getServiceInvokeKey(
-    env: jni::JNIEnv,
+    mut env: jni::JNIEnv,
     _class: jni::objects::JClass,
 ) -> jni::sys::jstring {
     // Capture the JavaVM on first call. Subsequent calls are no-ops (already set).
@@ -167,10 +204,99 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_getServiceInvokeKey(
         }
     }
 
+    // Cache a global reference to `AgentService` class while we're on the Android
+    // main thread where the app class loader is active. `deliver_direct_result`
+    // runs on Tokio threads that only have the bootstrap class loader, so
+    // `find_class("app/pidroid/AgentService")` fails there. Using a pre-cached
+    // global ref avoids this.
+    if let Ok(mut guard) = AGENT_SERVICE_CLASS.lock() {
+        if guard.is_none() {
+            if let Ok(cls) = env.find_class("app/pidroid/AgentService") {
+                if let Ok(global_ref) = env.new_global_ref(cls) {
+                    *guard = Some(GlobalClassRef(global_ref.as_raw()));
+                    // Prevent the global_ref destructor from deleting the JNI ref
+                    // — we want it to live for the process lifetime.
+                    std::mem::forget(global_ref);
+                }
+            }
+        }
+    }
+
     let key = SERVICE_INVOKE_KEY.get().map(|k| k.as_str()).unwrap_or("");
     env.new_string(key)
         .expect("service_ipc: failed to create JString for invoke key")
         .into_raw()
+}
+
+/// JNI function: `AgentService.notifyServiceStarted()`.
+///
+/// Called from `AgentService.onCreate()` via:
+/// ```kotlin
+/// private external fun notifyServiceStarted()
+/// ```
+///
+/// Sets `AGENT_SERVICE_RUNNING = true` and captures the `JavaVM` in `JVM_STORE`
+/// if it hasn't been captured yet. Capturing the JVM here (in `onCreate`, which
+/// runs on the Android main thread) ensures that `get_agent_service_status` and
+/// `start_agent_service` can make JNI calls from App.tsx immediately after mount,
+/// without hitting "JVM not yet initialised" errors that occurred when those commands
+/// ran before `getServiceInvokeKey()` was called.
+///
+/// Also caches the `AgentService` class global reference if not already cached.
+///
+/// # Safety
+/// Safe to call from any thread. `OnceLock::get` is lock-free after initialization.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyServiceStarted(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    // Set the service running flag.
+    AGENT_SERVICE_RUNNING.store(true, std::sync::atomic::Ordering::Release);
+
+    // Capture the JavaVM on first call (may already be set from getServiceInvokeKey).
+    if let Ok(mut guard) = JVM_STORE.lock() {
+        if guard.is_none() {
+            if let Ok(vm) = env.get_java_vm() {
+                *guard = Some(JvmPtr(vm.get_java_vm_pointer()));
+            }
+        }
+    }
+
+    // Cache the AgentService class global ref while on the Android main thread.
+    if let Ok(mut guard) = AGENT_SERVICE_CLASS.lock() {
+        if guard.is_none() {
+            if let Ok(cls) = env.find_class("app/pidroid/AgentService") {
+                if let Ok(global_ref) = env.new_global_ref(cls) {
+                    *guard = Some(GlobalClassRef(global_ref.as_raw()));
+                    std::mem::forget(global_ref);
+                }
+            }
+        }
+    }
+}
+
+/// JNI function: `AgentService.notifyServiceStopped()`.
+///
+/// Called from `AgentService.onDestroy()` via:
+/// ```kotlin
+/// private external fun notifyServiceStopped()
+/// ```
+///
+/// Clears `AGENT_SERVICE_RUNNING` so `get_agent_service_status` returns
+/// `running: false` immediately after the service stops, without needing a
+/// JNI round-trip to `ActivityManager.getRunningServices()`.
+///
+/// # Safety
+/// Safe to call from any thread.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyServiceStopped(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    AGENT_SERVICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
 }
 
 /// JNI function: `AgentService.pollAgentSendMessages()` → `String`.
@@ -464,7 +590,28 @@ fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
     };
 
     let result = (|| -> Result<(), jni::errors::Error> {
-        let cls = env.find_class("app/pidroid/AgentService")?;
+        // Use the pre-cached global class reference rather than find_class.
+        // find_class("app/pidroid/AgentService") fails on Tokio threads because
+        // they use the bootstrap class loader, which does not have app classes.
+        // The global ref was captured on the Android main thread (in
+        // Java_app_pidroid_AgentService_getServiceInvokeKey) where the app
+        // class loader is active.
+        let cls_raw = {
+            let guard = AGENT_SERVICE_CLASS.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(r) => r.0,
+                None => {
+                    eprintln!(
+                        "service_ipc: deliver_direct_result: AgentService class ref not yet \
+                         cached (getServiceInvokeKey not called yet?) — dropping callId={call_id}"
+                    );
+                    return Ok(());
+                }
+            }
+        };
+        // SAFETY: cls_raw is a JNI global reference that lives for the process
+        // lifetime. The JNI global reference is valid on any thread.
+        let cls = unsafe { jni::objects::JClass::from_raw(cls_raw) };
         let call_id_jstr = env.new_string(call_id)?;
         let result_json_jstr = env.new_string(result_json)?;
         env.call_static_method(

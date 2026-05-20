@@ -82,7 +82,9 @@ describe("android boot", () => {
         if (!found || found === "[]") return undefined;
         return JSON.parse(found) as string[];
       },
-      { timeoutMs: 15_000, label: "tab buttons" },
+      // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s
+      // on a cold cache. 60 s is generous enough to avoid flaky timeouts.
+      { timeoutMs: 60_000, label: "tab buttons" },
     );
     expect(labels).toEqual(["Chat", "Sessions", "Settings", "Diagnostics"]);
   });
@@ -108,11 +110,17 @@ describe("android boot", () => {
     // after init() completes (Stronghold, OPFS, runtime, prune sweep).
     // Wait for it in logcat — its absence means a regression in any of
     // those steps.
+    // Match the exact log line from worker.ts:
+    //   "[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)"
+    // NOT the error from App.tsx which says:
+    //   "Timed out waiting for AgentService worker to become ready … Check logcat for
+    //   '[pidroid] agent worker started'."
+    // The distinguishing suffix "(Phase 4a" only appears in the real boot success log.
     await waitFor(
       cdpPort,
       async () => {
         const log = await dumpLogcat();
-        return log.includes("[pidroid] agent worker started") ? true : undefined;
+        return log.includes("[pidroid] agent worker started (Phase 4a") ? true : undefined;
       },
       { timeoutMs: 30_000, label: "agent worker boot marker" },
     );

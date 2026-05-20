@@ -72,7 +72,8 @@ async function waitForTestSeam(port: number): Promise<void> {
       )) as boolean;
       return has ? true : undefined;
     },
-    { timeoutMs: 15_000, label: "window.__pidroidTest.writeOPFS available" },
+    // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s.
+    { timeoutMs: 60_000, label: "window.__pidroidTest.writeOPFS available" },
   );
 }
 

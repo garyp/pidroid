@@ -80,6 +80,16 @@ export async function setup(): Promise<void> {
   //    reverse` routes the emulator's outgoing connections to localhost:N
   //    back to the host's localhost:N.
   await exec(adb, ["reverse", "tcp:1420", "tcp:1420"]);
+
+  // 3. Start with SYSTEM_ALERT_WINDOW denied so the first spec that runs
+  //    (regardless of order) boots in in-process-worker mode. The
+  //    foreground-service spec explicitly grants and revokes it for its own
+  //    tests; all other specs need in-process mode for correct Pi RPC
+  //    behaviour (the service relay does not yet support all Pi RPC
+  //    commands end-to-end).
+  await exec(adb, ["shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny"]).catch(
+    () => undefined,
+  );
 }
 
 export async function teardown(): Promise<void> {

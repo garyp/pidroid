@@ -42,7 +42,7 @@
 
 use tauri::{AppHandle, Emitter};
 
-use crate::service_ipc::{AGENT_SEND_QUEUE, AGENT_WORKER_READY};
+use crate::service_ipc::{AGENT_SEND_QUEUE, AGENT_SERVICE_RUNNING, AGENT_WORKER_READY};
 
 /// Status of the Android foreground AgentService.
 #[derive(serde::Serialize, Debug)]
@@ -57,14 +57,17 @@ pub struct AgentServiceStatus {
 
 /// Get the current AgentService status.
 ///
-/// On Android: calls Kotlin JNI to check if AgentService is running, and reads
-/// AGENT_WORKER_READY to determine if the worker has booted.
+/// On Android: reads `AGENT_SERVICE_RUNNING` (set by `AgentService.onCreate` via JNI)
+/// and `AGENT_WORKER_READY` (set by `agent_recv` when the worker emits "worker_ready").
+/// Both are Rust-side atomics — no JNI round-trip required. This means the command
+/// succeeds immediately after app mount, even before `JVM_STORE` is captured.
+///
 /// On non-Android: always returns `{ running: false, agent_ready: false }`.
 #[tauri::command]
 pub fn get_agent_service_status(_app: AppHandle) -> Result<AgentServiceStatus, String> {
     #[cfg(target_os = "android")]
     {
-        let running = jni_get_service_running().unwrap_or(false);
+        let running = AGENT_SERVICE_RUNNING.load(std::sync::atomic::Ordering::Acquire);
         let agent_ready =
             running && AGENT_WORKER_READY.load(std::sync::atomic::Ordering::Acquire);
         Ok(AgentServiceStatus { running, agent_ready })
@@ -79,12 +82,20 @@ pub fn get_agent_service_status(_app: AppHandle) -> Result<AgentServiceStatus, S
 ///
 /// On Android: calls `MainWebViewHolder.startAgentService()` via JNI, which
 /// calls `Context.startForegroundService(Intent(ctx, AgentService::class.java))`.
+///
+/// If `JVM_STORE` is not yet initialised (i.e. `AgentService.notifyServiceStarted`
+/// hasn't been called yet), this is a silent no-op. In that case `MainActivity.onCreate`
+/// has already called `MainWebViewHolder.startAgentService()` directly from Kotlin,
+/// so the service will start without needing this Tauri command to do anything.
+/// App.tsx will observe `running = true` via `get_agent_service_status` once
+/// `AGENT_SERVICE_RUNNING` is set by `notifyServiceStarted`.
+///
 /// On non-Android: no-op.
 #[tauri::command]
 pub fn start_agent_service(_app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        jni_start_service()
+        jni_start_service_if_jvm_ready()
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -95,11 +106,12 @@ pub fn start_agent_service(_app: AppHandle) -> Result<(), String> {
 /// Stop the Android foreground AgentService.
 ///
 /// On Android: calls `MainWebViewHolder.stopAgentService()` via JNI and clears
-/// AGENT_WORKER_READY.
+/// both `AGENT_WORKER_READY` and `AGENT_SERVICE_RUNNING`.
 /// On non-Android: no-op.
 #[tauri::command]
 pub fn stop_agent_service(_app: AppHandle) -> Result<(), String> {
     AGENT_WORKER_READY.store(false, std::sync::atomic::Ordering::Release);
+    AGENT_SERVICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
     #[cfg(target_os = "android")]
     {
         jni_stop_service()
@@ -195,9 +207,27 @@ where
     f(&mut env)
 }
 
-/// Call `MainWebViewHolder.startAgentService()` via JNI.
+/// Call `MainWebViewHolder.startAgentService()` via JNI if the JVM is available.
+///
+/// Unlike `with_jvm` (which returns `Err` when JVM isn't initialised), this
+/// function returns `Ok(())` when `JVM_STORE` is not yet set. That is safe
+/// because `MainActivity.onCreate()` already started AgentService directly via
+/// Kotlin, so the service will start even without this JNI call. App.tsx will
+/// eventually see `running = true` once `AGENT_SERVICE_RUNNING` is set by
+/// `notifyServiceStarted`.
 #[cfg(target_os = "android")]
-fn jni_start_service() -> Result<(), String> {
+fn jni_start_service_if_jvm_ready() -> Result<(), String> {
+    // Check if JVM is available; if not, return Ok — service is already started from Kotlin.
+    {
+        let guard = crate::service_ipc::JVM_STORE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            // JVM not yet captured — no-op. MainActivity already called
+            // MainWebViewHolder.startAgentService() from Kotlin.
+            return Ok(());
+        }
+    }
     with_jvm(|env| {
         let cls = env
             .find_class("app/pidroid/MainWebViewHolder")
@@ -221,45 +251,38 @@ fn jni_stop_service() -> Result<(), String> {
     })
 }
 
-/// Call `MainWebViewHolder.getAgentServiceRunning()` via JNI.
-#[cfg(target_os = "android")]
-fn jni_get_service_running() -> Result<bool, String> {
-    with_jvm(|env| {
-        let cls = env
-            .find_class("app/pidroid/MainWebViewHolder")
-            .map_err(|e| e.to_string())?;
-        let result = env
-            .call_static_method(cls, "getAgentServiceRunning", "()Z", &[])
-            .map_err(|e| e.to_string())?;
-        result.z().map_err(|e| e.to_string())
-    })
-}
-
 /// Call `AgentService.updateNotification(title, text)` via JNI.
 ///
 /// `AgentService.updateNotification` is a `@JvmStatic` companion method that
 /// looks up the live service instance and calls `refreshNotification(title, text)`.
 ///
-/// Returns `Ok(())` silently if the JVM is not yet initialised (the service hasn't
-/// started yet, e.g. called during early app boot). The notification will be updated
-/// once the session name is known and the service is running.
+/// Uses the pre-cached `AGENT_SERVICE_CLASS` global ref (set by `notifyServiceStarted`
+/// on the Android main thread) to avoid `find_class` failures on Tokio threads
+/// (bootstrap class loader does not have app classes).
+///
+/// Returns `Ok(())` silently if the JVM or class ref is not yet available (the service
+/// hasn't started yet, e.g. called during early app boot). The notification will be
+/// updated once the session name is known and the service is running.
 #[cfg(target_os = "android")]
 fn jni_update_notification(title: String, text: String) -> Result<(), String> {
-    // If the JVM isn't initialised yet (AgentService hasn't called getServiceInvokeKey
-    // yet), treat this as a no-op rather than an error. The notification will be
-    // refreshed when the next session_switched / session_info_changed fires.
-    {
-        let guard = crate::service_ipc::JVM_STORE
+    use crate::service_ipc::AGENT_SERVICE_CLASS;
+
+    // Check both JVM and class ref availability. If either is missing, the service
+    // hasn't started yet — treat as a no-op.
+    let cls_raw = {
+        let guard = AGENT_SERVICE_CLASS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            return Ok(());
+        match guard.as_ref() {
+            Some(r) => r.0,
+            None => return Ok(()), // Service not started yet — silent no-op.
         }
-    }
+    };
+
     with_jvm(|env| {
-        let cls = env
-            .find_class("app/pidroid/AgentService")
-            .map_err(|e| e.to_string())?;
+        // SAFETY: cls_raw is a JNI global reference that lives for the process
+        // lifetime. Valid on any thread.
+        let cls = unsafe { jni::objects::JClass::from_raw(cls_raw) };
         let j_title = env.new_string(&title).map_err(|e| e.to_string())?;
         let j_text = env.new_string(&text).map_err(|e| e.to_string())?;
         env.call_static_method(

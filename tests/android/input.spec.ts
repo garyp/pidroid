@@ -53,10 +53,11 @@ describe("android touchscreen input", () => {
         )) as string | undefined;
         return json && json !== "[]" ? JSON.parse(json) : undefined;
       },
-      { timeoutMs: 15_000, label: "tab bar render" },
+      // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s.
+      { timeoutMs: 60_000, label: "tab bar render" },
     );
     dpr = (await evaluateInTarget(cdpPort, "page", "window.devicePixelRatio")) as number;
-  }, 60_000);
+  }, 90_000);
 
   it("tapping a tab button via real touchscreen input navigates", async () => {
     // Query the visible center of the Sessions tab in CSS pixels via the

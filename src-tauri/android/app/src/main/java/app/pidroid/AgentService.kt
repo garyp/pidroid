@@ -17,6 +17,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.app.NotificationCompat
+import androidx.webkit.WebViewAssetLoader
 
 /**
  * AgentService — foreground Android Service that hosts the Pi agent worker.
@@ -177,6 +178,29 @@ class AgentService : Service() {
     /**
      * JNI function implemented in src-tauri/src/service_ipc.rs.
      *
+     * Called from [onCreate] to notify Rust that AgentService is now running.
+     * Sets `AGENT_SERVICE_RUNNING = true` in Rust and captures the JavaVM in
+     * `JVM_STORE` so that Tauri commands such as `get_agent_service_status` and
+     * `start_agent_service` can function immediately after app mount, before
+     * [getServiceInvokeKey] is called.
+     *
+     * Also caches a JNI global reference to the `AgentService` class on the
+     * Android main thread (where the app class loader is available), so that
+     * `deliver_direct_result` can use it from Tokio threads later.
+     */
+    private external fun notifyServiceStarted()
+
+    /**
+     * JNI function implemented in src-tauri/src/service_ipc.rs.
+     *
+     * Called from [onDestroy] to notify Rust that AgentService is no longer
+     * running. Clears `AGENT_SERVICE_RUNNING = false` in Rust.
+     */
+    private external fun notifyServiceStopped()
+
+    /**
+     * JNI function implemented in src-tauri/src/service_ipc.rs.
+     *
      * Drains the AGENT_SEND_QUEUE of messages pushed by the UI via `agent_send`
      * and returns them as a JSON array string (e.g. `["msg1","msg2"]` or `[]`).
      *
@@ -240,11 +264,20 @@ class AgentService : Service() {
         super.onCreate()
         createNotificationChannel()
         MainWebViewHolder.setAgentService(this)
+        // Notify Rust that the service is running and capture the JVM early.
+        // This sets AGENT_SERVICE_RUNNING = true and populates JVM_STORE so that
+        // Tauri commands (get_agent_service_status, start_agent_service) work
+        // immediately after app mount without hitting "JVM not yet initialised".
+        notifyServiceStarted()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         stopMessagePollLoop()
+        // Notify Rust that the service stopped before clearing the agent service reference.
+        // This clears AGENT_SERVICE_RUNNING so get_agent_service_status returns
+        // running=false immediately.
+        notifyServiceStopped()
         MainWebViewHolder.clearAgentService()
         tearDownWebView()
     }
@@ -370,17 +403,26 @@ class AgentService : Service() {
      * If the permission is not granted, logs a warning and returns without
      * creating the WebView — fail-fast so bugs are visible in logcat.
      *
-     * The loaded URL is:
-     *  - Debug builds: http://10.0.2.2:1420/agent-only.html (Vite dev server)
-     *    10.0.2.2 is the Android emulator's loopback alias for the host machine.
-     *  - Release builds: file:///android_asset/agent-only.html (bundled dist)
+     * The loaded URL is always:
+     *   https://appassets.androidplatform.net/agent-only.html
      *
-     * JSPI / COOP-COEP note: in debug mode the Vite dev server sets
-     * Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy:
-     * require-corp (added in vite.config.ts for 5b), which enables JSPI for
-     * WebAssembly.promising / WebAssembly.Suspending in both the main page
-     * and its workers. In release mode (file:// origin) these headers are absent
-     * and JSPI availability is unknown — deferred to 5c.
+     * We use AndroidX's WebViewAssetLoader to serve agent-only.html and its
+     * JS bundle from the APK's assets directory under a https:// origin. This
+     * is necessary because:
+     *   1. OPFS (navigator.storage.getDirectory) requires a secure context.
+     *      file:// is NOT a secure context on Android WebView; https:// is.
+     *   2. Workers spawned from file:// origins have restricted capabilities
+     *      on some WebView versions; https:// workers work without restriction.
+     *
+     * agent-only.html and dist/assets/ are copied into the Android assets
+     * directory by a post-build Vite plugin in vite.config.ts. The Vite build
+     * uses base:"./" so all script paths are relative (./assets/agentOnly-HASH.js),
+     * which resolves correctly from the https://appassets.androidplatform.net/
+     * origin.
+     *
+     * JSPI note: JSPI (WebAssembly.promising) does not require COOP/COEP on
+     * Android WebView 135+. The https:// origin satisfies the secure-context
+     * requirement for both JSPI and OPFS.
      */
     private fun createHiddenWebView() {
         // Guard: TYPE_APPLICATION_OVERLAY requires SYSTEM_ALERT_WINDOW.
@@ -400,31 +442,59 @@ class AgentService : Service() {
         }
 
         try {
-            // Fetch the invoke key from Rust. This must succeed before we load
-            // agent-only.html — without it the IPC bridge cannot route commands.
-            // In practice this always succeeds because MainActivity starts the
-            // service after Tauri's setup hook has run (which sets the key).
+            // Fetch the invoke key from Rust. Tauri's setup hook sets the key
+            // before the event loop starts, but MainActivity.onCreate() may
+            // start the service before the Tauri event loop has had a chance
+            // to run the setup hook on its thread. Retry briefly to handle
+            // this startup race rather than crashing with a stopSelf().
+            //
+            // In practice the key is available on the first or second attempt
+            // because Tauri's setup runs within milliseconds of process start.
             serviceInvokeKey = getServiceInvokeKey()
             if (serviceInvokeKey.isEmpty()) {
-                Log.e(
+                Log.w(
                     TAG,
-                    "[pidroid] Service IPC bridge: invoke key is empty — Tauri may not have " +
-                    "finished its setup hook yet. Stopping service to avoid a broken state.",
+                    "[pidroid] Service IPC bridge: invoke key not yet available — " +
+                    "Tauri setup hook may still be running. Will retry in 300 ms.",
                 )
-                stopSelf()
+                // Retry after a short delay on the main thread.
+                // 300 ms is more than enough for the Tauri event loop to process
+                // the setup hook and populate SERVICE_INVOKE_KEY.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (agentWebView == null) {
+                        // Only retry if the WebView wasn't already created by a
+                        // concurrent call (e.g. if onStartCommand fires twice).
+                        createHiddenWebView()
+                    }
+                }, 300L)
                 return
             }
             Log.i(TAG, "[pidroid] Service IPC bridge: invoke key obtained (${serviceInvokeKey.length} chars)")
+
+            // WebViewAssetLoader serves the agent-only bundle from APK assets
+            // under https://appassets.androidplatform.net/. Using https:// is
+            // required for OPFS (secure context) and matches what we need for
+            // JSPI on Android WebView.
+            //
+            // The assets are placed at:
+            //   assets/agent-only.html        → served at /agent-only.html
+            //   assets/assets/<hash>.js       → served at /assets/<hash>.js
+            //
+            // The Vite build uses base:"./" so agent-only.html references
+            // ./assets/agentOnly-HASH.js (relative), which resolves to
+            // https://appassets.androidplatform.net/assets/agentOnly-HASH.js.
+            val assetLoader = WebViewAssetLoader.Builder()
+                .setDomain("appassets.androidplatform.net")
+                .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(applicationContext))
+                .build()
 
             val wv = WebView(applicationContext).apply {
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    // Disallow file:// access from http:// origins for security.
-                    // In release builds (file:// origin) this is false anyway.
+                    // allowFileAccess is irrelevant for https:// origins, but keep
+                    // false for defence-in-depth.
                     allowFileAccess = false
-                    // Allow loading content from the dev server origin.
-                    // In release mode the page and assets share the same file:// origin.
                     allowContentAccess = false
                     // Enable JS to JS bridge (evaluateJavascript) — required for 5c IPC.
                     setSupportMultipleWindows(false)
@@ -440,6 +510,15 @@ class AgentService : Service() {
                 addJavascriptInterface(TauriIpcBridge(), "__tauriBridge")
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): android.webkit.WebResourceResponse? {
+                        // Serve all https://appassets.androidplatform.net/ requests
+                        // from the APK assets directory via WebViewAssetLoader.
+                        return assetLoader.shouldInterceptRequest(request.url)
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         Log.i(TAG, "[pidroid] agent-only WebView page finished loading: $url")
                         // Inject the invoke key into JS so the __TAURI_INTERNALS__
@@ -500,16 +579,28 @@ class AgentService : Service() {
             windowManager = wm
             agentWebView = wv
 
-            // Determine the URL to load based on build variant.
-            // BuildConfig.DEBUG is true for debug builds (Gradle sets this).
-            // In debug mode we load from the Vite dev server running on the host;
-            // 10.0.2.2 is the Android emulator's loopback alias for the host machine.
-            @Suppress("KotlinConstantConditions")
-            val agentUrl = if (BuildConfig.DEBUG) {
-                "http://10.0.2.2:1420/agent-only.html"
-            } else {
-                "file:///android_asset/agent-only.html"
-            }
+            // Always load agent-only.html via WebViewAssetLoader (Option C).
+            //
+            // We do NOT use the Vite dev server URL (http://10.0.2.2:1420) even
+            // in debug builds, because `tauri android build --debug --apk` (the
+            // test build command) builds a debug APK with no Vite dev server
+            // running. The dev server is only present during `tauri android dev`,
+            // which is an interactive development session — not the test build path.
+            //
+            // The Vite build (`npm run build`, called as beforeBuildCommand) produces
+            // dist/agent-only.html with base:"./" so all script paths are relative
+            // (./assets/agentOnly-HASH.js). A post-build Vite plugin copies
+            // dist/agent-only.html + dist/assets/ to the Android assets directory
+            // (src-tauri/gen/android/app/src/main/assets/), so they land in the
+            // APK and are served by WebViewAssetLoader under
+            // https://appassets.androidplatform.net/.
+            //
+            // https:// origin is required for OPFS (secure context requirement).
+            //
+            // Trade-off: agent-only-entry.ts is not hot-reloaded during `tauri
+            // android dev`. Changes to it require a rebuild + reinstall. This is
+            // acceptable because agent-only-entry.ts changes rarely.
+            val agentUrl = "https://appassets.androidplatform.net/agent-only.html"
 
             Log.i(TAG, "Loading agent-only WebView from: $agentUrl")
             wv.loadUrl(agentUrl)
@@ -665,7 +756,7 @@ class AgentService : Service() {
         val notification = buildNotification(title, text)
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, notification)
-        Log.d(TAG, "[pidroid:5e] notification updated: title=$title")
+        Log.d(TAG, "[pidroid:5e] notification updated: title=$title text=$text")
     }
 
     private fun buildNotification(
