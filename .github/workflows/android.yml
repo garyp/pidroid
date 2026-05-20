@@ -168,9 +168,18 @@ jobs:
           adb shell mv /data/system/packages.xml /data/system/packages.xml.bak
           echo "packages.xml moved to .bak"
 
+          echo "--- Verifying bind-mount before restart ---"
+          adb shell ls -la "$WEBVIEW_PATH" || true
+          adb shell "grep -a 'versionCode' /proc/1/fd/$(adb shell ls -la /proc/1/fd 2>/dev/null | grep -c .) 2>/dev/null" || true
+          # Check APK version in the bind-mounted file using aapt if available.
+          adb shell "aapt2 dump badging '$WEBVIEW_PATH' 2>/dev/null | grep versionCode" || \
+            adb shell "aapt dump badging '$WEBVIEW_PATH' 2>/dev/null | grep versionCode" || true
+
           echo "--- Restarting framework (full PM rescan since packages.xml is gone) ---"
           adb shell stop
           sleep 10
+          # Verify bind-mount is still in place after stop.
+          adb shell ls -la "$WEBVIEW_PATH" || true
           adb shell setprop sys.boot_completed 0
           adb shell start
           # PM full rescan takes longer than a normal restart (~90s budget).
@@ -180,6 +189,11 @@ jobs:
             sleep 2
           done
           echo "Framework restarted (waited ~$((i*2))s)"
+
+          echo "--- WebView state after restart ---"
+          adb shell ls -la "$WEBVIEW_PATH" || true
+          adb shell pm list packages 2>/dev/null | grep webview || true
+          adb shell dumpsys webviewupdate 2>/dev/null | head -30 || true
 
           echo "--- Verifying WebView version ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package")
