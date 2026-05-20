@@ -130,6 +130,13 @@ export function App() {
             };
             window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+            // Route OPFS writes/clears through the worker so they land in the
+            // worker's OPFS origin (service WebView) rather than the main
+            // WebView's origin — the two are different on Android.
+            window.__pidroidTest.writeOPFS = (parts, content) =>
+              rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
+            window.__pidroidTest.clearOPFS = () =>
+              rpcClient._sendWorkerTestMessage({ op: "clearResources" });
             // Signal service mode so tests can verify the transport.
             window.__pidroidTest.serviceMode = true;
           }
@@ -191,6 +198,13 @@ export function App() {
         };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+        // Route OPFS writes/clears through the worker so they land in the
+        // worker's OPFS origin rather than the main WebView's — the two can
+        // differ (e.g. service mode on Android uses a separate WebView origin).
+        window.__pidroidTest.writeOPFS = (parts, content) =>
+          rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
+        window.__pidroidTest.clearOPFS = () =>
+          rpcClient._sendWorkerTestMessage({ op: "clearResources" });
         window.__pidroidTest.serviceMode = false;
       }
       clientRef.current = rpcClient;

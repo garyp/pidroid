@@ -779,6 +779,10 @@ export function createPiRpcServer(
   }
 
   port.onmessage = ({ data }) => {
+    // Skip worker-test-seam messages — handled by the addEventListener in worker.ts.
+    if (data && typeof data === "object" && (data as { __pidroidWorkerTest?: unknown }).__pidroidWorkerTest === true) {
+      return;
+    }
     const command = data as PiRpcCommand;
     handleCommand(command).catch((err) => {
       sendResponse(port, {

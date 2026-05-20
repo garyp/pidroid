@@ -31,6 +31,9 @@ export class PiRpcClient {
   private handlers = new Set<EventHandler>();
   private nextId = 1;
   private uiHandler: UIRequestHandler | null = null;
+  /** Pending worker-test-seam requests keyed by seq number. */
+  private pendingWorkerTest = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+  private nextWorkerTestSeq = 1;
   // Outgoing commands sent before the worker emits `worker_ready` are queued
   // here. The agent worker's pi-rpc-server only attaches its `onmessage`
   // handler at the END of its async init; anything posted before that point
@@ -88,6 +91,9 @@ export class PiRpcClient {
     // reply with those IDs. When reconnect becomes a real feature, decide
     // whether to reject them immediately or re-issue them onto outboundQueue
     // (depends on whether the new worker continues the same session).
+    // Clear any in-flight worker-test pending entries — they won't be answered
+    // by the new worker.
+    this.pendingWorkerTest.clear();
     port.onmessage = ({ data }) => this.onMessage(data as PiRpcWireMessage);
   }
 
@@ -382,6 +388,24 @@ export class PiRpcClient {
     for (const handler of this.handlers) handler(event);
   }
 
+  /**
+   * Send a worker-test-seam message to the worker and wait for its ack.
+   * Routes through the same transport as Pi RPC (direct MessagePort on desktop,
+   * agent_send/agent_recv Tauri IPC in service mode) so the message always
+   * reaches the worker's OPFS context regardless of which WebView hosts it.
+   *
+   * Only used when PIDROID_TEST_SEAM=1 is active.
+   *
+   * @internal
+   */
+  _sendWorkerTestMessage(payload: Record<string, unknown>): Promise<void> {
+    const seq = this.nextWorkerTestSeq++;
+    return new Promise<void>((resolve, reject) => {
+      this.pendingWorkerTest.set(seq, { resolve, reject });
+      this.port.postMessage({ __pidroidWorkerTest: true, seq, ...payload });
+    });
+  }
+
   private onMessage(message: PiRpcWireMessage): void {
     // Filter out Tauri-proxy messages (handled separately by worker-tauri-host).
     if (message && typeof message === "object" && (message as { __tauri?: unknown }).__tauri === true) {
@@ -389,6 +413,18 @@ export class PiRpcClient {
     }
     if (message && typeof message === "object" && (message as { __debug?: unknown }).__debug === true) {
       console.log("[worker-debug]", JSON.stringify(message));
+      return;
+    }
+    // Route worker-test-seam response messages to their pending resolvers.
+    // These are not Pi RPC messages and must not reach the event dispatchers.
+    if (message && typeof message === "object" && (message as { __pidroidWorkerTest?: unknown }).__pidroidWorkerTest === true) {
+      const resp = message as unknown as { seq: number; ok: boolean; error?: string };
+      const waiter = this.pendingWorkerTest.get(resp.seq);
+      if (waiter) {
+        this.pendingWorkerTest.delete(resp.seq);
+        if (resp.ok) waiter.resolve();
+        else waiter.reject(new Error(resp.error ?? "worker-test op failed"));
+      }
       return;
     }
     // Worker-ready handshake — drain the outbound queue once the worker

@@ -131,22 +131,25 @@ describe("android extension loading — new Function CSP check", () => {
     // Wait for the test seam to be available (main thread is up).
     await waitForTestSeam(cdpPort);
 
-    // Write the extension bundle into OPFS via the DOM OPFS API (same as
-    // __pidroidTest.writeOPFS, but called via CDP evaluate to avoid depending
-    // on the seam for the write itself — we want to verify the seam's own
-    // writeOPFS is available, and also confirm the raw OPFS write path works).
+    // Wait for the agent worker to boot so that App.tsx has replaced
+    // window.__pidroidTest.writeOPFS with the worker-routed version.
+    // Without this, writeOPFS would write to the main WebView's OPFS origin
+    // (http://tauri.localhost/) while the agent worker (in the service WebView)
+    // uses https://appassets.androidplatform.net/ — a different origin that
+    // would not see the files.
+    await waitForWorkerBoot(cdpPort);
+
+    // Write the extension bundle into the worker's OPFS via the worker-routed
+    // writeOPFS test-seam helper. This routes the write through the agent worker
+    // so it lands in the correct OPFS origin (service WebView) regardless of
+    // which WebView origin the main thread uses.
     await evaluateInTarget(
       cdpPort,
       "page",
-      `(async () => {
-        const root = await navigator.storage.getDirectory();
-        const resDir = await root.getDirectoryHandle('resources', { create: true });
-        const extDir = await resDir.getDirectoryHandle('extensions', { create: true });
-        const fh = await extDir.getFileHandle('android-test-ext.js', { create: true });
-        const wh = await fh.createWritable();
-        await wh.write(${JSON.stringify(VALID_EXTENSION_JS)});
-        await wh.close();
-      })()`,
+      `window.__pidroidTest.writeOPFS(
+        ['resources', 'extensions', 'android-test-ext.js'],
+        ${JSON.stringify(VALID_EXTENSION_JS)}
+      )`,
     );
 
     // Restart the app so the worker boots with the extension file in OPFS.

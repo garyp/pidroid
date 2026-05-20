@@ -13,13 +13,17 @@ import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
 import { buildAuthorizeUrl, consumeInFlightState } from "./oauth/google";
 import { credentialKeysForProvider } from "./oauth/types";
 
-/**
- * Write a UTF-8 string to an OPFS path from the main thread.
- * Parts is an array of path segments (no leading slash, no empty strings).
- * Parent directories are created recursively if absent.
- * Used by E2E tests to seed extension/skill files before worker boot.
- */
-async function writeOPFS(parts: string[], content: string): Promise<void> {
+// writeOPFS and clearOPFS are initially backed by the main thread's OPFS
+// (http://tauri.localhost/ origin on Android). App.tsx replaces these stubs
+// with worker-routed implementations once PiRpcClient is ready, so that
+// all writes land in the same OPFS origin that the agent worker uses — which
+// is the service WebView origin (https://appassets.androidplatform.net/) on
+// Android when AgentService is running.
+//
+// Tests must wait for the worker to be ready (e.g. via waitForWorkerBoot or
+// checking __pidroidTest.getCommands) before calling writeOPFS or clearOPFS,
+// to ensure the worker-routed stub is in place.
+async function _writeOPFSMainThread(parts: string[], content: string): Promise<void> {
   let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
   // Create all intermediate directories.
   for (const part of parts.slice(0, -1)) {
@@ -52,7 +56,7 @@ window.__pidroidTest = {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
   },
-  writeOPFS,
+  writeOPFS: _writeOPFSMainThread,
   ensureFreshToken,
   getStoredOAuthTokenSet,
   /**
@@ -150,6 +154,8 @@ window.__pidroidTest = {
 
     return providerId;
   },
+  // clearOPFS is replaced by App.tsx with a worker-routed version once
+  // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {
     const root = await navigator.storage.getDirectory();
     // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but

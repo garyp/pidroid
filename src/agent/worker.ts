@@ -429,3 +429,82 @@ init().catch((err) => {
   // (worker-tauri-host.ts) will fire independently if the crash propagates.
   (self as unknown as { close(): void }).close();
 });
+
+// ---------------------------------------------------------------------------
+// Worker-side test-seam message handler (PIDROID_TEST_SEAM only)
+//
+// Intercepts messages with `__pidroidWorkerTest: true` and handles OPFS
+// operations (writeResource, clearResources) directly inside the worker's
+// OPFS context.  This guarantees that files written via the test seam are
+// visible to the same worker regardless of which WebView origin hosts it
+// (main-thread OPFS and service-WebView OPFS are different origins on
+// Android; routing writes through the worker collapses both origins into one).
+//
+// Wire format (main → worker):
+//   { __pidroidWorkerTest: true, seq: number, op: "writeResource", parts: string[], content: string }
+//   { __pidroidWorkerTest: true, seq: number, op: "clearResources" }
+//
+// Wire format (worker → main):
+//   { __pidroidWorkerTest: true, seq: number, ok: true }
+//   { __pidroidWorkerTest: true, seq: number, ok: false, error: string }
+// ---------------------------------------------------------------------------
+
+if (import.meta.env.PIDROID_TEST_SEAM === "1") {
+  (self as unknown as { addEventListener: (type: string, listener: (ev: MessageEvent) => void) => void })
+    .addEventListener("message", (ev: MessageEvent) => {
+      const data = ev.data as Record<string, unknown> | null | undefined;
+      if (!data || (data as { __pidroidWorkerTest?: unknown }).__pidroidWorkerTest !== true) return;
+
+      const seq = (data as { seq?: unknown }).seq as number;
+      const op = (data as { op?: unknown }).op as string;
+
+      const reply = (ok: true): void => {
+        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage({ __pidroidWorkerTest: true, seq, ok });
+      };
+      const replyError = (error: string): void => {
+        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage({ __pidroidWorkerTest: true, seq, ok: false, error });
+      };
+
+      void (async () => {
+        try {
+          if (op === "writeResource") {
+            const parts = (data as { parts?: unknown }).parts as string[];
+            const content = (data as { content?: unknown }).content as string;
+            if (!Array.isArray(parts) || parts.length === 0) {
+              replyError("[worker-test] writeResource: parts must be a non-empty array");
+              return;
+            }
+            if (typeof content !== "string") {
+              replyError("[worker-test] writeResource: content must be a string");
+              return;
+            }
+            // Write directly using async OPFS DOM API (no sync handle pool needed).
+            let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
+            for (const part of parts.slice(0, -1)) {
+              dir = await dir.getDirectoryHandle(part, { create: true });
+            }
+            const fileName = parts[parts.length - 1]!;
+            const fileHandle = await dir.getFileHandle(fileName, { create: true });
+            const writable = await fileHandle.createWritable();
+            await writable.write(new TextEncoder().encode(content));
+            await writable.close();
+            reply(true);
+          } else if (op === "clearResources") {
+            const root = await navigator.storage.getDirectory();
+            const names: string[] = [];
+            for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+              names.push(name);
+            }
+            for (const name of names) {
+              await root.removeEntry(name, { recursive: true });
+            }
+            reply(true);
+          } else {
+            replyError(`[worker-test] unknown op: ${op}`);
+          }
+        } catch (err) {
+          replyError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    });
+}
