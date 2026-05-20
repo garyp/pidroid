@@ -65,8 +65,12 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
+          # google_apis_playstore image ships Play Store, which auto-updates
+          # the bundled WebView at boot. Required for JSPI (Chromium 137+).
+          # The plain google_apis image's WebView is stuck at install-time
+          # version and causes "JSPI not supported" failures in the bash spec.
           api-level: 36
-          target: google_apis
+          target: google_apis_playstore
           arch: x86_64
           script: npm run test:android:bash
         env:
