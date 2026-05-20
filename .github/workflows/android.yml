@@ -169,25 +169,27 @@ jobs:
       - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          # Use the AOSP "default" target (not google_apis_playstore).
+          # Use the google_apis (userdebug) target.
           #
-          # Background: all system images bundle WebView 134 as the stub. The
-          # google_apis_playstore target uses com.google.android.webview (Google
-          # production key), which Play Store auto-updates on a device with a
-          # signed-in Google account — but CI has no such account, so it stays at
-          # 134. Chromium 137+ is required for JSPI (WebAssembly.Suspending).
+          # Background: all system images bundle WebView 134 as the stub.
+          # Chromium 137+ is required for JSPI (WebAssembly.Suspending).
           #
-          # The "default" AOSP target uses com.android.webview (AOSP platform key).
-          # AOSP publishes a prebuilt 138.0.7204.67 for x86_64 in the
-          # chromium-webview repo (branch android16-qpr2-release). The system image
-          # APK and prebuilt are signed with *different* keys, so `adb install -r`
-          # fails. Fix: adb root + disable-verity + remount + direct push.
+          # The "default" (AOSP/eng) target places WebView at
+          # /product/app/webview/webview.apk. After adb root + disable-verity +
+          # remount, /product is overlayfs-backed with scratch space on the "super"
+          # partition. The AOSP prebuilt 138.0.7204.67 (x86_64) is ~332 MB and
+          # exhausts that scratch space, giving "No space left on device".
+          #
+          # The google_apis (userdebug) target also supports adb root /
+          # disable-verity / remount but places WebView under /system (where the
+          # partition is larger and there is more free space for overlayfs). The
+          # install flow is identical; only the target and WebView path differ.
           #
           # `-writable-system` is required so that `adb remount` can make /system
           # writable. Without it, remount fails with "Device must be bootloader
           # unlocked" on modern (verified-boot) emulator images.
           api-level: 36
-          target: default
+          target: google_apis
           arch: x86_64
           emulator-options: -writable-system -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           # The script is a single-line call to the pre-written file because
