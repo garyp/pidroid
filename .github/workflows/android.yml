@@ -117,6 +117,16 @@ jobs:
             set -eu
 
             echo "=== Installing WebView 138 ==="
+            # The system com.android.webview is signed with the API 36 default
+            # image's platform key; the AOSP android16-qpr2-release prebuilt is
+            # signed with a different platform key. `adb install -r` therefore
+            # fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+            #
+            # Workaround: uninstall the user-level instance first (the system
+            # /system partition remains intact), then install the new APK as
+            # a user-level package. This avoids signature checking against the
+            # system slot.
+            adb shell pm uninstall --user 0 com.android.webview || true
             adb install -r /tmp/webview-138.apk
             adb shell cmd webviewupdate set-webview-implementation com.android.webview
 
