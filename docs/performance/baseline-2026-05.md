@@ -97,4 +97,16 @@ React's first render commit is very fast (< 200 ms). The app shows a "Booting ag
 - **"Send" tap → first streamed token** is not measured here. This requires driving the mock LLM through the full Pi RPC chat flow, which needs `sendPrompt` wired to a test seam. Deferred to Task 8 follow-up once the perf scaffold is in place.
 - Scroll longtasks use a synthetic DOM list, not real `ChatView` output. See Task 2.
 - All measurements are from the emulator (x86\_64 JIT, no throttling). Real Pixel hardware will differ; a real-device run should be added once Task 4's checklist is executed.
+
+## TODO: WebKitGTK container boot baseline
+
+**Tracked here per the `WORKER_BOOT_TIMEOUT` increase in `tests/webdriver/happy-path.spec.ts`.**
+
+The spec timeout was raised from 30 s to 90 s on 2026-05-20 because the headless WebKitGTK container boot consistently exceeded 30 s. The dominant bottlenecks are believed to be:
+
+1. **Stronghold Argon2 KDF** — 19 MiB memory, t=2, single-threaded. ~200 ms on Android emulator. Container CPU (no AES-NI or hardware acceleration) may be 5–20× slower.
+2. **OPFS `createSyncAccessHandle()`** — not benchmarked on WebKitGTK. Each `primeSyncHandle` call may be slower than on Chromium.
+3. **WASM compile** — exits immediately with `degraded=true` if WebKit lacks JSPI; not a bottleneck.
+
+**Action required**: measure the actual container boot time using `dumpPerfTimings()` (added to `happy-path.spec.ts`) and update this doc. If the measured time is well under 90 s, tighten the timeout. If Argon2 is the dominant cost, evaluate whether the KDF parameters can be reduced for debug/test builds.
 - Post-optimization workerReady of ~2865 ms is from `worker.totalMs` (worker-internal clock), not the full page-level `performance.now()` at `session_switched`. The page-level workerReady includes ~100–150 ms overhead for page load, worker creation, and RPC handshake on top of the worker-internal total.

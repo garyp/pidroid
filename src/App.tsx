@@ -14,6 +14,7 @@ import {
   createServicePort,
   getAgentServiceStatus,
   startAgentService,
+  updateAgentNotification,
   type AgentServiceStatus,
   type ServiceRpcPort,
 } from "./lib/service-transport";
@@ -254,6 +255,28 @@ export function App() {
     };
   }, []);
 
+  // ── Phase 6 Task 5e: Reflect active session in the foreground notification ──
+  //
+  // Subscribe to session lifecycle events and update the Android persistent
+  // notification with the active session name. `update_agent_notification` is
+  // a no-op on desktop, so no platform check is needed here.
+  //
+  // `session_info_changed` carries the user-visible session name. We also reset
+  // on `session_switched` (before the new session's name arrives) to show
+  // "New session" while the incoming `session_info_changed` is in flight.
+  useEffect(() => {
+    if (!client) return;
+    return client.subscribe((ev) => {
+      if (ev.type === "session_info_changed") {
+        const sessionTitle = ev.name ?? "New session";
+        void updateAgentNotification("PiDroid agent", sessionTitle);
+      } else if (ev.type === "session_switched") {
+        // Optimistically show "New session" while the session name is loading.
+        void updateAgentNotification("PiDroid agent", "New session");
+      }
+    });
+  }, [client]);
+
   if (!client) return <div className="status">Booting agent…</div>;
 
   return (
@@ -300,15 +323,41 @@ export function App() {
 }
 
 /**
+ * Race a promise against a wall-clock deadline. Rejects if the deadline
+ * elapses before the wrapped promise settles.
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`[pidroid] ${label} timed out after ${ms} ms`)),
+        ms,
+      ),
+    ),
+  ]);
+}
+
+/**
  * Try to start AgentService. Returns true if the service starts and becomes
  * running, false if start fails or times out.
+ *
+ * Each Tauri IPC invoke is guarded by a 3 s timeout so that a hung IPC
+ * channel (observed in WebKitGTK headless mode with TAURI_WEBVIEW_AUTOMATION)
+ * does not block the entire boot path. On desktop / non-Android targets the
+ * status is always `running: false`, so the in-process Worker path is taken
+ * after at most ~4 s (500 ms delay + two 3 s IPC probes worst-case).
  */
 async function tryStartService(): Promise<boolean> {
   try {
-    await startAgentService();
+    await withTimeout(startAgentService(), 3_000, "startAgentService");
     // Give the service a moment to start (startForegroundService is async on Android).
     await new Promise((r) => setTimeout(r, 500));
-    const status = await getAgentServiceStatus();
+    const status = await withTimeout(
+      getAgentServiceStatus(),
+      3_000,
+      "getAgentServiceStatus (tryStart)",
+    );
     return status.running;
   } catch (err) {
     console.warn("[pidroid] tryStartService failed:", err);

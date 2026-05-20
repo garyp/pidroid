@@ -15,7 +15,9 @@ jobs:
   webdriver-desktop:
     name: WebDriver desktop (Linux/WebKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Generous timeout: Rust build ~15 min (cold) + WebDriver suite ~10 min
+    # (WebKitGTK boot is slower than the Android emulator baseline).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +72,12 @@ jobs:
         # the custom-protocol feature. Without this, the binary falls back to
         # fetching from the Vite dev server (http://localhost:1420) which is
         # not running in CI.
-        run: npm run build
+        #
+        # PIDROID_MOCK_LLM=1  — swaps the worker's llm-fetch to the canned-SSE
+        #                       stub (compile-time Vite flag; must be set here).
+        # PIDROID_TEST_SEAM=1 — exposes window.__pidroidTest helpers for the spec
+        #                       to inspect perf timings (compile-time Vite flag).
+        run: PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npm run build
 
       - name: Build Tauri desktop binary (debug, custom-protocol)
         # Build with the tauri/custom-protocol feature so the frontend is

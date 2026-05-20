@@ -38,8 +38,16 @@ npm run wasm:fetch
 # ── Build frontend ────────────────────────────────────────────────────────────
 # The Tauri binary must embed the frontend assets (no Vite dev server in the
 # container). Build the Vite bundle into dist/ first.
-echo "[container] building Vite frontend (dist/)..."
-npm run build
+#
+# PIDROID_MOCK_LLM=1  — swaps the worker's llm-fetch import to the canned-SSE
+#                       stub so no real Anthropic/LLM calls are made during tests.
+# PIDROID_TEST_SEAM=1 — exposes window.__pidroidTest helpers used by the spec
+#                       to drive auth state and inspect perf timings.
+#
+# These are Vite compile-time flags (import.meta.env.*), not runtime env vars,
+# so they must be set at build time here rather than only in run-webdriver.sh.
+echo "[container] building Vite frontend (dist/, with mock LLM + test seam)..."
+PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 npm run build
 
 # ── Build Tauri desktop binary ────────────────────────────────────────────────
 # Debug binary with the tauri/custom-protocol feature so the frontend is
