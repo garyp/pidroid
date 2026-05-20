@@ -170,10 +170,14 @@ jobs:
           adb push /tmp/google-webview.apk /data/local/tmp/google-webview.apk
           echo "  Pushed: $(adb shell ls -la /data/local/tmp/google-webview.apk)"
 
-          echo "--- Step 5: pm install -r -d ---"
+          echo "--- Step 5: pm install -r -d --abi x86 ---"
           # -r = replace existing; -d = allow downgrade (system may ship a newer version)
+          # --abi x86: restrict ABI selection to x86 so the package manager doesn't
+          #   reject the x86-only APK on this x86_64 emulator with INSTALL_FAILED_INTERNAL_ERROR
+          #   (Error deriving application ABI: multiArch app's native libs don't support
+          #   all natively supported ABIs of the device).
           # Installs to /data/app/ — no system partition writes needed.
-          adb shell pm install -r -d /data/local/tmp/google-webview.apk \
+          adb shell pm install --abi x86 -r -d /data/local/tmp/google-webview.apk \
             || { echo "ERROR: pm install failed"; exit 1; }
           echo "  pm install succeeded"
 
