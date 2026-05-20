@@ -112,7 +112,9 @@ jobs:
           arch: x86_64
           # Install WebView 138 before running the test suite so JSPI is available.
           script: |
-            set -euo pipefail
+            # emulator-runner runs this via dash (sh), which doesn't support
+            # `pipefail`. Stick to `-eu` and check pipe exit codes inline.
+            set -eu
 
             echo "=== Installing WebView 138 ==="
             adb install -r /tmp/webview-138.apk
