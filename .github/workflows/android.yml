@@ -106,30 +106,36 @@ jobs:
           cat > /tmp/patch-product-image.sh << 'PATCH_EOF'
           #!/bin/sh
           set -eu
-          echo "=== Pre-launch: patching product.img with WebView 138 ==="
+          echo "=== Pre-launch: patching system image with WebView 138 ==="
 
           SYSIMG_DIR="${ANDROID_HOME}/system-images/android-36/default/x86_64"
-          PRODUCT_IMG="${SYSIMG_DIR}/product.img"
 
-          if [ ! -f "$PRODUCT_IMG" ]; then
-            echo "ERROR: product.img not found at $PRODUCT_IMG"
-            ls "${SYSIMG_DIR}/" 2>/dev/null || true
+          echo "--- System image directory contents ---"
+          ls "$SYSIMG_DIR/"
+
+          # The API 36 default image has system.img + vendor.img (no separate product.img).
+          # The /product filesystem is a subdirectory within system.img (at ./product/).
+          # The WebView APK lives at ./product/app/webview/webview.apk inside system.img.
+          TARGET_IMG="${SYSIMG_DIR}/system.img"
+          WEBVIEW_REL="product/app/webview/webview.apk"
+
+          if [ ! -f "$TARGET_IMG" ]; then
+            echo "ERROR: system.img not found at $TARGET_IMG"
             exit 1
           fi
 
-          echo "product.img original: $(du -sh "$PRODUCT_IMG" | cut -f1), type: $(file -b "$PRODUCT_IMG" | cut -c1-60)"
+          echo "system.img original: $(du -sh "$TARGET_IMG" | cut -f1), type: $(file -b "$TARGET_IMG" | cut -c1-60)"
 
           # Android system images are Android sparse images (simg).
           # Convert to raw ext4 first so e2fsck/resize2fs/losetup can handle it.
-          WORK_IMG="/tmp/product_work.img"
-          RAW_IMG="/tmp/product_raw.img"
+          RAW_IMG="/tmp/system_raw.img"
 
-          if file "$PRODUCT_IMG" | grep -q "Android sparse image"; then
+          if file "$TARGET_IMG" | grep -q "Android sparse image"; then
             echo "--- Converting sparse image to raw ext4 ---"
-            simg2img "$PRODUCT_IMG" "$RAW_IMG"
+            simg2img "$TARGET_IMG" "$RAW_IMG"
           else
             echo "--- Image is already raw ext4, copying ---"
-            cp "$PRODUCT_IMG" "$RAW_IMG"
+            cp "$TARGET_IMG" "$RAW_IMG"
           fi
 
           # Grow the raw image by 512 MB to make room for the larger APK.
@@ -149,26 +155,32 @@ jobs:
           MNT=$(mktemp -d)
           sudo mount -o rw "$LOOP_DEV" "$MNT"
 
-          echo "--- Listing WebView directory in image ---"
-          ls "${MNT}/app/webview/" 2>/dev/null || echo "(no app/webview dir)"
+          echo "--- Probing for WebView APK in the mounted image ---"
+          FULL_PATH="${MNT}/${WEBVIEW_REL}"
+          if [ ! -f "$FULL_PATH" ]; then
+            echo "Not found at ${WEBVIEW_REL}; searching..."
+            find "$MNT" -name "webview.apk" 2>/dev/null || echo "(no webview.apk found)"
+            sudo umount "$MNT"; sudo losetup -d "$LOOP_DEV"; rmdir "$MNT"
+            exit 1
+          fi
+          echo "Found WebView APK at: $FULL_PATH ($(du -sh "$FULL_PATH" | cut -f1))"
 
           echo "--- Replacing WebView APK inside the image ---"
-          # For API 36 default images the path is app/webview/webview.apk.
-          sudo cp /tmp/webview-138.apk "${MNT}/app/webview/webview.apk"
-          sudo chmod 644 "${MNT}/app/webview/webview.apk"
+          sudo cp /tmp/webview-138.apk "$FULL_PATH"
+          sudo chmod 644 "$FULL_PATH"
 
           echo "--- Unmounting ---"
           sudo umount "$MNT"
           sudo losetup -d "$LOOP_DEV"
           rmdir "$MNT"
 
-          # Replace the original product.img with our patched raw image.
+          # Replace the original system.img with our patched raw image.
           # The emulator accepts both sparse and raw ext4 — raw is fine.
-          cp "$RAW_IMG" "$PRODUCT_IMG"
+          cp "$RAW_IMG" "$TARGET_IMG"
           rm "$RAW_IMG"
 
-          echo "product.img after patch: $(du -sh "$PRODUCT_IMG" | cut -f1)"
-          echo "=== product.img patched successfully ==="
+          echo "system.img after patch: $(du -sh "$TARGET_IMG" | cut -f1)"
+          echo "=== system.img patched successfully ==="
           PATCH_EOF
           chmod +x /tmp/patch-product-image.sh
 
