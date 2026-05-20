@@ -136,13 +136,16 @@ jobs:
             echo "Device booted after $label (waited ~$((i*2))s)"
           }
 
-          # ---- wait_for_framework: poll init.svc.zygote after `stop/start` (max 60s) ----
+          # ---- wait_for_framework: wait for `stop/start` to complete (max 90s) ----
+          # boot_completed is manually cleared before calling this, right after
+          # `adb shell stop` + sleep + `adb shell setprop sys.boot_completed 0`.
+          # We then wait for `adb shell start` to bring the framework back up.
           wait_for_framework() {
             i=0
             until adb shell getprop sys.boot_completed 2>/dev/null | grep -q "^1$"; do
               i=$((i+1))
-              if [ "$i" -ge 30 ]; then
-                echo "ERROR: framework did not restart after stop/start"
+              if [ "$i" -ge 45 ]; then
+                echo "ERROR: framework did not finish restarting after stop/start"
                 exit 1
               fi
               sleep 2
@@ -181,8 +184,10 @@ jobs:
 
           echo "--- Restarting Android framework (stop + start, no reboot; bind-mount persists) ---"
           adb shell stop
-          # Give services a moment to stop before polling for restart.
-          sleep 5
+          # Give services a moment to stop, then clear boot_completed so the
+          # wait_for_framework poll correctly waits for a new boot cycle.
+          sleep 10
+          adb shell setprop sys.boot_completed 0
           adb shell start
           wait_for_framework
 
