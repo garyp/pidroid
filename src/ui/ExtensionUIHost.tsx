@@ -10,9 +10,12 @@ import type {
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
+  SetEditorComponentParams,
+  SetEditorTextParams,
   SetFooterParams,
   SetStatusParams,
   SetTitleParams,
+  SetWidgetParams,
   SetWorkingMessageParams,
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
@@ -30,9 +33,12 @@ import {
   handleOpenUrl,
   handlePlatformApproval,
   handleSelect,
+  handleSetEditorComponent,
+  handleSetEditorText,
   handleSetFooter,
   handleSetStatus,
   handleSetTitle,
+  handleSetWidget,
   handleSetWorkingMessage,
   type ConfirmDecision,
   type EditorDecision,
@@ -57,9 +63,13 @@ interface ExtensionUIHostProps {
   onSetStatus: (key: string, text: string | null) => void;
   /** Called when an extension replaces ALL Footer line-3 entries at once. */
   onSetFooter: (entries: Array<{ key: string; text: string }>) => void;
+  /** Called when an extension adds, updates, or removes a keyed widget panel. */
+  onSetWidget: (key: string, lines: string[] | null, placement: "above" | "below") => void;
+  /** Called when an extension programmatically sets the editor textarea content. */
+  onSetEditorText: (text: string) => void;
 }
 
-export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSetStatus, onSetFooter }: ExtensionUIHostProps) {
+export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSetStatus, onSetFooter, onSetWidget, onSetEditorText }: ExtensionUIHostProps) {
   const [queue, setQueue] = useState<Pending[]>([]);
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   // Track which fire-and-forget items (notify, open_url) have already been
@@ -231,6 +241,38 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
         Promise.resolve().then(() => {
           onSetFooter(params.entries);
           pop(handleSetFooter(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setWidget": {
+      const params = head.params as SetWidgetParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetWidget(params.key, params.lines, params.placement);
+          pop(handleSetWidget(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setEditorText": {
+      const params = head.params as SetEditorTextParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetEditorText(params.text);
+          pop(handleSetEditorText(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setEditorComponent": {
+      const params = head.params as SetEditorComponentParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          pop(handleSetEditorComponent(params));
         });
       }
       return <ToastStack toasts={toasts} onDismiss={dismissToast} />;

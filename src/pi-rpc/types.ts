@@ -470,3 +470,33 @@ export interface SetFooterParams {
   /** Replace the full set of extension footer entries. Empty array clears all. */
   entries: Array<{ key: string; text: string }>;
 }
+
+/** Params for `setWidget` — add, update, or remove a keyed widget panel. */
+export interface SetWidgetParams {
+  /** Stable key for this widget — used to update or remove it. */
+  key: string;
+  /** Lines of monospace text to display, or null to remove the widget. */
+  lines: string[] | null;
+  /** Where to render: above the editor or below it. */
+  placement: "above" | "below";
+}
+
+/** Params for `setEditorText` — programmatically set the editor textarea content. */
+export interface SetEditorTextParams {
+  /** New text content for the editor textarea. Does not submit. */
+  text: string;
+}
+
+/**
+ * Params for `setEditorComponent` — replace the standard editor with a custom component.
+ * When `source` is null, restores the standard editor.
+ * When `source` is a non-null CJS module string, the stub returns an error (real impl deferred).
+ */
+export interface SetEditorComponentParams {
+  /**
+   * Component source JS (CommonJS module) or null to restore the standard editor.
+   * This is an advanced escape hatch — the extension owns the submit/cancel UX.
+   * If Phase 8's Editor does not yet support render props, resolve with a warning.
+   */
+  source: string | null;
+}

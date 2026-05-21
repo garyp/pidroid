@@ -20,13 +20,15 @@ interface ChatViewProps {
   extensionWorkingMessage?: string | null;
   /** Extension-contributed Footer line-3 entries, keyed for stable ordering. Wired by Phase 9 Task 6. */
   extensionFooterEntries?: Map<string, string>;
-  /** Optional callback-registrar: Phase 9 Task 7 wires extension setWidgetsAbove calls through this. */
-  onSetWidgetsAbove?: (cb: (widgets: Widget[]) => void) => void;
-  /** Optional callback-registrar: Phase 9 Task 7 wires extension setWidgetsBelow calls through this. */
-  onSetWidgetsBelow?: (cb: (widgets: Widget[]) => void) => void;
+  /** Extension-contributed widgets rendered above the Editor. Lifted to App.tsx by Phase 9 Task 7. */
+  widgetsAbove?: Widget[];
+  /** Extension-contributed widgets rendered below the Editor. Lifted to App.tsx by Phase 9 Task 7. */
+  widgetsBelow?: Widget[];
+  /** Called once when the Editor mounts with its API handle. Wired by Phase 9 Task 7. */
+  onEditorReady?: (api: EditorApi) => void;
 }
 
-export function ChatView({ client, extensionTitle, extensionWorkingMessage, extensionFooterEntries, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
+export function ChatView({ client, extensionTitle, extensionWorkingMessage, extensionFooterEntries, widgetsAbove = [], widgetsBelow = [], onEditorReady }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Maps toolCallId → ChatEntry.id for tool_call entries once toolcall_end arrives.
@@ -55,10 +57,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
 
   // Footer state — session stats are polled after each agent turn and on mount.
   const [sessionStats, setSessionStats] = useState<SessionStats | undefined>(undefined);
-  // Extension-contributed widgets above and below the Editor (Phase 9 Task 7 wires these).
-  // TODO: wire setWidgetsAbove/setWidgetsBelow when Phase 9 Task 7 adds the callback-registrar props.
-  const [widgetsAbove, _setWidgetsAbove] = useState<Widget[]>([]);
-  const [widgetsBelow, _setWidgetsBelow] = useState<Widget[]>([]);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
   const statsFetchInFlight = useRef(false);
 
@@ -370,10 +368,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     [client],
   );
 
-  /** Placeholder ref for EditorApi — consumed by Phase 9 setEditorComponent. */
-  // TODO: Phase 9 Task 7 wires this into setEditorText/setEditorComponent.
-  const _editorApi = useRef<EditorApi | null>(null);
-
   // ── Image paste ─────────────────────────────────────────────────────────────
 
   /** Holds the last data URL pasted by the user; consumed and cleared on send. */
@@ -450,7 +444,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
         disabled={isStreaming}
         slashCommands={slashCommands}
         thinkingLevel={thinkingLevel}
-        onEditorReady={(api) => { _editorApi.current = api; }}
+        onEditorReady={onEditorReady}
         atFileResults={atFileResults}
         onAtFileSearch={onAtFileSearch}
         onImagePaste={onImagePaste}

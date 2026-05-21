@@ -9,9 +9,12 @@ import type {
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
+  SetEditorComponentParams,
+  SetEditorTextParams,
   SetFooterParams,
   SetStatusParams,
   SetTitleParams,
+  SetWidgetParams,
   SetWorkingMessageParams,
 } from "../pi-rpc/types";
 import type { ApprovalSheetDecision } from "./ApprovalSheet";
@@ -193,5 +196,42 @@ export function handleSetStatus(_params: SetStatusParams): UIResult {
  * The actual DOM mutation happens in ExtensionUIHost via the onSetFooter callback.
  */
 export function handleSetFooter(_params: SetFooterParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setWidget` request — fire-and-mutate.
+ * Adds, updates, or removes a keyed widget panel above or below the Editor.
+ * The actual DOM mutation happens in ExtensionUIHost via the onSetWidget callback.
+ */
+export function handleSetWidget(_params: SetWidgetParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setEditorText` request — fire-and-mutate.
+ * Programmatically sets the editor textarea content via EditorApi.setText().
+ * The actual mutation happens in ExtensionUIHost via the onSetEditorText callback.
+ */
+export function handleSetEditorText(_params: SetEditorTextParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setEditorComponent` request — stub.
+ * When `source` is non-null, returns an error because evaluating untrusted CJS
+ * source requires Phase 8 Editor render-prop support (deferred).
+ * When `source` is null, resolves ok (restores the standard editor — no-op
+ * since the custom component was never set).
+ *
+ * TODO: when Phase 8 exposes a render-prop API on Editor, implement the real
+ * setEditorComponent by evaluating `source` via `new Function` and passing
+ * the result to the editor's `customComponent` prop.
+ */
+export function handleSetEditorComponent(params: SetEditorComponentParams): UIResult {
+  if (params.source !== null) {
+    console.warn("[pidroid] setEditorComponent: not yet supported — Phase 8 Editor render-prop required");
+    return { ok: false, error: "setEditorComponent not yet supported" };
+  }
   return { ok: true, value: null };
 }

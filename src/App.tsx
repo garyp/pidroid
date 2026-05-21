@@ -8,6 +8,8 @@ import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
 import { ThemeProvider } from "./ui/ThemeProvider";
 import { PiRpcClient } from "./pi-rpc/client";
+import type { EditorApi } from "./ui/Editor";
+import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 import { handleOAuthCallback } from "./oauth";
@@ -71,6 +73,38 @@ export function App() {
   const onSetFooter = useCallback((entries: Array<{ key: string; text: string }>) => {
     setExtensionFooterEntries(new Map(entries.map((e) => [e.key, e.text])));
   }, []);
+
+  // ── Extension UI state (Phase 9 Task 7) ────────────────────────────────────
+  // Widget entries keyed by widget key; value: { lines, placement }.
+  // Lifted to App so ExtensionUIHost (which mutates) and ChatView (which reads)
+  // are both rendered at this level — mirroring Task 6's architecture.
+  const [widgetEntries, setWidgetEntries] = useState<Map<string, { lines: string[]; placement: "above" | "below" }>>(new Map());
+
+  const onSetWidget = useCallback((key: string, lines: string[] | null, placement: "above" | "below") => {
+    setWidgetEntries((prev) => {
+      const next = new Map(prev);
+      if (lines === null) next.delete(key);
+      else next.set(key, { lines, placement });
+      return next;
+    });
+  }, []);
+
+  // EditorApi ref — captured once when the Editor mounts via onEditorReady.
+  // Lifted to App so ExtensionUIHost can call editorApiRef.current?.setText()
+  // without needing a ChatView intermediary.
+  const editorApiRef = useRef<EditorApi | null>(null);
+
+  const onSetEditorText = useCallback((text: string) => {
+    editorApiRef.current?.setText(text);
+  }, []);
+
+  // Derive above/below widget arrays from the Map for ChatView to consume.
+  const widgetsAbove: Widget[] = Array.from(widgetEntries.entries())
+    .filter(([, v]) => v.placement === "above")
+    .map(([key, v]) => ({ key, lines: v.lines }));
+  const widgetsBelow: Widget[] = Array.from(widgetEntries.entries())
+    .filter(([, v]) => v.placement === "below")
+    .map(([key, v]) => ({ key, lines: v.lines }));
 
   useEffect(() => {
     let cancelled = false;
@@ -448,6 +482,9 @@ export function App() {
             extensionTitle={extensionTitle}
             extensionWorkingMessage={extensionWorkingMessage}
             extensionFooterEntries={extensionFooterEntries}
+            widgetsAbove={widgetsAbove}
+            widgetsBelow={widgetsBelow}
+            onEditorReady={(api) => { editorApiRef.current = api; }}
           />
         ) : tab === "sessions" ? (
           <SessionsView client={client} onSwitched={() => setTab("chat")} />
@@ -462,6 +499,8 @@ export function App() {
           onSetWorkingMessage={setExtensionWorkingMessage}
           onSetStatus={onSetStatus}
           onSetFooter={onSetFooter}
+          onSetWidget={onSetWidget}
+          onSetEditorText={onSetEditorText}
         />
       </div>
     </ThemeProvider>
