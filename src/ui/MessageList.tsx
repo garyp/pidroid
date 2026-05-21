@@ -6,6 +6,8 @@ import { ThinkingBlock } from "./renderers/ThinkingBlock";
 import { ToolCallBlock } from "./renderers/ToolCallBlock";
 import { BashExecutionBlock } from "./renderers/BashExecutionBlock";
 import { DiffBlock } from "./renderers/DiffBlock";
+import { CompactionSummaryCard, BranchSummaryCard } from "./renderers/SummaryCards";
+import { SkillInvocationMessage } from "./renderers/SkillInvocationMessage";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -117,6 +119,12 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
       );
     case "diff":
       return <DiffBlock before={entry.before} after={entry.after} path={entry.path} />;
+    case "compaction_summary":
+      return <CompactionSummaryCard summary={entry.summary} tokensBefore={entry.tokensBefore} />;
+    case "branch_summary":
+      return <BranchSummaryCard branchName={entry.branchName} summary={entry.summary} />;
+    case "skill_invocation":
+      return <SkillInvocationMessage skillName={entry.skillName} argsText={entry.argsText} />;
     // Remaining kinds: placeholder renderers. Each case will be replaced by
     // the corresponding Task (2–9) with a real renderer component.
     default:

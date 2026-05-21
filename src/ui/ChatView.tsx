@@ -230,14 +230,16 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
           try {
             const skillContent = await client.getSkillContent(action.skillName);
             const expanded = expandSkillTemplate(skillContent, action.argsText);
-            // Show the original slash command as the user message, then prompt
-            // with the expanded content.
+            // Show the skill invocation tag instead of the raw slash command text.
+            // The expanded prompt is still sent to the agent via sendPrompt below —
+            // only the UI representation changes from a plain user message to a tag.
             setMessages((prev) => [
               ...prev,
               {
                 id: `local-user-${Date.now()}`,
-                kind: "user" as const,
-                text: action.originalText,
+                kind: "skill_invocation" as const,
+                skillName: action.skillName,
+                argsText: action.argsText,
               },
             ]);
             setIsStreaming(true);
@@ -553,6 +555,20 @@ function handleEvent(
       return;
     case "compaction_end":
       setIsCompacting(false);
+      // Push a compaction_summary card into scroll history alongside
+      // clearing the banner. The banner (isCompacting) and the card serve
+      // different UX roles: banner = "in progress", card = "what was compacted".
+      // compaction_end carries result?.summary and result?.tokensBefore when
+      // the pi-coding-agent provides them; fall back to safe defaults otherwise.
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `compaction-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          kind: "compaction_summary" as const,
+          summary: event.result?.summary ?? "Older messages compacted.",
+          tokensBefore: event.result?.tokensBefore ?? 0,
+        },
+      ]);
       return;
   }
 }
