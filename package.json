@@ -37,6 +37,7 @@
     "@tauri-apps/plugin-deep-link": "^2.4.9",
     "@tauri-apps/plugin-stronghold": "^2.3.1",
     "buffer": "^6.0.3",
+    "dompurify": "^3.4.5",
     "eventemitter3": "^5.0.4",
     "marked": "^18.0.4",
     "minimatch": "^10.2.5",

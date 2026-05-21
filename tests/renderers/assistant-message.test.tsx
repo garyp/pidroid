@@ -26,4 +26,28 @@ describe("AssistantMessage", () => {
     );
     expect(container.querySelector(".streaming-cursor")).not.toBeNull();
   });
+
+  it("strips <script> tags from LLM output (XSS guard)", () => {
+    const { container } = render(
+      <AssistantMessage
+        text="hello <script>window.__xss = true;</script> world"
+        complete={true}
+        isError={false}
+      />,
+    );
+    expect(container.querySelector("script")).toBeNull();
+    expect((window as unknown as { __xss?: boolean }).__xss).toBeUndefined();
+  });
+
+  it("strips inline event handlers from LLM output", () => {
+    const { container } = render(
+      <AssistantMessage
+        text={`<a href="x" onclick="window.__xssClick=true">link</a>`}
+        complete={true}
+        isError={false}
+      />,
+    );
+    const link = container.querySelector("a");
+    expect(link?.getAttribute("onclick")).toBeNull();
+  });
 });

@@ -1,4 +1,5 @@
 import { marked } from "marked";
+import DOMPurify from "dompurify";
 
 interface AssistantMessageProps {
   text: string;
@@ -10,7 +11,9 @@ export function AssistantMessage({ text, complete, isError }: AssistantMessagePr
   // marked() returns string | Promise<string>; the synchronous overload (no
   // async option) returns a plain string. Re-parses on every render so the
   // component works correctly as `text` grows during streaming.
-  const html = marked(text) as string;
+  // LLM output is untrusted (prompt-injectable) and our CSP allows
+  // 'unsafe-inline' scripts, so we MUST sanitize before innerHTML.
+  const html = DOMPurify.sanitize(marked(text) as string);
 
   return (
     <div
