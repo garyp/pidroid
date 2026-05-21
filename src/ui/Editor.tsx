@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import type { ThinkingLevel } from "../pi-rpc/types";
 import {
   SlashCommandDropdown,
@@ -74,12 +74,16 @@ export interface EditorProps {
   atFileResults?: string[];
   /** Called when the `@query` changes so the parent can fetch matches. */
   onAtFileSearch?: (query: string) => void;
+  /** Called when the user pastes an image into the editor; receives the data URL. */
+  onImagePaste?: (dataUrl: string) => void;
 }
 
-export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady, atFileResults = [], onAtFileSearch }: EditorProps) {
+export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady, atFileResults = [], onAtFileSearch, onImagePaste }: EditorProps) {
   const [value, setValue] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [atFileHighlightedIndex, setAtFileHighlightedIndex] = useState(0);
+  const [pastedImage, setPastedImage] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Whether the dropdown is visible. Toggled off by Escape or a selection,
   // and re-triggered whenever the input starts with "/" again after a dismiss.
@@ -171,19 +175,38 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
     [],
   );
 
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items);
+    const imageItem = items.find((i) => i.type.startsWith("image/"));
+    if (!imageItem) return;
+    const file = imageItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      setPastedImage(dataUrl);
+      onImagePaste?.(dataUrl);
+    };
+    reader.readAsDataURL(file);
+  };
+
   const submit = () => {
     const text = value.trim();
-    if (!text) return;
+    if (!text && !pastedImage) return;
     setValue("");
     setDropdownDismissed(false);
     lastDismissedFilter.current = "";
+    setPastedImage(null);
 
-    const prefix = parseBashPrefix(text);
-    if (prefix.kind !== "none") {
-      // Bash prefix — route to onBashSend instead of onSend so no user message
-      // bubble is pushed by the caller for the raw `!cmd` text.
-      void onBashSend?.(prefix.command, prefix.kind === "bash-hidden");
-      return;
+    if (text) {
+      const prefix = parseBashPrefix(text);
+      if (prefix.kind !== "none") {
+        // Bash prefix — route to onBashSend instead of onSend so no user message
+        // bubble is pushed by the caller for the raw `!cmd` text.
+        void onBashSend?.(prefix.command, prefix.kind === "bash-hidden");
+        return;
+      }
     }
 
     void onSend(text);
@@ -292,10 +315,24 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
           onHighlightChange={setHighlightedIndex}
         />
       )}
+      {pastedImage && (
+        <div className="editor-image-preview" style={{ position: "relative", display: "inline-block", margin: "4px 0" }}>
+          <img src={pastedImage} alt="pasted" style={{ maxHeight: 100, maxWidth: 100, display: "block" }} />
+          <button
+            onClick={() => setPastedImage(null)}
+            aria-label="Remove pasted image"
+            style={{ position: "absolute", top: 0, right: 0, lineHeight: 1, padding: "2px 4px", fontSize: "0.75rem" }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <textarea
+        ref={textareaRef}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         placeholder="Type a message (Enter to send, Shift+Enter for newline)"
         rows={2}
         disabled={disabled}
@@ -305,7 +342,7 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
       />
       <button
         onClick={submit}
-        disabled={disabled || !value.trim()}
+        disabled={disabled || (!value.trim() && !pastedImage)}
         style={{ minWidth: "44px", minHeight: "44px" }}
       >
         Send

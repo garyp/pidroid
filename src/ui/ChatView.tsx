@@ -271,6 +271,24 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         ...prev,
         { id: userId, kind: "user", text },
       ]);
+
+      // If the user pasted an image, push it as an image ChatEntry and clear
+      // the ref. The image is displayed in the chat thread inline.
+      // TODO: pass image attachment to LLM (upstream sendPrompt has no attachments param yet)
+      const pendingImage = pastedImageRef.current;
+      if (pendingImage) {
+        pastedImageRef.current = null;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `image-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            kind: "image" as const,
+            src: pendingImage,
+            alt: "pasted image",
+          },
+        ]);
+      }
+
       setIsStreaming(true);
       try {
         await client.sendPrompt(text);
@@ -362,6 +380,15 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   // TODO: Phase 9 Task 7 wires this into setEditorText/setEditorComponent.
   const _editorApi = useRef<EditorApi | null>(null);
 
+  // ── Image paste ─────────────────────────────────────────────────────────────
+
+  /** Holds the last data URL pasted by the user; consumed and cleared on send. */
+  const pastedImageRef = useRef<string | null>(null);
+
+  const onImagePaste = useCallback((dataUrl: string) => {
+    pastedImageRef.current = dataUrl;
+  }, []);
+
   // ── @filename file-search autocomplete ──────────────────────────────────────
 
   const [atFileResults, setAtFileResults] = useState<string[]>([]);
@@ -425,6 +452,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         onEditorReady={(api) => { _editorApi.current = api; }}
         atFileResults={atFileResults}
         onAtFileSearch={onAtFileSearch}
+        onImagePaste={onImagePaste}
       />
 
       <WidgetSlot widgets={widgetsBelow} />
