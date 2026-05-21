@@ -232,6 +232,8 @@ export function App() {
             };
             window.__pidroidTest.getLastExtensionUIResponse = (requestId: string): unknown =>
               _extUIResponses.get(requestId) ?? null;
+            // getSettings — fetch current persisted settings via Pi RPC. Phase 10 Task 11.
+            window.__pidroidTest.getSettings = () => rpcClient.getCurrentSettings();
           }
 
           clientRef.current = rpcClient;
@@ -263,6 +265,11 @@ export function App() {
       const unsubPerfWorkerReady = rpcClient.subscribe((ev) => {
         if (ev.type === "session_switched") {
           window.__pidroidPerfTimings.workerReady = performance.now();
+          // Signal the test seam that the worker is fully ready (extensions loaded,
+          // commands registered). Checked by __pidroidTest.isWorkerReady(). Phase 10 Task 11.
+          if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
+            window.__pidroidTest.isWorkerReady = () => true;
+          }
           unsubPerfWorkerReady();
         }
         if (ev.type === "worker_boot_breakdown") {
@@ -335,6 +342,8 @@ export function App() {
         };
         window.__pidroidTest.getLastExtensionUIResponse = (requestId: string): unknown =>
           _extUIResponses.get(requestId) ?? null;
+        // getSettings — fetch current persisted settings via Pi RPC. Phase 10 Task 11.
+        window.__pidroidTest.getSettings = () => rpcClient.getCurrentSettings();
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);

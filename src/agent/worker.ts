@@ -312,7 +312,11 @@ async function init(): Promise<void> {
     "// Sessions are append-only JSONL; these commands record checkpoint markers.",
     "// TODO: True branch-based undo (via fork()) is a future enhancement.",
     "module.exports = function undoRedoFactory(pi) {",
-    "  pi.registerCommand(\"/undo\", {",
+    // Register without a leading slash: pi-coding-agent's _tryExecuteExtensionCommand
+    // does text.slice(1) to strip the leading "/" from the user's input before
+    // calling getCommand(). Extensions must register bare names; pi-rpc-server's
+    // get_commands handler adds the "/" prefix back for the UI dropdown.
+    "  pi.registerCommand(\"undo\", {",
     "    description: \"Record an undo checkpoint for the most recent agent turn\",",
     "    handler: async function(_args, ctx) {",
     "      var confirmed = await ctx.ui.confirm(",
@@ -323,7 +327,7 @@ async function init(): Promise<void> {
     "      pi.appendEntry(\"undo_checkpoint\", { action: \"undo\", timestamp: Date.now() });",
     "    },",
     "  });",
-    "  pi.registerCommand(\"/redo\", {",
+    "  pi.registerCommand(\"redo\", {",
     "    description: \"Re-apply the most recently undone turn\",",
     "    handler: async function(_args, ctx) {",
     "      var entries = ctx.sessionManager.getEntries();",
@@ -595,7 +599,8 @@ async function init(): Promise<void> {
     "    default: \"\",",
     "    description: \"HTTPS URL for the /share command to POST session JSONL to.\",",
     "  });",
-    "  pi.registerCommand(\"/share\", {",
+    // Register without a leading slash (pi-coding-agent strips "/" before lookup).
+    "  pi.registerCommand(\"share\", {",
     "    description: \"Upload the current session JSONL to the configured share endpoint\",",
     "    handler: async function(_args, ctx) {",
     "      var endpoint = pi.getFlag(\"share-endpoint\") || \"\";",

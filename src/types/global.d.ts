@@ -173,6 +173,22 @@ declare global {
        * Only available when PIDROID_TEST_SEAM=1. Phase 9 Task 2.
        */
       getLastExtensionUIResponse: (requestId: string) => unknown;
+      /**
+       * Returns true once the Pi RPC worker_ready handshake has completed and
+       * the first session_switched event has been received (i.e. the worker is
+       * fully booted and ready to handle commands).
+       *
+       * Only available when PIDROID_TEST_SEAM=1. Phase 10 Task 11.
+       */
+      isWorkerReady: () => boolean;
+      /**
+       * Fetch the current persisted settings from the worker via
+       * `get_current_settings` Pi RPC.
+       *
+       * Only available after PiRpcClient is wired up in App.tsx.
+       * Phase 10 Task 11.
+       */
+      getSettings: () => Promise<import("../pi-rpc/types").CurrentSettingsResult>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

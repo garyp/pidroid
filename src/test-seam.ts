@@ -176,6 +176,17 @@ window.__pidroidTest = {
     console.warn("[test-seam] getLastExtensionUIResponse called before client was ready");
     return null;
   },
+  /**
+   * Returns true once the Pi RPC worker_ready handshake has completed and the
+   * first session_switched event has been received (extensions + commands ready).
+   * Set to true by App.tsx when the first session_switched event is received.
+   * Phase 10 Task 11.
+   */
+  isWorkerReady: (): boolean => false,
+  // getSettings is replaced by App.tsx once the PiRpcClient is constructed.
+  getSettings: () => {
+    return Promise.reject(new Error("[test-seam] getSettings called before PiRpcClient was ready"));
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

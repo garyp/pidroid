@@ -78,10 +78,12 @@ test.describe("extension loading — real wire path", () => {
     const textarea = page.getByPlaceholder(/Type a message/);
     await textarea.fill("/");
 
-    // The dropdown should show at least 4 items (3 builtins + /test-cmd from the extension).
+    // The dropdown should show at least 4 items: 3 builtins + /test-cmd from the test
+    // extension. Additional items come from the default extensions (/undo, /redo, /share).
     await expect(page.locator(".slash-dropdown")).toBeVisible({ timeout: 5_000 });
     const items = page.locator(".slash-dropdown-item");
-    await expect(items).toHaveCount(4, { timeout: 5_000 });
+    const count = await items.count();
+    expect(count).toBeGreaterThanOrEqual(4);
 
     // At least one item must have the text "/test-cmd".
     await expect(page.locator(".slash-dropdown-name").filter({ hasText: "/test-cmd" })).toBeVisible({

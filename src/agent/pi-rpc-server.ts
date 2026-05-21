@@ -5,6 +5,7 @@ import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import type { AuthStorage } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
@@ -314,6 +315,81 @@ export function createPiRpcServer(
   let unsubscribeSession = currentSession.subscribe(handleSessionEvent);
   subscribeExtensionErrors(currentSession);
 
+  // Build a Pi RPC-backed ExtensionUIContext that routes all extension UI calls
+  // (confirm, notify, select, setStatus, setWidget, etc.) through the Pi RPC
+  // extension_ui_request / extension_ui_response wire protocol. This connects the
+  // extension runner's ctx.ui to the React UI's ExtensionUIHost.
+  //
+  // Only confirm, notify, select, and the basic setters are wired here; the
+  // terminal-only methods (onTerminalInput, getEditorText, etc.) are no-ops since
+  // PiDroid has no TUI layer.
+  const piUIContext: ExtensionUIContext = {
+    confirm: (title: string, message: string) =>
+      requestUI<{ confirmed: boolean }>("confirm", { title, message }).then(
+        (r) => r.confirmed,
+        () => false,
+      ),
+    notify: (message: string, type?: "info" | "warning" | "error") => {
+      // Fire-and-forget: notify is non-blocking in the extension API.
+      // We do not await — the toast appears on the UI side asynchronously.
+      void requestUI("notify", { message, level: type ?? "info" });
+    },
+    select: (title: string, options: string[]) =>
+      requestUI<{ index: number; label: string } | undefined>("select", { title, options }).then(
+        (r) => r?.label,
+        () => undefined,
+      ),
+    // Stateful UI methods — route through Pi RPC so ExtensionUIHost can react.
+    setStatus: (key: string, text: string | undefined) => {
+      void requestUI("setStatus", { key, text: text ?? null });
+    },
+    setWidget: ((key: string, content: string[] | undefined) => {
+      void requestUI("setWidget", { key, lines: content ?? null, placement: "above" });
+    }) as ExtensionUIContext["setWidget"],
+    setWorkingMessage: (message?: string) => {
+      void requestUI("setWorkingMessage", { message: message ?? null });
+    },
+    setTitle: (title: string) => {
+      void requestUI("setTitle", { title });
+    },
+    setFooter: () => { /* no-op: TUI-only */ },
+    setHeader: () => { /* no-op: TUI-only */ },
+    setEditorText: () => { /* no-op: PiDroid uses onSetEditorText via App.tsx */ },
+    getEditorText: () => "",
+    pasteToEditor: () => { /* no-op */ },
+    addAutocompleteProvider: () => { /* no-op */ },
+    setEditorComponent: () => { /* no-op */ },
+    getEditorComponent: () => undefined,
+    editor: () => Promise.resolve(undefined),
+    input: (title: string, placeholder?: string) =>
+      requestUI<{ text: string } | undefined>("input", { title, placeholder }).then(
+        (r) => r?.text,
+        () => undefined,
+      ),
+    setWorkingVisible: () => { /* no-op */ },
+    setWorkingIndicator: () => { /* no-op */ },
+    setHiddenThinkingLabel: () => { /* no-op */ },
+    custom: (() => Promise.resolve(undefined)) as ExtensionUIContext["custom"],
+    onTerminalInput: () => () => { /* no-op */ },
+    // Theme methods are TUI-only; return safe defaults for PiDroid.
+    get theme() { return {} as never; },
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false as const, error: "Theme switching not supported in PiDroid" }),
+    getToolsExpanded: () => false,
+    setToolsExpanded: () => { /* no-op */ },
+  };
+
+  // Bind the UI context to the initial session's extension runner so that
+  // extension commands (e.g. /undo, /share) have a live ctx.ui.
+  // Guard: bindExtensions may not exist on test mocks or older runtime versions.
+  // Errors are non-fatal — we log and continue without UI binding.
+  if (typeof currentSession.bindExtensions === "function") {
+    void currentSession.bindExtensions({ uiContext: piUIContext }).catch((err) => {
+      console.warn("[pi-rpc-server] bindExtensions failed (non-fatal):", err);
+    });
+  }
+
   // Emit session_switched once on boot so the UI hydrates with the initial active session
   // without needing to wait for the first user-triggered switch.
   sendEvent(port, {
@@ -330,6 +406,14 @@ export function createPiRpcServer(
     applySessionGuards(newSession);
     unsubscribeSession = currentSession.subscribe(handleSessionEvent);
     subscribeExtensionErrors(currentSession);
+    // Re-bind the UI context for the new session so extension commands in the
+    // new session also have a live ctx.ui.
+    // Guard: bindExtensions may not exist on test mocks or older runtime versions.
+    if (typeof currentSession.bindExtensions === "function") {
+      void currentSession.bindExtensions({ uiContext: piUIContext }).catch((err) => {
+        console.warn("[pi-rpc-server] bindExtensions (rebind) failed (non-fatal):", err);
+      });
+    }
     // Invalidate skill content cache — the new session may have different
     // skill files (e.g., different extension set or resource root).
     skillContentCache.clear();
