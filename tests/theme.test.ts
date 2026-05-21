@@ -17,6 +17,7 @@ const REQUIRED_TOKENS = [
   "--thinking-bg", "--thinking-fg",
   "--selection-bg", "--link",
   "--scrollbar-thumb", "--scrollbar-track",
+  "--error-bg", "--error-fg",
 ];
 
 // Use native Node.js require to bypass the Vite `fs` alias (which maps

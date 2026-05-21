@@ -1,21 +1,30 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type {
   ConfirmParams,
   ExtensionUIMethod,
   GateToolCallParams,
+  InputParams,
+  NotifyParams,
+  OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { InputSheet } from "./InputSheet";
 import { SelectSheet } from "./SelectSheet";
+import { ToastStack, type ToastEntry } from "./Toast";
 import {
   handleConfirm,
   handleGateToolCall,
+  handleInput,
+  handleNotify,
+  handleOpenUrl,
   handlePlatformApproval,
   handleSelect,
   type ConfirmDecision,
+  type InputDecision,
   type SelectDecision,
   type UIResult,
 } from "./extension-ui-handlers";
@@ -28,6 +37,10 @@ type Pending = {
 
 export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
   const [queue, setQueue] = useState<Pending[]>([]);
+  const [toasts, setToasts] = useState<ToastEntry[]>([]);
+  // Track which fire-and-forget items (notify, open_url) have already been
+  // dispatched so re-renders in React strict mode don't double-fire them.
+  const dispatchedRef = useRef(new Set<Pending>());
 
   useEffect(() => {
     client.setExtensionUIHandler(
@@ -39,7 +52,14 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
     return () => client.setExtensionUIHandler(null);
   }, [client]);
 
-  if (queue.length === 0) return null;
+  function dismissToast(id: string) {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  // When the queue is empty, still render toasts if any are present.
+  if (queue.length === 0) {
+    return toasts.length > 0 ? <ToastStack toasts={toasts} onDismiss={dismissToast} /> : null;
+  }
 
   const head = queue[0];
 
@@ -91,6 +111,48 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
           onDecide={(decision: SelectDecision) => pop(handleSelect(params, decision))}
         />
       );
+    }
+    case "input": {
+      const params = head.params as InputParams;
+      return (
+        <>
+          <ToastStack toasts={toasts} onDismiss={dismissToast} />
+          <InputSheet
+            params={params}
+            onDecide={(decision: InputDecision) => pop(handleInput(params, decision))}
+          />
+        </>
+      );
+    }
+    case "notify": {
+      const params = head.params as NotifyParams;
+      // Fire-and-forget: resolve immediately and queue the toast for display.
+      // Guard with dispatchedRef so React strict-mode double-render doesn't
+      // add two toasts or call pop() twice.
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        const result = handleNotify(params);
+        const toastId = `toast-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        // Use a microtask so React can flush pop() before re-rendering,
+        // allowing the queue to advance properly.
+        Promise.resolve().then(() => {
+          setToasts((prev) => [...prev, { id: toastId, params }]);
+          pop(result);
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "open_url": {
+      const params = head.params as OpenUrlParams;
+      // Non-interactive: invoke the Rust command and resolve without any UI.
+      // Guard with dispatchedRef so strict-mode double-render doesn't invoke twice.
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(async () => {
+          pop(await handleOpenUrl(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
     }
     default:
       // Unknown method — reply with error so the agent isn't blocked.

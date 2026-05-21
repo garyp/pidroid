@@ -50,6 +50,10 @@
   --code-bg: #1a1a2e;
   --code-fg: #abb2bf;
 
+  /* Error (toast / alert background + foreground) */
+  --error-bg: #2a1a1a;
+  --error-fg: #e06c75;
+
   /* Banner */
   --banner-bg: #2a2a1a;
   --banner-fg: #e5c07b;

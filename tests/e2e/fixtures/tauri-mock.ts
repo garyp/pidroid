@@ -200,6 +200,9 @@ export const tauriMockInitScript = `
           expires_in: 3600,
           token_type: "Bearer",
         };
+      case "open_url":
+        // Record the call; return null (no real browser open in tests).
+        return null;
       case "llm_request":
         // Mock fetch handles the real streaming. If anything still reaches
         // here, fail loudly so we notice during tests.

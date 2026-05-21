@@ -3,6 +3,9 @@ import type {
   ConfirmParams,
   GateToolCallDecision,
   GateToolCallParams,
+  InputParams,
+  NotifyParams,
+  OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
 } from "../pi-rpc/types";
@@ -56,6 +59,48 @@ export function handleGateToolCall(
       ? "allow_once"
       : "allow_session"; // "session" or "project" — gate has no project scope
   return { ok: true, value: { decision: mapped } };
+}
+
+/** Decision for the `input` bottom sheet. */
+export type InputDecision =
+  | { type: "submit"; text: string }
+  | { type: "cancel" }
+  | { type: "timeout" };
+
+/**
+ * Handle the outcome of an `input` bottom sheet.
+ * "submit" resolves with the entered text; "cancel" and "timeout" resolve
+ * with an error string so the extension can handle gracefully.
+ */
+export function handleInput(_params: InputParams, decision: InputDecision): UIResult {
+  if (decision.type === "submit") return { ok: true, value: { text: decision.text } };
+  if (decision.type === "timeout") return { ok: false, error: "timeout" };
+  return { ok: false, error: "cancelled" };
+}
+
+/**
+ * Handle a `notify` toast.
+ * notify is fire-and-forget: resolve immediately so the agent isn't blocked.
+ * The caller is responsible for queueing the toast in the UI.
+ */
+export function handleNotify(_params: NotifyParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle an `open_url` request: invoke the Rust `open_url` command which
+ * opens the URL in the device's default browser (https-only, enforced in Rust).
+ */
+export async function handleOpenUrl(
+  params: OpenUrlParams,
+  invokeFn: typeof invoke = invoke,
+): Promise<UIResult> {
+  try {
+    await invokeFn("open_url", { url: params.url });
+    return { ok: true, value: null };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
 }
 
 /** Decision for the `confirm` dialog. */

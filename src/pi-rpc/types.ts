@@ -326,6 +326,52 @@ export interface SelectParams {
 }
 
 /**
+ * Params for `input` — a bottom sheet with a text input field.
+ * Returns `{ ok: true, value: { text: string } }` on submit;
+ * `{ ok: false, error: "cancelled" }` on cancel/backdrop;
+ * `{ ok: false, error: "timeout" }` on auto-dismiss.
+ */
+export interface InputParams {
+  /** Optional heading. */
+  title?: string;
+  /** Placeholder text shown in the empty input. */
+  placeholder?: string;
+  /** Pre-filled default value. */
+  defaultValue?: string;
+  /** If true, textarea expands to multiple lines. */
+  multiline?: boolean;
+  /** If true, Submit is disabled when the input is empty. */
+  required?: boolean;
+  /** Auto-dismiss as cancelled after this many milliseconds. */
+  timeoutMs?: number;
+}
+
+export type NotifyLevel = "info" | "success" | "error";
+
+/**
+ * Params for `notify` — a non-blocking toast notification.
+ * Resolves immediately with `{ ok: true, value: null }`.
+ */
+export interface NotifyParams {
+  /** The message to show. */
+  message: string;
+  /** Severity; affects background colour. Default: "info". */
+  level?: NotifyLevel;
+  /** Duration in milliseconds before auto-dismiss. Default: 3000. */
+  durationMs?: number;
+}
+
+/**
+ * Params for `open_url` — open a URL in the device's default browser.
+ * Resolves with `{ ok: true, value: null }` on success;
+ * `{ ok: false, error: string }` if the Rust command rejects.
+ */
+export interface OpenUrlParams {
+  /** The URL to open in the device's default browser. */
+  url: string;
+}
+
+/**
  * Session statistics returned by `get_session_stats`.
  * Mirrors the structural subset of pi-coding-agent's AgentSession.getSessionStats()
  * needed by the Footer component.
