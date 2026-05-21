@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PiRpcClient } from "../pi-rpc/client";
 import type { FooterEntry, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
-import { MessageList, type ChatMessage } from "./MessageList";
+import { MessageList, type ChatEntry } from "./MessageList";
 import { Editor } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
 import { Header } from "./Header";
@@ -25,7 +25,7 @@ interface ChatViewProps {
 }
 
 export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Hydrate from the cached name so the header reflects any rename that
   // happened while the Chat tab was hidden (e.g., renamed from Sessions tab).
@@ -127,7 +127,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
       ...prev,
       {
         id: `local-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        role: "assistant" as const,
+        kind: "assistant" as const,
         text,
         complete: true,
         ...(isError ? { isError: true } : {}),
@@ -180,9 +180,8 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
               ...prev,
               {
                 id: `local-user-${Date.now()}`,
-                role: "user" as const,
+                kind: "user" as const,
                 text: action.originalText,
-                complete: true,
               },
             ]);
             setIsStreaming(true);
@@ -211,7 +210,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
       const userId = `local-user-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
-        { id: userId, role: "user", text, complete: true },
+        { id: userId, kind: "user", text },
       ]);
       setIsStreaming(true);
       try {
@@ -221,7 +220,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
           ...prev,
           {
             id: `err-${Date.now()}`,
-            role: "assistant",
+            kind: "assistant" as const,
             text: `Error: ${String(err)}`,
             complete: true,
             isError: true,
@@ -248,7 +247,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         </div>
       )}
 
-      <MessageList messages={messages} />
+      <MessageList entries={messages} />
 
       <WorkingIndicator streaming={isStreaming} message={workingMessage} />
 
@@ -277,7 +276,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
 function handleEvent(
   event: PiRpcEvent,
-  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>,
+  setMessages: React.Dispatch<React.SetStateAction<ChatEntry[]>>,
   setIsStreaming: React.Dispatch<React.SetStateAction<boolean>>,
   setSessionName: React.Dispatch<React.SetStateAction<string | undefined>>,
   setQueueCount: React.Dispatch<React.SetStateAction<number>>,
@@ -295,7 +294,7 @@ function handleEvent(
       if (event.role === "assistant") {
         setMessages((prev) => [
           ...prev,
-          { id: event.messageId, role: "assistant", text: "", complete: false },
+          { id: event.messageId, kind: "assistant", text: "", complete: false },
         ]);
       }
       return;
@@ -303,22 +302,33 @@ function handleEvent(
       if (event.delta.type === "text_delta") {
         const delta = event.delta.delta;
         setMessages((prev) =>
-          prev.map((m) => (m.id === event.messageId ? { ...m, text: m.text + delta } : m)),
+          prev.map((m) => {
+            if (m.id === event.messageId && m.kind === "assistant") {
+              return { ...m, text: m.text + delta };
+            }
+            return m;
+          }),
         );
       } else if (event.delta.type === "error") {
         const errMsg = event.delta.message;
         setMessages((prev) =>
-          prev.map((m) =>
-            m.id === event.messageId
-              ? { ...m, text: m.text + `\n[error: ${errMsg}]`, isError: true }
-              : m,
-          ),
+          prev.map((m) => {
+            if (m.id === event.messageId && m.kind === "assistant") {
+              return { ...m, text: m.text + `\n[error: ${errMsg}]`, isError: true };
+            }
+            return m;
+          }),
         );
       }
       return;
     case "message_end":
       setMessages((prev) =>
-        prev.map((m) => (m.id === event.messageId ? { ...m, complete: true } : m)),
+        prev.map((m) => {
+          if (m.id === event.messageId && m.kind === "assistant") {
+            return { ...m, complete: true };
+          }
+          return m;
+        }),
       );
       return;
     case "session_info_changed":

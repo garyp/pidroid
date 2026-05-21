@@ -1,30 +1,86 @@
 import { useEffect, useRef } from "react";
+import type React from "react";
 
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  complete: boolean;
-  isError?: boolean;
-}
+// ---------------------------------------------------------------------------
+// ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
+// ---------------------------------------------------------------------------
 
-export function MessageList({ messages }: { messages: ChatMessage[] }) {
+export type ChatEntry =
+  | { id: string; kind: "user"; text: string }
+  | { id: string; kind: "assistant"; text: string; complete: boolean; isError?: boolean }
+  | { id: string; kind: "thinking"; text: string; complete: boolean; level: number; collapsed: boolean }
+  | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string }
+  | { id: string; kind: "bash_exec"; command: string; output: string; exitCode?: number; streaming: boolean }
+  | { id: string; kind: "diff"; before: string; after: string; path?: string }
+  | { id: string; kind: "compaction_summary"; summary: string; tokensBefore: number }
+  | { id: string; kind: "branch_summary"; branchName: string; summary: string }
+  | { id: string; kind: "skill_invocation"; skillName: string; argsText?: string }
+  | { id: string; kind: "custom"; type: string; data: unknown }
+  | { id: string; kind: "image"; src: string; alt?: string };
+
+// ---------------------------------------------------------------------------
+// MessageList
+// ---------------------------------------------------------------------------
+// Virtualisation note: this currently uses a simple scroll container with
+// auto-scroll-to-bottom. react-window can be slotted in as a performance
+// optimisation without changing the ChatEntry types — just replace the plain
+// <div> iteration with a VariableSizeList and a row renderer that calls
+// renderEntry().
+
+export function MessageList({ entries }: { entries: ChatEntry[] }) {
   const ref = useRef<HTMLDivElement>(null);
+  // pinned = true means "scroll container is at or near the bottom"; we
+  // auto-scroll on new entries only when pinned.
+  const pinned = useRef(true);
 
+  // Listen for manual scroll-up to un-pin, and scroll back down to re-pin.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    const onScroll = () => {
+      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Auto-scroll when entries change, but only if pinned.
+  useEffect(() => {
+    const el = ref.current;
+    if (el && pinned.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [entries]);
 
   return (
-    <div className="messages" ref={ref}>
-      {messages.map((m) => (
-        <div key={m.id} className={`message ${m.role}`}>
-          <div className="message-role">{m.role}</div>
-          {m.text}
+    <div
+      className="messages"
+      ref={ref}
+      role="list"
+      style={{ flex: 1, overflowY: "auto" }}
+    >
+      {entries.map((entry) => (
+        <div key={entry.id} role="listitem">
+          {renderEntry(entry)}
         </div>
       ))}
     </div>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Dispatcher — replaced task-by-task in Tasks 2–9 with real renderer imports
+// ---------------------------------------------------------------------------
+
+function renderEntry(entry: ChatEntry): React.ReactNode {
+  switch (entry.kind) {
+    case "user":
+      return <div className="msg-user">{entry.text}</div>;
+    case "assistant":
+      return <div className="msg-assistant">{entry.text}</div>;
+    // Remaining kinds: placeholder renderers. Each case will be replaced by
+    // the corresponding Task (2–9) with a real renderer component.
+    default:
+      return <div className="msg-unknown">[{entry.kind}]</div>;
+  }
 }
