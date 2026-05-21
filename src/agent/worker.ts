@@ -47,6 +47,7 @@ import todoSource from "../extensions-default/todo.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import sessionShareSource from "../extensions-default/session-share.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
+import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -618,20 +619,29 @@ async function init(): Promise<void> {
     sessionManager,
     sessionStartEvent,
   }) => {
+    const sm = SettingsManager.fromStorage(settingsStorage);
     const services: AgentSessionServices = {
       cwd,
       agentDir,
       authStorage,
-      settingsManager: SettingsManager.fromStorage(settingsStorage),
+      settingsManager: sm,
       modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
       resourceLoader,
       diagnostics: [],
     };
+    // Prefer saved default provider/model over the hardcoded fallback.
+    // On a fresh install the settings are empty and we fall back to defaultModel.
+    const savedProvider = sm.getDefaultProvider();
+    const savedModelId = sm.getDefaultModel();
+    const sessionModel =
+      savedProvider && savedModelId
+        ? getModel(savedProvider as KnownProvider, savedModelId as never)
+        : defaultModel;
     const result = await createAgentSessionFromServices({
       services,
       sessionManager,
       sessionStartEvent,
-      model: defaultModel,
+      model: sessionModel,
       noTools: "builtin",
       customTools: gatedToolDefs,
     });
@@ -642,12 +652,16 @@ async function init(): Promise<void> {
     };
   };
 
-  // Pre-prime the initial session file's OPFS sync handle. The factory's
-  // setup callback runs only on new_session/switch_session/fork, so without
-  // this step the first append to the boot session's JSONL would throw
-  // "OPFS handle not primed" — the sync I/O has nowhere to write.
+  // Continue the most recent session (or create a new one on fresh install).
+  // This ensures message history survives WebView restarts / app backgrounding.
+  //
+  // Pre-prime the session file's OPFS sync handle so the very first append
+  // (which happens synchronously in the upstream worker-internal code) finds
+  // a primed handle and doesn't throw "OPFS handle not primed".
+  // We must prime the *resumed* file path, which may differ from a fresh
+  // create() path, so we read getSessionFile() after continueRecent() resolves.
   const t0SessionManager = t();
-  const sessionManager = SessionManager.create(VIRTUAL_CWD);
+  const sessionManager = SessionManager.continueRecent(VIRTUAL_CWD);
   const initialSessionFile = sessionManager.getSessionFile();
   if (initialSessionFile) {
     const parts = initialSessionFile.replace(/^\/+/, "").split("/").filter(Boolean);

@@ -41,9 +41,7 @@ export function SettingsView({ client }: Props) {
 
   // ── Active model / provider ────────────────────────────────────────────────
   const [activeProvider, setActiveProvider] = useState<string>("anthropic");
-  const [originalProvider, setOriginalProvider] = useState<string>("anthropic");
   const [activeModelId, setActiveModelId] = useState<string>("");
-  const [originalModelId, setOriginalModelId] = useState<string>("");
   /** When true the user has picked "Custom…" and types a model id verbatim. */
   const [customModelMode, setCustomModelMode] = useState<boolean>(false);
   const [customModelText, setCustomModelText] = useState<string>("");
@@ -91,11 +89,9 @@ export function SettingsView({ client }: Props) {
         const current = await client.getCurrentSettings();
         if (current.defaultProvider) {
           setActiveProvider(current.defaultProvider);
-          setOriginalProvider(current.defaultProvider);
         }
         if (current.defaultModel) {
           setActiveModelId(current.defaultModel);
-          setOriginalModelId(current.defaultModel);
         }
         if (current.defaultThinkingLevel) {
           setThinkingLevel(current.defaultThinkingLevel);
@@ -216,11 +212,12 @@ export function SettingsView({ client }: Props) {
         }
       }
 
-      // Only emit set_model when the model or provider has changed
-      if (effectiveModelId && (effectiveModelId !== originalModelId || activeProvider !== originalProvider)) {
+      // Always emit set_model so that re-applying the loaded settings after a
+      // WebView restart re-applies the saved model even when the value matches
+      // what was last sent.  set_model is idempotent when the value is unchanged,
+      // so this is harmless.
+      if (effectiveModelId) {
         await client.send({ type: "set_model", model: { id: effectiveModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
-        setOriginalModelId(effectiveModelId);
-        setOriginalProvider(activeProvider);
       }
       // Only emit set_thinking_level when the user changed it
       if (thinkingLevel !== originalThinkingLevel) {

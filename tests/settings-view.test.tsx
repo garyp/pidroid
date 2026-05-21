@@ -381,3 +381,59 @@ describe("SettingsView — error message formatting", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Goal D: Bug 3 — set_model always fires on Save (no change-detection gate)
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — set_model always fires on Save (Bug 3)", () => {
+  it("calls client.send with set_model even when model/provider have not changed", async () => {
+    // getCurrentSettings returns anthropic/claude-opus-4-5, which the UI loads
+    // as originalModelId.  Clicking Save without any changes should STILL call
+    // set_model (idempotent re-apply).
+    const client = makeMockClient({
+      models: TEST_MODELS,
+      providersWithKeys: [],
+    });
+    render(<SettingsView client={client} />);
+
+    // Wait for the settings to load (provider/model dropdowns populated)
+    await screen.findByLabelText(/provider/i);
+    await screen.findByLabelText(/model/i);
+
+    // Click Save without changing anything
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      expect(client.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "set_model",
+          model: expect.objectContaining({ id: "claude-opus-4-5", provider: "anthropic" }),
+        }),
+      );
+    });
+  });
+
+  it("calls client.send with set_model even on a second Save tap with no changes", async () => {
+    const client = makeMockClient({ models: TEST_MODELS });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    const saveBtn = screen.getByRole("button", { name: /save/i });
+
+    // First Save
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect((client.send as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(1);
+    });
+
+    const callsAfterFirst = (client.send as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    // Second Save — must fire again even though nothing changed
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect((client.send as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    });
+  });
+});
