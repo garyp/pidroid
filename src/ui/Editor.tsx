@@ -4,6 +4,7 @@ import {
   SlashCommandDropdown,
   type SlashCommand,
 } from "./SlashCommandDropdown";
+import { getSuggestionsFromAllProviders } from "./autocomplete-registry";
 
 // ── @filename trigger detection ────────────────────────────────────────────────
 
@@ -113,9 +114,36 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
     setHighlightedIndex(0);
   }, [slashFilter]);
 
-  const filteredCommands = slashFilter
+  // Extension-registered autocomplete suggestions, fetched asynchronously
+  // and debounced to avoid rapid async calls on every keystroke.
+  const [autocompleteSuggestions, setAutocompleteSuggestions] = useState<SlashCommand[]>([]);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      void getSuggestionsFromAllProviders(value).then((results) => {
+        setAutocompleteSuggestions(
+          results.map((s) => ({ name: s.insertText, description: s.description ?? s.label })),
+        );
+      });
+    }, 150);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [value]);
+
+  // Built-in slash commands filtered by the current slash prefix.
+  const builtinFiltered = slashFilter
     ? slashCommands.filter((cmd) => cmd.name.startsWith(slashFilter))
     : [];
+
+  // Extension suggestions that match the slash filter (or any "/" trigger).
+  const extFiltered = slashFilter
+    ? autocompleteSuggestions.filter((cmd) => cmd.name.startsWith(slashFilter))
+    : [];
+
+  const filteredCommands = [...builtinFiltered, ...extFiltered];
 
   const showDropdown =
     slashFilter.length > 0 &&
@@ -307,8 +335,8 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
       )}
       {showDropdown && (
         <SlashCommandDropdown
-          commands={slashCommands}
-          filter={slashFilter}
+          commands={filteredCommands}
+          filter=""
           highlightedIndex={highlightedIndex}
           onSelect={selectCommand}
           onDismiss={dismiss}
