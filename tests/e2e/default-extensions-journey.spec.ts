@@ -157,16 +157,40 @@ test.describe("undo-redo", () => {
 // ---------------------------------------------------------------------------
 
 test.describe("todo-write", () => {
-  test.skip(
-    // TODO(phase-10-task-11): need fireMockToolCall to simulate an agent tool
-    // call without a real LLM. The todo_write tool is invoked by the LLM, not
-    // by a slash command, so there is no direct test-seam entry point.
-    // Adding fireMockToolCall would require routing a synthetic tool execution
-    // through the worker's AgentSessionRuntime — estimated >50 lines of new
-    // infrastructure.
-    "agent tool call to todo_write produces a todo_list message entry (requires fireMockToolCall)",
-    async () => {},
-  );
+  test("agent tool call to todo_write shows checklist widget above editor", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Wait for the todo_write extension tool to be registered. The extension
+    // commands (registered via pi.registerCommand) appear in the slash dropdown;
+    // wait for any extension command as a proxy for all extensions having loaded.
+    await waitForExtensionCommand(page, "/redo");
+
+    // Send a sentinel prompt that causes the mock LLM to emit a tool_use block
+    // for todo_write.  The worker receives the stream, dispatches the registered
+    // tool, and calls ctx.ui.setWidget("todo", lines, { placement: "above" }).
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(
+      '[MOCK_TOOL_USE:todo_write:{"items":[{"text":"Buy milk"},{"text":"Write tests","done":true}]}]',
+    );
+    await page.keyboard.press("Enter");
+
+    // The setWidget call routes through Pi RPC and updates the WidgetSlot above
+    // the editor.  Assert that both checklist items appear in the widget rows.
+    await expect(page.locator(".widget-slot")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".widget-row").filter({ hasText: "Buy milk" })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.locator(".widget-row").filter({ hasText: "Write tests" })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // The todo_write tool execution also produces a tool_call entry in the
+    // message list (toolName: "todo_write") once the agent dispatches the tool.
+    await expect(page.locator(".msg-tool-call").filter({ hasText: "todo_write" }).first()).toBeVisible({
+      timeout: 15_000,
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -174,14 +198,34 @@ test.describe("todo-write", () => {
 // ---------------------------------------------------------------------------
 
 test.describe("web-fetch", () => {
-  test.skip(
-    // TODO(phase-10-task-11): need fireMockToolCall for the same reason as
-    // todo-write. web_fetch is an agent tool (not a slash command); the domain
-    // confirm select sheet only appears when the agent invokes the tool during
-    // a real or simulated LLM turn.
-    "web_fetch tool shows domain confirm dialog for new domain (requires fireMockToolCall)",
-    async () => {},
-  );
+  test("web_fetch tool shows domain confirm dialog for new domain", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Wait for extensions to load (same proxy as todo-write).
+    await waitForExtensionCommand(page, "/redo");
+
+    // Send the sentinel prompt for web_fetch.  The mock LLM emits a tool_use
+    // block; the worker dispatches the real web_fetch tool, which calls
+    // ctx.ui.select("Allow web fetch from example.com?", [...]) before executing
+    // any network request.
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(
+      '[MOCK_TOOL_USE:web_fetch:{"url":"https://example.com/page"}]',
+    );
+    await page.keyboard.press("Enter");
+
+    // The select sheet appears with the domain in the title.
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await expect(sheet).toContainText("example.com");
+
+    // Click "Deny" — avoids triggering a real curl exec in the E2E environment.
+    await sheet.locator('[role="option"]').filter({ hasText: "Deny" }).click();
+
+    // Sheet should dismiss after the decision is resolved.
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+  });
 });
 
 // ---------------------------------------------------------------------------

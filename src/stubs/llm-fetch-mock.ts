@@ -4,10 +4,26 @@
 //
 // Activated via the PIDROID_MOCK_LLM=1 Vite alias in vite.config.ts.
 //
-// To override the mock response from a Playwright test, set
-// `window.__PIDROID_MOCK_RESPONSE` on the main thread; the worker reads
-// the value through a Pi-RPC-adjacent passthrough each call. For now we
-// echo back the user's text so tests have a deterministic assertion.
+// SENTINEL-BASED TOOL_USE SCRIPTING
+// ===================================
+// To trigger a synthetic tool call from a Playwright test, type a prompt whose
+// last user message text matches the sentinel format:
+//
+//   [MOCK_TOOL_USE:<toolName>:<inputJson>]
+//
+// Example:
+//   [MOCK_TOOL_USE:todo_write:{"items":[{"text":"Buy milk"}]}]
+//
+// When the mock sees this sentinel as the last user message, it emits a
+// complete tool_use SSE sequence (content_block_start / content_block_delta /
+// content_block_stop) followed by message_delta with stop_reason "tool_use",
+// instead of the normal echo response.  The agent worker receives the stream,
+// parses the tool_use block, and dispatches the real registered tool through
+// the full production execution path.
+//
+// Single-use: the sentinel is consumed from the prompt itself, so successive
+// calls without a new sentinel message fall back to echo behaviour.  There is
+// no cross-call shared state to leak between tests.
 //
 // PIDROID_MOCK_LEAK_KEY=1 — when set, the mock appends a fake Anthropic API
 // key token to the reply text regardless of the user input. Used by the
@@ -17,6 +33,48 @@ const TEXT_ENCODER = new TextEncoder();
 
 function sse(event: string, data: object): Uint8Array {
   return TEXT_ENCODER.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/**
+ * Emit a synthetic Anthropic SSE stream for a single tool_use block.
+ *
+ * The stop_reason is "tool_use" so the agent worker's turn-handling logic
+ * knows to dispatch the tool rather than treating this as a normal completion.
+ */
+function * anthropicToolUseStream(toolName: string, toolInput: unknown): Generator<Uint8Array> {
+  const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
+  const toolCallId = `toolu_mock_${Math.random().toString(36).slice(2, 10)}`;
+  const inputJson = JSON.stringify(toolInput);
+  yield sse("message_start", {
+    type: "message_start",
+    message: {
+      id: messageId,
+      type: "message",
+      role: "assistant",
+      model: "claude-haiku-4-5-mock",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 0 },
+    },
+  });
+  yield sse("content_block_start", {
+    type: "content_block_start",
+    index: 0,
+    content_block: { type: "tool_use", id: toolCallId, name: toolName, input: {} },
+  });
+  yield sse("content_block_delta", {
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: inputJson },
+  });
+  yield sse("content_block_stop", { type: "content_block_stop", index: 0 });
+  yield sse("message_delta", {
+    type: "message_delta",
+    delta: { stop_reason: "tool_use", stop_sequence: null },
+    usage: { output_tokens: inputJson.length },
+  });
+  yield sse("message_stop", { type: "message_stop" });
 }
 
 function * anthropicStream(replyText: string): Generator<Uint8Array> {
@@ -100,12 +158,66 @@ export function setLlmActiveProvider(_providerId: string | null): void {
   // no-op in E2E mock environment
 }
 
+/** Return true if the request body already contains a tool-result message.
+ *
+ * After a tool_use turn the agent appends the tool result to the conversation
+ * and calls the LLM again.  On that second call the last user message still
+ * contains the sentinel text, but we must NOT fire another tool_use block or
+ * we create an infinite loop.  Detecting a tool-result message is the most
+ * reliable single-use guard without any cross-call shared state.
+ *
+ * In the Anthropic wire format, tool results are serialised as
+ * { role: "user", content: [{ type: "tool_result", ... }] } — the role is
+ * still "user" so we must inspect the content array, not the role.
+ */
+function hasToolResult(body: BodyInit | null | undefined): boolean {
+  if (typeof body !== "string") return false;
+  try {
+    const parsed = JSON.parse(body) as {
+      messages?: Array<{ role: string; content: unknown }>;
+    };
+    return (parsed.messages ?? []).some((m) => {
+      if (!Array.isArray(m.content)) return false;
+      return (m.content as Array<{ type?: string }>).some(
+        (c) => c?.type === "tool_result",
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Response> {
-  const userText = extractUserText(init.body as BodyInit | null | undefined);
-  const replyText = MOCK_LEAK_KEY
-    ? `Hello! You said: ${userText} (leaked: ${FAKE_LEAKED_KEY})`
-    : `Hello! You said: ${userText}`;
-  const chunks = [...anthropicStream(replyText)];
+  const requestBody = init.body as BodyInit | null | undefined;
+  const userText = extractUserText(requestBody);
+
+  // Sentinel-based tool_use scripting: if the last user message matches
+  // [MOCK_TOOL_USE:<toolName>:<inputJson>] AND the conversation does not yet
+  // contain a tool-result message, emit a tool_use SSE stream instead of
+  // echoing the text back.  Checking for tool results ensures single-use
+  // behaviour: after the tool executes and the agent re-calls the LLM with
+  // the result appended, this branch is skipped and echo fires instead,
+  // which naturally ends the agentic loop.
+  const sentinelMatch = userText.match(/^\[MOCK_TOOL_USE:(\w+):(.+)\]$/s);
+  let chunks: Uint8Array[];
+  if (sentinelMatch && !hasToolResult(requestBody)) {
+    const toolName = sentinelMatch[1]!;
+    const inputJson = sentinelMatch[2]!;
+    let toolInput: unknown;
+    try {
+      toolInput = JSON.parse(inputJson);
+    } catch {
+      // Malformed JSON in sentinel — fall back to echo so the test fails
+      // visibly (bad JSON → wrong reply text) rather than silently.
+      toolInput = {};
+    }
+    chunks = [...anthropicToolUseStream(toolName, toolInput)];
+  } else {
+    const replyText = MOCK_LEAK_KEY
+      ? `Hello! You said: ${userText} (leaked: ${FAKE_LEAKED_KEY})`
+      : `Hello! You said: ${userText}`;
+    chunks = [...anthropicStream(replyText)];
+  }
 
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
