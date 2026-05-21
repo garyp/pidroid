@@ -165,6 +165,19 @@ The most plausible eventual answer is probably a combination:
 
 This mirrors how mobile platforms handle UI extensibility: a rich built-in component set, JSON-driven layouts as an escape hatch (think iOS WidgetKit's SwiftUI views encoded as data), full custom code only in tightly-scoped contexts.
 
+## Direction to explore: server-driven UI / A2UI
+
+A direction worth investigating before settling on the hybrid above: **server-driven UI (SDUI)**, with [A2UI](https://github.com/google-a2a/A2UI) (Google's open Agent-to-UI protocol) as one concrete instantiation. The general idea: the agent (or here, the extension) emits a declarative description of the UI it wants, and the client renders it. The pattern is well-explored in mobile (Airbnb's Ghost Platform, Lyft's SDUI, Spotify's HubFramework, Meta's Bloks) and has natural alignment with the "extension produces structured data, client renders" shape we're already heading toward.
+
+Key questions to answer for PiDroid:
+- **A2UI specifically vs. SDUI generally** — is the A2UI schema the right vocabulary, or do we want a smaller PiDroid-specific one inspired by it? A2UI is designed for agent-to-UI, which is conceptually adjacent but not identical to extension-to-UI.
+- **Component palette** — what's the right set of primitives? A2UI defines text/buttons/cards/forms; we'd want primitives that compose with PiDroid's existing theme tokens and mobile constraints.
+- **Interactivity model** — A2UI has structured event/action handlers. How does that map onto extension callbacks in the worker (the click is on the main thread; the handler lives in the worker; bridge via Pi RPC).
+- **Streaming / dynamic updates** — A2UI supports patches/updates to in-flight UI. Does PiDroid need that, or is "re-emit the whole tree" sufficient for chat-history-anchored entries?
+- **Adoption path** — could we adopt A2UI's schema *as* PiDroid's JSON element-tree DSL (option B above)? That would give us shared tooling, shared mental model with other agent platforms, and a potential migration path for extensions written against the standard.
+
+This sits between options B (JSON element-tree) and E (built-in library) in the design space — it's option B with a curated, well-thought-out vocabulary that already has industry traction. Worth a focused exploration session before designing PiDroid's own DSL from scratch.
+
 ## Open questions
 
 1. **What's the right vocabulary** for the built-in renderer library? Inspired by upstream Pi TUI's components (`Box`, `Text`)? By Material Design? By terminal aesthetics matching PiDroid's existing theme tokens?
