@@ -87,6 +87,33 @@ const WEBKITWEBDRIVER_PORT = parseInt(
 let appProc: ReturnType<typeof spawn> | undefined;
 let wdProc: ReturnType<typeof spawn> | undefined;
 
+// ── Cleanup handlers ──────────────────────────────────────────────────────────
+// Ensure child processes are killed on Ctrl+C, SIGTERM, or normal exit so
+// they don't orphan the inspector port (:9222) and block subsequent runs.
+// Both stop functions are synchronous (just SIGTERM + null the ref) so they
+// are safe to call from the `exit` handler.
+
+function stopAll(): void {
+  stopWebKitWebDriver();
+  stopApp();
+}
+
+process.on("SIGINT", () => {
+  stopAll();
+  process.exit(130); // conventional: 128 + SIGINT(2)
+});
+
+process.on("SIGTERM", () => {
+  stopAll();
+  process.exit(143); // conventional: 128 + SIGTERM(15)
+});
+
+process.on("exit", () => {
+  // Synchronous-only: no awaits allowed here. stopApp / stopWebKitWebDriver
+  // just call proc.kill("SIGTERM") which is synchronous.
+  stopAll();
+});
+
 function startApp(): void {
   const appBinary = resolveAppBinary();
   appProc = spawn(appBinary, [], {
@@ -164,6 +191,27 @@ function stopWebKitWebDriver(): void {
   }
 }
 
+// ── HTTP polling helper ───────────────────────────────────────────────────────
+
+/**
+ * Poll `url` with a 1-second per-request timeout until it returns a 2xx
+ * response, or until `timeoutMs` elapses. Replaces the busy-wait sleeps that
+ * previously blocked the Node event loop while child processes started up.
+ */
+async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(1_000) });
+      if (resp.ok) return;
+    } catch {
+      // Not ready yet — keep polling.
+    }
+    await new Promise<void>((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${url}`);
+}
+
 // ── WebDriverIO config ────────────────────────────────────────────────────────
 
 export const config: WebdriverIO.Config = {
@@ -210,21 +258,22 @@ export const config: WebdriverIO.Config = {
   // Start the app and WebKitWebDriver before the suite, stop them after.
   // Order matters: the app must start first so its inspector server is up
   // before WebKitWebDriver tries to connect to it.
-  onPrepare(): void {
+  async onPrepare(): Promise<void> {
     startApp();
-    // Give the Tauri app a moment to initialize its WebView and inspector server
-    // before WebKitWebDriver connects. The connectionRetryCount/Timeout in wdio
-    // handles transient failures if WebKitWebDriver takes slightly longer to
-    // establish the session.
-    // A fixed sleep is acceptable here (local processes, 2 s is generous).
-    // TODO: replace with a proper poll of the inspector HTTP endpoint.
-    const deadline = Date.now() + 2_000;
-    while (Date.now() < deadline) { /* busy wait */ }
+    // Poll the WebKit inspector HTTP endpoint instead of busy-waiting.
+    // The inspector exposes http://127.0.0.1:<PORT>/json/version once the
+    // WebView is ready. Cap at 30 s (ample for a local debug build).
+    await waitForHttp(
+      `http://127.0.0.1:${WEBKIT_INSPECTOR_PORT}/json/version`,
+      30_000,
+    );
 
     startWebKitWebDriver();
-    // Give WebKitWebDriver a moment to bind its port.
-    const deadline2 = Date.now() + 1_000;
-    while (Date.now() < deadline2) { /* busy wait */ }
+    // Poll WebKitWebDriver's /status endpoint until it binds its port.
+    await waitForHttp(
+      `http://127.0.0.1:${WEBKITWEBDRIVER_PORT}/status`,
+      30_000,
+    );
   },
 
   // Navigate to the app after WebDriver session creation.
