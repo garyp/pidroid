@@ -12,10 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: 'npm'
@@ -44,14 +44,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo target
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: src-tauri/target
           key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Cache WASM bundle
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: src-tauri/resources/wasm
           key: wasm-${{ hashFiles('src-tauri/resources/wasm/bundle.lock.json') }}
