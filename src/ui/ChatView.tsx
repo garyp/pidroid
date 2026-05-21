@@ -8,6 +8,7 @@ import type { SlashCommand } from "./SlashCommandDropdown";
 import { Header } from "./Header";
 import { Footer } from "./Footer";
 import { WorkingIndicator } from "./WorkingIndicator";
+import { WidgetSlot, type Widget } from "./WidgetSlot";
 
 interface ChatViewProps {
   client: PiRpcClient;
@@ -17,9 +18,13 @@ interface ChatViewProps {
   onSetFooterEntries?: (cb: (entries: FooterEntry[]) => void) => void;
   /** Optional callback-registrar: Phase 9 wires extension setWorkingMessage calls through this. */
   onSetWorkingMessage?: (cb: (message: string | undefined) => void) => void;
+  /** Optional callback-registrar: Phase 9 wires extension setWidgetsAbove calls through this. */
+  onSetWidgetsAbove?: (cb: (widgets: Widget[]) => void) => void;
+  /** Optional callback-registrar: Phase 9 wires extension setWidgetsBelow calls through this. */
+  onSetWidgetsBelow?: (cb: (widgets: Widget[]) => void) => void;
 }
 
-export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage }: ChatViewProps) {
+export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Hydrate from the cached name so the header reflects any rename that
@@ -45,6 +50,10 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   // Extension-overridable working message (Phase 9 wires onSetWorkingMessage).
   // TODO: clear workingMessage on agent_end once Phase 9 wires the extension lifecycle.
   const [workingMessage, _setWorkingMessage] = useState<string | undefined>(undefined);
+  // Extension-contributed widgets above and below the Editor (Phase 9 wires onSetWidgetsAbove/Below).
+  // TODO: wire setWidgetsAbove/setWidgetsBelow when Phase 9 adds the callback-registrar props.
+  const [widgetsAbove, _setWidgetsAbove] = useState<Widget[]>([]);
+  const [widgetsBelow, _setWidgetsBelow] = useState<Widget[]>([]);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
   const statsFetchInFlight = useRef(false);
 
@@ -255,7 +264,11 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         </div>
       )}
 
+      <WidgetSlot widgets={widgetsAbove} />
+
       <Editor onSend={onSend} disabled={isStreaming} slashCommands={slashCommands} />
+
+      <WidgetSlot widgets={widgetsBelow} />
 
       <Footer stats={sessionStats} footerEntries={footerEntries} />
     </div>
