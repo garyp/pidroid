@@ -42,6 +42,7 @@ setLlmActiveProvider("anthropic");
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
+import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -174,6 +175,7 @@ async function init(): Promise<void> {
     await writeSystemApprovals("", [
       { name: "permission-gate", source: permissionGateSource },
       { name: "mobile-defaults", source: mobileDefaultsSource },
+      { name: "undo-redo", source: undoRedoSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -285,6 +287,63 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "mobile-defaults.js"]);
   writeFileSync(MOBILE_DEFAULTS_JS_PATH, mobileDefaultsJsBundle);
+
+  // Write the undo-redo extension bundle to OPFS so OPFSResourceLoader can pick
+  // it up. Registers /undo and /redo slash commands. Sessions are append-only JSONL;
+  // these commands record checkpoint marker entries (not true rollback).
+  //
+  // API contract (verified against types.d.ts):
+  //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - pi.appendEntry(customType, data?)
+  //   - ctx.ui.confirm(title, message) → Promise<boolean>
+  //   - ctx.ui.notify(message, type?) → void
+  //   - ctx.sessionManager.getEntries() → SessionEntry[]
+  const UNDO_REDO_JS_PATH = "/resources/extensions/undo-redo.js";
+  const undoRedoJsBundle = [
+    "// undo-redo — /undo and /redo checkpoint commands.",
+    "// Sessions are append-only JSONL; these commands record checkpoint markers.",
+    "// TODO: True branch-based undo (via fork()) is a future enhancement.",
+    "module.exports = function undoRedoFactory(pi) {",
+    "  pi.registerCommand(\"/undo\", {",
+    "    description: \"Record an undo checkpoint for the most recent agent turn\",",
+    "    handler: async function(_args, ctx) {",
+    "      var confirmed = await ctx.ui.confirm(",
+    "        \"Undo last turn\",",
+    "        \"This records an undo checkpoint marker in the session. The history is preserved — pi sessions are append-only.\",",
+    "      );",
+    "      if (!confirmed) return;",
+    "      pi.appendEntry(\"undo_checkpoint\", { action: \"undo\", timestamp: Date.now() });",
+    "    },",
+    "  });",
+    "  pi.registerCommand(\"/redo\", {",
+    "    description: \"Re-apply the most recently undone turn\",",
+    "    handler: async function(_args, ctx) {",
+    "      var entries = ctx.sessionManager.getEntries();",
+    "      var reversed = entries.slice().reverse();",
+    "      var lastUndo = null;",
+    "      for (var i = 0; i < reversed.length; i++) {",
+    "        var e = reversed[i];",
+    "        if (e.type === \"custom\" && e.customType === \"undo_checkpoint\") {",
+    "          lastUndo = e;",
+    "          break;",
+    "        }",
+    "      }",
+    "      if (!lastUndo) {",
+    "        ctx.ui.notify(\"Nothing to redo.\", \"info\");",
+    "        return;",
+    "      }",
+    "      var confirmed = await ctx.ui.confirm(",
+    "        \"Redo\",",
+    "        \"Reapply the previously undone turn by recording a redo checkpoint marker.\",",
+    "      );",
+    "      if (!confirmed) return;",
+    "      pi.appendEntry(\"redo_checkpoint\", { action: \"redo\", timestamp: Date.now() });",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "undo-redo.js"]);
+  writeFileSync(UNDO_REDO_JS_PATH, undoRedoJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
