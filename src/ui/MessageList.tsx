@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type React from "react";
 import { UserMessage } from "./renderers/UserMessage";
+import { AssistantMessage } from "./renderers/AssistantMessage";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -78,7 +79,7 @@ function renderEntry(entry: ChatEntry): React.ReactNode {
     case "user":
       return <UserMessage text={entry.text} />;
     case "assistant":
-      return <div className="msg-assistant">{entry.text}</div>;
+      return <AssistantMessage text={entry.text} complete={entry.complete} isError={entry.isError} />;
     // Remaining kinds: placeholder renderers. Each case will be replaced by
     // the corresponding Task (2–9) with a real renderer component.
     default:
