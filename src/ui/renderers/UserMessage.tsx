@@ -15,7 +15,7 @@ export function UserMessage({ text }: UserMessageProps) {
         borderLeft: "2px solid var(--accent-dim)",
         margin: "2px 0",
         fontFamily: "monospace",
-        fontSize: "0.9em",
+        fontSize: "0.95em",
       }}
     >
       {text}
