@@ -191,18 +191,40 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
           }
           return;
 
-        case "run_bash":
+        case "run_bash": {
+          const bashId = `bash-${Date.now()}-${Math.random().toString(36).slice(2)}`;
           try {
             const result = await client.sendBash(action.command);
             const outputParts: string[] = [];
             if (result.stdout) outputParts.push(result.stdout);
             if (result.stderr) outputParts.push(result.stderr);
             const output = outputParts.join("\n") || "(no output)";
-            appendAssistantMessage(`exit ${result.exitCode ?? "?"}\n${output}`);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: bashId,
+                kind: "bash_exec" as const,
+                command: action.command,
+                output,
+                exitCode: result.exitCode ?? undefined,
+                streaming: false,
+              },
+            ]);
           } catch (err) {
-            appendAssistantMessage(`/bash error: ${String(err)}`, true);
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: bashId,
+                kind: "bash_exec" as const,
+                command: action.command,
+                output: `/bash error: ${String(err)}`,
+                exitCode: -1,
+                streaming: false,
+              },
+            ]);
           }
           return;
+        }
 
         case "run_skill": {
           try {

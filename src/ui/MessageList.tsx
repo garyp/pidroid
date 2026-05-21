@@ -4,6 +4,7 @@ import { UserMessage } from "./renderers/UserMessage";
 import { AssistantMessage } from "./renderers/AssistantMessage";
 import { ThinkingBlock } from "./renderers/ThinkingBlock";
 import { ToolCallBlock } from "./renderers/ToolCallBlock";
+import { BashExecutionBlock } from "./renderers/BashExecutionBlock";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -102,6 +103,15 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
           onToggle={() => onToggleToolCall?.(entry.id)}
           renderCall={entry.renderCall}
           renderResult={entry.renderResult}
+        />
+      );
+    case "bash_exec":
+      return (
+        <BashExecutionBlock
+          command={entry.command}
+          output={entry.output}
+          exitCode={entry.exitCode}
+          streaming={entry.streaming}
         />
       );
     // Remaining kinds: placeholder renderers. Each case will be replaced by
