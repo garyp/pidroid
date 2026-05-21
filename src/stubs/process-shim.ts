@@ -16,12 +16,19 @@
 // none exists. Keep imports of this module at the top of any entry point
 // that pulls in pi-coding-agent (worker.ts, main.tsx).
 
-const g = globalThis as unknown as { process?: NodeJS.Process; window?: unknown };
+const g = globalThis as unknown as { process?: NodeJS.Process; window?: unknown; global?: unknown };
 
 // In Web Workers, `window` is undefined but Tauri's invoke() reads window.*
 // Point `window` at the worker global; Tauri injects __TAURI_INTERNALS__ on it.
 if (typeof g.window === "undefined") {
   g.window = globalThis;
+}
+
+// pi-coding-agent 0.75.x and some transitive deps reference Node's `global`
+// directly (not always wrapped in `typeof`), which throws ReferenceError in
+// the browser/worker. Alias to globalThis — same shape as the window alias.
+if (typeof g.global === "undefined") {
+  g.global = globalThis;
 }
 
 if (typeof g.process === "undefined") {
