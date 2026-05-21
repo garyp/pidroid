@@ -2,16 +2,19 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship the 6 missing default Pi extensions (`mobile-defaults`, `undo-redo`, `todo-write`, `web-fetch`, `web-search`, `session-share`) and their supporting infrastructure (pre-populated approval ledger entries, ExtensionUIHost wiring for `confirm`/`notify`/`setWidget`, UX design doc, and journey-level E2E tests).
+**Goal:** Ship the 6 missing default Pi extensions (`mobile-defaults`, `undo-redo`, `todo-write`, `web-fetch`, `web-search`, `session-share`) and their supporting infrastructure (pre-populated approval ledger entries, UX design doc, and journey-level E2E tests).
 
-**Architecture:** Each extension is a self-contained `src/extensions-default/<name>.ts` (≤200 lines) that exports a Pi extension factory. Factory functions use only the `pi.*` / `ctx.ui.*` APIs defined in design spec §7.1. Extensions are registered in `src/extensions-default/index.ts`, bundled by Vite alongside `permission-gate`, and written to OPFS as `.js` files during worker boot via `OPFSResourceLoader`. System extensions get pre-populated entries in `{app_data}/extensions/.approvals.json` (built-time SHA-256 sign step) so they load without prompting. Four extensions need ExtensionUIHost methods not yet implemented (`confirm`, `notify`, `setWidget`) — these land in Task 3, gating Tasks 5-7. `mobile-defaults` (no UI) and `undo-redo` (uses only `ctx.ui.confirm` for undo-overwrite guard) can be built before Phase 9's full UIHost is complete, because the `confirm` method is the first UIHost method added in Task 3.
+**Architecture:** Each extension is a self-contained `src/extensions-default/<name>.ts` (≤200 lines) that exports a Pi extension factory. Factory functions use only the `pi.*` / `ctx.ui.*` APIs defined in design spec §7.1. Extensions are registered in `src/extensions-default/index.ts`, bundled by Vite alongside `permission-gate`, and written to OPFS as `.js` files during worker boot via `OPFSResourceLoader`. System extensions get pre-populated entries in `{app_data}/extensions/.approvals.json` (built-time SHA-256 sign step) so they load without prompting. Four extensions need ExtensionUIHost methods (`confirm`, `notify`, `setWidget`) — these are implemented in Phase 9 (Tasks 2 and 4 for `confirm`/`notify`; Task 7 for `setWidget`). Tasks 4 (`mobile-defaults`) and 5 (`undo-redo`) can start as soon as Phase 9 Task 2 (`confirm`) lands. Tasks 7 (`web-fetch`) and 9 (`session-share`) gate on Phase 9 Task 4 (`notify`). Task 6 (`todo-write`)'s live checklist widget gates on Phase 9 Task 7 (`setWidget`).
 
 **Tech Stack:** TypeScript 5, React 19, Vite 6, Vitest (unit, node env), Playwright (E2E, `tests/e2e/*.spec.ts`), Tauri 2.x WebView (Android emulator for OPFS + WebView CSP coverage).
 
 **Dependencies:**
-- **Phase 8 (ChatView)** — needed by `todo-write` (custom message renderer for live checklist; `pi.registerMessageRenderer` renders in `MessageList`). Tasks 5 (`todo-write`) through 7 (`web-search`, `session-share`) that rely on `setWidget` or rich renderers must wait for Phase 8's `WidgetSlot` + `CustomMessage` renderer path.
-- **Phase 9 (ExtensionUIHost full)** — `confirm`, `notify`, `setWidget`. Task 3 in this plan implements `confirm` and `notify` as the minimal set needed for Tasks 4-7. Full `setWidget` for `todo-write` live checklist requires Phase 9's `WidgetSlot` wiring.
-- **Build order within this phase:** Task 1 (UX design) → Task 2 (approval ledger) → Task 3 (UIHost `confirm`+`notify`) → Task 4 (`mobile-defaults`) → Task 5 (`undo-redo`) → Task 6 (`todo-write`) → Task 7 (`web-fetch`) → Task 8 (`web-search`) → Task 9 (`session-share`) → Task 10 (UX review) → Task 11 (journey E2E) → Task 12 (final verification).
+- **Phase 8b (MessageList/CustomMessage renderer)** — needed by `todo-write` (custom message renderer for live checklist; `pi.registerMessageRenderer` renders in `MessageList`). Task 6 (`todo-write`) and Task 9 (`session-share`) rely on the `CustomMessage` renderer path.
+- **Phase 8a (WidgetSlot)** — `todo-write` live checklist widget requires Phase 8a's `WidgetSlot`.
+- **Phase 9 Task 2 (`confirm`)** — gates Tasks 4 (`mobile-defaults`) and 5 (`undo-redo`). Phase 9 owns the `confirm` implementation; Phase 10 must not re-implement it.
+- **Phase 9 Task 4 (`notify`)** — gates Task 7 (`web-fetch`) and Task 9 (`session-share`).
+- **Phase 9 Task 7 (`setWidget`)** — gates Task 6 (`todo-write`) live checklist widget.
+- **Build order within this phase:** Task 1 (UX design) → Task 2 (approval ledger) → [await Phase 9 Task 2] → Task 3 (verify UIHost confirm/notify) → Task 4 (`mobile-defaults`) → Task 5 (`undo-redo`) → Task 6 (`todo-write`) → Task 7 (`web-fetch`) → Task 8 (`web-search`) → Task 9 (`session-share`) → Task 10 (UX review) → Task 11 (journey E2E) → Task 12 (final verification).
 
 ---
 
@@ -43,9 +46,9 @@ pidroid/
 │   ├── worker.ts                                       MODIFY Tasks 2+4 — register system extensions, prime approvals
 │   └── system-approvals.ts                             NEW Task 2 — pre-populate approval ledger
 ├── src/ui/
-│   └── ExtensionUIHost.tsx                             MODIFY Task 3 — add confirm + notify cases
+│   └── ExtensionUIHost.tsx                             (no changes — confirm/notify owned by Phase 9)
 ├── src/pi-rpc/
-│   └── types.ts                                        MODIFY Task 3 — add confirm/notify to ExtensionUIMethod
+│   └── types.ts                                        (no changes for confirm/notify — owned by Phase 9)
 ├── tests/
 │   ├── mobile-defaults.test.ts                         NEW Task 4
 │   ├── undo-redo.test.ts                               NEW Task 5
@@ -492,309 +495,53 @@ git commit -m "feat(phase-10): add system extension approval ledger pre-populati
 
 ---
 
-## Task 3: ExtensionUIHost — Add `confirm` and `notify`
+## Task 3: Gate Check — Verify Phase 9 `confirm` and `notify` Are In Place
 
-**Files:**
-- Modify: `src/pi-rpc/types.ts` (line 249–256 `ExtensionUIMethod`)
-- Modify: `src/ui/ExtensionUIHost.tsx`
-- Create: `tests/e2e/extension-ui-confirm-notify.spec.ts`
+**Files:** (no new files — this is a verification gate, not an implementation task)
 
-**Goal:** Add `confirm` and `notify` cases to `ExtensionUIHost` so that Tasks 4-9 can use `ctx.ui.confirm(...)` and `ctx.ui.notify(...)` without hitting the "unsupported extension_ui method" fallback. `confirm` renders an alert dialog with configurable buttons. `notify` renders a dismissible toast.
+**Goal:** Before building any extension that calls `ctx.ui.confirm(...)` or `ctx.ui.notify(...)`, confirm that Phase 9 Tasks 2 and 4 have landed. Phase 9 owns the `confirm` and `notify` implementations; Phase 10 must not duplicate them.
 
-**Background:** `ExtensionUIHost.tsx` already has a dispatch pattern (`switch (head.method)`). The `UIResult` type in `src/ui/extension-ui-handlers.ts` is `{ ok: true; value: unknown } | { ok: false; error: string }`. For `confirm`, the result value is the chosen button label string. For `notify`, the result is `null` (fire-and-forget, no waiting).
+**Why this task exists:** `undo-redo` (Task 5) uses `ctx.ui.confirm` for its destructive-action guard. `web-fetch` (Task 7) and `session-share` (Task 9) use `ctx.ui.notify`. If Phase 10 is being executed before Phase 9 Tasks 2 and 4 are complete, stop here and complete those Phase 9 tasks first.
 
-- [ ] **Step 1: Read extension-ui-handlers.ts to understand UIResult**
+**What Phase 9 delivers that this phase depends on:**
+- Phase 9 Task 2 (`confirm`): `ConfirmDialog.tsx`, `handleConfirm` in `extension-ui-handlers.ts`, `ConfirmParams` in `types.ts`, `confirm` case in `ExtensionUIHost.tsx`.
+- Phase 9 Task 4 (`notify`): `Toast.tsx`, `handleNotify` in `extension-ui-handlers.ts`, `NotifyParams` in `types.ts`, `notify` case in `ExtensionUIHost.tsx`.
 
-```bash
-cat /home/gary/mydata/code/personal/pidroid/src/ui/extension-ui-handlers.ts
-```
+**Note on `ConfirmParams` shape:** Phase 9's `ConfirmParams` uses `{ title?, message, confirmLabel?, cancelLabel?, timeoutMs? }`. The UX doc in this plan (Task 1) describes `confirm` buttons with `options: string[]` — if Phase 9 has already shipped with the Phase 9 shape, use Phase 9's `ConfirmParams` directly in Phase 10's extensions. Do not introduce a second `ConfirmParams` type.
 
-Note the `UIResult` type and existing handler helpers.
-
-- [ ] **Step 2: Extend `ExtensionUIMethod` in `types.ts`**
-
-In `src/pi-rpc/types.ts`, replace:
-
-```typescript
-export type ExtensionUIMethod =
-  | "request_platform_approval"
-  | "gate_tool_call"
-  // Phase 4 will add: "select" | "confirm" | "input" | "editor" | "notify"
-  //                   | "setStatus" | "setWidget" | "setTitle" | "setEditorText"
-  //                   | "setEditorComponent" | "setWorkingMessage" | "setFooter"
-  //                   | "open_url"
-  ;
-```
-
-With:
-
-```typescript
-export type ExtensionUIMethod =
-  | "request_platform_approval"
-  | "gate_tool_call"
-  | "confirm"   // Phase 10: alert dialog, returns chosen button label
-  | "notify"    // Phase 10: toast notification, fire-and-forget
-  // TODO(phase-9): "select" | "input" | "editor" | "setStatus" | "setWidget"
-  //               | "setTitle" | "setEditorText" | "setEditorComponent"
-  //               | "setWorkingMessage" | "setFooter" | "open_url"
-  ;
-```
-
-Also add the param/result types at the bottom of `types.ts`:
-
-```typescript
-/**
- * Params for `confirm` — shown as an alert dialog with configurable buttons.
- * Returns `{ ok: true, value: string }` where value is the chosen button label.
- */
-export interface ConfirmParams {
-  title: string;
-  /** One-sentence body text shown below the title. */
-  body?: string;
-  /** Button labels in display order. The last button is always "Cancel"-styled. */
-  options: readonly string[];
-  /** Optional timeout in ms; if exceeded resolves with the last (cancel) option. */
-  timeoutMs?: number;
-}
-
-/**
- * Params for `notify` — a toast notification. Resolves immediately with null.
- */
-export interface NotifyParams {
-  message: string;
-  level: "info" | "success" | "warning" | "error";
-  /** Duration in ms before auto-dismiss. 0 = sticky (requires manual dismiss). */
-  durationMs?: number;
-}
-```
-
-- [ ] **Step 3: Add `ConfirmDialog` component inline in `ExtensionUIHost.tsx`**
-
-In `src/ui/ExtensionUIHost.tsx`, add below the imports:
-
-```typescript
-import type { ConfirmParams, NotifyParams } from "../pi-rpc/types";
-import { useState as useToastState } from "react";
-
-/** Minimal alert dialog rendered via a fixed overlay. */
-function ConfirmDialog({
-  params,
-  onChoose,
-}: {
-  params: ConfirmParams;
-  onChoose: (label: string) => void;
-}) {
-  return (
-    <div
-      style={{
-        position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)",
-        display: "flex", alignItems: "center", justifyContent: "center",
-        zIndex: 1000,
-      }}
-    >
-      <div
-        style={{
-          background: "var(--color-bg, #1a1a1a)", border: "1px solid var(--color-border, #333)",
-          borderRadius: 8, padding: 24, maxWidth: 360, width: "90%",
-        }}
-      >
-        <h2 style={{ margin: "0 0 8px", fontSize: 16, color: "var(--color-text, #e0e0e0)" }}>
-          {params.title}
-        </h2>
-        {params.body && (
-          <p style={{ margin: "0 0 20px", fontSize: 13, color: "var(--color-text-muted, #aaa)", whiteSpace: "pre-wrap" }}>
-            {params.body}
-          </p>
-        )}
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
-          {params.options.map((label, i) => (
-            <button
-              key={label}
-              onClick={() => onChoose(label)}
-              style={{
-                padding: "6px 16px", borderRadius: 4, border: "none", cursor: "pointer",
-                background: i === 0 ? "var(--color-accent, #4a9eff)" : "var(--color-button-secondary, #333)",
-                color: "var(--color-text, #e0e0e0)", fontSize: 13,
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-```
-
-- [ ] **Step 4: Add `Toast` component inline in `ExtensionUIHost.tsx`**
-
-```typescript
-type ToastEntry = { id: number; message: string; level: NotifyParams["level"] };
-
-let toastIdCounter = 0;
-```
-
-And a new standalone `ToastHost` component that renders an absolute-positioned stack of toasts:
-
-```typescript
-function ToastHost({ toasts, onDismiss }: { toasts: ToastEntry[]; onDismiss: (id: number) => void }) {
-  if (toasts.length === 0) return null;
-  return (
-    <div
-      style={{
-        position: "fixed", bottom: 80, left: "50%", transform: "translateX(-50%)",
-        display: "flex", flexDirection: "column", gap: 8, zIndex: 1001,
-        pointerEvents: "none",
-      }}
-    >
-      {toasts.map((t) => {
-        const bg: Record<ToastEntry["level"], string> = {
-          info: "#2a2a4a", success: "#1a3a1a", warning: "#3a3a1a", error: "#3a1a1a",
-        };
-        return (
-          <div
-            key={t.id}
-            onClick={() => onDismiss(t.id)}
-            style={{
-              background: bg[t.level], color: "#e0e0e0",
-              padding: "8px 16px", borderRadius: 6, fontSize: 13,
-              maxWidth: 320, pointerEvents: "auto", cursor: "pointer",
-            }}
-          >
-            {t.message}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-```
-
-- [ ] **Step 5: Wire `confirm` and `notify` into `ExtensionUIHost`**
-
-Update `ExtensionUIHost` to:
-1. Add `const [toasts, setToasts] = useToastState<ToastEntry[]>([]);` at the top.
-2. Add `confirm` and `notify` cases to the `switch`:
-
-```typescript
-case "confirm": {
-  const params = head.params as ConfirmParams;
-  return (
-    <>
-      <ConfirmDialog params={params} onChoose={(label) => pop({ ok: true, value: label })} />
-      <ToastHost toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
-    </>
-  );
-}
-case "notify": {
-  const params = head.params as NotifyParams;
-  const id = ++toastIdCounter;
-  // Resolve immediately — notify is fire-and-forget.
-  pop({ ok: true, value: null });
-  setToasts((prev) => [...prev, { id, message: params.message, level: params.level }]);
-  if (params.durationMs && params.durationMs > 0) {
-    setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), params.durationMs);
-  }
-  return <ToastHost toasts={toasts} onDismiss={(id2) => setToasts((prev) => prev.filter((t) => t.id !== id2))} />;
-}
-```
-
-Also render `<ToastHost>` at the end of the `null` return for empty-queue case:
-
-```typescript
-if (queue.length === 0) {
-  return toasts.length > 0
-    ? <ToastHost toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
-    : null;
-}
-```
-
-- [ ] **Step 6: Write Playwright E2E test**
-
-Create `tests/e2e/extension-ui-confirm-notify.spec.ts`:
-
-```typescript
-import { test, expect } from "@playwright/test";
-import { setupPage } from "./fixtures/setup";
-
-test.describe("ExtensionUIHost: confirm + notify", () => {
-  test("confirm dialog renders title, body, and buttons", async ({ page }) => {
-    await setupPage(page);
-    // Inject a synthetic confirm request via the test seam
-    await page.evaluate(() => {
-      window.__pidroidTest.fireExtensionUIRequest("confirm", {
-        title: "Delete file?",
-        body: "This cannot be undone.",
-        options: ["Delete", "Cancel"],
-      });
-    });
-    await expect(page.getByText("Delete file?")).toBeVisible();
-    await expect(page.getByText("This cannot be undone.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Delete" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
-  });
-
-  test("confirm resolves with chosen button label", async ({ page }) => {
-    await setupPage(page);
-    const [resultPromise] = await page.evaluate(() => {
-      const p = window.__pidroidTest.fireExtensionUIRequest("confirm", {
-        title: "Test",
-        options: ["Yes", "No"],
-      });
-      return [p] as const;
-    });
-    await page.getByRole("button", { name: "Yes" }).click();
-    // The resolved value is the label
-    const result = await page.evaluate(() => window.__pidroidTest.lastExtensionUIResult);
-    expect(result).toEqual({ ok: true, value: "Yes" });
-  });
-
-  test("notify toast appears and auto-dismisses", async ({ page }) => {
-    await setupPage(page);
-    await page.evaluate(() => {
-      window.__pidroidTest.fireExtensionUIRequest("notify", {
-        message: "Upload complete",
-        level: "success",
-        durationMs: 500,
-      });
-    });
-    await expect(page.getByText("Upload complete")).toBeVisible();
-    await expect(page.getByText("Upload complete")).not.toBeVisible({ timeout: 2000 });
-  });
-});
-```
-
-**Note:** `fireExtensionUIRequest` and `lastExtensionUIResult` must be added to `src/test-seam.ts`. Add them in this task.
-
-In `src/test-seam.ts`, add:
-
-```typescript
-fireExtensionUIRequest: (method: string, params: unknown) => {
-  // Dispatch a synthetic extension_ui_request event through the PiRpcClient
-  // by directly calling the registered extension UI handler (bypasses the worker).
-  return (window.__pidroidTest as PidroidTestSeam)._extensionUIHandler?.(method, params)
-    ?? Promise.reject(new Error("No extensionUIHandler registered"));
-},
-lastExtensionUIResult: null as unknown,
-```
-
-And in `ExtensionUIHost.tsx`, after each `pop(result)` call, set `window.__pidroidTest?.lastExtensionUIResult = result` (guarded by `import.meta.env.PIDROID_TEST_SEAM`).
-
-- [ ] **Step 7: Run type check + unit tests**
+- [ ] **Step 1: Check that Phase 9 Task 2 has been merged**
 
 ```bash
-cd /home/gary/mydata/code/personal/pidroid && npm run build 2>&1 | tail -20 && npm test 2>&1 | tail -20
+grep -r "handleConfirm" /home/gary/mydata/code/personal/pidroid/src/ui/extension-ui-handlers.ts
 ```
 
-Expected: zero type errors, all tests pass.
+Expected: the function exists. If it does not, complete Phase 9 Task 2 before proceeding.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 2: Check that Phase 9 Task 4 has been merged**
 
 ```bash
-git add src/pi-rpc/types.ts src/ui/ExtensionUIHost.tsx src/test-seam.ts tests/e2e/extension-ui-confirm-notify.spec.ts
-git commit -m "feat(phase-10): add confirm + notify to ExtensionUIHost"
+grep -r "handleNotify" /home/gary/mydata/code/personal/pidroid/src/ui/extension-ui-handlers.ts
 ```
+
+Expected: the function exists. If it does not, complete Phase 9 Task 4 before proceeding.
+
+- [ ] **Step 3: Verify `confirm` and `notify` are handled in `ExtensionUIHost.tsx`**
+
+```bash
+grep -E '"confirm"|"notify"' /home/gary/mydata/code/personal/pidroid/src/ui/ExtensionUIHost.tsx
+```
+
+Expected: at least two lines, one for each case. If either is missing, complete the relevant Phase 9 task.
+
+- [ ] **Step 4: Run the full test suite to confirm the baseline is green**
+
+```bash
+cd /home/gary/mydata/code/personal/pidroid && npm test 2>&1 | tail -15
+```
+
+Expected: all tests pass.
+
+Proceed to Task 4 only when all three checks above pass.
 
 ---
 

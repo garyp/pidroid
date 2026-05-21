@@ -28,6 +28,11 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 | Phase 5: Extensions + slash commands + tree | ✅ Done | — |
 | Phase 6: Android polish (iOS deferred) | ⏳ Pending | — |
 | Phase 7: GitHub Actions CI + APK builds | ✅ Done (pending first GHA run) | — |
+| Phase 8a: ChatView Foundations | ⏳ Planned | — |
+| Phase 8b: MessageList + Message Renderers | ⏳ Planned | — |
+| Phase 8c: Editor Enhancements + Theme Switching | ⏳ Planned | — |
+| Phase 9: ExtensionUIHost Full Method Set | ⏳ Planned | — |
+| Phase 10: Default Extensions | ⏳ Planned | — |
 
 ---
 
@@ -336,6 +341,19 @@ Phase 1 (scaffold)
                  └─ Phase 4 (sessions + extensions) ← extension API needs security in place
                       └─ Phase 5 (full UI) ← some UI depends on extension events
                            └─ Phase 6 (iOS + polish)
+                 ├─ Phase 8a (ChatView foundations — theme tokens, Header, Footer, WorkingIndicator, WidgetSlot)
+                 │    ├─ Phase 8b (MessageList + message renderers)
+                 │    │    └─ Phase 8c (Editor enhancements + theme switching)
+                 │    └─ Phase 9 Tasks 2–4 (confirm/select/input/notify/open_url — independent of Phase 8)
+                 │         └─ Phase 9 Tasks 5–7 (setTitle/setWidget/setEditorText/etc. — depend on Phase 8a)
+                 │              └─ Phase 10 (default extensions — gates on Phase 9 Tasks 2+4 for confirm/notify)
 ```
+
+**Phases 8/9/10 plans** (created 2026-05-21):
+- Phase 8a: `2026-05-21-phase-8a-chatview-foundations.md` — 7 tasks (UX doc, theme tokens, Header, Footer, WorkingIndicator, WidgetSlot, E2E)
+- Phase 8b: `2026-05-21-phase-8b-message-renderers.md` — 10 tasks (ChatEntry union, all message renderer components, E2E)
+- Phase 8c: `2026-05-21-phase-8c-editor-and-journeys.md` — 7 tasks (!cmd prefix, @file, image paste, autocomplete, theme switching, E2E)
+- Phase 9: `2026-05-21-phase-9-extension-ui-host.md` — 10 tasks (all 13 remaining ExtensionUIHost methods)
+- Phase 10: `2026-05-21-phase-10-default-extensions.md` — 12 tasks (6 default extensions + approval ledger + E2E)
 
 **Investigating pi-coding-agent session compatibility (Phase 4 entry task):** When Phase 4 begins, the first task is to audit what pi-coding-agent's `createAgentSession` hits at runtime beyond what Operations interfaces cover (specifically: JSONL session file writes, `proper-lockfile` usage, settings persistence). The stub and Tauri bridge strategy must be confirmed before writing the Phase 4 plan. If `createAgentSession` is incompatible with browser+stubs in ways we can't bridge, the fallback is to keep using the bare `Agent` class for sessions (implementing session JSONL persistence ourselves over `fs_bridge`). This is the one known architectural risk that can't be resolved until Phase 4 begins.

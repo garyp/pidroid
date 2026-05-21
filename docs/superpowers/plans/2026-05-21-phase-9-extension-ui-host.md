@@ -8,7 +8,12 @@
 
 **Tech Stack:** React 19, TypeScript strict mode, Vite, Vitest (unit), Playwright (E2E), `@tauri-apps/api/core` (`invoke` for `open_url`), existing Pi RPC client/server plumbing.
 
-**Dependencies:** Phase 8 (ChatView rich UI — `Header`, `WidgetSlot`, `Footer`, `Editor`, `WorkingIndicator`) for Tasks 5–7. Tasks 2–4 (`confirm`, `select`, `input`, `notify`, `open_url`) are independent and can ship before Phase 8 lands. Tasks 5–7 must be written against Phase 8's component prop interfaces; do not start them until Phase 8's relevant components exist.
+**Dependencies:**
+- Tasks 2–4 (`confirm`, `select`, `input`, `notify`, `open_url`) are independent — no Phase 8 dependency.
+- Task 5 (`editor` overlay) is also independent — it creates a standalone full-screen overlay, not the Phase 8 `Editor`.
+- Task 6 (`setTitle`, `setWorkingMessage`, `setStatus`, `setFooter`) depends on **Phase 8a** (`Header`, `WorkingIndicator`, `Footer` prop interfaces).
+- Task 7 (`setWidget`, `setEditorText`, `setEditorComponent`) depends on **Phase 8a** (`WidgetSlot` prop interface) and **Phase 8c** (`EditorProps.editorText` / `EditorApi` from `onEditorReady`).
+- Tasks 6–7 may implement stubs that log a warning and resolve `{ ok: true, value: null }` until Phase 8 components land. Replace stubs with real wiring once Phase 8a/8c are complete.
 
 ---
 
@@ -245,7 +250,7 @@ When `timeoutMs` is provided:
 - A progress bar appears below the dialog content.
 - The bar drains from 100% → 0% linearly over `timeoutMs` milliseconds.
 - On reaching 0%, the method auto-resolves with the timeout result (see per-method spec above).
-- The bar uses `var(--accent)` colour at ≥ 30% remaining, `var(--warning)` at < 30%.
+- The bar uses `var(--accent)` colour at ≥ 30% remaining, `var(--warn)` at < 30%. (Token name is `--warn`, not `--warning` — see `docs/ux/phase-8-chatview-design.md` §3.)
 - If the user acts before timeout, the timer is cancelled.
 ```
 
@@ -443,7 +448,7 @@ export function ConfirmDialog({ params, onDecide }: Props) {
         {timeoutMs && (
           <div
             className="extension-ui-timeout-bar"
-            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warning)" : "var(--accent)" }}
+            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warn)" : "var(--accent)" }}
           />
         )}
         <div className="extension-ui-dialog-buttons">
@@ -780,7 +785,7 @@ export function SelectSheet({ params, onDecide }: Props) {
         {timeoutMs && (
           <div
             className="extension-ui-timeout-bar"
-            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warning)" : "var(--accent)" }}
+            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warn)" : "var(--accent)" }}
           />
         )}
         <ul role="listbox" className="select-sheet-options" aria-label={title ?? "Select an option"}>
@@ -1106,7 +1111,7 @@ export function InputSheet({ params, onDecide }: Props) {
         {timeoutMs && (
           <div
             className="extension-ui-timeout-bar"
-            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warning)" : "var(--accent)" }}
+            style={{ width: `${progress * 100}%`, background: progress < 0.3 ? "var(--warn)" : "var(--accent)" }}
           />
         )}
         {multiline ? (
