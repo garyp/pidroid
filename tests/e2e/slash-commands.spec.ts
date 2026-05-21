@@ -63,9 +63,9 @@ test.describe("slash command dropdown", () => {
     // Type "/" in the textarea to trigger the dropdown.
     await page.getByPlaceholder(/Type a message/).fill("/");
 
-    // Dropdown appears showing at least /bash, /help, /clear.
+    // Dropdown appears showing at least /bash, /help, /clear (plus any extension commands).
     await expect(page.locator(".slash-dropdown")).toBeVisible();
-    await expect(page.locator(".slash-dropdown-item")).toHaveCount(3);
+    expect(await page.locator(".slash-dropdown-item").count()).toBeGreaterThanOrEqual(3);
   });
 
   test("typing /b filters to /bash only", async ({ page }) => {

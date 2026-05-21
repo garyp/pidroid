@@ -21,7 +21,9 @@ test.describe("slash command execution", () => {
     // have resolved) by checking that the dropdown shows items when "/" is typed.
     const textarea = page.getByPlaceholder(/Type a message/);
     await textarea.fill("/");
-    await expect(page.locator(".slash-dropdown-item")).toHaveCount(3, { timeout: 5_000 });
+    await expect(async () => {
+      expect(await page.locator(".slash-dropdown-item").count()).toBeGreaterThanOrEqual(3);
+    }).toPass({ timeout: 5_000 });
 
     await textarea.fill("/help");
     await page.getByRole("button", { name: "Send" }).click();
