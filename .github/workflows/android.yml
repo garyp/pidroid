@@ -183,8 +183,19 @@ jobs:
           echo "--- Step 7: verify WebView >= 137 is active ---"
           ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package" || echo "")
           echo "$ACTIVE"
-          echo "$ACTIVE" | grep -qE "14[0-9]\." \
-            || { echo "ERROR: WebView 140+ not active (need Chromium 137+ for JSPI)"; exit 1; }
+          # Extract the leading numeric version component (e.g. "148" from "148.0.7778.120")
+          # and require it to be >= 137 (minimum for JSPI support). A regex like "14[0-9]\."
+          # would break when Chromium 150 ships; numeric comparison never needs updating.
+          WEBVIEW_VER=$(echo "$ACTIVE" | grep -oE '[0-9]+\.[0-9]' | head -1 | cut -d'.' -f1)
+          if [ -z "$WEBVIEW_VER" ]; then
+            echo "ERROR: could not parse WebView version from: $ACTIVE"
+            exit 1
+          fi
+          if [ "$WEBVIEW_VER" -lt 137 ]; then
+            echo "ERROR: WebView $WEBVIEW_VER < 137 (need Chromium 137+ for JSPI)"
+            exit 1
+          fi
+          echo "  WebView version $WEBVIEW_VER >= 137, OK"
 
           echo "=== Running bash smoke tests ==="
           npm run test:android:bash

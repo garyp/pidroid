@@ -11,68 +11,7 @@ permissions:
 jobs:
   test:
     name: fast suite gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: 'npm'
-
-      - name: Install npm deps
-        run: npm ci
-
-      - name: Install Tauri Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libsoup-3.0-dev \
-            librsvg2-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            build-essential \
-            pkg-config \
-            libssl-dev
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo target
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-
-      - name: Cache WASM bundle
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/resources/wasm
-          key: wasm-${{ hashFiles('src-tauri/resources/wasm/bundle.lock.json') }}
-
-      - name: Fetch WASM bundle
-        run: npm run wasm:fetch
-
-      - name: Typecheck
-        run: npx tsc --noEmit
-
-      - name: Unit tests
-        run: npx vitest run
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
-      - name: Playwright E2E
-        run: npm run test:e2e
-
-      - name: Rust check + tests
-        run: |
-          cargo check --manifest-path src-tauri/Cargo.toml
-          cargo test --manifest-path src-tauri/Cargo.toml
+    uses: ./.github/workflows/_fast-suite.yml
 
   build-apk:
     name: debug APK (64-bit, universal)
