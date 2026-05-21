@@ -194,16 +194,24 @@ function stopWebKitWebDriver(): void {
 // ── HTTP polling helper ───────────────────────────────────────────────────────
 
 /**
- * Poll `url` with a 1-second per-request timeout until it returns a 2xx
- * response, or until `timeoutMs` elapses. Replaces the busy-wait sleeps that
- * previously blocked the Node event loop while child processes started up.
+ * Poll `url` with a 1-second per-request timeout until ANY HTTP response is
+ * received (or until `timeoutMs` elapses). We accept any status (including
+ * 404) because we're verifying the SERVER is bound, not that a specific
+ * endpoint exists — WebKit's remote inspector and WebKitWebDriver expose
+ * different URL surfaces, and a 404 from either is sufficient proof the
+ * port is listening.
+ *
+ * Replaces the busy-wait sleeps that previously blocked the Node event loop
+ * while child processes started up.
  */
 async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(1_000) });
-      if (resp.ok) return;
+      // Any response (including 4xx/5xx) means the server is bound. Only a
+      // connection-level error (ECONNREFUSED / abort) means "not yet".
+      await fetch(url, { signal: AbortSignal.timeout(1_000) });
+      return;
     } catch {
       // Not ready yet — keep polling.
     }
@@ -260,16 +268,21 @@ export const config: WebdriverIO.Config = {
   // before WebKitWebDriver tries to connect to it.
   async onPrepare(): Promise<void> {
     startApp();
-    // Poll the WebKit inspector HTTP endpoint instead of busy-waiting.
-    // The inspector exposes http://127.0.0.1:<PORT>/json/version once the
-    // WebView is ready. Cap at 30 s (ample for a local debug build).
+    // Wait for the WebKit remote inspector to bind its port. WebKitGTK's
+    // inspector serves an HTML inspector frontend at the root — not Chrome's
+    // `/json/version` endpoint — so we just poll the root and accept any
+    // HTTP response as proof the server is listening. Cap at 30 s (ample
+    // for a local debug build).
     await waitForHttp(
-      `http://127.0.0.1:${WEBKIT_INSPECTOR_PORT}/json/version`,
+      `http://127.0.0.1:${WEBKIT_INSPECTOR_PORT}/`,
       30_000,
     );
 
     startWebKitWebDriver();
-    // Poll WebKitWebDriver's /status endpoint until it binds its port.
+    // WebKitWebDriver implements the W3C `/status` endpoint, which returns
+    // 200 once the driver is ready. waitForHttp also accepts 4xx, so even
+    // if /status is unimplemented in this WebKitWebDriver build a connection
+    // is sufficient.
     await waitForHttp(
       `http://127.0.0.1:${WEBKITWEBDRIVER_PORT}/status`,
       30_000,
