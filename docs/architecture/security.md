@@ -1,0 +1,127 @@
+# Security Architecture
+
+How PiDroid enforces its security model. The one-sentence summary: **the security boundary lives in Rust, not JS**. Read this before adding or modifying any Tauri command, capability, or permission-gating logic.
+
+**Related docs:** `docs/architecture/oauth-flow.md` (token storage, bearer injection), `docs/architecture/foreground-service.md` (IPC bridge security note).
+
+---
+
+## Threat Model in Brief
+
+PiDroid runs an AI agent with real filesystem write capabilities on a personal device. The threat surface has two parts:
+
+1. **Agent misbehaviour**: the agent (running in a Web Worker) could be manipulated by a malicious LLM response or extension into writing to sensitive paths, calling unexpected providers, or exfiltrating data.
+2. **Renderer compromise**: a vulnerability in a bundled extension or the React UI could attempt to reach the network directly, read arbitrary files, or escalate privileges.
+
+Both are addressed by placing enforcement in Rust, where the agent worker and UI renderer cannot bypass it.
+
+---
+
+## The Sandbox: `fs_bridge.rs`
+
+All file operations go through `fs_bridge.rs`. The sandbox root is `app.path().app_data_dir()` (on Android: `/data/data/app.pidroid/files/`).
+
+**Path validation** (`validated_path_impl`) runs in two passes:
+
+1. **Syntactic rejection**: any path component equal to `..` is rejected before any filesystem access. This catches obvious traversal attempts.
+2. **Canonicalize + bounds check**: the path is resolved to the deepest existing directory, canonicalized (symlinks resolved), the non-existing suffix re-appended, then the result is checked against the canonical sandbox root with `starts_with`. A second canonicalization is applied if the final path already exists, to catch symlink-in-leaf escapes. Both checks fail with a clear error.
+
+The bionic libc quirk (ENOTDIR on `canonicalize` for file-path final components) is handled by the walk-up-to-existing-directory approach.
+
+**Dangerous path classification** (`classify_dangerous`) maps paths to approval scopes:
+
+| Path pattern | Approval scope |
+|---|---|
+| `extensions/*.ts` | `write_extensions` |
+| `extensions/.approvals.json` | `write_approvals` |
+| `settings.json` | `write_settings` |
+| `.stronghold/**`, `.vault-salt` | `write_stronghold` |
+| `exports/**` | `write_export` |
+
+Write commands (`fs_write_file`, `fs_mkdir`, `fs_remove`) call `enforce_approval` before proceeding. Read commands have no approval requirement.
+
+---
+
+## Approval Policy: `approval_policy.rs`
+
+The approval system implements a token-based `request → grant → check` model.
+
+**Flow:**
+1. A write command detects a dangerous path and calls `store.check(scope)`.
+2. `check` looks for an existing session or once grant. If found, returns `Ok`.
+3. If not found, mints a 16-byte random token, inserts `(token → scope)` into `pending`, and returns `Err("NeedsApproval:token:action:target")`.
+4. The JS layer surfaces an approval dialog; the user grants or denies.
+5. On grant, `approval_grant(token, lifetime)` is called: the token is removed from `pending` and added to `granted_session` or `granted_once`.
+6. The original command is retried; `check` now finds the grant and returns `Ok`.
+
+**Lifetimes:**
+- `Once`: consumed on first match, then dropped.
+- `Session`: lives for the process lifetime.
+- `Project`: treated as `Session` in Phase 3a (no per-project persistence yet).
+
+**Prefix matching**: a grant for target `"extensions"` covers `"extensions/foo.ts"` and `"extensions/sub/dir/x"`. The `*` target covers all targets for a given action.
+
+**Auto-grants** (`auto_grant`) are pre-granted at startup without a token round-trip. `write_export / exports` is auto-granted in `lib.rs` so user-initiated session exports never trigger a dialog.
+
+The JS-level permission gate (`gateToolDef`, `src/lib/needs-approval.ts`) is UX only. It shows confirmation dialogs to the user but does not prevent a determined caller from bypassing it. The Rust `enforce_approval` check is what actually blocks the write.
+
+---
+
+## LLM Request Allowlist: `llm_request.rs`
+
+All LLM inference requests go through the `llm_request` Tauri command. JS cannot reach the network directly (`connect-src 'none'` CSP).
+
+`provider_hosts(provider)` maps a provider id to the set of allowed hostnames:
+
+| Provider | Allowed host |
+|---|---|
+| anthropic | api.anthropic.com |
+| openai | api.openai.com |
+| google | generativelanguage.googleapis.com |
+| mistral | api.mistral.ai |
+| groq | api.groq.com |
+| openrouter | openrouter.ai |
+| deepseek | api.deepseek.com |
+
+Before making any outbound request, `llm_request` resolves the active provider (`ActiveProvider` state, set via `llm_set_active_provider`) and checks the parsed host of the request URL against the allowlist. A mismatch is a hard error: `"host '{host}' not in allowlist for provider '{provider}'"`.
+
+`ActiveProvider` is set once on the main thread from `App.tsx` after credential migration. Workers cannot call `llm_set_active_provider` directly (they have no Tauri IPC for one-shot setup until the foreground service IPC bridge is in place).
+
+---
+
+## CSP: `connect-src 'none'`
+
+Tauri's CSP configuration for PiDroid sets `connect-src 'none'`. This means:
+- `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource` — all blocked from the renderer.
+- No direct network access from JS, regardless of what URL is requested.
+- All network-requiring operations (LLM requests, OAuth token exchange, resource loading) go through typed Tauri commands with Rust-side validation.
+
+This is a defence-in-depth measure: even if an extension or the UI is compromised, it cannot reach external servers directly.
+
+---
+
+## Stronghold: Credential Storage
+
+Credentials (API keys, OAuth tokens) are stored in `tauri-plugin-stronghold` — an encrypted snapshot file backed by IOTA Stronghold / Argon2.
+
+**Key derivation:** `argon2(password, salt)` where the salt is a 32-byte random value stored at `<app_data>/.vault-salt` (created on first run, mode `0600` on Unix). The salt path is resolved pre-builder in `lib.rs` because `app_data_dir()` is not available before `tauri::Builder`. On Android the path is hardcoded to `/data/data/app.pidroid/files/.vault-salt` (the `directories` crate returns `None` on Android).
+
+**Patch: concurrent-save-safe and debug work-factor reduction.** The vendored `tauri-plugin-stronghold` (`src-tauri/vendor/tauri-plugin-stronghold/`) differs from upstream in two ways:
+
+1. **Deadlock fix**: every Stronghold command that acquires the collection mutex or calls into iota_stronghold is offloaded to `tokio::task::spawn_blocking` so blocking lock acquisitions don't starve the Tokio worker-thread pool. The collection uses `Arc<Mutex<HashMap<PathBuf, Arc<Stronghold>>>>` so the mutex is held only for cheap `Arc` refcount bumps; expensive disk I/O (`save`) happens after the mutex is released.
+
+2. **Debug work-factor**: in `#[cfg(debug_assertions)]` builds, `iota_stronghold::engine::snapshot::try_set_encrypt_work_factor(1)` is called at plugin init. This reduces Argon2 from N=524288 (~1 s on fast hardware, ~30 s on an Android emulator) to N=2 (sub-millisecond). Release builds use the production default. This makes the debug vault trivially brute-forceable, which is acceptable because debug builds run only with test credentials.
+
+---
+
+## OAuth Token Endpoint Allowlist
+
+In addition to the LLM allowlist, `oauth_window.rs` maintains `ALLOWED_TOKEN_ENDPOINTS` — the set of URLs that `oauth_token_exchange` and `oauth_token_refresh` may POST to. Currently only `https://oauth2.googleapis.com/token`. The JS layer passes a `tokenUrl` string; if it is not in this list the command returns an error immediately, preventing a redirect to an attacker-controlled endpoint.
+
+---
+
+## The Invoke Key and Service WebView ACL
+
+The service WebView's `TauriIpcBridge` constructs `InvokeRequest` objects that include the per-launch Tauri invoke key (`SERVICE_INVOKE_KEY`). Tauri's invoke handler validates this key before dispatching any command. The key is injected into the service WebView only by PiDroid's own Kotlin code and is not exposed to arbitrary web pages.
+
+Service WebView commands dispatch through the `"main"` window's `on_message`, which means they use the same ACL as the main app WebView (capabilities/default.json). Commands not in the ACL are rejected by the invoke handler.
