@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { PiRpcEvent, SlashCommandInfo } from "../pi-rpc/types";
+import type { PiRpcEvent, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatMessage } from "./MessageList";
 import { Editor } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
+import { Header } from "./Header";
 
-export function ChatView({ client }: { client: PiRpcClient }) {
+interface ChatViewProps {
+  client: PiRpcClient;
+  /** Optional callback-registrar: Phase 9 wires extension setTitle calls through this. */
+  onSetTitle?: (cb: (title: string | undefined) => void) => void;
+}
+
+export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Hydrate from the cached name so the header reflects any rename that
@@ -18,6 +25,11 @@ export function ChatView({ client }: { client: PiRpcClient }) {
   const [isCompacting, setIsCompacting] = useState(false);
   // Full SlashCommandInfo is kept so the dispatch logic can read `source`.
   const [slashCommandInfos, setSlashCommandInfos] = useState<SlashCommandInfo[]>([]);
+  // Header state — title can be overridden by extensions (Phase 9 wires onSetTitle).
+  // model is not yet surfaced by a Pi RPC event; TODO: wire when available.
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | undefined>(undefined);
+  // TODO: wire model from a Pi RPC event when the server emits one (no model_changed event yet).
+  const model: string | undefined = undefined;
 
   /** Fetch the current slash command list from the worker and cache it. */
   const fetchCommands = useCallback(async () => {
@@ -39,7 +51,7 @@ export function ChatView({ client }: { client: PiRpcClient }) {
 
   useEffect(() => {
     return client.subscribe((event) => {
-      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting);
+      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel);
       // Refresh commands when the session changes — different sessions may have
       // different extension-contributed commands available.
       if (event.type === "session_switched") {
@@ -168,10 +180,11 @@ export function ChatView({ client }: { client: PiRpcClient }) {
 
   return (
     <div className="chat">
-      {/* Session header */}
-      <div className="chat-header" style={{ padding: "4px 8px", borderBottom: "1px solid var(--border)", fontSize: "0.85em", opacity: 0.8 }}>
-        {sessionName ?? "(untitled)"}
-      </div>
+      <Header
+        title={sessionName}
+        model={model}
+        thinkingLevel={thinkingLevel}
+      />
 
       {/* Compaction banner — non-blocking, hides on compaction_end */}
       {isCompacting && (
@@ -203,6 +216,7 @@ function handleEvent(
   setSessionName: React.Dispatch<React.SetStateAction<string | undefined>>,
   setQueueCount: React.Dispatch<React.SetStateAction<number>>,
   setIsCompacting: React.Dispatch<React.SetStateAction<boolean>>,
+  setThinkingLevel: React.Dispatch<React.SetStateAction<ThinkingLevel | undefined>>,
 ): void {
   switch (event.type) {
     case "agent_start":
@@ -252,6 +266,10 @@ function handleEvent(
       setSessionName(undefined);
       setQueueCount(0);
       setIsCompacting(false);
+      setThinkingLevel(undefined);
+      return;
+    case "thinking_level_changed":
+      setThinkingLevel(event.level);
       return;
     case "queue_update":
       setQueueCount(event.steering.length + event.followUp.length);

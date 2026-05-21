@@ -14,7 +14,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: "node",
-      include: ["tests/**/*.test.ts", "src/**/__tests__/**/*.test.ts"],
+      include: ["tests/**/*.test.ts", "tests/**/*.test.tsx", "src/**/__tests__/**/*.test.ts"],
       globals: false,
       pool: "forks",
       poolOptions: {
