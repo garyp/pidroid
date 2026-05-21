@@ -14,19 +14,19 @@ import { WidgetSlot, type Widget } from "./WidgetSlot";
 
 interface ChatViewProps {
   client: PiRpcClient;
-  /** Optional callback-registrar: Phase 9 wires extension setTitle calls through this. */
-  onSetTitle?: (cb: (title: string | undefined) => void) => void;
-  /** Optional callback-registrar: Phase 9 wires extension setFooter calls through this. */
-  onSetFooterEntries?: (cb: (entries: FooterEntry[]) => void) => void;
-  /** Optional callback-registrar: Phase 9 wires extension setWorkingMessage calls through this. */
-  onSetWorkingMessage?: (cb: (message: string | undefined) => void) => void;
-  /** Optional callback-registrar: Phase 9 wires extension setWidgetsAbove calls through this. */
+  /** Extension-overridden Header title (null = use session name). Wired by Phase 9 Task 6. */
+  extensionTitle?: string | null;
+  /** Extension-overridden WorkingIndicator message (null = use default "thinking…"). Wired by Phase 9 Task 6. */
+  extensionWorkingMessage?: string | null;
+  /** Extension-contributed Footer line-3 entries, keyed for stable ordering. Wired by Phase 9 Task 6. */
+  extensionFooterEntries?: Map<string, string>;
+  /** Optional callback-registrar: Phase 9 Task 7 wires extension setWidgetsAbove calls through this. */
   onSetWidgetsAbove?: (cb: (widgets: Widget[]) => void) => void;
-  /** Optional callback-registrar: Phase 9 wires extension setWidgetsBelow calls through this. */
+  /** Optional callback-registrar: Phase 9 Task 7 wires extension setWidgetsBelow calls through this. */
   onSetWidgetsBelow?: (cb: (widgets: Widget[]) => void) => void;
 }
 
-export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
+export function ChatView({ client, extensionTitle, extensionWorkingMessage, extensionFooterEntries, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Maps toolCallId → ChatEntry.id for tool_call entries once toolcall_end arrives.
@@ -55,14 +55,8 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
   // Footer state — session stats are polled after each agent turn and on mount.
   const [sessionStats, setSessionStats] = useState<SessionStats | undefined>(undefined);
-  // Extension-contributed footer entries (Phase 9 wires onSetFooterEntries).
-  // TODO: wire setFooterEntries when Phase 9 adds the onSetFooterEntries prop callback.
-  const [footerEntries, _setFooterEntries] = useState<FooterEntry[]>([]);
-  // Extension-overridable working message (Phase 9 wires onSetWorkingMessage).
-  // TODO: clear workingMessage on agent_end once Phase 9 wires the extension lifecycle.
-  const [workingMessage, _setWorkingMessage] = useState<string | undefined>(undefined);
-  // Extension-contributed widgets above and below the Editor (Phase 9 wires onSetWidgetsAbove/Below).
-  // TODO: wire setWidgetsAbove/setWidgetsBelow when Phase 9 adds the callback-registrar props.
+  // Extension-contributed widgets above and below the Editor (Phase 9 Task 7 wires these).
+  // TODO: wire setWidgetsAbove/setWidgetsBelow when Phase 9 Task 7 adds the callback-registrar props.
   const [widgetsAbove, _setWidgetsAbove] = useState<Widget[]>([]);
   const [widgetsBelow, _setWidgetsBelow] = useState<Widget[]>([]);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
@@ -410,10 +404,17 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
     }, 150);
   }, [client]);
 
+  // Derive footer entries from the extension Map — sorted by key for stable ordering.
+  const footerEntries: FooterEntry[] = extensionFooterEntries
+    ? [...extensionFooterEntries.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, text]) => ({ key, text }))
+    : [];
+
   return (
     <div className="chat">
       <Header
-        title={sessionName}
+        title={extensionTitle ?? sessionName}
         model={model}
         thinkingLevel={thinkingLevel}
       />
@@ -427,7 +428,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
       <MessageList entries={messages} onToggleThinking={toggleThinking} onToggleToolCall={toggleToolCall} />
 
-      <WorkingIndicator streaming={isStreaming} message={workingMessage} />
+      <WorkingIndicator streaming={isStreaming} message={extensionWorkingMessage ?? undefined} />
 
       {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
       {(isStreaming || queueCount > 0) && (

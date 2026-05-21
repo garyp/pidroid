@@ -9,6 +9,10 @@ import type {
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
+  SetFooterParams,
+  SetStatusParams,
+  SetTitleParams,
+  SetWorkingMessageParams,
 } from "../pi-rpc/types";
 import type { ApprovalSheetDecision } from "./ApprovalSheet";
 
@@ -154,4 +158,40 @@ export type EditorDecision =
 export function handleEditor(_params: EditorParams, decision: EditorDecision): UIResult {
   if (decision.type === "save") return { ok: true, value: { text: decision.text } };
   return { ok: false, error: "cancelled" };
+}
+
+/**
+ * Handle a `setTitle` request — fire-and-mutate.
+ * The actual DOM mutation happens in ExtensionUIHost via the onSetTitle callback
+ * it receives from App-level state. This function only signals success.
+ */
+export function handleSetTitle(_params: SetTitleParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setWorkingMessage` request — fire-and-mutate.
+ * The actual DOM mutation happens in ExtensionUIHost via the onSetWorkingMessage
+ * callback it receives from App-level state. This function only signals success.
+ */
+export function handleSetWorkingMessage(_params: SetWorkingMessageParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setStatus` request — fire-and-mutate.
+ * Adds/updates/removes a single Footer line-3 entry by stable key.
+ * The actual DOM mutation happens in ExtensionUIHost via the onSetStatus callback.
+ */
+export function handleSetStatus(_params: SetStatusParams): UIResult {
+  return { ok: true, value: null };
+}
+
+/**
+ * Handle a `setFooter` request — fire-and-mutate.
+ * Replaces ALL Footer line-3 entries at once.
+ * The actual DOM mutation happens in ExtensionUIHost via the onSetFooter callback.
+ */
+export function handleSetFooter(_params: SetFooterParams): UIResult {
+  return { ok: true, value: null };
 }

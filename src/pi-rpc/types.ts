@@ -444,3 +444,29 @@ export interface FooterEntry {
   key: string;
   text: string;
 }
+
+/** Params for `setTitle` — override the Header title, or null to reset to session name. */
+export interface SetTitleParams {
+  /** New title string, or null to reset to session name. */
+  title: string | null;
+}
+
+/** Params for `setWorkingMessage` — override the WorkingIndicator message, or null to restore default. */
+export interface SetWorkingMessageParams {
+  /** Custom working message, or null to restore the default "thinking…". */
+  message: string | null;
+}
+
+/** Params for `setStatus` — add/update/remove a single Footer line-3 entry by stable key. */
+export interface SetStatusParams {
+  /** Stable key identifying the status entry (used for updates and removal). */
+  key: string;
+  /** Display text, or null to remove the entry. */
+  text: string | null;
+}
+
+/** Params for `setFooter` — replace ALL Footer line-3 entries at once. */
+export interface SetFooterParams {
+  /** Replace the full set of extension footer entries. Empty array clears all. */
+  entries: Array<{ key: string; text: string }>;
+}

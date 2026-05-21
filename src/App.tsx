@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChatView } from "./ui/ChatView";
 import { CredentialFailureBanner } from "./ui/CredentialFailureBanner";
@@ -49,6 +49,28 @@ export function App() {
   const [tab, setTab] = useState<Tab>("chat");
   // Keep a ref to the service port so we can dispose it on cleanup.
   const servicePortRef = useRef<ServiceRpcPort | null>(null);
+
+  // ── Extension UI state (Phase 9 Task 6) ────────────────────────────────────
+  // Lifted here because ExtensionUIHost (which mutates) and ChatView (which
+  // reads) are both rendered at this level.
+  const [extensionTitle, setExtensionTitle] = useState<string | null>(null);
+  const [extensionWorkingMessage, setExtensionWorkingMessage] = useState<string | null>(null);
+  // Single Map for footer entries — both setStatus (per-key) and setFooter
+  // (replace-all) mutate this. Consolidated from the plan's two-slot model.
+  const [extensionFooterEntries, setExtensionFooterEntries] = useState<Map<string, string>>(new Map());
+
+  const onSetStatus = useCallback((key: string, text: string | null) => {
+    setExtensionFooterEntries((prev) => {
+      const next = new Map(prev);
+      if (text === null) next.delete(key);
+      else next.set(key, text);
+      return next;
+    });
+  }, []);
+
+  const onSetFooter = useCallback((entries: Array<{ key: string; text: string }>) => {
+    setExtensionFooterEntries(new Map(entries.map((e) => [e.key, e.text])));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -421,7 +443,12 @@ export function App() {
           </button>
         </nav>
         {tab === "chat" ? (
-          <ChatView client={client} />
+          <ChatView
+            client={client}
+            extensionTitle={extensionTitle}
+            extensionWorkingMessage={extensionWorkingMessage}
+            extensionFooterEntries={extensionFooterEntries}
+          />
         ) : tab === "sessions" ? (
           <SessionsView client={client} onSwitched={() => setTab("chat")} />
         ) : tab === "settings" ? (
@@ -429,7 +456,13 @@ export function App() {
         ) : (
           <DiagnosticsView client={client} />
         )}
-        <ExtensionUIHost client={client} />
+        <ExtensionUIHost
+          client={client}
+          onSetTitle={setExtensionTitle}
+          onSetWorkingMessage={setExtensionWorkingMessage}
+          onSetStatus={onSetStatus}
+          onSetFooter={onSetFooter}
+        />
       </div>
     </ThemeProvider>
   );

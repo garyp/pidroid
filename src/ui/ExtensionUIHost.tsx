@@ -10,6 +10,10 @@ import type {
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
+  SetFooterParams,
+  SetStatusParams,
+  SetTitleParams,
+  SetWorkingMessageParams,
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -26,6 +30,10 @@ import {
   handleOpenUrl,
   handlePlatformApproval,
   handleSelect,
+  handleSetFooter,
+  handleSetStatus,
+  handleSetTitle,
+  handleSetWorkingMessage,
   type ConfirmDecision,
   type EditorDecision,
   type InputDecision,
@@ -39,7 +47,19 @@ type Pending = {
   resolve: (value: UIResult) => void;
 };
 
-export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
+interface ExtensionUIHostProps {
+  client: PiRpcClient;
+  /** Called when an extension sets a custom Header title (null = reset to session name). */
+  onSetTitle: (title: string | null) => void;
+  /** Called when an extension sets a custom WorkingIndicator message (null = restore default). */
+  onSetWorkingMessage: (message: string | null) => void;
+  /** Called when an extension adds/updates/removes a single Footer line-3 entry by key. */
+  onSetStatus: (key: string, text: string | null) => void;
+  /** Called when an extension replaces ALL Footer line-3 entries at once. */
+  onSetFooter: (entries: Array<{ key: string; text: string }>) => void;
+}
+
+export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSetStatus, onSetFooter }: ExtensionUIHostProps) {
   const [queue, setQueue] = useState<Pending[]>([]);
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   // Track which fire-and-forget items (notify, open_url) have already been
@@ -169,6 +189,51 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
           />
         </>
       );
+    }
+    case "setTitle": {
+      const params = head.params as SetTitleParams;
+      // Fire-and-mutate: update parent state then resolve immediately.
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetTitle(params.title);
+          pop(handleSetTitle(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setWorkingMessage": {
+      const params = head.params as SetWorkingMessageParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetWorkingMessage(params.message);
+          pop(handleSetWorkingMessage(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setStatus": {
+      const params = head.params as SetStatusParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetStatus(params.key, params.text);
+          pop(handleSetStatus(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "setFooter": {
+      const params = head.params as SetFooterParams;
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(() => {
+          onSetFooter(params.entries);
+          pop(handleSetFooter(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
     }
     default:
       // Unknown method — reply with error so the agent isn't blocked.
