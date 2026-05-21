@@ -48,6 +48,7 @@ import {
 } from "./extension-ui-handlers";
 
 type Pending = {
+  uid: number;
   method: ExtensionUIMethod;
   params: unknown;
   resolve: (value: UIResult) => void;
@@ -72,6 +73,11 @@ interface ExtensionUIHostProps {
 export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSetStatus, onSetFooter, onSetWidget, onSetEditorText }: ExtensionUIHostProps) {
   const [queue, setQueue] = useState<Pending[]>([]);
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
+  // Monotonically increasing counter for assigning unique IDs to queued items.
+  // Used as React keys so blocking modals (ConfirmDialog, SelectSheet, etc.) are
+  // unmounted and remounted between consecutive queue items — preventing stale
+  // component state (e.g. `busy=true`) from carrying over to the next request.
+  const uidRef = useRef(0);
   // Track which fire-and-forget items (notify, open_url) have already been
   // dispatched so re-renders in React strict mode don't double-fire them.
   const dispatchedRef = useRef(new Set<Pending>());
@@ -80,7 +86,8 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
     client.setExtensionUIHandler(
       (method, params) =>
         new Promise((resolve) => {
-          setQueue((prev) => [...prev, { method, params, resolve }]);
+          const uid = ++uidRef.current;
+          setQueue((prev) => [...prev, { uid, method, params, resolve }]);
         }),
     );
     return () => client.setExtensionUIHandler(null);
@@ -107,6 +114,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
       const params = head.params as RequestPlatformApprovalParams;
       return (
         <ApprovalSheet
+          key={head.uid}
           title="Permission required"
           description={params.description}
           action={params.action}
@@ -119,6 +127,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
       const params = head.params as GateToolCallParams;
       return (
         <ApprovalSheet
+          key={head.uid}
           title="Approve tool call"
           description={params.description}
           action={params.tool}
@@ -132,6 +141,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
       const params = head.params as ConfirmParams;
       return (
         <ConfirmDialog
+          key={head.uid}
           params={params}
           onDecide={(decision: ConfirmDecision) => pop(handleConfirm(params, decision))}
         />
@@ -141,6 +151,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
       const params = head.params as SelectParams;
       return (
         <SelectSheet
+          key={head.uid}
           params={params}
           onDecide={(decision: SelectDecision) => pop(handleSelect(params, decision))}
         />
@@ -152,6 +163,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
         <>
           <ToastStack toasts={toasts} onDismiss={dismissToast} />
           <InputSheet
+            key={head.uid}
             params={params}
             onDecide={(decision: InputDecision) => pop(handleInput(params, decision))}
           />
@@ -194,6 +206,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
         <>
           <ToastStack toasts={toasts} onDismiss={dismissToast} />
           <EditorOverlay
+            key={head.uid}
             params={params}
             onDecide={(decision: EditorDecision) => pop(handleEditor(params, decision))}
           />

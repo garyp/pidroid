@@ -204,22 +204,25 @@ export function App() {
             // Extension UI test-seam helpers (Phase 9 Task 2).
             // Captured responses keyed by requestId; reset on each wiring.
             const _extUIResponses = new Map<string, unknown>();
+            // Install a single persistent interceptor that records ALL
+            // extension_ui_response events. Installing per-request breaks when
+            // multiple requests are queued — the restore-on-match pattern
+            // discards the outer interceptors for later request IDs.
+            {
+              const origSend = rpcClient.send.bind(rpcClient);
+              (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
+                const c = cmd as { type?: string; requestId?: string; result?: unknown };
+                if (c.type === "extension_ui_response" && c.requestId !== undefined) {
+                  _extUIResponses.set(c.requestId, c.result);
+                }
+                return origSend(cmd);
+              };
+            }
             window.__pidroidTest.fireExtensionUIRequest = (
               requestId: string,
               method: string,
               params: unknown,
             ) => {
-              // Intercept the next extension_ui_response for this requestId by
-              // monkey-patching client.send, then restore the original.
-              const origSend = rpcClient.send.bind(rpcClient);
-              (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
-                const c = cmd as { type?: string; requestId?: string; result?: unknown };
-                if (c.type === "extension_ui_response" && c.requestId === requestId) {
-                  _extUIResponses.set(requestId, c.result);
-                  (rpcClient as unknown as { send: typeof rpcClient.send }).send = origSend;
-                }
-                return origSend(cmd);
-              };
               rpcClient._dispatchEventForTesting({
                 type: "extension_ui_request",
                 requestId,
@@ -304,22 +307,25 @@ export function App() {
         // Extension UI test-seam helpers (Phase 9 Task 2).
         // Captured responses keyed by requestId; reset on each wiring.
         const _extUIResponses = new Map<string, unknown>();
+        // Install a single persistent interceptor that records ALL
+        // extension_ui_response events. Installing per-request breaks when
+        // multiple requests are queued — the restore-on-match pattern
+        // discards the outer interceptors for later request IDs.
+        {
+          const origSend = rpcClient.send.bind(rpcClient);
+          (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
+            const c = cmd as { type?: string; requestId?: string; result?: unknown };
+            if (c.type === "extension_ui_response" && c.requestId !== undefined) {
+              _extUIResponses.set(c.requestId, c.result);
+            }
+            return origSend(cmd);
+          };
+        }
         window.__pidroidTest.fireExtensionUIRequest = (
           requestId: string,
           method: string,
           params: unknown,
         ) => {
-          // Intercept the next extension_ui_response for this requestId by
-          // monkey-patching client.send, then restore the original.
-          const origSend = rpcClient.send.bind(rpcClient);
-          (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
-            const c = cmd as { type?: string; requestId?: string; result?: unknown };
-            if (c.type === "extension_ui_response" && c.requestId === requestId) {
-              _extUIResponses.set(requestId, c.result);
-              (rpcClient as unknown as { send: typeof rpcClient.send }).send = origSend;
-            }
-            return origSend(cmd);
-          };
           rpcClient._dispatchEventForTesting({
             type: "extension_ui_request",
             requestId,
