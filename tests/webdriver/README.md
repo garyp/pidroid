@@ -9,51 +9,54 @@ and no Tauri IPC layer is mocked.
 
 | Platform | Status | Native driver |
 |---|---|---|
-| Linux | Supported | `WebKitWebDriver` (webkit2gtk) |
-| Windows | Supported | Microsoft Edge Driver (msedgedriver) |
-| macOS | Not supported | tauri-driver 2.0.6 does not support macOS |
-| Android | Not supported | tauri-driver is desktop-only |
-
-For Android WebView tests use `npm run test:android` instead.
+| Linux | Supported | `WebKitWebDriver` (webkit2gtk), connect-to-target mode |
+| Windows | Supported | Microsoft Edge Driver (msedgedriver), connect-to-target mode |
+| macOS | Not supported | No Tauri/Wry inspector-server support on macOS |
+| Android | Not supported | Use `npm run test:android` instead |
 
 ## Prerequisites
 
-### 1. Install tauri-driver
+**Architecture:** The test suite uses the "connect-to-target" approach rather
+than `tauri-driver`. The Tauri app is launched with
+`WEBKIT_INSPECTOR_SERVER=<host>:<port>` and `TAURI_WEBVIEW_AUTOMATION=true`;
+then `WebKitWebDriver --target=<host>:<port>` connects to the existing
+inspector session. This approach is used because Tauri/Wry apps do not
+implement the `--automation` flag protocol that ChromeDriver/GeckoDriver
+expect, so `tauri-driver`'s "launch binary" path does not work.
+
+### Easiest: local container loop
 
 ```sh
-cargo install tauri-driver
-# Installed version: 2.0.6
+npm run test:webdriver:local
 ```
 
-Verify it is in PATH (or export TAURI_DRIVER_BIN to its full path):
+This uses Podman (or Docker) to spin up an Ubuntu 24.04 container that mirrors
+the CI environment exactly. No host-side WebKitWebDriver install needed. See
+the [Local loop](#local-loop-opensuse--any-non-ubuntu-host) section below for
+details.
 
-```sh
-~/.cargo/bin/tauri-driver --help
-```
+### Manual host setup (Ubuntu/Debian only)
 
-### 2. Install WebKitWebDriver (Linux only)
+On openSUSE (and other hosts where `webkit2gtk-driver` is not packaged), use
+the container loop above. On Debian/Ubuntu:
 
-On openSUSE, `webkit2gtk3-webdriver` is not packaged. Use the
-[local container loop](#local-loop-opensuse--any-non-ubuntu-host) instead.
-
-On Debian/Ubuntu:
+#### 1. Install WebKitWebDriver
 
 ```sh
 sudo apt-get install webkit2gtk-driver
 ```
 
-On Windows the Edge Driver is used automatically. No separate install needed.
+Verify it is in PATH:
 
-### 3. Build the Tauri desktop binary
+```sh
+WebKitWebDriver --version
+```
 
-The WebDriver tests require a compiled binary (not the Vite dev server).
+#### 2. Build the Tauri desktop binary
 
 ```sh
 # Debug build (fastest; recommended for local testing):
 cargo build --manifest-path src-tauri/Cargo.toml
-
-# Or a full Tauri debug bundle:
-npm run build && npx tauri build --debug
 ```
 
 The `wdio.conf.ts` looks for the binary at
@@ -63,14 +66,25 @@ The `wdio.conf.ts` looks for the binary at
 PIDROID_APP_BINARY=/path/to/binary npm run test:webdriver
 ```
 
-### 4. Run
+#### 3. Run
 
 ```sh
 npm run test:webdriver
 ```
 
-This script (`scripts/run-webdriver.sh`) starts `tauri-driver`, runs `wdio`,
-and tears down on exit — so you do not need to start tauri-driver manually.
+`scripts/run-webdriver.sh` launches the app with the inspector server env
+vars set, starts `WebKitWebDriver --target=...`, runs `wdio`, and tears down
+on exit — so you do not need to start WebKitWebDriver manually.
+
+---
+
+### Previous approach (no longer used): tauri-driver
+
+`tauri-driver` was used during initial project setup but was abandoned (commit
+`df09c6d`) because Tauri/Wry apps do not implement the WebDriver "launch via
+`--automation`" protocol. The current architecture (connect-to-target via
+`WebKitWebDriver --target`) is more reliable and matches CI exactly. Do not
+reinstall `tauri-driver`.
 
 ## What the tests cover
 
@@ -88,18 +102,17 @@ SSE stub). No API key is needed. `PIDROID_TEST_SEAM=1` exposes
 
 ## Why not Android?
 
-`tauri-driver` v2.0.6 is desktop-only. It wraps `WebKitWebDriver` on Linux and
-Edge Driver on Windows; the Android code path does not exist in the crate.
+The WebDriver tests target the desktop Tauri shell (Linux/Windows). The
+"connect-to-target" architecture relies on `WEBKIT_INSPECTOR_SERVER` (a
+WebKitGTK environment variable) which has no Android equivalent.
 
 The existing `tests/android/` suite uses a custom ADB + CDP harness that talks
 directly to the Android WebView's DevTools socket. That suite already covers:
 - Real Android WebView boot
-- Pi RPC round-trip through the real Tauri IPC proxy
+- Pi RPC round-trip through the real Tauri IPC layer
 - Bash tool execution
 
-If `tauri-driver` gains Android support in a future release, the
-`happy-path.spec.ts` tests should work with minimal changes (capability tweak
-only) because the UI is identical across platforms.
+For Android tests use `npm run test:android` instead.
 
 ## Local loop (openSUSE / any non-Ubuntu host)
 

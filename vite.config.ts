@@ -122,6 +122,28 @@ const copyAgentOnlyToAndroidAssets: Plugin = {
   },
 };
 
+// Warn at build time when VITE_GOOGLE_OAUTH_CLIENT_ID is unset.
+// OAuth sign-in will fail at runtime if this is missing, and the resulting
+// error is confusing without this early warning. Runs on `vite build` only
+// (not `vite dev` or vitest) and is suppressed in test mode so CI builds
+// without OAuth secrets don't fail the test runner.
+const warnMissingOAuthEnvVars: Plugin = {
+  name: "pidroid-warn-missing-oauth-env-vars",
+  apply: "build",
+  configResolved(config) {
+    // Skip during vitest runs (PIDROID_TEST_SEAM=1 or NODE_ENV=test).
+    if (process.env["NODE_ENV"] === "test" || PIDROID_TEST_SEAM) return;
+    const googleClientId = config.env["VITE_GOOGLE_OAUTH_CLIENT_ID"];
+    if (!googleClientId) {
+      console.warn(
+        "\n[pidroid] WARNING: VITE_GOOGLE_OAUTH_CLIENT_ID is not set.\n" +
+        "  Google OAuth sign-in will fail at runtime with a confusing error.\n" +
+        "  Set the variable in .env or CI secrets before distributing this build.\n",
+      );
+    }
+  },
+};
+
 const e2eLlmFetchSwap: Plugin = {
   name: "pidroid-e2e-llm-fetch-swap",
   enforce: "pre",
@@ -195,7 +217,7 @@ const plainAliases: AliasOptions = {
 };
 
 export default defineConfig({
-  plugins: [react(), e2eLlmFetchSwap, copyAgentOnlyToAndroidAssets],
+  plugins: [react(), e2eLlmFetchSwap, copyAgentOnlyToAndroidAssets, warnMissingOAuthEnvVars],
   clearScreen: false,
   // Use relative asset paths so agent-only.html works when served via
   // WebViewAssetLoader (https://appassets.androidplatform.net/).

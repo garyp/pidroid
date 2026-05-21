@@ -46,13 +46,20 @@ The emulator Vite dev server was already warm from the bash smoke test run immed
 
 **Second optimization: defer OPFS prune sweep** — moved from blocking the `init()` critical path to `queueMicrotask()`, so it runs after worker_ready is emitted.
 
+### Measurement caveat: worker-internal clock vs. user-observable cold-launch time
+
+The `workerReady` timing below is from `worker.totalMs` — the worker's **internal** clock (elapsed since the worker's own time origin). It does **not** include page load, worker construction, or the Pi RPC `session_switched` handshake overhead visible to the user.
+
+The page-level `performance.now()` at `session_switched` (user-observable cold launch → ready) adds approximately **100–150 ms** on top of the worker-internal total. This means the true user-observable value is approximately **~2965–3015 ms** — right at the 3000 ms boundary, not comfortably inside it.
+
 ### Post-optimization measurements (from logcat, 2 cold boots):
 
-| Metric | Measured | Target | Status |
-|---|---|---|---|
-| Cold launch → workerReady | ~2865 ms (avg of 2879, 2851) | < 3000 ms | **PASS** |
-| bash `echo hello` end-to-end | 55 ms | < 300 ms | PASS |
-| bash `echo hello` exit code | 0 | 0 | PASS |
+| Metric | Measured | Target | Status | Note |
+|---|---|---|---|---|
+| Cold launch → workerReady (worker clock) | ~2865 ms (avg of 2879, 2851) | < 3000 ms | **PASS** | Worker-internal clock only — see caveat above |
+| Cold launch → workerReady (user-observable, estimated) | ~2965–3015 ms | < 3000 ms | **BORDERLINE** | Adds ~100–150 ms page-load + RPC handshake overhead |
+| bash `echo hello` end-to-end | 55 ms | < 300 ms | PASS | |
+| bash `echo hello` exit code | 0 | 0 | PASS | |
 
 ### Worker boot breakdown (post-optimization):
 
@@ -109,4 +116,3 @@ The spec timeout was raised from 30 s to 90 s on 2026-05-20 because the headless
 3. **WASM compile** — exits immediately with `degraded=true` if WebKit lacks JSPI; not a bottleneck.
 
 **Action required**: measure the actual container boot time using `dumpPerfTimings()` (added to `happy-path.spec.ts`) and update this doc. If the measured time is well under 90 s, tighten the timeout. If Argon2 is the dominant cost, evaluate whether the KDF parameters can be reduced for debug/test builds.
-- Post-optimization workerReady of ~2865 ms is from `worker.totalMs` (worker-internal clock), not the full page-level `performance.now()` at `session_switched`. The page-level workerReady includes ~100–150 ms overhead for page load, worker creation, and RPC handshake on top of the worker-internal total.

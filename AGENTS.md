@@ -47,7 +47,7 @@ The shadow tree currently contains:
 
 After `tauri android init` regenerates `gen/android/` from scratch, run `npm run android:sync-sources` (or trigger any `pre-android:*` hook) to restore the custom files before building.
 
-Why not a Tauri plugin: Tauri's codegen stamps `TauriActivity`, `WryActivity`, and `Rust` into the app module under `package app.pidroid`. A library module (plugin) that referenced `TauriActivity` would depend on the app module, and the app module already depends on the plugin — a circular Gradle dependency. This is a structural constraint of Tauri's Android codegen. The shadow-dir pattern avoids this cleanly: all custom files compile as part of the app module alongside the generated sources.
+Why not a Tauri plugin: Tauri's codegen stamps `TauriActivity`, `WryActivity`, and `Rust` into the app module under `package app.pidroid` — the generated file lives at `src-tauri/gen/android/app/src/main/java/app/pidroid/generated/TauriActivity.kt`. A library module (plugin) that referenced `TauriActivity` would depend on the app module, and the app module already depends on the plugin — a circular Gradle dependency. This is a structural constraint of Tauri's Android codegen. The shadow-dir pattern avoids this cleanly: all custom files compile as part of the app module alongside the generated sources. This constraint was confirmed empirically: a partial migration to a plugin module (commit `eca79e5`) broke the build and was reverted in `83d5833`.
 
 Do NOT edit anything under `src-tauri/gen/` directly — those are either auto-generated or overwritten by the sync script.
 

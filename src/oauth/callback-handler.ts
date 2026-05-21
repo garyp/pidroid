@@ -4,7 +4,7 @@
  *
  * This module is deliberately provider-agnostic. The provider is identified
  * by the `state` parameter in the callback URI (the in-flight state map in
- * `google.ts` maps state tokens to provider IDs). This allows the same
+ * `flow.ts` maps state tokens to provider IDs). This allows the same
  * callback handler to serve all providers registered in the registry.
  *
  * Called by App.tsx's deep-link handler for `pidroid://oauth-callback*` URIs.
@@ -14,7 +14,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCredential, removeCredential, setCredential } from "../lib/auth";
-import { consumeInFlightState } from "./google";
+import { consumeInFlightState } from "./flow";
 import { getProviderConfig, resolveClientId } from "./registry";
 import { credentialKeysForProvider } from "./types";
 

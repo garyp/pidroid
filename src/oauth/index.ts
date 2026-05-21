@@ -17,7 +17,8 @@
  */
 
 // Generic API
-export { buildAuthorizeUrl, buildGoogleAuthorizeUrl, cancelInFlightOAuth, hasInFlightOAuth } from "./google";
+export { buildAuthorizeUrl, buildGoogleAuthorizeUrl } from "./google";
+export { cancelInFlightOAuth, cancelInFlightOAuthFor, hasInFlightOAuth, hasInFlightOAuthFor } from "./flow";
 export {
   getGoogleSignInState,
   getOAuthSignInState,

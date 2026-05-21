@@ -192,8 +192,8 @@ IPC bridge via `TauriIpcBridge` JavascriptInterface routing service WebView call
 **5d. Reconnection logic / UI wiring.** ✅ SHIPPED (`a84dcef`)
 `service_lifecycle.rs` adds `get_agent_service_status` / `start` / `stop_agent_service` / `agent_send` / `agent_recv` Tauri commands. `service-transport.ts` provides `ServiceRpcPortImpl` wrapping those commands for `PiRpcClient`. `App.tsx` service-mode boot: query status → start if needed → poll `agent_ready` → attach `ServiceRpcPort`. Desktop falls back to in-process Worker path (no regression).
 
-**5e. Notification UX.** ⏳ IN FLIGHT (not yet shipped)
-The persistent notification should allow the user to tap to bring the app to the foreground. Pending.
+**5e. Notification UX.** ✅ SHIPPED (`91fe793`)
+The persistent notification taps bring the app to the foreground.
 
 ### Test
 
@@ -201,7 +201,7 @@ Smoke test: start a long-running bash command, background the app for 2 minutes,
 
 ### Commit
 
-Multiple per subtask as listed above. Final subtask still pending (5e).
+Multiple per subtask as listed above. All subtasks complete (5e shipped in `91fe793`).
 
 ---
 

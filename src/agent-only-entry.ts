@@ -25,21 +25,29 @@
 // Tauri commands via our __TAURI_INTERNALS__ — exactly the same pattern that
 // App.tsx uses for the main app WebView.
 //
-// ## 5c IPC bridge flow (Tauri commands for the agent worker)
+// ## 5c-direct IPC bridge flow (Tauri commands for the agent worker)
+//
+// This is the direct-dispatch path (shipped in 5c-direct, commit a84dcef).
+// The earlier proxy path that routed through the main Activity WebView's JS
+// context has been removed — it required the main Activity to be alive and
+// died under memory pressure.
 //
 //   agent worker
 //     → postMessage (worker-tauri-proxy)
 //       → this page (message listener / attachWorkerTauriHost)
-//         → window.__TAURI_INTERNALS__.invoke()  [our stub]
+//         → window.__TAURI_INTERNALS__.invoke()  [our stub, service-tauri-internals.ts]
 //           → window.__tauriBridge.invoke(callId, cmd, argsJson)  [Kotlin JavascriptInterface]
-//             → Rust.ipc("0", "http://tauri.localhost/", messageJson)  [main WebView handler]
-//               → Tauri command handler  [plugin:stronghold|*, fs_*, read_resource, …]
-//                 → window.__pidroidServiceIpcBridge.onResult(callId, ok, json)  [main WebView JS → Kotlin]
-//                   → AgentService.onServiceIpcResult()  [Kotlin]
-//                     → window.__tauriServiceCallback(callId, ok, json)  [service WebView evaluateJavascript]
+//             → serviceInvoke(callId, cmd, argsJson)  [JNI → service_ipc.rs]
+//               → Tauri invoke_handler dispatch  [plugin:stronghold|*, fs_*, read_resource, …]
+//                 → AgentService.onDirectIpcResult(callId, ok, json)  [static JVM callback]
+//                   → MainWebViewHolder.onServiceIpcResult()  [routes to service WebView]
+//                     → window.__tauriServiceCallback(callId, ok, json)  [evaluateJavascript]
 //                       → our __TAURI_INTERNALS__.invoke() Promise resolves / rejects
 //                         → worker-tauri-host relays result back to worker
 //                           → worker-tauri-proxy resolves the pending invoke
+//
+// Requires only SERVICE_APP_HANDLE + JVM_STORE (both process-lifetime) —
+// survives main Activity destruction under memory pressure.
 //
 // ## 5d Pi RPC relay flow (UI ↔ agent worker over Tauri IPC)
 //

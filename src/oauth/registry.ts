@@ -32,6 +32,12 @@ const googleProvider: OAuthProviderConfig = {
   ],
   clientIdEnvVar: "VITE_GOOGLE_OAUTH_CLIENT_ID",
   redirectUri: OAUTH_REDIRECT_URI,
+  extraAuthorizeParams: {
+    // Ask the IdP to always show the account chooser so switching accounts works.
+    prompt: "select_account",
+    // Request offline access so we get a refresh_token.
+    access_type: "offline",
+  },
   async fetchIdentity(accessToken) {
     // Decode the id_token if it was stored by the callback handler.
     // During the initial code exchange the callback handler calls fetchIdentity

@@ -27,6 +27,22 @@ import type { OAuthTokenSet } from "./types";
 const REFRESH_BUFFER_MS = 60_000;
 
 /**
+ * In-flight refresh Promises keyed by provider id.
+ *
+ * Serializes concurrent `ensureFreshToken` calls for the same provider so that
+ * at most one token-refresh request is in flight at a time. Without this, two
+ * simultaneous LLM requests whose tokens fall within the refresh buffer would
+ * both call the token endpoint; on rotation providers (e.g. Google) the first
+ * response invalidates the refresh token consumed by the second, so the second
+ * call stores a revoked refresh token in Stronghold.
+ *
+ * Cleanup: the entry is deleted when the Promise settles (success or failure),
+ * so a subsequent call always starts a fresh attempt after the previous one
+ * completes.
+ */
+const inFlightRefreshes = new Map<string, Promise<string>>();
+
+/**
  * Error thrown when an OAuth refresh attempt fails with a 4xx response,
  * indicating the refresh token has been revoked or has expired.
  *
@@ -95,7 +111,21 @@ export async function ensureFreshToken(providerId: string): Promise<string> {
     );
   }
 
-  return performRefresh(providerId, tokenSet.refreshToken);
+  // De-duplicate concurrent refresh calls for the same provider.
+  // If another call is already refreshing this provider's token, await that
+  // Promise instead of firing a second request. On rotation providers (e.g.
+  // Google), a second concurrent refresh would consume the new refresh token
+  // issued by the first call, leaving Stronghold with a revoked token.
+  const existing = inFlightRefreshes.get(providerId);
+  if (existing) {
+    return existing;
+  }
+
+  const refreshPromise = performRefresh(providerId, tokenSet.refreshToken).finally(() => {
+    inFlightRefreshes.delete(providerId);
+  });
+  inFlightRefreshes.set(providerId, refreshPromise);
+  return refreshPromise;
 }
 
 /**

@@ -252,6 +252,43 @@ describe("ensureFreshToken", () => {
       expect((err as OAuthRefreshError).providerId).toBe("google");
     }
   });
+
+  it("two concurrent ensureFreshToken calls share a single in-flight refresh", async () => {
+    // Both calls see a token inside the refresh buffer, so both would want to
+    // refresh. Only one Tauri invoke should fire; the second must await the
+    // same Promise and receive the same access token.
+    const expiresAt = Date.now() - 100; // already expired
+    seedTokens({ accessToken: "stale", refreshToken: "rt-shared", expiresAt });
+
+    // Resolve the invoke manually to control interleaving.
+    let resolveRefresh!: (value: unknown) => void;
+    const refreshPending = new Promise((res) => { resolveRefresh = res; });
+    (invoke as Mock).mockReturnValueOnce(refreshPending);
+
+    // Start both calls concurrently — neither has awaited yet.
+    const call1 = ensureFreshToken("google");
+    const call2 = ensureFreshToken("google");
+
+    // Resolve the single underlying refresh.
+    resolveRefresh({
+      access_token: "rotated-token",
+      refresh_token: "rt-v2",
+      expires_in: 3600,
+      token_type: "Bearer",
+    });
+
+    const [result1, result2] = await Promise.all([call1, call2]);
+
+    // Both callers get the refreshed token.
+    expect(result1).toBe("rotated-token");
+    expect(result2).toBe("rotated-token");
+
+    // Exactly one Tauri invoke was made — no duplicate refresh request.
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // The rotated refresh token was persisted.
+    expect(store[GOOGLE_KEYS.refreshToken]).toBe("rt-v2");
+  });
 });
 
 describe("clearOAuthCredentials", () => {

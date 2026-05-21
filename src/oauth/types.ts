@@ -44,6 +44,17 @@ export interface OAuthProviderConfig {
   /** Redirect URI registered with the IdP. Always `pidroid://oauth-callback`. */
   readonly redirectUri: string;
   /**
+   * Optional extra query parameters to append to the authorization URL.
+   *
+   * Use for provider-specific parameters that are not part of the standard
+   * OAuth 2.0 Authorization Code + PKCE flow. For example, Google requires
+   * `prompt: "select_account"` and `access_type: "offline"`.
+   *
+   * These are merged into the URLSearchParams after the standard params, so
+   * they can also override standard defaults if needed.
+   */
+  readonly extraAuthorizeParams?: Record<string, string>;
+  /**
    * Optional: fetch the user's identity (email / display name) using the
    * access token after a successful code exchange. Returns `{ email, displayName }`.
    * If omitted, identity fields are left null in storage.
