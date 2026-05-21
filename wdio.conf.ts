@@ -36,6 +36,7 @@
 // key is needed and responses are fast canned SSE replies.
 
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
 
@@ -204,6 +205,31 @@ function stopWebKitWebDriver(): void {
  * Replaces the busy-wait sleeps that previously blocked the Node event loop
  * while child processes started up.
  */
+/**
+ * Poll a TCP port on 127.0.0.1 until something accepts a connection, or
+ * until `timeoutMs` elapses. Used for protocols that aren't HTTP-compliant
+ * (e.g. WebKit's remote inspector, which is WebSocket-only and reject plain
+ * HTTP requests at the connection level).
+ */
+async function waitForTcp(port: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ok = await new Promise<boolean>((resolveProbe) => {
+      const sock = connect({ host: "127.0.0.1", port });
+      const done = (v: boolean): void => {
+        sock.destroy();
+        resolveProbe(v);
+      };
+      sock.once("connect", () => done(true));
+      sock.once("error", () => done(false));
+      sock.setTimeout(1_000, () => done(false));
+    });
+    if (ok) return;
+    await new Promise<void>((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for TCP 127.0.0.1:${port}`);
+}
+
 async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -268,21 +294,22 @@ export const config: WebdriverIO.Config = {
   // before WebKitWebDriver tries to connect to it.
   async onPrepare(): Promise<void> {
     startApp();
-    // Wait for the WebKit remote inspector to bind its port. WebKitGTK's
-    // inspector serves an HTML inspector frontend at the root — not Chrome's
-    // `/json/version` endpoint — so we just poll the root and accept any
-    // HTTP response as proof the server is listening. Cap at 30 s (ample
-    // for a local debug build).
-    await waitForHttp(
-      `http://127.0.0.1:${WEBKIT_INSPECTOR_PORT}/`,
-      30_000,
-    );
+    // Wait for the WebKit remote inspector to bind. We use a TCP-level
+    // probe instead of HTTP because WebKitGTK's remote inspector serves
+    // WebSocket-only on the inspector port and rejects plain HTTP GETs at
+    // the connection level (no upgrade header → connection-reset). Earlier
+    // attempts at HTTP polling either looked for a non-existent Chromium
+    // /json/version endpoint or accepted any HTTP response, both of which
+    // timed out because there's never an HTTP response at all.
+    //
+    // TCP-connect probe is the most reliable signal that the port is bound.
+    await waitForTcp(WEBKIT_INSPECTOR_PORT, 30_000);
 
     startWebKitWebDriver();
-    // WebKitWebDriver implements the W3C `/status` endpoint, which returns
-    // 200 once the driver is ready. waitForHttp also accepts 4xx, so even
-    // if /status is unimplemented in this WebKitWebDriver build a connection
-    // is sufficient.
+    // WebKitWebDriver implements the W3C `/status` endpoint and IS HTTP-
+    // compliant, so HTTP polling works here. waitForHttp accepts 4xx too,
+    // so any response (including 404 if /status is unimplemented) means
+    // the server is up.
     await waitForHttp(
       `http://127.0.0.1:${WEBKITWEBDRIVER_PORT}/status`,
       30_000,
