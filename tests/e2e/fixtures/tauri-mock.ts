@@ -152,10 +152,13 @@ export const tauriMockInitScript = `
         fsFiles.delete(args.path);
         return null;
       case "fs_mkdir":
+        return null;
       case "fs_stat":
+        throw new Error("[tauri-mock] fs_stat is not stubbed — add a mock or use a different path");
       case "fs_readdir":
+        throw new Error("[tauri-mock] fs_readdir is not stubbed — add a mock or use a different path");
       case "fs_realpath":
-        return cmd === "fs_readdir" ? [] : null;
+        return null;
       case "fs_copy_in":
         // Used by export_session_jsonl — accept and record the path.
         fsFiles.set(args.path, args.contentBase64 ?? "");

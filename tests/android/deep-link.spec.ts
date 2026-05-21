@@ -21,9 +21,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import {
+  adbBin,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -37,17 +36,6 @@ import {
 } from "./helpers/emulator";
 
 const exec = promisify(execFile);
-
-function adbBin(): string {
-  const fromEnv = process.env.ADB;
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const fromSdk = resolve(
-    process.env.ANDROID_HOME ?? `${process.env.HOME}/Android/Sdk`,
-    "platform-tools/adb",
-  );
-  if (existsSync(fromSdk)) return fromSdk;
-  return "adb";
-}
 
 const adbPath = adbBin();
 async function adb(...args: string[]): Promise<string> {

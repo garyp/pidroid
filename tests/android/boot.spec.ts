@@ -61,7 +61,11 @@ describe("android boot", () => {
       cdpPort,
       async (p) => {
         const list = await listCdpTargets(p);
-        const hasPage = list.some((t) => t.type === "page" && t.url.includes("tauri.localhost"));
+        const hasPage = list.some(
+          (t) =>
+            t.type === "page" &&
+            (t.url.includes("tauri.localhost") || t.url.includes("localhost:1420")),
+        );
         const hasWorker = list.some((t) => t.type === "worker");
         return hasPage && hasWorker ? list : undefined;
       },

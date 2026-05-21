@@ -15,22 +15,11 @@
 
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { adbBin } from "./helpers/emulator";
 
 const exec = promisify(execFile);
 
 const PORT = 1420;
-
-function adbBin(): string {
-  const fromEnv = process.env.ADB;
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const fromSdk = resolve(
-    process.env.ANDROID_HOME ?? `${process.env.HOME}/Android/Sdk`,
-    "platform-tools/adb",
-  );
-  return existsSync(fromSdk) ? fromSdk : "adb";
-}
 
 let viteProc: ReturnType<typeof spawn> | undefined;
 

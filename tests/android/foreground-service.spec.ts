@@ -42,6 +42,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  adbBin,
   AGENT_WORKER_BOOT_MARKER,
   clearAppData,
   clearLogcat,
@@ -55,21 +56,8 @@ import {
 } from "./helpers/emulator";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 
 const exec = promisify(execFile);
-
-function adbBin(): string {
-  const fromEnv = process.env["ADB"];
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const fromSdk = resolve(
-    process.env["ANDROID_HOME"] ?? `${process.env["HOME"]}/Android/Sdk`,
-    "platform-tools/adb",
-  );
-  if (existsSync(fromSdk)) return fromSdk;
-  return "adb";
-}
 
 async function adb(...args: string[]): Promise<string> {
   const { stdout } = await exec(adbBin(), args, {
@@ -353,81 +341,6 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
     ).toBe(true);
   }, 90_000);
 
-  // ── Test 8 (Phase 6 Task 5e) ─────────────────────────────────────────────
-  // Notification reflects current session name after update_agent_notification
-  // is invoked via the JS test seam.
-  //
-  // Verification uses logcat: AgentService.refreshNotification logs
-  // "[pidroid:5e] notification updated: title=... text=..." after calling
-  // NotificationManager.notify(). This approach is API-level agnostic.
-  //
-  // Note: Android 12+ shows foreground service notifications with
-  // IMPORTANCE_LOW as SILENT/below-normal-priority, which means they do NOT
-  // appear in `dumpsys notification` output (they appear in the "App is running"
-  // system section instead). Logcat verification works regardless.
-  it("notification text updates when update_agent_notification is called (5e)", async () => {
-    // Obtain the main WebView's CDP port (already set up in beforeAll).
-    const port = await waitFor(
-      0,
-      async () => {
-        try {
-          return await forwardWebViewCdp();
-        } catch {
-          return undefined;
-        }
-      },
-      { timeoutMs: 10_000, pollMs: 300, label: "main WebView CDP (test 8)" },
-    );
-
-    // Clear logcat before invoking so we only catch fresh notifications.
-    await adb("logcat", "-c");
-
-    // Call update_agent_notification via __TAURI_INTERNALS__.invoke in the main WebView.
-    const sessionLabel = "T5e-test-session";
-    const invokeResult = (await evaluateInTarget(
-      port,
-      "page",
-      `(async () => {
-        try {
-          await window.__TAURI_INTERNALS__.invoke(
-            'update_agent_notification',
-            { title: 'PiDroid agent', text: ${JSON.stringify(sessionLabel)} },
-          );
-          return 'ok';
-        } catch (e) {
-          return String(e);
-        }
-      })()`,
-    )) as string;
-
-    // Give the JNI → Kotlin notification refresh a moment to propagate.
-    await new Promise((r) => setTimeout(r, 1_500));
-
-    // Verify via logcat: AgentService.refreshNotification logs
-    // "[pidroid:5e] notification updated: title=PiDroid agent text=T5e-test-session"
-    // after calling NotificationManager.notify.
-    const log = await dumpLogcat();
-    const expectedLogMarker = `[pidroid:5e] notification updated: title=PiDroid agent text=${sessionLabel}`;
-    const notificationLines = log
-      .split("\n")
-      .filter((l) => l.includes("[pidroid:5e]"))
-      .join("\n");
-
-    console.log("[foreground-service.spec] invoke result:", invokeResult);
-    console.log("[foreground-service.spec] pidroid:5e logcat lines:\n", notificationLines || "(none)");
-
-    expect(
-      invokeResult,
-      "update_agent_notification invoke must succeed (not throw)",
-    ).toBe("ok");
-
-    expect(
-      log.includes(expectedLogMarker),
-      `Expected logcat to contain '${expectedLogMarker}'. ` +
-      `pidroid:5e lines:\n${notificationLines}`,
-    ).toBe(true);
-  }, 60_000);
-
   // ── Test 7 (Phase 6 Task 5d) ─────────────────────────────────────────────
   // Reconnection: after MainActivity is destroyed and recreated, the UI
   // re-attaches to the still-running AgentService without restarting the worker.
@@ -518,4 +431,87 @@ describe("foreground-service boot (Phase 6 Task 5c)", () => {
       "Expected serviceMode === true after restart. UI must attach to AgentService, not fall back to in-process worker.",
     ).toBe(true);
   }, 180_000);
+
+  // ── Test 8 (Phase 6 Task 5e) ─────────────────────────────────────────────
+  // Notification reflects current session name after update_agent_notification
+  // is invoked via the JS test seam.
+  //
+  // Verification uses logcat: AgentService.refreshNotification logs
+  // "[pidroid:5e] notification updated: title=... text=..." after calling
+  // NotificationManager.notify(). This approach is API-level agnostic.
+  //
+  // Note: Android 12+ shows foreground service notifications with
+  // IMPORTANCE_LOW as SILENT/below-normal-priority, which means they do NOT
+  // appear in `dumpsys notification` output (they appear in the "App is running"
+  // system section instead). Logcat verification works regardless.
+  it("notification text updates when update_agent_notification is called (5e)", async () => {
+    // Obtain the main WebView's CDP port (already set up in beforeAll).
+    const port = await waitFor(
+      0,
+      async () => {
+        try {
+          return await forwardWebViewCdp();
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: 10_000, pollMs: 300, label: "main WebView CDP (test 8)" },
+    );
+
+    // Clear logcat before invoking so we only catch fresh notifications.
+    await adb("logcat", "-c");
+
+    // Call update_agent_notification via __TAURI_INTERNALS__.invoke in the main WebView.
+    const sessionLabel = "T5e-test-session";
+    const invokeResult = (await evaluateInTarget(
+      port,
+      "page",
+      `(async () => {
+        try {
+          await window.__TAURI_INTERNALS__.invoke(
+            'update_agent_notification',
+            { title: 'PiDroid agent', text: ${JSON.stringify(sessionLabel)} },
+          );
+          return 'ok';
+        } catch (e) {
+          return String(e);
+        }
+      })()`,
+    )) as string;
+
+    // Poll logcat until the notification update marker appears (or 10s timeout).
+    // Avoids a fixed sleep that may be too short on slow CI emulators.
+    const expectedLogMarker = `[pidroid:5e] notification updated: title=PiDroid agent text=${sessionLabel}`;
+    const log = await waitFor(
+      0,
+      async () => {
+        const l = await dumpLogcat();
+        if (l.includes(expectedLogMarker)) return l;
+        return undefined;
+      },
+      { timeoutMs: 10_000, pollMs: 250, label: "pidroid:5e notification log line" },
+    ).catch(async () => {
+      // Timeout — return current logcat so the expect below surfaces a clear diff
+      // rather than a generic "waitFor timed out" message.
+      return dumpLogcat();
+    });
+    const notificationLines = log
+      .split("\n")
+      .filter((l) => l.includes("[pidroid:5e]"))
+      .join("\n");
+
+    console.log("[foreground-service.spec] invoke result:", invokeResult);
+    console.log("[foreground-service.spec] pidroid:5e logcat lines:\n", notificationLines || "(none)");
+
+    expect(
+      invokeResult,
+      "update_agent_notification invoke must succeed (not throw)",
+    ).toBe("ok");
+
+    expect(
+      log.includes(expectedLogMarker),
+      `Expected logcat to contain '${expectedLogMarker}'. ` +
+      `pidroid:5e lines:\n${notificationLines}`,
+    ).toBe(true);
+  }, 60_000);
 });

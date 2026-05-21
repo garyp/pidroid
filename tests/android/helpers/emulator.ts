@@ -26,7 +26,7 @@ const exec = promisify(execFile);
 const PACKAGE = "app.pidroid";
 const ACTIVITY = "app.pidroid.MainActivity";
 
-function adbBin(): string {
+export function adbBin(): string {
   const fromEnv = process.env.ADB;
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
   const fromSdk = resolve(
@@ -88,6 +88,13 @@ export async function dumpLogcat(): Promise<string> {
  * forwards on the way in to avoid accumulating mappings.
  */
 export async function forwardWebViewCdp(): Promise<number> {
+  // Remove any stale tcp forwards from previous calls so we don't accumulate
+  // adb forward entries over a full suite run (each call picks a new random
+  // port, and retries can call this multiple times). fileParallelism:false
+  // guarantees this function is never called concurrently, so removeAllForwards
+  // is safe here.
+  await removeAllForwards();
+
   // /proc/net/unix lists all listening unix sockets; the WebView's is named
   // like @webview_devtools_remote_<pid>.
   const unixList = await adb("shell", "cat", "/proc/net/unix");

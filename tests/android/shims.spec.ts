@@ -47,8 +47,25 @@ describe("android global shims", () => {
       },
       { timeoutMs: 30_000, label: "WebView CDP socket" },
     );
-    // Give React a moment to mount so the page target's globalThis is settled.
-    await new Promise((r) => setTimeout(r, 2_000));
+    // Wait until the process shim is available on the page target (React mounted).
+    // Polling avoids a fixed sleep and is more reliable on slow CI emulators.
+    await waitFor(
+      cdpPort,
+      async (p) => {
+        try {
+          const result = await evaluateInTarget(
+            p,
+            "page",
+            "typeof globalThis.process !== 'undefined' ? true : undefined",
+          );
+          if (result === true) return true;
+        } catch {
+          // CDP not ready yet — keep polling
+        }
+        return undefined;
+      },
+      { timeoutMs: 15_000, pollMs: 250, label: "process shim ready" },
+    );
   }, 60_000);
 
   it("page: process shim has empty versions (the node/bun runtime gate stays falsy)", async () => {
