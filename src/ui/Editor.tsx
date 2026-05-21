@@ -133,7 +133,11 @@ export function Editor({ onSend, disabled, slashCommands = [] }: EditorProps) {
         aria-haspopup="listbox"
         aria-expanded={showDropdown}
       />
-      <button onClick={submit} disabled={disabled || !value.trim()}>
+      <button
+        onClick={submit}
+        disabled={disabled || !value.trim()}
+        style={{ minWidth: "44px", minHeight: "44px" }}
+      >
         Send
       </button>
     </div>
