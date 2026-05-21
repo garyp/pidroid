@@ -5,6 +5,7 @@ import type { FooterEntry, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingL
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatEntry } from "./MessageList";
 import { Editor } from "./Editor";
+import type { EditorApi } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
 import { Header } from "./Header";
 import { Footer } from "./Footer";
@@ -264,7 +265,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
           break;
       }
 
-      // ── Regular prompt (and extension commands passed through) ────────────
+      // ── Regular prompt (and extension commands passed through) ───────────
       const userId = `local-user-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
@@ -289,6 +290,77 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
     },
     [client, slashCommandInfos, appendAssistantMessage],
   );
+
+  /**
+   * Handle `!cmd` (visible bash) and `!!cmd` (hidden bash) from the Editor.
+   *
+   * Visible bash (!cmd): push a bash_exec ChatEntry and fill in output on
+   * completion — same display path as /bash slash-command.
+   *
+   * Hidden bash (!!cmd): silently run the bash command without pushing any
+   * entry to the chat. The agent's LLM context is unaffected either way because
+   * bash_exec entries are UI-only (not sent as conversation history).
+   * Console.log provides debug visibility for hidden runs.
+   * TODO: A future task may want to show hidden bash with a distinct visual
+   * style (e.g. collapsed/dimmed entry) rather than suppressing it entirely.
+   */
+  const onBashSend = useCallback(
+    async (command: string, hidden: boolean) => {
+      if (hidden) {
+        // Option (a): silent execution — don't push any entry.
+        console.log("[pidroid] !!cmd (hidden bash):", command);
+        try {
+          const result = await client.sendBash(command);
+          console.log("[pidroid] !!cmd result:", result);
+        } catch (err) {
+          console.error("[pidroid] !!cmd error:", err);
+        }
+        return;
+      }
+
+      // Visible bash — push a streaming entry, then update on completion.
+      const bashId = `bash-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: bashId,
+          kind: "bash_exec" as const,
+          command,
+          output: "",
+          streaming: true,
+        },
+      ]);
+      try {
+        const result = await client.sendBash(command);
+        const outputParts: string[] = [];
+        if (result.stdout) outputParts.push(result.stdout);
+        if (result.stderr) outputParts.push(result.stderr);
+        const output = outputParts.join("\n") || "(no output)";
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === bashId && m.kind === "bash_exec") {
+              return { ...m, output, exitCode: result.exitCode ?? undefined, streaming: false };
+            }
+            return m;
+          }),
+        );
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === bashId && m.kind === "bash_exec") {
+              return { ...m, output: `!cmd error: ${String(err)}`, exitCode: -1, streaming: false };
+            }
+            return m;
+          }),
+        );
+      }
+    },
+    [client],
+  );
+
+  /** Placeholder ref for EditorApi — consumed by Phase 9 setEditorComponent. */
+  // TODO: Phase 9 Task 7 wires this into setEditorText/setEditorComponent.
+  const _editorApi = useRef<EditorApi | null>(null);
 
   return (
     <div className="chat">
@@ -323,7 +395,14 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
       <WidgetSlot widgets={widgetsAbove} />
 
-      <Editor onSend={onSend} disabled={isStreaming} slashCommands={slashCommands} />
+      <Editor
+        onSend={onSend}
+        onBashSend={onBashSend}
+        disabled={isStreaming}
+        slashCommands={slashCommands}
+        thinkingLevel={thinkingLevel}
+        onEditorReady={(api) => { _editorApi.current = api; }}
+      />
 
       <WidgetSlot widgets={widgetsBelow} />
 

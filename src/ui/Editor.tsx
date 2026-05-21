@@ -1,17 +1,58 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { ThinkingLevel } from "../pi-rpc/types";
 import {
   SlashCommandDropdown,
   type SlashCommand,
 } from "./SlashCommandDropdown";
 
+// ── Bash prefix detection ──────────────────────────────────────────────────────
+
+export type BashPrefixResult =
+  | { kind: "bash"; command: string }
+  | { kind: "bash-hidden"; command: string }
+  | { kind: "none" };
+
+/**
+ * Pure function: detect `!cmd` (visible bash) vs `!!cmd` (hidden bash) vs plain text.
+ * `!!` is checked first so it doesn't accidentally match the `!` branch.
+ */
+export function parseBashPrefix(text: string): BashPrefixResult {
+  if (text.startsWith("!!") && text.slice(2).trim()) {
+    return { kind: "bash-hidden", command: text.slice(2).trim() };
+  }
+  if (text.startsWith("!") && text.slice(1).trim()) {
+    return { kind: "bash", command: text.slice(1).trim() };
+  }
+  return { kind: "none" };
+}
+
+// ── EditorApi — exposed to Phase 9 setEditorComponent ─────────────────────────
+
+export interface EditorApi {
+  setText: (text: string) => void;
+  clearText: () => void;
+}
+
+// ── EditorProps ────────────────────────────────────────────────────────────────
+
 export interface EditorProps {
   onSend: (text: string) => void | Promise<void>;
+  /** Called when the user submits a `!cmd` or `!!cmd` prefix.  `hidden` is
+   *  true for `!!` (bash-hidden) — ChatView decides whether to push a visible
+   *  entry or silently discard. */
+  onBashSend?: (command: string, hidden: boolean) => void | Promise<void>;
   disabled: boolean;
   /** Available slash commands; undefined means not yet loaded. */
   slashCommands?: SlashCommand[];
+  /** Controls border colour of the textarea container. Defaults to `var(--thinking-off)`. */
+  thinkingLevel?: ThinkingLevel;
+  /** Controlled value override from extensions (Phase 9 `setEditorText`). */
+  editorText?: string;
+  /** Called once on mount with an API object; Phase 9 `setEditorComponent` hook. */
+  onEditorReady?: (api: EditorApi) => void;
 }
 
-export function Editor({ onSend, disabled, slashCommands = [] }: EditorProps) {
+export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady }: EditorProps) {
   const [value, setValue] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
@@ -72,8 +113,31 @@ export function Editor({ onSend, disabled, slashCommands = [] }: EditorProps) {
     setValue("");
     setDropdownDismissed(false);
     lastDismissedFilter.current = "";
+
+    const prefix = parseBashPrefix(text);
+    if (prefix.kind !== "none") {
+      // Bash prefix — route to onBashSend instead of onSend so no user message
+      // bubble is pushed by the caller for the raw `!cmd` text.
+      void onBashSend?.(prefix.command, prefix.kind === "bash-hidden");
+      return;
+    }
+
     void onSend(text);
   };
+
+  // Expose EditorApi to parent once on mount (Phase 9 setEditorComponent hook).
+  useEffect(() => {
+    if (onEditorReady) {
+      onEditorReady({ setText: setValue, clearText: () => setValue("") });
+    }
+    // Intentionally empty dep array — fire once on mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Thinking-level border colour — defaults to --thinking-off when no level set.
+  const borderColor = thinkingLevel
+    ? `var(--thinking-${thinkingLevel})`
+    : "var(--thinking-off)";
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (showDropdown) {
@@ -111,7 +175,7 @@ export function Editor({ onSend, disabled, slashCommands = [] }: EditorProps) {
   };
 
   return (
-    <div className="editor">
+    <div className="editor" style={{ borderColor }}>
       {showDropdown && (
         <SlashCommandDropdown
           commands={slashCommands}
