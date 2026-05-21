@@ -711,5 +711,24 @@ function handleEvent(
         },
       ]);
       return;
+    case "custom_message_appended":
+      // An extension injected a custom message into LLM context via
+      // appendCustomMessageEntry() (e.g. ctx.ui.sendMessage() or
+      // BeforeAgentStartEventResult.message).
+      // display:false means LLM-context-only — skip the UI push entirely.
+      if (!event.display) return;
+      // Both custom_entry_appended and custom_message_appended produce the same
+      // kind:"custom" ChatEntry shape. Differentiation is deferred until a
+      // concrete use case requires distinct rendering.
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: event.entryId,
+          kind: "custom" as const,
+          type: event.customType,
+          data: event.details,
+        },
+      ]);
+      return;
   }
 }

@@ -192,6 +192,53 @@ export function createPiRpcServer(
 
   installCustomEntryInterceptor(currentSession);
 
+  /**
+   * Intercept SessionManager.appendCustomMessageEntry so that extension calls
+   * (e.g. ctx.ui.sendMessage(), BeforeAgentStartEventResult.message) that inject
+   * a custom message into LLM context are forwarded to the main thread as a
+   * custom_message_appended event.
+   *
+   * Background: appendCustomMessageEntry writes directly to the session JSONL
+   * without emitting any AgentSessionEvent — there is no upstream hook point.
+   * Patching the concrete instance is the same approach used for appendCustomEntry.
+   *
+   * The patch is idempotent: the __pidroidPatchedMessage marker prevents
+   * double-wrapping across multiple createPiRpcServer calls or session rebinds.
+   */
+  function installCustomMessageEntryInterceptor(session: AgentSession): void {
+    const sm = session.sessionManager as unknown as Record<string, unknown>;
+    if (typeof sm["appendCustomMessageEntry"] !== "function") return;
+    if ((sm["appendCustomMessageEntry"] as { __pidroidPatchedMessage?: boolean }).__pidroidPatchedMessage) return;
+    const original = sm["appendCustomMessageEntry"] as (
+      customType: string,
+      content: string | unknown[],
+      display: boolean,
+      details?: unknown,
+    ) => string;
+    function patched(
+      this: unknown,
+      customType: string,
+      content: string | unknown[],
+      display: boolean,
+      details?: unknown,
+    ): string {
+      const entryId = original.call(this, customType, content, display, details);
+      sendEvent(port, {
+        type: "custom_message_appended",
+        entryId,
+        customType,
+        content,
+        display,
+        details: details ?? null,
+      });
+      return entryId;
+    }
+    (patched as { __pidroidPatchedMessage?: boolean }).__pidroidPatchedMessage = true;
+    sm["appendCustomMessageEntry"] = patched;
+  }
+
+  installCustomMessageEntryInterceptor(currentSession);
+
   let currentAssistantMsgId: string | undefined;
   let extensionErrorUnsubscribe: (() => void) | undefined;
 
@@ -439,6 +486,7 @@ export function createPiRpcServer(
     currentSession = newSession;
     applySessionGuards(newSession);
     installCustomEntryInterceptor(newSession);
+    installCustomMessageEntryInterceptor(newSession);
     unsubscribeSession = currentSession.subscribe(handleSessionEvent);
     subscribeExtensionErrors(currentSession);
     // Re-bind the UI context for the new session so extension commands in the

@@ -241,6 +241,21 @@ export type PiRpcEvent =
       customType: string;
       data: unknown;
     }
+  // Emitted when an extension injects a custom message into LLM context via
+  // appendCustomMessageEntry() (e.g. ctx.ui.sendMessage() or
+  // BeforeAgentStartEventResult.message).  The entry is already persisted to
+  // the session JSONL; this event propagates it to the main thread so ChatView
+  // can push a kind:"custom" ChatEntry.
+  // display:false means the message is LLM-context-only and should NOT be
+  // pushed to the visible chat history.
+  | {
+      type: "custom_message_appended";
+      entryId: string;
+      customType: string;
+      content: string | unknown[];
+      display: boolean;
+      details: unknown;
+    }
   // Emitted once at worker boot after BashToolEnv.initialize() completes.
   // Surfaces per-binary load results so the UI can indicate degraded shell
   // capability (e.g. missing findutils) without requiring the user to try
