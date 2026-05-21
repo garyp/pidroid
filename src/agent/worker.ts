@@ -43,6 +43,7 @@ import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
 import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
+import todoWriteSource from "../extensions-default/todo-write.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -176,6 +177,7 @@ async function init(): Promise<void> {
       { name: "permission-gate", source: permissionGateSource },
       { name: "mobile-defaults", source: mobileDefaultsSource },
       { name: "undo-redo", source: undoRedoSource },
+      { name: "todo-write", source: todoWriteSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -344,6 +346,67 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "undo-redo.js"]);
   writeFileSync(UNDO_REDO_JS_PATH, undoRedoJsBundle);
+
+  // Write the todo-write extension bundle to OPFS. Registers the `todo_write`
+  // tool: appends a "todo_list" custom message entry and updates the above-editor
+  // widget via ctx.ui.setWidget (Phase 9 WidgetSlot). Also registers a plain-text
+  // message renderer for "todo_list".
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
+  //   - execute returns: { content: [{type:"text", text}], details: null }
+  //   - pi.appendEntry(customType, data?)
+  //   - pi.registerMessageRenderer(type, fn)
+  //   - ctx.ui.setWidget(key, lines, opts)  ← on ExtensionUIContext, NOT on pi
+  const TODO_WRITE_JS_PATH = "/resources/extensions/todo-write.js";
+  const todoWriteJsBundle = [
+    "// todo-write — todo_write tool + live checklist widget.",
+    "// setWidget is on ctx.ui (ExtensionUIContext), not on pi (ExtensionAPI).",
+    "module.exports = function todoWriteFactory(pi) {",
+    "  pi.registerTool({",
+    "    name: \"todo_write\",",
+    "    label: \"Write To-Do List\",",
+    "    description: \"Write or update the to-do list for the current task\",",
+    "    parameters: {",
+    "      type: \"object\",",
+    "      properties: {",
+    "        items: {",
+    "          type: \"array\",",
+    "          items: {",
+    "            type: \"object\",",
+    "            properties: {",
+    "              text: { type: \"string\" },",
+    "              done: { type: \"boolean\" },",
+    "            },",
+    "            required: [\"text\"],",
+    "          },",
+    "        },",
+    "      },",
+    "      required: [\"items\"],",
+    "    },",
+    "    execute: async function(_toolCallId, params, _signal, _onUpdate, ctx) {",
+    "      var items = params.items;",
+    "      pi.appendEntry(\"todo_list\", { items: items });",
+    "      var lines = items.map(function(it) {",
+    "        return (it.done ? \"\\u2611\" : \"\\u2610\") + \" \" + it.text;",
+    "      });",
+    "      ctx.ui.setWidget(\"todo\", lines, { placement: \"above\" });",
+    "      var doneCount = items.filter(function(it) { return it.done; }).length;",
+    "      var text = \"Updated to-do list: \" + items.length + \" items (\" + doneCount + \" done).\";",
+    "      return { content: [{ type: \"text\", text: text }], details: null };",
+    "    },",
+    "  });",
+    "  pi.registerMessageRenderer(\"todo_list\", function(entry) {",
+    "    var items = entry.data.items;",
+    "    var lines = items.map(function(it) {",
+    "      return (it.done ? \"[x]\" : \"[ ]\") + \" \" + it.text;",
+    "    });",
+    "    return \"**To-do list**\\n\" + lines.join(\"\\n\");",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "todo-write.js"]);
+  writeFileSync(TODO_WRITE_JS_PATH, todoWriteJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
