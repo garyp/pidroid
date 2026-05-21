@@ -8,6 +8,7 @@
  */
 
 import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
 const EXTENSION_ERROR_BUFFER_LIMIT = 50;
@@ -405,7 +406,7 @@ export class PiRpcClient {
    *
    * @internal
    */
-  _sendWorkerTestMessage(payload: Record<string, unknown>): Promise<void> {
+  _sendWorkerTestMessage(op: WorkerTestOp): Promise<void> {
     if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
       return Promise.reject(
         new Error(
@@ -416,7 +417,7 @@ export class PiRpcClient {
     const seq = this.nextWorkerTestSeq++;
     return new Promise<void>((resolve, reject) => {
       this.pendingWorkerTest.set(seq, { resolve, reject });
-      this.port.postMessage({ __pidroidWorkerTest: true, seq, ...payload });
+      this.port.postMessage({ __pidroidWorkerTest: true, seq, ...op });
     });
   }
 
@@ -432,7 +433,7 @@ export class PiRpcClient {
     // Route worker-test-seam response messages to their pending resolvers.
     // These are not Pi RPC messages and must not reach the event dispatchers.
     if (message && typeof message === "object" && (message as { __pidroidWorkerTest?: unknown }).__pidroidWorkerTest === true) {
-      const resp = message as unknown as { seq: number; ok: boolean; error?: string };
+      const resp = message as unknown as WorkerTestResponse;
       const waiter = this.pendingWorkerTest.get(resp.seq);
       if (waiter) {
         this.pendingWorkerTest.delete(resp.seq);

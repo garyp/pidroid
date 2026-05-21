@@ -77,6 +77,8 @@ import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
+import { assertNever } from "./worker-test-types";
+import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
 // The main App component invokes it on startup.
@@ -458,55 +460,66 @@ init().catch((err) => {
 if (import.meta.env.PIDROID_TEST_SEAM === "1") {
   (self as unknown as { addEventListener: (type: string, listener: (ev: MessageEvent) => void) => void })
     .addEventListener("message", (ev: MessageEvent) => {
-      const data = ev.data as Record<string, unknown> | null | undefined;
-      if (!data || (data as { __pidroidWorkerTest?: unknown }).__pidroidWorkerTest !== true) return;
+      const raw = ev.data as Record<string, unknown> | null | undefined;
+      if (!raw || raw.__pidroidWorkerTest !== true) return;
 
-      const seq = (data as { seq?: unknown }).seq as number;
-      const op = (data as { op?: unknown }).op as string;
+      // Cast to the typed request union after the sentinel check above.
+      const msg = raw as WorkerTestRequest;
+      const { seq } = msg;
 
-      const reply = (ok: true): void => {
-        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage({ __pidroidWorkerTest: true, seq, ok });
+      const reply = (): void => {
+        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage(
+          { __pidroidWorkerTest: true, seq, ok: true } satisfies WorkerTestResponse,
+        );
       };
       const replyError = (error: string): void => {
-        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage({ __pidroidWorkerTest: true, seq, ok: false, error });
+        (self as unknown as { postMessage: (msg: unknown) => void }).postMessage(
+          { __pidroidWorkerTest: true, seq, ok: false, error } satisfies WorkerTestResponse,
+        );
       };
 
       void (async () => {
         try {
-          if (op === "writeResource") {
-            const parts = (data as { parts?: unknown }).parts as string[];
-            const content = (data as { content?: unknown }).content as string;
-            if (!Array.isArray(parts) || parts.length === 0) {
-              replyError("[worker-test] writeResource: parts must be a non-empty array");
-              return;
+          switch (msg.op) {
+            case "writeResource": {
+              const { parts, content } = msg;
+              if (!Array.isArray(parts) || parts.length === 0) {
+                replyError("[worker-test] writeResource: parts must be a non-empty array");
+                return;
+              }
+              if (typeof content !== "string") {
+                replyError("[worker-test] writeResource: content must be a string");
+                return;
+              }
+              // Write directly using async OPFS DOM API (no sync handle pool needed).
+              let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
+              for (const part of parts.slice(0, -1)) {
+                dir = await dir.getDirectoryHandle(part, { create: true });
+              }
+              const fileName = parts[parts.length - 1]!;
+              const fileHandle = await dir.getFileHandle(fileName, { create: true });
+              const writable = await fileHandle.createWritable();
+              await writable.write(new TextEncoder().encode(content));
+              await writable.close();
+              reply();
+              break;
             }
-            if (typeof content !== "string") {
-              replyError("[worker-test] writeResource: content must be a string");
-              return;
+            case "clearResources": {
+              const root = await navigator.storage.getDirectory();
+              const names: string[] = [];
+              for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+                names.push(name);
+              }
+              for (const name of names) {
+                await root.removeEntry(name, { recursive: true });
+              }
+              reply();
+              break;
             }
-            // Write directly using async OPFS DOM API (no sync handle pool needed).
-            let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
-            for (const part of parts.slice(0, -1)) {
-              dir = await dir.getDirectoryHandle(part, { create: true });
-            }
-            const fileName = parts[parts.length - 1]!;
-            const fileHandle = await dir.getFileHandle(fileName, { create: true });
-            const writable = await fileHandle.createWritable();
-            await writable.write(new TextEncoder().encode(content));
-            await writable.close();
-            reply(true);
-          } else if (op === "clearResources") {
-            const root = await navigator.storage.getDirectory();
-            const names: string[] = [];
-            for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-              names.push(name);
-            }
-            for (const name of names) {
-              await root.removeEntry(name, { recursive: true });
-            }
-            reply(true);
-          } else {
-            replyError(`[worker-test] unknown op: ${op}`);
+            default:
+              // TypeScript exhaustiveness: if a new op is added to WorkerTestRequest
+              // without a case here, the compiler will error on this line.
+              assertNever(msg, "worker test-seam handler");
           }
         } catch (err) {
           replyError(err instanceof Error ? err.message : String(err));
