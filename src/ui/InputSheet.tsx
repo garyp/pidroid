@@ -136,6 +136,7 @@ export function InputSheet({ params, onDecide }: Props) {
             placeholder={placeholder}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") decide({ type: "cancel" }); }}
             disabled={busy}
             rows={4}
             autoComplete="off"

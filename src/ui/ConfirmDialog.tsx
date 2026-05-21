@@ -14,6 +14,10 @@ export function ConfirmDialog({ params, onDecide }: Props) {
   const [progress, setProgress] = useState(1);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const decidedRef = useRef(false);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Focus management: first focusable element (Cancel button) receives focus on open.
+  useEffect(() => { cancelBtnRef.current?.focus(); }, []);
 
   function decide(d: ConfirmDecision) {
     if (decidedRef.current) return;
@@ -136,6 +140,7 @@ export function ConfirmDialog({ params, onDecide }: Props) {
           }}
         >
           <button
+            ref={cancelBtnRef}
             disabled={busy}
             onClick={() => decide("cancel")}
             style={{

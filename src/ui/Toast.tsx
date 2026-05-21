@@ -25,7 +25,7 @@ export function ToastStack({ toasts, onDismiss }: StackProps) {
         zIndex: 2000,
         display: "flex",
         flexDirection: "column",
-        gap: "8px",
+        gap: "4px",
         pointerEvents: "none",
       }}
     >
@@ -50,13 +50,13 @@ function ToastItem({ entry, onDismiss }: { entry: ToastEntry; onDismiss: (id: st
       ? "var(--error-bg)"
       : level === "success"
       ? "var(--accent-dim)"
-      : "var(--bg-elevated)";
+      : "var(--banner-bg)";
   const fgColor =
     level === "error"
       ? "var(--error-fg)"
       : level === "success"
       ? "var(--ok)"
-      : "var(--fg)";
+      : "var(--banner-fg)";
 
   return (
     <div

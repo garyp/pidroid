@@ -79,7 +79,7 @@ export function SelectSheet({ params, onDecide }: Props) {
           borderBottom: "none",
           borderRadius: "8px 8px 0 0",
           padding: "12px 0 0 0",
-          maxHeight: "70vh",
+          maxHeight: "60vh",
           display: "flex",
           flexDirection: "column",
         }}
