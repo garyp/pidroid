@@ -7,6 +7,7 @@ import { Editor } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
 import { Header } from "./Header";
 import { Footer } from "./Footer";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 interface ChatViewProps {
   client: PiRpcClient;
@@ -14,9 +15,11 @@ interface ChatViewProps {
   onSetTitle?: (cb: (title: string | undefined) => void) => void;
   /** Optional callback-registrar: Phase 9 wires extension setFooter calls through this. */
   onSetFooterEntries?: (cb: (entries: FooterEntry[]) => void) => void;
+  /** Optional callback-registrar: Phase 9 wires extension setWorkingMessage calls through this. */
+  onSetWorkingMessage?: (cb: (message: string | undefined) => void) => void;
 }
 
-export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries }: ChatViewProps) {
+export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Hydrate from the cached name so the header reflects any rename that
@@ -39,6 +42,9 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   // Extension-contributed footer entries (Phase 9 wires onSetFooterEntries).
   // TODO: wire setFooterEntries when Phase 9 adds the onSetFooterEntries prop callback.
   const [footerEntries, _setFooterEntries] = useState<FooterEntry[]>([]);
+  // Extension-overridable working message (Phase 9 wires onSetWorkingMessage).
+  // TODO: clear workingMessage on agent_end once Phase 9 wires the extension lifecycle.
+  const [workingMessage, _setWorkingMessage] = useState<string | undefined>(undefined);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
   const statsFetchInFlight = useRef(false);
 
@@ -234,6 +240,8 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
       )}
 
       <MessageList messages={messages} />
+
+      <WorkingIndicator streaming={isStreaming} message={workingMessage} />
 
       {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
       {(isStreaming || queueCount > 0) && (
