@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type React from "react";
 import { UserMessage } from "./renderers/UserMessage";
 import { AssistantMessage } from "./renderers/AssistantMessage";
+import { ThinkingBlock } from "./renderers/ThinkingBlock";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -29,7 +30,7 @@ export type ChatEntry =
 // <div> iteration with a VariableSizeList and a row renderer that calls
 // renderEntry().
 
-export function MessageList({ entries }: { entries: ChatEntry[] }) {
+export function MessageList({ entries, onToggleThinking }: { entries: ChatEntry[]; onToggleThinking?: (id: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   // pinned = true means "scroll container is at or near the bottom"; we
   // auto-scroll on new entries only when pinned.
@@ -63,7 +64,7 @@ export function MessageList({ entries }: { entries: ChatEntry[] }) {
     >
       {entries.map((entry) => (
         <div key={entry.id} role="listitem">
-          {renderEntry(entry)}
+          {renderEntry(entry, onToggleThinking)}
         </div>
       ))}
     </div>
@@ -74,12 +75,21 @@ export function MessageList({ entries }: { entries: ChatEntry[] }) {
 // Dispatcher — replaced task-by-task in Tasks 2–9 with real renderer imports
 // ---------------------------------------------------------------------------
 
-function renderEntry(entry: ChatEntry): React.ReactNode {
+function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void): React.ReactNode {
   switch (entry.kind) {
     case "user":
       return <UserMessage text={entry.text} />;
     case "assistant":
       return <AssistantMessage text={entry.text} complete={entry.complete} isError={entry.isError} />;
+    case "thinking":
+      return (
+        <ThinkingBlock
+          text={entry.text}
+          complete={entry.complete}
+          collapsed={entry.collapsed}
+          onToggle={() => onToggleThinking?.(entry.id)}
+        />
+      );
     // Remaining kinds: placeholder renderers. Each case will be replaced by
     // the corresponding Task (2–9) with a real renderer component.
     default:

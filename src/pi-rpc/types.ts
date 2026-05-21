@@ -262,6 +262,9 @@ export type MessageDelta =
   | { type: "text_start"; contentIndex: number }
   | { type: "text_delta"; contentIndex: number; delta: string }
   | { type: "text_end"; contentIndex: number; content: string }
+  | { type: "thinking_start"; contentIndex: number }
+  | { type: "thinking_delta"; contentIndex: number; delta: string }
+  | { type: "thinking_end"; contentIndex: number; content: string }
   | { type: "done"; reason: "stop" | "length" | "toolUse" }
   | { type: "error"; reason: "aborted" | "error"; message: string };
 

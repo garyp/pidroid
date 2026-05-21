@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type React from "react";
 import { PiRpcClient } from "../pi-rpc/client";
 import type { FooterEntry, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
@@ -39,6 +40,10 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   // Header state — title can be overridden by extensions (Phase 9 wires onSetTitle).
   // model is not yet surfaced by a Pi RPC event; TODO: wire when available.
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | undefined>(undefined);
+  // Ref so the event handler always reads the latest thinkingLevel without
+  // needing it in the subscription effect's dependency array.
+  const thinkingLevelRef = useRef<ThinkingLevel | undefined>(undefined);
+  thinkingLevelRef.current = thinkingLevel;
   // TODO: wire model from a Pi RPC event when the server emits one (no model_changed event yet).
   const model: string | undefined = undefined;
 
@@ -56,6 +61,18 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   const [widgetsBelow, _setWidgetsBelow] = useState<Widget[]>([]);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
   const statsFetchInFlight = useRef(false);
+
+  /** Flip the `collapsed` flag on the matching thinking entry. */
+  const toggleThinking = useCallback((id: string): void => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id === id && m.kind === "thinking") {
+          return { ...m, collapsed: !m.collapsed };
+        }
+        return m;
+      }),
+    );
+  }, []);
 
   /** Fetch current session stats from the worker and update footer state. */
   const fetchSessionStats = useCallback(async () => {
@@ -99,7 +116,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
   useEffect(() => {
     return client.subscribe((event) => {
-      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel);
+      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel, thinkingLevelRef.current);
       // Refresh commands when the session changes — different sessions may have
       // different extension-contributed commands available.
       if (event.type === "session_switched") {
@@ -247,7 +264,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         </div>
       )}
 
-      <MessageList entries={messages} />
+      <MessageList entries={messages} onToggleThinking={toggleThinking} />
 
       <WorkingIndicator streaming={isStreaming} message={workingMessage} />
 
@@ -282,6 +299,7 @@ function handleEvent(
   setQueueCount: React.Dispatch<React.SetStateAction<number>>,
   setIsCompacting: React.Dispatch<React.SetStateAction<boolean>>,
   setThinkingLevel: React.Dispatch<React.SetStateAction<ThinkingLevel | undefined>>,
+  currentThinkingLevel: ThinkingLevel | undefined,
 ): void {
   switch (event.type) {
     case "agent_start":
@@ -319,6 +337,62 @@ function handleEvent(
             return m;
           }),
         );
+      } else if (event.delta.type === "thinking_start") {
+        // Map ThinkingLevel to a numeric level for the ChatEntry.
+        // "off"=0, "minimal"=1, "low"=2, "medium"=3, "high"=4, "xhigh"=5
+        const levelMap: Record<string, number> = {
+          off: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5,
+        };
+        const level = currentThinkingLevel !== undefined ? (levelMap[currentThinkingLevel] ?? 0) : 0;
+        const collapsed = currentThinkingLevel === "off" || currentThinkingLevel === undefined;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `thinking-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            kind: "thinking" as const,
+            text: "",
+            complete: false,
+            level,
+            collapsed,
+          },
+        ]);
+      } else if (event.delta.type === "thinking_delta") {
+        const thinkDelta = event.delta.delta;
+        setMessages((prev) => {
+          // Find the last non-complete thinking entry and append the delta.
+          let lastThinkingIdx = -1;
+          for (let i = prev.length - 1; i >= 0; i--) {
+            if (prev[i]!.kind === "thinking" && !(prev[i] as { complete: boolean }).complete) {
+              lastThinkingIdx = i;
+              break;
+            }
+          }
+          if (lastThinkingIdx === -1) return prev;
+          return prev.map((m, idx) => {
+            if (idx === lastThinkingIdx && m.kind === "thinking") {
+              return { ...m, text: m.text + thinkDelta };
+            }
+            return m;
+          });
+        });
+      } else if (event.delta.type === "thinking_end") {
+        // Mark the last non-complete thinking entry as complete.
+        setMessages((prev) => {
+          let lastThinkingIdx = -1;
+          for (let i = prev.length - 1; i >= 0; i--) {
+            if (prev[i]!.kind === "thinking" && !(prev[i] as { complete: boolean }).complete) {
+              lastThinkingIdx = i;
+              break;
+            }
+          }
+          if (lastThinkingIdx === -1) return prev;
+          return prev.map((m, idx) => {
+            if (idx === lastThinkingIdx && m.kind === "thinking") {
+              return { ...m, complete: true };
+            }
+            return m;
+          });
+        });
       }
       return;
     case "message_end":

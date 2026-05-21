@@ -85,6 +85,12 @@ function translateAssistantMessageEvent(
       return { type: "text_delta", contentIndex: evt.contentIndex, delta: evt.delta };
     case "text_end":
       return { type: "text_end", contentIndex: evt.contentIndex, content: evt.content };
+    case "thinking_start":
+      return { type: "thinking_start", contentIndex: evt.contentIndex };
+    case "thinking_delta":
+      return { type: "thinking_delta", contentIndex: evt.contentIndex, delta: evt.delta };
+    case "thinking_end":
+      return { type: "thinking_end", contentIndex: evt.contentIndex, content: evt.content };
     case "done":
       return { type: "done", reason: evt.reason };
     case "error":
