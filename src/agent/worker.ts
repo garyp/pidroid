@@ -40,6 +40,7 @@ setLlmActiveProvider("anthropic");
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
+import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -74,6 +75,7 @@ import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
+import { writeSystemApprovals } from "./system-approvals";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
@@ -161,6 +163,19 @@ async function init(): Promise<void> {
   const t0OpfsInit = t();
   await initOPFSStub();
   const opfsInitMs = t() - t0OpfsInit;
+
+  // Step 4a: Pre-prime the OPFS sync handle for the system approvals ledger and
+  // write SHA-256 hashes for bundled system extensions so ResourceLoaderAdapter
+  // can load them without prompting the user. Best-effort: if the write fails
+  // (e.g. Rust write_approvals policy gate not yet approved), log and continue.
+  await primeSyncHandle(["extensions", ".approvals.json"]);
+  try {
+    await writeSystemApprovals("", [
+      { name: "permission-gate", source: permissionGateSource },
+    ]);
+  } catch (e) {
+    console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
+  }
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
   // so ModelRegistry.create() can read it synchronously via the OPFS-backed
