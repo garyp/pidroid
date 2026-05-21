@@ -44,6 +44,7 @@ import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
 import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoWriteSource from "../extensions-default/todo-write.ts?raw";
+import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -178,6 +179,7 @@ async function init(): Promise<void> {
       { name: "mobile-defaults", source: mobileDefaultsSource },
       { name: "undo-redo", source: undoRedoSource },
       { name: "todo-write", source: todoWriteSource },
+      { name: "web-fetch", source: webFetchSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -407,6 +409,75 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "todo-write.js"]);
   writeFileSync(TODO_WRITE_JS_PATH, todoWriteJsBundle);
+
+  // Write the web-fetch extension bundle to OPFS. Registers the `web_fetch` tool
+  // with per-domain confirmation (Allow once / Allow for session / Deny) via
+  // ctx.ui.select (3-option; verified in types.d.ts). Executes via pi.exec("curl",
+  // [...]) — separate args, no shell injection. Output trimmed to 32 KB.
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
+  //   - execute returns: { content: [{type:"text", text}], details: null }
+  //   - pi.exec(command, args, opts?) → { stdout, stderr, code, killed }
+  //   - ctx.ui.select(title, options) → Promise<string | undefined>
+  const WEB_FETCH_JS_PATH = "/resources/extensions/web-fetch.js";
+  const webFetchJsBundle = [
+    "// web-fetch — web_fetch tool with per-domain confirmation + session allowlist.",
+    "// pi.exec(command, args) — separate argv, no shell injection.",
+    "// ctx.ui.select(title, options) — 3-option UX (Allow once / Allow for session / Deny).",
+    "var MAX_BYTES = 32 * 1024;",
+    "module.exports = function webFetchFactory(pi) {",
+    "  var sessionAllowlist = new Set();",
+    "  pi.registerTool({",
+    "    name: \"web_fetch\",",
+    "    label: \"Fetch Web Page\",",
+    "    description: \"Fetch the content of a URL. Requires user approval for unfamiliar domains.\",",
+    "    parameters: {",
+    "      type: \"object\",",
+    "      properties: {",
+    "        url: { type: \"string\", description: \"The URL to fetch (must be http or https)\" },",
+    "      },",
+    "      required: [\"url\"],",
+    "    },",
+    "    execute: async function(_toolCallId, params, _signal, _onUpdate, ctx) {",
+    "      var url = params.url;",
+    "      var parsed;",
+    "      try { parsed = new URL(url); } catch(e) {",
+    "        return { content: [{ type: \"text\", text: \"Invalid URL: could not parse the provided URL.\" }], details: null };",
+    "      }",
+    "      if (parsed.protocol !== \"https:\" && parsed.protocol !== \"http:\") {",
+    "        return { content: [{ type: \"text\", text: \"Refused: only http/https URLs are allowed (got \" + parsed.protocol + \").\" }], details: null };",
+    "      }",
+    "      var domain = parsed.hostname;",
+    "      if (!sessionAllowlist.has(domain)) {",
+    "        var choice = await ctx.ui.select(",
+    "          \"Allow web fetch from \" + domain + \"?\",",
+    "          [\"Allow once\", \"Allow for session\", \"Deny\"],",
+    "        );",
+    "        if (!choice || choice === \"Deny\") {",
+    "          return { content: [{ type: \"text\", text: \"Error: User denied web fetch for \" + domain + \".\" }], details: null };",
+    "        }",
+    "        if (choice === \"Allow for session\") { sessionAllowlist.add(domain); }",
+    "      }",
+    "      var result;",
+    "      try {",
+    "        result = await pi.exec(\"curl\", [\"-s\", \"-L\", \"--max-time\", \"15\", url]);",
+    "      } catch(err) {",
+    "        return { content: [{ type: \"text\", text: \"Error fetching \" + url + \": \" + String(err) }], details: null };",
+    "      }",
+    "      var stdout = result.stdout;",
+    "      if (result.code !== 0 && stdout.length === 0) {",
+    "        return { content: [{ type: \"text\", text: (\"Error fetching \" + url + \": curl exited with code \" + result.code + \". \" + result.stderr).trim() }], details: null };",
+    "      }",
+    "      var text = stdout;",
+    "      if (text.length > MAX_BYTES) { text = text.slice(0, MAX_BYTES) + \"\\n\\n[Response trimmed at 32 KB]\"; }",
+    "      return { content: [{ type: \"text\", text: text }], details: null };",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "web-fetch.js"]);
+  writeFileSync(WEB_FETCH_JS_PATH, webFetchJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
