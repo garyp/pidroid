@@ -137,6 +137,29 @@ function extractUserText(body: BodyInit | null | undefined): string {
   return "(no input)";
 }
 
+/** Count image blocks in the last user message of the request body. */
+function countLastUserImages(body: BodyInit | null | undefined): number {
+  if (typeof body !== "string") return 0;
+  try {
+    const parsed = JSON.parse(body) as {
+      messages?: Array<{ role: string; content: unknown }>;
+    };
+    const messages = parsed.messages ?? [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m || m.role !== "user") continue;
+      if (Array.isArray(m.content)) {
+        return (m.content as Array<{ type?: string }>).filter(
+          (c) => c?.type === "image",
+        ).length;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
 // __PIDROID_MOCK_LEAK_KEY__ is injected by vite.config.ts as a string define;
 // the ambient declaration lives in src/vite-env.d.ts alongside other defines.
 const MOCK_LEAK_KEY =
@@ -213,9 +236,13 @@ export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Re
     }
     chunks = [...anthropicToolUseStream(toolName, toolInput)];
   } else {
+    // Include image count in the echo so E2E tests can assert on it by
+    // inspecting the assistant message text — no cross-thread globalThis needed.
+    const imageCount = countLastUserImages(requestBody);
+    const imageSuffix = imageCount > 0 ? ` [images:${imageCount}]` : "";
     const replyText = MOCK_LEAK_KEY
-      ? `Hello! You said: ${userText} (leaked: ${FAKE_LEAKED_KEY})`
-      : `Hello! You said: ${userText}`;
+      ? `Hello! You said: ${userText} (leaked: ${FAKE_LEAKED_KEY})${imageSuffix}`
+      : `Hello! You said: ${userText}${imageSuffix}`;
     chunks = [...anthropicStream(replyText)];
   }
 

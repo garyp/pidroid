@@ -15,9 +15,20 @@
  * clone wraps AgentSessionRuntime.fork(leafId, { position: "at" }) on the server side (Task 8).
  */
 
+/**
+ * ImageContent wire shape for image attachments.
+ * Mirrors @earendil-works/pi-ai's ImageContent structurally
+ * (no hard import) to keep the protocol layer decoupled.
+ */
+export interface ImageContentWire {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
 export type PiRpcCommand =
   // Phase 3a commands (preserved)
-  | { id: string; type: "prompt"; message: string }
+  | { id: string; type: "prompt"; message: string; images?: ImageContentWire[] }
   | { id: string; type: "abort" }
   | { id: string; type: "set_model"; model: { id: string; provider: string } }
   | {
@@ -183,7 +194,7 @@ export interface PiRpcResponse<T = unknown> {
 export type PiRpcEvent =
   // Phase 3a events (preserved)
   | { type: "agent_start" }
-  | { type: "agent_end"; messageCount: number }
+  | { type: "agent_end"; messageCount: number; willRetry?: boolean }
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }

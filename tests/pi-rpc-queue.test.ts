@@ -223,7 +223,8 @@ describe("pi-rpc-server (queue / retry / model commands)", () => {
 
     await client.sendPrompt("hello session");
     // applySessionGuards wraps prompt; the spy is still the underlying mock.
-    expect(promptSpy).toHaveBeenCalledWith("hello session");
+    // No images were passed, so the second arg is undefined (from prompt handler).
+    expect(promptSpy).toHaveBeenCalledWith("hello session", undefined);
   });
 
   it("abort is forwarded to currentSession.abort()", async () => {

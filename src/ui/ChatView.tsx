@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { FooterEntry, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
+import type { FooterEntry, ImageContentWire, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatEntry } from "./MessageList";
 import { Editor } from "./Editor";
@@ -265,9 +265,10 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       ]);
 
       // If the user pasted an image, push it as an image ChatEntry and clear
-      // the ref. The image is displayed in the chat thread inline.
-      // TODO: pass image attachment to LLM (upstream sendPrompt has no attachments param yet)
+      // the ref. The image is displayed in the chat thread inline and also
+      // forwarded to the LLM as an ImageContent attachment.
       const pendingImage = pastedImageRef.current;
+      let promptImages: ImageContentWire[] | undefined;
       if (pendingImage) {
         pastedImageRef.current = null;
         setMessages((prev) => [
@@ -279,11 +280,16 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
             alt: "pasted image",
           },
         ]);
+        // Convert data URL "data:<mimeType>;base64,<data>" → ImageContentWire.
+        const match = pendingImage.match(/^data:([^;]+);base64,(.+)$/s);
+        if (match) {
+          promptImages = [{ type: "image", mimeType: match[1]!, data: match[2]! }];
+        }
       }
 
       setIsStreaming(true);
       try {
-        await client.sendPrompt(text);
+        await client.sendPrompt(text, promptImages);
       } catch (err) {
         setMessages((prev) => [
           ...prev,
@@ -473,7 +479,13 @@ function handleEvent(
       setIsStreaming(true);
       return;
     case "agent_end":
-      setIsStreaming(false);
+      // If willRetry is true the agent ended this turn but will immediately
+      // retry (e.g. transient LLM error with auto-retry enabled). Keep the
+      // WorkingIndicator alive — the next agent_start will fire shortly.
+      // Only clear isStreaming on a clean (non-retry) end.
+      if (!event.willRetry) {
+        setIsStreaming(false);
+      }
       return;
     case "message_start":
       if (event.role === "assistant") {

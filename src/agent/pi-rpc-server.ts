@@ -271,7 +271,8 @@ export function createPiRpcServer(
         const messageCount = Array.isArray((event as any).messages)
           ? (event as any).messages.length
           : 0;
-        sendEvent(port, { type: "agent_end", messageCount });
+        const willRetry = (event as any).willRetry === true;
+        sendEvent(port, { type: "agent_end", messageCount, willRetry });
         break;
       }
 
@@ -465,8 +466,15 @@ export function createPiRpcServer(
   // extension commands (e.g. /undo, /share) have a live ctx.ui.
   // Guard: bindExtensions may not exist on test mocks or older runtime versions.
   // Errors are non-fatal — we log and continue without UI binding.
+  // abortHandler (0.75.4): centralised abort observability hook. Currently
+  // logs for diagnostics; a future task can emit a Pi RPC event for telemetry.
   if (typeof currentSession.bindExtensions === "function") {
-    void currentSession.bindExtensions({ uiContext: piUIContext }).catch((err) => {
+    void currentSession.bindExtensions({
+      uiContext: piUIContext,
+      abortHandler: () => {
+        console.log("[pidroid] agent aborted");
+      },
+    }).catch((err) => {
       console.warn("[pi-rpc-server] bindExtensions failed (non-fatal):", err);
     });
   }
@@ -493,7 +501,12 @@ export function createPiRpcServer(
     // new session also have a live ctx.ui.
     // Guard: bindExtensions may not exist on test mocks or older runtime versions.
     if (typeof currentSession.bindExtensions === "function") {
-      void currentSession.bindExtensions({ uiContext: piUIContext }).catch((err) => {
+      void currentSession.bindExtensions({
+        uiContext: piUIContext,
+        abortHandler: () => {
+          console.log("[pidroid] agent aborted");
+        },
+      }).catch((err) => {
         console.warn("[pi-rpc-server] bindExtensions (rebind) failed (non-fatal):", err);
       });
     }
@@ -517,10 +530,38 @@ export function createPiRpcServer(
     };
 
     switch (command.type) {
-      case "prompt":
+      case "prompt": {
         ack();
-        await currentSession.prompt(command.message);
+        let promptImages: import("@earendil-works/pi-ai").ImageContent[] | undefined;
+        if (command.images && command.images.length > 0) {
+          // Attempt to resize each image to a 2000×2000 cap before forwarding.
+          // resizeImage returns null when Photon WASM is unavailable (e.g. Node
+          // test env or when @silvia-odwyer/photon-node is stubbed); fall back
+          // to the original bytes in that case. The entire resize path is wrapped
+          // in try/catch because Photon loading can throw in environments where
+          // the Node built-in shims don't fully support the loader's requirements.
+          const rawImages: import("@earendil-works/pi-ai").ImageContent[] = command.images.map(
+            (img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }),
+          );
+          try {
+            const { resizeImage } = await import("@earendil-works/pi-coding-agent");
+            const resized: import("@earendil-works/pi-ai").ImageContent[] = [];
+            for (const img of rawImages) {
+              const result = await resizeImage(img, { maxWidth: 2000, maxHeight: 2000 });
+              resized.push(result
+                ? { type: "image", data: result.data, mimeType: result.mimeType }
+                : img, // Photon unavailable — forward original bytes unchanged.
+              );
+            }
+            promptImages = resized;
+          } catch {
+            // Photon loader threw (e.g. in a stubbed environment) — use originals.
+            promptImages = rawImages;
+          }
+        }
+        await currentSession.prompt(command.message, promptImages ? { images: promptImages } : undefined);
         return;
+      }
 
       case "abort":
         await currentSession.abort();

@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -129,8 +129,12 @@ export class PiRpcClient {
     });
   }
 
-  sendPrompt(message: string): Promise<void> {
-    return this.send({ type: "prompt", message } as Omit<PiRpcCommand, "id">);
+  sendPrompt(message: string, images?: ImageContentWire[]): Promise<void> {
+    return this.send({
+      type: "prompt",
+      message,
+      ...(images && images.length > 0 ? { images } : {}),
+    } as Omit<PiRpcCommand, "id">);
   }
 
   abort(): Promise<void> {
