@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -201,6 +201,16 @@ export class PiRpcClient {
   /** AgentSession.getSessionStats() → SessionStats */
   getSessionStats<T = unknown>(): Promise<T> {
     return this.sendWithResult<T>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /**
+   * Typed wrapper for `get_session_stats` — returns a `SessionStats` object.
+   * The server handler calls `currentSession.getSessionStats()` and maps the
+   * result to the wire-compatible `SessionStats` shape. If the upstream stats
+   * object is missing expected fields the values fall back to safe defaults.
+   */
+  sendGetSessionStats(): Promise<SessionStats> {
+    return this.sendWithResult<SessionStats>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
   }
 
   /** AgentSession.messages → AgentMessage[] */

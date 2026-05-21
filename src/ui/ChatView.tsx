@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { PiRpcEvent, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
+import type { FooterEntry, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatMessage } from "./MessageList";
 import { Editor } from "./Editor";
 import type { SlashCommand } from "./SlashCommandDropdown";
 import { Header } from "./Header";
+import { Footer } from "./Footer";
 
 interface ChatViewProps {
   client: PiRpcClient;
   /** Optional callback-registrar: Phase 9 wires extension setTitle calls through this. */
   onSetTitle?: (cb: (title: string | undefined) => void) => void;
+  /** Optional callback-registrar: Phase 9 wires extension setFooter calls through this. */
+  onSetFooterEntries?: (cb: (entries: FooterEntry[]) => void) => void;
 }
 
-export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
+export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Hydrate from the cached name so the header reflects any rename that
@@ -30,6 +33,29 @@ export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | undefined>(undefined);
   // TODO: wire model from a Pi RPC event when the server emits one (no model_changed event yet).
   const model: string | undefined = undefined;
+
+  // Footer state — session stats are polled after each agent turn and on mount.
+  const [sessionStats, setSessionStats] = useState<SessionStats | undefined>(undefined);
+  // Extension-contributed footer entries (Phase 9 wires onSetFooterEntries).
+  // TODO: wire setFooterEntries when Phase 9 adds the onSetFooterEntries prop callback.
+  const [footerEntries, _setFooterEntries] = useState<FooterEntry[]>([]);
+  // Track whether a stats fetch is already in flight to avoid stacking requests.
+  const statsFetchInFlight = useRef(false);
+
+  /** Fetch current session stats from the worker and update footer state. */
+  const fetchSessionStats = useCallback(async () => {
+    if (statsFetchInFlight.current) return;
+    statsFetchInFlight.current = true;
+    try {
+      const stats = await client.sendGetSessionStats();
+      setSessionStats(stats);
+    } catch (err) {
+      // Fail softly — footer shows "initialising…" until stats arrive.
+      console.warn("[pidroid] get_session_stats failed:", err);
+    } finally {
+      statsFetchInFlight.current = false;
+    }
+  }, [client]);
 
   /** Fetch the current slash command list from the worker and cache it. */
   const fetchCommands = useCallback(async () => {
@@ -49,6 +75,13 @@ export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
     void fetchCommands();
   }, [fetchCommands]);
 
+  // Fetch session stats on mount and poll every 2 s.
+  useEffect(() => {
+    void fetchSessionStats();
+    const id = setInterval(() => { void fetchSessionStats(); }, 2000);
+    return () => clearInterval(id);
+  }, [fetchSessionStats]);
+
   useEffect(() => {
     return client.subscribe((event) => {
       handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel);
@@ -56,9 +89,16 @@ export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
       // different extension-contributed commands available.
       if (event.type === "session_switched") {
         void fetchCommands();
+        // Clear stale stats until the new session responds.
+        setSessionStats(undefined);
+        void fetchSessionStats();
+      }
+      // Refresh stats after each agent turn completes — token counts change.
+      if (event.type === "agent_end") {
+        void fetchSessionStats();
       }
     });
-  }, [client, fetchCommands]);
+  }, [client, fetchCommands, fetchSessionStats]);
 
   // Derive the SlashCommand[] that the dropdown component expects (name + optional description).
   const slashCommands: SlashCommand[] = slashCommandInfos.map((c) => ({
@@ -195,16 +235,21 @@ export function ChatView({ client, onSetTitle: _onSetTitle }: ChatViewProps) {
 
       <MessageList messages={messages} />
 
-      <div className={`status${isStreaming ? " streaming" : ""}`}>
-        {isStreaming ? "agent is thinking…" : "ready"}
-        {queueCount > 0 && (
-          <span className="queue-badge" style={{ marginLeft: "8px", fontSize: "0.8em", opacity: 0.7 }}>
-            ({queueCount} queued)
-          </span>
-        )}
-      </div>
+      {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
+      {(isStreaming || queueCount > 0) && (
+        <div className={`status${isStreaming ? " streaming" : ""}`} style={{ padding: "2px 8px", fontSize: "0.8em", color: "var(--fg-dim)" }}>
+          {isStreaming ? "agent is thinking…" : ""}
+          {queueCount > 0 && (
+            <span className="queue-badge" style={{ marginLeft: "8px", opacity: 0.7 }}>
+              ({queueCount} queued)
+            </span>
+          )}
+        </div>
+      )}
 
       <Editor onSend={onSend} disabled={isStreaming} slashCommands={slashCommands} />
+
+      <Footer stats={sessionStats} footerEntries={footerEntries} />
     </div>
   );
 }

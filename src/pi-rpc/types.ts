@@ -283,3 +283,31 @@ export interface GateToolCallParams {
 
 /** Decision returned by the `gate_tool_call` UI handler. */
 export type GateToolCallDecision = "allow_once" | "allow_session" | "deny";
+
+/**
+ * Session statistics returned by `get_session_stats`.
+ * Mirrors the structural subset of pi-coding-agent's AgentSession.getSessionStats()
+ * needed by the Footer component.
+ */
+export interface SessionStats {
+  tokenCount: number;
+  contextWindowSize: number;
+  /** Context window utilisation as a percentage (0–100). */
+  contextPct: number;
+  costUsd?: number;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  cwd: string;
+  gitBranch?: string;
+  sessionName?: string;
+}
+
+/**
+ * A single extension-contributed footer entry.
+ * Extensions set these via `setFooter(key, text)` (Phase 9).
+ * Footer renders them on line 3 sorted by key ascending.
+ */
+export interface FooterEntry {
+  key: string;
+  text: string;
+}
