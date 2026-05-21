@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ConfirmParams,
+  EditorParams,
   GateToolCallDecision,
   GateToolCallParams,
   InputParams,
@@ -138,4 +139,19 @@ export function handleConfirm(
   decision: ConfirmDecision,
 ): UIResult {
   return { ok: true, value: { confirmed: decision === "confirm" } };
+}
+
+/** Decision for the `editor` full-screen overlay. */
+export type EditorDecision =
+  | { type: "save"; text: string }
+  | { type: "cancel" };
+
+/**
+ * Handle the outcome of the `editor` full-screen overlay.
+ * "save" resolves with the edited text; "cancel" resolves with an error
+ * string so the extension can handle gracefully.
+ */
+export function handleEditor(_params: EditorParams, decision: EditorDecision): UIResult {
+  if (decision.type === "save") return { ok: true, value: { text: decision.text } };
+  return { ok: false, error: "cancelled" };
 }

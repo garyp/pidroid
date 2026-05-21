@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type {
   ConfirmParams,
+  EditorParams,
   ExtensionUIMethod,
   GateToolCallParams,
   InputParams,
@@ -12,11 +13,13 @@ import type {
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { EditorOverlay } from "./EditorOverlay";
 import { InputSheet } from "./InputSheet";
 import { SelectSheet } from "./SelectSheet";
 import { ToastStack, type ToastEntry } from "./Toast";
 import {
   handleConfirm,
+  handleEditor,
   handleGateToolCall,
   handleInput,
   handleNotify,
@@ -24,6 +27,7 @@ import {
   handlePlatformApproval,
   handleSelect,
   type ConfirmDecision,
+  type EditorDecision,
   type InputDecision,
   type SelectDecision,
   type UIResult,
@@ -153,6 +157,18 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
         });
       }
       return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "editor": {
+      const params = head.params as EditorParams;
+      return (
+        <>
+          <ToastStack toasts={toasts} onDismiss={dismissToast} />
+          <EditorOverlay
+            params={params}
+            onDecide={(decision: EditorDecision) => pop(handleEditor(params, decision))}
+          />
+        </>
+      );
     }
     default:
       // Unknown method — reply with error so the agent isn't blocked.

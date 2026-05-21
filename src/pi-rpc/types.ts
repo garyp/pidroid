@@ -393,6 +393,20 @@ export interface OpenUrlParams {
 }
 
 /**
+ * Params for `editor` — a full-screen monospace editor overlay.
+ * Resolves with `{ ok: true, value: { text: string } }` on save;
+ * `{ ok: false, error: "cancelled" }` on cancel.
+ */
+export interface EditorParams {
+  /** Optional title shown in the top bar (e.g. filename). */
+  title?: string;
+  /** Initial content of the editor. */
+  initialText?: string;
+  /** Language hint for syntax colouring (no-op in v1; reserved for Phase 10+). */
+  language?: string;
+}
+
+/**
  * Session statistics returned by `get_session_stats`.
  * Mirrors the structural subset of pi-coding-agent's AgentSession.getSessionStats()
  * needed by the Footer component.
