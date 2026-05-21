@@ -576,72 +576,44 @@ async function init(): Promise<void> {
   writeFileSync(WEB_SEARCH_JS_PATH, webSearchJsBundle);
 
   // Write the session-share extension bundle to OPFS. Registers the `/share` command.
-  // Endpoint configured via --share-endpoint CLI flag (pi.registerFlag / pi.getFlag).
-  // Session path read from ctx.sessionManager.getSessionFile() (ReadonlySessionManager).
-  // cat + curl called with separate argv — no shell injection.
+  // Uses the native Android share sheet (Intent.ACTION_SEND) via the `share_text`
+  // Tauri command. No endpoint configuration required — the system chooser handles
+  // the rest (Gmail, Drive, Telegram, Copy, etc.).
+  //
+  // The bundle accesses `share_text` via globalThis.__TAURI_INTERNALS__.invoke,
+  // which is installed by worker-tauri-proxy.ts and proxied to the main thread.
   //
   // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerFlag("--share-endpoint", { type: "string", default: "" })
-  //   - pi.getFlag("share-endpoint") → string | undefined
   //   - pi.registerCommand(name, { handler(args, ctx) })
   //   - pi.exec(command, args) → { stdout, stderr, code, killed }
-  //   - ctx.ui.confirm(title, message) → Promise<boolean>
   //   - ctx.ui.notify(message, type?) → void
   //   - ctx.sessionManager.getSessionFile() → string | undefined
   const SESSION_SHARE_JS_PATH = "/resources/extensions/session-share.js";
   const sessionShareJsBundle = [
-    "// session-share — /share command that POSTs session JSONL to a configured endpoint.",
-    "// Endpoint: --share-endpoint flag (https: only). Session path from ctx.sessionManager.getSessionFile().",
-    "// cat + curl called with separate argv — no shell injection.",
+    "// session-share — /share command that opens the Android native share sheet.",
+    "// Session path from ctx.sessionManager.getSessionFile(). No endpoint config needed.",
+    "// share_text Tauri command called via globalThis.__TAURI_INTERNALS__.invoke.",
     "module.exports = function sessionShareFactory(pi) {",
-    "  pi.registerFlag(\"--share-endpoint\", {",
-    "    type: \"string\",",
-    "    default: \"\",",
-    "    description: \"HTTPS URL for the /share command to POST session JSONL to.\",",
-    "  });",
     // Register without a leading slash (pi-coding-agent strips "/" before lookup).
     "  pi.registerCommand(\"share\", {",
-    "    description: \"Upload the current session JSONL to the configured share endpoint\",",
+    "    description: \"Share the current session via the native share sheet\",",
     "    handler: async function(_args, ctx) {",
-    "      var endpoint = pi.getFlag(\"share-endpoint\") || \"\";",
-    "      if (!endpoint) {",
-    "        ctx.ui.notify(\"No share endpoint set. Run pi with --share-endpoint <URL> to configure it.\", \"warning\");",
-    "        return;",
-    "      }",
-    "      var parsed;",
-    "      try { parsed = new URL(endpoint); } catch(e) {",
-    "        ctx.ui.notify(\"Invalid share endpoint URL: \" + endpoint, \"warning\");",
-    "        return;",
-    "      }",
-    "      if (parsed.protocol !== \"https:\") {",
-    "        ctx.ui.notify(\"Share endpoint must use https: (got \" + parsed.protocol + \"). Set --share-endpoint to an https URL.\", \"warning\");",
-    "        return;",
-    "      }",
-    "      var confirmed = await ctx.ui.confirm(\"Share session\", \"Upload the current session to:\\n\" + endpoint + \"\\n\\nAnyone with the link can read it.\");",
-    "      if (!confirmed) return;",
     "      var sessionFile = ctx.sessionManager.getSessionFile();",
     "      if (!sessionFile) {",
-    "        ctx.ui.notify(\"No active session file — start a session before sharing.\", \"warning\");",
+    "        ctx.ui.notify(\"No active session file \\u2014 start a session before sharing.\", \"error\");",
     "        return;",
     "      }",
-    "      ctx.ui.notify(\"Uploading session\\u2026\", \"info\");",
+    "      ctx.ui.notify(\"Sharing session\\u2026\", \"info\");",
     "      var catResult = await pi.exec(\"cat\", [sessionFile]);",
     "      if (catResult.code !== 0) {",
     "        ctx.ui.notify(\"Failed to read session file: \" + (catResult.stderr || (\"exit code \" + catResult.code)), \"error\");",
     "        return;",
     "      }",
-    "      var curlResult = await pi.exec(\"curl\", [\"-s\", \"-w\", \"\\n%{http_code}\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/x-ndjson\", \"-d\", catResult.stdout, endpoint]);",
-    "      if (curlResult.code !== 0) {",
-    "        ctx.ui.notify((\"Share failed: curl exited with code \" + curlResult.code + \". \" + curlResult.stderr).trim(), \"error\");",
-    "        return;",
+    "      try {",
+    "        await globalThis.__TAURI_INTERNALS__.invoke(\"share_text\", { text: catResult.stdout });",
+    "      } catch(err) {",
+    "        ctx.ui.notify(\"Share failed: \" + (err instanceof Error ? err.message : String(err)), \"error\");",
     "      }",
-    "      var lines = curlResult.stdout.trim().split(\"\\n\");",
-    "      var httpStatus = parseInt(lines[lines.length - 1] || \"0\", 10);",
-    "      if (httpStatus >= 400 || httpStatus === 0) {",
-    "        ctx.ui.notify((\"Share failed: server returned HTTP \" + httpStatus + \". \" + curlResult.stderr).trim(), \"error\");",
-    "        return;",
-    "      }",
-    "      ctx.ui.notify(\"Session shared successfully.\", \"info\");",
     "    },",
     "  });",
     "};",

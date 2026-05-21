@@ -1,54 +1,56 @@
 /**
  * Tests for the session-share extension.
  *
- * Real API shapes (verified against dist/core/extensions/types.d.ts):
+ * New flow (native share sheet):
+ *   1. Get session file path from ctx.sessionManager.getSessionFile().
+ *   2. Read the JSONL via pi.exec("cat", [path]).
+ *   3. Call share_text Tauri command via invoke("share_text", { text }).
+ *   4. Notify "Sharing session…" (info) before the share; no follow-up on success.
+ *   5. On any error: ctx.ui.notify(error, "error").
+ *
+ * The `invoke` global is provided by worker-tauri-proxy.ts at runtime.
+ * In unit tests we mock it via `vi.mock("@tauri-apps/api/core")`.
+ *
+ * API contract (verified against dist/core/extensions/types.d.ts):
  *   - pi.registerCommand(name, { handler(args: string, ctx: ExtensionCommandContext) => Promise<void> })
- *   - pi.registerFlag(name, { type, default, description? }) — for --share-endpoint config
- *   - pi.getFlag(name) → boolean | string | undefined
  *   - pi.exec(command, args, opts?) → Promise<ExecResult { stdout, stderr, code, killed }>
- *   - ctx.ui.confirm(title, message) → Promise<boolean>
  *   - ctx.ui.notify(message, type?) → void
  *   - ctx.sessionManager.getSessionFile() → string | undefined
- *
- * Endpoint config via pi.registerFlag("--share-endpoint", { type: "string", default: "" }).
- * Session path from ctx.sessionManager.getSessionFile() (ReadonlySessionManager).
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { sessionShareFactory } from "../src/extensions-default/session-share";
+
+// Mock @tauri-apps/api/core so invoke() is interceptable in unit tests.
+// The worker-tauri-proxy installs a real implementation at runtime; in tests
+// we control it directly.
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockResolvedValue(null),
+}));
+
+import { invoke } from "@tauri-apps/api/core";
+const mockInvoke = invoke as ReturnType<typeof vi.fn>;
 
 type ExecResult = { stdout: string; stderr: string; code: number; killed: boolean };
 type HandlerFn = (args: string, ctx: unknown) => Promise<void>;
 
 function buildPi(opts: {
-  shareEndpoint?: string;
-  confirmed?: boolean;
   execResults?: Array<Partial<ExecResult>>;
-  sessionFile?: string;
+  sessionFile?: string | undefined;
 } = {}) {
   const {
-    shareEndpoint = "https://share.example.com/api",
-    confirmed = true,
     execResults = [],
     sessionFile = "/home/user/.pi/agent/sessions/--root--/session.jsonl",
   } = opts;
 
   const commands: Record<string, HandlerFn> = {};
-  const flags: Record<string, boolean | string | undefined> = {
-    "share-endpoint": shareEndpoint,
-  };
 
   let execCallIdx = 0;
-  const defaultExecResult: ExecResult = { stdout: "ok", stderr: "", code: 0, killed: false };
+  const defaultExecResult: ExecResult = { stdout: "session-content\n", stderr: "", code: 0, killed: false };
 
   const pi = {
     registerCommand: vi.fn((name: string, o: { handler: HandlerFn }) => {
       commands[name] = o.handler;
     }),
-    registerFlag: vi.fn((name: string, _o: unknown) => {
-      // Flag already set in flags map; no-op here
-      if (!(name in flags)) flags[name] = undefined;
-    }),
-    getFlag: vi.fn((name: string) => flags[name]),
     exec: vi.fn((_cmd: string, _args: string[]) => {
       const result = execResults[execCallIdx] ?? defaultExecResult;
       execCallIdx++;
@@ -57,7 +59,6 @@ function buildPi(opts: {
   };
 
   const ui = {
-    confirm: vi.fn().mockResolvedValue(confirmed),
     notify: vi.fn(),
   };
 
@@ -71,156 +72,103 @@ function buildPi(opts: {
   return { pi, ui, ctx, commands };
 }
 
-/** Call the /share command handler with the given ctx. */
+/** Call the /share command handler. */
 async function callShare(commands: Record<string, HandlerFn>, ctx: unknown): Promise<void> {
   await commands["/share"]!("", ctx);
 }
 
 describe("session-share extension", () => {
+  beforeEach(() => {
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue(null);
+  });
+
   it("registers /share command on factory call", () => {
     const { pi } = buildPi();
     sessionShareFactory(pi as never);
     expect(pi.registerCommand).toHaveBeenCalledWith("/share", expect.objectContaining({ handler: expect.any(Function) }));
   });
 
-  it("registers --share-endpoint CLI flag", () => {
-    const { pi } = buildPi();
-    sessionShareFactory(pi as never);
-    expect(pi.registerFlag).toHaveBeenCalledWith("--share-endpoint", expect.objectContaining({ type: "string" }));
-  });
-
-  it("notifies warning and returns when endpoint is not configured", async () => {
-    const { pi, ui, ctx, commands } = buildPi({ shareEndpoint: "" });
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
-    expect(ui.notify).toHaveBeenCalledWith(
-      expect.stringContaining("share-endpoint"),
-      "warning",
-    );
-    expect(ui.confirm).not.toHaveBeenCalled();
-  });
-
-  it("rejects http endpoint with warning and returns", async () => {
-    const { pi, ui, ctx, commands } = buildPi({ shareEndpoint: "http://unsafe.example.com/api" });
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
-    // http: should warn but not confirm
-    expect(ui.notify).toHaveBeenCalledWith(expect.any(String), "warning");
-    expect(ui.confirm).not.toHaveBeenCalled();
-  });
-
-  it("confirms before uploading", async () => {
-    const { pi, ui, ctx, commands } = buildPi();
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
-    expect(ui.confirm).toHaveBeenCalledOnce();
-    expect(ui.confirm).toHaveBeenCalledWith(expect.any(String), expect.stringContaining("share.example.com"));
-  });
-
-  it("does nothing when user declines confirm", async () => {
-    const { pi, ui, ctx, commands } = buildPi({ confirmed: false });
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
-    expect(pi.exec).not.toHaveBeenCalled();
-    // Only the initial info notify (none) — no success/error notify expected
-    const errorOrSuccess = (ui.notify.mock.calls as Array<[string, string]>).filter(
-      ([, type]) => type === "success" || type === "error",
-    );
-    expect(errorOrSuccess).toHaveLength(0);
-  });
-
-  it("notifies warning when session file is not available", async () => {
-    const { pi, ui, ctx, commands } = buildPi({ sessionFile: undefined as unknown as string });
-    // Override sessionManager to return undefined
-    (ctx.sessionManager.getSessionFile as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
-    expect(ui.notify).toHaveBeenCalledWith(expect.any(String), "warning");
-    expect(pi.exec).not.toHaveBeenCalled();
-  });
-
-  it("executes cat and curl with separate argv", async () => {
+  it("succeeds end-to-end: cat returns content, share_text resolves", async () => {
     const sessionFile = "/home/user/.pi/agent/sessions/--root--/session.jsonl";
-    const { pi, ctx, commands } = buildPi({
+    const { pi, ui, ctx, commands } = buildPi({
       sessionFile,
-      execResults: [
-        { stdout: "line1\nline2", code: 0 },
-        // -w "\n%{http_code}" appended
-        { stdout: '{"url":"https://share.example.com/s/abc"}\n200', code: 0 },
-      ],
+      execResults: [{ stdout: "line1\nline2\n", code: 0 }],
     });
     sessionShareFactory(pi as never);
     await callShare(commands, ctx);
-    // First exec: cat
+
+    // cat was called with the session file
     const [catCmd, catArgs] = pi.exec.mock.calls[0] as [string, string[]];
     expect(catCmd).toBe("cat");
     expect(catArgs).toContain(sessionFile);
-    // Second exec: curl
-    const [curlCmd, curlArgs] = pi.exec.mock.calls[1] as [string, string[]];
-    expect(curlCmd).toBe("curl");
-    expect(Array.isArray(curlArgs)).toBe(true);
-    expect(curlArgs.join(" ")).toContain("share.example.com");
-  });
 
-  it("notifies info (success) after successful upload", async () => {
-    const { pi, ui, ctx, commands } = buildPi({
-      execResults: [
-        { stdout: "session content\n", code: 0 },
-        // -w "\n%{http_code}" appends "\n200" to stdout
-        { stdout: '{"ok":true}\n200', code: 0 },
-      ],
-    });
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
+    // invoke was called with share_text and the session content
+    expect(mockInvoke).toHaveBeenCalledWith("share_text", { text: "line1\nline2\n" });
+
+    // The info notification fires before the share sheet opens
     const infoCalls = (ui.notify.mock.calls as Array<[string, string]>).filter(
-      ([msg, type]) => type === "info" && (msg as string).toLowerCase().includes("success"),
+      ([, type]) => type === "info",
     );
     expect(infoCalls.length).toBeGreaterThan(0);
-  });
 
-  it("notifies error when curl returns non-zero exit code", async () => {
-    const { pi, ui, ctx, commands } = buildPi({
-      execResults: [
-        { stdout: "session content\n", code: 0 },
-        { stdout: "", stderr: "curl: connection refused", code: 7 },
-      ],
-    });
-    sessionShareFactory(pi as never);
-    await callShare(commands, ctx);
+    // No error notification on success
     const errorCalls = (ui.notify.mock.calls as Array<[string, string]>).filter(
       ([, type]) => type === "error",
     );
-    expect(errorCalls.length).toBeGreaterThan(0);
+    expect(errorCalls).toHaveLength(0);
+  });
+
+  it("notifies error when session path is unavailable", async () => {
+    const { pi, ui, ctx, commands } = buildPi({ sessionFile: undefined });
+    (ctx.sessionManager.getSessionFile as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
+    sessionShareFactory(pi as never);
+    await callShare(commands, ctx);
+
+    expect(ui.notify).toHaveBeenCalledWith(expect.any(String), "error");
+    expect(pi.exec).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 
   it("notifies error when cat fails", async () => {
     const { pi, ui, ctx, commands } = buildPi({
-      execResults: [
-        { stdout: "", stderr: "No such file", code: 1 },
-      ],
+      execResults: [{ stdout: "", stderr: "No such file or directory", code: 1 }],
     });
     sessionShareFactory(pi as never);
     await callShare(commands, ctx);
-    const errorCalls = (ui.notify.mock.calls as Array<[string, string]>).filter(
-      ([, type]) => type === "error",
+
+    expect(ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("No such file"),
+      "error",
     );
-    expect(errorCalls.length).toBeGreaterThan(0);
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it("uses separate argv for curl — no shell injection", async () => {
-    const { pi, ctx, commands } = buildPi({
-      execResults: [
-        { stdout: "data", code: 0 },
-        { stdout: "ok\n200", code: 0 },
-      ],
+  it("notifies error when share_text fails", async () => {
+    const { pi, ui, ctx, commands } = buildPi({
+      execResults: [{ stdout: "session content\n", code: 0 }],
     });
+    mockInvoke.mockRejectedValueOnce(new Error("share_text not available on this platform"));
     sessionShareFactory(pi as never);
     await callShare(commands, ctx);
-    // curl call must be exec("curl", [...]) — not a shell command string
-    const [curlCmd, curlArgs] = pi.exec.mock.calls[1] as [string, string[]];
-    expect(curlCmd).toBe("curl");
-    expect(Array.isArray(curlArgs)).toBe(true);
-    // The command string itself must not contain the endpoint (it belongs in args)
-    expect(curlCmd).not.toContain("share.example.com");
+
+    expect(ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("share_text not available on this platform"),
+      "error",
+    );
+  });
+
+  it("notifies error when share_text fails with non-Error rejection", async () => {
+    const { pi, ui, ctx, commands } = buildPi({
+      execResults: [{ stdout: "data\n", code: 0 }],
+    });
+    mockInvoke.mockRejectedValueOnce("JNI not initialised");
+    sessionShareFactory(pi as never);
+    await callShare(commands, ctx);
+
+    expect(ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("JNI not initialised"),
+      "error",
+    );
   });
 });

@@ -233,31 +233,22 @@ test.describe("web-fetch", () => {
 // ---------------------------------------------------------------------------
 
 test.describe("session-share", () => {
-  test("/share shows warning when shareEndpoint is not configured", async ({ page }) => {
+  test("/share invokes share_text and shows Sharing toast", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
     // Wait for extension commands to load in the dropdown.
     await waitForExtensionCommand(page, "/share");
 
-    // The default --share-endpoint flag value is "" (empty string). With no
-    // endpoint configured the handler fires ctx.ui.notify with a warning.
-    // Use submitCommand to dismiss the slash dropdown before pressing Enter.
+    // Invoke /share. The mock Tauri layer stubs share_text to return success
+    // (see tests/e2e/fixtures/tauri-mock.ts). The session worker writes a
+    // session file at boot so getSessionFile() returns a valid path.
     await submitCommand(page, "/share");
 
-    // The notify toast appears with the "no share endpoint" message.
+    // The "Sharing session…" info toast should appear.
     await expect(
-      page.getByText(/No share endpoint set/i),
+      page.getByText(/Sharing session/i),
     ).toBeVisible({ timeout: 8_000 });
   });
-
-  test.skip(
-    // TODO(phase-10-task-11): need setSettingsOverride to inject a share
-    // endpoint via pi.getFlag("share-endpoint"). The flag lives inside the
-    // worker's extension runtime and cannot be patched from the main thread
-    // without a new Pi RPC command or worker-test-seam op.
-    "/share shows confirm dialog when endpoint is configured (requires setSettingsOverride)",
-    async () => {},
-  );
 });
 
 // ---------------------------------------------------------------------------

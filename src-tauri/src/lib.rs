@@ -8,6 +8,7 @@ mod oauth_window;
 mod platform_info;
 mod service_ipc;
 mod service_lifecycle;
+mod share_text;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
@@ -99,6 +100,8 @@ pub fn run() {
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
             service_lifecycle::update_agent_notification,
+            // share_text — native Android share sheet for /share command
+            share_text::share_text,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;

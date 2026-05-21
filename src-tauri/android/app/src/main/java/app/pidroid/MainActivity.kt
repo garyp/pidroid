@@ -57,6 +57,42 @@ import androidx.activity.enableEdgeToEdge
  */
 class MainActivity : TauriActivity() {
 
+    companion object {
+        /**
+         * Current live MainActivity instance.
+         * Set in onCreate, cleared in onDestroy. Volatile so JNI threads
+         * see the latest value without a full synchronization barrier.
+         */
+        @Volatile
+        private var instance: MainActivity? = null
+
+        /**
+         * Open the Android share sheet for `text`.
+         *
+         * Called from Rust via JNI (`share_text` Tauri command). The share
+         * sheet lets the user choose Gmail, Drive, Telegram, Copy, etc.
+         *
+         * Uses `runOnUiThread` so this method is safe to call from any thread
+         * (JNI calls arrive on a Tokio worker thread).
+         *
+         * If no Activity is alive (app is in the background without a foreground
+         * service activity) the call is silently dropped; the Rust side returns
+         * the JNI error from `find_class` / `call_static_method` in that case.
+         */
+        @JvmStatic
+        fun shareText(text: String) {
+            val activity = instance ?: return
+            activity.runOnUiThread {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    type = "text/plain"
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share session")
+                activity.startActivity(chooser)
+            }
+        }
+    }
+
     /** Reference captured in onWebViewCreate; null until the WebView is attached. */
     private var wv: WebView? = null
 
@@ -67,6 +103,7 @@ class MainActivity : TauriActivity() {
     private var pendingDeepLinkUri: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        instance = this
         enableEdgeToEdge()
 
         // Capture and neutralise a cold-start VIEW intent BEFORE calling super.
@@ -123,6 +160,13 @@ class MainActivity : TauriActivity() {
         wv = webView
         // Inject the JavascriptInterface so JS can call notifyReady().
         webView.addJavascriptInterface(DeepLinkBridge(), "__deepLinkBridge")
+    }
+
+    override fun onDestroy() {
+        // Clear the static reference so shareText() does not hold a stale
+        // Activity reference after the Activity is destroyed.
+        if (instance === this) instance = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
