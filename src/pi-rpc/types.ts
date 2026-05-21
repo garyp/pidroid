@@ -164,6 +164,8 @@ export interface CurrentSettingsResult {
   defaultThinkingLevel?: ThinkingLevel;
   autoCompaction?: boolean;
   autoRetry?: boolean;
+  /** HTTPS endpoint for the /share extension command. Empty string = not configured. */
+  shareEndpoint?: string;
 }
 
 /**

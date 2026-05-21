@@ -46,6 +46,7 @@ import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoWriteSource from "../extensions-default/todo-write.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import webSearchSource from "../extensions-default/web-search.ts?raw";
+import sessionShareSource from "../extensions-default/session-share.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -182,6 +183,7 @@ async function init(): Promise<void> {
       { name: "todo-write", source: todoWriteSource },
       { name: "web-fetch", source: webFetchSource },
       { name: "web-search", source: webSearchSource },
+      { name: "session-share", source: sessionShareSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -568,6 +570,79 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "web-search.js"]);
   writeFileSync(WEB_SEARCH_JS_PATH, webSearchJsBundle);
+
+  // Write the session-share extension bundle to OPFS. Registers the `/share` command.
+  // Endpoint configured via --share-endpoint CLI flag (pi.registerFlag / pi.getFlag).
+  // Session path read from ctx.sessionManager.getSessionFile() (ReadonlySessionManager).
+  // cat + curl called with separate argv — no shell injection.
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerFlag("--share-endpoint", { type: "string", default: "" })
+  //   - pi.getFlag("share-endpoint") → string | undefined
+  //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - pi.exec(command, args) → { stdout, stderr, code, killed }
+  //   - ctx.ui.confirm(title, message) → Promise<boolean>
+  //   - ctx.ui.notify(message, type?) → void
+  //   - ctx.sessionManager.getSessionFile() → string | undefined
+  const SESSION_SHARE_JS_PATH = "/resources/extensions/session-share.js";
+  const sessionShareJsBundle = [
+    "// session-share — /share command that POSTs session JSONL to a configured endpoint.",
+    "// Endpoint: --share-endpoint flag (https: only). Session path from ctx.sessionManager.getSessionFile().",
+    "// cat + curl called with separate argv — no shell injection.",
+    "module.exports = function sessionShareFactory(pi) {",
+    "  pi.registerFlag(\"--share-endpoint\", {",
+    "    type: \"string\",",
+    "    default: \"\",",
+    "    description: \"HTTPS URL for the /share command to POST session JSONL to.\",",
+    "  });",
+    "  pi.registerCommand(\"/share\", {",
+    "    description: \"Upload the current session JSONL to the configured share endpoint\",",
+    "    handler: async function(_args, ctx) {",
+    "      var endpoint = pi.getFlag(\"share-endpoint\") || \"\";",
+    "      if (!endpoint) {",
+    "        ctx.ui.notify(\"No share endpoint set. Run pi with --share-endpoint <URL> to configure it.\", \"warning\");",
+    "        return;",
+    "      }",
+    "      var parsed;",
+    "      try { parsed = new URL(endpoint); } catch(e) {",
+    "        ctx.ui.notify(\"Invalid share endpoint URL: \" + endpoint, \"warning\");",
+    "        return;",
+    "      }",
+    "      if (parsed.protocol !== \"https:\") {",
+    "        ctx.ui.notify(\"Share endpoint must use https: (got \" + parsed.protocol + \"). Set --share-endpoint to an https URL.\", \"warning\");",
+    "        return;",
+    "      }",
+    "      var confirmed = await ctx.ui.confirm(\"Share session\", \"Upload the current session to:\\n\" + endpoint + \"\\n\\nAnyone with the link can read it.\");",
+    "      if (!confirmed) return;",
+    "      var sessionFile = ctx.sessionManager.getSessionFile();",
+    "      if (!sessionFile) {",
+    "        ctx.ui.notify(\"No active session file — start a session before sharing.\", \"warning\");",
+    "        return;",
+    "      }",
+    "      ctx.ui.notify(\"Uploading session\\u2026\", \"info\");",
+    "      var catResult = await pi.exec(\"cat\", [sessionFile]);",
+    "      if (catResult.code !== 0) {",
+    "        ctx.ui.notify(\"Failed to read session file: \" + (catResult.stderr || (\"exit code \" + catResult.code)), \"error\");",
+    "        return;",
+    "      }",
+    "      var curlResult = await pi.exec(\"curl\", [\"-s\", \"-w\", \"\\n%{http_code}\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/x-ndjson\", \"-d\", catResult.stdout, endpoint]);",
+    "      if (curlResult.code !== 0) {",
+    "        ctx.ui.notify((\"Share failed: curl exited with code \" + curlResult.code + \". \" + curlResult.stderr).trim(), \"error\");",
+    "        return;",
+    "      }",
+    "      var lines = curlResult.stdout.trim().split(\"\\n\");",
+    "      var httpStatus = parseInt(lines[lines.length - 1] || \"0\", 10);",
+    "      if (httpStatus >= 400 || httpStatus === 0) {",
+    "        ctx.ui.notify((\"Share failed: server returned HTTP \" + httpStatus + \". \" + curlResult.stderr).trim(), \"error\");",
+    "        return;",
+    "      }",
+    "      ctx.ui.notify(\"Session shared successfully.\", \"info\");",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "session-share.js"]);
+  writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
