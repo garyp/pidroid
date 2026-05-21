@@ -8,6 +8,8 @@ import { BashExecutionBlock } from "./renderers/BashExecutionBlock";
 import { DiffBlock } from "./renderers/DiffBlock";
 import { CompactionSummaryCard, BranchSummaryCard } from "./renderers/SummaryCards";
 import { SkillInvocationMessage } from "./renderers/SkillInvocationMessage";
+import { CustomMessage } from "./renderers/CustomMessage";
+import { InlineImage } from "./renderers/InlineImage";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -125,9 +127,16 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
       return <BranchSummaryCard branchName={entry.branchName} summary={entry.summary} />;
     case "skill_invocation":
       return <SkillInvocationMessage skillName={entry.skillName} argsText={entry.argsText} />;
-    // Remaining kinds: placeholder renderers. Each case will be replaced by
-    // the corresponding Task (2–9) with a real renderer component.
-    default:
-      return <div className="msg-unknown">[{entry.kind}]</div>;
+    case "custom":
+      return <CustomMessage type={entry.type} data={entry.data} />;
+    case "image":
+      return <InlineImage src={entry.src} alt={entry.alt} />;
+    default: {
+      // Runtime safety net: unknown future kinds (or mis-cast test data) should
+      // never reach here in production, but we render a visible tag rather than
+      // crash so future ChatEntry additions are gracefully degraded.
+      const unknown = entry as { kind: string };
+      return <div className="msg-unknown">[{unknown.kind}]</div>;
+    }
   }
 }
