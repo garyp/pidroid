@@ -15,7 +15,8 @@ async function sendPromptAndWait(
     timeout: 10_000,
   });
   // Wait for streaming to finish so the session JSONL is fully flushed.
-  await expect(page.locator(".status").first()).toHaveText(/ready/, { timeout: 10_000 });
+  // .streaming-cursor unmounts when isStreaming goes false — absence = done.
+  await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 10_000 });
 }
 
 /** Open the Sessions tab and wait for loading to finish. */

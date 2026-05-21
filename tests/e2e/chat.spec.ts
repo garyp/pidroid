@@ -17,8 +17,8 @@ test.describe("chat", () => {
       timeout: 10_000,
     });
 
-    // Streaming indicator clears
-    await expect(page.locator(".status").first()).toHaveText(/ready/, { timeout: 10_000 });
+    // Streaming indicator clears (cursor unmounts when isStreaming goes false)
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 10_000 });
   });
 
   test("switching sessions clears the previous message list", async ({ page }) => {

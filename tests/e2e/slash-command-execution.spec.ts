@@ -27,15 +27,15 @@ test.describe("slash command execution", () => {
     await page.getByRole("button", { name: "Send" }).click();
 
     // A synthetic assistant message should appear with command names.
-    const assistantMessages = page.locator(".message.assistant");
+    const assistantMessages = page.locator(".msg-assistant");
     await expect(assistantMessages.last()).toBeVisible({ timeout: 5_000 });
     const text = await assistantMessages.last().textContent();
     expect(text).toContain("/bash");
     expect(text).toContain("/help");
     expect(text).toContain("/clear");
 
-    // The status bar should remain "ready" — /help does no RPC call.
-    await expect(page.locator(".status").first()).toHaveText(/ready/);
+    // /help does no LLM call — streaming cursor should not appear (or already gone).
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 5_000 });
   });
 
   test("/clear starts a fresh session, clears displayed messages, and creates a new Sessions entry", async ({ page }) => {
@@ -59,10 +59,10 @@ test.describe("slash command execution", () => {
     await page.getByRole("button", { name: "Send" }).click();
 
     // The session_switched event clears the message list naturally.
-    await expect(page.locator(".message")).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.locator(".msg-assistant, .msg-user")).toHaveCount(0, { timeout: 5_000 });
 
-    // Status should be ready — no LLM call was made.
-    await expect(page.locator(".status").first()).toHaveText(/ready/);
+    // /clear does no LLM call — streaming cursor should not appear (or already gone).
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 5_000 });
 
     // A NEW session now exists; the Sessions tab should show two entries once the
     // new session is committed. (The new session file appears only after the first
@@ -78,12 +78,12 @@ test.describe("slash command execution", () => {
     await textarea.fill("/bash echo hello-from-bash");
     await page.getByRole("button", { name: "Send" }).click();
 
-    // The bash result should appear as an assistant message.
+    // The bash result should appear as a bash execution block (msg-bash).
     // The mock bash environment may not have echo, so we accept either a result
     // or the bash-unavailable error message — both mean dispatch worked.
-    const assistantMessages = page.locator(".message.assistant");
-    await expect(assistantMessages.last()).toBeVisible({ timeout: 10_000 });
-    const text = await assistantMessages.last().textContent();
+    const bashBlocks = page.locator(".msg-bash");
+    await expect(bashBlocks.last()).toBeVisible({ timeout: 10_000 });
+    const text = await bashBlocks.last().textContent();
     // Accept either successful output or the bash-unavailable error.
     expect(
       text?.includes("hello-from-bash") ||
@@ -92,8 +92,8 @@ test.describe("slash command execution", () => {
       text?.includes("/bash error"),
     ).toBe(true);
 
-    // Status should return to ready after bash completes.
-    await expect(page.locator(".status").first()).toHaveText(/ready/, { timeout: 10_000 });
+    // Streaming cursor should be gone after bash completes.
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 10_000 });
   });
 
   test("unknown slash command shows error message", async ({ page }) => {
@@ -104,14 +104,14 @@ test.describe("slash command execution", () => {
     await textarea.fill("/not-a-real-command");
     await page.getByRole("button", { name: "Send" }).click();
 
-    const assistantMessages = page.locator(".message.assistant");
+    const assistantMessages = page.locator(".msg-assistant");
     await expect(assistantMessages.last()).toBeVisible({ timeout: 5_000 });
     const text = await assistantMessages.last().textContent();
     expect(text).toContain("/not-a-real-command");
     expect(text).toContain("Type / for a list");
 
-    // Status should remain ready — no RPC call was made.
-    await expect(page.locator(".status").first()).toHaveText(/ready/);
+    // No LLM call was made — streaming cursor should not appear (or already gone).
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 5_000 });
   });
 
   test("regular message (non-slash) still works normally", async ({ page }) => {
@@ -135,12 +135,12 @@ test.describe("slash command execution", () => {
     await textarea.fill("/bash");
     await page.getByRole("button", { name: "Send" }).click();
 
-    const assistantMessages = page.locator(".message.assistant");
+    const assistantMessages = page.locator(".msg-assistant");
     await expect(assistantMessages.last()).toBeVisible({ timeout: 5_000 });
     const text = await assistantMessages.last().textContent();
     expect(text).toContain("Usage: /bash");
 
-    await expect(page.locator(".status").first()).toHaveText(/ready/);
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 5_000 });
   });
 });
 
@@ -185,23 +185,22 @@ Hello $1, your second arg is $2
     await page.getByRole("button", { name: "Send" }).click();
 
     // The mock LLM echoes the user prompt. The expanded text should appear in
-    // the user message or the mocked assistant reply. Because the mock LLM
-    // replies with "Hello! You said: <prompt>", the expanded prompt will be
-    // present in the reply if the router expanded it correctly.
+    // the mocked assistant reply. Because the mock LLM replies with
+    // "Hello! You said: <prompt>", the expanded prompt will be present in the
+    // reply if the router expanded it correctly.
     //
-    // We assert on the user-side message echo — the ChatView renders the
-    // expanded text as the user message (the template body with args substituted).
-    const userMessages = page.locator(".message.user");
-    await expect(userMessages.last()).toBeVisible({ timeout: 5_000 });
-    const userText = await userMessages.last().textContent();
+    // Note: ChatView renders the skill invocation as a .msg-skill-invocation tag
+    // (not a .msg-user message), so we verify expansion via the assistant reply.
+    const assistantMessages = page.locator(".msg-assistant");
+    await expect(assistantMessages.last()).toBeVisible({ timeout: 10_000 });
+    // Wait for streaming to finish before reading final text content.
+    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 10_000 });
+    const assistantText = await assistantMessages.last().textContent();
     // The expanded content must contain both substituted values.
-    expect(userText).toContain("world");
-    expect(userText).toContain("friend");
+    expect(assistantText).toContain("world");
+    expect(assistantText).toContain("friend");
     // The original placeholders should NOT remain un-substituted.
-    expect(userText).not.toContain("$1");
-    expect(userText).not.toContain("$2");
-
-    // Status should return to ready after the mock LLM finishes.
-    await expect(page.locator(".status").first()).toHaveText(/ready/, { timeout: 10_000 });
+    expect(assistantText).not.toContain("$1");
+    expect(assistantText).not.toContain("$2");
   });
 });
