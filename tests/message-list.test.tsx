@@ -31,10 +31,18 @@ describe("MessageList", () => {
   });
 
   it("renders unknown kind as fallback", () => {
-    // Cast to satisfy TS — tests the runtime fallback for future kinds
-    const entries = [{ id: "1", kind: "diff", before: "a", after: "b" }] as unknown as ChatEntry[];
+    // Cast to satisfy TS — tests the runtime fallback for unrecognised future kinds
+    const entries = [{ id: "1", kind: "totally_unknown_kind_xyz" }] as unknown as ChatEntry[];
     render(<MessageList entries={entries} />);
-    expect(screen.getByText(/diff/)).toBeDefined();
+    expect(screen.getByText(/totally_unknown_kind_xyz/)).toBeDefined();
+  });
+
+  it("renders diff entry via DiffBlock", () => {
+    const entries: ChatEntry[] = [{ id: "1", kind: "diff", before: "hello world", after: "hello earth", path: "file.ts" }];
+    render(<MessageList entries={entries} />);
+    // DiffBlock renders the diff-body with word segments
+    expect(screen.getByText(/world/)).toBeDefined();
+    expect(screen.getByText(/earth/)).toBeDefined();
   });
 
   it("renders list container with role=list", () => {

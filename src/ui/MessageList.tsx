@@ -5,6 +5,7 @@ import { AssistantMessage } from "./renderers/AssistantMessage";
 import { ThinkingBlock } from "./renderers/ThinkingBlock";
 import { ToolCallBlock } from "./renderers/ToolCallBlock";
 import { BashExecutionBlock } from "./renderers/BashExecutionBlock";
+import { DiffBlock } from "./renderers/DiffBlock";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -114,6 +115,8 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
           streaming={entry.streaming}
         />
       );
+    case "diff":
+      return <DiffBlock before={entry.before} after={entry.after} path={entry.path} />;
     // Remaining kinds: placeholder renderers. Each case will be replaced by
     // the corresponding Task (2–9) with a real renderer component.
     default:
