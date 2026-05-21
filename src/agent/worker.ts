@@ -45,6 +45,7 @@ import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
 import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoWriteSource from "../extensions-default/todo-write.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
+import webSearchSource from "../extensions-default/web-search.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -180,6 +181,7 @@ async function init(): Promise<void> {
       { name: "undo-redo", source: undoRedoSource },
       { name: "todo-write", source: todoWriteSource },
       { name: "web-fetch", source: webFetchSource },
+      { name: "web-search", source: webSearchSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -478,6 +480,94 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "web-fetch.js"]);
   writeFileSync(WEB_FETCH_JS_PATH, webFetchJsBundle);
+
+  // Write the web-search extension bundle to OPFS. Registers the `web_search` tool
+  // with multi-provider support (Exa, Tavily, Brave). API key is passed as a tool
+  // parameter (Option 4 — no getCredential API on ExtensionAPI in Phase 10).
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
+  //   - execute returns: { content: [{type:"text", text}], details: null }
+  //   - pi.exec(command, args, opts?) → { stdout, stderr, code, killed }
+  //   - No shell injection: command and args are separate argv elements
+  const WEB_SEARCH_JS_PATH = "/resources/extensions/web-search.js";
+  const webSearchJsBundle = [
+    "// web-search — web_search tool with multi-provider support (Exa/Tavily/Brave).",
+    "// pi.exec(command, args) — separate argv, no shell injection.",
+    "// apiKey passed as tool parameter (Option 4 — no getCredential API in Phase 10).",
+    "module.exports = function webSearchFactory(pi) {",
+    "  function buildCurlArgs(provider, query, apiKey) {",
+    "    if (provider === \"exa\") {",
+    "      var body = JSON.stringify({ query: query, numResults: 5, contents: { text: { maxCharacters: 500 } } });",
+    "      return [\"curl\", [\"-s\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/json\", \"-H\", \"x-api-key: \" + apiKey, \"-d\", body, \"https://api.exa.ai/search\"]];",
+    "    }",
+    "    if (provider === \"tavily\") {",
+    "      var body = JSON.stringify({ api_key: apiKey, query: query, search_depth: \"basic\", max_results: 5 });",
+    "      return [\"curl\", [\"-s\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/json\", \"-d\", body, \"https://api.tavily.com/search\"]];",
+    "    }",
+    "    // brave",
+    "    var url = \"https://api.search.brave.com/res/v1/web/search?q=\" + encodeURIComponent(query) + \"&count=5\";",
+    "    return [\"curl\", [\"-s\", \"-H\", \"Accept: application/json\", \"-H\", \"X-Subscription-Token: \" + apiKey, url]];",
+    "  }",
+    "  function parseResults(provider, raw) {",
+    "    try {",
+    "      var json = JSON.parse(raw);",
+    "      if (provider === \"exa\") {",
+    "        return (json.results || []).map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.text }; });",
+    "      }",
+    "      if (provider === \"tavily\") {",
+    "        return (json.results || []).map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.content }; });",
+    "      }",
+    "      var web = (json.web && json.web.results) ? json.web.results : [];",
+    "      return web.map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.description }; });",
+    "    } catch(e) { return []; }",
+    "  }",
+    "  function formatResults(results) {",
+    "    if (!results.length) return \"No results found.\";",
+    "    return results.map(function(r, i) {",
+    "      return (i + 1) + \". **\" + r.title + \"**\\n   \" + r.url + (r.snippet ? \"\\n   \" + r.snippet : \"\");",
+    "    }).join(\"\\n\\n\");",
+    "  }",
+    "  pi.registerTool({",
+    "    name: \"web_search\",",
+    "    label: \"Web Search\",",
+    "    description: \"Search the web (Exa/Tavily/Brave). Pass apiKey parameter with your provider API key.\",",
+    "    parameters: {",
+    "      type: \"object\",",
+    "      properties: {",
+    "        query: { type: \"string\", description: \"The search query\" },",
+    "        provider: { type: \"string\", enum: [\"exa\", \"tavily\", \"brave\"], description: \"Provider (default: exa)\" },",
+    "        apiKey: { type: \"string\", description: \"API key for the chosen provider\" },",
+    "      },",
+    "      required: [\"query\"],",
+    "    },",
+    "    execute: async function(_toolCallId, params, _signal, _onUpdate, _ctx) {",
+    "      var query = params.query;",
+    "      var provider = params.provider || \"exa\";",
+    "      var apiKey = params.apiKey;",
+    "      if (!apiKey) {",
+    "        var envVar = provider === \"exa\" ? \"EXA_API_KEY\" : provider === \"tavily\" ? \"TAVILY_API_KEY\" : \"BRAVE_API_KEY\";",
+    "        return { content: [{ type: \"text\", text: \"web_search: apiKey parameter is required. Obtain a \" + provider + \" API key (env \" + envVar + \") and pass it as the apiKey argument.\" }], details: null };",
+    "      }",
+    "      var pair = buildCurlArgs(provider, query, apiKey);",
+    "      var cmd = pair[0]; var args = pair[1];",
+    "      var result;",
+    "      try {",
+    "        result = await pi.exec(cmd, args);",
+    "      } catch(err) {",
+    "        return { content: [{ type: \"text\", text: \"Error: web_search failed: \" + String(err) }], details: null };",
+    "      }",
+    "      if (result.code !== 0 && result.stdout.length === 0) {",
+    "        return { content: [{ type: \"text\", text: (\"Error: curl exited with code \" + result.code + \". \" + result.stderr).trim() }], details: null };",
+    "      }",
+    "      var results = parseResults(provider, result.stdout);",
+    "      return { content: [{ type: \"text\", text: formatResults(results) }], details: null };",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "web-search.js"]);
+  writeFileSync(WEB_SEARCH_JS_PATH, webSearchJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
