@@ -7,6 +7,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
+import { useTheme, type ThemeName } from "./ThemeProvider";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -25,6 +26,9 @@ interface Props {
 }
 
 export function SettingsView({ client }: Props) {
+  // ── Appearance ────────────────────────────────────────────────────────────
+  const { theme, setTheme } = useTheme();
+
   // ── Model catalog ──────────────────────────────────────────────────────────
   const [models, setModels] = useState<ModelInfo[]>([]);
   /** Providers derived from the catalog, sorted alphabetically. */
@@ -344,6 +348,21 @@ export function SettingsView({ client }: Props) {
             {THINKING_LEVELS.map((level) => (
               <option key={level} value={level}>{level}</option>
             ))}
+          </select>
+        </div>
+      </section>
+
+      <section>
+        <h3>Appearance</h3>
+        <div className="settings-row">
+          <label htmlFor="settings-theme">Theme</label>
+          <select
+            id="settings-theme"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as ThemeName)}
+          >
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
           </select>
         </div>
       </section>

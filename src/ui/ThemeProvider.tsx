@@ -1,23 +1,46 @@
-import { type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import "./theme.css";
 
-export type ThemeName = "dark";
+export type ThemeName = "dark" | "light";
+
+interface ThemeContextValue {
+  theme: ThemeName;
+  setTheme: (name: ThemeName) => void;
+}
+
+const ThemeContext = createContext<ThemeContextValue>({ theme: "dark", setTheme: () => {} });
+
+export function useTheme(): ThemeContextValue {
+  return useContext(ThemeContext);
+}
 
 interface ThemeProviderProps {
-  theme?: ThemeName;
   children: ReactNode;
+  initialTheme?: ThemeName;
 }
 
 /**
  * ThemeProvider imports theme.css (the CSS custom property token declarations)
- * exactly once and renders its children.
+ * exactly once and renders its children wrapped in a context that exposes the
+ * current theme name and a setter.
  *
- * Dark is the only theme in Phase 8. Tokens are declared on :root, so no class
- * needs to be applied to <html>. A future light theme would swap tokens by
- * adding a class (e.g. `document.documentElement.classList.toggle("light")`).
+ * Sets `data-theme` on <html> so light-theme CSS can target [data-theme="light"].
+ * Currently "dark" is the only real theme; "light" uses the same token values.
+ *
+ * TODO: persist theme choice via OPFSSettingsStorage (currently in-memory only — resets on reload).
  */
-export function ThemeProvider({ children }: ThemeProviderProps) {
-  // TODO: when a light theme is added, toggle a class on document.documentElement
-  // based on the `theme` prop. For now dark-only tokens live on :root.
-  return <>{children}</>;
+export function ThemeProvider({ children, initialTheme = "dark" }: ThemeProviderProps) {
+  const [theme, setTheme] = useState<ThemeName>(initialTheme);
+
+  // Apply data-theme attribute to <html> for CSS theme overrides.
+  // Using useEffect ensures no DOM mutation during render (concurrent-React safe).
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  return (
+    <ThemeContext.Provider value={{ theme, setTheme }}>
+      {children}
+    </ThemeContext.Provider>
+  );
 }
