@@ -4,6 +4,7 @@ import type {
   GateToolCallDecision,
   GateToolCallParams,
   RequestPlatformApprovalParams,
+  SelectParams,
 } from "../pi-rpc/types";
 import type { ApprovalSheetDecision } from "./ApprovalSheet";
 
@@ -59,6 +60,27 @@ export function handleGateToolCall(
 
 /** Decision for the `confirm` dialog. */
 export type ConfirmDecision = "confirm" | "cancel" | "timeout";
+
+/** Decision for the `select` bottom sheet. */
+export type SelectDecision =
+  | { type: "pick"; index: number }
+  | { type: "dismiss" }
+  | { type: "timeout" };
+
+/**
+ * Handle the outcome of a `select` bottom sheet.
+ * "pick" resolves with the chosen index and label; "dismiss" and "timeout"
+ * resolve with an error string so the extension can handle gracefully.
+ */
+export function handleSelect(params: SelectParams, decision: SelectDecision): UIResult {
+  if (decision.type === "pick") {
+    return { ok: true, value: { index: decision.index, label: params.options[decision.index] } };
+  }
+  if (decision.type === "timeout") {
+    return { ok: false, error: "timeout" };
+  }
+  return { ok: false, error: "dismissed" };
+}
 
 /**
  * Handle the outcome of a `confirm` dialog.

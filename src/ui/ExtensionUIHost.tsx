@@ -5,14 +5,18 @@ import type {
   ExtensionUIMethod,
   GateToolCallParams,
   RequestPlatformApprovalParams,
+  SelectParams,
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { SelectSheet } from "./SelectSheet";
 import {
   handleConfirm,
   handleGateToolCall,
   handlePlatformApproval,
+  handleSelect,
   type ConfirmDecision,
+  type SelectDecision,
   type UIResult,
 } from "./extension-ui-handlers";
 
@@ -76,6 +80,15 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
         <ConfirmDialog
           params={params}
           onDecide={(decision: ConfirmDecision) => pop(handleConfirm(params, decision))}
+        />
+      );
+    }
+    case "select": {
+      const params = head.params as SelectParams;
+      return (
+        <SelectSheet
+          params={params}
+          onDecide={(decision: SelectDecision) => pop(handleSelect(params, decision))}
         />
       );
     }

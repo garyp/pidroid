@@ -311,6 +311,21 @@ export interface ConfirmParams {
 }
 
 /**
+ * Params for `select` — a bottom sheet that lets the user pick one option
+ * from a list. Returns `{ ok: true, value: { index, label } }` on pick;
+ * `{ ok: false, error: "dismissed" }` on cancel/backdrop; `{ ok: false,
+ * error: "timeout" }` on auto-dismiss.
+ */
+export interface SelectParams {
+  /** Optional heading shown at the top of the sheet. */
+  title?: string;
+  /** The list of option labels the user can choose from. */
+  options: string[];
+  /** Auto-dismiss with no selection after this many milliseconds. */
+  timeoutMs?: number;
+}
+
+/**
  * Session statistics returned by `get_session_stats`.
  * Mirrors the structural subset of pi-coding-agent's AgentSession.getSessionStats()
  * needed by the Footer component.
