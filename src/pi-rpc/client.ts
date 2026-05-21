@@ -397,9 +397,32 @@ export class PiRpcClient {
    * Used only by the E2E test seam to simulate worker-emitted events without
    * requiring a real round-trip through the worker thread.
    *
+   * For `extension_ui_request` events, also invokes the registered UI handler
+   * (if any) and sends the response back — mirroring the full `onMessage` path.
+   *
    * @internal
    */
   _dispatchEventForTesting(event: PiRpcEvent): void {
+    // Mirror the extension_ui_request handling from onMessage so the test seam
+    // exercises the full ExtensionUIHost → handler → send path.
+    if (event.type === "extension_ui_request" && this.uiHandler) {
+      const handler = this.uiHandler;
+      void handler(event.method, event.params)
+        .then((result) =>
+          this.send({
+            type: "extension_ui_response",
+            requestId: event.requestId,
+            result,
+          } as Omit<PiRpcCommand, "id">),
+        )
+        .catch((err) =>
+          this.send({
+            type: "extension_ui_response",
+            requestId: event.requestId,
+            result: { ok: false, error: String(err) },
+          } as Omit<PiRpcCommand, "id">),
+        );
+    }
     for (const handler of this.handlers) handler(event);
   }
 

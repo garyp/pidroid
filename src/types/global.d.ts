@@ -144,6 +144,22 @@ declare global {
        * Phase 6 Task 5d.
        */
       serviceMode?: boolean;
+      /**
+       * Synthesise an `extension_ui_request` event on the active PiRpcClient,
+       * causing `ExtensionUIHost` to render the corresponding dialog.
+       * Also installs a one-shot intercept on `client.send` to capture the
+       * `extension_ui_response` for later retrieval via `getLastExtensionUIResponse`.
+       *
+       * Only available when PIDROID_TEST_SEAM=1. Phase 9 Task 2.
+       */
+      fireExtensionUIRequest: (requestId: string, method: string, params: unknown) => void;
+      /**
+       * Return the captured `extension_ui_response` result for a given requestId,
+       * or null if no response has been captured yet.
+       *
+       * Only available when PIDROID_TEST_SEAM=1. Phase 9 Task 2.
+       */
+      getLastExtensionUIResponse: (requestId: string) => unknown;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

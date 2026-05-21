@@ -249,11 +249,19 @@ export type PiRpcWireMessage = PiRpcCommand | PiRpcResponse | PiRpcEvent;
 export type ExtensionUIMethod =
   | "request_platform_approval"
   | "gate_tool_call"
-  // Phase 4 will add: "select" | "confirm" | "input" | "editor" | "notify"
-  //                   | "setStatus" | "setWidget" | "setTitle" | "setEditorText"
-  //                   | "setEditorComponent" | "setWorkingMessage" | "setFooter"
-  //                   | "open_url"
-  ;
+  | "confirm"
+  | "select"
+  | "input"
+  | "editor"
+  | "notify"
+  | "setStatus"
+  | "setWidget"
+  | "setTitle"
+  | "setEditorText"
+  | "setEditorComponent"
+  | "setWorkingMessage"
+  | "setFooter"
+  | "open_url";
 
 export interface RequestPlatformApprovalParams {
   /** The opaque token the user will eventually pass back to `approval_grant`. */
@@ -283,6 +291,24 @@ export interface GateToolCallParams {
 
 /** Decision returned by the `gate_tool_call` UI handler. */
 export type GateToolCallDecision = "allow_once" | "allow_session" | "deny";
+
+/**
+ * Params for `confirm` — a modal alert dialog.
+ * Returns `{ ok: true, value: { confirmed: boolean } }` always.
+ * On timeout or cancel, `confirmed` is false.
+ */
+export interface ConfirmParams {
+  /** Optional heading shown above the message. */
+  title?: string;
+  /** The question or description to confirm. */
+  message: string;
+  /** Label for the confirm button (default: "OK"). */
+  confirmLabel?: string;
+  /** Label for the cancel button (default: "Cancel"). */
+  cancelLabel?: string;
+  /** Auto-dismiss as cancelled after this many milliseconds. */
+  timeoutMs?: number;
+}
 
 /**
  * Session statistics returned by `get_session_stats`.

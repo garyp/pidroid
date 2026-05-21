@@ -154,6 +154,15 @@ window.__pidroidTest = {
 
     return providerId;
   },
+  // fireExtensionUIRequest and getLastExtensionUIResponse are replaced by
+  // App.tsx once the PiRpcClient is constructed. Calling before that will warn.
+  fireExtensionUIRequest: (_requestId: string, _method: string, _params: unknown) => {
+    console.warn("[test-seam] fireExtensionUIRequest called before client was ready");
+  },
+  getLastExtensionUIResponse: (_requestId: string): unknown => {
+    console.warn("[test-seam] getLastExtensionUIResponse called before client was ready");
+    return null;
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

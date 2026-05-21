@@ -140,6 +140,34 @@ export function App() {
               rpcClient._sendWorkerTestMessage({ op: "clearResources" });
             // Signal service mode so tests can verify the transport.
             window.__pidroidTest.serviceMode = true;
+            // Extension UI test-seam helpers (Phase 9 Task 2).
+            // Captured responses keyed by requestId; reset on each wiring.
+            const _extUIResponses = new Map<string, unknown>();
+            window.__pidroidTest.fireExtensionUIRequest = (
+              requestId: string,
+              method: string,
+              params: unknown,
+            ) => {
+              // Intercept the next extension_ui_response for this requestId by
+              // monkey-patching client.send, then restore the original.
+              const origSend = rpcClient.send.bind(rpcClient);
+              (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
+                const c = cmd as { type?: string; requestId?: string; result?: unknown };
+                if (c.type === "extension_ui_response" && c.requestId === requestId) {
+                  _extUIResponses.set(requestId, c.result);
+                  (rpcClient as unknown as { send: typeof rpcClient.send }).send = origSend;
+                }
+                return origSend(cmd);
+              };
+              rpcClient._dispatchEventForTesting({
+                type: "extension_ui_request",
+                requestId,
+                method: method as import("./pi-rpc/types").ExtensionUIMethod,
+                params,
+              });
+            };
+            window.__pidroidTest.getLastExtensionUIResponse = (requestId: string): unknown =>
+              _extUIResponses.get(requestId) ?? null;
           }
 
           clientRef.current = rpcClient;
@@ -207,6 +235,34 @@ export function App() {
         window.__pidroidTest.clearOPFS = () =>
           rpcClient._sendWorkerTestMessage({ op: "clearResources" });
         window.__pidroidTest.serviceMode = false;
+        // Extension UI test-seam helpers (Phase 9 Task 2).
+        // Captured responses keyed by requestId; reset on each wiring.
+        const _extUIResponses = new Map<string, unknown>();
+        window.__pidroidTest.fireExtensionUIRequest = (
+          requestId: string,
+          method: string,
+          params: unknown,
+        ) => {
+          // Intercept the next extension_ui_response for this requestId by
+          // monkey-patching client.send, then restore the original.
+          const origSend = rpcClient.send.bind(rpcClient);
+          (rpcClient as unknown as { send: typeof rpcClient.send }).send = (cmd) => {
+            const c = cmd as { type?: string; requestId?: string; result?: unknown };
+            if (c.type === "extension_ui_response" && c.requestId === requestId) {
+              _extUIResponses.set(requestId, c.result);
+              (rpcClient as unknown as { send: typeof rpcClient.send }).send = origSend;
+            }
+            return origSend(cmd);
+          };
+          rpcClient._dispatchEventForTesting({
+            type: "extension_ui_request",
+            requestId,
+            method: method as import("./pi-rpc/types").ExtensionUIMethod,
+            params,
+          });
+        };
+        window.__pidroidTest.getLastExtensionUIResponse = (requestId: string): unknown =>
+          _extUIResponses.get(requestId) ?? null;
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);

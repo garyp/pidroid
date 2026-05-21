@@ -1,12 +1,20 @@
 import { useEffect, useState } from "react";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type {
+  ConfirmParams,
   ExtensionUIMethod,
   GateToolCallParams,
   RequestPlatformApprovalParams,
 } from "../pi-rpc/types";
 import { ApprovalSheet } from "./ApprovalSheet";
-import { handleGateToolCall, handlePlatformApproval, type UIResult } from "./extension-ui-handlers";
+import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  handleConfirm,
+  handleGateToolCall,
+  handlePlatformApproval,
+  type ConfirmDecision,
+  type UIResult,
+} from "./extension-ui-handlers";
 
 type Pending = {
   method: ExtensionUIMethod;
@@ -59,6 +67,15 @@ export function ExtensionUIHost({ client }: { client: PiRpcClient }) {
           target={params.target}
           hideProject
           onDecide={(decision) => pop(handleGateToolCall(params, decision))}
+        />
+      );
+    }
+    case "confirm": {
+      const params = head.params as ConfirmParams;
+      return (
+        <ConfirmDialog
+          params={params}
+          onDecide={(decision: ConfirmDecision) => pop(handleConfirm(params, decision))}
         />
       );
     }

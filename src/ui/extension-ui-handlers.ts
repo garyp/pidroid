@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ConfirmParams,
   GateToolCallDecision,
   GateToolCallParams,
   RequestPlatformApprovalParams,
@@ -54,4 +55,20 @@ export function handleGateToolCall(
       ? "allow_once"
       : "allow_session"; // "session" or "project" — gate has no project scope
   return { ok: true, value: { decision: mapped } };
+}
+
+/** Decision for the `confirm` dialog. */
+export type ConfirmDecision = "confirm" | "cancel" | "timeout";
+
+/**
+ * Handle the outcome of a `confirm` dialog.
+ * "confirm" is an explicit OK tap; "cancel" is an explicit Cancel tap;
+ * "timeout" is auto-dismiss. All three resolve ok:true — the caller checks
+ * `confirmed` to branch.
+ */
+export function handleConfirm(
+  _params: ConfirmParams,
+  decision: ConfirmDecision,
+): UIResult {
+  return { ok: true, value: { confirmed: decision === "confirm" } };
 }
