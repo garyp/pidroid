@@ -5,7 +5,7 @@
  * Tool output (AgentToolResult): content[0].text = "Updated to-do list: N items (M done)."
  *
  * Appends a "todo_list" custom message entry for the message renderer.
- * Calls ctx.ui.setWidget("todo", lines, { placement: "above" }) to show a live
+ * Calls ctx.ui.setWidget("todo", lines, { placement: "aboveEditor" }) to show a live
  * checklist above the Editor (requires Phase 9 WidgetSlot; no-op until then).
  *
  * API contract (verified against dist/core/extensions/types.d.ts):

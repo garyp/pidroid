@@ -41,6 +41,10 @@ export function sessionShareFactory(pi: ExtensionAPI): void {
       const endpoint = (pi.getFlag("share-endpoint") as string | undefined) ?? "";
 
       if (!endpoint) {
+        // TODO: Once a shareEndpoint field is added to SettingsView, update this
+        // message to say "Set one in Settings." instead of directing the user to
+        // the CLI flag (--share-endpoint is a terminal-only affordance that feels
+        // awkward in a mobile UI). Tracked in UX doc follow-ups.
         ctx.ui.notify(
           "No share endpoint set. Run pi with --share-endpoint <URL> to configure it.",
           "warning",
