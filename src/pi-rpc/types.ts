@@ -265,6 +265,14 @@ export type MessageDelta =
   | { type: "thinking_start"; contentIndex: number }
   | { type: "thinking_delta"; contentIndex: number; delta: string }
   | { type: "thinking_end"; contentIndex: number; content: string }
+  // toolcall_* deltas stream the tool-call input as it is built up by the LLM.
+  // toolcall_start: a new tool call block begins at contentIndex.
+  | { type: "toolcall_start"; contentIndex: number }
+  // toolcall_input_delta: incremental JSON fragment appended to the tool call at contentIndex.
+  | { type: "toolcall_input_delta"; contentIndex: number; delta: string }
+  // toolcall_end: tool call input is complete; toolCallId and toolName are now known.
+  // The ChatView uses these to link tool_execution_start/end events to the entry.
+  | { type: "toolcall_end"; contentIndex: number; toolCallId: string; toolName: string }
   | { type: "done"; reason: "stop" | "length" | "toolUse" }
   | { type: "error"; reason: "aborted" | "error"; message: string };
 

@@ -28,6 +28,11 @@ interface ChatViewProps {
 export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: _onSetFooterEntries, onSetWorkingMessage: _onSetWorkingMessage, onSetWidgetsAbove: _onSetWidgetsAbove, onSetWidgetsBelow: _onSetWidgetsBelow }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  // Maps toolCallId → ChatEntry.id for tool_call entries once toolcall_end arrives.
+  // Used to correlate tool_execution_start/end (which reference toolCallId) with
+  // the streaming-built tool_call entry (which was created by toolcall_start using
+  // messageId + contentIndex as its id).
+  const toolCallIdToEntryId = useRef<Map<string, string>>(new Map());
   // Hydrate from the cached name so the header reflects any rename that
   // happened while the Chat tab was hidden (e.g., renamed from Sessions tab).
   const [sessionName, setSessionName] = useState<string | undefined>(
@@ -67,6 +72,18 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id === id && m.kind === "thinking") {
+          return { ...m, collapsed: !m.collapsed };
+        }
+        return m;
+      }),
+    );
+  }, []);
+
+  /** Flip the `collapsed` flag on the matching tool_call entry. */
+  const toggleToolCall = useCallback((id: string): void => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id === id && m.kind === "tool_call") {
           return { ...m, collapsed: !m.collapsed };
         }
         return m;
@@ -116,7 +133,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
 
   useEffect(() => {
     return client.subscribe((event) => {
-      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel, thinkingLevelRef.current);
+      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel, thinkingLevelRef.current, toolCallIdToEntryId);
       // Refresh commands when the session changes — different sessions may have
       // different extension-contributed commands available.
       if (event.type === "session_switched") {
@@ -264,7 +281,7 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         </div>
       )}
 
-      <MessageList entries={messages} onToggleThinking={toggleThinking} />
+      <MessageList entries={messages} onToggleThinking={toggleThinking} onToggleToolCall={toggleToolCall} />
 
       <WorkingIndicator streaming={isStreaming} message={workingMessage} />
 
@@ -300,6 +317,7 @@ function handleEvent(
   setIsCompacting: React.Dispatch<React.SetStateAction<boolean>>,
   setThinkingLevel: React.Dispatch<React.SetStateAction<ThinkingLevel | undefined>>,
   currentThinkingLevel: ThinkingLevel | undefined,
+  toolCallIdToEntryId: React.MutableRefObject<Map<string, string>>,
 ): void {
   switch (event.type) {
     case "agent_start":
@@ -393,6 +411,46 @@ function handleEvent(
             return m;
           });
         });
+      } else if (event.delta.type === "toolcall_start") {
+        // Push a new pending tool_call entry. The id is keyed by messageId+contentIndex
+        // so toolcall_input_delta can locate it before toolcall_end reveals the toolCallId.
+        const entryId = `toolcall-${event.messageId}-${event.delta.contentIndex}`;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: entryId,
+            kind: "tool_call" as const,
+            toolName: "",
+            input: "",
+            status: "pending" as const,
+            collapsed: false,
+          },
+        ]);
+      } else if (event.delta.type === "toolcall_input_delta") {
+        const entryId = `toolcall-${event.messageId}-${event.delta.contentIndex}`;
+        const inputDelta = event.delta.delta;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === entryId && m.kind === "tool_call") {
+              return { ...m, input: m.input + inputDelta };
+            }
+            return m;
+          }),
+        );
+      } else if (event.delta.type === "toolcall_end") {
+        // toolcall_end carries the authoritative toolCallId and toolName.
+        // Record the mapping and update the entry.
+        const entryId = `toolcall-${event.messageId}-${event.delta.contentIndex}`;
+        toolCallIdToEntryId.current.set(event.delta.toolCallId, entryId);
+        const toolName = event.delta.toolName;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id === entryId && m.kind === "tool_call") {
+              return { ...m, toolName };
+            }
+            return m;
+          }),
+        );
       }
       return;
     case "message_end":
@@ -408,6 +466,47 @@ function handleEvent(
     case "session_info_changed":
       setSessionName(event.name);
       return;
+    case "tool_execution_start": {
+      // tool_execution_start fires when the tool begins executing (after toolcall_end).
+      // If toolcall_end already created an entry with the toolCallId mapping, update it
+      // (toolName is already set; just ensure status is pending). If the mapping is
+      // missing (edge case: execution started before delta events), create a new entry.
+      const execStartEntryId = toolCallIdToEntryId.current.get(event.toolCallId);
+      if (execStartEntryId !== undefined) {
+        // Entry already exists from delta streaming; nothing to change (already pending).
+      } else {
+        // Fallback: no delta streaming happened (e.g. a cached/replayed call).
+        const fallbackId = `toolcall-exec-${event.toolCallId}`;
+        toolCallIdToEntryId.current.set(event.toolCallId, fallbackId);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: fallbackId,
+            kind: "tool_call" as const,
+            toolName: event.toolName,
+            input: "",
+            status: "pending" as const,
+            collapsed: false,
+          },
+        ]);
+      }
+      return;
+    }
+    case "tool_execution_end": {
+      // Set status and output on the matching tool_call entry.
+      const execEndEntryId = toolCallIdToEntryId.current.get(event.toolCallId);
+      if (execEndEntryId === undefined) return;
+      const newStatus = event.isError ? ("error" as const) : ("ok" as const);
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id === execEndEntryId && m.kind === "tool_call") {
+            return { ...m, status: newStatus };
+          }
+          return m;
+        }),
+      );
+      return;
+    }
     case "session_switched":
       // Phase 4a: clear the message list when the active session changes.
       // Message replay (get_messages) is deferred to Phase 4b.
@@ -417,6 +516,9 @@ function handleEvent(
       setQueueCount(0);
       setIsCompacting(false);
       setThinkingLevel(undefined);
+      // Clear tool call ID mapping — stale IDs from previous session must not
+      // leak into the new session's tool call entries.
+      toolCallIdToEntryId.current.clear();
       return;
     case "thinking_level_changed":
       setThinkingLevel(event.level);

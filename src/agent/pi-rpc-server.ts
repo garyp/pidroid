@@ -91,6 +91,15 @@ function translateAssistantMessageEvent(
       return { type: "thinking_delta", contentIndex: evt.contentIndex, delta: evt.delta };
     case "thinking_end":
       return { type: "thinking_end", contentIndex: evt.contentIndex, content: evt.content };
+    case "toolcall_start":
+      return { type: "toolcall_start", contentIndex: evt.contentIndex };
+    case "toolcall_delta":
+      return { type: "toolcall_input_delta", contentIndex: evt.contentIndex, delta: evt.delta };
+    case "toolcall_end": {
+      // toolCall carries the authoritative id and name once streaming is done.
+      const toolCall = (evt as any).toolCall as { id: string; name: string };
+      return { type: "toolcall_end", contentIndex: evt.contentIndex, toolCallId: toolCall.id, toolName: toolCall.name };
+    }
     case "done":
       return { type: "done", reason: evt.reason };
     case "error":

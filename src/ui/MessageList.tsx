@@ -3,6 +3,7 @@ import type React from "react";
 import { UserMessage } from "./renderers/UserMessage";
 import { AssistantMessage } from "./renderers/AssistantMessage";
 import { ThinkingBlock } from "./renderers/ThinkingBlock";
+import { ToolCallBlock } from "./renderers/ToolCallBlock";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
@@ -30,7 +31,7 @@ export type ChatEntry =
 // <div> iteration with a VariableSizeList and a row renderer that calls
 // renderEntry().
 
-export function MessageList({ entries, onToggleThinking }: { entries: ChatEntry[]; onToggleThinking?: (id: string) => void }) {
+export function MessageList({ entries, onToggleThinking, onToggleToolCall }: { entries: ChatEntry[]; onToggleThinking?: (id: string) => void; onToggleToolCall?: (id: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   // pinned = true means "scroll container is at or near the bottom"; we
   // auto-scroll on new entries only when pinned.
@@ -64,7 +65,7 @@ export function MessageList({ entries, onToggleThinking }: { entries: ChatEntry[
     >
       {entries.map((entry) => (
         <div key={entry.id} role="listitem">
-          {renderEntry(entry, onToggleThinking)}
+          {renderEntry(entry, onToggleThinking, onToggleToolCall)}
         </div>
       ))}
     </div>
@@ -75,7 +76,7 @@ export function MessageList({ entries, onToggleThinking }: { entries: ChatEntry[
 // Dispatcher — replaced task-by-task in Tasks 2–9 with real renderer imports
 // ---------------------------------------------------------------------------
 
-function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void): React.ReactNode {
+function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, onToggleToolCall?: (id: string) => void): React.ReactNode {
   switch (entry.kind) {
     case "user":
       return <UserMessage text={entry.text} />;
@@ -88,6 +89,19 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void):
           complete={entry.complete}
           collapsed={entry.collapsed}
           onToggle={() => onToggleThinking?.(entry.id)}
+        />
+      );
+    case "tool_call":
+      return (
+        <ToolCallBlock
+          toolName={entry.toolName}
+          input={entry.input}
+          output={entry.output}
+          status={entry.status}
+          collapsed={entry.collapsed}
+          onToggle={() => onToggleToolCall?.(entry.id)}
+          renderCall={entry.renderCall}
+          renderResult={entry.renderResult}
         />
       );
     // Remaining kinds: placeholder renderers. Each case will be replaced by
