@@ -6,6 +6,7 @@ import { DiagnosticsView } from "./ui/DiagnosticsView";
 import { ExtensionUIHost } from "./ui/ExtensionUIHost";
 import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
+import { ThemeProvider } from "./ui/ThemeProvider";
 import { PiRpcClient } from "./pi-rpc/client";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
@@ -321,48 +322,50 @@ export function App() {
     });
   }, [client]);
 
-  if (!client) return <div className="status">Booting agent…</div>;
+  if (!client) return <ThemeProvider><div className="status">Booting agent…</div></ThemeProvider>;
 
   return (
-    <div className="app">
-      <CredentialFailureBanner client={client} />
-      <nav className="tab-bar">
-        <button
-          className={tab === "chat" ? "tab active" : "tab"}
-          onClick={() => setTab("chat")}
-        >
-          Chat
-        </button>
-        <button
-          className={tab === "sessions" ? "tab active" : "tab"}
-          onClick={() => setTab("sessions")}
-        >
-          Sessions
-        </button>
-        <button
-          className={tab === "settings" ? "tab active" : "tab"}
-          onClick={() => setTab("settings")}
-        >
-          Settings
-        </button>
-        <button
-          className={tab === "diagnostics" ? "tab active" : "tab"}
-          onClick={() => setTab("diagnostics")}
-        >
-          Diagnostics
-        </button>
-      </nav>
-      {tab === "chat" ? (
-        <ChatView client={client} />
-      ) : tab === "sessions" ? (
-        <SessionsView client={client} onSwitched={() => setTab("chat")} />
-      ) : tab === "settings" ? (
-        <SettingsView client={client} />
-      ) : (
-        <DiagnosticsView client={client} />
-      )}
-      <ExtensionUIHost client={client} />
-    </div>
+    <ThemeProvider>
+      <div className="app">
+        <CredentialFailureBanner client={client} />
+        <nav className="tab-bar">
+          <button
+            className={tab === "chat" ? "tab active" : "tab"}
+            onClick={() => setTab("chat")}
+          >
+            Chat
+          </button>
+          <button
+            className={tab === "sessions" ? "tab active" : "tab"}
+            onClick={() => setTab("sessions")}
+          >
+            Sessions
+          </button>
+          <button
+            className={tab === "settings" ? "tab active" : "tab"}
+            onClick={() => setTab("settings")}
+          >
+            Settings
+          </button>
+          <button
+            className={tab === "diagnostics" ? "tab active" : "tab"}
+            onClick={() => setTab("diagnostics")}
+          >
+            Diagnostics
+          </button>
+        </nav>
+        {tab === "chat" ? (
+          <ChatView client={client} />
+        ) : tab === "sessions" ? (
+          <SessionsView client={client} onSwitched={() => setTab("chat")} />
+        ) : tab === "settings" ? (
+          <SettingsView client={client} />
+        ) : (
+          <DiagnosticsView client={client} />
+        )}
+        <ExtensionUIHost client={client} />
+      </div>
+    </ThemeProvider>
   );
 }
 

@@ -1,0 +1,103 @@
+/* Theme tokens for PiDroid ChatView.
+ * All values are dark-theme defaults.
+ * Source of truth: docs/ux/phase-8-chatview-design.md §3
+ * Test coverage:   tests/theme.test.ts
+ */
+
+:root {
+  /* Background group */
+  --bg: #0d0d0d;
+  --bg-alt: #141414;
+  --bg-elevated: #1a1a1a;
+
+  /* Foreground group */
+  --fg: #d4d4d4;
+  --fg-dim: #8a8a8a;
+  --fg-muted: #555555;
+
+  /* Border group */
+  --border: #2a2a2a;
+  --border-focus: #4a4a4a;
+
+  /* Accent group */
+  --accent: #4ec9b0;
+  --accent-dim: #2a7a6a;
+
+  /* Status group */
+  --ok: #4ec9b0;
+  --warn: #e5c07b;
+  --error: #e06c75;
+  --info: #61afef;
+
+  /* Thinking-level border colours */
+  --thinking-off: #2a2a2a;
+  --thinking-low: #2a4a3a;
+  --thinking-medium: #3a4a2a;
+  --thinking-high: #4a3a2a;
+  --thinking-xhigh: #4a2a2a;
+
+  /* Context% colours */
+  --ctx-ok: #4ec9b0;
+  --ctx-warn: #e5c07b;
+  --ctx-crit: #e06c75;
+
+  /* Tool status */
+  --tool-pending: #61afef;
+  --tool-ok: #4ec9b0;
+  --tool-error: #e06c75;
+
+  /* Code block */
+  --code-bg: #1a1a2e;
+  --code-fg: #abb2bf;
+
+  /* Banner */
+  --banner-bg: #2a2a1a;
+  --banner-fg: #e5c07b;
+
+  /* User message */
+  --user-bg: transparent;
+  --user-fg: #d4d4d4;
+
+  /* Assistant message */
+  --assistant-bg: transparent;
+  --assistant-fg: #d4d4d4;
+
+  /* Thinking block */
+  --thinking-bg: #0d1a1a;
+  --thinking-fg: #8a8a8a;
+
+  /* Selection / highlight */
+  --selection-bg: #264f78;
+
+  /* Link */
+  --link: #61afef;
+
+  /* Scrollbar */
+  --scrollbar-thumb: #2a2a2a;
+  --scrollbar-track: transparent;
+}
+
+/* Scrollbar styling (webkit-only; invisible on non-webkit) */
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 2px;
+}
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+/* Global tap highlight suppression (mobile-first) */
+button,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Active tap feedback (replaces native WebView tap highlight) */
+button:active,
+[role="button"]:active {
+  opacity: 0.7;
+  transition: opacity 80ms ease-out;
+}
