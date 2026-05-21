@@ -362,6 +362,27 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
   // TODO: Phase 9 Task 7 wires this into setEditorText/setEditorComponent.
   const _editorApi = useRef<EditorApi | null>(null);
 
+  // ── @filename file-search autocomplete ──────────────────────────────────────
+
+  const [atFileResults, setAtFileResults] = useState<string[]>([]);
+  const atFileDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const onAtFileSearch = useCallback((query: string) => {
+    if (atFileDebounce.current) clearTimeout(atFileDebounce.current);
+    atFileDebounce.current = setTimeout(async () => {
+      // Strip any character that's not safe for a find -name glob argument to
+      // prevent glob injection or shell metacharacter issues in the bash WASM env.
+      const safeQuery = query.replace(/[^a-zA-Z0-9._/-]/g, "");
+      try {
+        const result = await client.sendBash(`find . -name "*${safeQuery}*" -maxdepth 5`);
+        const lines = result.stdout.split("\n").filter(Boolean).slice(0, 20);
+        setAtFileResults(lines);
+      } catch {
+        setAtFileResults([]);
+      }
+    }, 150);
+  }, [client]);
+
   return (
     <div className="chat">
       <Header
@@ -402,6 +423,8 @@ export function ChatView({ client, onSetTitle: _onSetTitle, onSetFooterEntries: 
         slashCommands={slashCommands}
         thinkingLevel={thinkingLevel}
         onEditorReady={(api) => { _editorApi.current = api; }}
+        atFileResults={atFileResults}
+        onAtFileSearch={onAtFileSearch}
       />
 
       <WidgetSlot widgets={widgetsBelow} />

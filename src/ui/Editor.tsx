@@ -5,6 +5,26 @@ import {
   type SlashCommand,
 } from "./SlashCommandDropdown";
 
+// ── @filename trigger detection ────────────────────────────────────────────────
+
+export type AtFileTriggerResult =
+  | { triggered: true; query: string }
+  | { triggered: false };
+
+/**
+ * Pure function: detect `@<query>` at the end of `text`.
+ * Returns `{ triggered: true, query }` when the text ends with `@` followed
+ * by one or more non-whitespace characters. Returns `{ triggered: false }`
+ * otherwise (no `@`, bare `@` with nothing after, or `@` followed by space).
+ */
+export function parseAtFileTrigger(text: string): AtFileTriggerResult {
+  const match = text.match(/@(\S+)$/);
+  if (match && match[1] && match[1].length > 0) {
+    return { triggered: true, query: match[1] };
+  }
+  return { triggered: false };
+}
+
 // ── Bash prefix detection ──────────────────────────────────────────────────────
 
 export type BashPrefixResult =
@@ -50,11 +70,16 @@ export interface EditorProps {
   editorText?: string;
   /** Called once on mount with an API object; Phase 9 `setEditorComponent` hook. */
   onEditorReady?: (api: EditorApi) => void;
+  /** File paths to show in the `@filename` autocomplete dropdown. */
+  atFileResults?: string[];
+  /** Called when the `@query` changes so the parent can fetch matches. */
+  onAtFileSearch?: (query: string) => void;
 }
 
-export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady }: EditorProps) {
+export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady, atFileResults = [], onAtFileSearch }: EditorProps) {
   const [value, setValue] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [atFileHighlightedIndex, setAtFileHighlightedIndex] = useState(0);
 
   // Whether the dropdown is visible. Toggled off by Escape or a selection,
   // and re-triggered whenever the input starts with "/" again after a dismiss.
@@ -107,6 +132,45 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
     [],
   );
 
+  // ── @filename autocomplete ─────────────────────────────────────────────────
+
+  const atFileTrigger = parseAtFileTrigger(value);
+
+  // Notify parent when the @query changes so it can fetch file matches.
+  const prevAtQueryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (atFileTrigger.triggered) {
+      if (prevAtQueryRef.current !== atFileTrigger.query) {
+        prevAtQueryRef.current = atFileTrigger.query;
+        onAtFileSearch?.(atFileTrigger.query);
+      }
+    } else {
+      prevAtQueryRef.current = null;
+    }
+  }, [atFileTrigger, onAtFileSearch]);
+
+  // Reset @file highlight when results change.
+  useEffect(() => {
+    setAtFileHighlightedIndex(0);
+  }, [atFileResults]);
+
+  const showAtFileDropdown =
+    atFileTrigger.triggered && atFileResults.length > 0;
+
+  const selectAtFile = useCallback(
+    (filePath: string) => {
+      setValue((prev) => {
+        const match = prev.match(/@(\S+)$/);
+        if (match) {
+          const before = prev.slice(0, match.index);
+          return `${before}${filePath} `;
+        }
+        return prev;
+      });
+    },
+    [],
+  );
+
   const submit = () => {
     const text = value.trim();
     if (!text) return;
@@ -140,6 +204,40 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
     : "var(--thinking-off)";
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // @file dropdown takes priority when visible.
+    if (showAtFileDropdown) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setAtFileHighlightedIndex((i) =>
+          i < atFileResults.length - 1 ? i + 1 : 0,
+        );
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setAtFileHighlightedIndex((i) =>
+          i > 0 ? i - 1 : atFileResults.length - 1,
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        const filePath = atFileResults[atFileHighlightedIndex];
+        if (filePath) selectAtFile(filePath);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        // Clear results via parent — nothing to dismiss locally since
+        // the dropdown re-appears as long as `@query` is in the text.
+        // Selecting Escape here just closes without selecting; the parent
+        // will stop calling onAtFileSearch once query disappears.
+        // For simplicity, treat Escape as a no-op on the @file dropdown
+        // (user can backspace the `@` to remove it entirely).
+        return;
+      }
+    }
+
     if (showDropdown) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -176,6 +274,14 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
 
   return (
     <div className="editor" style={{ borderColor }}>
+      {showAtFileDropdown && (
+        <AtFileDropdown
+          results={atFileResults}
+          highlightedIndex={atFileHighlightedIndex}
+          onSelect={selectAtFile}
+          onHighlightChange={setAtFileHighlightedIndex}
+        />
+      )}
       {showDropdown && (
         <SlashCommandDropdown
           commands={slashCommands}
@@ -195,7 +301,7 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
         disabled={disabled}
         aria-autocomplete="list"
         aria-haspopup="listbox"
-        aria-expanded={showDropdown}
+        aria-expanded={showDropdown || showAtFileDropdown}
       />
       <button
         onClick={submit}
@@ -205,5 +311,64 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
         Send
       </button>
     </div>
+  );
+}
+
+// ── AtFileDropdown ─────────────────────────────────────────────────────────────
+
+interface AtFileDropdownProps {
+  results: string[];
+  highlightedIndex: number;
+  onSelect: (filePath: string) => void;
+  onHighlightChange: (index: number) => void;
+}
+
+/**
+ * Dropdown showing `@filename` file-search results above the editor.
+ * Mirrors the SlashCommandDropdown block-above-editor pattern.
+ * Keyboard navigation is driven by the parent via `highlightedIndex`.
+ */
+function AtFileDropdown({ results, highlightedIndex, onSelect, onHighlightChange }: AtFileDropdownProps) {
+  const listRef = useRef<HTMLUListElement>(null);
+
+  // Scroll highlighted item into view when it changes.
+  useEffect(() => {
+    if (!listRef.current) return;
+    const item = listRef.current.children[highlightedIndex] as HTMLElement | undefined;
+    item?.scrollIntoView({ block: "nearest" });
+  }, [highlightedIndex]);
+
+  if (results.length === 0) return null;
+
+  const activeId = `at-file-option-${highlightedIndex}`;
+
+  return (
+    <ul
+      ref={listRef}
+      className="slash-dropdown"
+      role="listbox"
+      aria-label="File search results"
+      aria-activedescendant={activeId}
+    >
+      {results.map((filePath, i) => {
+        const isActive = i === highlightedIndex;
+        return (
+          <li
+            key={filePath}
+            id={`at-file-option-${i}`}
+            role="option"
+            aria-selected={isActive}
+            className={`slash-dropdown-item${isActive ? " active" : ""}`}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              onSelect(filePath);
+            }}
+            onMouseEnter={() => onHighlightChange(i)}
+          >
+            <span className="slash-dropdown-name">{filePath}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
