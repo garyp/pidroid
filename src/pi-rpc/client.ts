@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -352,6 +352,38 @@ export class PiRpcClient {
       type: "get_skill_content",
       name,
     } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Provider API key management — routes through pi-coding-agent's AuthStorage
+  // ---------------------------------------------------------------------------
+
+  /** Get the full model catalog from the worker's ModelRegistry. */
+  sendListModels(): Promise<ModelInfo[]> {
+    return this.sendWithResult<ModelInfo[]>({ type: "list_models" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Store an LLM provider API key via pi-coding-agent's AuthStorage. */
+  sendSetProviderApiKey(provider: string, key: string): Promise<void> {
+    return this.send({ type: "set_provider_api_key", provider, key } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Remove an LLM provider API key from pi-coding-agent's AuthStorage. */
+  sendRemoveProviderApiKey(provider: string): Promise<void> {
+    return this.send({ type: "remove_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Return the list of providers that have an API key stored in AuthStorage. */
+  sendListProviderApiKeys(): Promise<string[]> {
+    return this.sendWithResult<string[]>({ type: "list_provider_api_keys" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /**
+   * Retrieve an API key value from AuthStorage for a provider.
+   * Returns `null` if no key is configured (resolves, does not reject).
+   */
+  sendGetProviderApiKey(provider: string): Promise<string | null> {
+    return this.sendWithResult<string | null>({ type: "get_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
   }
 
   /** Subscribe to Stronghold persist-failure notifications from the worker. */

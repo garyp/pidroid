@@ -316,6 +316,12 @@ async function init(): Promise<void> {
     message: e.error,
   }));
 
+  // A shared ModelRegistry backed by the same authStorage used by session
+  // factories, so the RPC server can serve list_models and list_provider_api_keys
+  // without creating a new registry per call. Sessions create their own instance
+  // inside the factory closure; this one is for RPC-level queries only.
+  const sharedModelRegistry = ModelRegistry.create(authStorage, MODELS_JSON_PATH);
+
   // Step 7: Wire the runtime into the Pi RPC server. The server calls
   // applySessionGuards(runtime.session) on construction and on every rebind,
   // so we do NOT need to call it here.
@@ -330,6 +336,8 @@ async function init(): Promise<void> {
     toolPool,
     bashToolEnv,
     resourceLoader,
+    authStorage,
+    modelRegistry: sharedModelRegistry,
   });
   const rpcServerMs = t() - t0RpcServer;
 

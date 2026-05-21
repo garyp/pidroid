@@ -3,6 +3,8 @@ import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import type { AuthStorage } from "@earendil-works/pi-coding-agent";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
@@ -16,6 +18,7 @@ import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
   MessageDelta,
+  ModelInfo,
   PiRpcCommand,
   PiRpcEvent,
   PiRpcResponse,
@@ -42,6 +45,19 @@ export interface PiRpcServerOptions {
   bashToolEnv?: BashToolEnv;
   /** ResourceLoader for enumerating skills and extension commands in `get_commands`. */
   resourceLoader?: ResourceLoader;
+  /**
+   * AuthStorage instance used for LLM provider API key management.
+   * Must be the same instance passed to ModelRegistry so that keys stored via
+   * `set_provider_api_key` are visible to `ModelRegistry.hasConfiguredAuth()`.
+   * Required for: set_provider_api_key, remove_provider_api_key,
+   * list_provider_api_keys, get_provider_api_key.
+   */
+  authStorage?: AuthStorage;
+  /**
+   * ModelRegistry instance used for `list_models`.
+   * Required for: list_models, list_provider_api_keys (to enumerate providers).
+   */
+  modelRegistry?: ModelRegistry;
 }
 
 let nextMessageId = 1;
@@ -774,6 +790,80 @@ export function createPiRpcServer(
         return ackResult(result);
       }
 
+      // ── Provider API key management (routes through pi-coding-agent AuthStorage) ─
+      case "list_models": {
+        if (!options.modelRegistry) {
+          throw new Error("list_models: modelRegistry not configured on RPC server");
+        }
+        const allModels = options.modelRegistry.getAll();
+        const result: ModelInfo[] = allModels.map((m) => {
+          const info: ModelInfo = {
+            id: m.id,
+            provider: typeof m.provider === "string" ? m.provider : String(m.provider),
+          };
+          if (m.name) info.displayName = m.name;
+          return info;
+        });
+        return ackResult(result);
+      }
+
+      case "set_provider_api_key": {
+        if (!options.authStorage) {
+          throw new Error("set_provider_api_key: authStorage not configured on RPC server");
+        }
+        if (!command.provider) {
+          throw new Error("set_provider_api_key: provider must be a non-empty string");
+        }
+        if (!command.key) {
+          throw new Error("set_provider_api_key: key must be a non-empty string");
+        }
+        options.authStorage.set(command.provider, { type: "api_key", key: command.key });
+        return ack();
+      }
+
+      case "remove_provider_api_key": {
+        if (!options.authStorage) {
+          throw new Error("remove_provider_api_key: authStorage not configured on RPC server");
+        }
+        if (!command.provider) {
+          throw new Error("remove_provider_api_key: provider must be a non-empty string");
+        }
+        options.authStorage.remove(command.provider);
+        return ack();
+      }
+
+      case "list_provider_api_keys": {
+        if (!options.authStorage) {
+          throw new Error("list_provider_api_keys: authStorage not configured on RPC server");
+        }
+        // Enumerate providers from the model registry (de-duplicated), then check
+        // each one against authStorage.hasAuth(). Falls back to authStorage.list()
+        // when no modelRegistry is present.
+        let providerSet: Set<string>;
+        if (options.modelRegistry) {
+          providerSet = new Set(
+            options.modelRegistry.getAll().map((m) =>
+              typeof m.provider === "string" ? m.provider : String(m.provider),
+            ),
+          );
+        } else {
+          providerSet = new Set(options.authStorage.list());
+        }
+        const result: string[] = [];
+        for (const provider of providerSet) {
+          if (options.authStorage.hasAuth(provider)) result.push(provider);
+        }
+        return ackResult(result);
+      }
+
+      case "get_provider_api_key": {
+        if (!options.authStorage) {
+          throw new Error("get_provider_api_key: authStorage not configured on RPC server");
+        }
+        const key = await options.authStorage.getApiKey(command.provider);
+        return ackResult(key ?? null);
+      }
+
     }
 
   }
@@ -789,7 +879,10 @@ export function createPiRpcServer(
         type: "response",
         id: command.id,
         success: false,
-        error: String(err),
+        // Extract bare message to avoid "Error: <msg>" prefix on the wire.
+        // The client wraps this string in a new Error, so callers see
+        // err.message === original message (no double "Error: Error:" prefix).
+        error: err instanceof Error ? err.message : String(err),
       });
     });
   };

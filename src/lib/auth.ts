@@ -1,3 +1,20 @@
+/**
+ * Stronghold-backed credential storage for **OAuth tokens** and other
+ * Tauri-main-thread-scoped data (session tokens, refresh tokens, user
+ * identity fields).
+ *
+ * **Do NOT use this module for LLM provider API keys.**
+ * API keys must be stored via the Pi RPC command `set_provider_api_key`, which
+ * calls `authStorage.set(provider, { type: "api_key", key })` on the
+ * pi-coding-agent `AuthStorage` instance. That is the slot `ModelRegistry`
+ * reads from (`hasConfiguredAuth`, `getApiKeyAndHeaders`). Keys written here
+ * (slot `credentials/<provider>`) are invisible to the ModelRegistry and will
+ * not enable model inference.
+ *
+ * Current callers of this module:
+ *   - OAuth callback handler (`src/oauth/*.ts`) — stores access/refresh tokens
+ *   - Test seam (`src/test-seam.ts`) — OAuth test helpers only
+ */
 import { Client, Stronghold, type Store } from "@tauri-apps/plugin-stronghold";
 import { appDataDir, join } from "@tauri-apps/api/path";
 

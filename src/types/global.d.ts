@@ -67,6 +67,19 @@ declare global {
         opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
       ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>;
       /**
+       * Store an LLM provider API key via pi-coding-agent's AuthStorage.
+       * This is the slot ModelRegistry reads from — use this, NOT setCredential,
+       * for API keys that should enable inference (set_model, hasConfiguredAuth).
+       * Only available after the PiRpcClient is wired up in App.tsx.
+       */
+      setProviderApiKey: (provider: string, key: string) => Promise<void>;
+      /**
+       * Retrieve an LLM provider API key from pi-coding-agent's AuthStorage.
+       * Returns null if no key is configured for the given provider.
+       * Only available after the PiRpcClient is wired up in App.tsx.
+       */
+      getProviderApiKey: (provider: string) => Promise<string | null>;
+      /**
        * Write a UTF-8 string to an OPFS virtual path before the worker boots.
        * `parts` is the path split on "/" (no leading slash, no empty strings).
        * Example: ["resources", "extensions", "my-ext.js"]

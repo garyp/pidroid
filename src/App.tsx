@@ -131,6 +131,11 @@ export function App() {
             };
             window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+            // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+            window.__pidroidTest.setProviderApiKey = (provider, key) =>
+              rpcClient.sendSetProviderApiKey(provider, key);
+            window.__pidroidTest.getProviderApiKey = (provider) =>
+              rpcClient.sendGetProviderApiKey(provider);
             // Route OPFS writes/clears through the worker so they land in the
             // worker's OPFS origin (service WebView) rather than the main
             // WebView's origin — the two are different on Android.
@@ -227,6 +232,11 @@ export function App() {
         };
         window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
+        // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+        window.__pidroidTest.setProviderApiKey = (provider, key) =>
+          rpcClient.sendSetProviderApiKey(provider, key);
+        window.__pidroidTest.getProviderApiKey = (provider) =>
+          rpcClient.sendGetProviderApiKey(provider);
         // Route OPFS writes/clears through the worker so they land in the
         // worker's OPFS origin rather than the main WebView's — the two can
         // differ (e.g. service mode on Android uses a separate WebView origin).

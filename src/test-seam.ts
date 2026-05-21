@@ -8,6 +8,11 @@
 //
 // fireCredentialPersistFailed is a stub here; App.tsx overwrites it once the
 // PiRpcClient is created so E2E tests can simulate worker events.
+//
+// NOTE: setCredential/getCredential/removeCredential are OAuth-only helpers
+// (Stronghold slot "credentials/<provider>"). For LLM provider API keys, use
+// setProviderApiKey/getProviderApiKey which route through the Pi RPC command
+// set_provider_api_key → AuthStorage (the slot ModelRegistry reads from).
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
 import { buildAuthorizeUrl, consumeInFlightState } from "./oauth/google";
@@ -55,6 +60,14 @@ window.__pidroidTest = {
   getCommands: () => {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
+  },
+  // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+  // Stubs overwritten by App.tsx once PiRpcClient is constructed.
+  setProviderApiKey: (_provider: string, _key: string) => {
+    return Promise.reject(new Error("[test-seam] setProviderApiKey called before PiRpcClient was ready"));
+  },
+  getProviderApiKey: (_provider: string) => {
+    return Promise.reject(new Error("[test-seam] getProviderApiKey called before PiRpcClient was ready"));
   },
   writeOPFS: _writeOPFSMainThread,
   ensureFreshToken,

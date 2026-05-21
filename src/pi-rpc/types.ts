@@ -93,7 +93,28 @@ export type PiRpcCommand =
   // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
-  | { id: string; type: "get_skill_content"; name: string };
+  | { id: string; type: "get_skill_content"; name: string }
+  // Provider API key management — routes through pi-coding-agent's AuthStorage
+  // (the same storage slot that ModelRegistry reads). Do NOT use lib/auth.ts
+  // setCredential() for LLM API keys — that writes a different Stronghold slot.
+  | { id: string; type: "list_models" }
+  | { id: string; type: "set_provider_api_key"; provider: string; key: string }
+  | { id: string; type: "remove_provider_api_key"; provider: string }
+  | { id: string; type: "list_provider_api_keys" }
+  | { id: string; type: "get_provider_api_key"; provider: string };
+
+/**
+ * Wire shape for a single model entry returned by `list_models`.
+ * Keeps only the fields the UI needs — decoupled from the full Model<Api> type.
+ */
+export interface ModelInfo {
+  /** Provider identifier (e.g. "anthropic", "openai"). */
+  provider: string;
+  /** Model identifier within the provider (e.g. "claude-opus-4-5"). */
+  id: string;
+  /** Human-readable display name (e.g. "Claude Opus 4.5"). Absent if the model has no name. */
+  displayName?: string;
+}
 
 /**
  * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.
