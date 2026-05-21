@@ -5,9 +5,11 @@ test.describe("settings persistence", () => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
-    // Open settings and set a custom model ID
+    // Open settings and select claude-haiku-4-5 from the model dropdown
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await page.locator('input[placeholder="e.g. claude-haiku-4-5"]').fill("claude-haiku-4-5");
+    // Wait for the catalog to load (provider dropdown appears after sendListModels resolves)
+    await expect(page.locator("#settings-provider")).toBeVisible({ timeout: 5_000 });
+    await page.locator("#settings-model").selectOption("claude-haiku-4-5");
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.locator(".settings-status")).toContainText(/saved/i, {
       timeout: 5_000,
@@ -19,10 +21,10 @@ test.describe("settings persistence", () => {
 
     // Re-open settings — the model should have been loaded from OPFS
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(page.locator('input[placeholder="e.g. claude-haiku-4-5"]')).toHaveValue(
-      "claude-haiku-4-5",
-      { timeout: 5_000 },
-    );
+    await expect(page.locator("#settings-provider")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator("#settings-model")).toHaveValue("claude-haiku-4-5", {
+      timeout: 5_000,
+    });
   });
 
   test("auto-compaction toggle persists across page reload", async ({ page }) => {

@@ -38,8 +38,16 @@ test.describe("boot", () => {
     await waitForWorkerBoot(page);
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(page.getByPlaceholder("anthropic API key")).toBeVisible();
-    await expect(page.getByPlaceholder("openai API key")).toBeVisible();
+    // Wait for catalog to load. The catalog is fetched asynchronously via
+    // sendListModels on mount; once it resolves, API key fields appear (one per
+    // provider). Waiting for the anthropic input to appear is sufficient — if
+    // the catalog loads, anthropic is always present (it's in the built-in catalog).
+    await expect(page.locator("input[type=password][data-provider=anthropic]")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.locator("input[type=password][data-provider=openai]")).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
   });
 });

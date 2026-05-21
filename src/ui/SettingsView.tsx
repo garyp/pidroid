@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { getCredential, setCredential } from "../lib/auth";
 import {
   buildGoogleAuthorizeUrl,
   getGoogleSignInState,
@@ -7,10 +6,7 @@ import {
 } from "../oauth";
 import { invoke } from "@tauri-apps/api/core";
 import type { PiRpcClient } from "../pi-rpc/client";
-import type { ThinkingLevel } from "../pi-rpc/types";
-
-const KNOWN_PROVIDERS = ["anthropic", "openai", "google", "mistral", "groq"] as const;
-type Provider = (typeof KNOWN_PROVIDERS)[number];
+import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -21,16 +17,34 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "xhigh",
 ];
 
+/** Sentinel value for the "Custom…" dropdown option. */
+const CUSTOM_MODEL_VALUE = "__custom__";
+
 interface Props {
   client: PiRpcClient;
 }
 
 export function SettingsView({ client }: Props) {
-  const [keys, setKeys] = useState<Record<string, string>>({});
-  const [activeProvider, setActiveProvider] = useState<Provider>("anthropic");
-  const [originalProvider, setOriginalProvider] = useState<Provider>("anthropic");
+  // ── Model catalog ──────────────────────────────────────────────────────────
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  /** Providers derived from the catalog, sorted alphabetically. */
+  const providers = Array.from(new Set(models.map((m) => m.provider))).sort();
+
+  // ── API key inputs (keyed by provider, value = what user typed) ────────────
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  /** Providers that have a key stored in AuthStorage (for placeholder hint). */
+  const [providersWithKeys, setProvidersWithKeys] = useState<string[]>([]);
+
+  // ── Active model / provider ────────────────────────────────────────────────
+  const [activeProvider, setActiveProvider] = useState<string>("anthropic");
+  const [originalProvider, setOriginalProvider] = useState<string>("anthropic");
   const [activeModelId, setActiveModelId] = useState<string>("");
   const [originalModelId, setOriginalModelId] = useState<string>("");
+  /** When true the user has picked "Custom…" and types a model id verbatim. */
+  const [customModelMode, setCustomModelMode] = useState<boolean>(false);
+  const [customModelText, setCustomModelText] = useState<string>("");
+
+  // ── Other settings ────────────────────────────────────────────────────────
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
   const [originalThinkingLevel, setOriginalThinkingLevel] = useState<ThinkingLevel>("off");
   const [autoCompaction, setAutoCompaction] = useState<boolean>(false);
@@ -39,7 +53,7 @@ export function SettingsView({ client }: Props) {
   const [originalAutoRetry, setOriginalAutoRetry] = useState<boolean>(false);
   const [status, setStatus] = useState<string>("");
 
-  // Google OAuth sign-in state
+  // ── Google OAuth sign-in state ─────────────────────────────────────────────
   type GoogleState =
     | { signedIn: false }
     | { signedIn: true; email: string | null; displayName: string | null; expiresAt: number };
@@ -48,19 +62,18 @@ export function SettingsView({ client }: Props) {
 
   useEffect(() => {
     async function loadSettings() {
-      // Load API keys from Stronghold
-      const saved: Record<string, string> = {};
-      for (const provider of KNOWN_PROVIDERS) {
-        try {
-          const key: string | null = await getCredential(provider);
-          if (key) saved[provider] = key;
-        } catch {
-          // No key stored yet
-        }
-      }
-      setKeys(saved);
+      // Load model catalog from worker's ModelRegistry
+      try {
+        const catalog = await client.sendListModels();
+        setModels(catalog);
 
-      // Load persisted settings (model, thinking level) from worker
+        // Find which providers have keys stored
+        const withKeys = await client.sendListProviderApiKeys();
+        setProvidersWithKeys(withKeys);
+      } catch (err) {
+        setStatus(`Failed to load model catalog: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
       // Load Google OAuth sign-in state
       try {
         const gs = await getGoogleSignInState();
@@ -69,11 +82,12 @@ export function SettingsView({ client }: Props) {
         // Not signed in or vault unavailable — treat as signed out.
       }
 
+      // Load persisted settings (model, thinking level) from worker
       try {
         const current = await client.getCurrentSettings();
-        if (current.defaultProvider && KNOWN_PROVIDERS.includes(current.defaultProvider as Provider)) {
-          setActiveProvider(current.defaultProvider as Provider);
-          setOriginalProvider(current.defaultProvider as Provider);
+        if (current.defaultProvider) {
+          setActiveProvider(current.defaultProvider);
+          setOriginalProvider(current.defaultProvider);
         }
         if (current.defaultModel) {
           setActiveModelId(current.defaultModel);
@@ -97,6 +111,45 @@ export function SettingsView({ client }: Props) {
     }
     loadSettings();
   }, [client]);
+
+  /** Models available for the currently-selected provider. */
+  const providerModels = models.filter((m) => m.provider === activeProvider);
+
+  /**
+   * Handle provider dropdown change.
+   * Resets the model selection to the first model for the new provider
+   * (avoids stranding the user on a stale model id).
+   */
+  function handleProviderChange(newProvider: string) {
+    setActiveProvider(newProvider);
+    setCustomModelMode(false);
+    setCustomModelText("");
+    const first = models.find((m) => m.provider === newProvider);
+    if (first) {
+      setActiveModelId(first.id);
+    } else {
+      setActiveModelId("");
+    }
+  }
+
+  /**
+   * Handle model dropdown change.
+   * Switches to custom mode when the user picks "Custom…".
+   */
+  function handleModelSelectChange(value: string) {
+    if (value === CUSTOM_MODEL_VALUE) {
+      setCustomModelMode(true);
+      // Preserve whatever was selected before as the starting custom text
+      setCustomModelText(activeModelId);
+    } else {
+      setCustomModelMode(false);
+      setCustomModelText("");
+      setActiveModelId(value);
+    }
+  }
+
+  /** The effective model id to use when saving / sending set_model. */
+  const effectiveModelId = customModelMode ? customModelText.trim() : activeModelId;
 
   async function handleGoogleSignIn() {
     setGoogleBusy(true);
@@ -150,15 +203,19 @@ export function SettingsView({ client }: Props) {
   async function handleSave() {
     setStatus("Saving…");
     try {
-      for (const [provider, key] of Object.entries(keys)) {
+      // Save non-empty API key inputs via the correct AuthStorage slot
+      for (const [provider, key] of Object.entries(keyInputs)) {
         if (key.trim()) {
-          await setCredential(provider, key.trim());
+          await client.sendSetProviderApiKey(provider, key.trim());
+          // Mark this provider as having a key now
+          setProvidersWithKeys((prev) => Array.from(new Set([...prev, provider])));
         }
       }
+
       // Only emit set_model when the model or provider has changed
-      if (activeModelId && (activeModelId !== originalModelId || activeProvider !== originalProvider)) {
-        await client.send({ type: "set_model", model: { id: activeModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
-        setOriginalModelId(activeModelId);
+      if (effectiveModelId && (effectiveModelId !== originalModelId || activeProvider !== originalProvider)) {
+        await client.send({ type: "set_model", model: { id: effectiveModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
+        setOriginalModelId(effectiveModelId);
         setOriginalProvider(activeProvider);
       }
       // Only emit set_thinking_level when the user changed it
@@ -178,7 +235,7 @@ export function SettingsView({ client }: Props) {
       }
       setStatus("Saved.");
     } catch (err) {
-      setStatus(`Error: ${err}`);
+      setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -188,17 +245,23 @@ export function SettingsView({ client }: Props) {
 
       <section>
         <h3>API Keys</h3>
-        {KNOWN_PROVIDERS.map((provider) => (
-          <div key={provider} className="settings-row">
-            <label>{provider}</label>
-            <input
-              type="password"
-              placeholder={`${provider} API key`}
-              value={keys[provider] ?? ""}
-              onChange={(e) => setKeys((prev) => ({ ...prev, [provider]: e.target.value }))}
-            />
-          </div>
-        ))}
+        {providers.map((provider) => {
+          const hasKey = providersWithKeys.includes(provider);
+          return (
+            <div key={provider} className="settings-row">
+              <label>{provider}</label>
+              <input
+                type="password"
+                data-provider={provider}
+                placeholder={hasKey ? `${provider} API key (key set — leave blank to keep)` : `${provider} API key`}
+                value={keyInputs[provider] ?? ""}
+                onChange={(e) =>
+                  setKeyInputs((prev) => ({ ...prev, [provider]: e.target.value }))
+                }
+              />
+            </div>
+          );
+        })}
       </section>
 
       <section>
@@ -237,22 +300,41 @@ export function SettingsView({ client }: Props) {
       <section>
         <h3>Active Model</h3>
         <div className="settings-row">
-          <label>Provider</label>
-          <select value={activeProvider} onChange={(e) => setActiveProvider(e.target.value as Provider)}>
-            {KNOWN_PROVIDERS.map((p) => (
+          <label htmlFor="settings-provider">Provider</label>
+          <select
+            id="settings-provider"
+            value={activeProvider}
+            onChange={(e) => handleProviderChange(e.target.value)}
+          >
+            {providers.map((p) => (
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
         </div>
         <div className="settings-row">
-          <label>Model ID</label>
-          <input
-            type="text"
-            placeholder="e.g. claude-haiku-4-5"
-            value={activeModelId}
-            onChange={(e) => setActiveModelId(e.target.value)}
-          />
+          <label htmlFor="settings-model">Model</label>
+          <select
+            id="settings-model"
+            value={customModelMode ? CUSTOM_MODEL_VALUE : activeModelId}
+            onChange={(e) => handleModelSelectChange(e.target.value)}
+          >
+            {providerModels.map((m) => (
+              <option key={m.id} value={m.id}>{m.displayName ?? m.id}</option>
+            ))}
+            <option value={CUSTOM_MODEL_VALUE}>Custom…</option>
+          </select>
         </div>
+        {customModelMode && (
+          <div className="settings-row">
+            <label>Custom model ID</label>
+            <input
+              type="text"
+              placeholder="e.g. claude-opus-5"
+              value={customModelText}
+              onChange={(e) => setCustomModelText(e.target.value)}
+            />
+          </div>
+        )}
         <div className="settings-row">
           <label>Thinking Level</label>
           <select
