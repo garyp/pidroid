@@ -12,7 +12,7 @@
 //   [MOCK_TOOL_USE:<toolName>:<inputJson>]
 //
 // Example:
-//   [MOCK_TOOL_USE:todo_write:{"items":[{"text":"Buy milk"}]}]
+//   [MOCK_TOOL_USE:todo:{"action":"add","text":"Buy milk"}]
 //
 // When the mock sees this sentinel as the last user message, it emits a
 // complete tool_use SSE sequence (content_block_start / content_block_delta /

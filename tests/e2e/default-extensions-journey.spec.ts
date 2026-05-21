@@ -153,41 +153,39 @@ test.describe("undo-redo", () => {
 });
 
 // ---------------------------------------------------------------------------
-// todo-write
+// todo
 // ---------------------------------------------------------------------------
 
-test.describe("todo-write", () => {
-  test("agent tool call to todo_write shows checklist widget above editor", async ({ page }) => {
+test.describe("todo", () => {
+  test("agent tool call to todo add shows checklist widget above editor", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
-    // Wait for the todo_write extension tool to be registered. The extension
+    // Wait for the todo extension tool to be registered. The extension
     // commands (registered via pi.registerCommand) appear in the slash dropdown;
     // wait for any extension command as a proxy for all extensions having loaded.
     await waitForExtensionCommand(page, "/redo");
 
     // Send a sentinel prompt that causes the mock LLM to emit a tool_use block
-    // for todo_write.  The worker receives the stream, dispatches the registered
-    // tool, and calls ctx.ui.setWidget("todo", lines, { placement: "above" }).
+    // for the todo tool with action="add".  The worker receives the stream,
+    // dispatches the registered tool, and calls ctx.ui.setWidget("todo", lines,
+    // { placement: "aboveEditor" }).
     const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
     await textarea.fill(
-      '[MOCK_TOOL_USE:todo_write:{"items":[{"text":"Buy milk"},{"text":"Write tests","done":true}]}]',
+      '[MOCK_TOOL_USE:todo:{"action":"add","text":"Buy milk"}]',
     );
     await page.keyboard.press("Enter");
 
     // The setWidget call routes through Pi RPC and updates the WidgetSlot above
-    // the editor.  Assert that both checklist items appear in the widget rows.
+    // the editor.  Assert that the checklist item appears in the widget rows.
     await expect(page.locator(".widget-slot")).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".widget-row").filter({ hasText: "Buy milk" })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(page.locator(".widget-row").filter({ hasText: "Write tests" })).toBeVisible({
-      timeout: 15_000,
-    });
 
-    // The todo_write tool execution also produces a tool_call entry in the
-    // message list (toolName: "todo_write") once the agent dispatches the tool.
-    await expect(page.locator(".msg-tool-call").filter({ hasText: "todo_write" }).first()).toBeVisible({
+    // The todo tool execution also produces a tool_call entry in the message
+    // list (toolName: "todo") once the agent dispatches the tool.
+    await expect(page.locator(".msg-tool-call").filter({ hasText: "todo" }).first()).toBeVisible({
       timeout: 15_000,
     });
   });
@@ -252,8 +250,6 @@ test.describe("session-share", () => {
 });
 
 // ---------------------------------------------------------------------------
-// web-search
-//
-// web-search is not in the Phase 10 Task 11 journey set (documented in the
-// plan). No tests are defined here.
+// web-search — removed (half-baked: no credential storage path on ExtensionAPI;
+// agent had to pass apiKey explicitly). No tests.
 // ---------------------------------------------------------------------------

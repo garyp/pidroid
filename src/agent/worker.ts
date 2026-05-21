@@ -43,9 +43,8 @@ import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
 import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
-import todoWriteSource from "../extensions-default/todo-write.ts?raw";
+import todoSource from "../extensions-default/todo.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
-import webSearchSource from "../extensions-default/web-search.ts?raw";
 import sessionShareSource from "../extensions-default/session-share.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
@@ -180,9 +179,8 @@ async function init(): Promise<void> {
       { name: "permission-gate", source: permissionGateSource },
       { name: "mobile-defaults", source: mobileDefaultsSource },
       { name: "undo-redo", source: undoRedoSource },
-      { name: "todo-write", source: todoWriteSource },
+      { name: "todo", source: todoSource },
       { name: "web-fetch", source: webFetchSource },
-      { name: "web-search", source: webSearchSource },
       { name: "session-share", source: sessionShareSource },
     ]);
   } catch (e) {
@@ -357,66 +355,139 @@ async function init(): Promise<void> {
   await primeSyncHandle(["resources", "extensions", "undo-redo.js"]);
   writeFileSync(UNDO_REDO_JS_PATH, undoRedoJsBundle);
 
-  // Write the todo-write extension bundle to OPFS. Registers the `todo_write`
-  // tool: appends a "todo_list" custom message entry and updates the above-editor
-  // widget via ctx.ui.setWidget (Phase 9 WidgetSlot). Also registers a plain-text
-  // message renderer for "todo_list".
+  // Write the todo extension bundle to OPFS. Registers the `todo` tool using the
+  // upstream action+details model (list/add/toggle/clear). State is stored in
+  // tool result details so session branches automatically get correct state.
+  // Registers session_start and session_tree listeners to reconstruct in-memory
+  // state from history. Updates the above-editor widget (WidgetSlot) on every
+  // tool call. Registers a /todos command that shows a ctx.ui.notify summary
+  // (pi-tui TodoListComponent is terminal-only and cannot be ported to WebView).
   //
   // API contract (verified against dist/core/extensions/types.d.ts):
   //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
-  //   - execute returns: { content: [{type:"text", text}], details: null }
-  //   - pi.appendEntry(customType, data?)
-  //   - pi.registerMessageRenderer(type, fn)
+  //   - execute returns: { content: [{type:"text", text}], details: TodoDetails }
+  //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
+  //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - ctx.sessionManager.getBranch() → SessionEntry[]
   //   - ctx.ui.setWidget(key, lines, opts)  ← on ExtensionUIContext, NOT on pi
-  const TODO_WRITE_JS_PATH = "/resources/extensions/todo-write.js";
-  const todoWriteJsBundle = [
-    "// todo-write — todo_write tool + live checklist widget.",
-    "// setWidget is on ctx.ui (ExtensionUIContext), not on pi (ExtensionAPI).",
-    "module.exports = function todoWriteFactory(pi) {",
+  //   - ctx.ui.notify(message, type?) — info toast for /todos command
+  const TODO_JS_PATH = "/resources/extensions/todo.js";
+  const todoJsBundle = [
+    "// todo — action+details todo tool matching upstream pi-coding-agent/examples/extensions/todo.ts.",
+    "// State stored in tool result details; session_start/session_tree reconstruct from history.",
+    "// /todos command uses ctx.ui.notify (replaces pi-tui TodoListComponent, terminal-only).",
+    "module.exports = function todoFactory(pi) {",
+    "  var todos = [];",
+    "  var nextId = 1;",
+    "  function reconstructState(ctx) {",
+    "    todos = [];",
+    "    nextId = 1;",
+    "    var branch = ctx.sessionManager.getBranch();",
+    "    for (var i = 0; i < branch.length; i++) {",
+    "      var entry = branch[i];",
+    "      if (entry.type !== \"message\") continue;",
+    "      var msg = entry.message;",
+    "      if (msg.role !== \"toolResult\" || msg.toolName !== \"todo\") continue;",
+    "      if (msg.details) {",
+    "        todos = msg.details.todos;",
+    "        nextId = msg.details.nextId;",
+    "      }",
+    "    }",
+    "  }",
+    "  function updateWidget(ctx) {",
+    "    if (todos.length === 0) {",
+    "      ctx.ui.setWidget(\"todo\", [\"(no todos)\"], { placement: \"aboveEditor\" });",
+    "      return;",
+    "    }",
+    "    var lines = todos.map(function(t) {",
+    "      return (t.done ? \"\\u2611\" : \"\\u2610\") + \" #\" + t.id + \": \" + t.text;",
+    "    });",
+    "    ctx.ui.setWidget(\"todo\", lines, { placement: \"aboveEditor\" });",
+    "  }",
+    "  pi.on(\"session_start\", async function(_event, ctx) { reconstructState(ctx); });",
+    "  pi.on(\"session_tree\", async function(_event, ctx) { reconstructState(ctx); });",
     "  pi.registerTool({",
-    "    name: \"todo_write\",",
-    "    label: \"Write To-Do List\",",
-    "    description: \"Write or update the to-do list for the current task\",",
+    "    name: \"todo\",",
+    "    label: \"Todo\",",
+    "    description: \"Manage a todo list. Actions: list, add (text required), toggle (id required), clear\",",
     "    parameters: {",
     "      type: \"object\",",
     "      properties: {",
-    "        items: {",
-    "          type: \"array\",",
-    "          items: {",
-    "            type: \"object\",",
-    "            properties: {",
-    "              text: { type: \"string\" },",
-    "              done: { type: \"boolean\" },",
-    "            },",
-    "            required: [\"text\"],",
-    "          },",
-    "        },",
+    "        action: { type: \"string\", enum: [\"list\", \"add\", \"toggle\", \"clear\"], description: \"Action to perform\" },",
+    "        text: { type: \"string\", description: \"Todo text (required for add)\" },",
+    "        id: { type: \"number\", description: \"Todo ID (required for toggle)\" },",
     "      },",
-    "      required: [\"items\"],",
+    "      required: [\"action\"],",
     "    },",
     "    execute: async function(_toolCallId, params, _signal, _onUpdate, ctx) {",
-    "      var items = params.items;",
-    "      pi.appendEntry(\"todo_list\", { items: items });",
-    "      var lines = items.map(function(it) {",
-    "        return (it.done ? \"\\u2611\" : \"\\u2610\") + \" \" + it.text;",
-    "      });",
-    "      ctx.ui.setWidget(\"todo\", lines, { placement: \"above\" });",
-    "      var doneCount = items.filter(function(it) { return it.done; }).length;",
-    "      var text = \"Updated to-do list: \" + items.length + \" items (\" + doneCount + \" done).\";",
-    "      return { content: [{ type: \"text\", text: text }], details: null };",
+    "      var action = params.action;",
+    "      if (action === \"list\") {",
+    "        updateWidget(ctx);",
+    "        return {",
+    "          content: [{ type: \"text\", text: todos.length ? todos.map(function(t) { return \"[\" + (t.done ? \"x\" : \" \") + \"] #\" + t.id + \": \" + t.text; }).join(\"\\n\") : \"No todos\" }],",
+    "          details: { action: \"list\", todos: todos.slice(), nextId: nextId },",
+    "        };",
+    "      }",
+    "      if (action === \"add\") {",
+    "        if (!params.text) {",
+    "          return { content: [{ type: \"text\", text: \"Error: text required for add\" }], details: { action: \"add\", todos: todos.slice(), nextId: nextId, error: \"text required\" } };",
+    "        }",
+    "        var newTodo = { id: nextId++, text: params.text, done: false };",
+    "        todos.push(newTodo);",
+    "        updateWidget(ctx);",
+    "        return {",
+    "          content: [{ type: \"text\", text: \"Added todo #\" + newTodo.id + \": \" + newTodo.text }],",
+    "          details: { action: \"add\", todos: todos.slice(), nextId: nextId },",
+    "        };",
+    "      }",
+    "      if (action === \"toggle\") {",
+    "        if (params.id === undefined) {",
+    "          return { content: [{ type: \"text\", text: \"Error: id required for toggle\" }], details: { action: \"toggle\", todos: todos.slice(), nextId: nextId, error: \"id required\" } };",
+    "        }",
+    "        var found = null;",
+    "        for (var j = 0; j < todos.length; j++) {",
+    "          if (todos[j].id === params.id) { found = todos[j]; break; }",
+    "        }",
+    "        if (!found) {",
+    "          return { content: [{ type: \"text\", text: \"Todo #\" + params.id + \" not found\" }], details: { action: \"toggle\", todos: todos.slice(), nextId: nextId, error: \"#\" + params.id + \" not found\" } };",
+    "        }",
+    "        found.done = !found.done;",
+    "        updateWidget(ctx);",
+    "        return {",
+    "          content: [{ type: \"text\", text: \"Todo #\" + found.id + \" \" + (found.done ? \"completed\" : \"uncompleted\") }],",
+    "          details: { action: \"toggle\", todos: todos.slice(), nextId: nextId },",
+    "        };",
+    "      }",
+    "      if (action === \"clear\") {",
+    "        var count = todos.length;",
+    "        todos = [];",
+    "        nextId = 1;",
+    "        updateWidget(ctx);",
+    "        return {",
+    "          content: [{ type: \"text\", text: \"Cleared \" + count + \" todos\" }],",
+    "          details: { action: \"clear\", todos: [], nextId: 1 },",
+    "        };",
+    "      }",
+    "      return { content: [{ type: \"text\", text: \"Unknown action: \" + action }], details: { action: \"list\", todos: todos.slice(), nextId: nextId, error: \"unknown action: \" + action } };",
     "    },",
     "  });",
-    "  pi.registerMessageRenderer(\"todo_list\", function(entry) {",
-    "    var items = entry.data.items;",
-    "    var lines = items.map(function(it) {",
-    "      return (it.done ? \"[x]\" : \"[ ]\") + \" \" + it.text;",
-    "    });",
-    "    return \"**To-do list**\\n\" + lines.join(\"\\n\");",
+    "  pi.registerCommand(\"todos\", {",
+    "    description: \"Show all todos on the current branch\",",
+    "    handler: async function(_args, ctx) {",
+    "      if (todos.length === 0) {",
+    "        ctx.ui.notify(\"No todos yet. Ask the agent to add some!\", \"info\");",
+    "        return;",
+    "      }",
+    "      var doneCount = todos.filter(function(t) { return t.done; }).length;",
+    "      var preview = todos.slice(0, 5).map(function(t) { return (t.done ? \"\\u2611\" : \"\\u2610\") + \" #\" + t.id + \": \" + t.text; });",
+    "      var suffix = todos.length > 5 ? \"\\n\\u2026and \" + (todos.length - 5) + \" more\" : \"\";",
+    "      ctx.ui.notify(doneCount + \"/\" + todos.length + \" completed\\n\" + preview.join(\"\\n\") + suffix, \"info\");",
+    "    },",
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "todo-write.js"]);
-  writeFileSync(TODO_WRITE_JS_PATH, todoWriteJsBundle);
+  await primeSyncHandle(["resources", "extensions", "todo.js"]);
+  writeFileSync(TODO_JS_PATH, todoJsBundle);
 
   // Write the web-fetch extension bundle to OPFS. Registers the `web_fetch` tool
   // with per-domain confirmation (Allow once / Allow for session / Deny) via
@@ -486,94 +557,6 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(["resources", "extensions", "web-fetch.js"]);
   writeFileSync(WEB_FETCH_JS_PATH, webFetchJsBundle);
-
-  // Write the web-search extension bundle to OPFS. Registers the `web_search` tool
-  // with multi-provider support (Exa, Tavily, Brave). API key is passed as a tool
-  // parameter (Option 4 — no getCredential API on ExtensionAPI in Phase 10).
-  //
-  // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
-  //   - execute returns: { content: [{type:"text", text}], details: null }
-  //   - pi.exec(command, args, opts?) → { stdout, stderr, code, killed }
-  //   - No shell injection: command and args are separate argv elements
-  const WEB_SEARCH_JS_PATH = "/resources/extensions/web-search.js";
-  const webSearchJsBundle = [
-    "// web-search — web_search tool with multi-provider support (Exa/Tavily/Brave).",
-    "// pi.exec(command, args) — separate argv, no shell injection.",
-    "// apiKey passed as tool parameter (Option 4 — no getCredential API in Phase 10).",
-    "module.exports = function webSearchFactory(pi) {",
-    "  function buildCurlArgs(provider, query, apiKey) {",
-    "    if (provider === \"exa\") {",
-    "      var body = JSON.stringify({ query: query, numResults: 5, contents: { text: { maxCharacters: 500 } } });",
-    "      return [\"curl\", [\"-s\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/json\", \"-H\", \"x-api-key: \" + apiKey, \"-d\", body, \"https://api.exa.ai/search\"]];",
-    "    }",
-    "    if (provider === \"tavily\") {",
-    "      var body = JSON.stringify({ api_key: apiKey, query: query, search_depth: \"basic\", max_results: 5 });",
-    "      return [\"curl\", [\"-s\", \"-X\", \"POST\", \"-H\", \"Content-Type: application/json\", \"-d\", body, \"https://api.tavily.com/search\"]];",
-    "    }",
-    "    // brave",
-    "    var url = \"https://api.search.brave.com/res/v1/web/search?q=\" + encodeURIComponent(query) + \"&count=5\";",
-    "    return [\"curl\", [\"-s\", \"-H\", \"Accept: application/json\", \"-H\", \"X-Subscription-Token: \" + apiKey, url]];",
-    "  }",
-    "  function parseResults(provider, raw) {",
-    "    try {",
-    "      var json = JSON.parse(raw);",
-    "      if (provider === \"exa\") {",
-    "        return (json.results || []).map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.text }; });",
-    "      }",
-    "      if (provider === \"tavily\") {",
-    "        return (json.results || []).map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.content }; });",
-    "      }",
-    "      var web = (json.web && json.web.results) ? json.web.results : [];",
-    "      return web.map(function(r) { return { title: r.title || \"\", url: r.url || \"\", snippet: r.description }; });",
-    "    } catch(e) { return []; }",
-    "  }",
-    "  function formatResults(results) {",
-    "    if (!results.length) return \"No results found.\";",
-    "    return results.map(function(r, i) {",
-    "      return (i + 1) + \". **\" + r.title + \"**\\n   \" + r.url + (r.snippet ? \"\\n   \" + r.snippet : \"\");",
-    "    }).join(\"\\n\\n\");",
-    "  }",
-    "  pi.registerTool({",
-    "    name: \"web_search\",",
-    "    label: \"Web Search\",",
-    "    description: \"Search the web (Exa/Tavily/Brave). Pass apiKey parameter with your provider API key.\",",
-    "    parameters: {",
-    "      type: \"object\",",
-    "      properties: {",
-    "        query: { type: \"string\", description: \"The search query\" },",
-    "        provider: { type: \"string\", enum: [\"exa\", \"tavily\", \"brave\"], description: \"Provider (default: exa)\" },",
-    "        apiKey: { type: \"string\", description: \"API key for the chosen provider\" },",
-    "      },",
-    "      required: [\"query\"],",
-    "    },",
-    "    execute: async function(_toolCallId, params, _signal, _onUpdate, _ctx) {",
-    "      var query = params.query;",
-    "      var provider = params.provider || \"exa\";",
-    "      var apiKey = params.apiKey;",
-    "      if (!apiKey) {",
-    "        var envVar = provider === \"exa\" ? \"EXA_API_KEY\" : provider === \"tavily\" ? \"TAVILY_API_KEY\" : \"BRAVE_API_KEY\";",
-    "        return { content: [{ type: \"text\", text: \"web_search: apiKey parameter is required. Obtain a \" + provider + \" API key (env \" + envVar + \") and pass it as the apiKey argument.\" }], details: null };",
-    "      }",
-    "      var pair = buildCurlArgs(provider, query, apiKey);",
-    "      var cmd = pair[0]; var args = pair[1];",
-    "      var result;",
-    "      try {",
-    "        result = await pi.exec(cmd, args);",
-    "      } catch(err) {",
-    "        return { content: [{ type: \"text\", text: \"Error: web_search failed: \" + String(err) }], details: null };",
-    "      }",
-    "      if (result.code !== 0 && result.stdout.length === 0) {",
-    "        return { content: [{ type: \"text\", text: (\"Error: curl exited with code \" + result.code + \". \" + result.stderr).trim() }], details: null };",
-    "      }",
-    "      var results = parseResults(provider, result.stdout);",
-    "      return { content: [{ type: \"text\", text: formatResults(results) }], details: null };",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "web-search.js"]);
-  writeFileSync(WEB_SEARCH_JS_PATH, webSearchJsBundle);
 
   // Write the session-share extension bundle to OPFS. Registers the `/share` command.
   // Uses the native Android share sheet (Intent.ACTION_SEND) via the `share_text`

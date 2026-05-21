@@ -31,7 +31,7 @@ This is a focused project for users who actively want it. Several things are int
 - **No MCP (Model Context Protocol) support.** Deferred per the design spec.
 - **No cloud session sync, no plugin marketplace.** Deferred.
 - **The UI is still minimal.** The design spec calls for rich message rendering — thinking blocks, tool-call panes, diff highlighting, a token/cost footer, working indicator, widget slots, virtualised scroll — and most of that hasn't been written yet. Today the message list is a plain-text skeleton. (See [`docs/superpowers/audit/2026-05-21-implementation-vs-plans.md`](docs/superpowers/audit/2026-05-21-implementation-vs-plans.md) for the full gap list.)
-- **Default extensions: only `permission-gate` ships.** The design lists six more (`todo-write`, `web-fetch`, `web-search`, `mobile-defaults`, `session-share`, `undo-redo`) — not yet built.
+- **Default extensions: most ship, one removed.** `todo`, `web-fetch`, `mobile-defaults`, `session-share`, `undo-redo`, and `permission-gate` are included. `web-search` was removed — it had no credential storage path (agent had to pass an API key explicitly).
 - **ExtensionUIHost: 2 of 15 methods implemented.** Extensions that call `confirm`, `select`, `notify`, `setTitle`, `setEditorText`, etc. will silently fail to display anything. Tracked in the audit doc.
 - **Persistent notification while a session is running.** Android requires foreground services to display one; we can't hide it.
 - **WebView ≥ Chromium 137 required for the bash tool** (JSPI). Most current Android devices have it; older devices won't get bash but everything else still works.
