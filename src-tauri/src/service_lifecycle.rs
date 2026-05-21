@@ -122,6 +122,13 @@ pub fn stop_agent_service(_app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// Soft limit for AGENT_SEND_QUEUE. Under normal single-session LLM streaming
+/// the queue never exceeds a handful of entries (100 ms poll interval, each
+/// agent_send call enqueues one message). 1000 entries indicates a sustained
+/// backlog — likely a stalled service WebView or a poll-loop regression. We log
+/// a warning but still enqueue so the caller is not blocked.
+const AGENT_SEND_QUEUE_SOFT_LIMIT: usize = 1000;
+
 /// Relay a Pi RPC message from the UI WebView to the service WebView.
 ///
 /// Pushes `msg` to AGENT_SEND_QUEUE. AgentService's Kotlin poll loop drains
@@ -130,10 +137,18 @@ pub fn stop_agent_service(_app: AppHandle) -> Result<(), String> {
 ///   `agentWebView.evaluateJavascript("window.__agentBridgeRecv(<msg>)", null)`
 #[tauri::command]
 pub fn agent_send(_app: AppHandle, msg: String) -> Result<(), String> {
-    AGENT_SEND_QUEUE
+    let mut q = AGENT_SEND_QUEUE
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(msg);
+        .unwrap_or_else(|e| e.into_inner());
+    if q.len() >= AGENT_SEND_QUEUE_SOFT_LIMIT {
+        eprintln!(
+            "agent_send: AGENT_SEND_QUEUE has {} entries (soft limit {}). \
+             Service WebView may not be draining — check AgentService poll loop.",
+            q.len(),
+            AGENT_SEND_QUEUE_SOFT_LIMIT,
+        );
+    }
+    q.push(msg);
     Ok(())
 }
 

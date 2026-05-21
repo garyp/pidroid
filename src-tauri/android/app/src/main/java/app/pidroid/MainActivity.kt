@@ -123,10 +123,6 @@ class MainActivity : TauriActivity() {
         wv = webView
         // Inject the JavascriptInterface so JS can call notifyReady().
         webView.addJavascriptInterface(DeepLinkBridge(), "__deepLinkBridge")
-        // Register the main WebView globally so AgentService can hold it as
-        // a weak reference (used for fallback only; IPC uses direct Rust dispatch).
-        // Phase 6 Task 5c.
-        MainWebViewHolder.set(webView)
     }
 
     override fun onNewIntent(intent: Intent) {
