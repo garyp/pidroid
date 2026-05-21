@@ -41,6 +41,7 @@ setLlmActiveProvider("anthropic");
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
+import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import {
   createReadToolDefinition,
@@ -172,6 +173,7 @@ async function init(): Promise<void> {
   try {
     await writeSystemApprovals("", [
       { name: "permission-gate", source: permissionGateSource },
+      { name: "mobile-defaults", source: mobileDefaultsSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -262,6 +264,27 @@ async function init(): Promise<void> {
   await primeSyncHandle(["settings", "project.json"]);
   const settingsStorage = new OPFSSettingsStorage();
   const settingsMs = t() - t0Settings;
+
+  // Write the mobile-defaults extension bundle to OPFS so OPFSResourceLoader
+  // can pick it up from resources/extensions/*.js on the next loadExtensionsAsync
+  // call. The bundle is a self-contained CommonJS module (evaluated via the
+  // minimal `new Function("module", "exports", source)` shim in OPFSResourceLoader).
+  //
+  // NOTE: The ExtensionAPI does not expose setAutoCompaction; the session_start
+  // handler is a stub pending upstream API exposure. See mobile-defaults.ts.
+  const MOBILE_DEFAULTS_JS_PATH = "/resources/extensions/mobile-defaults.js";
+  const mobileDefaultsJsBundle = [
+    "// mobile-defaults — sensible defaults for mobile use.",
+    "// TODO: Enable auto-compaction when ExtensionAPI exposes setAutoCompaction.",
+    "// setAutoCompactionEnabled lives on AgentSession, not ExtensionAPI.",
+    "module.exports = function mobileDefaultsFactory(pi) {",
+    "  pi.on(\"session_start\", function(_event, _ctx) {",
+    "    console.log(\"[mobile-defaults] session_start (auto-compaction stub — upstream API gap)\");",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "mobile-defaults.js"]);
+  writeFileSync(MOBILE_DEFAULTS_JS_PATH, mobileDefaultsJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
