@@ -158,6 +158,40 @@ export function createPiRpcServer(
   let currentSession: AgentSession = runtime.session;
   applySessionGuards(currentSession);
 
+  /**
+   * Intercept SessionManager.appendCustomEntry so that extension pi.appendEntry()
+   * calls are forwarded to the main thread as a custom_entry_appended event.
+   *
+   * Background: the upstream appendEntry action calls sessionManager.appendCustomEntry
+   * directly without emitting any AgentSessionEvent — there is no hook point in the
+   * event bus. Patching the method on the concrete instance is the cleanest approach
+   * that doesn't require forking the upstream library.
+   *
+   * The patch is idempotent: repeated calls (e.g. on session rebind) check for the
+   * marker before installing. It is also safe to wrap across session switches because
+   * we re-install on the new session's sessionManager in installCustomEntryInterceptor.
+   */
+  function installCustomEntryInterceptor(session: AgentSession): void {
+    const sm = session.sessionManager as unknown as Record<string, unknown>;
+    if (typeof sm["appendCustomEntry"] !== "function") return;
+    if ((sm["appendCustomEntry"] as { __pidroidPatched?: boolean }).__pidroidPatched) return;
+    const original = sm["appendCustomEntry"] as (customType: string, data?: unknown) => string;
+    function patched(this: unknown, customType: string, data?: unknown): string {
+      const entryId = original.call(this, customType, data);
+      sendEvent(port, {
+        type: "custom_entry_appended",
+        entryId,
+        customType,
+        data: data ?? null,
+      });
+      return entryId;
+    }
+    (patched as { __pidroidPatched?: boolean }).__pidroidPatched = true;
+    sm["appendCustomEntry"] = patched;
+  }
+
+  installCustomEntryInterceptor(currentSession);
+
   let currentAssistantMsgId: string | undefined;
   let extensionErrorUnsubscribe: (() => void) | undefined;
 
@@ -404,6 +438,7 @@ export function createPiRpcServer(
     unsubscribeSession();
     currentSession = newSession;
     applySessionGuards(newSession);
+    installCustomEntryInterceptor(newSession);
     unsubscribeSession = currentSession.subscribe(handleSessionEvent);
     subscribeExtensionErrors(currentSession);
     // Re-bind the UI context for the new session so extension commands in the

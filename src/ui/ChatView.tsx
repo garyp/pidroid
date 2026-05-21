@@ -695,5 +695,21 @@ function handleEvent(
         },
       ]);
       return;
+    case "custom_entry_appended":
+      // An extension called pi.appendEntry(type, data) in the worker.
+      // Push a kind:"custom" ChatEntry so CustomMessage can render it.
+      // No renderer is registered by default — CustomMessage shows the
+      // fallback "[custom: {type}]" tag, which is intentional (Option A:
+      // registry stays main-thread-only; no cross-thread function shipping).
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: event.entryId,
+          kind: "custom" as const,
+          type: event.customType,
+          data: event.data,
+        },
+      ]);
+      return;
   }
 }

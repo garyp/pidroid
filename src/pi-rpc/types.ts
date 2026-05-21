@@ -231,6 +231,16 @@ export type PiRpcEvent =
   // this so users know their newly-entered credential wasn't actually
   // saved to disk.
   | { type: "credential_persist_failed"; message: string }
+  // Emitted when an extension in the worker calls pi.appendEntry(type, data).
+  // The entry is already persisted to the session JSONL; this event propagates
+  // it to the main thread so ChatView can push a kind:"custom" ChatEntry.
+  // Registry stays main-thread-only (Option A): no cross-thread renderer shipping.
+  | {
+      type: "custom_entry_appended";
+      entryId: string;
+      customType: string;
+      data: unknown;
+    }
   // Emitted once at worker boot after BashToolEnv.initialize() completes.
   // Surfaces per-binary load results so the UI can indicate degraded shell
   // capability (e.g. missing findutils) without requiring the user to try

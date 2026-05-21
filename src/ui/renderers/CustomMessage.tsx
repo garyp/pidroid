@@ -17,12 +17,23 @@ export function CustomMessage({ type, data }: CustomMessageProps) {
   if (renderer) {
     return <>{renderer(data)}</>;
   }
+  // Fallback: show a compact tag plus a pretty-printed JSON payload so that
+  // extension authors can see the data without a registered renderer.
+  const hasData = data !== null && data !== undefined;
+  const prettyData = hasData
+    ? (() => {
+        try {
+          return JSON.stringify(data, null, 2);
+        } catch {
+          return String(data);
+        }
+      })()
+    : null;
   return (
     <div
       className="msg-custom-fallback"
       style={{
-        display: "inline-block",
-        padding: "2px 8px",
+        padding: "4px 8px",
         borderRadius: "4px",
         background: "var(--bg-elevated)",
         color: "var(--fg-muted)",
@@ -31,7 +42,22 @@ export function CustomMessage({ type, data }: CustomMessageProps) {
         margin: "4px 0",
       }}
     >
-      [custom: {type}]
+      <span>[custom: {type}]</span>
+      {prettyData !== null && (
+        <pre
+          style={{
+            margin: "4px 0 0",
+            padding: "4px 6px",
+            background: "var(--bg-sunken, var(--bg-elevated))",
+            borderRadius: "3px",
+            overflowX: "auto",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+          }}
+        >
+          {prettyData}
+        </pre>
+      )}
     </div>
   );
 }
