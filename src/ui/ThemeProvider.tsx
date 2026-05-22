@@ -19,6 +19,26 @@ interface ThemeProviderProps {
   initialTheme?: ThemeName;
 }
 
+const THEME_STORAGE_KEY = "pidroid.theme";
+
+function readStoredTheme(): ThemeName | null {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "dark" || stored === "light") return stored;
+  } catch {
+    // localStorage unavailable (e.g. restricted context) — fall through
+  }
+  return null;
+}
+
+function writeStoredTheme(theme: ThemeName): void {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // localStorage unavailable — ignore silently
+  }
+}
+
 /**
  * ThemeProvider imports theme.css (the CSS custom property token declarations)
  * exactly once and renders its children wrapped in a context that exposes the
@@ -27,16 +47,22 @@ interface ThemeProviderProps {
  * Sets `data-theme` on <html> so light-theme CSS can target [data-theme="light"].
  * Currently "dark" is the only real theme; "light" uses the same token values.
  *
- * TODO: persist theme choice via OPFSSettingsStorage (currently in-memory only — resets on reload).
+ * Theme choice is persisted to localStorage under key "pidroid.theme" so it
+ * survives reloads and WebView restarts (Android backs localStorage with SQLite).
  */
 export function ThemeProvider({ children, initialTheme = "dark" }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<ThemeName>(initialTheme);
+  const [theme, setThemeState] = useState<ThemeName>(() => readStoredTheme() ?? initialTheme);
 
   // Apply data-theme attribute to <html> for CSS theme overrides.
   // Using useEffect ensures no DOM mutation during render (concurrent-React safe).
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  const setTheme = (name: ThemeName) => {
+    writeStoredTheme(name);
+    setThemeState(name);
+  };
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme }}>
