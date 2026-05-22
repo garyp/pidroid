@@ -29,6 +29,47 @@ import type {
   SlashCommandInfo,
 } from "../pi-rpc/types";
 
+/**
+ * Map an upstream AgentSession's raw stats to the PiDroid wire shape.
+ *
+ * This is the sole producer of WireSessionStats (Pattern #3 in the type
+ * composition convention — see docs/dev/test-infrastructure.md). No Pi RPC
+ * handler should ever return raw upstream stats typed as WireSessionStats.
+ */
+export function toWireSessionStats(
+  session: Pick<AgentSession, "getSessionStats" | "model" | "thinkingLevel" | "sessionName">,
+  cwd: string,
+): WireSessionStats {
+  const raw = session.getSessionStats();
+  const model = session.model;
+  const contextUsage = raw.contextUsage;
+  // Derive context percentage: prefer upstream's percent, fall back to
+  // computing from tokens / contextWindow. Clamp to integer 0–100.
+  let contextPct = 0;
+  let contextWindowSize = model?.contextWindow ?? 0;
+  if (contextUsage != null) {
+    contextWindowSize = contextUsage.contextWindow;
+    if (contextUsage.percent != null) {
+      contextPct = Math.round(contextUsage.percent);
+    } else if (contextUsage.tokens != null && contextWindowSize > 0) {
+      contextPct = Math.round((contextUsage.tokens / contextWindowSize) * 100);
+    }
+  }
+  return {
+    tokenCount: raw.tokens.total ?? 0,
+    contextWindowSize,
+    contextPct,
+    costUsd: raw.cost,
+    // model.name is the human-readable display name (e.g. "Claude Haiku 4.5")
+    model: model?.name ?? model?.id ?? "unknown",
+    thinkingLevel: session.thinkingLevel,
+    cwd,
+    // PiDroid uses a virtual FS — no git integration
+    gitBranch: undefined,
+    sessionName: session.sessionName,
+  };
+}
+
 export interface RpcPort {
   postMessage(data: unknown): void;
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -675,37 +716,8 @@ export function createPiRpcServer(
         return ackResult(list);
       }
 
-      case "get_session_stats": {
-        const raw = currentSession.getSessionStats();
-        const model = currentSession.model;
-        const contextUsage = raw.contextUsage;
-        // Derive context percentage: prefer upstream's percent, fall back to
-        // computing from tokens / contextWindow. Clamp to integer 0–100.
-        let contextPct = 0;
-        let contextWindowSize = model?.contextWindow ?? 0;
-        if (contextUsage != null) {
-          contextWindowSize = contextUsage.contextWindow;
-          if (contextUsage.percent != null) {
-            contextPct = Math.round(contextUsage.percent);
-          } else if (contextUsage.tokens != null && contextWindowSize > 0) {
-            contextPct = Math.round((contextUsage.tokens / contextWindowSize) * 100);
-          }
-        }
-        const pidroidStats: WireSessionStats = {
-          tokenCount: raw.tokens.total ?? 0,
-          contextWindowSize,
-          contextPct,
-          costUsd: raw.cost,
-          // model.name is the human-readable display name (e.g. "Claude Haiku 4.5")
-          model: model?.name ?? model?.id ?? "unknown",
-          thinkingLevel: currentSession.thinkingLevel,
-          cwd,
-          // PiDroid uses a virtual FS — no git integration
-          gitBranch: undefined,
-          sessionName: currentSession.sessionName,
-        };
-        return ackResult(pidroidStats);
-      }
+      case "get_session_stats":
+        return ackResult(toWireSessionStats(currentSession, cwd));
 
       case "get_messages":
         return ackResult(currentSession.messages);
