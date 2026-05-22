@@ -4,27 +4,43 @@
  * Upstream API references:
  * - AgentSession: @earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
  * - AgentSessionRuntime: @earendil-works/pi-coding-agent/dist/core/agent-session-runtime.d.ts
- * - SessionInfo, SessionStats: session-manager.d.ts and agent-session.d.ts
- * - ThinkingLevel: @earendil-works/pi-agent-core (union of "off"|"minimal"|"low"|"medium"|"high"|"xhigh")
- * - CompactionResult: compaction/compaction.d.ts (mirrored locally as CompactionResultWire)
+ * - SessionInfo, WireSessionStats: session-manager.d.ts and agent-session.d.ts
+ * - ThinkingLevel: @earendil-works/pi-agent-core (direct import)
+ * - CompactionResult: @earendil-works/pi-coding-agent (direct import, re-exported as CompactionResultWire)
+ * - ImageContent: @earendil-works/pi-ai (direct import, re-exported as ImageContentWire)
  * - AgentSessionEvent: includes queue_update, compaction_start/end, auto_retry_start/end,
  *   session_info_changed, thinking_level_changed
  *
  * Note: compaction_start/end reasons are "manual"|"threshold"|"overflow" (no "size_cap" in upstream).
  * extension_error and session_switched are RPC-layer additions with no upstream AgentSessionEvent equivalent.
  * clone wraps AgentSessionRuntime.fork(leafId, { position: "at" }) on the server side (Task 8).
+ *
+ * Type composition convention (see docs/dev/test-infrastructure.md §"Type composition with upstream"):
+ * - Direct import: ThinkingLevel, ImageContent (as ImageContentWire), CompactionResult (as CompactionResultWire)
+ * - Map (explicit mapper is sole producer): WireSessionStats (toWireSessionStats in pi-rpc-server.ts)
+ * - PiDroid-defined: SlashCommandInfo (source union extended with "builtin"), ModelInfo (projection),
+ *   all wire envelope types, all extension UI param types
  */
 
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+export type { ThinkingLevel };
+
+import type { ImageContent } from "@earendil-works/pi-ai";
 /**
  * ImageContent wire shape for image attachments.
- * Mirrors @earendil-works/pi-ai's ImageContent structurally
- * (no hard import) to keep the protocol layer decoupled.
+ * Direct re-export of @earendil-works/pi-ai's ImageContent under the PiDroid
+ * wire name to keep the wire type distinct from the upstream type name in
+ * import statements that use both.
  */
-export interface ImageContentWire {
-  type: "image";
-  data: string;
-  mimeType: string;
-}
+export type ImageContentWire = ImageContent;
+
+import type { CompactionResult } from "@earendil-works/pi-coding-agent";
+/**
+ * CompactionResult wire shape for compaction_end events and compact responses.
+ * Direct re-export of @earendil-works/pi-coding-agent's CompactionResult
+ * under the PiDroid wire name.
+ */
+export type CompactionResultWire = CompactionResult;
 
 export type PiRpcCommand =
   // Phase 3a commands (preserved)
@@ -148,22 +164,6 @@ export interface SkillContentResult {
   argumentHint?: string;
 }
 
-// ThinkingLevel mirrors @earendil-works/pi-agent-core's ThinkingLevel union.
-// Declared here to avoid a hard dependency on pi-agent-core in the RPC protocol layer.
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
-
-/**
- * CompactionResultWire mirrors the structural subset of
- * @earendil-works/pi-coding-agent CompactionResult needed on the wire.
- * Declared locally to avoid a hard dependency on pi-coding-agent in the RPC
- * protocol layer. Keep in sync with compaction/compaction.d.ts:CompactionResult.
- */
-export interface CompactionResultWire {
-  summary: string;
-  firstKeptEntryId: string;
-  tokensBefore: number;
-  details?: unknown;
-}
 
 /**
  * Result shape for `get_current_settings`.
