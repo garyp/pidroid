@@ -94,6 +94,8 @@ When in doubt about #3: if a bug like "extension load works in unit tests but fa
 
 Every task in a phase plan should declare which layers it requires. Default: all three.
 
+**Bug shapes that have slipped past us before**: wire-shape mismatches, persistence cycle gaps, re-apply path gaps, worker-restart gaps. Each has a matching test pattern. See `docs/dev/test-infrastructure.md` § "Common bug shapes" before writing tests for any feature that touches wire types, persisted state, save handlers, or worker-side state.
+
 ## Architecture (one-paragraph orientation)
 
 Two processes inside the WebView: UI on the main thread, `pi-coding-agent`'s `AgentSessionRuntime` in a Web Worker, connected via Pi RPC (typed `MessageChannel`-style protocol, contract in `src/pi-rpc/types.ts`). The Agent Worker constructs services (`createStrongholdAuthStorage`, `ModelRegistry`, `SettingsManager`, `NullResourceLoader`) and provides Tauri-backed Operations (`readOps`, `writeOps`, `editOps`, etc.) to pi-coding-agent's tool factories. **Security enforcement lives in Rust**, not JS — see [`docs/architecture/security.md`](docs/architecture/security.md). On Android, a foreground service (`AgentService.kt`) can host the worker in a hidden WebView so it survives backgrounding — see [`docs/architecture/foreground-service.md`](docs/architecture/foreground-service.md). Node-only deps (`pi-coding-agent` and friends) are stubbed via `vite.config.ts` aliases in `src/stubs/`.
@@ -111,5 +113,5 @@ Full details + helpers + the boot-marker constant: [`docs/dev/test-infrastructur
 ## Conventions
 
 - TS strict mode; `verbatimModuleSyntax`; `noUnusedLocals`/`noUnusedParameters` are on — unused imports/params break the build.
-- Pi RPC protocol types in `src/pi-rpc/types.ts` are kept structural (no hard imports from `pi-coding-agent` or `pi-agent-core` in that file) so the wire protocol can evolve independently.
+- **Type composition with upstream**: import `@earendil-works/pi-*` types directly when a Pi RPC type would be structurally identical to an upstream type. Don't redeclare. Compose or map when there's a real reason to differ. Pi is pinned; we want compile-time errors on upstream renames, not silent wire-shape drift. See `docs/dev/test-infrastructure.md` § "Type composition with upstream" for the patterns and the May 2026 drift incident that motivated this.
 - Decisions worth preserving go in `docs/superpowers/decisions/`. New plans go in `docs/superpowers/plans/`.

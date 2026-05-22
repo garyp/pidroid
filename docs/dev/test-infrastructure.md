@@ -20,6 +20,148 @@ Every user-visible feature ships with three test layers. Unit tests alone are in
 
 ---
 
+## Common bug shapes
+
+Four classes of bug have shipped despite green unit + E2E suites. Each maps to a specific test pattern. When planning a task that touches wire types, persisted state, save handlers, or worker-side state, **include the matching pattern in the task spec**.
+
+### Wire-shape mismatches
+
+**The bug.** A UI component declares a TypeScript interface for a Pi RPC payload. The Pi RPC server passes through an upstream value without transformation. Upstream's shape doesn't match the declared interface. TypeScript can't catch it because both sides of the wire are checked against PiDroid's local declaration — not against upstream's actual shape.
+
+**Real example.** May 2026: `SessionStats` in `src/pi-rpc/types.ts` declared fields like `model`, `thinkingLevel`, `tokenCount`, `contextPct`. Upstream's `AgentSession.getSessionStats()` returns a completely different shape (`tokens: { input, output, ... }, cost, contextUsage?`). The handler did `return ackResult(currentSession.getSessionStats())` — no mapper. The Footer rendered `/  %  undefined [undefined]` in production. Both unit tests and E2E passed because the Footer test built its own `baseStats` literal matching PiDroid's declaration.
+
+**The pattern.** For any Pi RPC handler that returns a wire type distinct from the upstream return value:
+
+1. Build a fixture from a real upstream value (call upstream against a fake/in-memory session).
+2. Run it through the handler.
+3. Assert every field PiDroid's wire type declares is present and well-typed.
+
+```typescript
+// tests/pi-rpc-session-stats-wire.test.ts (sketch)
+const realStats = realSession.getSessionStats(); // upstream shape
+const wireStats = handleGetSessionStats(realSession); // PiDroid handler
+expect(wireStats).toMatchObject({
+  tokenCount: expect.any(Number),
+  contextPct: expect.any(Number),
+  model: expect.any(String),
+  thinkingLevel: expect.any(String),
+  // ...
+});
+```
+
+**Now mostly prevented by the "Type composition with upstream" convention** (next section). Where structural mirroring is unavoidable, the explicit mapper must be the only producer; tests anchor to it.
+
+### Persistence cycle gaps
+
+**The bug.** A setting saves to storage successfully. The worker boot logic doesn't read it back — it uses a hardcoded fallback. Per-session unit tests don't catch this because they boot the worker once and verify within that session.
+
+**Real example.** May 2026: `src/agent/worker.ts:95` had `const defaultModel = getModel("anthropic", "claude-haiku-4-5")`. The factory used this hardcoded value at line 634 for every session creation. Users who saved `claude-sonnet-4-6` in Settings still got haiku for every new session. The setting WAS in OPFS — nobody read it at boot.
+
+**The pattern.** For any feature that persists state:
+
+1. Set up the state (write via the production save path).
+2. Restart the worker (or simulate boot from existing storage — typically via `am force-stop` in `tests/android/`, or by spinning up a fresh worker in vitest with the same OPFS root).
+3. Read the state via the production read path.
+4. Verify it round-tripped.
+
+Where to put it: `tests/android/<feature>.spec.ts` is the canonical home because Android specs already drive force-stop cycles. For OPFS-only flows, vitest with a per-test OPFS root is also workable.
+
+### Re-apply path gaps
+
+**The bug.** A save handler is gated on change-detection: `if (newValue !== originalValue) doSave()`. The gate is correct for the first save, but breaks subsequent re-saves where the user is re-applying a previously-loaded value. Unit tests verify "change then save" but miss "load then save without changes."
+
+**Real example.** May 2026: `SettingsView.handleSave` only sent `set_model` if `activeModelId !== originalModelId`. After loading existing settings, `originalModelId = saved value`. Tapping Save again did nothing — so even if a hypothetical Bug 2 fix existed, the in-session set_model never fired for unchanged values.
+
+**The pattern.** Whenever you write a "Save after change" test, write a sibling "Save with no change" test. Both should produce the expected behaviour. **Better still:** don't gate Save handlers on equality. If the RPC is cheap, send unconditionally; idempotency is your friend.
+
+```typescript
+// In settings-view.test.tsx
+it("Save fires set_model after user changes the model", async () => { /* ... */ });
+it("Save fires set_model even when user re-applies the loaded model", async () => {
+  // Load existing settings, immediately tap Save, assert set_model was called
+});
+```
+
+### Worker-restart gaps
+
+**The bug.** State that should survive the worker restarting (sessions, settings, credentials, custom approvals) doesn't, because the worker's boot logic doesn't resume — it creates fresh.
+
+**Real example.** May 2026: PiDroid called `SessionManager.create(VIRTUAL_CWD)` on every worker boot. Upstream offered `SessionManager.continueRecent(cwd)` ("continue the most recent session, or create new if none") — exactly what was needed. The OPFS prune sweep was preserving session JSONLs correctly; nothing read them on restart. User reported "every time I switch back to the app my message history is cleared."
+
+**The pattern.** Tests should cover:
+
+1. Set up some state via the production path.
+2. Force-stop the app (`am force-stop com.garyp.pidroid` in Android specs; equivalent worker restart in unit tests).
+3. Reopen the app.
+4. Verify the state is what was set up.
+
+The Android `bootApp()` helper in `tests/android/helpers/` already does force-stop + restart. Specs can drive multiple `bootApp()` cycles within one test for resume verification.
+
+```typescript
+// tests/android/session-resume.spec.ts (sketch)
+it("session messages persist across app force-stop", async () => {
+  await bootApp();
+  await sendPrompt("hello");
+  // ... wait for assistant reply ...
+  await forceStop();
+  await bootApp();
+  // Assert the prior session is resumed and the messages are visible
+});
+```
+
+### When in doubt: add an Android integration test
+
+The bash-spec harness is well-trodden; the session-resume and settings-resume tests model on it. The Android suite's `fileParallelism: false` makes force-stop / boot cycles safe to drive directly from the spec.
+
+---
+
+## Type composition with upstream
+
+Pi (`@earendil-works/pi-coding-agent`, `pi-agent-core`, `pi-ai`) is **pinned to a specific version** in `package.json`. Upgrades are conscious choices (see `docs/superpowers/audit/2026-05-21-pi-0.75.4-upgrade.md` for the upgrade pattern). We want compile-time errors when upstream renames a field, not silent wire-shape drift.
+
+When a Pi RPC type would be structurally identical to an upstream type, **import the upstream type directly**. Don't redeclare it. The May 2026 SessionStats incident (see "Wire-shape mismatches" above) was a parallel re-declaration that TypeScript couldn't keep aligned.
+
+Three patterns are allowed in `src/pi-rpc/types.ts`:
+
+1. **Direct import.** Use the upstream type as-is.
+   ```typescript
+   import type { ImageContent } from "@earendil-works/pi-ai";
+   export interface PromptCommand {
+     type: "prompt";
+     id: string;
+     message: string;
+     images?: ImageContent[];
+   }
+   ```
+
+2. **Compose.** Include the upstream type as a nested field; add PiDroid-specific fields alongside.
+   ```typescript
+   import type { SessionStats as UpstreamStats } from "@earendil-works/pi-coding-agent";
+   export interface SessionStats {
+     upstream: UpstreamStats;
+     cwd: string;
+     contextPct: number;       // PiDroid-computed
+     model: string;            // from currentSession.model.name
+     thinkingLevel: ThinkingLevel;
+     sessionName?: string;
+   }
+   ```
+
+3. **Map.** Declare a separate type with an explicit named mapper. **The mapper must be the only producer of the wire type.** No Pi RPC handler should ever return raw upstream values typed as the wire shape.
+   ```typescript
+   export interface WireSessionStats { /* PiDroid's flattened shape */ }
+   export function toWireSessionStats(u: UpstreamStats, session: AgentSession): WireSessionStats { /* ... */ }
+   // Handler:
+   case "get_session_stats":
+     return ackResult(toWireSessionStats(currentSession.getSessionStats(), currentSession));
+   ```
+
+**Choose patterns by need.** Most cases are #1 (direct import). #2 (compose) is for adding PiDroid-specific fields without losing the upstream shape. #3 (map) is for flattening, renaming, or intentional shape changes. Don't reach for #2 or #3 unless there's a real reason.
+
+**Where the protocol-stability rule used to live.** Previous AGENTS.md said "Pi RPC protocol types are kept structural (no hard imports from `pi-coding-agent` in that file) so the wire protocol can evolve independently." That stability promise wasn't paying off — we're not running mixed-version deployments. It was costing us silent drift bugs. The current convention (above) reverses that prohibition.
+
+---
+
 ## Unit Tests (`tests/**/*.test.ts`)
 
 - Runner: `npm test` (vitest, Node environment).
