@@ -1,10 +1,14 @@
-# WebDriver CI Failure — Investigation State (2026-05-21)
+# WebDriver Failure — Investigation State (2026-05-21)
 
 ## Status
 
 **Diagnosis complete. Proposed fix unverified.** WIP changes saved in git stash, not committed because no test run has confirmed the fix actually unblocks the failing suite.
 
-Re-engaging this requires applying the stash, running the WebDriver suite locally + in CI, then either committing or iterating.
+**The WebDriver suite has never had a fully green run** — neither in CI nor in the local Podman container. The "local" loop (`npm run test:webdriver:local`) is itself a Podman + WebKitGTK + Xvfb environment that essentially replicates the CI stack on the developer's machine (added in commit `d22a661` because openSUSE doesn't package WebKitWebDriver). It is NOT a known-good baseline.
+
+The work timeline (May 19–21) was a continuous bug-fix campaign that addressed connection / capability / inspector / boot issues one at a time. The `tauri://` custom-protocol stall diagnosed below is the *latest* layer that surfaced after the earlier ones were resolved.
+
+Re-engaging this requires applying the stash, running the WebDriver suite locally first (since local iterates faster), and only pushing to CI once a local pass is confirmed. If the proposed fix works it will be the **first** fully-green run for this suite — set expectations accordingly.
 
 ## The bug
 
@@ -134,3 +138,11 @@ If it conflicts (because base files have since changed), `git stash apply` will 
 - Second investigation agent (this session) diagnosed root cause and wrote the proposed fix, but spent 1.5h+ iterating without committing — interrupted via TaskStop, work saved as `stash@{1}` + this findings doc.
 
 The pattern of "diagnose, propose, fail to commit before usage runs out" suggests the next attempt should commit the fix-as-is FIRST (even if the test run hasn't completed), then iterate on top via amend commits or follow-ups.
+
+## What the bug is NOT — common confusion
+
+- It's NOT a CI-environment issue. The local Podman container runs the same WebKitGTK + WebKitWebDriver stack and exhibits the same failures.
+- It's NOT triggered by being on a remote GitHub runner. It's triggered by the `TAURI_WEBVIEW_AUTOMATION=true` flag combined with WebKitGTK's automation session behaviour around the custom-protocol handler.
+- The **Android emulator** test layer (`npm run test:android:bash`) is completely separate and runs reliably — different Tauri target (Android WebView, Chromium-based), different driver (Wry direct + CDP). Don't conflate these when reasoning about local vs CI flakiness.
+
+In short: **the failure is engine-specific (WebKitGTK + automation flag), not environment-specific (CI vs local).**
