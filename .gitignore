@@ -51,3 +51,6 @@ src-tauri/gen/
 *.keystore
 *.jks
 src-tauri/.signing/
+# The stable debug keystore lives in the shadow dir so every build environment
+# uses the same signing identity; APKs can then upgrade each other on-device.
+!src-tauri/android/debug.keystore
