@@ -451,27 +451,14 @@ describe("SettingsView — API keys re-apply path", () => {
 // ---------------------------------------------------------------------------
 // Goal F: Re-apply path — set_thinking_level
 //
-// CURRENT BEHAVIOUR: set_thinking_level is gated on change-detection
-// (`if (thinkingLevel !== originalThinkingLevel)`).  After b1633bc only
-// set_model was un-gated; the thinking-level gate was not removed.
-//
-// TODO(re-apply gap): Remove the change-detection gate from set_thinking_level,
-// consistent with set_model's pattern (idempotent re-apply on every Save).
-// When that fix lands, the "does NOT call" assertion below must flip to
-// "calls setThinkingLevel with the loaded value".
+// Save always fires setThinkingLevel (mirrors set_model post-b1633bc).
+// Upstream's setThinkingLevel has its own isChanging/supportsThinking guards,
+// so unconditional calls remain idempotent on models without thinking support.
 // ---------------------------------------------------------------------------
 
-describe("SettingsView — set_thinking_level re-apply path (GATED — TODO)", () => {
-  it("Save does NOT call setThinkingLevel when thinking level is unchanged from loaded state (current gated behaviour)", async () => {
-    // getCurrentSettings returns defaultThinkingLevel: "low".  The UI loads it
-    // as both thinkingLevel and originalThinkingLevel.  Clicking Save without
-    // changing the dropdown should NOT emit setThinkingLevel because the gate
-    // `if (thinkingLevel !== originalThinkingLevel)` blocks it.
-    //
-    // TODO(re-apply gap): Once the gate is removed this test should assert the
-    // opposite — setThinkingLevel("low") IS called on every Save.
+describe("SettingsView — set_thinking_level re-apply path", () => {
+  it("Save calls setThinkingLevel with the loaded value even when unchanged", async () => {
     const client = makeMockClient();
-    // Override getCurrentSettings to return a thinking level
     (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
       defaultProvider: "anthropic",
       defaultModel: "claude-opus-4-5",
@@ -481,12 +468,6 @@ describe("SettingsView — set_thinking_level re-apply path (GATED — TODO)", (
     render(<SettingsView client={client} />);
 
     await screen.findByLabelText(/provider/i);
-    // Wait for settings to load (thinking level is loaded asynchronously)
-    await waitFor(() => {
-      const select = document.querySelector("select[value]") as HTMLSelectElement | null;
-      void select;
-    });
-
     fireEvent.click(screen.getByRole("button", { name: /save/i }));
 
     await waitFor(() => {
@@ -494,8 +475,7 @@ describe("SettingsView — set_thinking_level re-apply path (GATED — TODO)", (
       expect(status?.textContent).toBe("Saved.");
     });
 
-    // Gate is still in place — setThinkingLevel should NOT be called
-    expect(client.setThinkingLevel).not.toHaveBeenCalled();
+    expect(client.setThinkingLevel).toHaveBeenCalledWith("low");
   });
 
   it("Save DOES call setThinkingLevel when the user changes the thinking level", async () => {
@@ -529,18 +509,11 @@ describe("SettingsView — set_thinking_level re-apply path (GATED — TODO)", (
 // ---------------------------------------------------------------------------
 // Goal G: Re-apply path — set_auto_compaction and set_auto_retry
 //
-// CURRENT BEHAVIOUR: Both are gated on change-detection, same pattern as
-// set_thinking_level.
-//
-// TODO(re-apply gap): Remove both gates for consistency with set_model.
-// When that fix lands, the "does NOT call" assertions below must flip to
-// "calls setAutoCompaction/setAutoRetry with the loaded value".
+// Save always fires both (mirrors set_model post-b1633bc).
 // ---------------------------------------------------------------------------
 
-describe("SettingsView — set_auto_compaction re-apply path (GATED — TODO)", () => {
-  it("Save does NOT call setAutoCompaction when autoCompaction is unchanged from loaded state (current gated behaviour)", async () => {
-    // TODO(re-apply gap): Once the gate is removed, assert setAutoCompaction(true)
-    // IS called on Save even when unchanged from loaded state.
+describe("SettingsView — set_auto_compaction re-apply path", () => {
+  it("Save calls setAutoCompaction with the loaded value even when unchanged", async () => {
     const client = makeMockClient();
     (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
       defaultProvider: "anthropic",
@@ -559,8 +532,7 @@ describe("SettingsView — set_auto_compaction re-apply path (GATED — TODO)", 
       expect(status?.textContent).toBe("Saved.");
     });
 
-    // Gate is still in place — setAutoCompaction should NOT be called
-    expect(client.setAutoCompaction).not.toHaveBeenCalled();
+    expect(client.setAutoCompaction).toHaveBeenCalledWith(true);
   });
 
   it("Save DOES call setAutoCompaction when the user toggles the checkbox", async () => {
@@ -590,10 +562,8 @@ describe("SettingsView — set_auto_compaction re-apply path (GATED — TODO)", 
   });
 });
 
-describe("SettingsView — set_auto_retry re-apply path (GATED — TODO)", () => {
-  it("Save does NOT call setAutoRetry when autoRetry is unchanged from loaded state (current gated behaviour)", async () => {
-    // TODO(re-apply gap): Once the gate is removed, assert setAutoRetry(true)
-    // IS called on Save even when unchanged from loaded state.
+describe("SettingsView — set_auto_retry re-apply path", () => {
+  it("Save calls setAutoRetry with the loaded value even when unchanged", async () => {
     const client = makeMockClient();
     (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
       defaultProvider: "anthropic",
@@ -612,8 +582,7 @@ describe("SettingsView — set_auto_retry re-apply path (GATED — TODO)", () =>
       expect(status?.textContent).toBe("Saved.");
     });
 
-    // Gate is still in place — setAutoRetry should NOT be called
-    expect(client.setAutoRetry).not.toHaveBeenCalled();
+    expect(client.setAutoRetry).toHaveBeenCalledWith(true);
   });
 
   it("Save DOES call setAutoRetry when the user toggles the checkbox", async () => {

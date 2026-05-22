@@ -48,11 +48,8 @@ export function SettingsView({ client }: Props) {
 
   // ── Other settings ────────────────────────────────────────────────────────
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
-  const [originalThinkingLevel, setOriginalThinkingLevel] = useState<ThinkingLevel>("off");
   const [autoCompaction, setAutoCompaction] = useState<boolean>(false);
-  const [originalAutoCompaction, setOriginalAutoCompaction] = useState<boolean>(false);
   const [autoRetry, setAutoRetry] = useState<boolean>(false);
-  const [originalAutoRetry, setOriginalAutoRetry] = useState<boolean>(false);
   const [status, setStatus] = useState<string>("");
 
   // ── Google OAuth sign-in state ─────────────────────────────────────────────
@@ -95,15 +92,12 @@ export function SettingsView({ client }: Props) {
         }
         if (current.defaultThinkingLevel) {
           setThinkingLevel(current.defaultThinkingLevel);
-          setOriginalThinkingLevel(current.defaultThinkingLevel);
         }
         if (current.autoCompaction !== undefined) {
           setAutoCompaction(current.autoCompaction);
-          setOriginalAutoCompaction(current.autoCompaction);
         }
         if (current.autoRetry !== undefined) {
           setAutoRetry(current.autoRetry);
-          setOriginalAutoRetry(current.autoRetry);
         }
       } catch (err) {
         setStatus(`Failed to load settings: ${err instanceof Error ? err.message : String(err)}`);
@@ -219,21 +213,17 @@ export function SettingsView({ client }: Props) {
       if (effectiveModelId) {
         await client.send({ type: "set_model", model: { id: effectiveModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
       }
-      // Only emit set_thinking_level when the user changed it
-      if (thinkingLevel !== originalThinkingLevel) {
-        await client.setThinkingLevel(thinkingLevel);
-        setOriginalThinkingLevel(thinkingLevel);
-      }
-      // Only emit set_auto_compaction when the user changed it
-      if (autoCompaction !== originalAutoCompaction) {
-        await client.setAutoCompaction(autoCompaction);
-        setOriginalAutoCompaction(autoCompaction);
-      }
-      // Only emit set_auto_retry when the user changed it
-      if (autoRetry !== originalAutoRetry) {
-        await client.setAutoRetry(autoRetry);
-        setOriginalAutoRetry(autoRetry);
-      }
+      // Always emit set_thinking_level / set_auto_compaction / set_auto_retry,
+      // for the same reason set_model is unconditional above: a WebView restart
+      // reloads the saved value into both the live state and the (effectively)
+      // "original" state — a gate on equality silently skips the re-apply, which
+      // is the same shape as the May 2026 set_model bug.
+      //
+      // Upstream's setThinkingLevel has its own internal isChanging/supportsThinking
+      // guards (Test #2 found this), so unconditional calls remain idempotent.
+      await client.setThinkingLevel(thinkingLevel);
+      await client.setAutoCompaction(autoCompaction);
+      await client.setAutoRetry(autoRetry);
       setStatus("Saved.");
     } catch (err) {
       setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
