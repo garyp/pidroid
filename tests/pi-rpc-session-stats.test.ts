@@ -2,12 +2,12 @@
  * Bug 1: get_session_stats wire mismatch
  *
  * Verifies that the get_session_stats handler returns the PiDroid-shaped
- * SessionStats (fields expected by Footer) rather than the upstream
+ * WireSessionStats (fields expected by Footer) rather than the upstream
  * AgentSession.getSessionStats() raw shape.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
-import type { SessionStats } from "../src/pi-rpc/types";
+import type { WireSessionStats } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
 
@@ -127,7 +127,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
 
     // Fields that Footer renders — must all be present and correctly typed
     expect(typeof stats.tokenCount).toBe("number");
@@ -143,7 +143,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     expect(stats.tokenCount).toBe(1650);
   });
 
@@ -152,7 +152,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     // percent: 8.25 → rounded 8
     expect(stats.contextPct).toBe(8);
   });
@@ -162,7 +162,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     // model.name = "Claude Haiku 4.5" — not the raw id
     expect(stats.model).toBe("Claude Haiku 4.5");
   });
@@ -172,7 +172,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     expect(stats.sessionName).toBe("my-project");
   });
 
@@ -181,7 +181,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     expect(stats.gitBranch).toBeUndefined();
   });
 
@@ -195,7 +195,7 @@ describe("get_session_stats — PiDroid wire shape", () => {
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
-    const stats = await client.sendWithResult<SessionStats>({ type: "get_session_stats" } as any);
+    const stats = await client.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as any);
     expect(stats.contextWindowSize).toBe(100000);
     // tokenCount/contextWindow so contextPct = 1650/100000 ≈ 2%
     expect(stats.contextPct).toBe(0); // contextUsage absent → 0

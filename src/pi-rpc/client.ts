@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, SessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -202,19 +202,19 @@ export class PiRpcClient {
     return this.sendWithResult<T>({ type: "list_sessions" } as Omit<PiRpcCommand, "id">);
   }
 
-  /** AgentSession.getSessionStats() → SessionStats */
+  /** AgentSession.getSessionStats() → WireSessionStats */
   getSessionStats<T = unknown>(): Promise<T> {
     return this.sendWithResult<T>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
   }
 
   /**
-   * Typed wrapper for `get_session_stats` — returns a `SessionStats` object.
-   * The server handler calls `currentSession.getSessionStats()` and maps the
-   * result to the wire-compatible `SessionStats` shape. If the upstream stats
-   * object is missing expected fields the values fall back to safe defaults.
+   * Typed wrapper for `get_session_stats` — returns a `WireSessionStats` object.
+   * The server handler maps the upstream raw stats through toWireSessionStats()
+   * (the sole producer of WireSessionStats). If the upstream stats object is
+   * missing expected fields the values fall back to safe defaults.
    */
-  sendGetSessionStats(): Promise<SessionStats> {
-    return this.sendWithResult<SessionStats>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
+  sendGetSessionStats(): Promise<WireSessionStats> {
+    return this.sendWithResult<WireSessionStats>({ type: "get_session_stats" } as Omit<PiRpcCommand, "id">);
   }
 
   /** AgentSession.messages → AgentMessage[] */

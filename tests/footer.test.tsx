@@ -2,11 +2,11 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import { Footer } from "../src/ui/Footer";
-import type { FooterEntry, SessionStats } from "../src/pi-rpc/types";
+import type { FooterEntry, WireSessionStats } from "../src/pi-rpc/types";
 
 afterEach(cleanup);
 
-const baseStats: SessionStats = {
+const baseStats: WireSessionStats = {
   tokenCount: 1000,
   contextWindowSize: 10000,
   contextPct: 10,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type React from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { FooterEntry, ImageContentWire, PiRpcEvent, SessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
+import type { FooterEntry, ImageContentWire, PiRpcEvent, WireSessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatEntry } from "./MessageList";
 import { Editor } from "./Editor";
@@ -56,7 +56,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   const model: string | undefined = undefined;
 
   // Footer state — session stats are polled after each agent turn and on mount.
-  const [sessionStats, setSessionStats] = useState<SessionStats | undefined>(undefined);
+  const [sessionStats, setSessionStats] = useState<WireSessionStats | undefined>(undefined);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
   const statsFetchInFlight = useRef(false);
 

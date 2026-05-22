@@ -457,10 +457,12 @@ export interface EditorParams {
 
 /**
  * Session statistics returned by `get_session_stats`.
- * Mirrors the structural subset of pi-coding-agent's AgentSession.getSessionStats()
- * needed by the Footer component.
+ * PiDroid-specific flattened wire shape — a projection/computation over
+ * upstream's AgentSession.getSessionStats() (which uses a different raw shape).
+ * The mapper toWireSessionStats() in pi-rpc-server.ts is the sole producer.
+ * Named WireSessionStats to disambiguate from upstream's SessionStats type.
  */
-export interface SessionStats {
+export interface WireSessionStats {
   tokenCount: number;
   contextWindowSize: number;
   /** Context window utilisation as a percentage (0–100). */

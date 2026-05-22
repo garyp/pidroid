@@ -24,7 +24,7 @@ import type {
   PiRpcEvent,
   PiRpcResponse,
   RequestPlatformApprovalParams,
-  SessionStats,
+  WireSessionStats,
   SkillContentResult,
   SlashCommandInfo,
 } from "../pi-rpc/types";
@@ -691,7 +691,7 @@ export function createPiRpcServer(
             contextPct = Math.round((contextUsage.tokens / contextWindowSize) * 100);
           }
         }
-        const pidroidStats: SessionStats = {
+        const pidroidStats: WireSessionStats = {
           tokenCount: raw.tokens.total ?? 0,
           contextWindowSize,
           contextPct,

@@ -1,7 +1,7 @@
-import type { FooterEntry, SessionStats } from "../pi-rpc/types";
+import type { FooterEntry, WireSessionStats } from "../pi-rpc/types";
 
 interface FooterProps {
-  stats: SessionStats | undefined;
+  stats: WireSessionStats | undefined;
   footerEntries: FooterEntry[];
 }
 
