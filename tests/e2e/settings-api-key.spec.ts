@@ -106,12 +106,15 @@ test.describe("settings — API key save round trip", () => {
     });
 
     await page.getByRole("button", { name: "Save" }).click();
-    const statusText = await page.locator(".settings-status").textContent({
+    // Use toHaveText (which polls) rather than .textContent() (which snapshots
+    // the current value once). After the un-gating fix at 908ee95, Save does
+    // four sequential RPC awaits (set_model + setThinkingLevel + setAutoCompaction
+    // + setAutoRetry) and can race the snapshot.
+    await expect(page.locator(".settings-status")).toHaveText("Saved.", {
       timeout: 10_000,
     });
-
-    expect(statusText).toBe("Saved.");
     // Ensure no stray "Error: Error:" prefix accumulated
+    const statusText = await page.locator(".settings-status").textContent();
     expect(statusText).not.toMatch(/Error:/);
   });
 });
