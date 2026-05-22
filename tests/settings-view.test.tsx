@@ -385,6 +385,265 @@ describe("SettingsView — error message formatting", () => {
 // ---------------------------------------------------------------------------
 // Goal D: Bug 3 — set_model always fires on Save (no change-detection gate)
 // ---------------------------------------------------------------------------
+// NOTE: The "set_model always fires" tests already exist below. The tests in
+// Goal E–G document the re-apply path for the remaining save handlers.
+
+// ---------------------------------------------------------------------------
+// Goal E: Re-apply path — API keys (no spurious calls when fields are empty)
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — API keys re-apply path", () => {
+  it("Save does NOT call sendSetProviderApiKey for any provider when the user typed nothing", async () => {
+    // Simulate: user opens Settings (keys already stored), does not type
+    // anything in any key field, taps Save.
+    // Expected: sendSetProviderApiKey is never called (fields are empty strings).
+    const client = makeMockClient({
+      providersWithKeys: ["anthropic", "openai"],
+    });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    // Click Save without touching any key fields
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toBe("Saved.");
+    });
+
+    // No API key call — all fields were empty
+    expect(client.sendSetProviderApiKey).not.toHaveBeenCalled();
+  });
+
+  it("Save sends sendSetProviderApiKey only for fields the user actually typed into", async () => {
+    // Control test: confirm the existing non-empty-field gate works as expected
+    // alongside the re-apply no-op path above.
+    const client = makeMockClient({
+      providersWithKeys: ["anthropic"],
+    });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    const anthropicInput = document.querySelector(
+      "input[type=password][data-provider=anthropic]",
+    ) as HTMLInputElement;
+    expect(anthropicInput).not.toBeNull();
+    fireEvent.change(anthropicInput, { target: { value: "sk-ant-new-key" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      expect(client.sendSetProviderApiKey).toHaveBeenCalledWith(
+        "anthropic",
+        "sk-ant-new-key",
+      );
+    });
+    // Other providers must NOT receive a call
+    const providers = (client.sendSetProviderApiKey as ReturnType<typeof vi.fn>).mock.calls.map(
+      (c: unknown[]) => c[0],
+    );
+    expect(providers).not.toContain("openai");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Goal F: Re-apply path — set_thinking_level
+//
+// CURRENT BEHAVIOUR: set_thinking_level is gated on change-detection
+// (`if (thinkingLevel !== originalThinkingLevel)`).  After b1633bc only
+// set_model was un-gated; the thinking-level gate was not removed.
+//
+// TODO(re-apply gap): Remove the change-detection gate from set_thinking_level,
+// consistent with set_model's pattern (idempotent re-apply on every Save).
+// When that fix lands, the "does NOT call" assertion below must flip to
+// "calls setThinkingLevel with the loaded value".
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — set_thinking_level re-apply path (GATED — TODO)", () => {
+  it("Save does NOT call setThinkingLevel when thinking level is unchanged from loaded state (current gated behaviour)", async () => {
+    // getCurrentSettings returns defaultThinkingLevel: "low".  The UI loads it
+    // as both thinkingLevel and originalThinkingLevel.  Clicking Save without
+    // changing the dropdown should NOT emit setThinkingLevel because the gate
+    // `if (thinkingLevel !== originalThinkingLevel)` blocks it.
+    //
+    // TODO(re-apply gap): Once the gate is removed this test should assert the
+    // opposite — setThinkingLevel("low") IS called on every Save.
+    const client = makeMockClient();
+    // Override getCurrentSettings to return a thinking level
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      defaultThinkingLevel: "low",
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    // Wait for settings to load (thinking level is loaded asynchronously)
+    await waitFor(() => {
+      const select = document.querySelector("select[value]") as HTMLSelectElement | null;
+      void select;
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toBe("Saved.");
+    });
+
+    // Gate is still in place — setThinkingLevel should NOT be called
+    expect(client.setThinkingLevel).not.toHaveBeenCalled();
+  });
+
+  it("Save DOES call setThinkingLevel when the user changes the thinking level", async () => {
+    // Confirm the positive path still works when there IS a change
+    const client = makeMockClient();
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      defaultThinkingLevel: "low",
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    // Change the thinking level dropdown from "low" to "high"
+    const thinkingSelect = Array.from(document.querySelectorAll("select")).find(
+      (s) => Array.from(s.options).some((o) => o.value === "low"),
+    ) as HTMLSelectElement | undefined;
+    expect(thinkingSelect).toBeDefined();
+    fireEvent.change(thinkingSelect!, { target: { value: "high" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      expect(client.setThinkingLevel).toHaveBeenCalledWith("high");
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Goal G: Re-apply path — set_auto_compaction and set_auto_retry
+//
+// CURRENT BEHAVIOUR: Both are gated on change-detection, same pattern as
+// set_thinking_level.
+//
+// TODO(re-apply gap): Remove both gates for consistency with set_model.
+// When that fix lands, the "does NOT call" assertions below must flip to
+// "calls setAutoCompaction/setAutoRetry with the loaded value".
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — set_auto_compaction re-apply path (GATED — TODO)", () => {
+  it("Save does NOT call setAutoCompaction when autoCompaction is unchanged from loaded state (current gated behaviour)", async () => {
+    // TODO(re-apply gap): Once the gate is removed, assert setAutoCompaction(true)
+    // IS called on Save even when unchanged from loaded state.
+    const client = makeMockClient();
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      autoCompaction: true,
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toBe("Saved.");
+    });
+
+    // Gate is still in place — setAutoCompaction should NOT be called
+    expect(client.setAutoCompaction).not.toHaveBeenCalled();
+  });
+
+  it("Save DOES call setAutoCompaction when the user toggles the checkbox", async () => {
+    // Confirm the positive path: loaded true → user unchecks → Save fires setAutoCompaction(false)
+    const client = makeMockClient();
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      autoCompaction: true,
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    const checkbox = document.querySelector(
+      "input[type=checkbox]#auto-compaction",
+    ) as HTMLInputElement | null;
+    expect(checkbox).not.toBeNull();
+    fireEvent.click(checkbox!);
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      expect(client.setAutoCompaction).toHaveBeenCalledWith(false);
+    });
+  });
+});
+
+describe("SettingsView — set_auto_retry re-apply path (GATED — TODO)", () => {
+  it("Save does NOT call setAutoRetry when autoRetry is unchanged from loaded state (current gated behaviour)", async () => {
+    // TODO(re-apply gap): Once the gate is removed, assert setAutoRetry(true)
+    // IS called on Save even when unchanged from loaded state.
+    const client = makeMockClient();
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      autoRetry: true,
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toBe("Saved.");
+    });
+
+    // Gate is still in place — setAutoRetry should NOT be called
+    expect(client.setAutoRetry).not.toHaveBeenCalled();
+  });
+
+  it("Save DOES call setAutoRetry when the user toggles the checkbox", async () => {
+    // Confirm the positive path: loaded true → user unchecks → Save fires setAutoRetry(false)
+    const client = makeMockClient();
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      autoRetry: true,
+    });
+
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+
+    const checkbox = document.querySelector(
+      "input[type=checkbox]#auto-retry",
+    ) as HTMLInputElement | null;
+    expect(checkbox).not.toBeNull();
+    fireEvent.click(checkbox!);
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => {
+      expect(client.setAutoRetry).toHaveBeenCalledWith(false);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 
 describe("SettingsView — set_model always fires on Save (Bug 3)", () => {
   it("calls client.send with set_model even when model/provider have not changed", async () => {
