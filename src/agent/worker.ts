@@ -765,6 +765,13 @@ async function init(): Promise<void> {
     void (async () => {
       try {
         const liveSessions = await SessionManager.list(VIRTUAL_CWD);
+        // Safety guard: if list() returns empty (e.g. due to a stub or upstream
+        // error), skip pruning entirely. Deleting all session files when we cannot
+        // confirm which ones are live would cause irreversible data loss and break
+        // session resume (Bug-4 regression class).
+        if (liveSessions.length === 0) {
+          return;
+        }
         const liveFiles = new Set(liveSessions.map((s) => s.path.replace(/^\/+/, "")));
 
         const sessionsDirHandle = await getOpfsSessionDirHandle(VIRTUAL_CWD);

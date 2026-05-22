@@ -15,8 +15,19 @@
 // Importing this module for its side effect installs a global `process` if
 // none exists. Keep imports of this module at the top of any entry point
 // that pulls in pi-coding-agent (worker.ts, main.tsx).
-
-const g = globalThis as unknown as { process?: NodeJS.Process; window?: unknown; global?: unknown };
+//
+// Buffer global: pi-coding-agent's session-manager.js uses `Buffer.alloc()`
+// without importing it (it's a Node global). Vite polyfills buffer/ via the
+// "buffer" package but does NOT install it on globalThis automatically. We
+// install it here — before any pi-coding-agent module evaluates — so that
+// Buffer is available as a global everywhere in the worker bundle.
+import { Buffer } from "buffer";
+const g = globalThis as unknown as {
+  process?: NodeJS.Process;
+  window?: unknown;
+  global?: unknown;
+  Buffer?: typeof Buffer;
+};
 
 // In Web Workers, `window` is undefined but Tauri's invoke() reads window.*
 // Point `window` at the worker global; Tauri injects __TAURI_INTERNALS__ on it.
@@ -29,6 +40,15 @@ if (typeof g.window === "undefined") {
 // the browser/worker. Alias to globalThis — same shape as the window alias.
 if (typeof g.global === "undefined") {
   g.global = globalThis;
+}
+
+// Install Buffer as a global so dependencies (like session-manager.js) that
+// use Buffer without importing it can find it. The "buffer" package provides
+// a browser-compatible implementation; Vite resolves the import via its
+// built-in polyfills. We only set it if it's not already defined, to avoid
+// conflicts with environments (e.g. Node.js in vitest) that provide it natively.
+if (typeof g.Buffer === "undefined") {
+  g.Buffer = Buffer;
 }
 
 if (typeof g.process === "undefined") {

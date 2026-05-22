@@ -638,12 +638,28 @@ export const unwatchFile = notAvailable("unwatchFile");
 export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
 
 export const promises = {
-  readFile: notAvailable("promises.readFile"),
+  /**
+   * Async readdir — wraps the sync shadow tree so SessionManager.list() and
+   * the prune sweep can enumerate session files without crashing.
+   * Returns file/directory names (not full paths), matching Node.js semantics.
+   */
+  readdir: async (path: string): Promise<string[]> => readdirSync(path),
+  /**
+   * Async readFile — wraps readFileSync so buildSessionInfo() can read session
+   * JSONL files when building the session list (SessionManager.list()).
+   */
+  readFile: async (
+    path: string,
+    options?: string | { encoding?: string } | null,
+  ): Promise<string | Buffer> => readFileSync(path, options as ReadFileOptions),
+  /**
+   * Async stat — wraps statSync so buildSessionInfo() can obtain mtime for
+   * session sorting in SessionManager.list().
+   */
+  stat: async (path: string): Promise<StatResult> => statSync(path),
   writeFile: notAvailable("promises.writeFile"),
   mkdir: notAvailable("promises.mkdir"),
-  stat: notAvailable("promises.stat"),
   access: notAvailable("promises.access"),
-  readdir: notAvailable("promises.readdir"),
   rm: notAvailable("promises.rm"),
 };
 

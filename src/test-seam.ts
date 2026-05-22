@@ -196,6 +196,19 @@ window.__pidroidTest = {
   sendSetThinkingLevel: (_level: import("./pi-rpc/types").ThinkingLevel) => {
     return Promise.reject(new Error("[test-seam] sendSetThinkingLevel called before PiRpcClient was ready"));
   },
+  // sendPrompt is replaced by App.tsx once the PiRpcClient is constructed.
+  // It routes through the production `prompt` Pi RPC command — the same path
+  // ChatView uses. The seam is the entry point, not a bypass.
+  sendPrompt: (_message: string) => {
+    return Promise.reject(new Error("[test-seam] sendPrompt called before PiRpcClient was ready"));
+  },
+  // getSessionId returns the sessionId from the most recent session_switched event.
+  // Replaced by App.tsx after the first session_switched event is received.
+  getSessionId: (): string | null => null,
+  // getMessages is replaced by App.tsx once the PiRpcClient is constructed.
+  getMessages: () => {
+    return Promise.reject(new Error("[test-seam] getMessages called before PiRpcClient was ready"));
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

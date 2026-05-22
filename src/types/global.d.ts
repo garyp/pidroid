@@ -205,6 +205,30 @@ declare global {
        * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
        */
       sendSetThinkingLevel: (level: import("../pi-rpc/types").ThinkingLevel) => Promise<void>;
+      /**
+       * Send a user prompt to the agent via the production `prompt` Pi RPC command.
+       * This is the same command the ChatView editor sends — the seam is the entry
+       * point, not a bypass.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      sendPrompt: (message: string) => Promise<void>;
+      /**
+       * Return the session ID received on the most recent `session_switched` event.
+       * Set by App.tsx whenever a session_switched event arrives, so it is always
+       * current after the worker boots.
+       *
+       * Returns null before the first session_switched event is received.
+       * Only available when PIDROID_TEST_SEAM=1.
+       */
+      getSessionId: () => string | null;
+      /**
+       * Retrieve all messages from the current session via `get_messages` Pi RPC.
+       * Returns the raw AgentMessage array from the worker.
+       *
+       * Only available after PiRpcClient is wired up in App.tsx.
+       */
+      getMessages: () => Promise<unknown[]>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

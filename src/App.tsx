@@ -241,6 +241,21 @@ export function App() {
               rpcClient.send({ type: "set_model", model: { id: modelId, provider } } as Omit<import("./pi-rpc/types").PiRpcCommand, "id">);
             window.__pidroidTest.sendSetThinkingLevel = (level) =>
               rpcClient.setThinkingLevel(level);
+            // sendPrompt — entry point for session-resume tests. Routes through
+            // the production `prompt` Pi RPC command (same path ChatView uses).
+            window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
+            // getMessages — retrieve messages from the current session via Pi RPC.
+            window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+            // getSessionId — returns the sessionId from the most recent
+            // session_switched event. Tracked via subscription below.
+            let _serviceSessionId: string | null = null;
+            window.__pidroidTest.getSessionId = () => _serviceSessionId;
+            rpcClient.subscribe((ev) => {
+              if (ev.type === "session_switched" && window.__pidroidTest) {
+                _serviceSessionId = ev.sessionId;
+                window.__pidroidTest.getSessionId = () => _serviceSessionId;
+              }
+            });
           }
 
           clientRef.current = rpcClient;
@@ -358,6 +373,21 @@ export function App() {
           rpcClient.send({ type: "set_model", model: { id: modelId, provider } } as Omit<import("./pi-rpc/types").PiRpcCommand, "id">);
         window.__pidroidTest.sendSetThinkingLevel = (level) =>
           rpcClient.setThinkingLevel(level);
+        // sendPrompt — entry point for session-resume tests. Routes through the
+        // production `prompt` Pi RPC command (same path ChatView uses).
+        window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
+        // getMessages — retrieve messages from the current session via Pi RPC.
+        window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+        // getSessionId — returns the sessionId from the most recent
+        // session_switched event. Tracked via a persistent subscription.
+        let _inProcSessionId: string | null = null;
+        window.__pidroidTest.getSessionId = () => _inProcSessionId;
+        rpcClient.subscribe((ev) => {
+          if (ev.type === "session_switched" && window.__pidroidTest) {
+            _inProcSessionId = ev.sessionId;
+            window.__pidroidTest.getSessionId = () => _inProcSessionId;
+          }
+        });
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);

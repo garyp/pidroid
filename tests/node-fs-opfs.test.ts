@@ -266,24 +266,30 @@ describe("unsupported methods (non-OPFS)", () => {
 // promises.* — still throw
 // ---------------------------------------------------------------------------
 
-describe("promises.* (unsupported)", () => {
-  it("promises.readFile throws", () => {
-    expect(() => promises.readFile("/path")).toThrow(/not available/);
+describe("promises.*", () => {
+  // promises.readFile, promises.stat, promises.readdir are now implemented
+  // (they delegate to the sync shadow-tree equivalents and resolve/reject as
+  // Promises). In the Node/vitest environment OPFS is unavailable, so reads
+  // on non-existent paths reject rather than throwing synchronously.
+  it("promises.readFile rejects for missing path", async () => {
+    await expect(promises.readFile("/no-such-path")).rejects.toThrow();
   });
+  it("promises.stat rejects for missing path", async () => {
+    await expect(promises.stat("/no-such-path")).rejects.toThrow();
+  });
+  it("promises.readdir rejects for missing path", async () => {
+    await expect(promises.readdir("/no-such-path")).rejects.toThrow();
+  });
+  // The remaining promises.* are still unsupported (throw synchronously via
+  // notAvailable wrappers) — keep these as synchronous throw assertions.
   it("promises.writeFile throws", () => {
     expect(() => promises.writeFile("/path", "data")).toThrow(/not available/);
   });
   it("promises.mkdir throws", () => {
     expect(() => promises.mkdir("/path")).toThrow(/not available/);
   });
-  it("promises.stat throws", () => {
-    expect(() => promises.stat("/path")).toThrow(/not available/);
-  });
   it("promises.access throws", () => {
     expect(() => promises.access("/path")).toThrow(/not available/);
-  });
-  it("promises.readdir throws", () => {
-    expect(() => promises.readdir("/path")).toThrow(/not available/);
   });
   it("promises.rm throws", () => {
     expect(() => promises.rm("/path")).toThrow(/not available/);
