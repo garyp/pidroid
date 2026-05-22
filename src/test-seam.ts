@@ -187,6 +187,15 @@ window.__pidroidTest = {
   getSettings: () => {
     return Promise.reject(new Error("[test-seam] getSettings called before PiRpcClient was ready"));
   },
+  // sendSetModel and sendSetThinkingLevel are replaced by App.tsx once the
+  // PiRpcClient is constructed. They mirror SettingsView.handleSave so that
+  // settings-persistence tests exercise the real production save path.
+  sendSetModel: (_provider: string, _modelId: string) => {
+    return Promise.reject(new Error("[test-seam] sendSetModel called before PiRpcClient was ready"));
+  },
+  sendSetThinkingLevel: (_level: import("./pi-rpc/types").ThinkingLevel) => {
+    return Promise.reject(new Error("[test-seam] sendSetThinkingLevel called before PiRpcClient was ready"));
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

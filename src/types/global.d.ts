@@ -189,6 +189,22 @@ declare global {
        * Phase 10 Task 11.
        */
       getSettings: () => Promise<import("../pi-rpc/types").CurrentSettingsResult>;
+      /**
+       * Save the active model via `set_model` Pi RPC (same command that
+       * SettingsView.handleSave sends). Used by settings-persistence.spec.ts to
+       * drive the production save path without going through the Settings UI.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      sendSetModel: (provider: string, modelId: string) => Promise<void>;
+      /**
+       * Save the thinking level via `set_thinking_level` Pi RPC (same command
+       * that SettingsView.handleSave sends). Used by settings-persistence.spec.ts
+       * to drive the production save path without going through the Settings UI.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      sendSetThinkingLevel: (level: import("../pi-rpc/types").ThinkingLevel) => Promise<void>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

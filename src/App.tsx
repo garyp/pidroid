@@ -234,6 +234,13 @@ export function App() {
               _extUIResponses.get(requestId) ?? null;
             // getSettings — fetch current persisted settings via Pi RPC. Phase 10 Task 11.
             window.__pidroidTest.getSettings = () => rpcClient.getCurrentSettings();
+            // sendSetModel / sendSetThinkingLevel — save settings via the same Pi RPC
+            // commands SettingsView.handleSave uses. Used by settings-persistence.spec.ts
+            // to drive the production save path without going through the Settings UI.
+            window.__pidroidTest.sendSetModel = (provider, modelId) =>
+              rpcClient.send({ type: "set_model", model: { id: modelId, provider } } as Omit<import("./pi-rpc/types").PiRpcCommand, "id">);
+            window.__pidroidTest.sendSetThinkingLevel = (level) =>
+              rpcClient.setThinkingLevel(level);
           }
 
           clientRef.current = rpcClient;
@@ -344,6 +351,13 @@ export function App() {
           _extUIResponses.get(requestId) ?? null;
         // getSettings — fetch current persisted settings via Pi RPC. Phase 10 Task 11.
         window.__pidroidTest.getSettings = () => rpcClient.getCurrentSettings();
+        // sendSetModel / sendSetThinkingLevel — save settings via the same Pi RPC
+        // commands SettingsView.handleSave uses. Used by settings-persistence.spec.ts
+        // to drive the production save path without going through the Settings UI.
+        window.__pidroidTest.sendSetModel = (provider, modelId) =>
+          rpcClient.send({ type: "set_model", model: { id: modelId, provider } } as Omit<import("./pi-rpc/types").PiRpcCommand, "id">);
+        window.__pidroidTest.sendSetThinkingLevel = (level) =>
+          rpcClient.setThinkingLevel(level);
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);
