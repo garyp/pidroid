@@ -21,16 +21,18 @@ set +e
 source "$NVM_DIR/nvm.sh"
 set -e
 
-# Install Node 24 if not already cached, then activate it.
-nvm install 24
-nvm use 24
+# Move into the project root so nvm reads .nvmrc for the version.
+cd "${CLAUDE_PROJECT_DIR:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || pwd)}"
 
-# Persist Node 24 on PATH for the rest of this Claude Code session.
-NODE24_BIN="$(nvm which 24 | xargs dirname)"
+# Install and activate the Node version declared in .nvmrc.
+nvm install
+nvm use
+
+# Persist the selected Node bin on PATH for the rest of this Claude Code session.
+NODE_BIN="$(nvm which current | xargs dirname)"
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
-  echo "export PATH=\"$NODE24_BIN:\$PATH\"" >> "$CLAUDE_ENV_FILE"
+  echo "export PATH=\"$NODE_BIN:\$PATH\"" >> "$CLAUDE_ENV_FILE"
 fi
 
 # Install npm dependencies (takes advantage of container-state caching).
-cd "${CLAUDE_PROJECT_DIR:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || pwd)}"
 npm install
