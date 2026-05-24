@@ -111,7 +111,15 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   const fetchHistory = useCallback(async () => {
     try {
       const raw = await client.getMessages<unknown[]>();
-      setMessages(messagesFromHistory(raw));
+      const incoming = messagesFromHistory(raw);
+      // Use a functional setter so we can inspect current state atomically.
+      // Guard: if the incoming history is empty but the UI already has messages
+      // (e.g. a bash_exec result just arrived), keep the existing messages.
+      // This prevents a stale fetchHistory call (common in React StrictMode's
+      // double-invoke of effects) from wiping a bash result that was just added.
+      // Session-switch hydration is safe because handleEvent(session_switched)
+      // already called setMessages([]) synchronously before this resolves.
+      setMessages((prev) => (incoming.length === 0 && prev.length > 0 ? prev : incoming));
     } catch (err) {
       // Non-fatal — session may be empty on first boot.
       console.warn("[pidroid] get_messages failed:", err);

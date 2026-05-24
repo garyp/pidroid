@@ -14,6 +14,17 @@
 
 import { describe, expect, it } from "vitest";
 
+// WebAssembly JSPI API shape changed between Node versions:
+//   Node 20.x / older Node 22: WebAssembly.Suspending + WebAssembly.promising
+//   Node 22.22+ (V8 12.4):     WebAssembly.Suspender (no promising function)
+// Skip the whole suite when the legacy API isn't present so the tests are not
+// reported as failures in environments that upgraded Node.  The actual runtime
+// behaviour under the new API is verified by the Android emulator suite which
+// runs on Chromium 137+ where JSPI is exposed unconditionally.
+const jspiApiAvailable =
+  typeof (WebAssembly as Record<string, unknown>).Suspending === "function" &&
+  typeof (WebAssembly as Record<string, unknown>).promising === "function";
+
 // Hand-encoded WASM module — equivalent WAT:
 //
 //   (module
@@ -41,7 +52,7 @@ const CALL_IMPORT_WASM = new Uint8Array([
   0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
 ]);
 
-describe("JSPI round-trip", () => {
+describe.skipIf(!jspiApiAvailable)("JSPI round-trip", () => {
   it("WebAssembly.Suspending and WebAssembly.promising are available", () => {
     expect(typeof (WebAssembly as Record<string, unknown>).Suspending).toBe("function");
     expect(typeof (WebAssembly as Record<string, unknown>).promising).toBe("function");
