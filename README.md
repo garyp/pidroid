@@ -42,7 +42,6 @@ This is a focused project for users who actively want it. Several things are int
 - Rust 1.77+
 - For desktop dev: WebKitGTK (`webkitgtk3-devel` on openSUSE, `libwebkit2gtk-4.1-dev` on Debian/Ubuntu)
 - For Android: Android SDK (API 36), NDK 28, Java 21
-- For the WebDriver local loop: [podman](https://podman.io/) (or Docker)
 
 ## Commands
 
@@ -50,7 +49,6 @@ This is a focused project for users who actively want it. Several things are int
 npm test                       # unit/integration tests (vitest, node env)
 npm run test:e2e               # Playwright E2E (real React + mocked Tauri IPC)
 npm run test:android           # Android emulator tests (needs running emulator)
-npm run test:webdriver:local   # WebDriver tests via podman + Xvfb
 npm run dev                    # Vite dev server only (browser; no Tauri APIs)
 npm run tauri dev              # Tauri desktop app
 npm run android:dev            # Android emulator dev build (auto-uses Java 21)

@@ -14,7 +14,6 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
 | `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (bash smoke) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
-| `webdriver.yml` | `workflow_dispatch` only | WebDriver desktop integration tests |
 
 ---
 
@@ -67,16 +66,6 @@ Flow:
 5. For tag pushes: attach to the GitHub Release via `softprops/action-gh-release@v3`.
 
 `npx tauri android init` runs before the build step. `src-tauri/gen/android/` is gitignored and generated fresh each time. `init` is idempotent and fast (<10 s) so caching the gen tree is not worth the complexity.
-
----
-
-## WebDriver Tests (`webdriver.yml`)
-
-Manual trigger only. Builds the Tauri desktop binary (with `tauri/custom-protocol` so the frontend is embedded), runs under Xvfb + `dbus-run-session`. Too slow and resource-heavy for every PR.
-
-The workflow installs `webkit2gtk-driver` (provides `WebKitWebDriver`) and `xvfb`. It builds the frontend with `PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1` so no API keys are needed. The binary is built in debug mode (`--features tauri/custom-protocol`).
-
-See `docs/dev/webdriver-tests.md` for the connect-to-target architecture and local podman loop.
 
 ---
 

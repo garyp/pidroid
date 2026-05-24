@@ -216,8 +216,14 @@ const plainAliases: AliasOptions = {
         resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"),
 };
 
+
 export default defineConfig({
-  plugins: [react(), e2eLlmFetchSwap, copyAgentOnlyToAndroidAssets, warnMissingOAuthEnvVars],
+  plugins: [
+    react(),
+    e2eLlmFetchSwap,
+    copyAgentOnlyToAndroidAssets,
+    warnMissingOAuthEnvVars,
+  ],
   clearScreen: false,
   // Use relative asset paths so agent-only.html works when served via
   // WebViewAssetLoader (https://appassets.androidplatform.net/).
@@ -248,10 +254,11 @@ export default defineConfig({
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
     watch: { ignored: ["**/src-tauri/**"] },
     // COOP/COEP headers enable SharedArrayBuffer and are required for JSPI
-    // (WebAssembly.promising / WebAssembly.Suspending). The Android emulator
-    // WebView receives these headers when loading from the dev server at
-    // http://10.0.2.2:1420. Both the main app (index.html) and the agent-only
-    // page (agent-only.html) need them so workers inside both pages can use JSPI.
+    // (WebAssembly.promising / WebAssembly.Suspending) on Android WebView.
+    // The Android emulator WebView receives these headers when loading from the
+    // dev server at http://10.0.2.2:1420. Both the main app (index.html) and the
+    // agent-only page (agent-only.html) need them so workers inside both pages
+    // can use JSPI.
     headers: {
       "Cross-Origin-Opener-Policy": "same-origin",
       "Cross-Origin-Embedder-Policy": "require-corp",

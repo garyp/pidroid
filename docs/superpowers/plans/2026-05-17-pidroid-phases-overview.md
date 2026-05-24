@@ -281,7 +281,7 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 **Goal:** Play Store quality on Android. iOS is explicitly deferred — Android-only is sufficient for the near term.
 
 **Delivers:**
-- Playwright + Tauri WebDriver integration tests (spec §11 Layer 5): cold launch → settings → chat → permission flow → tool result → session switch.
+- Tauri WebDriver integration tests (spec §11 Layer 5) — removed 2026-05-24: WebKitGTK automation mode (`TAURI_WEBVIEW_AUTOMATION=true`) silently blocks ES module execution regardless of protocol; unfixable at the application layer. Coverage provided by Playwright E2E + Android emulator suite.
 - Real-Android-device smoke tests beyond the emulator (spec §11 Layer 6).
 - Performance profiling: message list virtualisation at scale, Worker startup time, WASM module load time.
 - Background session architecture (spec §4): Agent Worker moves to a hidden WebView hosted by a foreground Android Service; UI ↔ Agent transport becomes Tauri IPC. `PiRpcClient` reconnection path (already designed in `client.ts:67`).

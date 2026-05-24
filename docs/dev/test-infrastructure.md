@@ -251,9 +251,3 @@ The `(diagnostic)` test (Test 11) is skipped by default and enabled by `PIDROID_
 **CDP socket timeout after app boot.** WebView 148 on cold CI emulators can briefly drop the forwarded port right after boot. `evaluateInTarget` retries with ECONNREFUSED detection and re-runs `forwardWebViewCdp()` on each retry. If you see intermittent ECONNREFUSED failures in specs, increase the retry count or add a `waitFor` before the first `evaluateInTarget` call.
 
 **`removeAllForwards` is safe because `fileParallelism: false`.** `forwardWebViewCdp` calls `removeAllForwards` at the start to avoid accumulating `adb forward` entries. This is only correct because specs run sequentially. Do not change `fileParallelism` without auditing all CDP forward usage.
-
----
-
-## WebDriver Tests (`tests/webdriver/*.spec.ts`)
-
-A fourth, rarely-run layer. Uses WebKitWebDriver + WDIO to exercise real Tauri desktop IPC without any mocking. Manual trigger only. See `docs/dev/webdriver-tests.md` for full details.

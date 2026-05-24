@@ -18,7 +18,6 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 | Slash commands (pi command → PiDroid mapping) | [`docs/architecture/slash-commands.md`](docs/architecture/slash-commands.md) |
 | Test infrastructure (3-layer policy, helpers, worker test-seam) | [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastructure.md) |
 | CI/CD workflows | [`docs/dev/ci-cd.md`](docs/dev/ci-cd.md) |
-| WebDriver integration tests | [`docs/dev/webdriver-tests.md`](docs/dev/webdriver-tests.md) |
 | User setup: foreground service permission | [`docs/setup/foreground-service.md`](docs/setup/foreground-service.md) |
 | Architectural decisions | [`docs/superpowers/decisions/`](docs/superpowers/decisions/) |
 | Phase plans (delivered vs deferred) | [`docs/superpowers/plans/`](docs/superpowers/plans/) |
@@ -32,7 +31,6 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npm run test:e2e` — Playwright (real React + mocked Tauri IPC)
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
 - `npm run test:android:bash` — fast subset (~90 s); just the bash spec
-- `npm run test:webdriver:local` — WebDriver suite in a podman container (see [webdriver-tests.md](docs/dev/webdriver-tests.md))
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
 - `npm run android:dev` / `android:build` — Android. `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset. Pre-scripts fetch WASM and rsync `src-tauri/android/` → `src-tauri/gen/android/`.

@@ -17,6 +17,5 @@
     "resolveJsonModule": true
   },
   "include": ["src", "tests"],
-  "exclude": ["tests/webdriver"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

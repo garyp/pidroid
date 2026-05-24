@@ -10,7 +10,7 @@ Phases 1 through 7 are substantially complete. Every planned phase has landed, w
 
 ### Design spec: 2026-05-16-pidroid-design.md
 
-- **DONE:** §3 framework (Tauri 2.x + React 19 + Vite), §4 architecture (two-process model, ToolPool, Pi RPC over MessageChannel), §5.2 agent layer (ExecutionEnvAdapter, BashToolEnv, ToolPool, AuthStorageAdapter), §5.3 tool layer (ToolWorker, WASI shim), §5.5 platform layer (fs_bridge, llm_request, approval_policy, asset_serving, platform_info; auth_storage fully covered by Stronghold), §6 Pi RPC protocol (full surface implemented), §8 WASM tool bundle (wash + coreutils + findutils + diffutils + ripgrep fetched via wasm:fetch), §9 tool architecture, §10.1–10.8 security model, §11 test layers 1–3 and 5 (WebDriver), §12 repo layout
+- **DONE:** §3 framework (Tauri 2.x + React 19 + Vite), §4 architecture (two-process model, ToolPool, Pi RPC over MessageChannel), §5.2 agent layer (ExecutionEnvAdapter, BashToolEnv, ToolPool, AuthStorageAdapter), §5.3 tool layer (ToolWorker, WASI shim), §5.5 platform layer (fs_bridge, llm_request, approval_policy, asset_serving, platform_info; auth_storage fully covered by Stronghold), §6 Pi RPC protocol (full surface implemented), §8 WASM tool bundle (wash + coreutils + findutils + diffutils + ripgrep fetched via wasm:fetch), §9 tool architecture, §10.1–10.8 security model, §11 test layers 1–3, §12 repo layout
 - **SKIPPED (intentional):** §13 future work — iOS target, background sessions (shipped!), subagents, MCP support, user-picked working directory, cloud sync, push notifications, themes ecosystem (loader infrastructure exists, theme picker absent), hooks system. Note: background sessions (§4) actually shipped in Phase 6 Task 5.
 - **SKIPPED (unintentional):**
   - §5.1 full ChatView component set: `ThinkingBlock`, `ToolCallBlock`, `BashExecutionBlock`, `DiffBlock`, `CompactionSummaryCard`, `BranchSummaryCard`, `SkillInvocationMessage`, `WorkingIndicator`, `WidgetSlot`, `Header` (with model/thinking-level), `Footer` (token/cost/context%), inline image attachments. `MessageList` is still the Phase 1 skeleton rendering plain text. These are the "Phase 5: Full UI" deliverables that were never written.
@@ -21,7 +21,7 @@ Phases 1 through 7 are substantially complete. Every planned phase has landed, w
   - §10.9 session JSONL credential scrubbing on write paths (assistant side is scrubbed in `pi-rpc-server.ts`; the session-file write path via `session-guards.ts` scrubs as well — this appears DONE, pending re-verification).
 - **PARTIAL:**
   - §7.1 ExtensionUIHost: only `request_platform_approval` and `gate_tool_call` implemented (src/ui/ExtensionUIHost.tsx). The type comment at `src/pi-rpc/types.ts:252` explicitly calls out the missing methods: `select`, `confirm`, `input`, `editor`, `notify`, `setStatus`, `setWidget`, `setTitle`, `setEditorText`, `setEditorComponent`, `setWorkingMessage`, `setFooter`, `open_url`.
-  - §11 testing layers: Layers 1–3 done, Layer 4 (WASM smoke) done, Layer 5 done (WebDriver, `tests/webdriver/`), Layer 6 (real-device smoke) manual-only with no checklist doc.
+  - §11 testing layers: Layers 1–3 done, Layer 4 (WASM smoke) done, Layer 5 (WebDriver) removed — WebKitGTK automation mode silently blocks ES module execution regardless of protocol; not fixable at the application layer. Layer 6 (real-device smoke) manual-only with no checklist doc.
 
 ---
 
@@ -90,7 +90,7 @@ Phases 1 through 7 are substantially complete. Every planned phase has landed, w
 
 ### Phase 6: Android Polish
 
-- **DONE:** Performance baseline (docs/performance/baseline-2026-05.md), Tauri WebDriver integration tests (tests/webdriver/happy-path.spec.ts), background sessions (Tasks 5a–5e all shipped: foreground service, hidden WebView, direct Rust IPC, reconnection logic, notification UX), deep-link handling (deep_link.rs, tao#1217 workaround), OAuth flow (Google + generic registry, PKCE, token refresh), performance polish (parallel WASM compile, worker_boot_breakdown event). Final verification commit `e38e3b0`.
+- **DONE:** Performance baseline (docs/performance/baseline-2026-05.md), background sessions (Tasks 5a–5e all shipped: foreground service, hidden WebView, direct Rust IPC, reconnection logic, notification UX), deep-link handling (deep_link.rs, tao#1217 workaround), OAuth flow (Google + generic registry, PKCE, token refresh), performance polish (parallel WASM compile, worker_boot_breakdown event). Final verification commit `e38e3b0`. WebDriver tests (originally Task 1) removed — see §11 note.
 - **SKIPPED (intentional):** iOS target. Message list virtualization (Task 2) intentionally skipped based on baseline data (0 dropped frames at 1000 messages).
 - **SKIPPED (unintentional):** Task 4 — real-device smoke checklist doc (`docs/release/real-device-checklist.md`). No release directory exists, no checklist was created. The plan called for a written step-by-step manual protocol, and the performance baseline notes that real-device numbers are pending Task 4.
 
@@ -98,7 +98,7 @@ Phases 1 through 7 are substantially complete. Every planned phase has landed, w
 
 ### Phase 7: CI + Releases
 
-- **DONE:** ci.yml (fast suite on PR + push), android.yml (nightly + workflow_dispatch emulator suite), build-apk.yml (workflow_dispatch artifact + tag-triggered release), _fast-suite.yml (reusable), scripts/extract-version.sh, wasm:fetch CI caching. webdriver.yml also present.
+- **DONE:** ci.yml (fast suite on PR + push), android.yml (nightly + workflow_dispatch emulator suite), build-apk.yml (workflow_dispatch artifact + tag-triggered release), _fast-suite.yml (reusable), scripts/extract-version.sh, wasm:fetch CI caching. webdriver.yml removed — see §11 note above.
 
 ---
 
