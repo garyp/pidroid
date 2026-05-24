@@ -31,6 +31,18 @@
 
 const TEXT_ENCODER = new TextEncoder();
 
+// Test-seam: E2E tests can make the next llmFetch call throw by posting
+// { type: "failOnce" } to BroadcastChannel("pidroid-test-llm").
+// BroadcastChannel is available in both the main page and dedicated workers,
+// so page.evaluate() in Playwright can reach this module-level flag.
+let _failOnce = false;
+if (typeof BroadcastChannel !== "undefined") {
+  const _ch = new BroadcastChannel("pidroid-test-llm");
+  _ch.onmessage = (e) => {
+    if ((e.data as { type?: string })?.type === "failOnce") _failOnce = true;
+  };
+}
+
 function sse(event: string, data: object): Uint8Array {
   return TEXT_ENCODER.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -211,6 +223,11 @@ function hasToolResult(body: BodyInit | null | undefined): boolean {
 }
 
 export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Response> {
+  if (_failOnce) {
+    _failOnce = false;
+    throw new Error("LLM mock: injected test failure");
+  }
+
   const requestBody = init.body as BodyInit | null | undefined;
   const userText = extractUserText(requestBody);
 

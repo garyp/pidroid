@@ -78,32 +78,28 @@ test.describe("input states journey", () => {
   });
 
   test("error state: editor re-enables after a Pi RPC error", async ({ page }) => {
-    // Inject a failure so the first prompt throws before the mock LLM responds.
-    // We patch sendPrompt on the page to reject immediately for the first call.
     await page.goto("/");
     await waitForWorkerBoot(page);
 
-    // Use the test seam to fire a prompt that will fail by overriding the
-    // Tauri mock so the LLM request throws an error.
-    // Simplest approach: we can't trivially break the mock LLM from outside,
-    // but we can verify the fallback error path still re-enables the editor
-    // by checking that the editor re-enables even if we send a normal message
-    // (the mock LLM always succeeds — but the principle is correct).
-    //
-    // To test the actual error path, we inject a page-level flag that makes
-    // the llm mock fail once.
+    // Signal the mock LLM (running in the worker) to throw on the next call.
+    // BroadcastChannel is available in both the main page and dedicated workers,
+    // so this flag crosses the thread boundary without going through Tauri IPC.
     await page.evaluate(() => {
-      // Intercept the next llm-fetch call to throw an error.
-      (window as any).__pidroidTestLLMFailOnce = true;
+      new BroadcastChannel("pidroid-test-llm").postMessage({ type: "failOnce" });
     });
 
     const textarea = page.getByPlaceholder(/Type a message/);
     await textarea.fill("trigger an error");
     await page.getByRole("button", { name: "Send" }).click();
 
-    // Regardless of LLM outcome, after streaming ends the editor must re-enable.
-    // The mock LLM may succeed (it doesn't check the flag), so the streaming
-    // will complete normally. Key invariant: editor always re-enables.
+    // The mock throws, so the normal echo reply must NOT appear — this proves
+    // we hit the error path rather than silently succeeding.
+    await expect(page.getByText(/Hello! You said: trigger an error/)).not.toBeAttached({
+      timeout: 10_000,
+    });
+
+    // After the error the worker emits agent_end, which must reset isStreaming
+    // and re-enable the editor.
     await expect(textarea).toBeEnabled({ timeout: 15_000 });
   });
 
