@@ -91,7 +91,7 @@ Three-layer policy in [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastr
 
 When in doubt about #3: if a bug like "extension load works in unit tests but fails on Android because CSP blocks indirect eval" would slip past, you needed an Android test.
 
-Every task in a phase plan should declare which layers it requires. Default: all three. Add journey tests for any cross-tab or cross-feature task.
+Every task in a phase plan should declare which layers it requires. Default: layers 1–3 for all tasks; add layer 4 for any cross-tab or cross-feature task.
 
 **Bug shapes that have slipped past us before**: wire-shape mismatches, persistence cycle gaps, re-apply path gaps, worker-restart gaps. Each has a matching test pattern. See `docs/dev/test-infrastructure.md` § "Common bug shapes" before writing tests for any feature that touches wire types, persisted state, save handlers, or worker-side state.
 
