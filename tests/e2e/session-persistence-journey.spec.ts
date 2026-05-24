@@ -212,4 +212,41 @@ test.describe("session persistence journey", () => {
     });
     expect(settings.defaultThinkingLevel).toBe("low");
   });
+
+  test("chat messages from the previous session are visible in the chat view after page reload", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+
+    // Send two messages so we have a real conversation history.
+    await textarea.fill("first message before reload");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: first message before reload/)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await textarea.fill("second message before reload");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: second message before reload/)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // Reload and wait for the worker to boot.
+    await page.reload();
+    await waitForWorkerBoot(page);
+
+    // Both messages must be visible in the chat view without any extra navigation.
+    // This exercises the ChatView message-hydration path (get_messages on mount).
+    await expect(page.getByText("first message before reload")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/Hello! You said: first message before reload/)).toBeVisible({
+      timeout: 5_000,
+    });
+    await expect(page.getByText("second message before reload")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText(/Hello! You said: second message before reload/)).toBeVisible({
+      timeout: 5_000,
+    });
+  });
 });

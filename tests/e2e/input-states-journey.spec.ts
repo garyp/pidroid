@@ -159,6 +159,44 @@ test.describe("input states journey", () => {
     await expect(textarea).toBeEnabled({ timeout: 10_000 });
   });
 
+  // TODO: implement interrupt button (client.abort() exists but has no UI affordance yet).
+  // These tests specify the expected behaviour — they will fail until the button is added.
+  test("interrupt button is visible while the agent is streaming", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("trigger streaming for interrupt test");
+    await page.getByRole("button", { name: "Send" }).click();
+
+    // While the agent is running a Stop / Interrupt button must be visible.
+    await expect(
+      page.getByRole("button", { name: /stop|interrupt/i }),
+    ).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("clicking the interrupt button stops streaming and re-enables the input", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("trigger streaming for abort test");
+    await page.getByRole("button", { name: "Send" }).click();
+
+    // Wait for the streaming state to begin.
+    await expect(textarea).toBeDisabled({ timeout: 5_000 });
+
+    // Click the interrupt button.
+    await page.getByRole("button", { name: /stop|interrupt/i }).click();
+
+    // After abort: streaming cursor gone, working indicator gone, editor re-enabled.
+    await expect(page.locator(".streaming-cursor")).not.toBeAttached({ timeout: 10_000 });
+    await expect(page.locator(".working-indicator")).not.toBeAttached({ timeout: 5_000 });
+    await expect(textarea).toBeEnabled({ timeout: 5_000 });
+  });
+
   test("input clears and re-enables after each message in a two-turn conversation", async ({
     page,
   }) => {

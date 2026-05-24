@@ -174,6 +174,51 @@ test.describe("settings → chat interaction journey", () => {
     await expect(modelSelect).toHaveValue(targetModel, { timeout: 5_000 });
   });
 
+  test("switching model in settings does not leave the chat input locked or show a spurious compaction banner", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Send one message so there is an active session before the model switch.
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("pre-switch message");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: pre-switch message/)).toBeVisible({
+      timeout: 10_000,
+    });
+    // Streaming must have fully ended before switching.
+    await expect(page.locator(".streaming-cursor")).not.toBeAttached({ timeout: 10_000 });
+
+    // Switch model in settings.
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(page.locator("#settings-provider")).toBeVisible({ timeout: 5_000 });
+    await page.locator("#settings-provider").selectOption("anthropic");
+    await page.locator("#settings-model").selectOption("claude-haiku-4-5");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.locator(".settings-status")).toContainText(/saved/i, { timeout: 10_000 });
+
+    // Return to Chat.
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.locator("button.tab.active")).toHaveText("Chat");
+
+    // Input must NOT be disabled — streaming state must not be stuck.
+    await expect(textarea).toBeEnabled({ timeout: 5_000 });
+
+    // No streaming cursor must be present.
+    await expect(page.locator(".streaming-cursor")).not.toBeAttached({ timeout: 3_000 });
+
+    // No compaction banner must be visible.
+    await expect(page.locator(".compaction-banner")).not.toBeAttached({ timeout: 3_000 });
+
+    // Must be able to send a new message successfully.
+    await textarea.fill("post-switch message");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: post-switch message/)).toBeVisible({
+      timeout: 10_000,
+    });
+  });
+
   test("settings save status clears error prefix on success", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
