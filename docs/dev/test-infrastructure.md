@@ -192,6 +192,24 @@ The E2E suite runs against the real React + Pi RPC + worker + OPFS stack. Tauri 
 
 ---
 
+## Journey Tests (`tests/e2e/*-journey.spec.ts`)
+
+A *journey test* is a Playwright E2E spec that simulates a complete user workflow spanning two or more tabs or feature areas. Unlike per-feature specs that test one tab in isolation, a journey test mirrors what a real user actually does: open the app, chat, navigate to Settings, change a model, return to Chat, verify everything is still correct.
+
+**Required when** a user-visible task involves any of these:
+- Navigating between two or more tabs
+- A setting in one tab is expected to affect another tab's behaviour
+- State that must survive a component unmount/remount (tab switching, page reload)
+- An interaction sequence that spans multiple features (e.g., create session → rename it → chat in it)
+
+**Place journey specs** in `tests/e2e/<feature>-journey.spec.ts`. They may share helpers and fixtures with per-feature specs; use `waitForWorkerBoot` and mock LLM as usual.
+
+**Write journey tests before implementing the feature.** The journey spec is the acceptance criterion for cross-feature tasks. A feature is not complete until its journey spec passes.
+
+**Journey tests complement, not replace, per-feature specs.** Keep the per-feature spec for testing the feature in isolation; add the journey spec to verify the integration.
+
+---
+
 ## Android Emulator Tests (`tests/android/*.spec.ts`)
 
 The Android suite runs against a real APK on a real (or CI-emulated) Android device. This layer exercises what can't be unit-tested: JSPI, WASM instantiation on real WebView, MessagePort transfers, Tauri IPC over the real Rust/JNI path, Android filesystem semantics.

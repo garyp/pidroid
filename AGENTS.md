@@ -87,10 +87,11 @@ Three-layer policy in [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastr
 1. **Unit tests (vitest, Node env)** — required for every new function/module with non-trivial behavior.
 2. **Playwright E2E** — required for any user-visible UI feature.
 3. **Android emulator** — required for any feature that depends on platform-specific behavior (CSP, JSPI, WASI, MessagePort, real Tauri IPC, Android fs semantics).
+4. **Journey tests** (`tests/e2e/*-journey.spec.ts`) — required when a task involves navigating between two or more tabs, a setting in one tab affecting another tab's behaviour, or state that must survive a component unmount/remount. Write the journey spec before implementing the feature; it is the acceptance criterion. See `docs/dev/test-infrastructure.md` § "Journey Tests".
 
 When in doubt about #3: if a bug like "extension load works in unit tests but fails on Android because CSP blocks indirect eval" would slip past, you needed an Android test.
 
-Every task in a phase plan should declare which layers it requires. Default: all three.
+Every task in a phase plan should declare which layers it requires. Default: all three. Add journey tests for any cross-tab or cross-feature task.
 
 **Bug shapes that have slipped past us before**: wire-shape mismatches, persistence cycle gaps, re-apply path gaps, worker-restart gaps. Each has a matching test pattern. See `docs/dev/test-infrastructure.md` § "Common bug shapes" before writing tests for any feature that touches wire types, persisted state, save handlers, or worker-side state.
 
