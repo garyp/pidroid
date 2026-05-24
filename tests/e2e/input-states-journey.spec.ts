@@ -16,13 +16,14 @@ test.describe("input states journey", () => {
     const textarea = page.getByPlaceholder(/Type a message/);
     const sendBtn = page.getByRole("button", { name: "Send" });
 
-    // Editor is enabled in idle state.
+    // Editor is enabled in idle state; Send is disabled until text is entered.
     await expect(textarea).toBeEnabled();
-    await expect(sendBtn).toBeEnabled();
 
     // Can type in the editor.
     await textarea.fill("idle state test");
     await expect(textarea).toHaveValue("idle state test");
+    // Send is enabled once there is text.
+    await expect(sendBtn).toBeEnabled();
 
     // No working indicator or streaming cursor in idle state.
     await expect(page.locator(".working-indicator")).not.toBeAttached();

@@ -46,28 +46,11 @@ test.describe("session lifecycle journey", () => {
     await page.getByRole("button", { name: "Sessions", exact: true }).click();
     await expect(page.locator(".session-row")).toHaveCount(2, { timeout: 5_000 });
 
-    // The first session row in the list. Sessions are ordered newest-first or
-    // by creation; click the one that is NOT currently active (session 1).
-    // We look for a session row that does not have the "active" attribute.
-    const allRows = page.locator(".session-row");
-    const rowCount = await allRows.count();
-    let switched = false;
-    for (let i = 0; i < rowCount; i++) {
-      const row = allRows.nth(i);
-      const isActive = await row.getAttribute("data-active");
-      if (isActive !== "true") {
-        await row.click();
-        switched = true;
-        break;
-      }
-    }
-    if (!switched) {
-      // Fallback: click the first row switch button.
-      await allRows.first().getByRole("button", { name: /Switch/ }).click().catch(async () => {
-        // SessionTree may use row click to switch — try that.
-        await allRows.first().click();
-      });
-    }
+    // Click the label button of the non-active row (session 1) to switch to it.
+    // data-active="false" is set on inactive rows; sessions are newest-first so
+    // session 1 is the second row.
+    await page.locator(".session-row[data-active='false']").first()
+      .locator(".session-row-label").click();
 
     // onSwitched callback navigates to Chat.
     await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
@@ -152,21 +135,9 @@ test.describe("session lifecycle journey", () => {
       window.prompt = () => "My Renamed Session";
     });
 
-    // Click the rename action (button or menu item in the active session row).
-    // SessionTree renders action buttons — try the rename button.
-    const renameBtn = page.locator(".session-row").first().getByRole("button", { name: /rename/i });
-    if (await renameBtn.count() > 0) {
-      await renameBtn.click();
-    } else {
-      // May be behind a context menu or "..." button — look for action triggers.
-      const actionBtn = page.locator(".session-row").first().locator("[data-action], .session-actions button").first();
-      if (await actionBtn.count() > 0) {
-        await actionBtn.click();
-        // Then click rename from the menu.
-        const renameItem = page.getByRole("button", { name: /rename/i }).first();
-        if (await renameItem.count() > 0) await renameItem.click();
-      }
-    }
+    // Rename is in the three-dot (⋮) actions menu on the session row.
+    await page.locator(".session-row.active").locator("[aria-label='Session actions']").click();
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
 
     // Allow the rename RPC to complete.
     // Navigate back to chat and verify the header shows the new name.
@@ -197,17 +168,9 @@ test.describe("session lifecycle journey", () => {
     await page.getByRole("button", { name: "Sessions", exact: true }).click();
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
 
-    // Fork action button.
-    const forkBtn = page.locator(".session-row").first().getByRole("button", { name: /fork|clone/i });
-    if (await forkBtn.count() > 0) {
-      await forkBtn.click();
-    } else {
-      // Try action via "..." or similar.
-      const actionBtn = page.locator(".session-row").first().locator("[data-action='fork'], button[title*='fork' i], button[title*='clone' i]").first();
-      await actionBtn.click().catch(() => {
-        // If fork is behind a menu, expand and pick it.
-      });
-    }
+    // Fork is in the three-dot (⋮) actions menu on the session row.
+    await page.locator(".session-row.active").locator("[aria-label='Session actions']").click();
+    await page.getByRole("button", { name: /Fork/i }).click();
 
     // After fork, we should be on Chat with the forked session.
     await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
@@ -243,18 +206,9 @@ test.describe("session lifecycle journey", () => {
     await page.getByRole("button", { name: "Sessions", exact: true }).click();
     await expect(page.locator(".session-row")).toHaveCount(2, { timeout: 5_000 });
 
-    // Switch to the first (non-active) session.
-    const rows = page.locator(".session-row");
-    for (let i = 0; i < await rows.count(); i++) {
-      const row = rows.nth(i);
-      if (await row.getAttribute("data-active") !== "true") {
-        await row.click().catch(async () => {
-          // Try switch button inside the row.
-          await row.getByRole("button", { name: /switch/i }).click();
-        });
-        break;
-      }
-    }
+    // Switch to the non-active (first) session by clicking its label button.
+    await page.locator(".session-row[data-active='false']").first()
+      .locator(".session-row-label").click();
 
     // Now we're on the first session — go back to Sessions and delete session 2.
     await page.getByRole("button", { name: "Sessions", exact: true }).click();
@@ -264,18 +218,10 @@ test.describe("session lifecycle journey", () => {
       window.confirm = () => true;
     });
 
-    // Find and click the delete button on a non-active session row.
-    const allRows = page.locator(".session-row");
-    for (let i = 0; i < await allRows.count(); i++) {
-      const row = allRows.nth(i);
-      if (await row.getAttribute("data-active") !== "true") {
-        const deleteBtn = row.getByRole("button", { name: /delete/i });
-        if (await deleteBtn.count() > 0) {
-          await deleteBtn.click();
-          break;
-        }
-      }
-    }
+    // Delete is in the three-dot (⋮) actions menu on the non-active session row.
+    await page.locator(".session-row[data-active='false']").first()
+      .locator("[aria-label='Session actions']").click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
 
     // After deletion the list should have 1 row.
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });

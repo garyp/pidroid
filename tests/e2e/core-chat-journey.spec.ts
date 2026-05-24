@@ -74,11 +74,11 @@ test.describe("core chat journey", () => {
     const textarea = page.getByPlaceholder(/Type a message/);
     const sendBtn = page.getByRole("button", { name: "Send" });
 
-    // Pre-stream: editor and send button are enabled.
+    // Pre-stream: editor is enabled; Send is disabled until text is entered.
     await expect(textarea).toBeEnabled();
-    await expect(sendBtn).toBeEnabled();
 
     await textarea.fill("block my input please");
+    await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
 
     // During stream: editor is disabled (prop `disabled={isStreaming}` on Editor).
@@ -140,8 +140,10 @@ test.describe("core chat journey", () => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
-    // Press Send with empty input.
-    await page.getByRole("button", { name: "Send" }).click();
+    // The Send button is disabled when the editor is empty, so no message is sent.
+    await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+    // Attempt to submit via Enter — should also be a no-op since the text is empty.
+    await page.getByPlaceholder(/Type a message/).press("Enter");
 
     // No messages, no streaming.
     await expect(page.locator(".msg-user")).toHaveCount(0);
@@ -152,8 +154,11 @@ test.describe("core chat journey", () => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
+    // Fill with whitespace — Send remains disabled because value.trim() is empty.
     await page.getByPlaceholder(/Type a message/).fill("   ");
-    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+    // Pressing Enter with whitespace-only input is also a no-op.
+    await page.getByPlaceholder(/Type a message/).press("Enter");
 
     await expect(page.locator(".msg-user")).toHaveCount(0);
     await expect(page.locator(".working-indicator")).not.toBeAttached();
