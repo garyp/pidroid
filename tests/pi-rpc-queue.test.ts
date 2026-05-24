@@ -54,6 +54,9 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
     getSessionStats: vi.fn().mockReturnValue({ sessionId: "sess-001", totalMessages: 0 }),
     exportToJsonl: vi.fn().mockReturnValue("/sessions/export.jsonl"),
     exportToHtml: vi.fn().mockResolvedValue("/sessions/export.html"),
+    settingsManager: {
+      setDefaultThinkingLevel: vi.fn(),
+    },
     modelRegistry: {
       getAvailable: vi.fn().mockReturnValue([]),
     },

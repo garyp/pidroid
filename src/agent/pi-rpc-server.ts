@@ -847,6 +847,14 @@ export function createPiRpcServer(
 
       case "set_thinking_level":
         currentSession.setThinkingLevel(command.level as any);
+        // Belt-and-suspenders: the upstream setThinkingLevel only calls
+        // settingsManager.setDefaultThinkingLevel when isChanging is true
+        // (effectiveLevel !== previousLevel). After a restart the resumed
+        // session's thinkingLevel may already match the requested level, so
+        // isChanging is false and the SettingsManager write is skipped.
+        // Explicitly calling setDefaultThinkingLevel here is idempotent and
+        // guarantees persistence regardless of the upstream guard.
+        currentSession.settingsManager.setDefaultThinkingLevel(command.level);
         return ack();
 
       case "cycle_thinking_level":
