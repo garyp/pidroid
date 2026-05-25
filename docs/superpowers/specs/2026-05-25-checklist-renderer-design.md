@@ -93,6 +93,7 @@ export function dispatchCustomEntryAction(
 
 - **`appendEntry(customType, data)`** — if `data.handlerSubKey` is set, the wrapper injects `data.__pidroidExt = extensionName` before forwarding to upstream `pi.appendEntry`. This is how the main-side renderer later knows which extension owns the entry. **`__pidroidExt` is a reserved field name**: any value the extension sets on it is overwritten by the wrapper without warning. The double-underscore prefix and reserved-name policy keep this from being a footgun in practice.
 - **`onCustomEntryAction(fn)`** — new method, records `extensionName → fn` in a module-scoped Map. Last-write-wins on re-registration with a `console.warn` (matches the existing `registerMessageRenderer` convention).
+- **`registerMessageRenderer(customType, fn)`** — overridden to log `console.warn("[pidroid] pi.registerMessageRenderer is a no-op in PiDroid (extension <name>, customType '<customType>'). PiDroid uses built-in main-thread renderers; see Compatibility section of the checklist design spec.")` and then drop the registration. The upstream signature exists on the wrapped `pi` because it's inherited from upstream's `ExtensionAPI`; without an override, extensions that call it would fail silently.
 
 All other `pi` methods pass through unchanged.
 
@@ -284,6 +285,43 @@ When PiDroid grows user-installed extensions, the broader sandbox question (proc
 
 The cross-thread wire format itself is safe: only structured-clonable data crosses; no code execution from extension side reaches the main thread (function serialization, option A in the PRD, remains off-limits).
 
+## Compatibility with upstream Pi
+
+This design touches three layers; their compatibility postures differ.
+
+### Data layer — aligned
+
+Upstream's `pi.appendEntry(customType, data)` writes a structured-clone-safe payload to the session JSONL. We use the same call, same storage. The `handlerSubKey` and `__pidroidExt` fields live on the data payload, not on the API surface; upstream wouldn't notice them. An upstream tool that consumes session history would see PiDroid's `checklist` entries as opaque custom-type data — readable but uninterpreted.
+
+### Renderer layer — diverged (by necessity)
+
+Upstream's `pi.registerMessageRenderer(customType, fn)` takes a function that returns a `Component` (TUI render + `handleInput`). Functions don't cross postMessage, so PiDroid can't accept renderers from extensions and execute them on the main thread (see the PRD's analysis of option A, function serialization). Our equivalent is a main-thread-only registry of built-in React renderers.
+
+Implications:
+
+- PiDroid's `pi.registerMessageRenderer` (the upstream API surface, still present on the wrapped `pi` because it's inherited from upstream) is currently a no-op. **Add `console.warn` when an extension calls it**, with a message explaining that PiDroid uses a built-in renderer library rather than extension-shipped renderers. Cost: one log line; benefit: extensions silently failing this call today get an actionable warning tomorrow.
+- An upstream extension that registers its own custom-type renderer + emits `appendEntry` will see its data render as the `<CustomMessage>` JSON fallback in PiDroid (no built-in renderer for that customType). Read-only by default. Not broken, just unrendered.
+
+### Action-handling layer — no upstream analog
+
+Upstream binds interactivity to the rendered `Component` instance via `handleInput(data: string)` (raw keystrokes, focus-driven). PiDroid's `pi.onCustomEntryAction(fn)` is a new method with no upstream equivalent — handler is bound to the extension, not to a Component instance, dispatched via Pi RPC from main → worker.
+
+These differ fundamentally, not incidentally:
+
+1. Upstream has no cross-thread boundary; we do.
+2. Their input unit is "keystroke when focused"; ours is "DOM event when tapped".
+3. Their handler is per-Component-instance (one per render call); ours is per-extension (better fit for dynamic `subKey`-distinguished lists).
+
+Implications:
+
+- **A PiDroid extension calling `pi.onCustomEntryAction` will throw `TypeError` on upstream Pi.** The method doesn't exist there. Extensions targeting both runtimes need to feature-detect (`if (typeof pi.onCustomEntryAction === "function")`).
+- We deliberately do **not** namespace this as `pi.pidroid.onCustomEntryAction`. Reasons: (a) keeps the API ergonomic for the PiDroid-first case which is the only current consumer; (b) namespacing implies cross-runtime portability we're not committing to here; (c) we can add such namespacing later non-breakingly if the cross-runtime story matures.
+- The `todo` extension changes in this design (emitting read-only `checklist` entries) work on upstream Pi as a data-side-only addition. Upstream sees the entries as opaque custom data; users see the existing terminal todo rendering. No behavior change on upstream because there's no built-in `checklist` renderer there.
+
+### Summary
+
+This is PRD open question #5's answer: **no source compatibility on the renderer or interactivity layer; data-layer carriage is unchanged.** Extensions written for one runtime won't work on the other in their interactive aspects without explicit feature detection. The `todo` extension specifically is dual-runtime-safe because its PiDroid-specific behavior is purely additive at the data layer.
+
 ## Testing
 
 Three layers per [`docs/dev/test-infrastructure.md`](../../dev/test-infrastructure.md). Android **is** required because the host wrapper sits in `src/agent/**`.
@@ -292,7 +330,7 @@ Three layers per [`docs/dev/test-infrastructure.md`](../../dev/test-infrastructu
 
 | File | Coverage |
 |---|---|
-| `tests/extension-host.test.ts` (NEW) | `wrapPiForExtension` auto-tags `__pidroidExt` when `handlerSubKey` is set (and overwrites any extension-set value); pass-through for all other methods; `onCustomEntryAction` records under extension name; re-registration last-write-wins + warns; dispatcher routes to right handler; unknown extension drops + warns; handler-throw doesn't crash dispatcher. **Scoping isolation**: register handlers for `"ext-a"` and `"ext-b"` both using `subKey: "shared-name"`; assert events route to the right extension only. |
+| `tests/extension-host.test.ts` (NEW) | `wrapPiForExtension` auto-tags `__pidroidExt` when `handlerSubKey` is set (and overwrites any extension-set value); pass-through for all other methods; `onCustomEntryAction` records under extension name; re-registration last-write-wins + warns; dispatcher routes to right handler; unknown extension drops + warns; handler-throw doesn't crash dispatcher. **Scoping isolation**: register handlers for `"ext-a"` and `"ext-b"` both using `subKey: "shared-name"`; assert events route to the right extension only. **`registerMessageRenderer` no-op**: calling it warns once with extension name + customType and does not affect rendering. |
 | `tests/checklist.test.tsx` (NEW) | Renders items, count badge, title; strikethrough when done; checkbox **disabled** when `handlerSubKey` OR `__pidroidExt` is missing; **enabled** only when both present; tap on enabled checkbox calls `piRpc.sendCustomEntryAction` with correct args; malformed data renders empty list + warning row. |
 | `tests/pi-rpc-custom-entry-action.test.ts` (NEW) | Wire encoding/decoding of the new `custom_entry_action` event variant; round-trip through the test harness following `tests/pi-rpc-custom-entry.test.ts` pattern (wire-shape bug class). |
 | `tests/sample-checklist.test.ts` (NEW) | Slash command parses items; emits initial entry with `handlerSubKey`; toggle dispatch mutates the right item; emits new entry after toggle; reload reconstruction from `getBranch()` rebuilds `lists` Map for multiple subKeys. |
