@@ -6,33 +6,36 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
   exit 0
 fi
 
-# Ensure Node 24 is active. The cloud image ships Node 20/21/22 but not 24;
-# Node 24 is required for WebAssembly.Suspending + WebAssembly.promising (JSPI).
-NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+# ── mise installation ────────────────────────────────────────────────────────
+# Pinned release with SHA256 verification — no curl|bash.
+# To upgrade: update MISE_VERSION and MISE_SHA256 together.
+MISE_VERSION="v2026.5.15"
+MISE_SHA256="a86aa65c8ca48a548c3f9904853489383bb8cdebfd8f2cf8ddd18b675e03bbf4"
+MISE_BIN="$HOME/.local/bin/mise"
 
-# Install nvm if not present.
-if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+if [ ! -x "$MISE_BIN" ]; then
+  mkdir -p "$(dirname "$MISE_BIN")"
+  MISE_TMP="$(mktemp)"
+  trap 'rm -f "$MISE_TMP"' EXIT
+  curl -fsSL \
+    "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64" \
+    -o "$MISE_TMP"
+  echo "${MISE_SHA256}  ${MISE_TMP}" | sha256sum -c
+  install -m 755 "$MISE_TMP" "$MISE_BIN"
 fi
 
-# Load nvm (ignore the exit-code-3 from the source; it's a version-check side effect).
-set +e
-# shellcheck source=/dev/null
-source "$NVM_DIR/nvm.sh"
-set -e
+# ── tool installation ────────────────────────────────────────────────────────
+# Move into project root so mise reads .mise.toml for the tool list.
+PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "$PROJECT_ROOT"
 
-# Move into the project root so nvm reads .nvmrc for the version.
-cd "${CLAUDE_PROJECT_DIR:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || pwd)}"
+"$MISE_BIN" trust "$PROJECT_ROOT/.mise.toml"
+"$MISE_BIN" install
 
-# Install and activate the Node version declared in .nvmrc.
-nvm install
-nvm use
-
-# Persist the selected Node bin on PATH for the rest of this Claude Code session.
-NODE_BIN="$(nvm which current | xargs dirname)"
+# Persist the mise-activated environment (PATH etc.) for the session.
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
-  echo "export PATH=\"$NODE_BIN:\$PATH\"" >> "$CLAUDE_ENV_FILE"
+  "$MISE_BIN" env -s bash >> "$CLAUDE_ENV_FILE"
 fi
 
-# Install npm dependencies (takes advantage of container-state caching).
+# ── npm dependencies ─────────────────────────────────────────────────────────
 npm install
