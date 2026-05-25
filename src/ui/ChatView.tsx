@@ -599,17 +599,27 @@ function handleEvent(
         };
         const level = currentThinkingLevel !== undefined ? (levelMap[currentThinkingLevel] ?? 0) : 0;
         const collapsed = currentThinkingLevel === "off" || currentThinkingLevel === undefined;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `thinking-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            kind: "thinking" as const,
-            text: "",
-            complete: false,
-            level,
-            collapsed,
-          },
-        ]);
+        const newThinkingEntry = {
+          id: `thinking-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          kind: "thinking" as const,
+          text: "",
+          complete: false,
+          level,
+          collapsed,
+        };
+        setMessages((prev) => {
+          // Insert thinking entry before the assistant entry for this message
+          // so thinking is always displayed above the response text.
+          const assistantIdx = prev.findIndex(
+            (m) => m.id === event.messageId && m.kind === "assistant",
+          );
+          if (assistantIdx === -1) return [...prev, newThinkingEntry];
+          return [
+            ...prev.slice(0, assistantIdx),
+            newThinkingEntry,
+            ...prev.slice(assistantIdx),
+          ];
+        });
       } else if (event.delta.type === "thinking_delta") {
         const thinkDelta = event.delta.delta;
         setMessages((prev) => {

@@ -64,4 +64,29 @@ test.describe("message renderers", () => {
     }
     // No tool blocks present with mock LLM — that is expected and passes.
   });
+
+  test("thinking block appears before assistant response text in DOM order", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    await page.getByPlaceholder(/Type a message/).fill(
+      "[MOCK_THINKING:my internal reasoning:the final answer]",
+    );
+    await page.getByRole("button", { name: "Send" }).click();
+
+    // Wait for both the thinking block and the assistant message to appear.
+    await expect(page.locator(".msg-thinking")).toBeAttached({ timeout: 10_000 });
+    await expect(page.locator(".msg-assistant")).toContainText("the final answer", {
+      timeout: 10_000,
+    });
+
+    // Verify thinking block is before assistant block in document order.
+    const thinkingBeforeAssistant = await page.evaluate(() => {
+      const thinking = document.querySelector(".msg-thinking");
+      const assistant = document.querySelector(".msg-assistant");
+      if (!thinking || !assistant) return false;
+      return !!(thinking.compareDocumentPosition(assistant) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    expect(thinkingBeforeAssistant).toBe(true);
+  });
 });
