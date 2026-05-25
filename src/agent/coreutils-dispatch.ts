@@ -167,5 +167,12 @@ export function resolveToModule(path: string): ModuleResolution | null {
     return { moduleName: "coreutils.wasm", argv0: basename };
   }
 
+  // sh and bash resolve to wash.wasm — wash is a POSIX shell that can execute
+  // shell scripts (`sh /path/to/script.sh`). This lets the agent run scripts
+  // written to /tmp without needing a separate shell binary.
+  if (basename === "sh" || basename === "bash") {
+    return { moduleName: "wash.wasm", argv0: basename };
+  }
+
   return null;
 }

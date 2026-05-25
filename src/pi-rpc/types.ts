@@ -199,7 +199,7 @@ export type PiRpcEvent =
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; runId?: string }
-  | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean }
+  | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; result?: unknown }
   | {
       type: "extension_ui_request";
       requestId: string;

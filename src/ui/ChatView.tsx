@@ -743,10 +743,11 @@ function handleEvent(
       const execEndEntryId = toolCallIdToEntryId.current.get(event.toolCallId);
       if (execEndEntryId === undefined) return;
       const newStatus = event.isError ? ("error" as const) : ("ok" as const);
+      const outputText = extractToolResultText(event.result);
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id === execEndEntryId && m.kind === "tool_call") {
-            return { ...m, status: newStatus };
+            return { ...m, status: newStatus, ...(outputText !== undefined ? { output: outputText } : {}) };
           }
           return m;
         }),
@@ -828,6 +829,24 @@ function handleEvent(
       ]);
       return;
   }
+}
+
+/**
+ * Extract plain text from a tool execution result's content array.
+ * Tool results follow the Anthropic content-block format: [{type:"text",text:"..."}].
+ */
+function extractToolResultText(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  const r = result as { content?: unknown };
+  if (!Array.isArray(r.content)) return undefined;
+  const texts = (r.content as Array<unknown>).filter(
+    (b): b is { type: string; text: string } =>
+      typeof b === "object" &&
+      b !== null &&
+      (b as Record<string, unknown>)["type"] === "text" &&
+      typeof (b as Record<string, unknown>)["text"] === "string",
+  ).map((b) => b.text);
+  return texts.length > 0 ? texts.join("\n") : undefined;
 }
 
 /**

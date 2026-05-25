@@ -369,6 +369,7 @@ export function createPiRpcServer(
           toolCallId: (event as any).toolCallId,
           toolName: (event as any).toolName,
           isError: (event as any).isError,
+          result: (event as any).result,
         });
         break;
 
