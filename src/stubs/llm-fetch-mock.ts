@@ -89,6 +89,58 @@ function * anthropicToolUseStream(toolName: string, toolInput: unknown): Generat
   yield sse("message_stop", { type: "message_stop" });
 }
 
+// SENTINEL-BASED THINKING SCRIPTING
+// ====================================
+// Prompt format: [MOCK_THINKING:<thinkingText>:<replyText>]
+// Emits a thinking block (index 0) followed by a text block (index 1).
+// Used to verify that thinking blocks render before response text in the UI.
+function * anthropicThinkingStream(thinkingText: string, replyText: string): Generator<Uint8Array> {
+  const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
+  yield sse("message_start", {
+    type: "message_start",
+    message: {
+      id: messageId,
+      type: "message",
+      role: "assistant",
+      model: "claude-haiku-4-5-mock",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 0 },
+    },
+  });
+  yield sse("content_block_start", {
+    type: "content_block_start",
+    index: 0,
+    content_block: { type: "thinking", thinking: "" },
+  });
+  yield sse("content_block_delta", {
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "thinking_delta", thinking: thinkingText },
+  });
+  yield sse("content_block_stop", { type: "content_block_stop", index: 0 });
+  yield sse("content_block_start", {
+    type: "content_block_start",
+    index: 1,
+    content_block: { type: "text", text: "" },
+  });
+  for (const token of replyText.split(/(\s+)/).filter(Boolean)) {
+    yield sse("content_block_delta", {
+      type: "content_block_delta",
+      index: 1,
+      delta: { type: "text_delta", text: token },
+    });
+  }
+  yield sse("content_block_stop", { type: "content_block_stop", index: 1 });
+  yield sse("message_delta", {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn", stop_sequence: null },
+    usage: { output_tokens: replyText.length },
+  });
+  yield sse("message_stop", { type: "message_stop" });
+}
+
 function * anthropicStream(replyText: string): Generator<Uint8Array> {
   const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
   yield sse("message_start", {
@@ -239,8 +291,11 @@ export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Re
   // the result appended, this branch is skipped and echo fires instead,
   // which naturally ends the agentic loop.
   const sentinelMatch = userText.match(/^\[MOCK_TOOL_USE:(\w+):(.+)\]$/s);
+  const thinkingMatch = userText.match(/^\[MOCK_THINKING:([^:]+):(.+)\]$/s);
   let chunks: Uint8Array[];
-  if (sentinelMatch && !hasToolResult(requestBody)) {
+  if (thinkingMatch) {
+    chunks = [...anthropicThinkingStream(thinkingMatch[1]!, thinkingMatch[2]!)];
+  } else if (sentinelMatch && !hasToolResult(requestBody)) {
     const toolName = sentinelMatch[1]!;
     const inputJson = sentinelMatch[2]!;
     let toolInput: unknown;
