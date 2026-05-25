@@ -129,6 +129,7 @@ function TreeNodeRow({
     <>
       <li
         className={`session-row${isActive ? " active" : ""}`}
+        data-active={isActive ? "true" : "false"}
         data-depth={depth}
         style={{
           display: "flex",

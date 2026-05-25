@@ -84,6 +84,57 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     );
   }, []);
 
+  /**
+   * Convert raw AgentMessage[] from get_messages into ChatEntry[] for display.
+   * Only user and assistant text content is reconstructed; tool calls, thinking
+   * blocks, and image content from history are omitted for now (they are not
+   * in scope for the Phase 4b history-hydration task).
+   */
+  const messagesFromHistory = useCallback((raw: unknown[]): ChatEntry[] => {
+    const entries: ChatEntry[] = [];
+    let i = 0;
+    for (const item of raw) {
+      const msg = item as { role?: string; content?: unknown };
+      const text = extractHistoryText(msg.content);
+      if (!text) { i++; continue; }
+      if (msg.role === "user") {
+        entries.push({ id: `hist-user-${i}`, kind: "user", text });
+      } else if (msg.role === "assistant") {
+        entries.push({ id: `hist-asst-${i}`, kind: "assistant", text, complete: true });
+      }
+      i++;
+    }
+    return entries;
+  }, []);
+
+  /** Fetch message history from the worker and populate the message list. */
+  const fetchHistory = useCallback(async () => {
+    try {
+      const raw = await client.getMessages<unknown[]>();
+      const incoming = messagesFromHistory(raw);
+      // Use a functional setter so we can inspect current state atomically.
+      // Guard: if the incoming history is empty but the UI already has messages
+      // (e.g. a bash_exec result just arrived), keep the existing messages.
+      // This prevents a stale fetchHistory call (common in React StrictMode's
+      // double-invoke of effects) from wiping a bash result that was just added.
+      // Session-switch hydration is safe because handleEvent(session_switched)
+      // already called setMessages([]) synchronously before this resolves.
+      setMessages((prev) => (incoming.length === 0 && prev.length > 0 ? prev : incoming));
+    } catch (err) {
+      // Non-fatal — session may be empty on first boot.
+      console.warn("[pidroid] get_messages failed:", err);
+    }
+  }, [client, messagesFromHistory]);
+
+  /** Abort the current agent turn. */
+  const onAbort = useCallback(async () => {
+    try {
+      await client.abort();
+    } catch (err) {
+      console.warn("[pidroid] abort failed:", err);
+    }
+  }, [client]);
+
   /** Fetch current session stats from the worker and update footer state. */
   const fetchSessionStats = useCallback(async () => {
     if (statsFetchInFlight.current) return;
@@ -112,6 +163,12 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     }
   }, [client]);
 
+  // Hydrate message history on mount — Phase 4b implementation.
+  // Replaces the deferred TODO at the original session_switched handler.
+  useEffect(() => {
+    void fetchHistory();
+  }, [fetchHistory]);
+
   // Fetch commands on mount.
   useEffect(() => {
     void fetchCommands();
@@ -134,13 +191,17 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
         // Clear stale stats until the new session responds.
         setSessionStats(undefined);
         void fetchSessionStats();
+        // Repopulate message history from the resumed/new session.
+        // handleEvent already called setMessages([]) above; fetchHistory
+        // replaces that empty list with the session's persisted messages.
+        void fetchHistory();
       }
       // Refresh stats after each agent turn completes — token counts change.
       if (event.type === "agent_end") {
         void fetchSessionStats();
       }
     });
-  }, [client, fetchCommands, fetchSessionStats]);
+  }, [client, fetchCommands, fetchSessionStats, fetchHistory]);
 
   // Derive the SlashCommand[] that the dropdown component expects (name + optional description).
   const slashCommands: SlashCommand[] = slashCommandInfos.map((c) => ({
@@ -430,6 +491,20 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
 
       <WorkingIndicator streaming={isStreaming} message={extensionWorkingMessage ?? undefined} />
 
+      {/* Stop button — visible while the agent is running so the user can
+          interrupt the current turn. client.abort() is already wired on the
+          worker side; this provides the missing UI affordance. */}
+      {isStreaming && (
+        <button
+          className="stop-btn"
+          onClick={() => void onAbort()}
+          style={{ margin: "4px 8px", padding: "4px 12px", cursor: "pointer" }}
+          aria-label="Stop"
+        >
+          Stop
+        </button>
+      )}
+
       {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
       {(isStreaming || queueCount > 0) && (
         <div className={`status${isStreaming ? " streaming" : ""}`} style={{ padding: "2px 8px", fontSize: "0.8em", color: "var(--fg-dim)" }}>
@@ -669,8 +744,8 @@ function handleEvent(
       return;
     }
     case "session_switched":
-      // Phase 4a: clear the message list when the active session changes.
-      // Message replay (get_messages) is deferred to Phase 4b.
+      // Clear the message list; the subscribe effect calls fetchHistory()
+      // immediately after to repopulate from the new session's stored messages.
       setMessages([]);
       setIsStreaming(false);
       setSessionName(undefined);
@@ -743,4 +818,25 @@ function handleEvent(
       ]);
       return;
   }
+}
+
+/**
+ * Extract plain text from an AgentMessage's `content` field.
+ * Handles both string content (old format) and block-array content
+ * (Anthropic messages API format: [{type:"text",text:"..."}, ...]).
+ * Non-text blocks (image, thinking, tool_use, tool_result) are skipped.
+ */
+function extractHistoryText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter(
+      (block): block is { type: "text"; text: string } =>
+        typeof block === "object" &&
+        block !== null &&
+        (block as Record<string, unknown>)["type"] === "text" &&
+        typeof (block as Record<string, unknown>)["text"] === "string",
+    )
+    .map((block) => block.text)
+    .join("\n");
 }

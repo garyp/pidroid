@@ -34,7 +34,9 @@ vitest.config.d.ts
 *.njsproj
 *.sln
 *.sw?
-.claude/
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
 test-results
 playwright-report
 

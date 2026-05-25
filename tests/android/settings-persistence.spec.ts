@@ -191,6 +191,7 @@ describe("settings round-trip persistence", () => {
       // immediately visible in the assertion failure message.
       const SAVED_MODEL = "claude-sonnet-4-6";
       const SAVED_PROVIDER = "anthropic";
+      const SAVED_THINKING_LEVEL = "medium"; // default fresh-session level is "off"
 
       // ── Run 1: clean boot, save non-default settings ──────────────────────
 
@@ -216,6 +217,17 @@ describe("settings round-trip persistence", () => {
         "page",
         `(async () => {
           await window.__pidroidTest.sendSetModel(${JSON.stringify(SAVED_PROVIDER)}, ${JSON.stringify(SAVED_MODEL)});
+        })()`,
+      );
+
+      // Save non-default thinking level via set_thinking_level Pi RPC.
+      // The comment on this spec originally stated this was tested; this
+      // assertion was missing until the May 2026 thinking-level bug was found.
+      await evaluateInTarget(
+        cdpPort1,
+        "page",
+        `(async () => {
+          await window.__pidroidTest.sendSetThinkingLevel(${JSON.stringify(SAVED_THINKING_LEVEL)});
         })()`,
       );
 
@@ -261,6 +273,15 @@ describe("settings round-trip persistence", () => {
         parsedRestart.defaultProvider,
         `provider must survive force-stop + restart: expected "${SAVED_PROVIDER}", got "${parsedRestart.defaultProvider}"`,
       ).toBe(SAVED_PROVIDER);
+
+      expect(
+        parsedRestart.defaultThinkingLevel,
+        `thinkingLevel must survive force-stop + restart: expected "${SAVED_THINKING_LEVEL}", got "${parsedRestart.defaultThinkingLevel}". ` +
+          `Root cause: set_thinking_level handler was not explicitly calling ` +
+          `settingsManager.setDefaultThinkingLevel(), relying solely on the upstream ` +
+          `setThinkingLevel guard (isChanging). After a restart the resumed session ` +
+          `thinkingLevel already matches, so isChanging=false and the write was skipped.`,
+      ).toBe(SAVED_THINKING_LEVEL);
     },
     // Two full boot cycles (90s budget each) + CDP overhead + 500ms settle.
     // Realistic: ~40s total (two ~20s worst-case boots). 240s is 6x headroom.

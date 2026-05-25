@@ -609,14 +609,21 @@ export function createPiRpcServer(
         await currentSession.abort();
         return ack();
 
-      case "set_model":
-        await currentSession.setModel(command.model as any);
+      case "set_model": {
+        // The wire format carries only { id, provider }. Look up the full
+        // model object from the registry (which includes the `api` field
+        // required by the LLM provider dispatch). Falling back to the raw
+        // command keeps the call safe when the id is a custom/unknown model.
+        const rawModel = command.model as { id: string; provider: string } | undefined;
+        const fullModel = rawModel && currentSession.modelRegistry?.find?.(rawModel.provider, rawModel.id);
+        await currentSession.setModel((fullModel ?? rawModel) as any);
         // Keep the worker-side OAuth token injector in sync with the active
         // provider so ensureFreshToken() looks up the correct Stronghold key.
-        if (command.model && typeof command.model === "object" && "provider" in command.model) {
-          setLlmActiveProvider(String((command.model as { provider: unknown }).provider));
+        if (rawModel?.provider) {
+          setLlmActiveProvider(rawModel.provider);
         }
         return ack();
+      }
 
       case "set_active_provider":
         // Activate the provider's OAuth token injection path after sign-in.
@@ -847,6 +854,14 @@ export function createPiRpcServer(
 
       case "set_thinking_level":
         currentSession.setThinkingLevel(command.level as any);
+        // Belt-and-suspenders: the upstream setThinkingLevel only calls
+        // settingsManager.setDefaultThinkingLevel when isChanging is true
+        // (effectiveLevel !== previousLevel). After a restart the resumed
+        // session's thinkingLevel may already match the requested level, so
+        // isChanging is false and the SettingsManager write is skipped.
+        // Explicitly calling setDefaultThinkingLevel here is idempotent and
+        // guarantees persistence regardless of the upstream guard.
+        currentSession.settingsManager.setDefaultThinkingLevel(command.level);
         return ack();
 
       case "cycle_thinking_level":

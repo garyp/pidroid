@@ -7,6 +7,11 @@
  * relies on; without this we'd only know the wrappers exist as types, not
  * that they suspend/resume correctly.
  *
+ * Requires Node 24+ (V8 12.8+): `WebAssembly.Suspending` + `WebAssembly.promising`
+ * are the current JSPI API shape. The older Node 22.x shape (`WebAssembly.Suspender`,
+ * no `promising`) is not supported. See `.nvmrc` and the `engines` field in
+ * `package.json`.
+ *
  * Runs because `vitest.config.ts` passes `--experimental-wasm-jspi` to the
  * forks pool. Chromium 137+ exposes JSPI unconditionally — on Android we
  * don't need the flag.
