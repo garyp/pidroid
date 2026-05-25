@@ -59,16 +59,21 @@ async function bootApp(): Promise<number> {
   // each test starts with the same in-process-worker path.
   await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
   await startApp();
-  const cdpPort = await waitFor(
+  // Wait until the WebView CDP socket appears at least once. We don't keep
+  // this port — the WebView process can restart during the boot sequence
+  // (new PID → new abstract socket name) so the forward set up here would be
+  // stale by the time we return. We re-acquire below after the full boot.
+  await waitFor(
     0,
     async () => {
       try {
-        return await forwardWebViewCdp();
+        await forwardWebViewCdp();
+        return true;
       } catch {
         return undefined;
       }
     },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket" },
+    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
   );
   // Wait for the agent worker boot marker so we know BashToolEnv.initialize()
   // has completed before we inspect logcat or send bash commands.
@@ -81,7 +86,7 @@ async function bootApp(): Promise<number> {
   // the in-process worker, which boots in ~3-5s. Worst case: 15s service timeout
   // + 5s in-process boot = ~20s. 90s gives 4x headroom.
   await waitFor(
-    cdpPort,
+    0,
     async () => {
       const log = await dumpLogcat();
       // Use long-form marker to avoid the race fixed in commit 15ce873: the
@@ -91,7 +96,23 @@ async function bootApp(): Promise<number> {
     },
     { timeoutMs: 90_000, pollMs: 500, label: "agent worker boot marker" },
   );
-  return cdpPort;
+  // Re-acquire a fresh CDP port now that the full worker boot is confirmed.
+  // The port from the initial forwardWebViewCdp() call is stale: the 90-s boot
+  // wait spans the AgentService 15-s timeout + in-process worker init, during
+  // which the WebView process restarts (new PID → new abstract socket name).
+  // Using the old forward causes ECONNREFUSED in evaluateInTarget (observed as
+  // Test 2 failing while Tests 3–10 pass, since those each call bootApp() fresh).
+  return waitFor(
+    0,
+    async () => {
+      try {
+        return await forwardWebViewCdp();
+      } catch {
+        return undefined;
+      }
+    },
+    { timeoutMs: 10_000, pollMs: 500, label: "WebView CDP socket (post-boot)" },
+  );
 }
 
 function extractWasiNotsupSyscalls(log: string): string[] {
@@ -126,12 +147,6 @@ describe("phase-3c bash smoke", () => {
   // (JSPI missing) or "failed to load wash.wasm" (asset fetch failed), AND
   // the worker boot marker must appear (worker.ts line 292).
   //
-  // KNOWN ISSUE (as of 2026-05-19): asset_serving.rs uses std::fs::read with
-  // BaseDirectory::Resource, which on Android resolves to an
-  // "asset://localhost/..." URL that the OS cannot open as a file path.
-  // Fix: use app.path().resolve() with an APK-aware read strategy (e.g.
-  // reqwest or tauri's asset protocol reader) instead of std::fs::read.
-  // See: bash.spec.ts Test 1 failure + logcat "[BashToolEnv] failed to load".
   it(
     "wash.wasm loads at boot (BashToolEnv not degraded)",
     async () => {
