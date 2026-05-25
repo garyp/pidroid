@@ -177,8 +177,10 @@ export class ExecutionEnvAdapter {
       // Collect available child modules for subprocess spawning (T5).
       // Only pass modules that were successfully loaded — getModule returns
       // undefined for modules that failed to load at boot.
+      // wash.wasm is included so that `sh /tmp/script.sh` works: the spawn
+      // handler resolves "sh"/"bash" to wash.wasm (see coreutils-dispatch.ts).
       const childModules: Record<string, WebAssembly.Module> = {};
-      for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"]) {
+      for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm", "wash.wasm"]) {
         const mod = this.bashToolEnv.getModule(name);
         if (mod !== undefined) childModules[name] = mod;
       }
