@@ -1,7 +1,24 @@
 import { defineConfig, type AliasOptions, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "path";
-import { copyFileSync, mkdirSync, readdirSync, statSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "fs";
+
+// Resolve a file that lives inside a package but is NOT in the package's
+// exports map (so require.resolve() would fail with an exports-map error).
+// Walks up from __dirname looking for a node_modules that contains the file,
+// which allows git-worktree setups where node_modules lives in the parent repo
+// root rather than in the worktree directory itself.
+function resolvePackageFile(relativePkgPath: string): string {
+  let dir = __dirname;
+  while (dir !== "/") {
+    const candidate = resolve(dir, "node_modules", relativePkgPath);
+    if (existsSync(candidate)) return candidate;
+    dir = resolve(dir, "..");
+  }
+  // Fall back to the local node_modules (will fail at runtime if missing, but
+  // gives a clear path in the error message rather than a silent wrong path).
+  return resolve(__dirname, "node_modules", relativePkgPath);
+}
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -208,15 +225,15 @@ const plainAliases: AliasOptions = {
       // but not in the package exports map. Alias the internal path so Vite
       // can resolve it without failing the exports-map check.
       "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js":
-        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"),
+        resolvePackageFile("@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"),
       // substituteArgs / parseCommandArgs live in core/prompt-templates which is
       // not in the exports map. Alias the path for the same reason as above.
       "@earendil-works/pi-coding-agent/dist/core/prompt-templates.js":
-        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js"),
+        resolvePackageFile("@earendil-works/pi-coding-agent/dist/core/prompt-templates.js"),
       // loadThemeFromPath lives in modes/interactive/theme/theme.js which is
       // not in the exports map. Alias the path for the same reason as above.
       "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js":
-        resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"),
+        resolvePackageFile("@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"),
 };
 
 
