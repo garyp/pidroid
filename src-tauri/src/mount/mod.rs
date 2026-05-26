@@ -5,4 +5,6 @@
 // Modules and exports populated incrementally by Tasks 1.2-1.8.
 
 mod capabilities;
+mod error;
 pub use capabilities::Capabilities;
+pub use error::FsError;
