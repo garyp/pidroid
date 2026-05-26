@@ -137,6 +137,11 @@ pub fn run() {
                 "/assets/pi-coding-agent",
                 std::sync::Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
             ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js(
+                "/tmp",
+                "memfs",
+                crate::mount::Capabilities::READ_WRITE,
+            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
 

@@ -95,6 +95,9 @@ import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
 import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types";
+import { loadMountSnapshot } from "./mount/snapshot";
+import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
+import { MemFsDriver } from "./fs-drivers/memfs";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
 // The main App component invokes it on startup.
@@ -159,6 +162,9 @@ function pathParts(path: string): string[] {
   return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
+/** MemFsDriver singleton — exposed for WASI process-exit cleanup (Task 4.3). */
+export let memfsDriverInstance: MemFsDriver | null = null;
+
 async function init(): Promise<void> {
   const bootStart = t();
 
@@ -166,6 +172,19 @@ async function init(): Promise<void> {
   // Must run before any code touches OPFS paths that may have moved. Web
   // Locks serialize against a concurrent service-worker boot.
   await runOpfsMigrationWithLock();
+
+  // Load mount snapshot before any JS driver dispatch is needed.
+  // Must happen before initOPFSStub() per AGENTS.md boot ordering.
+  await loadMountSnapshot();
+
+  // Build the JS driver registry for WASI dispatch (layer 3).
+  // Layer-3V1 policy allows only js:memfs (OPFS is excluded from WASI).
+  const jsDrivers = new JsDriverRegistry();
+  const memfsDriver = new MemFsDriver();
+  memfsDriverInstance = memfsDriver;
+  jsDrivers.registerAsync("memfs", memfsDriver);
+  jsDrivers.freeze();
+  setJsDriverRegistry(jsDrivers);
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking.

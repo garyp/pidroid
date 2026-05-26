@@ -27,3 +27,17 @@ export class JsDriverRegistry {
     if (this.frozen) throw new Error("JsDriverRegistry is frozen; cannot register more drivers");
   }
 }
+
+let CURRENT: JsDriverRegistry | null = null;
+
+export function setJsDriverRegistry(reg: JsDriverRegistry): void {
+  if (CURRENT) throw new Error("JsDriverRegistry already set — call setJsDriverRegistry only once");
+  CURRENT = reg;
+}
+
+export function getJsDriverRegistry(): JsDriverRegistry {
+  if (!CURRENT) {
+    throw new Error("JsDriverRegistry not initialized — call setJsDriverRegistry at worker boot");
+  }
+  return CURRENT;
+}
