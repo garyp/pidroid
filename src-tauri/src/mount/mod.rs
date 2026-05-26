@@ -3,3 +3,6 @@
 // Filesystem mount mechanism. See docs/superpowers/specs/2026-05-26-fs-mount-mechanism-design.md.
 
 // Modules and exports populated incrementally by Tasks 1.2-1.8.
+
+mod capabilities;
+pub use capabilities::Capabilities;
