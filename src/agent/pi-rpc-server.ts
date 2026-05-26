@@ -918,7 +918,7 @@ export function createPiRpcServer(
           args: ["wash", "-c", command.command],
           env: envRecord,
           stdin: command.stdin ? new TextEncoder().encode(command.stdin) : new Uint8Array(),
-          cwd: command.cwd ?? "/work",
+          cwd: command.cwd ?? "/",
           preopens: { "/tmp": "memfs", "/": "tauri" },
           childModules,
         });

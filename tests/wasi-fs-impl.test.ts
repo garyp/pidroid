@@ -8,7 +8,7 @@
  * path_unlink_file, and path_remove_directory in wasi-fs-tauri.ts against a
  * real ProcessState with a MemFsRoot.
  *
- * Work-file (Tauri-backed /work) paths are NOT tested here — that is T7.
+ * Work-file (Tauri-backed) paths are tested in the T7 section below.
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -41,7 +41,7 @@ const ERRNO_SPIPE = 70;
 function makeProcessState(): ProcessState {
   return {
     pid: 1,
-    cwd: "/work",
+    cwd: "/",
     env: new Map(),
     fdTable: createInitialFdTable({
       stdoutPostMessage: vi.fn(),
@@ -247,7 +247,7 @@ describe("fd_write + fd_read — MemFS round-trip", () => {
     const stdoutSink = vi.fn();
     const state: ProcessState = {
       pid: 1,
-      cwd: "/work",
+      cwd: "/",
       env: new Map(),
       fdTable: createInitialFdTable({
         stdoutPostMessage: stdoutSink,
@@ -293,7 +293,7 @@ describe("fd_write + fd_read — MemFS round-trip", () => {
     const { imports, mem } = makeImports(state);
     const view = new DataView(mem.buffer);
 
-    const fd = state.fdTable.open("/work/someFile.txt");
+    const fd = state.fdTable.open("/someFile.txt");
     makeIovec(mem, 800, 1000, 4);
     const ret = await imports.fd_write(fd, 800, 1, 900);
     expect(ret).toBe(ERRNO_NOTSUP);
@@ -548,11 +548,13 @@ describe("path_create_directory", () => {
     expect(ret).toBe(ERRNO_EXIST);
   });
 
-  it("returns ERRNO_NOTSUP for /work paths", async () => {
+  it("returns ERRNO_NOTSUP for non-preopened paths (no invokeFn)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
-    // dirfd = 5 (preopen /work)
+    // dirfd = 5 (preopen "/"), path resolves to "/newdir".
+    // makeImports calls buildTauriFsImports() with no preopens — fallback
+    // hardcoded check treats only /work/... as tauri, so "/newdir" returns NOTSUP.
     const pathLen = writeStr(mem, 512, "newdir");
     const ret = await imports.path_create_directory(5, 512, pathLen);
     expect(ret).toBe(ERRNO_NOTSUP);
@@ -678,13 +680,17 @@ describe("path_filestat_get", () => {
     expect(ret).toBe(ERRNO_NOENT);
   });
 
-  it("returns ERRNO_NOTSUP for /work paths", async () => {
+  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
+    // dirfd = 5 (preopen "/"), path resolves to "/somefile.txt".
+    // makeImports calls buildTauriFsImports() with no preopens — fallback
+    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
+    // "/somefile.txt" matches neither, so the path falls through to ERRNO_NOENT.
     const pathLen = writeStr(mem, 512, "somefile.txt");
     const ret = await imports.path_filestat_get(5, 0, 512, pathLen, 2000);
-    expect(ret).toBe(ERRNO_NOTSUP);
+    expect(ret).toBe(ERRNO_NOENT);
   });
 
   // Regression test for phase-3c/T6 bug: path_filestat_get was missing the
@@ -756,13 +762,17 @@ describe("path_unlink_file", () => {
     expect(ret).toBe(ERRNO_ISDIR);
   });
 
-  it("returns ERRNO_NOTSUP for /work paths", async () => {
+  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
+    // dirfd = 5 (preopen "/"), path resolves to "/some.txt".
+    // makeImports calls buildTauriFsImports() with no preopens — fallback
+    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
+    // "/some.txt" matches neither, so the path falls through to ERRNO_NOENT.
     const pathLen = writeStr(mem, 512, "some.txt");
     const ret = await imports.path_unlink_file(5, 512, pathLen);
-    expect(ret).toBe(ERRNO_NOTSUP);
+    expect(ret).toBe(ERRNO_NOENT);
   });
 });
 
@@ -814,13 +824,17 @@ describe("path_remove_directory", () => {
     expect(ret).toBe(ERRNO_NOENT);
   });
 
-  it("returns ERRNO_NOTSUP for /work paths", async () => {
+  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
+    // dirfd = 5 (preopen "/"), path resolves to "/somedir".
+    // makeImports calls buildTauriFsImports() with no preopens — fallback
+    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
+    // "/somedir" matches neither, so the path falls through to ERRNO_NOENT.
     const pathLen = writeStr(mem, 512, "somedir");
     const ret = await imports.path_remove_directory(5, 512, pathLen);
-    expect(ret).toBe(ERRNO_NOTSUP);
+    expect(ret).toBe(ERRNO_NOENT);
   });
 });
 
@@ -871,7 +885,7 @@ describe("end-to-end: write to /tmp/test.txt then read it back", () => {
 });
 
 // ---------------------------------------------------------------------------
-// T7: /work (Tauri-backed) tier — tests using a mocked invoke function
+// T7: Tauri-backed tier — tests using a mocked invoke function
 // ---------------------------------------------------------------------------
 
 /**
@@ -893,21 +907,21 @@ function makeFakeInvoke(
 }
 
 function makeImportsWithInvoke(state: ProcessState, invokeFn: InvokeFn) {
-  const imports = buildTauriFsImports(invokeFn);
+  const imports = buildTauriFsImports(invokeFn, { "/": "tauri" });
   const mem = new WebAssembly.Memory({ initial: 1 });
   imports.setMemory(mem);
   setProcessState(state);
   return { imports, mem };
 }
 
-describe("T7: path_open — /work file creation", () => {
-  it("creates an empty /work file when O_CREAT set and file doesn't exist", async () => {
+describe("T7: path_open — file creation via Tauri", () => {
+  it("creates an empty file when O_CREAT set and file doesn't exist", async () => {
     const state = makeProcessState();
     const written: Record<string, string> = {};
     const invoke = makeFakeInvoke({
       fs_exists: ({ path }) => {
         // File doesn't exist initially.
-        return path === "work/foo.txt" ? false : false;
+        return path === "foo.txt" ? false : false;
       },
       fs_write_file: ({ path, content }) => {
         written[path as string] = content as string;
@@ -927,7 +941,7 @@ describe("T7: path_open — /work file creation", () => {
     const entry = state.fdTable.getEntry(fd);
     expect(entry?.kind).toBe("work-file");
     // fs_write_file should have been called to create the empty file.
-    expect(written["/work/foo.txt"]).toBe("");
+    expect(written["/foo.txt"]).toBe("");
   });
 
   it("returns ERRNO_NOENT when file doesn't exist and O_CREAT not set", async () => {
@@ -977,14 +991,14 @@ describe("T7: path_open — /work file creation", () => {
     const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT | O_TRUNC, 0n, 0n, 0, 600);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(written["/work/trunc.txt"]).toBe(""); // truncated to empty
+    expect(written["/trunc.txt"]).toBe(""); // truncated to empty
     const fd = view.getUint32(600, true);
     expect(state.fdTable.getEntry(fd)?.kind).toBe("work-file");
   });
 });
 
-describe("T7: fd_read — /work file", () => {
-  it("reads bytes from a /work file via fs_read_file", async () => {
+describe("T7: fd_read — Tauri-backed file", () => {
+  it("reads bytes from a Tauri-backed file via fs_read_file", async () => {
     const state = makeProcessState();
     const fileContent = "hello from work\n";
     const invoke = makeFakeInvoke({
@@ -1054,7 +1068,7 @@ describe("T7: fd_read — /work file", () => {
   });
 });
 
-describe("T7: fd_write — /work file buffering and flush", () => {
+describe("T7: fd_write — Tauri-backed file buffering and flush", () => {
   it("buffers writes and flushes to Tauri on fd_close", async () => {
     const state = makeProcessState();
     // Sequence of fs_write_file calls (content arg only).
@@ -1182,8 +1196,8 @@ describe("T7: fd_write — /work file buffering and flush", () => {
   });
 });
 
-describe("T7: path_unlink_file — /work file", () => {
-  it("calls fs_remove for a /work file", async () => {
+describe("T7: path_unlink_file — Tauri-backed file", () => {
+  it("calls fs_remove for a Tauri-backed file", async () => {
     const state = makeProcessState();
     const removed: string[] = [];
     const invoke = makeFakeInvoke({
@@ -1198,7 +1212,7 @@ describe("T7: path_unlink_file — /work file", () => {
     const ret = await imports.path_unlink_file(5, 512, pathLen);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(removed).toContain("/work/to-delete.txt");
+    expect(removed).toContain("/to-delete.txt");
   });
 
   it("returns ERRNO_NOENT when fs_remove reports not found", async () => {
@@ -1230,8 +1244,8 @@ describe("T7: path_unlink_file — /work file", () => {
   });
 });
 
-describe("T7: path_create_directory — /work dir", () => {
-  it("calls fs_mkdir for a /work path", async () => {
+describe("T7: path_create_directory — Tauri-backed dir", () => {
+  it("calls fs_mkdir for a Tauri-backed path", async () => {
     const state = makeProcessState();
     const made: string[] = [];
     const invoke = makeFakeInvoke({
@@ -1246,12 +1260,12 @@ describe("T7: path_create_directory — /work dir", () => {
     const ret = await imports.path_create_directory(5, 512, pathLen);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(made).toContain("/work/newdir");
+    expect(made).toContain("/newdir");
   });
 });
 
-describe("T7: path_filestat_get — /work paths", () => {
-  it("returns file stat for a /work file", async () => {
+describe("T7: path_filestat_get — Tauri-backed paths", () => {
+  it("returns file stat for a Tauri-backed file", async () => {
     const state = makeProcessState();
     const invoke = makeFakeInvoke({
       fs_stat: () => ({
@@ -1273,7 +1287,7 @@ describe("T7: path_filestat_get — /work paths", () => {
     expect(view.getBigUint64(statPtr + 32, true)).toBe(42n); // size
   });
 
-  it("returns directory stat for a /work directory", async () => {
+  it("returns directory stat for a Tauri-backed directory", async () => {
     const state = makeProcessState();
     const invoke = makeFakeInvoke({
       fs_stat: () => ({
@@ -1308,8 +1322,8 @@ describe("T7: path_filestat_get — /work paths", () => {
   });
 });
 
-describe("T7: fd_readdir — /work directory listing", () => {
-  it("lists entries in a /work directory via fs_readdir", async () => {
+describe("T7: fd_readdir — Tauri-backed directory listing", () => {
+  it("lists entries in a Tauri-backed directory via fs_readdir", async () => {
     const state = makeProcessState();
     const invoke = makeFakeInvoke({
       fs_readdir: () => [
@@ -1324,7 +1338,7 @@ describe("T7: fd_readdir — /work directory listing", () => {
     const bufLen = 4096;
     const nbufusedPtr = 3000;
 
-    // fd 5 = preopen-dir "/work"
+    // fd 5 = preopen-dir "/"
     const ret = await imports.fd_readdir(5, bufPtr, bufLen, 0n, nbufusedPtr);
     expect(ret).toBe(ERRNO_SUCCESS);
 
@@ -1337,7 +1351,7 @@ describe("T7: fd_readdir — /work directory listing", () => {
     expect(view.getUint8(bufPtr + 20)).toBe(4); // FILETYPE_REGULAR_FILE
   });
 
-  it("returns empty listing when /work directory is empty", async () => {
+  it("returns empty listing when Tauri-backed directory is empty", async () => {
     const state = makeProcessState();
     const invoke = makeFakeInvoke({
       fs_readdir: () => [],
@@ -1423,7 +1437,7 @@ describe("T7: fd_filestat_get — work-file fd with real stat", () => {
   });
 });
 
-describe("T7: end-to-end write to /work/test.txt then read back", () => {
+describe("T7: end-to-end write to /test.txt then read back", () => {
   it("full write-then-read round trip via Tauri commands", async () => {
     const state = makeProcessState();
     const files: Record<string, string> = {};
@@ -1541,7 +1555,7 @@ describe("T8: mapTauriError — approval-required error → ERRNO_PERM", () => {
   });
 });
 
-describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
+describe("T8: path_open for dangerous path returns ERRNO_PERM", () => {
   it("path_open with O_CREAT on extensions dir returns ERRNO_PERM", async () => {
     const state = makeProcessState();
     const invoke = makeFakeInvoke({
@@ -1555,8 +1569,8 @@ describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
 
     const pathLen = writeStr(mem, 512, "extensions/foo.ts");
     const O_CREAT = 0x0001;
-    // dirfd=5 (/work preopen), path resolves to /work/extensions/foo.ts which
-    // maps to "work/extensions/foo.ts" in Tauri — hitting the extensions/ guard.
+    // dirfd=5 ("/" preopen), path resolves to /extensions/foo.ts which
+    // maps to "extensions/foo.ts" in Tauri — hitting the extensions/ guard.
     const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT, 0n, 0n, 0, 600);
 
     expect(ret).toBe(ERRNO_PERM);
@@ -1630,7 +1644,7 @@ describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
     expect(closeRet).toBe(ERRNO_PERM);
   });
 
-  it("regular /work write still succeeds (control case)", async () => {
+  it("regular Tauri-backed write still succeeds (control case)", async () => {
     const state = makeProcessState();
     const files: Record<string, string> = {};
     const invoke = makeFakeInvoke({
@@ -1662,6 +1676,6 @@ describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
 
     const closeRet = await imports.fd_close(fd);
     expect(closeRet).toBe(ERRNO_SUCCESS);
-    expect(files["/work/safe-file.txt"]).toBe("safe content");
+    expect(files["/safe-file.txt"]).toBe("safe content");
   });
 });

@@ -3,13 +3,13 @@
 //   1. wash.wasm loads at boot (BashToolEnv.degraded === false).
 //   2. `echo hello` (subprocess dispatch via coreutils).
 //   3. `exit 7` (wash builtin — exit code propagation).
-//   4. `echo hi > /work/test.txt && cat /work/test.txt` (redirect + /work I/O).
+//   4. `echo hi > /test.txt && cat /test.txt` (redirect + Tauri sandbox root I/O).
 //   5. `cd /tmp && pwd` (wash builtin: cd + pwd).
 //   6. `export FOO=bar && env | grep FOO` (wash builtin: export; env via coreutils).
 //   7. `echo first; echo second` (sequential commands — semicolon separation).
 //   8. `echo hello | cat` (pipe via wash's file-based simulation).
-//   9. `mkdir /work/subdir && ls /work` (mkdir builtin + ls coreutils).
-//  10. `echo line1 > /work/a.txt && echo line2 >> /work/a.txt && cat /work/a.txt`
+//   9. `mkdir /subdir && ls /` (mkdir builtin + ls coreutils).
+//  10. `echo line1 > /a.txt && echo line2 >> /a.txt && cat /a.txt`
 //      (append redirect + multi-line file read).
 //  11. (diagnostic, opt-in) Collect all WASI NOTSUP syscalls from logcat.
 //
@@ -258,20 +258,20 @@ describe("phase-3c bash smoke", () => {
   );
 
   // ── Test 4 ──────────────────────────────────────────────────────────────
-  // T7+T8 end-to-end smoke: write a file to /work then read it back.
+  // T7+T8 end-to-end smoke: write a file to the Tauri sandbox root then read it back.
   //
   // Exercises the full Tauri fs_bridge path for a non-dangerous path (no
-  // approval enforcement fires). Confirms T7 /work writes work on-device
-  // and that T8's ERRNO_PERM mapping doesn't break normal I/O.
+  // approval enforcement fires). Confirms T7 writes to the sandbox root work
+  // on-device and that T8's ERRNO_PERM mapping doesn't break normal I/O.
   it(
-    'wash -c "echo hi > /work/test.txt && cat /work/test.txt" writes and reads /work',
+    'wash -c "echo hi > /test.txt && cat /test.txt" writes and reads Tauri sandbox root',
     async () => {
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeSendBashScript('echo hi > /work/test.txt && cat /work/test.txt'),
+        makeSendBashScript('echo hi > /test.txt && cat /test.txt'),
       )) as string;
 
       const result = JSON.parse(rawResult) as {
@@ -281,7 +281,7 @@ describe("phase-3c bash smoke", () => {
         runId: string;
       };
 
-      console.log("[bash.spec] /work write+read result:", JSON.stringify(result));
+      console.log("[bash.spec] sandbox root write+read result:", JSON.stringify(result));
 
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'hi'").toContain("hi");
@@ -423,19 +423,19 @@ describe("phase-3c bash smoke", () => {
   );
 
   // ── Test 9 ──────────────────────────────────────────────────────────────
-  // /work fs operations: mkdir + ls.
-  // `mkdir /work/subdir` exercises WASI path_create_directory (now implemented
-  // in wasi-fs-tauri.ts for /work paths); `ls /work` (coreutils) reads the
+  // Tauri sandbox root fs operations: mkdir + ls.
+  // `mkdir /subdir` exercises WASI path_create_directory (now implemented
+  // in wasi-fs-tauri.ts for Tauri-backed paths); `ls /` (coreutils) reads the
   // directory via path_readdir and returns the subdir name on stdout.
   it(
-    'wash -c "mkdir /work/subdir && ls /work" creates subdir and lists it',
+    'wash -c "mkdir /subdir && ls /" creates subdir and lists it',
     async () => {
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeSendBashScript('mkdir /work/subdir && ls /work'),
+        makeSendBashScript('mkdir /subdir && ls /'),
       )) as string;
 
       const result = JSON.parse(rawResult) as {
@@ -463,14 +463,14 @@ describe("phase-3c bash smoke", () => {
   // existing bytes and offset is set to cachedContents.length, so the child's
   // stdout chunk is appended after the pre-loaded content on flush.
   it(
-    'wash -c "echo line1 > /work/a.txt && echo line2 >> /work/a.txt && cat /work/a.txt" appends and reads',
+    'wash -c "echo line1 > /a.txt && echo line2 >> /a.txt && cat /a.txt" appends and reads',
     async () => {
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeSendBashScript('echo line1 > /work/a.txt && echo line2 >> /work/a.txt && cat /work/a.txt'),
+        makeSendBashScript('echo line1 > /a.txt && echo line2 >> /a.txt && cat /a.txt'),
       )) as string;
 
       const result = JSON.parse(rawResult) as {

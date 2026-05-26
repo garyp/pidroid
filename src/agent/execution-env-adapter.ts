@@ -189,7 +189,7 @@ export class ExecutionEnvAdapter {
         args: ["wash", "-c", command],
         env: envRecord,
         stdin: new Uint8Array(),
-        cwd: cwd ?? "/work",
+        cwd: cwd ?? "/",
         preopens: { "/tmp": "memfs", "/": "tauri" },
         childModules,
       });

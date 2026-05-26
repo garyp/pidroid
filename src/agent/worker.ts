@@ -162,7 +162,13 @@ function pathParts(path: string): string[] {
   return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
-/** MemFsDriver singleton — exposed for WASI process-exit cleanup (Task 4.3). */
+/**
+ * MemFsDriver singleton — placeholder export for future WASI MemFS routing.
+ * The driver's `states` map is never populated by the current preopens-based
+ * WASI dispatch (WASI MemFS state lives in `fdTable.memfsRoot` in the
+ * tool-worker context). Kept as a reference for if/when WASI MemFS is routed
+ * through the driver directly rather than via the fd table's memfsRoot.
+ */
 export let memfsDriverInstance: MemFsDriver | null = null;
 
 async function init(): Promise<void> {
