@@ -10,6 +10,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
+import { dispatchCustomEntryAction } from "./extension-host";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
 import type { ToolPool } from "./tool-pool";
@@ -1145,6 +1146,19 @@ export function createPiRpcServer(
         }
         const key = await options.authStorage.getApiKey(command.provider);
         return ackResult(key ?? null);
+      }
+
+      // ── Custom entry actions (fire-and-forget, no response sent) ──────────
+      case "custom_entry_action": {
+        // Fire-and-forget: dispatch to the registered extension handler and
+        // do not send a response. The client does not await.
+        dispatchCustomEntryAction(command.extensionName, {
+          subKey: command.handlerSubKey,
+          action: command.action,
+          payload: command.payload,
+          entryId: command.entryId,
+        });
+        break;
       }
 
     }
