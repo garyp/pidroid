@@ -87,3 +87,17 @@ export async function runOpfsMigration(): Promise<void> {
   }
   await writeMarker();
 }
+
+/**
+ * Serialize `runOpfsMigration()` via Web Locks. Required at worker boot when
+ * the main-thread WebView's worker and the AgentService's service worker can
+ * race during the foreground-service permission-denial fallback path.
+ *
+ * The lock name is origin-scoped, so the same lock instance serializes both
+ * workers (they share OPFS origin).
+ */
+export async function runOpfsMigrationWithLock(): Promise<void> {
+  await navigator.locks.request("pidroid-opfs-migration-v1", async () => {
+    await runOpfsMigration();
+  });
+}
