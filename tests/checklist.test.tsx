@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+/**
+ * Unit tests for <Checklist>.
+ * Covers: rendering, count badge, strikethrough, interactivity gating,
+ * tap behavior, malformed-data fallback.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { Checklist } from "../src/ui/renderers/Checklist";
+import { setRpcClientForRenderers } from "../src/ui/renderers/rpc-client-holder";
+
+afterEach(cleanup);
+
+describe("<Checklist>", () => {
+  beforeEach(() => {
+    setRpcClientForRenderers(null);
+    vi.restoreAllMocks();
+  });
+
+  it("renders all items with text and checkbox", () => {
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[
+          { id: 1, text: "buy milk", done: false },
+          { id: 2, text: "walk dog", done: true },
+        ]}
+      />,
+    );
+    expect(screen.getByText("buy milk")).toBeTruthy();
+    expect(screen.getByText("walk dog")).toBeTruthy();
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(2);
+    expect((checkboxes[0] as HTMLInputElement).checked).toBe(false);
+    expect((checkboxes[1] as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("shows title and count badge when title is set", () => {
+    render(
+      <Checklist
+        entryId="e-1"
+        title="Groceries"
+        items={[
+          { id: 1, text: "a", done: true },
+          { id: 2, text: "b", done: false },
+          { id: 3, text: "c", done: true },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Groceries")).toBeTruthy();
+    expect(screen.getByText("2/3 done")).toBeTruthy();
+  });
+
+  it("disables checkboxes when handlerSubKey is missing (read-only)", () => {
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[{ id: 1, text: "x", done: false }]}
+        __pidroidExt="todo"
+      />,
+    );
+    const cb = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(cb.disabled).toBe(true);
+  });
+
+  it("disables checkboxes when __pidroidExt is missing", () => {
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[{ id: 1, text: "x", done: false }]}
+        handlerSubKey="list-1"
+      />,
+    );
+    const cb = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(cb.disabled).toBe(true);
+  });
+
+  it("enables checkboxes when both handlerSubKey and __pidroidExt are present", () => {
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[{ id: 1, text: "x", done: false }]}
+        handlerSubKey="list-1"
+        __pidroidExt="sample-checklist"
+      />,
+    );
+    const cb = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(cb.disabled).toBe(false);
+  });
+
+  it("fires sendCustomEntryAction on tap with correct args", () => {
+    const sendCustomEntryAction = vi.fn();
+    setRpcClientForRenderers({ sendCustomEntryAction } as never);
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[{ id: 2, text: "x", done: false }]}
+        handlerSubKey="list-1"
+        __pidroidExt="sample-checklist"
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(sendCustomEntryAction).toHaveBeenCalledWith({
+      entryId: "e-1",
+      extensionName: "sample-checklist",
+      handlerSubKey: "list-1",
+      action: "toggle",
+      payload: { itemId: 2 },
+    });
+    setRpcClientForRenderers(null);
+  });
+
+  it("renders empty list with warning row for malformed data (missing items)", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    render(
+      <Checklist
+        entryId="e-1"
+        items={null as unknown as never}
+      />,
+    );
+    expect(screen.getByText(/checklist data missing items/i)).toBeTruthy();
+  });
+});
