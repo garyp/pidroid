@@ -2,12 +2,12 @@
  * E2E journey: checklist persistence, worker restart, and coexistence.
  *
  * After a page reload (worker restart), the agent session reloads from OPFS.
- * Historical message display is deferred (Phase 4b), so old checklist entries
- * do not appear in the UI after reload. What IS testable:
+ * ChatView calls get_messages on session_switched and replays history via
+ * messagesFromHistory(), so historical checklist entries re-appear in the UI.
  *
- *  1. Extension state is reconstructed from OPFS on session_start — a toggle
- *     action after reload correctly merges with the previously stored state.
- *  2. A fresh checklist created after reload works end-to-end with toggling.
+ *  1. Extension state is reconstructed from OPFS on session_start — after
+ *     reload the extension's in-memory state matches the latest snapshot.
+ *  2. Historical checklist entries re-appear in the UI via get_messages replay.
  *  3. Interactive checklists coexist correctly with read-only todo checklists
  *     in the same page session.
  *
@@ -17,10 +17,6 @@
  * supports only one agent turn that needs the editor. The reload in this test
  * serves two purposes: it (a) verifies the worker can restart cleanly, and
  * (b) resets the agent-busy state so a second agent turn is possible.
- *
- * TODO(phase-4b): add assertions that after reload all N historical checklist
- * entries re-appear in the UI (requires get_messages replay in ChatView).
- * Also add: tap on an old post-reload entry routes to the reconstructed state.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
@@ -76,14 +72,15 @@ test("checklist reload journey: worker restart, extension reconstruction, coexis
   await expect(firstEntry.locator('input[type="checkbox"]').nth(1)).not.toBeChecked();
 
   // --- Phase 2: reload (worker restart) ----------------------------------------
-  // session_switched clears the UI so old entries disappear (Phase 4b deferred).
-  // The editor re-enables because the agent boots fresh with no pending turn.
+  // session_switched fires after boot. ChatView clears messages synchronously,
+  // then fetchHistory() re-populates via get_messages replay. The editor
+  // re-enables because the agent boots fresh with no pending turn.
 
   await page.reload();
   await waitForWorkerBoot(page);
 
-  // No UI entries after reload (expected — historical display is Phase 4b).
-  await expect(page.locator(".msg-checklist")).toHaveCount(0);
+  // All 3 historical checklist entries re-appear after fetchHistory completes.
+  await expect(page.locator(".msg-checklist")).toHaveCount(3, { timeout: 8_000 });
 
   // Editor is enabled right away after a clean boot.
   await expect(editor).toBeEnabled({ timeout: 8_000 });
@@ -105,14 +102,15 @@ test("checklist reload journey: worker restart, extension reconstruction, coexis
   await editor.press("Enter");
 
   // The todo tool emits a read-only checklist (no handlerSubKey / __pidroidExt).
-  await expect(page.locator(".msg-checklist")).toHaveCount(1, { timeout: 15_000 });
-  const todoEntry = page.locator(".msg-checklist").nth(0);
+  // 3 historical entries + 1 new todo entry = 4 total.
+  await expect(page.locator(".msg-checklist")).toHaveCount(4, { timeout: 15_000 });
+  const todoEntry = page.locator(".msg-checklist").nth(3);
   await expect(todoEntry.locator('input[type="checkbox"]').first()).toBeDisabled();
 
   // Clicking the disabled checkbox must NOT generate a new entry.
   await todoEntry.locator('input[type="checkbox"]').first().click({ force: true });
   await page.waitForTimeout(500);
-  await expect(page.locator(".msg-checklist")).toHaveCount(1);
+  await expect(page.locator(".msg-checklist")).toHaveCount(4);
 
   // Verify the read-only entry has the expected text.
   await expect(todoEntry).toContainText("buy stamps");

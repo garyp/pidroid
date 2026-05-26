@@ -12,6 +12,103 @@ import { Footer } from "./Footer";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { WidgetSlot, type Widget } from "./WidgetSlot";
 
+// ---------------------------------------------------------------------------
+// History reconstruction
+// ---------------------------------------------------------------------------
+
+function extractHistoryText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return (content as Record<string, unknown>[])
+    .filter((b) => b["type"] === "text" && typeof b["text"] === "string")
+    .map((b) => b["text"] as string)
+    .join("\n");
+}
+
+/**
+ * Convert the raw AgentMessage[] from get_messages into ChatEntry[].
+ *
+ * Handles: user text, assistant text / thinking / tool_use, and custom
+ * messages (role: "custom", display !== false) from CustomMessageEntry.
+ * Tool results (role: "user", type: "tool_result") are matched to their
+ * preceding tool_use entry by tool_use_id and fill in the output + status.
+ *
+ * Exported for unit testing.
+ */
+export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
+  const entries: ChatEntry[] = [];
+  const toolEntryByUseId = new Map<string, number>();
+
+  for (let i = 0; i < raw.length; i++) {
+    const msg = raw[i] as Record<string, unknown>;
+    const role = msg["role"];
+    let blockIdx = 0;
+
+    if (role === "user") {
+      const content = msg["content"];
+      if (typeof content === "string" && content) {
+        entries.push({ id: `hist-${i}-0`, kind: "user", text: content });
+      } else if (Array.isArray(content)) {
+        for (const block of content as Record<string, unknown>[]) {
+          if (block["type"] === "text" && typeof block["text"] === "string" && block["text"]) {
+            entries.push({ id: `hist-${i}-${blockIdx}`, kind: "user", text: block["text"] });
+            blockIdx++;
+          } else if (block["type"] === "tool_result" && typeof block["tool_use_id"] === "string") {
+            const idx = toolEntryByUseId.get(block["tool_use_id"]);
+            const e = idx !== undefined ? entries[idx] : undefined;
+            if (e && e.kind === "tool_call") {
+              entries[idx!] = { ...e, output: extractHistoryText(block["content"]), status: "ok" };
+            }
+          }
+        }
+      }
+    } else if (role === "assistant") {
+      const content = msg["content"];
+      const blocks: Record<string, unknown>[] = Array.isArray(content)
+        ? (content as Record<string, unknown>[])
+        : typeof content === "string" && content
+          ? [{ type: "text", text: content }]
+          : [];
+      for (const block of blocks) {
+        if (block["type"] === "text" && typeof block["text"] === "string" && block["text"]) {
+          entries.push({ id: `hist-${i}-${blockIdx}`, kind: "assistant", text: block["text"], complete: true });
+          blockIdx++;
+        } else if (block["type"] === "thinking" && typeof block["thinking"] === "string" && block["thinking"]) {
+          entries.push({
+            id: `hist-${i}-${blockIdx}`,
+            kind: "thinking",
+            text: block["thinking"],
+            complete: true,
+            level: 1,
+            collapsed: true,
+          });
+          blockIdx++;
+        } else if (block["type"] === "tool_use" && typeof block["id"] === "string" && typeof block["name"] === "string") {
+          toolEntryByUseId.set(block["id"], entries.length);
+          entries.push({
+            id: `hist-${i}-${blockIdx}`,
+            kind: "tool_call",
+            toolName: block["name"],
+            input: block["input"] ? JSON.stringify(block["input"], null, 2) : "",
+            status: "pending",
+            collapsed: true,
+          });
+          blockIdx++;
+        }
+      }
+    } else if (role === "custom" && msg["display"] !== false && typeof msg["customType"] === "string") {
+      entries.push({
+        id: `hist-${i}-0`,
+        kind: "custom",
+        type: msg["customType"],
+        data: msg["details"] ?? null,
+      });
+    }
+  }
+
+  return entries;
+}
+
 interface ChatViewProps {
   client: PiRpcClient;
   /** Extension-overridden Header title (null = use session name). Wired by Phase 9 Task 6. */
@@ -84,29 +181,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     );
   }, []);
 
-  /**
-   * Convert raw AgentMessage[] from get_messages into ChatEntry[] for display.
-   * Only user and assistant text content is reconstructed; tool calls, thinking
-   * blocks, and image content from history are omitted for now (they are not
-   * in scope for the Phase 4b history-hydration task).
-   */
-  const messagesFromHistory = useCallback((raw: unknown[]): ChatEntry[] => {
-    const entries: ChatEntry[] = [];
-    let i = 0;
-    for (const item of raw) {
-      const msg = item as { role?: string; content?: unknown };
-      const text = extractHistoryText(msg.content);
-      if (!text) { i++; continue; }
-      if (msg.role === "user") {
-        entries.push({ id: `hist-user-${i}`, kind: "user", text });
-      } else if (msg.role === "assistant") {
-        entries.push({ id: `hist-asst-${i}`, kind: "assistant", text, complete: true });
-      }
-      i++;
-    }
-    return entries;
-  }, []);
-
   /** Fetch message history from the worker and populate the message list. */
   const fetchHistory = useCallback(async () => {
     try {
@@ -124,7 +198,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       // Non-fatal — session may be empty on first boot.
       console.warn("[pidroid] get_messages failed:", err);
     }
-  }, [client, messagesFromHistory]);
+  }, [client]);
 
   /** Abort the current agent turn. */
   const onAbort = useCallback(async () => {
