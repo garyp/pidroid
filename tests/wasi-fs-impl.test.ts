@@ -680,17 +680,17 @@ describe("path_filestat_get", () => {
     expect(ret).toBe(ERRNO_NOENT);
   });
 
-  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
+  it("returns ERRNO_NOTSUP for Tauri paths without invokeFn (no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
     // dirfd = 5 (preopen "/"), path resolves to "/somefile.txt".
-    // makeImports calls buildTauriFsImports() with no preopens — fallback
-    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
-    // "/somefile.txt" matches neither, so the path falls through to ERRNO_NOENT.
+    // makeImports calls buildTauriFsImports() with no preopens — empty preopens
+    // means child-spawn-worker context, so isTauriPath returns true for all
+    // non-memfs paths. Without invokeFn, the Tauri guard returns ERRNO_NOTSUP.
     const pathLen = writeStr(mem, 512, "somefile.txt");
     const ret = await imports.path_filestat_get(5, 0, 512, pathLen, 2000);
-    expect(ret).toBe(ERRNO_NOENT);
+    expect(ret).toBe(ERRNO_NOTSUP);
   });
 
   // Regression test for phase-3c/T6 bug: path_filestat_get was missing the
@@ -762,17 +762,16 @@ describe("path_unlink_file", () => {
     expect(ret).toBe(ERRNO_ISDIR);
   });
 
-  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
+  it("returns ERRNO_NOTSUP for Tauri paths without invokeFn (no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
     // dirfd = 5 (preopen "/"), path resolves to "/some.txt".
-    // makeImports calls buildTauriFsImports() with no preopens — fallback
-    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
-    // "/some.txt" matches neither, so the path falls through to ERRNO_NOENT.
+    // Empty preopens means child-spawn-worker context: isTauriPath returns true
+    // for all non-memfs paths. Without invokeFn, the Tauri guard returns ERRNO_NOTSUP.
     const pathLen = writeStr(mem, 512, "some.txt");
     const ret = await imports.path_unlink_file(5, 512, pathLen);
-    expect(ret).toBe(ERRNO_NOENT);
+    expect(ret).toBe(ERRNO_NOTSUP);
   });
 });
 
@@ -824,17 +823,16 @@ describe("path_remove_directory", () => {
     expect(ret).toBe(ERRNO_NOENT);
   });
 
-  it("returns ERRNO_NOENT for paths outside known mounts (no invokeFn, no preopens)", async () => {
+  it("returns ERRNO_NOTSUP for Tauri paths without invokeFn (no preopens)", async () => {
     const state = makeProcessState();
     const { imports, mem } = makeImports(state);
 
     // dirfd = 5 (preopen "/"), path resolves to "/somedir".
-    // makeImports calls buildTauriFsImports() with no preopens — fallback
-    // hardcoded check only recognises /tmp/... (memfs) and /work/... (tauri).
-    // "/somedir" matches neither, so the path falls through to ERRNO_NOENT.
+    // Empty preopens means child-spawn-worker context: isTauriPath returns true
+    // for all non-memfs paths. Without invokeFn, the Tauri guard returns ERRNO_NOTSUP.
     const pathLen = writeStr(mem, 512, "somedir");
     const ret = await imports.path_remove_directory(5, 512, pathLen);
-    expect(ret).toBe(ERRNO_NOENT);
+    expect(ret).toBe(ERRNO_NOTSUP);
   });
 });
 

@@ -307,14 +307,14 @@ interface TauriFileStats {
  * `WebAssembly.instantiate` returns so fd_read/fd_write can access the linear
  * memory buffer.
  *
- * Pass `invokeFn` to enable real Tauri-backed /work file I/O (T7). In tests,
+ * Pass `invokeFn` to enable real Tauri-backed file I/O (T7). In tests,
  * inject a fake invoke to mock Tauri commands without a real Tauri runtime.
- * When `invokeFn` is omitted, /work operations return ERRNO_NOTSUP.
+ * When `invokeFn` is omitted, Tauri-path operations return ERRNO_NOTSUP.
  *
- * Pass `preopens` to drive path routing from the mount registry instead of
- * hardcoded "/tmp"→memfs and "/work"→tauri checks.  When omitted or empty,
- * the function falls back to the original hardcoded behavior so existing unit
- * tests and child-spawn workers continue to work unchanged.
+ * Pass `preopens` to drive path routing from the mount registry. When omitted
+ * or empty (child spawn workers), all non-memfs paths are treated as Tauri
+ * paths — the invokeFn guard still returns ERRNO_NOTSUP if no invoke channel
+ * is available.
  */
 export function buildTauriFsImports(
   invokeFn?: InvokeFn,
@@ -353,12 +353,14 @@ export function buildTauriFsImports(
 
   // Check if `absPath` is under the root of any preopen with "tauri" kind,
   // and is NOT a memfs path (memfs takes precedence).
-  // When preopens is empty, no path qualifies as a Tauri path (caller provides
-  // no routing info → fall through to ERRNO_NOTSUP, which is the safe default).
+  // When preopens is empty (child spawn workers), all non-memfs paths are
+  // treated as Tauri paths so child processes can access the sandbox root.
+  // The invokeFn guard in path_open/fd_read/fd_write returns ERRNO_NOTSUP when
+  // invokeFn is absent, so the fallback is safe without a real invoke channel.
   function isTauriPath(absPath: string): boolean {
     if (isMemfsPath(absPath)) return false;
     if (!preopens || Object.keys(preopens).length === 0) {
-      return false;
+      return true;
     }
     for (const [prefix, kind] of Object.entries(preopens)) {
       if (kind === "tauri" && pathUnderMount(absPath, prefix)) {
@@ -903,6 +905,7 @@ export function buildTauriFsImports(
     // tests/wasi-fs-impl.test.ts ("T8: path_open dangerous path").
     // A JS-side check would be defence-in-depth UX only; it is deferred.
     if (isTauriPath(absPath)) {
+      if (!invokeFn) return ERRNO_NOTSUP;
       if (wantDir) {
         // Opening a directory fd for fd_readdir — allocate a preopen-dir entry.
         if (invokeFn) {
