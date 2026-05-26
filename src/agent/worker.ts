@@ -194,7 +194,7 @@ async function init(): Promise<void> {
   // (e.g. Rust write_approvals policy gate not yet approved), log and continue.
   await primeSyncHandle(pathParts(PATH_APPROVALS_JSON));
   try {
-    await writeSystemApprovals("", [
+    await writeSystemApprovals(PATH_APPROVALS_JSON, [
       { name: "permission-gate", source: permissionGateSource },
       { name: "mobile-defaults", source: mobileDefaultsSource },
       { name: "undo-redo", source: undoRedoSource },

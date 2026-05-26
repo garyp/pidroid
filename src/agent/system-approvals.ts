@@ -50,16 +50,18 @@ export async function buildApprovalEntry(name: string, source: string): Promise<
  * Read the existing approvals ledger (if any), merge/update system extension
  * entries, and write back. Idempotent: unchanged hashes are not re-written.
  *
- * @param appDataDir  Tauri app_data_dir (virtual OPFS path under which
- *                    extensions/.approvals.json lives)
- * @param extensions  Array of { name, source } for every system extension
+ * @param approvalsPath  Full OPFS path to the approvals JSON file
+ *                       (pass PATH_APPROVALS_JSON in production; tests may
+ *                       supply an alternative path for isolation)
+ * @param extensions     Array of { name, source } for every system extension
  */
 export async function writeSystemApprovals(
-  appDataDir: string,
+  approvalsPath: string,
   extensions: SystemExtensionSource[],
 ): Promise<void> {
-  const dir = `${appDataDir}/extensions`;
-  const path = `${dir}/.approvals.json`;
+  const lastSlash = approvalsPath.lastIndexOf("/");
+  const dir = approvalsPath.slice(0, lastSlash);
+  const path = approvalsPath;
 
   // Read existing ledger (may not exist on first boot)
   let existing: ApprovalEntry[] = [];

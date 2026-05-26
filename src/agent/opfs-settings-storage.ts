@@ -1,4 +1,5 @@
 import { getCachedSyncHandle } from "./opfs-fs-root";
+import { PATH_SETTINGS_GLOBAL, PATH_SETTINGS_PROJECT } from "../stubs/opfs-paths";
 
 // SettingsStorage and SettingsScope are not re-exported from the main
 // @earendil-works/pi-coding-agent package entry. Declare them structurally
@@ -10,14 +11,18 @@ interface SettingsStorage {
   withLock(scope: SettingsScope, fn: (current: string | undefined) => string | undefined): void;
 }
 
+function pathParts(path: string): string[] {
+  return path.replace(/^\/+/, "").split("/").filter(Boolean);
+}
+
 // Map each scope to a stable file path inside OPFS. The containing directory
-// ("settings") must also be primed at worker boot before first use.
-// Both scopes are primed in worker.ts even though the UI only surfaces the
-// global scope — upstream SettingsManager.fromStorage may call withLock on
-// the project scope for default-getter lookups.
+// must also be primed at worker boot before first use. Both scopes are primed
+// in worker.ts even though the UI only surfaces the global scope — upstream
+// SettingsManager.fromStorage may call withLock on the project scope for
+// default-getter lookups.
 const SCOPE_TO_PATH: Record<SettingsScope, readonly string[]> = {
-  global: ["settings", "global.json"],
-  project: ["settings", "project.json"],
+  global: pathParts(PATH_SETTINGS_GLOBAL),
+  project: pathParts(PATH_SETTINGS_PROJECT),
 };
 
 /**

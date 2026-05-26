@@ -41,10 +41,10 @@ describe("writeSystemApprovals", () => {
   beforeEach(() => writes.clear());
 
   it("writes a new approvals.json when none exists", async () => {
-    await writeSystemApprovals("/app-data", [
+    const path = "/app-data/extensions/.approvals.json";
+    await writeSystemApprovals(path, [
       { name: "permission-gate", source: "const x = 1;" },
     ]);
-    const path = "/app-data/extensions/.approvals.json";
     expect(writes.has(path)).toBe(true);
     const ledger = JSON.parse(writes.get(path)!) as unknown[];
     expect(ledger).toHaveLength(1);
@@ -56,7 +56,7 @@ describe("writeSystemApprovals", () => {
     writes.set(path, JSON.stringify([
       { name: "permission-gate", hash: "aaa", source: "system", approvedAt: 1 },
     ]));
-    await writeSystemApprovals("/app-data", [
+    await writeSystemApprovals(path, [
       { name: "permission-gate", source: "const x = 1;" },
       { name: "mobile-defaults", source: "const y = 2;" },
     ]);
@@ -70,7 +70,7 @@ describe("writeSystemApprovals", () => {
     writes.set(path, JSON.stringify([
       { name: "mobile-defaults", hash: "old-hash", source: "system", approvedAt: 1 },
     ]));
-    await writeSystemApprovals("/app-data", [
+    await writeSystemApprovals(path, [
       { name: "mobile-defaults", source: "const updated = true;" },
     ]);
     const ledger = JSON.parse(writes.get(path)!) as Array<{ name: string; hash: string }>;
