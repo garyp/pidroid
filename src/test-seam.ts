@@ -13,6 +13,7 @@
 // (Stronghold slot "credentials/<provider>"). For LLM provider API keys, use
 // setProviderApiKey/getProviderApiKey which route through the Pi RPC command
 // set_provider_api_key → AuthStorage (the slot ModelRegistry reads from).
+import { invoke } from "@tauri-apps/api/core";
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
 import { buildAuthorizeUrl, consumeInFlightState } from "./oauth/google";
@@ -208,6 +209,25 @@ window.__pidroidTest = {
   // getMessages is replaced by App.tsx once the PiRpcClient is constructed.
   getMessages: () => {
     return Promise.reject(new Error("[test-seam] getMessages called before PiRpcClient was ready"));
+  },
+  /**
+   * Invoke the `fs_read_file` Tauri command and return the file contents as a
+   * string. Used by E2E tests to verify the mount registry dispatches reads
+   * correctly (e.g. for the /assets/pi-coding-agent bundled-resources mount).
+   *
+   * Does not require the worker to be ready — routes directly via Tauri IPC.
+   */
+  invokeRead: async (path: string): Promise<string> => {
+    return invoke<string>("fs_read_file", { path });
+  },
+  /**
+   * Invoke the `fs_write_file` Tauri command. Used by E2E tests to verify that
+   * read-only mounts (e.g. /assets/pi-coding-agent) reject writes.
+   *
+   * Does not require the worker to be ready — routes directly via Tauri IPC.
+   */
+  invokeWrite: async (path: string, content: string): Promise<void> => {
+    await invoke("fs_write_file", { path, content });
   },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).

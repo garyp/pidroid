@@ -140,12 +140,27 @@ export const tauriMockInitScript = `
       case "read_resource":
         if (args.name === "models.json") return MOCK_MODELS_JSON;
         return "";
-      case "fs_read_file":
+      case "fs_read_file": {
+        // Bundled read-only mount: serve a stub README for /assets/pi-coding-agent/* paths.
+        const rPath = String(args.path ?? "");
+        if (rPath === "/assets/pi-coding-agent/README.md") {
+          return "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
+        }
+        if (rPath.startsWith("/assets/pi-coding-agent/")) {
+          throw new Error("not found");
+        }
         if (fsFiles.has(args.path)) return fsFiles.get(args.path);
         throw new Error("ENOENT: " + args.path);
-      case "fs_write_file":
-        fsFiles.set(args.path, args.contents ?? "");
+      }
+      case "fs_write_file": {
+        // Bundled read-only mount: reject writes to /assets/pi-coding-agent/*.
+        const wPath = String(args.path ?? "");
+        if (wPath.startsWith("/assets/pi-coding-agent/")) {
+          throw new Error("mount is read-only");
+        }
+        fsFiles.set(args.path, args.content ?? args.contents ?? "");
         return null;
+      }
       case "fs_exists":
         return fsFiles.has(args.path);
       case "fs_remove":
