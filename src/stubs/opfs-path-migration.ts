@@ -47,7 +47,7 @@ async function writeBytes(path: string, bytes: Uint8Array): Promise<void> {
   if (!dir) throw new Error(`opfs-migration: failed to create ${dirParts.join("/")}`);
   const fh = await dir.getFileHandle(name, { create: true });
   const writable = await fh.createWritable();
-  await writable.write(bytes);
+  await writable.write(bytes.slice());
   await writable.close();
 }
 
