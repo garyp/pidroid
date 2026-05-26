@@ -564,7 +564,7 @@ export interface InitialFdTableOpts {
  *   fd 2 = stderr       (routes to `opts.stderrPostMessage`)
  *   fd 3 = preopen-dir "/"      (sentinel for path_readlink extended syscalls)
  *   fd 4 = preopen-dir "/tmp"   (MemFS-backed)
- *   fd 5 = preopen-dir "/work"  (Tauri-backed)
+ *   fd 5 = preopen-dir "/work"  (Tauri-backed; routing is now preopen-driven via the preopens map)
  */
 export function createInitialFdTable(opts: InitialFdTableOpts): FdTable {
   const table = new FdTable();

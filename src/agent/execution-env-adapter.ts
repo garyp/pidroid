@@ -190,7 +190,7 @@ export class ExecutionEnvAdapter {
         env: envRecord,
         stdin: new Uint8Array(),
         cwd: cwd ?? "/work",
-        preopens: { "/tmp": "memfs", "/work": "tauri" },
+        preopens: { "/tmp": "memfs", "/": "tauri" },
         childModules,
       });
 

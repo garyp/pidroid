@@ -310,12 +310,62 @@ interface TauriFileStats {
  * Pass `invokeFn` to enable real Tauri-backed /work file I/O (T7). In tests,
  * inject a fake invoke to mock Tauri commands without a real Tauri runtime.
  * When `invokeFn` is omitted, /work operations return ERRNO_NOTSUP.
+ *
+ * Pass `preopens` to drive path routing from the mount registry instead of
+ * hardcoded "/tmp"→memfs and "/work"→tauri checks.  When omitted or empty,
+ * the function falls back to the original hardcoded behavior so existing unit
+ * tests and child-spawn workers continue to work unchanged.
  */
 export function buildTauriFsImports(
   invokeFn?: InvokeFn,
+  preopens?: Readonly<Record<string, "memfs" | "tauri">>,
 ): TauriFsImportsWithControl {
   // Linear memory, set after instantiation via setMemory().
   let memory: WebAssembly.Memory | null = null;
+
+  // ---------------------------------------------------------------------------
+  // Preopens-driven path routing helpers
+  // ---------------------------------------------------------------------------
+
+  // Returns true if `absPath` is equal to `mountPrefix` or lives under it.
+  // Special case: "/" matches everything.
+  function pathUnderMount(absPath: string, mountPrefix: string): boolean {
+    if (mountPrefix === "/") return true;
+    return absPath === mountPrefix || absPath.startsWith(mountPrefix + "/");
+  }
+
+  // Check if `absPath` is under the root of any preopen with "memfs" kind.
+  // This replaces the hardcoded "/tmp" and "/tmp/..." check.
+  //
+  // Falls back to hardcoded behavior when preopens is not provided or empty
+  // (preserves backward compat for tests and child spawn workers).
+  function isMemfsPath(absPath: string): boolean {
+    if (!preopens || Object.keys(preopens).length === 0) {
+      return absPath === "/tmp" || absPath.startsWith("/tmp/");
+    }
+    for (const [prefix, kind] of Object.entries(preopens)) {
+      if (kind === "memfs" && pathUnderMount(absPath, prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Check if `absPath` is under the root of any preopen with "tauri" kind,
+  // and is NOT a memfs path (memfs takes precedence).
+  // Falls back to hardcoded behavior when preopens is not provided or empty.
+  function isTauriPath(absPath: string): boolean {
+    if (isMemfsPath(absPath)) return false;
+    if (!preopens || Object.keys(preopens).length === 0) {
+      return absPath === "/work" || absPath.startsWith("/work/");
+    }
+    for (const [prefix, kind] of Object.entries(preopens)) {
+      if (kind === "tauri" && pathUnderMount(absPath, prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function getMemView(): DataView {
     if (!memory) {
@@ -718,9 +768,9 @@ export function buildTauriFsImports(
   //
   // T6 implementation:
   //   - Virtual coreutils binary paths (e.g. /usr/bin/ls) → virtual-binary fd (T5)
-  //   - /tmp/... paths → MemFS-backed fd
-  //   - /work/... paths → work-file fd (real I/O is T7)
-  //   - All other paths → ERRNO_NOTSUP
+  //   - memfs preopens (default: /tmp/...) → MemFS-backed fd
+  //   - tauri preopens (default: /work/...; with preopens: "/" → all paths) → work-file fd (real I/O is T7)
+  //   - Paths not matched by any preopen → ERRNO_NOTSUP
   //
   // oflags bits used:
   //   O_CREAT     (0x1): create if not exists
@@ -780,8 +830,8 @@ export function buildTauriFsImports(
     const wantExcl = (oflags & O_EXCL) !== 0;
     const wantTrunc = (oflags & O_TRUNC) !== 0;
 
-    // MemFS-backed: /tmp and its subtree.
-    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+    // MemFS-backed: preopens with "memfs" kind (default: /tmp and its subtree).
+    if (isMemfsPath(absPath)) {
       const memfs = ps.fdTable.memfsRoot;
       const existing = memfs.resolve(absPath);
 
@@ -851,7 +901,7 @@ export function buildTauriFsImports(
     // `tauriErrToErrno` maps to ERRNO_PERM (63) — tested in
     // tests/wasi-fs-impl.test.ts ("T8: path_open for /work dangerous path").
     // A JS-side check would be defence-in-depth UX only; it is deferred.
-    if (absPath === "/work" || absPath.startsWith("/work/")) {
+    if (isTauriPath(absPath)) {
       if (wantDir) {
         // Opening a directory fd for fd_readdir — allocate a preopen-dir entry.
         if (invokeFn) {
@@ -912,8 +962,8 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    // Unrecognized path.
-    console.warn(`[wasi-fs-tauri] path_open: "${absPath}" — no handler, returning ERRNO_NOTSUP`);
+    // Path not matched by any preopen — not accessible via WASI.
+    console.warn(`[wasi-fs-tauri] path_open: "${absPath}" — no preopen match, returning ERRNO_NOTSUP`);
     return ERRNO_NOTSUP;
   }
 
@@ -1131,8 +1181,8 @@ export function buildTauriFsImports(
         : ERRNO_BADF;
     }
 
-    // For /work preopen-dir, call fs_readdir via Tauri.
-    if (entry.vpath === "/work" || entry.vpath.startsWith("/work/")) {
+    // For tauri preopen-dir, call fs_readdir via Tauri.
+    if (isTauriPath(entry.vpath)) {
       if (!invokeFn) {
         view.setUint32(nbufusedPtr, 0, true);
         return ERRNO_NOTSUP;
@@ -1253,7 +1303,7 @@ export function buildTauriFsImports(
       return ERRNO_INVAL;
     }
 
-    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+    if (isMemfsPath(absPath)) {
       const existing = ps.fdTable.memfsRoot.resolve(absPath);
       if (existing !== undefined) return ERRNO_EXIST;
       try {
@@ -1264,13 +1314,13 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    if (absPath === "/work" || absPath.startsWith("/work/")) {
+    if (isTauriPath(absPath)) {
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         await invokeFn("fs_mkdir", { path: toTauriPath(absPath) });
         return ERRNO_SUCCESS;
       } catch (err) {
-        console.warn(`[wasi-fs-tauri] path_create_directory work-path ${absPath}: ${String(err)}`);
+        console.warn(`[wasi-fs-tauri] path_create_directory tauri-path ${absPath}: ${String(err)}`);
         return tauriErrToErrno(String(err));
       }
     }
@@ -1318,7 +1368,7 @@ export function buildTauriFsImports(
     }
 
     // Virtual coreutils binary paths (e.g. /usr/bin/echo, /bin/ls).
-    // Must be checked BEFORE the /tmp and /work dispatch so that paths like
+    // Must be checked BEFORE the memfs/tauri dispatch so that paths like
     // "/usr/bin/echo" are recognised even when the "/" preopen is the dirfd.
     // wash calls path_filestat_get during PATH lookup to confirm the binary
     // exists and is a regular file before calling wasi_ext_spawn.
@@ -1328,7 +1378,7 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+    if (isMemfsPath(absPath)) {
       const node = ps.fdTable.memfsRoot.resolve(absPath);
       if (node === undefined) return ERRNO_NOENT;
 
@@ -1348,7 +1398,7 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    if (absPath === "/work" || absPath.startsWith("/work/")) {
+    if (isTauriPath(absPath)) {
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         const stats: TauriFileStats = await invokeFn("fs_stat", { path: toTauriPath(absPath) });
@@ -1360,7 +1410,7 @@ export function buildTauriFsImports(
         });
         return ERRNO_SUCCESS;
       } catch (err) {
-        console.warn(`[wasi-fs-tauri] path_filestat_get work-path ${absPath}: ${String(err)}`);
+        console.warn(`[wasi-fs-tauri] path_filestat_get tauri-path ${absPath}: ${String(err)}`);
         return tauriErrToErrno(String(err));
       }
     }
@@ -1392,7 +1442,7 @@ export function buildTauriFsImports(
       return ERRNO_INVAL;
     }
 
-    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+    if (isMemfsPath(absPath)) {
       const node = ps.fdTable.memfsRoot.resolve(absPath);
       if (node === undefined) return ERRNO_NOENT;
       if (node.kind === "dir") return ERRNO_ISDIR;
@@ -1405,13 +1455,13 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    if (absPath === "/work" || absPath.startsWith("/work/")) {
+    if (isTauriPath(absPath)) {
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         await invokeFn("fs_remove", { path: toTauriPath(absPath) });
         return ERRNO_SUCCESS;
       } catch (err) {
-        console.warn(`[wasi-fs-tauri] path_unlink_file work-path ${absPath}: ${String(err)}`);
+        console.warn(`[wasi-fs-tauri] path_unlink_file tauri-path ${absPath}: ${String(err)}`);
         return tauriErrToErrno(String(err));
       }
     }
@@ -1443,7 +1493,7 @@ export function buildTauriFsImports(
       return ERRNO_INVAL;
     }
 
-    if (absPath === "/tmp" || absPath.startsWith("/tmp/")) {
+    if (isMemfsPath(absPath)) {
       const node = ps.fdTable.memfsRoot.resolve(absPath);
       if (node === undefined) return ERRNO_NOENT;
       if (node.kind !== "dir") return ERRNO_NOTDIR;
@@ -1457,7 +1507,7 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    if (absPath === "/work" || absPath.startsWith("/work/")) {
+    if (isTauriPath(absPath)) {
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         // Verify it's a directory before removing (WASI spec: ENOTDIR if not a dir).
@@ -1466,7 +1516,7 @@ export function buildTauriFsImports(
         await invokeFn("fs_remove", { path: toTauriPath(absPath) });
         return ERRNO_SUCCESS;
       } catch (err) {
-        console.warn(`[wasi-fs-tauri] path_remove_directory work-path ${absPath}: ${String(err)}`);
+        console.warn(`[wasi-fs-tauri] path_remove_directory tauri-path ${absPath}: ${String(err)}`);
         return tauriErrToErrno(String(err));
       }
     }
