@@ -4,6 +4,7 @@ mod deep_link;
 mod external_url;
 mod fs_bridge;
 mod llm_request;
+mod mount;
 mod oauth_window;
 mod platform_info;
 mod service_ipc;
