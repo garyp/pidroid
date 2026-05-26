@@ -1194,6 +1194,7 @@ export function buildTauriFsImports(
       let tauriEntries: TauriDirEntry[];
       try {
         tauriEntries = await invokeFn("fs_readdir", { path: toTauriPath(entry.vpath) });
+        console.log(`[wasi-fs-tauri] fd_readdir("${entry.vpath}"): ${tauriEntries.length} entries: [${tauriEntries.map(e => e.name).join(", ")}]`);
       } catch (err) {
         console.warn(`[wasi-fs-tauri] fd_readdir work-dir ${entry.vpath}: ${String(err)}`);
         view.setUint32(nbufusedPtr, 0, true);
@@ -1277,9 +1278,7 @@ export function buildTauriFsImports(
     return ERRNO_SUCCESS;
   }
 
-  // ---- path_create_directory: mkdir on MemFS -------------------------
-  //
-  // T6: creates a directory under /tmp. /work returns ERRNO_NOTSUP (T7).
+  // ---- path_create_directory: mkdir on MemFS or Tauri sandbox ----------
   async function path_create_directory(
     dirfd: number,
     pathPtr: number,
@@ -1307,6 +1306,8 @@ export function buildTauriFsImports(
       return ERRNO_INVAL;
     }
 
+    console.log(`[wasi-fs-tauri] path_create_directory: dirfd=${dirfd} relPath="${relPath}" absPath="${absPath}" isTauri=${isTauriPath(absPath)} hasInvoke=${!!invokeFn}`);
+
     if (isMemfsPath(absPath)) {
       const existing = ps.fdTable.memfsRoot.resolve(absPath);
       if (existing !== undefined) return ERRNO_EXIST;
@@ -1322,6 +1323,7 @@ export function buildTauriFsImports(
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         await invokeFn("fs_mkdir", { path: toTauriPath(absPath) });
+        console.log(`[wasi-fs-tauri] path_create_directory: fs_mkdir("${absPath}") succeeded`);
         return ERRNO_SUCCESS;
       } catch (err) {
         console.warn(`[wasi-fs-tauri] path_create_directory tauri-path ${absPath}: ${String(err)}`);

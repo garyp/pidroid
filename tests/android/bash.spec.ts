@@ -423,13 +423,44 @@ describe("phase-3c bash smoke", () => {
   );
 
   // ── Test 9 ──────────────────────────────────────────────────────────────
-  // Tauri sandbox root fs operations: mkdir + write + cat.
-  // `mkdir /mktest` exercises WASI path_create_directory (implemented in
-  // wasi-fs-tauri.ts for Tauri-backed paths).  Writing a sentinel file inside
-  // the new directory and catting it back is the most reliable end-to-end
-  // verification: `ls /` listing was previously used but proved fragile because
-  // Android's sandbox root contains pre-existing system dirs (cache, files,
-  // shared_prefs) and the newly created entry was not always returned first.
+  // Tauri sandbox root mkdir: `mkdir /subdir` should create an entry in the
+  // real app_data_dir and `ls /` should then list it alongside the system
+  // dirs (cache, files, shared_prefs).
+  //
+  // Diagnostic logging in wasi-fs-tauri.ts path_create_directory and
+  // fd_readdir will appear in logcat when this runs, so any failure can be
+  // traced from the logs.
+  it(
+    'wash -c "mkdir /subdir && ls /" creates directory and lists it',
+    async () => {
+      const cdpPort = await bootApp();
+
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendBashScript('mkdir /subdir && ls /'),
+      )) as string;
+
+      const result = JSON.parse(rawResult) as {
+        stdout: string;
+        stderr: string;
+        exitCode: number | null;
+        runId: string;
+      };
+
+      console.log("[bash.spec] mkdir+ls result:", JSON.stringify(result));
+
+      expect(result.exitCode, "exit code should be 0").toBe(0);
+      expect(result.stdout, "stdout should contain 'subdir'").toContain("subdir");
+    },
+    120_000,
+  );
+
+  // ── Test 10 ──────────────────────────────────────────────────────────────
+  // Tauri sandbox mkdir + file write + read: exercises mkdir, redirect, and
+  // cat as a complete round-trip. Even if ls / ordering is non-deterministic,
+  // reading back the written file confirms mkdir + write both landed in the
+  // same Tauri-backed directory.
   it(
     'wash -c "mkdir /mktest && echo marker > /mktest/f.txt && cat /mktest/f.txt" exercises mkdir in sandbox',
     async () => {
@@ -456,9 +487,11 @@ describe("phase-3c bash smoke", () => {
     120_000,
   );
 
-  // ── Test 10 ──────────────────────────────────────────────────────────────
+  // ── Test 11 ──────────────────────────────────────────────────────────────
   // Append redirect: write line1 with `>`, then append line2 with `>>`,
   // then cat the file.
+  //
+  // (was Test 10 before mkdir+ls and mkdir+write+cat tests were added)
   //
   // Fixed (phase-3c-follow-up): spawnViaPort now pre-loads existing file
   // content from Tauri via invokeFn for any work-file fd opened with
@@ -492,7 +525,7 @@ describe("phase-3c bash smoke", () => {
     120_000,
   );
 
-  // ── Test 11 ──────────────────────────────────────────────────────────────
+  // ── Test 12 ──────────────────────────────────────────────────────────────
   // Diagnostic: collect ALL WASI NOTSUP syscalls wash invoked across the
   // suite run so far. Skipped by default (always passes, burns ~120s for zero
   // CI signal). Enable by setting PIDROID_BASH_DIAGNOSTIC=1 when running the
