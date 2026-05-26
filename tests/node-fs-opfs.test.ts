@@ -465,30 +465,6 @@ describe("deferred write buffer (drainWriteBuffer)", () => {
     const nodeFs = await import("../src/stubs/node-fs");
     const { drainWriteBuffer } = nodeFs;
 
-    // The outer vi.resetModules() in beforeEach also reset the snapshot +
-    // registry singletons that the test setup file populated.  Re-install
-    // a single "/" js:opfs mount + OpfsDriver in the freshly-loaded modules
-    // so the dispatcher routes arbitrary paths (`/buf-test/...`) through.
-    const snapshotMod = await import("../src/agent/mount/snapshot");
-    const registryMod = await import("../src/agent/mount/js-driver-registry");
-    const { OpfsDriver } = await import("../src/agent/fs-drivers/opfs");
-    snapshotMod.setMountSnapshotForTests({
-      version: 1,
-      entries: [
-        {
-          prefix: "/",
-          driver_kind: "js",
-          js_driver_id: "opfs",
-          capabilities: { readable: true, writable: true },
-        },
-      ],
-      child_mounts: {},
-    });
-    const registry = new registryMod.JsDriverRegistry();
-    registry.registerSync("opfs", new OpfsDriver("/"));
-    registry.freeze();
-    registryMod.setJsDriverRegistry(registry);
-
     const deferredBuffer = (globalThis as _GlobalWithDeferred)[_DEFERRED_KEY] as unknown[];
 
     return { nodeFs, drainWriteBuffer, deferredBuffer, fakeHandle, primeMock, fileData };

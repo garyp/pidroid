@@ -81,9 +81,6 @@ import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
-import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
-import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
-import { OpfsDriver } from "./fs-drivers/opfs";
 import {
   PATH_MODELS_JSON,
   PATH_SETTINGS_GLOBAL,
@@ -169,29 +166,6 @@ async function init(): Promise<void> {
   // Must run before any code touches OPFS paths that may have moved. Web
   // Locks serialize against a concurrent service-worker boot.
   await runOpfsMigrationWithLock();
-
-  // Step 0.5: Fetch the mount snapshot from Rust and register the OpfsDriver
-  // with the JsDriverRegistry.  This must happen BEFORE any sync filesystem
-  // call (initOPFSStub, primeSyncHandle, writeFileSync, etc.) because the
-  // layer-1 dispatcher in src/stubs/node-fs.ts consults the snapshot and
-  // routes to the registered driver.
-  //
-  // The migration above does NOT need the snapshot (it uses OPFS DOM API
-  // directly).  Everything after this point may rely on the dispatcher.
-  await loadMountSnapshot();
-  const mountSnapshot = getMountSnapshot();
-  const opfsMountEntry = mountSnapshot.entries.find(
-    (e) => e.driver_kind === "js" && e.js_driver_id === "opfs",
-  );
-  if (!opfsMountEntry) {
-    throw new Error(
-      "mount snapshot missing js:opfs entry — Plan B requires /home/user/.pi mount registered in Rust setup",
-    );
-  }
-  const jsDrivers = new JsDriverRegistry();
-  jsDrivers.registerSync("opfs", new OpfsDriver(opfsMountEntry.prefix));
-  jsDrivers.freeze();
-  setJsDriverRegistry(jsDrivers);
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking.

@@ -137,14 +137,6 @@ pub fn run() {
                 "/assets/pi-coding-agent",
                 std::sync::Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
             ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
-            // Plan B Task 3.2: layer-1 OPFS mount.  The actual driver lives
-            // in JS (`src/agent/fs-drivers/opfs.ts`); Rust only records the
-            // mapping so the snapshot tells the worker where to dispatch.
-            registry.register_js(
-                "/home/user/.pi",
-                "opfs",
-                crate::mount::Capabilities::READ_WRITE,
-            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
 

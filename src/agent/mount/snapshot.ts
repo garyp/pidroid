@@ -23,16 +23,6 @@ export function getMountSnapshot(): Readonly<MountSnapshot> {
   return SNAPSHOT;
 }
 
-/**
- * Test-only seam: install a pre-built snapshot without invoking Rust.  Pass
- * `null` to clear (e.g. between tests).  Production code paths must continue
- * using `loadMountSnapshot()` so the cached snapshot reflects the Rust
- * registry's frozen entries.
- */
-export function setMountSnapshotForTests(snapshot: Readonly<MountSnapshot> | null): void {
-  SNAPSHOT = snapshot === null ? null : freezeDeep(snapshot);
-}
-
 function freezeDeep<T>(obj: T): Readonly<T> {
   Object.freeze(obj);
   for (const key of Object.keys(obj as object) as Array<keyof T>) {
