@@ -130,63 +130,87 @@ pub fn fs_read_file(
 
 #[tauri::command]
 pub fn fs_write_file(
-    app: AppHandle,
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
     store: State<ApprovalStore>,
     path: String,
     content: String,
 ) -> Result<(), String> {
     enforce_approval(&store, &path)?;
-    let p = validated_path(&app, &path)?;
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            d.write_file(&rel, content.as_bytes(), &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
     }
-    std::fs::write(&p, content).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn fs_mkdir(
-    app: AppHandle,
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
     store: State<ApprovalStore>,
     path: String,
 ) -> Result<(), String> {
     enforce_approval(&store, &path)?;
-    let p = validated_path(&app, &path)?;
-    std::fs::create_dir_all(&p).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn fs_readdir(app: AppHandle, path: String) -> Result<Vec<DirEntry>, String> {
-    let p = validated_path(&app, &path)?;
-    let iter = std::fs::read_dir(&p).map_err(|e| e.to_string())?;
-    let mut entries = Vec::new();
-    for entry in iter {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
-        entries.push(DirEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            is_file: meta.is_file(),
-            is_dir: meta.is_dir(),
-            size: meta.len(),
-        });
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            d.mkdir(&rel, &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
     }
-    Ok(entries)
 }
 
 #[tauri::command]
-pub fn fs_stat(app: AppHandle, path: String) -> Result<FileStats, String> {
-    let p = validated_path(&app, &path)?;
-    let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64);
-    Ok(FileStats {
-        is_file: meta.is_file(),
-        is_dir: meta.is_dir(),
-        size: meta.len(),
-        modified_ms,
-    })
+pub fn fs_readdir(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    path: String,
+) -> Result<Vec<DirEntry>, String> {
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            let entries = d.readdir(&rel, &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())?;
+            Ok(entries.into_iter().map(|e| DirEntry {
+                name: e.name,
+                is_file: e.is_file,
+                is_dir: e.is_dir,
+                size: e.size,
+            }).collect())
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn fs_stat(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    path: String,
+) -> Result<FileStats, String> {
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            let s = d.stat(&rel, &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())?;
+            Ok(FileStats {
+                is_file: s.is_file,
+                is_dir: s.is_dir,
+                size: s.size,
+                modified_ms: s.modified_ms,
+            })
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
 }
 
 #[tauri::command]
@@ -206,9 +230,20 @@ pub fn fs_remove(
 }
 
 #[tauri::command]
-pub fn fs_exists(app: AppHandle, path: String) -> Result<bool, String> {
-    let p = validated_path(&app, &path)?;
-    Ok(p.exists())
+pub fn fs_exists(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    path: String,
+) -> Result<bool, String> {
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            d.exists(&rel, &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
 }
 
 #[tauri::command]
