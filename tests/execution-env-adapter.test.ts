@@ -52,10 +52,10 @@ describe("ExecutionEnvAdapter Operations", () => {
   });
 
   describe("readOps.readFile", () => {
-    it("calls fs_read_file with path stripped of leading slash", async () => {
+    it("calls fs_read_file with the absolute path unchanged", async () => {
       mockInvoke.mockResolvedValue("hello world");
       const buf = await adapter.readOps.readFile("/src/foo.ts");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_read_file", { path: "src/foo.ts" });
+      expect(mockInvoke).toHaveBeenCalledWith("fs_read_file", { path: "/src/foo.ts" });
       expect(buf.toString()).toBe("hello world");
     });
   });
@@ -77,7 +77,7 @@ describe("ExecutionEnvAdapter Operations", () => {
       mockInvoke.mockResolvedValue(undefined);
       await adapter.writeOps.writeFile("/out/bar.ts", "content");
       expect(mockInvoke).toHaveBeenCalledWith("fs_write_file", {
-        path: "out/bar.ts",
+        path: "/out/bar.ts",
         content: "content",
       });
     });
@@ -87,7 +87,7 @@ describe("ExecutionEnvAdapter Operations", () => {
     it("calls fs_mkdir", async () => {
       mockInvoke.mockResolvedValue(undefined);
       await adapter.writeOps.mkdir("/out/dir");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_mkdir", { path: "out/dir" });
+      expect(mockInvoke).toHaveBeenCalledWith("fs_mkdir", { path: "/out/dir" });
     });
   });
 
@@ -134,14 +134,14 @@ describe("ExecutionEnvAdapter Operations", () => {
     it("delegates to fs_exists", async () => {
       mockInvoke.mockResolvedValue(true);
       expect(await adapter.findOps.exists("/some/path")).toBe(true);
-      expect(mockInvoke).toHaveBeenCalledWith("fs_exists", { path: "some/path" });
+      expect(mockInvoke).toHaveBeenCalledWith("fs_exists", { path: "/some/path" });
     });
   });
 
   describe("findOps.glob", () => {
     it("returns matching files from a directory", async () => {
       mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "fs_readdir" && args.path === ".") {
+        if (cmd === "fs_readdir" && args.path === "/") {
           return [
             { name: "foo.ts", is_dir: false },
             { name: "bar.js", is_dir: false },
@@ -155,10 +155,10 @@ describe("ExecutionEnvAdapter Operations", () => {
 
     it("recurses into subdirectories", async () => {
       mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "fs_readdir" && args.path === ".") {
+        if (cmd === "fs_readdir" && args.path === "/") {
           return [{ name: "src", is_dir: true }];
         }
-        if (cmd === "fs_readdir" && args.path === "src") {
+        if (cmd === "fs_readdir" && args.path === "/src") {
           return [{ name: "index.ts", is_dir: false }];
         }
         return [];

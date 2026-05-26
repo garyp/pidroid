@@ -927,7 +927,7 @@ describe("T7: path_open — /work file creation", () => {
     const entry = state.fdTable.getEntry(fd);
     expect(entry?.kind).toBe("work-file");
     // fs_write_file should have been called to create the empty file.
-    expect(written["work/foo.txt"]).toBe("");
+    expect(written["/work/foo.txt"]).toBe("");
   });
 
   it("returns ERRNO_NOENT when file doesn't exist and O_CREAT not set", async () => {
@@ -977,7 +977,7 @@ describe("T7: path_open — /work file creation", () => {
     const ret = await imports.path_open(5, 0, 512, pathLen, O_CREAT | O_TRUNC, 0n, 0n, 0, 600);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(written["work/trunc.txt"]).toBe(""); // truncated to empty
+    expect(written["/work/trunc.txt"]).toBe(""); // truncated to empty
     const fd = view.getUint32(600, true);
     expect(state.fdTable.getEntry(fd)?.kind).toBe("work-file");
   });
@@ -1198,7 +1198,7 @@ describe("T7: path_unlink_file — /work file", () => {
     const ret = await imports.path_unlink_file(5, 512, pathLen);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(removed).toContain("work/to-delete.txt");
+    expect(removed).toContain("/work/to-delete.txt");
   });
 
   it("returns ERRNO_NOENT when fs_remove reports not found", async () => {
@@ -1246,7 +1246,7 @@ describe("T7: path_create_directory — /work dir", () => {
     const ret = await imports.path_create_directory(5, 512, pathLen);
 
     expect(ret).toBe(ERRNO_SUCCESS);
-    expect(made).toContain("work/newdir");
+    expect(made).toContain("/work/newdir");
   });
 });
 
@@ -1662,6 +1662,6 @@ describe("T8: path_open for /work dangerous path returns ERRNO_PERM", () => {
 
     const closeRet = await imports.fd_close(fd);
     expect(closeRet).toBe(ERRNO_SUCCESS);
-    expect(files["work/safe-file.txt"]).toBe("safe content");
+    expect(files["/work/safe-file.txt"]).toBe("safe content");
   });
 });

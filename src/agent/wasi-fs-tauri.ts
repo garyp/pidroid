@@ -274,12 +274,12 @@ const tauriErrToErrno = mapTauriError;
 // ---------------------------------------------------------------------------
 
 /**
- * Translate a WASI virtual path (e.g. "/work/foo.txt") to the relative path
- * that Tauri's fs_bridge expects (e.g. "work/foo.txt"). The Rust side
- * prepends the sandbox root (app_data_dir).
+ * Translate a WASI virtual path (e.g. "/work/foo.txt") to the absolute path
+ * that Tauri's fs_bridge expects. The mount registry in fs_bridge.rs requires
+ * paths starting with "/" and rejects relative forms.
  */
 function toTauriPath(absPath: string): string {
-  return absPath.replace(/^\/+/, "") || ".";
+  return absPath || "/";
 }
 
 // ---------------------------------------------------------------------------

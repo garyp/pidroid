@@ -628,7 +628,7 @@ async function spawnViaPort(
     for (const [_fd, entry] of childFds.entries()) {
       if (entry.kind === "work-file" && entry.appendMode === true && entry.cachedContents === undefined) {
         try {
-          const existing: string = await _invokeFn("fs_read_file", { path: entry.path.replace(/^\/+/, "") || "." });
+          const existing: string = await _invokeFn("fs_read_file", { path: entry.path || "/" });
           entry.cachedContents = new TextEncoder().encode(existing);
           entry.offset = entry.cachedContents.length;
         } catch {
