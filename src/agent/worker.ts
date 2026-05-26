@@ -46,6 +46,7 @@ import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoSource from "../extensions-default/todo.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import sessionShareSource from "../extensions-default/session-share.ts?raw";
+import sampleChecklistSource from "../extensions-default/sample-checklist.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -238,6 +239,7 @@ async function init(): Promise<void> {
       { name: "todo", source: todoSource },
       { name: "web-fetch", source: webFetchSource },
       { name: "session-share", source: sessionShareSource },
+      { name: "sample-checklist", source: sampleChecklistSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -668,6 +670,77 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(pathParts(extensionBundlePath("session-share")));
   writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
+
+  // Write the sample-checklist extension bundle to OPFS. Registers the `/checklist`
+  // command. Users run `/checklist milk, eggs, bread` to get a tappable checklist.
+  // Demonstrates the interactive custom-entry mechanism: onCustomEntryAction routes
+  // toggle actions by subKey, and session_start/session_tree reconstruct state from
+  // the last matching custom_entry snapshot for each subKey.
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - pi.appendEntry(customType, data?) — via PiDroidExtensionAPI cast
+  //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
+  //   - pi.onCustomEntryAction(handler) — PiDroid extension point
+  //   - ctx.sessionManager.getBranch() → SessionEntry[]
+  const SAMPLE_CHECKLIST_JS_PATH = "/resources/extensions/sample-checklist.js";
+  const sampleChecklistJsBundle = [
+    "// sample-checklist — interactive checklist demo extension.",
+    "module.exports = function sampleChecklistFactory(pi) {",
+    "  var lists = new Map();",
+    "  function emit(subKey) {",
+    "    var items = lists.get(subKey);",
+    "    if (!items) return;",
+    "    pi.appendEntry(\"checklist\", {",
+    "      items: items.map(function(i) { return { id: i.id, text: i.text, done: i.done }; }),",
+    "      title: subKey,",
+    "      handlerSubKey: subKey,",
+    "      __pidroidExt: \"sample-checklist\",",
+    "    });",
+    "  }",
+    "  function reconstruct(ctx) {",
+    "    lists.clear();",
+    "    var branch = ctx.sessionManager.getBranch();",
+    "    for (var i = 0; i < branch.length; i++) {",
+    "      var e = branch[i];",
+    "      if (e.type !== \"custom_entry\") continue;",
+    "      if (e.customType !== \"checklist\") continue;",
+    "      if (!e.data || e.data.__pidroidExt !== \"sample-checklist\") continue;",
+    "      var subKey = e.data.handlerSubKey;",
+    "      if (!subKey || !Array.isArray(e.data.items)) continue;",
+    "      lists.set(subKey, e.data.items.map(function(it) { return { id: it.id, text: it.text, done: it.done }; }));",
+    "    }",
+    "  }",
+    "  pi.on(\"session_start\", async function(_e, ctx) { reconstruct(ctx); });",
+    "  pi.on(\"session_tree\", async function(_e, ctx) { reconstruct(ctx); });",
+    "  pi.onCustomEntryAction(function(event) {",
+    "    if (event.action !== \"toggle\") return;",
+    "    var items = lists.get(event.subKey);",
+    "    if (!items) return;",
+    "    var payload = event.payload || {};",
+    "    if (payload.itemId === undefined) return;",
+    "    var item = null;",
+    "    for (var i = 0; i < items.length; i++) { if (items[i].id === payload.itemId) { item = items[i]; break; } }",
+    "    if (!item) return;",
+    "    item.done = !item.done;",
+    "    emit(event.subKey);",
+    "  });",
+    "  pi.registerCommand(\"checklist\", {",
+    "    description: \"Create an interactive checklist from a comma-separated list\",",
+    "    handler: async function(args, _ctx) {",
+    "      var argString = typeof args === \"string\" ? args : \"\";",
+    "      var texts = argString.split(\",\").map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; });",
+    "      if (texts.length === 0) return;",
+    "      var subKey = \"list-\" + Date.now();",
+    "      var items = texts.map(function(text, i) { return { id: i + 1, text: text, done: false }; });",
+    "      lists.set(subKey, items);",
+    "      emit(subKey);",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(["resources", "extensions", "sample-checklist.js"]);
+  writeFileSync(SAMPLE_CHECKLIST_JS_PATH, sampleChecklistJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
