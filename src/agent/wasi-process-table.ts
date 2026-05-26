@@ -61,7 +61,7 @@ export type FdEntry =
       appendMode?: boolean;
     } // Tauri-backed (T7)
   | { kind: "pipe"; tmpfile: string } // wash file-based pipe simulation
-  | { kind: "preopen-dir"; vpath: string } // virtual root entries (/tmp, /work, /)
+  | { kind: "preopen-dir"; vpath: string } // virtual root entries (/, /tmp)
   | { kind: "virtual-binary"; argv0: string }; // virtual coreutils path (T5 path_open)
 
 // ---------------------------------------------------------------------------

@@ -4,14 +4,14 @@
 // --------
 // browser_wasi_shim's wasiImport handles all WASI syscalls synchronously
 // against its in-memory Fd table. When a WASM module calls fd_read/fd_write
-// on a file descriptor that maps to the Tauri-sandboxed /work preopen, we
+// on a file descriptor that maps to a Tauri-backed preopen (e.g. "/"), we
 // need to bridge into Tauri's async fs_bridge commands. JSPI makes this
 // transparent to the WASM: the JS-side async function suspends the WASM
 // coroutine while awaiting Tauri, then resumes it with the result.
 //
-// Slice 4b ships fd_read and fd_write with async Tauri impls. All remaining
-// WASI fs syscalls are stubbed with a "not implemented in Phase 3b/T4" error
-// that fails fast rather than silently misbehaving.
+// Path routing is driven by the `preopens` map passed to buildTauriFsImports:
+//   - "memfs" entries (e.g. "/tmp") → per-process MemFsRoot in the fd table
+//   - "tauri" entries (e.g. "/") → Tauri fs_bridge (sandbox-enforced on Rust side)
 //
 // NOTE: In the current slice the Tauri impls are intentionally minimal —
 // they validate the memory reference is set and stub out the actual invoke
@@ -353,11 +353,12 @@ export function buildTauriFsImports(
 
   // Check if `absPath` is under the root of any preopen with "tauri" kind,
   // and is NOT a memfs path (memfs takes precedence).
-  // Falls back to hardcoded behavior when preopens is not provided or empty.
+  // When preopens is empty, no path qualifies as a Tauri path (caller provides
+  // no routing info → fall through to ERRNO_NOTSUP, which is the safe default).
   function isTauriPath(absPath: string): boolean {
     if (isMemfsPath(absPath)) return false;
     if (!preopens || Object.keys(preopens).length === 0) {
-      return absPath === "/work" || absPath.startsWith("/work/");
+      return false;
     }
     for (const [prefix, kind] of Object.entries(preopens)) {
       if (kind === "tauri" && pathUnderMount(absPath, prefix)) {
@@ -888,18 +889,18 @@ export function buildTauriFsImports(
       return ERRNO_SUCCESS;
     }
 
-    // /work/... paths → work-file fd (T7 real I/O via invokeFn).
+    // Tauri-backed paths (e.g. "/" → sandbox) → work-file fd (real I/O via invokeFn).
     //
     // Security note (Phase 3c deferred item 2): there is no JS-side prompt here
-    // for writes to dangerous sub-paths such as /work/extensions/foo.ts.  This
-    // is intentional — the actual security boundary is Rust.  When path_open
+    // for writes to dangerous sub-paths such as /extensions/foo.ts.  This is
+    // intentional — the actual security boundary is Rust.  When path_open
     // creates a new file it calls `fs_write_file`; when a child WASM flushes
     // a dirty work-file fd it calls `fs_write_file` or `fd_sync`.  Both
     // dispatch through Tauri into `fs_bridge::fs_write_file`, which calls
     // `enforce_approval` before touching disk.  A missing or forged approval
     // token makes the Rust call return `NeedsApproval:…`, which
     // `tauriErrToErrno` maps to ERRNO_PERM (63) — tested in
-    // tests/wasi-fs-impl.test.ts ("T8: path_open for /work dangerous path").
+    // tests/wasi-fs-impl.test.ts ("T8: path_open dangerous path").
     // A JS-side check would be defence-in-depth UX only; it is deferred.
     if (isTauriPath(absPath)) {
       if (wantDir) {
