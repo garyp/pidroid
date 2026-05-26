@@ -211,6 +211,30 @@ describe("OpfsDriver (I/O ops with mocked OPFS pool)", () => {
     const nodeFs = await import("../src/stubs/node-fs");
     const { OpfsDriver: FreshOpfsDriver } = await import("../src/agent/fs-drivers/opfs");
 
+    // The outer vi.resetModules() in beforeEach also reset the snapshot +
+    // registry singletons that the setup file populated.  Re-install a
+    // root mount + OpfsDriver in the freshly-loaded modules so the
+    // dispatcher in nodeFs has somewhere to route arbitrary paths
+    // (`/home/user/.pi/...`) through.
+    const snapshotMod = await import("../src/agent/mount/snapshot");
+    const registryMod = await import("../src/agent/mount/js-driver-registry");
+    snapshotMod.setMountSnapshotForTests({
+      version: 1,
+      entries: [
+        {
+          prefix: "/",
+          driver_kind: "js",
+          js_driver_id: "opfs",
+          capabilities: { readable: true, writable: true },
+        },
+      ],
+      child_mounts: {},
+    });
+    const registry = new registryMod.JsDriverRegistry();
+    registry.registerSync("opfs", new FreshOpfsDriver("/"));
+    registry.freeze();
+    registryMod.setJsDriverRegistry(registry);
+
     return { nodeFs, OpfsDriver: FreshOpfsDriver, primeMock };
   }
 

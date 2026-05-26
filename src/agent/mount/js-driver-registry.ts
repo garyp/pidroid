@@ -27,3 +27,27 @@ export class JsDriverRegistry {
     if (this.frozen) throw new Error("JsDriverRegistry is frozen; cannot register more drivers");
   }
 }
+
+// ---------------------------------------------------------------------------
+// Module-level current-registry singleton
+//
+// The worker boot calls `setJsDriverRegistry(reg)` after constructing the
+// registry; layer-1's `src/stubs/node-fs.ts` dispatcher and other layers
+// retrieve it via `getJsDriverRegistry()`.  Splitting the storage from the
+// class lets the dispatcher avoid an import cycle through worker.ts.
+// ---------------------------------------------------------------------------
+
+let CURRENT: JsDriverRegistry | null = null;
+
+export function setJsDriverRegistry(reg: JsDriverRegistry | null): void {
+  CURRENT = reg;
+}
+
+export function getJsDriverRegistry(): JsDriverRegistry {
+  if (!CURRENT) {
+    throw new Error(
+      "JsDriverRegistry not initialized — call setJsDriverRegistry at worker boot",
+    );
+  }
+  return CURRENT;
+}
