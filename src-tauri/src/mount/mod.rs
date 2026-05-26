@@ -18,3 +18,4 @@ pub use path::RelPath;
 pub use registry::{DriverHandle, FrozenMountRegistry, MountEntry, MountRegistry};
 pub use snapshot::{MountSnapshot, MountSnapshotEntry, list_mounts};
 pub use drivers::sandbox::SandboxDriver;
+pub use drivers::bundled_resources::BundledResourcesDriver;
