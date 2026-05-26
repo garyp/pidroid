@@ -5,8 +5,10 @@
 // Modules and exports populated incrementally by Tasks 1.2-1.8.
 
 mod capabilities;
+mod driver;
 mod error;
 mod path;
 pub use capabilities::Capabilities;
+pub use driver::{DirEntry, FileStats, FsCallContext, FsDriver};
 pub use error::FsError;
 pub use path::RelPath;
