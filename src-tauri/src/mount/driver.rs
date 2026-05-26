@@ -30,6 +30,10 @@ pub struct FileStats {
 }
 
 pub trait FsDriver: Send + Sync {
+    /// Stable identifier for this driver kind. Goes into mount snapshots and
+    /// layer-policy allowlists. Must match snake_case convention
+    /// (e.g. "sandbox", "bundled_resources").
+    fn kind(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
     fn read_file(&self, rel: &RelPath, ctx: &FsCallContext) -> Result<Vec<u8>, FsError>;
     fn write_file(&self, rel: &RelPath, content: &[u8], ctx: &FsCallContext) -> Result<(), FsError>;
@@ -46,6 +50,7 @@ mod tests {
 
     struct NoopDriver;
     impl FsDriver for NoopDriver {
+        fn kind(&self) -> &'static str { "noop" }
         fn capabilities(&self) -> Capabilities { Capabilities::READ_ONLY }
         fn read_file(&self, _: &RelPath, _: &FsCallContext) -> Result<Vec<u8>, FsError> { Err(FsError::NotSupported) }
         fn write_file(&self, _: &RelPath, _: &[u8], _: &FsCallContext) -> Result<(), FsError> { Err(FsError::ReadOnly) }
