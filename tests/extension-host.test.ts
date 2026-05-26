@@ -194,3 +194,31 @@ describe("extension-host: wrapPiForExtension", () => {
     );
   });
 });
+
+describe("extension-host: loader integration shape", () => {
+  it("a factory wrapped at load time receives a PiDroid-augmented pi", () => {
+    // Simulate what OPFSResourceLoader does: take a user-supplied factory,
+    // wrap it so that when it's invoked with a raw pi, it gets the wrapped pi.
+    const raw = {
+      appendEntry: vi.fn((_t: string, _d?: unknown) => "entry-x"),
+      registerMessageRenderer: vi.fn(),
+      on: vi.fn(),
+      registerTool: vi.fn(),
+      registerCommand: vi.fn(),
+    } as any;
+    const userFactory = vi.fn((pi: any) => {
+      pi.appendEntry("checklist", { items: [], handlerSubKey: "list-1" });
+      expect(typeof pi.onCustomEntryAction).toBe("function");
+    });
+    const wrappedFactory = (rawPi: any): void => {
+      const pi = wrapPiForExtension("my-ext", rawPi);
+      userFactory(pi);
+    };
+    wrappedFactory(raw);
+    expect(raw.appendEntry).toHaveBeenCalledWith("checklist", {
+      items: [],
+      handlerSubKey: "list-1",
+      __pidroidExt: "my-ext",
+    });
+  });
+});
