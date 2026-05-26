@@ -20,7 +20,7 @@ describe("PiRpcClient.sendCustomEntryAction", () => {
     const { posted, port } = makeFakePort();
     const client = new PiRpcClient(port as never);
     // Force worker-ready so the command is sent immediately instead of queued.
-    (client as { workerReady: boolean }).workerReady = true;
+    (client as unknown as { workerReady: boolean }).workerReady = true;
 
     client.sendCustomEntryAction({
       entryId: "e-1",

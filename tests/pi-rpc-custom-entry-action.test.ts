@@ -137,7 +137,7 @@ describe("pi-rpc-server: custom_entry_action dispatch", () => {
     } as any;
     const pi = wrapPiForExtension("sample-checklist", fakeRawPi);
     const handler = vi.fn();
-    (pi as { onCustomEntryAction: (h: typeof handler) => void }).onCustomEntryAction(handler);
+    (pi as unknown as { onCustomEntryAction: (h: typeof handler) => void }).onCustomEntryAction(handler);
 
     // Simulate the client sending a custom_entry_action.
     clientPort.postMessage({

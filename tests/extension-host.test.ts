@@ -22,7 +22,7 @@ import {
 
 function makeRawPi() {
   return {
-    appendEntry: vi.fn((customType: string, data?: unknown) => `entry-${customType}`),
+    appendEntry: vi.fn((customType: string, _data?: unknown) => `entry-${customType}`),
     registerMessageRenderer: vi.fn(),
     on: vi.fn(),
     registerTool: vi.fn(),
@@ -41,7 +41,7 @@ describe("extension-host: wrapPiForExtension", () => {
   it("passes non-overridden methods through to raw pi", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("todo", raw as never);
-    (pi as { someOther: () => string }).someOther();
+    (pi as unknown as { someOther: () => string }).someOther();
     expect(raw.someOther).toHaveBeenCalled();
   });
 
@@ -92,7 +92,7 @@ describe("extension-host: wrapPiForExtension", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("sample-checklist", raw as never);
     const handler = vi.fn();
-    (pi as { onCustomEntryAction: (h: typeof handler) => void }).onCustomEntryAction(handler);
+    (pi as unknown as { onCustomEntryAction: (h: typeof handler) => void }).onCustomEntryAction(handler);
     dispatchCustomEntryAction("sample-checklist", {
       subKey: "list-1",
       action: "toggle",
@@ -112,8 +112,8 @@ describe("extension-host: wrapPiForExtension", () => {
     const pi = wrapPiForExtension("ext-a", raw as never);
     const h1 = vi.fn();
     const h2 = vi.fn();
-    (pi as { onCustomEntryAction: (h: typeof h1) => void }).onCustomEntryAction(h1);
-    (pi as { onCustomEntryAction: (h: typeof h2) => void }).onCustomEntryAction(h2);
+    (pi as unknown as { onCustomEntryAction: (h: typeof h1) => void }).onCustomEntryAction(h1);
+    (pi as unknown as { onCustomEntryAction: (h: typeof h2) => void }).onCustomEntryAction(h2);
     expect(console.warn).toHaveBeenCalledWith(
       expect.stringContaining("ext-a"),
     );
@@ -142,7 +142,7 @@ describe("extension-host: wrapPiForExtension", () => {
   it("does not crash when the handler throws", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("ext-b", raw as never);
-    (pi as { onCustomEntryAction: (h: () => void) => void }).onCustomEntryAction(() => {
+    (pi as unknown as { onCustomEntryAction: (h: () => void) => void }).onCustomEntryAction(() => {
       throw new Error("boom");
     });
     expect(() =>
@@ -162,8 +162,8 @@ describe("extension-host: wrapPiForExtension", () => {
     const piB = wrapPiForExtension("ext-b", rawB as never);
     const handlerA = vi.fn();
     const handlerB = vi.fn();
-    (piA as { onCustomEntryAction: (h: typeof handlerA) => void }).onCustomEntryAction(handlerA);
-    (piB as { onCustomEntryAction: (h: typeof handlerB) => void }).onCustomEntryAction(handlerB);
+    (piA as unknown as { onCustomEntryAction: (h: typeof handlerA) => void }).onCustomEntryAction(handlerA);
+    (piB as unknown as { onCustomEntryAction: (h: typeof handlerB) => void }).onCustomEntryAction(handlerB);
 
     dispatchCustomEntryAction("ext-a", {
       subKey: "shared-name",
@@ -187,7 +187,7 @@ describe("extension-host: wrapPiForExtension", () => {
   it("registerMessageRenderer becomes a warning-only no-op", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("legacy-ext", raw as never);
-    pi.registerMessageRenderer("widget", () => null);
+    pi.registerMessageRenderer("widget", (() => undefined) as never);
     expect(raw.registerMessageRenderer).not.toHaveBeenCalled();
     expect(console.warn).toHaveBeenCalledWith(
       expect.stringContaining("legacy-ext"),
