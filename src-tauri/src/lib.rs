@@ -13,6 +13,7 @@ mod share_text;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
+use tauri::Manager;
 
 /// Resolve the per-install salt path before `tauri::Builder::default()` so the
 /// Stronghold plugin can be registered with a real, existing file. Tauri's
@@ -125,6 +126,17 @@ pub fn run() {
             {
                 let _ = service_ipc::SERVICE_APP_HANDLE.set(app.handle().clone());
             }
+
+            // Build the mount registry. Plan A registers only the root sandbox mount.
+            // Plan B adds /home/user/.pi (OpfsDriver), /tmp (MemFsDriver), etc.
+            let mut registry = crate::mount::MountRegistry::new();
+            let app_handle = app.handle();
+            registry.register("/", std::sync::Arc::new(crate::mount::SandboxDriver::new(app_handle)))
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            // Reserved for Plan A Task 5.x:
+            // registry.register("/assets/pi-coding-agent", ...)?;
+            let frozen = registry.freeze();
+            app.manage(frozen);
 
             Ok(())
         })
