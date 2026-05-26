@@ -17,6 +17,10 @@
  * supports only one agent turn that needs the editor. The reload in this test
  * serves two purposes: it (a) verifies the worker can restart cleanly, and
  * (b) resets the agent-busy state so a second agent turn is possible.
+ *
+ * TODO(phase-4b): add assertions that after reload all N historical checklist
+ * entries re-appear in the UI (requires get_messages replay in ChatView).
+ * Also add: tap on an old post-reload entry routes to the reconstructed state.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
