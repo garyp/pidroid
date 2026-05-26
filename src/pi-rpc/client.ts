@@ -428,6 +428,34 @@ export class PiRpcClient {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Extension entry actions
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Fire-and-forget: post a `custom_entry_action` command to the worker.
+   * No response is awaited — the worker handles the action asynchronously and
+   * emits updated entry events via the normal event stream.
+   */
+  sendCustomEntryAction(params: {
+    entryId: string;
+    extensionName: string;
+    handlerSubKey: string;
+    action: string;
+    payload: unknown;
+  }): void {
+    const id = `cmd-${this.nextId++}`;
+    this.postCommand({
+      id,
+      type: "custom_entry_action",
+      entryId: params.entryId,
+      extensionName: params.extensionName,
+      handlerSubKey: params.handlerSubKey,
+      action: params.action,
+      payload: params.payload,
+    } as PiRpcCommand);
+  }
+
   /**
    * Dispatch a synthetic event to all subscribers.
    * Used only by the E2E test seam to simulate worker-emitted events without
