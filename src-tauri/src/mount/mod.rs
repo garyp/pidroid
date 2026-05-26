@@ -6,5 +6,7 @@
 
 mod capabilities;
 mod error;
+mod path;
 pub use capabilities::Capabilities;
 pub use error::FsError;
+pub use path::RelPath;
