@@ -52,6 +52,18 @@ export function todoFactory(pi: ExtensionAPI): void {
   let todos: Todo[] = [];
   let nextId = 1;
 
+  /** Emit a read-only checklist custom entry reflecting the current todos state. */
+  const emitChecklist = (): void => {
+    // appendEntry is not yet on the stable ExtensionAPI type; cast until upstream adds it.
+    (pi as unknown as { appendEntry: (type: string, data: unknown) => void }).appendEntry(
+      "checklist",
+      {
+        items: todos.map((t) => ({ id: t.id, text: t.text, done: t.done })),
+        title: "Todos",
+      },
+    );
+  };
+
   /**
    * Rebuild in-memory state from prior tool results stored in session history.
    * Scans getBranch() for toolResult messages where toolName === "todo" and
@@ -146,6 +158,7 @@ export function todoFactory(pi: ExtensionAPI): void {
           const newTodo: Todo = { id: nextId++, text: params.text, done: false };
           todos.push(newTodo);
           updateWidget(ctx);
+          emitChecklist();
           return {
             content: [{ type: "text", text: `Added todo #${newTodo.id}: ${newTodo.text}` }],
             details: { action: "add", todos: [...todos], nextId },
@@ -173,6 +186,7 @@ export function todoFactory(pi: ExtensionAPI): void {
           }
           todo.done = !todo.done;
           updateWidget(ctx);
+          emitChecklist();
           return {
             content: [
               { type: "text", text: `Todo #${todo.id} ${todo.done ? "completed" : "uncompleted"}` },
@@ -186,6 +200,7 @@ export function todoFactory(pi: ExtensionAPI): void {
           todos = [];
           nextId = 1;
           updateWidget(ctx);
+          emitChecklist();
           return {
             content: [{ type: "text", text: `Cleared ${count} todos` }],
             details: { action: "clear", todos: [], nextId: 1 },

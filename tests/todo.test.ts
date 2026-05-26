@@ -63,6 +63,7 @@ function buildPi() {
       eventHandlers[event] ??= [];
       eventHandlers[event]!.push(handler);
     }),
+    appendEntry: vi.fn(),
   };
 
   const ctx: MockCtx = {
@@ -203,5 +204,63 @@ describe("todo tool", () => {
     const [key, lines] = ctx.ui.setWidget.mock.calls[0] as [string, string[]];
     expect(key).toBe("todo");
     expect(lines[0]).toContain("Task");
+  });
+});
+
+describe("todo: emits checklist custom entry on state-changing actions", () => {
+  it("emits checklist entry on add", async () => {
+    const { pi, tools, ctx } = buildPi();
+    todoFactory(pi as never);
+    await tools["todo"]!.execute("call-1", { action: "add", text: "buy milk" }, undefined, undefined, ctx);
+    const calls = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toContainEqual([
+      "checklist",
+      {
+        items: [{ id: 1, text: "buy milk", done: false }],
+        title: "Todos",
+      },
+    ]);
+  });
+
+  it("emits checklist entry on toggle", async () => {
+    const { pi, tools, ctx } = buildPi();
+    todoFactory(pi as never);
+    await tools["todo"]!.execute("call-1", { action: "add", text: "x" }, undefined, undefined, ctx);
+    (pi.appendEntry as ReturnType<typeof vi.fn>).mockClear();
+    await tools["todo"]!.execute("call-2", { action: "toggle", id: 1 }, undefined, undefined, ctx);
+    const calls = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toContainEqual([
+      "checklist",
+      {
+        items: [{ id: 1, text: "x", done: true }],
+        title: "Todos",
+      },
+    ]);
+  });
+
+  it("emits checklist entry on clear (empty items)", async () => {
+    const { pi, tools, ctx } = buildPi();
+    todoFactory(pi as never);
+    await tools["todo"]!.execute("c1", { action: "add", text: "x" }, undefined, undefined, ctx);
+    (pi.appendEntry as ReturnType<typeof vi.fn>).mockClear();
+    await tools["todo"]!.execute("c2", { action: "clear" }, undefined, undefined, ctx);
+    const calls = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toContainEqual(["checklist", { items: [], title: "Todos" }]);
+  });
+
+  it("does NOT emit checklist entry on list (read action)", async () => {
+    const { pi, tools, ctx } = buildPi();
+    todoFactory(pi as never);
+    await tools["todo"]!.execute("c1", { action: "list" }, undefined, undefined, ctx);
+    expect((pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+  });
+
+  it("does NOT include handlerSubKey (read-only)", async () => {
+    const { pi, tools, ctx } = buildPi();
+    todoFactory(pi as never);
+    await tools["todo"]!.execute("c1", { action: "add", text: "x" }, undefined, undefined, ctx);
+    const calls = (pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls;
+    const callArgs = calls[0]?.[1] as { handlerSubKey?: unknown };
+    expect(callArgs.handlerSubKey).toBeUndefined();
   });
 });
