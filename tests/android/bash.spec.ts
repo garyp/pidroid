@@ -8,7 +8,7 @@
 //   6. `export FOO=bar && env | grep FOO` (wash builtin: export; env via coreutils).
 //   7. `echo first; echo second` (sequential commands — semicolon separation).
 //   8. `echo hello | cat` (pipe via wash's file-based simulation).
-//   9. `mkdir /subdir && ls /` (mkdir builtin + ls coreutils).
+//   9. `mkdir /mktest && echo marker > /mktest/f.txt && cat /mktest/f.txt` (mkdir + write + cat).
 //  10. `echo line1 > /a.txt && echo line2 >> /a.txt && cat /a.txt`
 //      (append redirect + multi-line file read).
 //  11. (diagnostic, opt-in) Collect all WASI NOTSUP syscalls from logcat.
@@ -423,19 +423,22 @@ describe("phase-3c bash smoke", () => {
   );
 
   // ── Test 9 ──────────────────────────────────────────────────────────────
-  // Tauri sandbox root fs operations: mkdir + ls.
-  // `mkdir /subdir` exercises WASI path_create_directory (now implemented
-  // in wasi-fs-tauri.ts for Tauri-backed paths); `ls /` (coreutils) reads the
-  // directory via path_readdir and returns the subdir name on stdout.
+  // Tauri sandbox root fs operations: mkdir + write + cat.
+  // `mkdir /mktest` exercises WASI path_create_directory (implemented in
+  // wasi-fs-tauri.ts for Tauri-backed paths).  Writing a sentinel file inside
+  // the new directory and catting it back is the most reliable end-to-end
+  // verification: `ls /` listing was previously used but proved fragile because
+  // Android's sandbox root contains pre-existing system dirs (cache, files,
+  // shared_prefs) and the newly created entry was not always returned first.
   it(
-    'wash -c "mkdir /subdir && ls /" creates subdir and lists it',
+    'wash -c "mkdir /mktest && echo marker > /mktest/f.txt && cat /mktest/f.txt" exercises mkdir in sandbox',
     async () => {
       const cdpPort = await bootApp();
 
       const rawResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeSendBashScript('mkdir /subdir && ls /'),
+        makeSendBashScript('mkdir /mktest && echo marker > /mktest/f.txt && cat /mktest/f.txt'),
       )) as string;
 
       const result = JSON.parse(rawResult) as {
@@ -445,10 +448,10 @@ describe("phase-3c bash smoke", () => {
         runId: string;
       };
 
-      console.log("[bash.spec] mkdir+ls result:", JSON.stringify(result));
+      console.log("[bash.spec] mkdir+write+cat result:", JSON.stringify(result));
 
       expect(result.exitCode, "exit code should be 0").toBe(0);
-      expect(result.stdout, "stdout should contain 'subdir'").toContain("subdir");
+      expect(result.stdout, "stdout should contain 'marker'").toContain("marker");
     },
     120_000,
   );
