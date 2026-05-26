@@ -11,7 +11,7 @@
  */
 import type React from "react";
 
-export type CustomRenderer = (data: unknown) => React.ReactNode;
+export type CustomRenderer = (data: unknown, entryId: string) => React.ReactNode;
 
 const registry = new Map<string, CustomRenderer>();
 

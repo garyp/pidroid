@@ -121,3 +121,19 @@ describe("<Checklist>", () => {
     expect(screen.getByText(/checklist data missing items/i)).toBeTruthy();
   });
 });
+
+import { CustomMessage } from "../src/ui/renderers/CustomMessage";
+import { registerMessageRenderer } from "../src/ui/message-renderer-registry";
+
+describe("CustomMessage + renderer registry: entryId plumbing", () => {
+  it("passes the chat entry's id as the second arg to registered renderers", () => {
+    const captured: { data: unknown; entryId: string }[] = [];
+    registerMessageRenderer("test-cap", (data, entryId) => {
+      captured.push({ data, entryId });
+      return <span>ok</span>;
+    });
+    render(<CustomMessage entryId="entry-abc" type="test-cap" data={{ x: 1 }} />);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toEqual({ data: { x: 1 }, entryId: "entry-abc" });
+  });
+});
