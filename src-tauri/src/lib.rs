@@ -133,8 +133,10 @@ pub fn run() {
             let app_handle = app.handle();
             registry.register("/", std::sync::Arc::new(crate::mount::SandboxDriver::new(app_handle)))
                 .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
-            // Reserved for Plan A Task 5.x:
-            // registry.register("/assets/pi-coding-agent", ...)?;
+            registry.register(
+                "/assets/pi-coding-agent",
+                std::sync::Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
+            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
 
