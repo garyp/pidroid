@@ -124,6 +124,7 @@ describe("<Checklist>", () => {
 
 import { CustomMessage } from "../src/ui/renderers/CustomMessage";
 import { registerMessageRenderer } from "../src/ui/message-renderer-registry";
+import "../src/ui/renderers/builtins"; // side-effect: registers "checklist"
 
 describe("CustomMessage + renderer registry: entryId plumbing", () => {
   it("passes the chat entry's id as the second arg to registered renderers", () => {
@@ -135,5 +136,32 @@ describe("CustomMessage + renderer registry: entryId plumbing", () => {
     render(<CustomMessage entryId="entry-abc" type="test-cap" data={{ x: 1 }} />);
     expect(captured).toHaveLength(1);
     expect(captured[0]).toEqual({ data: { x: 1 }, entryId: "entry-abc" });
+  });
+});
+
+describe("CustomMessage + Checklist (registered) integration", () => {
+  it("renders interactive checklist via the registered renderer and routes taps", () => {
+    const sendCustomEntryAction = vi.fn();
+    setRpcClientForRenderers({ sendCustomEntryAction } as never);
+    render(
+      <CustomMessage
+        entryId="entry-xyz"
+        type="checklist"
+        data={{
+          items: [{ id: 1, text: "a", done: false }],
+          handlerSubKey: "list-1",
+          __pidroidExt: "sample-checklist",
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(sendCustomEntryAction).toHaveBeenCalledWith({
+      entryId: "entry-xyz",
+      extensionName: "sample-checklist",
+      handlerSubKey: "list-1",
+      action: "toggle",
+      payload: { itemId: 1 },
+    });
+    setRpcClientForRenderers(null);
   });
 });
