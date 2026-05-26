@@ -922,24 +922,3 @@ function extractToolResultText(result: unknown): string | undefined {
   ).map((b) => b.text);
   return texts.length > 0 ? texts.join("\n") : undefined;
 }
-
-/**
- * Extract plain text from an AgentMessage's `content` field.
- * Handles both string content (old format) and block-array content
- * (Anthropic messages API format: [{type:"text",text:"..."}, ...]).
- * Non-text blocks (image, thinking, tool_use, tool_result) are skipped.
- */
-function extractHistoryText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter(
-      (block): block is { type: "text"; text: string } =>
-        typeof block === "object" &&
-        block !== null &&
-        (block as Record<string, unknown>)["type"] === "text" &&
-        typeof (block as Record<string, unknown>)["text"] === "string",
-    )
-    .map((block) => block.text)
-    .join("\n");
-}
