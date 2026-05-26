@@ -13,7 +13,7 @@ function buildPi() {
   const eventHandlers: Record<string, Array<(event: unknown, ctx: unknown) => Promise<void>>> = {};
   let actionHandler: ((event: { subKey: string; action: string; payload: unknown; entryId: string }) => void) | null = null;
 
-  const appendEntry = vi.fn();
+  const sendMessage = vi.fn();
   const pi = {
     registerCommand: vi.fn((name: string, def: { handler: typeof commands[string] }) => {
       commands[name] = def.handler;
@@ -25,7 +25,7 @@ function buildPi() {
     onCustomEntryAction: vi.fn((h: typeof actionHandler) => {
       actionHandler = h;
     }),
-    appendEntry,
+    sendMessage,
   };
 
   const ctx = {
@@ -41,7 +41,7 @@ function buildPi() {
     commands,
     eventHandlers,
     getActionHandler: () => actionHandler,
-    appendEntry,
+    sendMessage,
   };
 }
 
@@ -53,29 +53,35 @@ describe("sample-checklist", () => {
   });
 
   it("/checklist parses items and emits an interactive entry", async () => {
-    const { pi, commands, ctx, appendEntry } = buildPi();
+    const { pi, commands, ctx } = buildPi();
     sampleChecklistFactory(pi as never);
     await commands["checklist"]!("milk, eggs, bread", ctx);
-    expect(appendEntry).toHaveBeenCalledTimes(1);
-    const [customType, data] = appendEntry.mock.calls[0]!;
-    expect(customType).toBe("checklist");
-    expect(data).toMatchObject({
-      items: [
-        { id: 1, text: "milk", done: false },
-        { id: 2, text: "eggs", done: false },
-        { id: 3, text: "bread", done: false },
-      ],
-    });
-    expect((data as { handlerSubKey: string }).handlerSubKey).toBeTruthy();
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    const msg = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      customType: string;
+      content: string;
+      display: boolean;
+      details: { items: { id: number; text: string; done: boolean }[]; handlerSubKey: string };
+    };
+    expect(msg.customType).toBe("checklist");
+    expect(msg.display).toBe(true);
+    expect(msg.details.items).toEqual([
+      { id: 1, text: "milk", done: false },
+      { id: 2, text: "eggs", done: false },
+      { id: 3, text: "bread", done: false },
+    ]);
+    expect(msg.details.handlerSubKey).toBeTruthy();
   });
 
   it("toggle action mutates the right item and emits a new entry", async () => {
-    const { pi, commands, ctx, appendEntry, getActionHandler } = buildPi();
+    const { pi, commands, ctx, getActionHandler } = buildPi();
     sampleChecklistFactory(pi as never);
     await commands["checklist"]!("a, b, c", ctx);
-    const firstCall = appendEntry.mock.calls[0]!;
-    const subKey = (firstCall[1] as { handlerSubKey: string }).handlerSubKey;
-    appendEntry.mockClear();
+    const firstMsg = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      details: { handlerSubKey: string };
+    };
+    const subKey = firstMsg.details.handlerSubKey;
+    (pi.sendMessage as ReturnType<typeof vi.fn>).mockClear();
 
     getActionHandler()!({
       subKey,
@@ -84,53 +90,54 @@ describe("sample-checklist", () => {
       entryId: "entry-1",
     });
 
-    expect(appendEntry).toHaveBeenCalledTimes(1);
-    const [, data] = appendEntry.mock.calls[0]!;
-    expect((data as { items: { done: boolean }[] }).items[1].done).toBe(true);
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    const msg = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      details: { items: { done: boolean }[] };
+    };
+    expect(msg.details.items[1].done).toBe(true);
   });
 
   it("dispatch with an unknown subKey is a silent no-op (no emit)", async () => {
-    const { pi, appendEntry, getActionHandler } = buildPi();
+    const { pi, getActionHandler } = buildPi();
     sampleChecklistFactory(pi as never);
-    // No /checklist call → handler registered but lists Map is empty.
     getActionHandler()!({
       subKey: "never-existed",
       action: "toggle",
       payload: { itemId: 1 },
       entryId: "entry-99",
     });
-    expect(appendEntry).not.toHaveBeenCalled();
+    expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 
   it("session_start reconstructs lists from history (latest snapshot per subKey)", async () => {
-    const { pi, eventHandlers, ctx, getActionHandler, appendEntry } = buildPi();
+    const { pi, eventHandlers, ctx, getActionHandler } = buildPi();
     sampleChecklistFactory(pi as never);
 
     // Two historical entries for subKey "list-A": the latest is the live state.
     // One historical entry for subKey "list-B".
     ctx.sessionManager.getBranch.mockReturnValue([
       {
-        type: "custom_entry",
+        type: "custom_message",
         customType: "checklist",
-        data: {
+        details: {
           items: [{ id: 1, text: "milk", done: false }],
           handlerSubKey: "list-A",
           __pidroidExt: "sample-checklist",
         },
       },
       {
-        type: "custom_entry",
+        type: "custom_message",
         customType: "checklist",
-        data: {
+        details: {
           items: [{ id: 1, text: "milk", done: true }],
           handlerSubKey: "list-A",
           __pidroidExt: "sample-checklist",
         },
       },
       {
-        type: "custom_entry",
+        type: "custom_message",
         customType: "checklist",
-        data: {
+        details: {
           items: [{ id: 1, text: "deploy", done: false }],
           handlerSubKey: "list-B",
           __pidroidExt: "sample-checklist",
@@ -140,24 +147,31 @@ describe("sample-checklist", () => {
 
     await eventHandlers["session_start"]![0]!({}, ctx);
 
-    // Now toggle should work on both lists, mutating the latest reconstructed state.
-    appendEntry.mockClear();
+    // Toggle list-A: latest snapshot had milk done=true, so toggling flips it to false.
+    (pi.sendMessage as ReturnType<typeof vi.fn>).mockClear();
     getActionHandler()!({
       subKey: "list-A",
       action: "toggle",
       payload: { itemId: 1 },
       entryId: "old-entry",
     });
-    expect(appendEntry).toHaveBeenCalledTimes(1);
-    expect((appendEntry.mock.calls[0]![1] as { items: { done: boolean }[] }).items[0].done).toBe(false);
+    expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+    const msgA = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      details: { items: { done: boolean }[] };
+    };
+    expect(msgA.details.items[0].done).toBe(false);
 
-    appendEntry.mockClear();
+    // Toggle list-B: snapshot had deploy done=false, so toggling flips it to true.
+    (pi.sendMessage as ReturnType<typeof vi.fn>).mockClear();
     getActionHandler()!({
       subKey: "list-B",
       action: "toggle",
       payload: { itemId: 1 },
       entryId: "old-entry",
     });
-    expect((appendEntry.mock.calls[0]![1] as { items: { done: boolean }[] }).items[0].done).toBe(true);
+    const msgB = (pi.sendMessage as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      details: { items: { done: boolean }[] };
+    };
+    expect(msgB.details.items[0].done).toBe(true);
   });
 });

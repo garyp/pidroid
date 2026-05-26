@@ -19,12 +19,19 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
   const emit = (subKey: string): void => {
     const items = lists.get(subKey);
     if (!items) return;
-    // appendEntry is not yet on the stable ExtensionAPI type; cast until upstream adds it.
-    (piX as unknown as { appendEntry: (type: string, data: unknown) => void }).appendEntry("checklist", {
-      items: items.map((i) => ({ id: i.id, text: i.text, done: i.done })),
-      title: subKey,
-      handlerSubKey: subKey,
-      __pidroidExt: "sample-checklist",
+    const content =
+      `Checklist '${subKey}':\n` +
+      items.map((i) => `[${i.done ? "x" : " "}] ${i.text}`).join("\n");
+    piX.sendMessage({
+      customType: "checklist",
+      content,
+      display: true,
+      details: {
+        items: items.map((i) => ({ id: i.id, text: i.text, done: i.done })),
+        title: subKey,
+        handlerSubKey: subKey,
+        // __pidroidExt injected automatically by wrapPiForExtension
+      },
     });
   };
 
@@ -35,14 +42,14 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
       const e = entry as {
         type?: string;
         customType?: string;
-        data?: { items?: ChecklistItem[]; handlerSubKey?: string; __pidroidExt?: string };
+        details?: { items?: ChecklistItem[]; handlerSubKey?: string; __pidroidExt?: string };
       };
-      if (e.type !== "custom_entry") continue;
+      if (e.type !== "custom_message") continue;
       if (e.customType !== "checklist") continue;
-      if (e.data?.__pidroidExt !== "sample-checklist") continue;
-      const subKey = e.data?.handlerSubKey;
-      if (!subKey || !Array.isArray(e.data?.items)) continue;
-      lists.set(subKey, e.data.items.map((i) => ({ id: i.id, text: i.text, done: i.done })));
+      if (e.details?.__pidroidExt !== "sample-checklist") continue;
+      const subKey = e.details?.handlerSubKey;
+      if (!subKey || !Array.isArray(e.details?.items)) continue;
+      lists.set(subKey, e.details.items.map((i) => ({ id: i.id, text: i.text, done: i.done })));
     }
   };
 

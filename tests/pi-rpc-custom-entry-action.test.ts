@@ -130,6 +130,7 @@ describe("pi-rpc-server: custom_entry_action dispatch", () => {
     // Register a handler via the wrapper so the dispatcher map is populated.
     const fakeRawPi = {
       appendEntry: vi.fn(),
+      sendMessage: vi.fn(),
       registerMessageRenderer: vi.fn(),
       on: vi.fn(),
       registerTool: vi.fn(),

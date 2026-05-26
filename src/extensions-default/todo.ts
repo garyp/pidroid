@@ -52,16 +52,21 @@ export function todoFactory(pi: ExtensionAPI): void {
   let todos: Todo[] = [];
   let nextId = 1;
 
-  /** Emit a read-only checklist custom entry reflecting the current todos state. */
+  /** Emit a read-only checklist custom message reflecting the current todos state. */
   const emitChecklist = (): void => {
-    // appendEntry is not yet on the stable ExtensionAPI type; cast until upstream adds it.
-    (pi as unknown as { appendEntry: (type: string, data: unknown) => void }).appendEntry(
-      "checklist",
-      {
+    const content =
+      todos.length > 0
+        ? `Todos:\n${todos.map((t) => `[${t.done ? "x" : " "}] #${t.id}: ${t.text}`).join("\n")}`
+        : "Todos: (empty)";
+    pi.sendMessage({
+      customType: "checklist",
+      content,
+      display: true,
+      details: {
         items: todos.map((t) => ({ id: t.id, text: t.text, done: t.done })),
         title: "Todos",
       },
-    );
+    });
   };
 
   /**

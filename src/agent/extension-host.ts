@@ -32,6 +32,31 @@ export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI): Ex
     rawAppendEntry(customType, data);
   };
 
+  // Mirror the appendEntry tagging for sendMessage: inject __pidroidExt into details
+  // when details.handlerSubKey is present, so extensions don't need to hardcode it.
+  type PlainSendMessage = (
+    message: { customType: string; content: unknown; display: boolean; details?: unknown },
+    options?: unknown,
+  ) => void;
+  const rawSendMessage = (raw.sendMessage as unknown as PlainSendMessage).bind(raw);
+  wrapped["sendMessage"] = (
+    message: { customType: string; content: unknown; display: boolean; details?: unknown },
+    options?: unknown,
+  ): void => {
+    if (
+      message.details !== undefined &&
+      message.details !== null &&
+      typeof message.details === "object" &&
+      "handlerSubKey" in (message.details as object) &&
+      (message.details as { handlerSubKey?: unknown }).handlerSubKey !== undefined
+    ) {
+      const taggedDetails = { ...(message.details as object), __pidroidExt: extensionName };
+      rawSendMessage({ ...message, details: taggedDetails }, options);
+      return;
+    }
+    rawSendMessage(message, options);
+  };
+
   wrapped["onCustomEntryAction"] = (handler: CustomEntryActionHandler): void => {
     if (handlers.has(extensionName)) {
       console.warn(

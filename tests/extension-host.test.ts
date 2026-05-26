@@ -23,6 +23,7 @@ import {
 function makeRawPi() {
   return {
     appendEntry: vi.fn((customType: string, _data?: unknown) => `entry-${customType}`),
+    sendMessage: vi.fn(),
     registerMessageRenderer: vi.fn(),
     on: vi.fn(),
     registerTool: vi.fn(),
@@ -184,6 +185,61 @@ describe("extension-host: wrapPiForExtension", () => {
     expect(handlerB.mock.calls[0][0].entryId).toBe("e-2");
   });
 
+  it("sendMessage: auto-tags __pidroidExt in details when details has handlerSubKey", () => {
+    const raw = makeRawPi();
+    const pi = wrapPiForExtension("sample-checklist", raw as never);
+    pi.sendMessage({
+      customType: "checklist",
+      content: "Checklist 'list-1':\n[ ] milk",
+      display: true,
+      details: { items: [{ id: 1, text: "milk", done: false }], title: "list-1", handlerSubKey: "list-1" },
+    });
+    expect(raw.sendMessage).toHaveBeenCalledWith(
+      {
+        customType: "checklist",
+        content: "Checklist 'list-1':\n[ ] milk",
+        display: true,
+        details: {
+          items: [{ id: 1, text: "milk", done: false }],
+          title: "list-1",
+          handlerSubKey: "list-1",
+          __pidroidExt: "sample-checklist",
+        },
+      },
+      undefined,
+    );
+  });
+
+  it("sendMessage: does NOT tag __pidroidExt when details has no handlerSubKey", () => {
+    const raw = makeRawPi();
+    const pi = wrapPiForExtension("todo", raw as never);
+    pi.sendMessage({
+      customType: "checklist",
+      content: "Todos:\n[ ] milk",
+      display: true,
+      details: { items: [{ id: 1, text: "milk", done: false }], title: "Todos" },
+    });
+    expect(raw.sendMessage).toHaveBeenCalledWith(
+      {
+        customType: "checklist",
+        content: "Todos:\n[ ] milk",
+        display: true,
+        details: { items: [{ id: 1, text: "milk", done: false }], title: "Todos" },
+      },
+      undefined,
+    );
+  });
+
+  it("sendMessage: passes through when details is absent", () => {
+    const raw = makeRawPi();
+    const pi = wrapPiForExtension("ext-x", raw as never);
+    pi.sendMessage({ customType: "note", content: "hello", display: false });
+    expect(raw.sendMessage).toHaveBeenCalledWith(
+      { customType: "note", content: "hello", display: false },
+      undefined,
+    );
+  });
+
   it("registerMessageRenderer becomes a warning-only no-op", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("legacy-ext", raw as never);
@@ -201,6 +257,7 @@ describe("extension-host: loader integration shape", () => {
     // wrap it so that when it's invoked with a raw pi, it gets the wrapped pi.
     const raw = {
       appendEntry: vi.fn((_t: string, _d?: unknown) => "entry-x"),
+      sendMessage: vi.fn(),
       registerMessageRenderer: vi.fn(),
       on: vi.fn(),
       registerTool: vi.fn(),
