@@ -111,9 +111,21 @@ pub(crate) fn enforce_approval(store: &ApprovalStore, relative: &str) -> Result<
 }
 
 #[tauri::command]
-pub fn fs_read_file(app: AppHandle, path: String) -> Result<String, String> {
-    let p = validated_path(&app, &path)?;
-    std::fs::read_to_string(&p).map_err(|e| e.to_string())
+pub fn fs_read_file(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    path: String,
+) -> Result<String, String> {
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => {
+            let bytes = d.read_file(&rel, &crate::mount::FsCallContext::default())
+                .map_err(|e| e.to_string())?;
+            String::from_utf8(bytes).map_err(|e| e.to_string())
+        }
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
 }
 
 #[tauri::command]
