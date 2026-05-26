@@ -20,13 +20,22 @@ export function Checklist(props: ChecklistProps) {
   const extensionName = props.__pidroidExt;
   const interactive = Boolean(handlerSubKey && extensionName);
 
+  if (handlerSubKey && !extensionName) {
+    console.warn(
+      `[pidroid] <Checklist> handlerSubKey present without __pidroidExt — host wrapper did not inject extension name (PiDroid bug, not an extension bug). entryId=${entryId}`,
+    );
+  }
+
   const onToggle = useCallback(
     (itemId: string | number) => {
       if (!interactive) return;
       const client = getRpcClientForRenderers();
       if (!client) {
-        console.warn(
-          "[pidroid] <Checklist> tap with no PiRpcClient registered; dropping.",
+        // console.error rather than throw: throwing from a React event handler
+        // crashes the render tree in dev and bypasses normal try/catch in tests.
+        // error-level (not warn) so it surfaces prominently as a wiring bug.
+        console.error(
+          "[pidroid] <Checklist> tap with no PiRpcClient registered — wiring bug",
         );
         return;
       }

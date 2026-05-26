@@ -63,7 +63,8 @@ describe("<Checklist>", () => {
     expect(cb.disabled).toBe(true);
   });
 
-  it("disables checkboxes when __pidroidExt is missing", () => {
+  it("disables checkboxes and warns when __pidroidExt is missing but handlerSubKey is set", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     render(
       <Checklist
         entryId="e-1"
@@ -73,6 +74,9 @@ describe("<Checklist>", () => {
     );
     const cb = screen.getByRole("checkbox") as HTMLInputElement;
     expect(cb.disabled).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("host wrapper did not inject extension name"),
+    );
   });
 
   it("enables checkboxes when both handlerSubKey and __pidroidExt are present", () => {
@@ -108,6 +112,23 @@ describe("<Checklist>", () => {
       payload: { itemId: 2 },
     });
     setRpcClientForRenderers(null);
+  });
+
+  it("logs error (not silently drops) when no RPC client is registered on tap (wiring bug detection)", () => {
+    // client is null (set in beforeEach); tapping must not silently do nothing
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
+      <Checklist
+        entryId="e-1"
+        items={[{ id: 1, text: "x", done: false }]}
+        handlerSubKey="list-1"
+        __pidroidExt="sample-checklist"
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining("no PiRpcClient registered"),
+    );
   });
 
   it("renders empty list with warning row for malformed data (missing items)", () => {
