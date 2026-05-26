@@ -103,6 +103,8 @@ pub fn run() {
             service_lifecycle::update_agent_notification,
             // share_text — native Android share sheet for /share command
             share_text::share_text,
+            // mount
+            mount::snapshot::list_mounts,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;
