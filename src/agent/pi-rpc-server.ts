@@ -274,25 +274,30 @@ export function createPiRpcServer(
         display,
         details: details ?? null,
       });
-      // Force-persist the session file so that custom_message entries survive
-      // a worker restart even when no assistant message has been written yet.
-      // (SessionManager._persist skips writing until the first assistant message
-      // arrives; extension slash commands that call pi.sendMessage() without an
-      // LLM turn would otherwise be lost on reload.)
-      //
-      // After _rewriteFile we must set flushed=true so that the next
-      // _persist call (when the first assistant message arrives) takes the
-      // "append just the new entry" path rather than the "write all entries"
-      // path — which would duplicate entries already written by this rewrite.
-      const rewriteFileFn = sm["_rewriteFile"];
-      if (typeof rewriteFileFn === "function") {
-        (rewriteFileFn as () => void).call(sm);
-        sm["flushed"] = true;
-      } else if (sm.constructor?.name === "SessionManager") {
-        throw new Error(
-          "[pi-rpc-server] SessionManager._rewriteFile not found — Pi SDK internals changed. " +
-          "Custom messages will not survive worker restarts. Update installCustomMessageEntryInterceptor.",
-        );
+      // Only force-persist when no assistant message exists yet. When an assistant
+      // message is already present, _persist() handles the write correctly.
+      // When no assistant exists, _persist() skips writing entirely (hasAssistant
+      // guard), so we must write manually to ensure the entry survives a restart.
+      // TODO: Remove this workaround if pi-coding-agent exposes a public flush API.
+      // Note: the sequence "force-persist → second user msg → assistant _persist"
+      // (which would cause _persist to reset flushed=false and then append-all on
+      // top of already-written content) cannot occur in practice because the editor
+      // is disabled while the agent processes a turn. Documented here for future
+      // maintainers.
+      const hasAssistant = (sm["fileEntries"] as Array<{ type: string; message?: { role?: string } }>).some(
+        (e) => e.type === "message" && e.message?.role === "assistant",
+      );
+      if (!hasAssistant) {
+        const rewriteFileFn = sm["_rewriteFile"];
+        if (typeof rewriteFileFn === "function") {
+          (rewriteFileFn as () => void).call(sm);
+          sm["flushed"] = true;
+        } else if (sm.constructor?.name === "SessionManager") {
+          throw new Error(
+            "[pi-rpc-server] SessionManager._rewriteFile not found — Pi SDK internals changed. " +
+            "Custom messages will not survive worker restarts. Update installCustomMessageEntryInterceptor.",
+          );
+        }
       }
       return entryId;
     }
