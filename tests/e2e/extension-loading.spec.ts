@@ -67,7 +67,7 @@ test.describe("extension loading — real wire path", () => {
     await page.waitForFunction(() => typeof window.__pidroidTest !== "undefined", null, {
       timeout: 15_000,
     });
-    await seedOPFS(page, ["resources", "extensions", "test-ext.js"], VALID_EXTENSION_JS);
+    await seedOPFS(page, ["home", "user", ".pi", "resources", "extensions", "test-ext.js"], VALID_EXTENSION_JS);
 
     // Navigate away then back so the worker reboots with our seeded extension.
     await page.goto("about:blank");
@@ -101,7 +101,7 @@ test.describe("extension loading — real wire path", () => {
     });
     await seedOPFS(
       page,
-      ["resources", "extensions", "bad-ext.js"],
+      ["home", "user", ".pi", "resources", "extensions", "bad-ext.js"],
       MALFORMED_EXTENSION_JS,
     );
 

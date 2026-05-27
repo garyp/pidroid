@@ -167,7 +167,7 @@ export async function runModule(
       cmd: string,
       args?: import("@tauri-apps/api/core").InvokeArgs,
     ) => toolWorkerInvoke<T>(cmd, args as Record<string, unknown> | undefined);
-    tauriFsAsync = buildTauriFsImports(tauriInvokeFn);
+    tauriFsAsync = buildTauriFsImports(tauriInvokeFn, msg.preopens);
     try {
       tauriFsOverlay = wrapWithSuspending(tauriFsAsync);
     } catch (err: unknown) {

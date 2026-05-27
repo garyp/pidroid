@@ -147,7 +147,7 @@ describe("android extension loading — new Function CSP check", () => {
       cdpPort,
       "page",
       `window.__pidroidTest.writeOPFS(
-        ['resources', 'extensions', 'android-test-ext.js'],
+        ['home', 'user', '.pi', 'resources', 'extensions', 'android-test-ext.js'],
         ${JSON.stringify(VALID_EXTENSION_JS)}
       )`,
     );

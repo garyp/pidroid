@@ -548,7 +548,7 @@ describe("spawn handler", () => {
     );
     expect(writeCall, "fs_write_file must be called to flush the redirect").toBeDefined();
     const writeArgs = writeCall![1] as { path: string; content: string };
-    expect(writeArgs.path).toBe("work/test.txt");
+    expect(writeArgs.path).toBe("/work/test.txt");
     expect(writeArgs.content).toBe("hi\n");
   });
 

@@ -2,9 +2,10 @@
  * OPFSResourceLoader — Phase 4b ResourceLoader implementation.
  *
  * Reads skills, prompts, and agent files from a configurable OPFS root
- * (defaults to `/resources`). Themes return empty — they are TUI-specific and
- * no mobile-compatible theme format has been decided yet. Extensions are loaded
- * from `/resources/extensions/*.js` via a CommonJS shim + loadExtensionFromFactory.
+ * (defaults to `PATH_RESOURCES_DIR` = `/home/user/.pi/resources`). Themes return
+ * empty — they are TUI-specific and no mobile-compatible theme format has been
+ * decided yet. Extensions are loaded from `${root}/extensions/*.js` via a
+ * CommonJS shim + loadExtensionFromFactory.
  *
  * TODO(phase-5): Load themes from `/resources/themes/` once we have a
  * mobile-compatible theme format.
@@ -43,6 +44,7 @@ import { loadThemeFromPath } from "@earendil-works/pi-coding-agent/dist/modes/in
 // internal import that may break across package versions.
 type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
+import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
@@ -51,7 +53,7 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
 
 /**
  * OPFS-backed ResourceLoader. Reads bundled / user-installed skills, prompts,
- * and agents-files from a fixed OPFS root (defaults to `/resources`).
+ * and agents-files from a fixed OPFS root (defaults to `PATH_RESOURCES_DIR`).
  *
  * All paths are OPFS virtual paths interpreted by `src/stubs/node-fs.ts` —
  * do NOT use Tauri `fs_bridge` here.
@@ -60,7 +62,7 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
  * agent starts cleanly even when the user has not installed any resources.
  */
 export class OPFSResourceLoader implements ResourceLoader {
-  constructor(private readonly root: string = "/resources") {}
+  constructor(private readonly root: string = PATH_RESOURCES_DIR) {}
 
   private _extensionsResult: LoadExtensionsResult | null = null;
 

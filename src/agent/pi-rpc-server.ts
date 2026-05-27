@@ -741,7 +741,9 @@ export function createPiRpcServer(
 
         // Use a transient OPFS path for the exportToJsonl call; the caller's
         // outputPath (if any) is treated as the host-side destination.
-        const opfsIntermediatePath = `/tmp/export-${sessionId}-${timestamp}.jsonl`;
+        // /tmp is js:memfs (async-only, no sync access). Use a path under the
+        // js:opfs mount so layer-1 readFileSync / unlinkSync can reach it.
+        const opfsIntermediatePath = `/home/user/.pi/tmp/export-${sessionId}-${timestamp}.jsonl`;
 
         // Write the JSONL into OPFS via the upstream export call.
         currentSession.exportToJsonl(opfsIntermediatePath);
@@ -934,8 +936,8 @@ export function createPiRpcServer(
           args: ["wash", "-c", command.command],
           env: envRecord,
           stdin: command.stdin ? new TextEncoder().encode(command.stdin) : new Uint8Array(),
-          cwd: command.cwd ?? "/work",
-          preopens: { "/tmp": "memfs", "/work": "tauri" },
+          cwd: command.cwd ?? "/",
+          preopens: { "/tmp": "memfs", "/": "tauri" },
           childModules,
         });
 

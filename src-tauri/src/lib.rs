@@ -4,6 +4,7 @@ mod deep_link;
 mod external_url;
 mod fs_bridge;
 mod llm_request;
+mod mount;
 mod oauth_window;
 mod platform_info;
 mod service_ipc;
@@ -12,6 +13,7 @@ mod share_text;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
+use tauri::Manager;
 
 /// Resolve the per-install salt path before `tauri::Builder::default()` so the
 /// Stronghold plugin can be registered with a real, existing file. Tauri's
@@ -102,6 +104,8 @@ pub fn run() {
             service_lifecycle::update_agent_notification,
             // share_text — native Android share sheet for /share command
             share_text::share_text,
+            // mount
+            mount::snapshot::list_mounts,
         ])
         .setup(|app| {
             deep_link::setup_deep_link_handler(app)?;
@@ -122,6 +126,32 @@ pub fn run() {
             {
                 let _ = service_ipc::SERVICE_APP_HANDLE.set(app.handle().clone());
             }
+
+            // Build the mount registry. Plan A registers only the root sandbox mount.
+            // Plan B adds /home/user/.pi (OpfsDriver), /tmp (MemFsDriver), etc.
+            let mut registry = crate::mount::MountRegistry::new();
+            let app_handle = app.handle();
+            registry.register("/", std::sync::Arc::new(crate::mount::SandboxDriver::new(app_handle)))
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register(
+                "/assets/pi-coding-agent",
+                std::sync::Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
+            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            // Plan B Task 3.2: layer-1 OPFS mount.  The actual driver lives
+            // in JS (`src/agent/fs-drivers/opfs.ts`); Rust only records the
+            // mapping so the snapshot tells the worker where to dispatch.
+            registry.register_js(
+                "/home/user/.pi",
+                "opfs",
+                crate::mount::Capabilities::READ_WRITE,
+            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js(
+                "/tmp",
+                "memfs",
+                crate::mount::Capabilities::READ_WRITE,
+            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            let frozen = registry.freeze();
+            app.manage(frozen);
 
             Ok(())
         })

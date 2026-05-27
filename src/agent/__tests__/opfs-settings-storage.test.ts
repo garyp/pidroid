@@ -48,8 +48,8 @@ let projectHandle: ReturnType<typeof makeFakeSyncHandle>;
 vi.mock("../opfs-fs-root", () => ({
   getCachedSyncHandle: vi.fn((parts: string[]) => {
     const key = parts.join("/");
-    if (key === "settings/global.json") return globalHandle;
-    if (key === "settings/project.json") return projectHandle;
+    if (key === "home/user/.pi/settings/global.json") return globalHandle;
+    if (key === "home/user/.pi/settings/project.json") return projectHandle;
     return undefined;
   }),
   // primeSyncHandle is only used in worker.ts, not in the storage itself

@@ -229,6 +229,21 @@ declare global {
        * Only available after PiRpcClient is wired up in App.tsx.
        */
       getMessages: () => Promise<unknown[]>;
+      /**
+       * Invoke the `fs_read_file` Tauri command and return the file contents as a
+       * string. Used by E2E tests to verify mount registry reads (e.g. bundled
+       * /assets/pi-coding-agent resources). Available as soon as the page loads.
+       *
+       * Only available when PIDROID_TEST_SEAM=1. Task 5.6.
+       */
+      invokeRead: (path: string) => Promise<string>;
+      /**
+       * Invoke the `fs_write_file` Tauri command. Used by E2E tests to verify
+       * that read-only mounts reject writes. Available as soon as the page loads.
+       *
+       * Only available when PIDROID_TEST_SEAM=1. Task 5.6.
+       */
+      invokeWrite: (path: string, content: string) => Promise<void>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

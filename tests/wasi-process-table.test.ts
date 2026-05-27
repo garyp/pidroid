@@ -138,11 +138,11 @@ describe("createInitialFdTable", () => {
     expect((entry as Extract<FdEntry, { kind: "preopen-dir" }>).vpath).toBe("/tmp");
   });
 
-  it("fd 5 is preopen-dir /work", () => {
+  it("fd 5 is preopen-dir /", () => {
     const { table } = makeTable();
     const entry = table.getEntry(5);
     expect(entry?.kind).toBe("preopen-dir");
-    expect((entry as Extract<FdEntry, { kind: "preopen-dir" }>).vpath).toBe("/work");
+    expect((entry as Extract<FdEntry, { kind: "preopen-dir" }>).vpath).toBe("/");
   });
 
   it("has exactly fds 0-5 populated", () => {

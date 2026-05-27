@@ -15,12 +15,13 @@ import type { BashToolEnv } from "./bash-tool-env";
 import type { ToolPool } from "./tool-pool";
 
 // Virtual working directory. pi-coding-agent resolves relative paths to
-// absolute before calling Operations; we strip the leading "/" before
-// passing to Tauri (fs_bridge prepends the real sandbox root).
+// absolute before calling Operations; we pass the absolute path through
+// unchanged. The mount registry in fs_bridge.rs requires paths starting with
+// "/" and handles sandbox root prepending internally.
 export const VIRTUAL_CWD = "/";
 
 function tauriPath(absolutePath: string): string {
-  return absolutePath.replace(/^\/+/, "") || ".";
+  return absolutePath || "/";
 }
 
 // ---------------------------------------------------------------------------
@@ -190,8 +191,8 @@ export class ExecutionEnvAdapter {
         args: ["wash", "-c", command],
         env: envRecord,
         stdin: new Uint8Array(),
-        cwd: cwd ?? "/work",
-        preopens: { "/tmp": "memfs", "/work": "tauri" },
+        cwd: cwd ?? "/",
+        preopens: { "/tmp": "memfs", "/": "tauri" },
         childModules,
       });
 

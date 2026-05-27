@@ -81,6 +81,18 @@ import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
+import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
+import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
+import { OpfsDriver } from "./fs-drivers/opfs";
+import { MemFsDriver } from "./fs-drivers/memfs";
+import {
+  PATH_MODELS_JSON,
+  PATH_SETTINGS_GLOBAL,
+  PATH_SETTINGS_PROJECT,
+  PATH_APPROVALS_JSON,
+  extensionBundlePath,
+} from "../stubs/opfs-paths";
+import { runOpfsMigrationWithLock } from "../stubs/opfs-path-migration";
 import { writeSystemApprovals } from "./system-approvals";
 import { getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
@@ -146,8 +158,51 @@ function t(): number {
   return performance.now();
 }
 
+// Convert absolute path "/a/b/c" to ["a", "b", "c"] for primeSyncHandle.
+function pathParts(path: string): string[] {
+  return path.replace(/^\/+/, "").split("/").filter(Boolean);
+}
+
+/**
+ * MemFsDriver singleton — placeholder export for future WASI MemFS routing.
+ * The driver's `states` map is never populated by the current preopens-based
+ * WASI dispatch (WASI MemFS state lives in `fdTable.memfsRoot` in the
+ * tool-worker context). Kept as a reference for if/when WASI MemFS is routed
+ * through the driver directly rather than via the fd table's memfsRoot.
+ */
+export let memfsDriverInstance: MemFsDriver | null = null;
+
 async function init(): Promise<void> {
   const bootStart = t();
+
+  // Step 0: Migrate any pre-/home/user/.pi/ OPFS data to the new layout.
+  // Must run before any code touches OPFS paths that may have moved. Web
+  // Locks serialize against a concurrent service-worker boot.
+  await runOpfsMigrationWithLock();
+
+  // Fetch the mount snapshot from Rust and build the JS driver registry.
+  // This must happen BEFORE any sync filesystem call (initOPFSStub,
+  // primeSyncHandle, writeFileSync, etc.) because the layer-1 dispatcher in
+  // src/stubs/node-fs.ts consults the snapshot and routes to the registered
+  // driver.  The migration above does NOT need the snapshot (it uses the OPFS
+  // DOM API directly).  Everything after this point may rely on the dispatcher.
+  await loadMountSnapshot();
+  const mountSnapshot = getMountSnapshot();
+  const opfsMountEntry = mountSnapshot.entries.find(
+    (e) => e.driver_kind === "js" && e.js_driver_id === "opfs",
+  );
+  if (!opfsMountEntry) {
+    throw new Error(
+      "mount snapshot missing js:opfs entry — Plan B requires /home/user/.pi mount registered in Rust setup",
+    );
+  }
+  const jsDrivers = new JsDriverRegistry();
+  jsDrivers.registerSync("opfs", new OpfsDriver(opfsMountEntry.prefix));
+  const memfsDriver = new MemFsDriver();
+  memfsDriverInstance = memfsDriver;
+  jsDrivers.registerAsync("memfs", memfsDriver);
+  jsDrivers.freeze();
+  setJsDriverRegistry(jsDrivers);
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking.
@@ -174,9 +229,9 @@ async function init(): Promise<void> {
   // write SHA-256 hashes for bundled system extensions so ResourceLoaderAdapter
   // can load them without prompting the user. Best-effort: if the write fails
   // (e.g. Rust write_approvals policy gate not yet approved), log and continue.
-  await primeSyncHandle(["extensions", ".approvals.json"]);
+  await primeSyncHandle(pathParts(PATH_APPROVALS_JSON));
   try {
-    await writeSystemApprovals("", [
+    await writeSystemApprovals(PATH_APPROVALS_JSON, [
       { name: "permission-gate", source: permissionGateSource },
       { name: "mobile-defaults", source: mobileDefaultsSource },
       { name: "undo-redo", source: undoRedoSource },
@@ -193,8 +248,8 @@ async function init(): Promise<void> {
   // node:fs stub. Prime the sync handle first so the write finds a pooled
   // handle in place. No Tauri invoke — workers don't get __TAURI_INTERNALS__.
   const t0ModelsJson = t();
-  const MODELS_JSON_PATH = "/models.json";
-  await primeSyncHandle(["models.json"]);
+  const MODELS_JSON_PATH = PATH_MODELS_JSON;
+  await primeSyncHandle(pathParts(PATH_MODELS_JSON));
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
@@ -269,8 +324,8 @@ async function init(): Promise<void> {
   // global — upstream SettingsManager.fromStorage may call withLock("project")
   // internally for default-getter lookups.
   const t0Settings = t();
-  await primeSyncHandle(["settings", "global.json"]);
-  await primeSyncHandle(["settings", "project.json"]);
+  await primeSyncHandle(pathParts(PATH_SETTINGS_GLOBAL));
+  await primeSyncHandle(pathParts(PATH_SETTINGS_PROJECT));
   const settingsStorage = new OPFSSettingsStorage();
   const settingsMs = t() - t0Settings;
 
@@ -281,7 +336,7 @@ async function init(): Promise<void> {
   //
   // NOTE: The ExtensionAPI does not expose setAutoCompaction; the session_start
   // handler is a stub pending upstream API exposure. See mobile-defaults.ts.
-  const MOBILE_DEFAULTS_JS_PATH = "/resources/extensions/mobile-defaults.js";
+  const MOBILE_DEFAULTS_JS_PATH = extensionBundlePath("mobile-defaults");
   const mobileDefaultsJsBundle = [
     "// mobile-defaults — sensible defaults for mobile use.",
     "// TODO: Enable auto-compaction when ExtensionAPI exposes setAutoCompaction.",
@@ -292,7 +347,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "mobile-defaults.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("mobile-defaults")));
   writeFileSync(MOBILE_DEFAULTS_JS_PATH, mobileDefaultsJsBundle);
 
   // Write the undo-redo extension bundle to OPFS so OPFSResourceLoader can pick
@@ -305,7 +360,7 @@ async function init(): Promise<void> {
   //   - ctx.ui.confirm(title, message) → Promise<boolean>
   //   - ctx.ui.notify(message, type?) → void
   //   - ctx.sessionManager.getEntries() → SessionEntry[]
-  const UNDO_REDO_JS_PATH = "/resources/extensions/undo-redo.js";
+  const UNDO_REDO_JS_PATH = extensionBundlePath("undo-redo");
   const undoRedoJsBundle = [
     "// undo-redo — /undo and /redo checkpoint commands.",
     "// Sessions are append-only JSONL; these commands record checkpoint markers.",
@@ -353,7 +408,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "undo-redo.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("undo-redo")));
   writeFileSync(UNDO_REDO_JS_PATH, undoRedoJsBundle);
 
   // Write the todo extension bundle to OPFS. Registers the `todo` tool using the
@@ -372,7 +427,7 @@ async function init(): Promise<void> {
   //   - ctx.sessionManager.getBranch() → SessionEntry[]
   //   - ctx.ui.setWidget(key, lines, opts)  ← on ExtensionUIContext, NOT on pi
   //   - ctx.ui.notify(message, type?) — info toast for /todos command
-  const TODO_JS_PATH = "/resources/extensions/todo.js";
+  const TODO_JS_PATH = extensionBundlePath("todo");
   const todoJsBundle = [
     "// todo — action+details todo tool matching upstream pi-coding-agent/examples/extensions/todo.ts.",
     "// State stored in tool result details; session_start/session_tree reconstruct from history.",
@@ -487,7 +542,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "todo.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("todo")));
   writeFileSync(TODO_JS_PATH, todoJsBundle);
 
   // Write the web-fetch extension bundle to OPFS. Registers the `web_fetch` tool
@@ -500,7 +555,7 @@ async function init(): Promise<void> {
   //   - execute returns: { content: [{type:"text", text}], details: null }
   //   - pi.exec(command, args, opts?) → { stdout, stderr, code, killed }
   //   - ctx.ui.select(title, options) → Promise<string | undefined>
-  const WEB_FETCH_JS_PATH = "/resources/extensions/web-fetch.js";
+  const WEB_FETCH_JS_PATH = extensionBundlePath("web-fetch");
   const webFetchJsBundle = [
     "// web-fetch — web_fetch tool with per-domain confirmation + session allowlist.",
     "// pi.exec(command, args) — separate argv, no shell injection.",
@@ -556,7 +611,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "web-fetch.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("web-fetch")));
   writeFileSync(WEB_FETCH_JS_PATH, webFetchJsBundle);
 
   // Write the session-share extension bundle to OPFS. Registers the `/share` command.
@@ -572,7 +627,7 @@ async function init(): Promise<void> {
   //   - pi.exec(command, args) → { stdout, stderr, code, killed }
   //   - ctx.ui.notify(message, type?) → void
   //   - ctx.sessionManager.getSessionFile() → string | undefined
-  const SESSION_SHARE_JS_PATH = "/resources/extensions/session-share.js";
+  const SESSION_SHARE_JS_PATH = extensionBundlePath("session-share");
   const sessionShareJsBundle = [
     "// session-share — /share command that opens the Android native share sheet.",
     "// Session path from ctx.sessionManager.getSessionFile(). No endpoint config needed.",
@@ -602,7 +657,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "session-share.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("session-share")));
   writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
