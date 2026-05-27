@@ -1194,7 +1194,6 @@ export function buildTauriFsImports(
       let tauriEntries: TauriDirEntry[];
       try {
         tauriEntries = await invokeFn("fs_readdir", { path: toTauriPath(entry.vpath) });
-        console.log(`[wasi-fs-tauri] fd_readdir("${entry.vpath}"): ${tauriEntries.length} entries: [${tauriEntries.map(e => e.name).join(", ")}]`);
       } catch (err) {
         console.warn(`[wasi-fs-tauri] fd_readdir work-dir ${entry.vpath}: ${String(err)}`);
         view.setUint32(nbufusedPtr, 0, true);
@@ -1209,8 +1208,28 @@ export function buildTauriFsImports(
         const dirEntry = tauriEntries[i]!;
         const nameBytes = new TextEncoder().encode(dirEntry.name);
         const entrySize = 24 + nameBytes.length;
+        const remaining = bufLen - bufOff;
 
-        if (bufOff + entrySize > bufLen) {
+        if (remaining === 0) break;
+
+        if (entrySize > remaining) {
+          // The next complete entry doesn't fit. Write a partial dirent header
+          // to signal "more entries available" (nbufused will equal bufLen).
+          //
+          // d_next is set to `i` (not i+1) so that if the consumer reads it
+          // as the next cookie, it re-fetches from THIS entry rather than
+          // skipping it. The consumer detects the entry as incomplete because
+          // sizeof(dirent) + d_namlen > remaining bytes in the buffer.
+          const base = bufPtr + bufOff;
+          const headerBytes = Math.min(24, remaining);
+          if (headerBytes >= 8) view.setBigUint64(base, BigInt(i), true);
+          if (headerBytes >= 16) view.setBigUint64(base + 8, BigInt(i + 1), true);
+          if (headerBytes >= 20) view.setUint32(base + 16, nameBytes.length, true);
+          if (headerBytes >= 21) view.setUint8(base + 20, dirEntry.is_dir ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
+          if (headerBytes >= 22) view.setUint8(base + 21, 0);
+          if (headerBytes >= 23) view.setUint8(base + 22, 0);
+          if (headerBytes >= 24) view.setUint8(base + 23, 0);
+          bufOff = bufLen;
           break;
         }
 
@@ -1248,10 +1267,24 @@ export function buildTauriFsImports(
     for (let i = startIndex; i < entries.length; i++) {
       const [name, child] = entries[i]!;
       const nameBytes = new TextEncoder().encode(name);
-      const entrySize = 24 + nameBytes.length; // 24-byte header + name
+      const entrySize = 24 + nameBytes.length;
+      const remaining = bufLen - bufOff;
 
-      if (bufOff + entrySize > bufLen) {
-        // Buffer full — caller should call again with updated cookie.
+      if (remaining === 0) break;
+
+      if (entrySize > remaining) {
+        // Partial dirent header — signals more entries available (nbufused = bufLen).
+        // d_next = i so consumer re-fetches from this entry on the next call.
+        const base = bufPtr + bufOff;
+        const headerBytes = Math.min(24, remaining);
+        if (headerBytes >= 8) view.setBigUint64(base, BigInt(i), true);
+        if (headerBytes >= 16) view.setBigUint64(base + 8, BigInt(i + 1), true);
+        if (headerBytes >= 20) view.setUint32(base + 16, nameBytes.length, true);
+        if (headerBytes >= 21) view.setUint8(base + 20, child.kind === "dir" ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
+        if (headerBytes >= 22) view.setUint8(base + 21, 0);
+        if (headerBytes >= 23) view.setUint8(base + 22, 0);
+        if (headerBytes >= 24) view.setUint8(base + 23, 0);
+        bufOff = bufLen;
         break;
       }
 
@@ -1306,8 +1339,6 @@ export function buildTauriFsImports(
       return ERRNO_INVAL;
     }
 
-    console.log(`[wasi-fs-tauri] path_create_directory: dirfd=${dirfd} relPath="${relPath}" absPath="${absPath}" isTauri=${isTauriPath(absPath)} hasInvoke=${!!invokeFn}`);
-
     if (isMemfsPath(absPath)) {
       const existing = ps.fdTable.memfsRoot.resolve(absPath);
       if (existing !== undefined) return ERRNO_EXIST;
@@ -1323,7 +1354,6 @@ export function buildTauriFsImports(
       if (!invokeFn) return ERRNO_NOTSUP;
       try {
         await invokeFn("fs_mkdir", { path: toTauriPath(absPath) });
-        console.log(`[wasi-fs-tauri] path_create_directory: fs_mkdir("${absPath}") succeeded`);
         return ERRNO_SUCCESS;
       } catch (err) {
         console.warn(`[wasi-fs-tauri] path_create_directory tauri-path ${absPath}: ${String(err)}`);
