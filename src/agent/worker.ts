@@ -81,6 +81,10 @@ import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
+import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
+import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
+import { OpfsDriver } from "./fs-drivers/opfs";
+import { MemFsDriver } from "./fs-drivers/memfs";
 import {
   PATH_MODELS_JSON,
   PATH_SETTINGS_GLOBAL,
@@ -95,9 +99,6 @@ import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
 import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types";
-import { loadMountSnapshot } from "./mount/snapshot";
-import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
-import { MemFsDriver } from "./fs-drivers/memfs";
 
 // llm_set_active_provider must run on the main thread; worker has no Tauri IPC.
 // The main App component invokes it on startup.
@@ -179,13 +180,24 @@ async function init(): Promise<void> {
   // Locks serialize against a concurrent service-worker boot.
   await runOpfsMigrationWithLock();
 
-  // Load mount snapshot before any JS driver dispatch is needed.
-  // Must happen before initOPFSStub() per AGENTS.md boot ordering.
+  // Fetch the mount snapshot from Rust and build the JS driver registry.
+  // This must happen BEFORE any sync filesystem call (initOPFSStub,
+  // primeSyncHandle, writeFileSync, etc.) because the layer-1 dispatcher in
+  // src/stubs/node-fs.ts consults the snapshot and routes to the registered
+  // driver.  The migration above does NOT need the snapshot (it uses the OPFS
+  // DOM API directly).  Everything after this point may rely on the dispatcher.
   await loadMountSnapshot();
-
-  // Build the JS driver registry for WASI dispatch (layer 3).
-  // Layer-3V1 policy allows only js:memfs (OPFS is excluded from WASI).
+  const mountSnapshot = getMountSnapshot();
+  const opfsMountEntry = mountSnapshot.entries.find(
+    (e) => e.driver_kind === "js" && e.js_driver_id === "opfs",
+  );
+  if (!opfsMountEntry) {
+    throw new Error(
+      "mount snapshot missing js:opfs entry — Plan B requires /home/user/.pi mount registered in Rust setup",
+    );
+  }
   const jsDrivers = new JsDriverRegistry();
+  jsDrivers.registerSync("opfs", new OpfsDriver(opfsMountEntry.prefix));
   const memfsDriver = new MemFsDriver();
   memfsDriverInstance = memfsDriver;
   jsDrivers.registerAsync("memfs", memfsDriver);

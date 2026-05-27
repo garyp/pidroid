@@ -187,6 +187,22 @@ export const tauriMockInitScript = `
       case "approval_grant":
       case "approval_revoke":
         return null;
+      case "list_mounts":
+        return {
+          version: 1,
+          entries: [
+            { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false } },
+            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true } },
+            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true } },
+            { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true } },
+          ],
+          child_mounts: {
+            "/": [["assets", "bundled_resources"], ["home", "js"], ["tmp", "js"]],
+            "/assets": [["pi-coding-agent", "bundled_resources"]],
+            "/home": [["user", "js"]],
+            "/home/user": [[".pi", "js"]],
+          },
+        };
       case "platform_info":
         return { platform: "test", os: "browser", arch: "x64" };
       case "get_current_deep_link":

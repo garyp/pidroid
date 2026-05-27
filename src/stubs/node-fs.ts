@@ -1,273 +1,126 @@
-// OPFS-backed node:fs stub.
+// Layer-1 sync filesystem dispatcher.
 //
-// Sync methods (readFileSync, writeFileSync, appendFileSync, existsSync,
-// mkdirSync, readdirSync, statSync, unlinkSync, rmSync, realpathSync) are
-// wired to OPFS via a synchronous handle pool and an in-memory shadow tree.
+// Pi-coding-agent and its extensions call these sync APIs (via the Vite alias
+// for `node:fs`/`fs`).  Each call consults the mount snapshot, applies the
+// layer-1 dispatch policy (allows `js:opfs` only in v1), and delegates to the
+// registered sync driver — currently `OpfsDriver`.
 //
-// The shadow tree tracks directory hierarchy and file sizes for the sync
-// existence / listing / stat queries that cannot be answered via an async
-// OPFS traversal.
+// Plan B Task 3.2 inverted the previous relationship: this module used to be
+// the source of truth for OPFS-backed sync I/O, with `OpfsDriver` wrapping
+// it.  Now `OpfsDriver` owns the I/O logic + state, and this module is a
+// thin dispatcher.  The deferred-write buffer, shadow tree, populateShadow,
+// and `initOPFSStub` live in `src/agent/fs-drivers/opfs-state.ts`.  The
+// sync-handle pool lives in `src/agent/opfs-fs-root.ts`.
 //
-// Contract for callers:
-//   1. Call `await initOPFSStub()` once at worker startup.  This walks OPFS
-//      and populates the shadow tree plus pre-opens sync handles for every
-//      existing file.
-//   2. Before SessionManager first touches a NEW file, call
-//      `await primeSyncHandle(pathParts(path))` so the handle is in the pool.
-//   3. Thereafter all sync I/O will find the handle and succeed.
-//
-// Methods NOT backed by OPFS (keep throwing): lstatSync, copyFileSync,
-// accessSync, createWriteStream, createReadStream, readFile, writeFile,
-// mkdir, stat, lstat, access, readdir, rm (async), chmodSync, renameSync,
-// open, watch, promises.*.
+// Backward-compatibility re-exports:
+//   * `initOPFSStub`, `primeSyncHandle`, `drainWriteBuffer` come from
+//     `opfs-state.ts` (the boot helpers operate on the global OPFS state
+//     and are not dispatcher-routed).
+//   * `StatResult` is re-exported from `opfs.ts` for `node-fs-promises.ts`.
 
 import { Buffer } from "buffer";
-import {
-  getCachedSyncHandle,
-  evictHandle,
-  evictHandlesUnder,
-  getOPFSRoot,
-  resolveDir,
-  primeSyncHandle as _primeSyncHandle,
-} from "../agent/opfs-fs-root";
+import { matchMount } from "../agent/mount/path";
+import { getMountSnapshot } from "../agent/mount/snapshot";
+import { getJsDriverRegistry } from "../agent/mount/js-driver-registry";
+import { LayerDispatchPolicy } from "../agent/mount/layer-policy";
+import { OpfsDriver, type StatResult } from "../agent/fs-drivers/opfs";
 
-// Re-export primeSyncHandle so callers can import it directly from this module.
+// Layer-1 v1 policy: only js:opfs is allowed.  Anything else (sandbox,
+// bundled_resources, js:memfs, etc.) is denied here — callers should use the
+// agent's read tool (layer 2) or WASI (layer 3) for those mounts.
+const LAYER1_POLICY = LayerDispatchPolicy.fromList("opfs-stub", ["js:opfs"]);
+
+// Re-export the boot helpers from their new home.  These are NOT
+// dispatcher-routed — they operate on the global OPFS state and are called
+// once at worker boot to populate the shadow tree and prime sync handles.
+export { initOPFSStub, drainWriteBuffer } from "../agent/fs-drivers/opfs-state";
 export { primeSyncHandle } from "../agent/opfs-fs-root";
 
-// ---------------------------------------------------------------------------
-// Deferred write buffer
-//
-// When writeFileSync / appendFileSync is called for a path that has not yet
-// been primed (i.e. no sync handle exists in the pool), we cannot open the
-// handle synchronously.  Rather than throwing, we buffer the write so the
-// upstream code (e.g. SessionManager._rewriteFile during clone/fork) doesn't
-// crash.  Callers that create new session files must call
-// `await drainWriteBuffer()` after any async operation that may have produced
-// a buffered write, before attempting further sync I/O on those paths.
-// ---------------------------------------------------------------------------
-
-type DeferredWrite =
-  | { mode: "write"; key: string; parts: string[]; data: Uint8Array }
-  | { mode: "append"; key: string; parts: string[]; data: Uint8Array };
-
-// Stored on globalThis so all Vite-bundled copies of this module share one
-// buffer (same design as the shadow tree and handle pool).
-const _DEFERRED_KEY = "__pidroid_opfs_deferred_writes__";
-type GlobalWithDeferred = typeof globalThis & { [_DEFERRED_KEY]?: DeferredWrite[] };
-if (!(globalThis as GlobalWithDeferred)[_DEFERRED_KEY]) {
-  (globalThis as GlobalWithDeferred)[_DEFERRED_KEY] = [];
-}
-const deferredWrites = (globalThis as GlobalWithDeferred)[_DEFERRED_KEY] as DeferredWrite[];
-
-/**
- * Flush any buffered writes that were deferred because their OPFS sync handle
- * was not yet primed.  For each deferred path, primes the handle first, then
- * replays the buffered writes in order.
- *
- * Must be awaited after any code path (fork/clone) that can create new OPFS
- * files synchronously before the handle is in the pool.
- *
- * IMPORTANT: entries are only removed from deferredWrites AFTER they have been
- * successfully replayed.  If primeSyncHandle or a write throws mid-loop (e.g.
- * OPFS quota exhausted), the remaining buffered writes are preserved so the
- * caller can observe a loud failure with recoverable state rather than silent
- * data loss.  Any error encountered is re-thrown immediately.
- *
- * TODO: the cleaner long-term fix is to pre-prime the OPFS handle for the new
- * session path BEFORE calling runtime.fork() in pi-rpc-server.ts, which would
- * eliminate the need for this buffer entirely.  Track as a follow-up issue.
- */
-export async function drainWriteBuffer(): Promise<void> {
-  if (deferredWrites.length === 0) return;
-
-  // Group pending ops by key, preserving order within each key.
-  // We snapshot the keys in the order they first appear so we process paths
-  // in arrival order.
-  const keyOrder: string[] = [];
-  const grouped = new Map<string, DeferredWrite[]>();
-  for (const op of deferredWrites) {
-    let ops = grouped.get(op.key);
-    if (!ops) { ops = []; grouped.set(op.key, ops); keyOrder.push(op.key); }
-    ops.push(op);
-  }
-
-  // Process one path at a time.  Only remove entries for a path after all of
-  // its ops have been replayed successfully — this preserves partial progress
-  // when a failure occurs mid-loop.
-  for (const key of keyOrder) {
-    const ops = grouped.get(key)!;
-    const firstOp = ops[0]!;
-    // Prime the OPFS handle (creates the file if missing).
-    // If this throws, the entries for this path (and all subsequent paths)
-    // remain in deferredWrites and the error propagates to the caller.
-    await _primeSyncHandle(firstOp.parts);
-    const handle = getCachedSyncHandle(firstOp.parts)!;
-    // Replay the writes in order.
-    for (const op of ops) {
-      if (op.mode === "write") {
-        handle.truncate(0);
-        handle.write(op.data, { at: 0 });
-        handle.flush();
-        shadowSetFile(firstOp.parts, op.data.byteLength);
-      } else {
-        const offset = handle.getSize();
-        handle.write(op.data, { at: offset });
-        handle.flush();
-        shadowSetFile(firstOp.parts, offset + op.data.byteLength);
-      }
-    }
-    // All ops for this path succeeded — remove them from the live buffer.
-    const start = deferredWrites.findIndex((op) => op.key === key);
-    if (start !== -1) {
-      deferredWrites.splice(start, ops.length);
-    }
-  }
-}
+// Re-export the legacy StatResult shape so callers (node-fs-promises.ts) can
+// still import the type from "node:fs"-equivalent paths.
+export type { StatResult } from "../agent/fs-drivers/opfs";
 
 // ---------------------------------------------------------------------------
-// Path translation
+// Dispatcher
 // ---------------------------------------------------------------------------
 
-function pathParts(p: string): string[] {
-  let s = p;
-  if (s.startsWith("/")) s = s.slice(1);
-  return s.split("/").filter((part) => part.length > 0);
+interface Dispatched {
+  driver: OpfsDriver;
+  rel: string;
 }
 
-// ---------------------------------------------------------------------------
-// Shadow tree
-// ---------------------------------------------------------------------------
-
-// TODO: prune shadow entries for closed sessions during the worker's idle
-// sweep. Today, every historical JSONL stays in RAM forever.
-type ShadowEntry =
-  | { kind: "file"; size: number; mtimeMs: number }
-  | { kind: "dir"; children: Map<string, ShadowEntry>; mtimeMs: number };
-
-// Store the shadow root on globalThis so that all module instances (the live
-// source file AND any Vite-pre-bundled copies inlined into vendor chunks) share
-// the same tree.  Without this, Vite's dep-optimisation bundles our stubs into
-// @earendil-works_pi-coding-agent and creates a second shadowRoot that never
-// receives the mkdirSync / appendFileSync calls made by SessionManager, making
-// SessionManager.list() always return [].
-const _SHADOW_ROOT_KEY = "__pidroid_opfs_shadow_root__";
-type GlobalWithShadow = typeof globalThis & { [_SHADOW_ROOT_KEY]?: ShadowEntry };
-if (!(globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY]) {
-  (globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY] = {
-    kind: "dir",
-    children: new Map(),
-    mtimeMs: Date.now(),
-  };
-}
-const shadowRoot = (globalThis as GlobalWithShadow)[_SHADOW_ROOT_KEY] as ShadowEntry & {
-  kind: "dir";
-  children: Map<string, ShadowEntry>;
-};
-
-function shadowLookup(parts: string[]): ShadowEntry | undefined {
-  let node: ShadowEntry = shadowRoot;
-  for (const part of parts) {
-    if (node.kind !== "dir") return undefined;
-    const next = node.children.get(part);
-    if (next === undefined) return undefined;
-    node = next;
-  }
-  return node;
-}
-
-function shadowEnsureDir(parts: string[]): ShadowEntry & { kind: "dir" } {
-  let node = shadowRoot as ShadowEntry & { kind: "dir" };
-  for (const part of parts) {
-    let next = node.children.get(part);
-    if (!next || next.kind !== "dir") {
-      next = { kind: "dir", children: new Map(), mtimeMs: Date.now() };
-      node.children.set(part, next);
-    }
-    node = next as ShadowEntry & { kind: "dir" };
-  }
-  return node;
-}
-
-function shadowSetFile(parts: string[], size: number, mtimeMs: number = Date.now()): void {
-  if (parts.length === 0) throw new Error("shadowSetFile: empty parts");
-  const dir = shadowEnsureDir(parts.slice(0, -1));
-  dir.children.set(parts[parts.length - 1]!, { kind: "file", size, mtimeMs });
-  dir.mtimeMs = mtimeMs;
-}
-
-function shadowRemove(parts: string[]): void {
-  if (parts.length === 0) return;
-  const dir = shadowLookup(parts.slice(0, -1));
-  if (!dir || dir.kind !== "dir") return;
-  dir.children.delete(parts[parts.length - 1]!);
-}
-
-// ---------------------------------------------------------------------------
-// OPFS bootstrap
-// ---------------------------------------------------------------------------
-
-// TODO: parallelize handle priming with Promise.all in chunks of 16–32 once
-// we have realistic session counts to benchmark against. Today's serial scan
-// could be slow at scale.
-async function populateShadow(
-  dir: FileSystemDirectoryHandle,
-  parts: string[]
-): Promise<void> {
-  // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but
-  // some TS lib versions don't expose `entries()` — use the protocol directly.
-  for await (const [name, handle] of dir as unknown as AsyncIterable<
-    [string, FileSystemHandle]
-  >) {
-    const childParts = [...parts, name];
-    if (handle.kind === "file") {
-      const file = await (handle as FileSystemFileHandle).getFile();
-      shadowSetFile(childParts, file.size, file.lastModified);
-      // Pre-open a sync handle so subsequent sync I/O finds it cached.
-      await _primeSyncHandle(childParts);
-    } else {
-      shadowEnsureDir(childParts);
-      await populateShadow(handle as FileSystemDirectoryHandle, childParts);
-    }
-  }
+// Pre-init fallback driver: used during module evaluation (before init() has
+// run and loaded the mount snapshot) when pi-coding-agent's config.js calls
+// readFileSync at module load time.  A root-prefix OpfsDriver stores all paths
+// as absolute OPFS path-parts, matching the pre-Plan-B behavior.  It is lazily
+// created on first pre-init call so there is no cost when init() runs first.
+let _preInitDriver: OpfsDriver | null = null;
+function getPreInitDriver(): OpfsDriver {
+  if (!_preInitDriver) _preInitDriver = new OpfsDriver("/");
+  return _preInitDriver;
 }
 
 /**
- * Async bootstrap — call once at worker startup before constructing
- * AgentSessionRuntime / SessionManager.
+ * Resolve `path` to the (driver, rel) tuple it should be served by, applying
+ * the layer-1 policy.  Throws a clear error when the mount is allowed but
+ * cannot be served by layer 1 (no sync driver), or when the policy rejects.
  *
- * Walks the OPFS root, populates the in-memory shadow tree, and pre-opens
- * sync handles for every existing file.  Safe to call in Node/vitest (no-op).
+ * Falls back to a root-prefix OpfsDriver when the mount snapshot or driver
+ * registry is not yet loaded (i.e. during module evaluation before init()).
  */
-export async function initOPFSStub(): Promise<void> {
-  if (
-    typeof navigator === "undefined" ||
-    typeof (navigator.storage as StorageManager | undefined)?.getDirectory !== "function"
-  ) {
-    // Running in Node / vitest — nothing to do.
-    return;
-  }
+function dispatch(path: string): Dispatched {
+  let snapshot;
   try {
-    const root = await getOPFSRoot();
-    await populateShadow(root, []);
-  } catch (e) {
-    console.error("[opfs-stub] initOPFSStub failed:", e);
-    throw e;
+    snapshot = getMountSnapshot();
+  } catch {
+    // Snapshot not yet loaded — module evaluation phase. Route to the
+    // pre-init driver which behaves like the legacy monolithic node-fs.ts.
+    return { driver: getPreInitDriver(), rel: path.startsWith("/") ? path.slice(1) : path };
+  }
+  const { entry, rel } = matchMount(path, snapshot);
+  const kind = entry.driver_kind === "js" ? `js:${entry.js_driver_id}` : entry.driver_kind;
+  if (!LAYER1_POLICY.allows(kind)) {
+    throw new Error(
+      `path under mount '${entry.prefix}' (kind ${kind}) is not accessible from sync layer 1 — use the read tool to access this path`,
+    );
+  }
+  if (entry.driver_kind !== "js" || !entry.js_driver_id) {
+    throw new Error(
+      `path under mount '${entry.prefix}' (kind ${kind}) cannot be served by sync layer 1: no sync interface available`,
+    );
+  }
+  const sync = getJsDriverRegistry().getSync(entry.js_driver_id);
+  if (!sync) {
+    throw new Error(
+      `path under mount '${entry.prefix}' (kind ${kind}): no sync driver registered for ${entry.js_driver_id}`,
+    );
+  }
+  // The policy gate above limits us to "js:opfs", so the registered sync
+  // driver MUST be an OpfsDriver instance.  Cast accordingly — we want
+  // typed access to the OPFS-specific extras (appendFileSync, rmSync,
+  // realpathSyncOf, openSync/readSync/closeSync) plus the *Raw variants that
+  // accept Node-style options.
+  return { driver: sync as OpfsDriver, rel };
+}
+
+/**
+ * Look up the OpfsDriver by id, without path dispatch.  Used by the
+ * fd-based readSync/closeSync APIs which carry their path in the fd table
+ * inside the driver.  Falls back to the pre-init driver when the registry
+ * is not yet initialized.
+ */
+function getOpfsDriver(): OpfsDriver {
+  try {
+    const sync = getJsDriverRegistry().getSync("opfs");
+    if (!sync) throw new Error("OpfsDriver not registered (expected js_driver_id='opfs')");
+    return sync as OpfsDriver;
+  } catch {
+    return getPreInitDriver();
   }
 }
 
 // ---------------------------------------------------------------------------
-// Helpers used by notAvailable
-// ---------------------------------------------------------------------------
-
-const notAvailable = (name: string): ((...args: unknown[]) => never) =>
-  (..._args: unknown[]): never => {
-    throw new Error(
-      `node:fs.${name} is not available — I/O must go through Operations interfaces`
-    );
-  };
-
-// ---------------------------------------------------------------------------
-// OPFS-backed sync methods
+// Public sync API
 // ---------------------------------------------------------------------------
 
 type ReadFileOptions =
@@ -276,307 +129,139 @@ type ReadFileOptions =
   | null
   | undefined;
 
-function enoent(syscall: string, path: string): NodeJS.ErrnoException {
-  // Mimic Node's fs.readFileSync ENOENT shape so transitive deps that wrap
-  // readFileSync in try/catch (looking for fs error codes) fall through.
-  const err = new Error(
-    `ENOENT: no such file or directory, ${syscall} '${path}'`,
-  ) as NodeJS.ErrnoException;
-  err.code = "ENOENT";
-  err.errno = -2;
-  err.syscall = syscall;
-  err.path = path;
-  return err;
-}
-
-// Synthetic responses for paths we don't model. pi-coding-agent's config.js
-// has a TOP-LEVEL (no try/catch) `readFileSync(getPackageJsonPath(), "utf-8")`
-// at module load time, so any path ending in /package.json must return
-// SOMETHING parseable or the whole worker fails to boot.
-const SYNTHETIC_PACKAGE_JSON = JSON.stringify({
-  name: "@earendil-works/pi-coding-agent",
-  version: "0.74.0",
-  piConfig: { name: "pi", configDir: ".pi" },
-});
-
-export function readFileSync(
-  path: string,
-  options?: ReadFileOptions
-): Buffer | string {
-  const parts = pathParts(path);
-  const handle = getCachedSyncHandle(parts);
-  const encoding =
-    typeof options === "string" ? options : (options as { encoding?: string } | null | undefined)?.encoding;
-  if (!handle) {
-    // If the path isn't even in our shadow tree, the caller is reading
-    // something we don't model (e.g. a transitive dep peeking at its own
-    // package.json). Return a synthetic package.json or surface as ENOENT.
-    if (shadowLookup(parts) === undefined) {
-      if (path.endsWith("/package.json") || path === "package.json") {
-        return encoding
-          ? SYNTHETIC_PACKAGE_JSON
-          : Buffer.from(SYNTHETIC_PACKAGE_JSON, "utf-8");
-      }
-      throw enoent("open", path);
-    }
-    // Check if this path has buffered (deferred) writes — if so, reconstruct
-    // the current content from the buffer so reads immediately after a
-    // buffered write work correctly (e.g. SessionManager.open after fork).
-    const key = parts.join("/");
-    const ops = deferredWrites.filter((op) => op.key === key);
-    if (ops.length > 0) {
-      let content = new Uint8Array(0);
-      for (const op of ops) {
-        if (op.mode === "write") {
-          content = op.data as Uint8Array<ArrayBuffer>;
-        } else {
-          const merged = new Uint8Array(content.byteLength + op.data.byteLength);
-          merged.set(content, 0);
-          merged.set(op.data, content.byteLength);
-          content = merged;
-        }
-      }
-      return encoding
-        ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(content)
-        : Buffer.from(content);
-    }
-    throw new Error(
-      `readFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`
-    );
-  }
-  const size = handle.getSize();
-  const buf = new Uint8Array(size);
-  handle.read(buf, { at: 0 });
-  return encoding
-    ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(buf)
-    : Buffer.from(buf);
-}
-
 type WriteFileOptions =
   | string
   | { encoding?: string; flag?: string; mode?: number }
   | null
   | undefined;
 
+const CTX = {};
+
+export function readFileSync(path: string, options?: ReadFileOptions): Buffer | string {
+  const { driver, rel } = dispatch(path);
+  return driver.readFileSyncRaw(rel, options);
+}
+
 export function writeFileSync(
   path: string,
   data: string | Uint8Array,
-  _options?: WriteFileOptions
+  _options?: WriteFileOptions,
 ): void {
-  const parts = pathParts(path);
-  const handle = getCachedSyncHandle(parts);
-  const buf =
-    typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
-  if (!handle) {
-    // Sync handle not yet primed (e.g. a newly-forked session file). Buffer
-    // the write and it will be flushed by the next drainWriteBuffer() call.
-    const key = parts.join("/");
-    // A full write supersedes any previous deferred ops for this path.
-    // Remove prior ops for this key and push the new write.
-    const start = deferredWrites.findIndex((op) => op.key === key);
-    if (start !== -1) {
-      let end = start;
-      while (end < deferredWrites.length && deferredWrites[end]!.key === key) end++;
-      deferredWrites.splice(start, end - start);
-    }
-    deferredWrites.push({ mode: "write", key, parts, data: buf });
-    // Update the shadow tree so subsequent existsSync / statSync etc. see the
-    // file immediately even before the handle is primed.
-    shadowSetFile(parts, buf.byteLength);
-    return;
-  }
-  handle.truncate(0);
-  const written = handle.write(buf, { at: 0 });
-  if (written !== buf.byteLength) {
-    throw new Error(`writeFileSync: short write for "${path}" (${written}/${buf.byteLength} bytes)`);
-  }
-  handle.flush();
-  shadowSetFile(parts, buf.byteLength);
+  const { driver, rel } = dispatch(path);
+  driver.writeFileSyncRaw(rel, data);
 }
 
 export function appendFileSync(
   path: string,
   data: string | Uint8Array,
-  _options?: WriteFileOptions
+  _options?: WriteFileOptions,
 ): void {
-  const parts = pathParts(path);
-  const handle = getCachedSyncHandle(parts);
-  const buf =
-    typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
-  if (!handle) {
-    // Sync handle not yet primed. Buffer the append so it can be replayed
-    // by drainWriteBuffer() after the handle is primed asynchronously.
-    const key = parts.join("/");
-    deferredWrites.push({ mode: "append", key, parts, data: buf });
-    // Update shadow size: sum existing shadow size + new bytes.
-    const existing = shadowLookup(parts);
-    const existingSize = existing?.kind === "file" ? existing.size : 0;
-    shadowSetFile(parts, existingSize + buf.byteLength);
-    return;
+  const { driver, rel } = dispatch(path);
+  driver.appendFileSync(rel, data);
+}
+
+/**
+ * Return true when `path` is a virtual parent directory in the mount namespace
+ * — i.e. a path that has child mounts listed in the snapshot's `child_mounts`
+ * map but is not itself served by a layer-1 driver (e.g. "/" and "/home" sit
+ * above the js:opfs mount but belong to the sandbox driver which layer-1
+ * cannot serve).  These paths conceptually exist as directories even though
+ * no sync driver can stat them.
+ *
+ * Called as a fallback inside existsSync / statSync so that pi-coding-agent's
+ * cwd-existence check ("does VIRTUAL_CWD '/' exist?") doesn't spuriously fail
+ * and throw MissingSessionCwdError on Android where the snapshot is fully
+ * loaded before createAgentSessionRuntime runs.
+ */
+function isVirtualMountParent(path: string): boolean {
+  try {
+    const snapshot = getMountSnapshot();
+    const normalized = path === "/" ? "/" : path.replace(/\/+$/, "");
+    return Object.prototype.hasOwnProperty.call(snapshot.child_mounts, normalized);
+  } catch {
+    return false;
   }
-  const offset = handle.getSize();
-  const written = handle.write(buf, { at: offset });
-  if (written !== buf.byteLength) {
-    throw new Error(`appendFileSync: short write for "${path}" (${written}/${buf.byteLength} bytes)`);
-  }
-  handle.flush();
-  shadowSetFile(parts, offset + written);  // use actual written count
 }
 
 export function existsSync(path: string): boolean {
-  return shadowLookup(pathParts(path)) !== undefined;
+  // Match the legacy contract: existsSync NEVER throws.  Any dispatch error
+  // (unmatched mount, policy denial, missing registry) reads as "does not
+  // exist" so callers using existsSync as a guard before another sync call
+  // continue to behave the same.
+  try {
+    const { driver, rel } = dispatch(path);
+    return driver.existsSync(rel, CTX);
+  } catch {
+    // Path may be a virtual parent directory (e.g. "/" or "/home") that exists
+    // in the mount namespace but is not serviced by a layer-1 driver.
+    return isVirtualMountParent(path);
+  }
 }
 
 export function mkdirSync(
   path: string,
-  options?: { recursive?: boolean; mode?: number } | number
+  options?: { recursive?: boolean; mode?: number } | number,
 ): void {
-  const parts = pathParts(path);
-  if (parts.length === 0) return; // Root always exists.
-
-  const recursive =
-    typeof options === "object" && options !== null ? (options.recursive ?? false) : false;
-
-  const existing = shadowLookup(parts);
-  if (existing) {
-    if (existing.kind === "dir" && recursive) return; // idempotent in recursive mode
-    if (!recursive) throw new Error(`EEXIST: file already exists, mkdir '${path}'`);
-    // existing.kind === "file" with recursive=true is an error in Node too
-    throw new Error(`EEXIST: file already exists, mkdir '${path}'`);
-  }
-
-  if (!recursive) {
-    // Parent must exist in shadow
-    const parent = shadowLookup(parts.slice(0, -1));
-    if (!parent || parent.kind !== "dir") {
-      throw new Error(`ENOENT: no such file or directory, mkdir '${path}'`);
-    }
-  }
-
-  // Update shadow tree only — actual OPFS dir is created lazily on first
-  // file access (resolveFile uses getDirectoryHandle({create:true})).
-  shadowEnsureDir(parts);
+  const { driver, rel } = dispatch(path);
+  driver.mkdirSyncRaw(rel, options);
 }
 
 export function unlinkSync(path: string): void {
-  const parts = pathParts(path);
-  try {
-    evictHandle(parts.join("/"));
-  } catch {
-    // evictHandle throws in Node/vitest env (OPFS not available); shadow
-    // removal below still proceeds correctly.
-  }
-  shadowRemove(parts);
-  // TODO(phase-4a-task-9): replace fire-and-forget with a tracked pending-deletion
-  // set that the worker pruning sweep flushes. Today, a session re-creation with
-  // the same path between unlink and OPFS removeEntry would race.
-  void (async () => {
-    if (parts.length === 0) return;
-    try {
-      const dir = await resolveDir(parts.slice(0, -1));
-      await dir.removeEntry(parts[parts.length - 1]!);
-    } catch {
-      // Best-effort — ignore errors.
-    }
-  })();
+  const { driver, rel } = dispatch(path);
+  driver.unlinkSyncRaw(rel);
 }
 
 export function rmSync(
   path: string,
-  options?: { recursive?: boolean; force?: boolean }
+  options?: { recursive?: boolean; force?: boolean },
 ): void {
-  if (options?.recursive) {
-    const parts = pathParts(path);
-    // Evict any pooled sync handles for files inside this subtree before
-    // tearing down OPFS and shadow.
-    try { evictHandlesUnder(parts.join("/")); } catch {}
-    shadowRemove(parts);
-    void (async () => {
-      if (parts.length === 0) return;
-      try {
-        const dir = await resolveDir(parts.slice(0, -1));
-        await dir.removeEntry(parts[parts.length - 1]!, { recursive: true });
-      } catch {
-        // Best-effort — ignore errors.
-      }
-    })();
-  } else {
-    unlinkSync(path);
-  }
+  const { driver, rel } = dispatch(path);
+  driver.rmSync(rel, options);
 }
 
-export function readdirSync(
-  path: string,
-  _options?: unknown
-): string[] {
-  const node = shadowLookup(pathParts(path));
-  if (!node || node.kind !== "dir") {
-    throw new Error(`ENOENT: no such file or directory, scandir '${path}'`);
-  }
-  return Array.from(node.children.keys());
-}
-
-export interface StatResult {
-  size: number;
-  mtime: Date;
-  mtimeMs: number;
-  atime: Date;
-  ctime: Date;
-  birthtime: Date;
-  isFile(): boolean;
-  isDirectory(): boolean;
-  isSymbolicLink(): boolean;
-  isBlockDevice(): boolean;
-  isCharacterDevice(): boolean;
-  isFIFO(): boolean;
-  isSocket(): boolean;
+export function readdirSync(path: string, _options?: unknown): string[] {
+  const { driver, rel } = dispatch(path);
+  return driver.readdirSyncRaw(rel);
 }
 
 export function statSync(path: string): StatResult {
-  const node = shadowLookup(pathParts(path));
-  if (!node) throw new Error(`ENOENT: no such file or directory, stat '${path}'`);
-  const isFile = node.kind === "file";
-  const size = isFile ? (node as { size: number }).size : 0;
-  const mtime = new Date(node.mtimeMs);
-  return {
-    size,
-    mtime,
-    mtimeMs: node.mtimeMs,
-    atime: mtime,    // OPFS exposes nothing; reuse mtime
-    ctime: mtime,
-    birthtime: mtime,
-    isFile: () => isFile,
-    isDirectory: () => !isFile,
-    isSymbolicLink: () => false,
-    isBlockDevice: () => false,
-    isCharacterDevice: () => false,
-    isFIFO: () => false,
-    isSocket: () => false,
-  };
+  try {
+    const { driver, rel } = dispatch(path);
+    return driver.statSyncRaw(rel);
+  } catch (e) {
+    // Synthesise a directory stat for virtual mount parent paths (e.g. "/").
+    if (isVirtualMountParent(path)) {
+      const now = new Date();
+      return {
+        size: 0,
+        mtime: now, mtimeMs: now.getTime(),
+        atime: now, ctime: now, birthtime: now,
+        isFile: () => false, isDirectory: () => true,
+        isSymbolicLink: () => false, isBlockDevice: () => false,
+        isCharacterDevice: () => false, isFIFO: () => false, isSocket: () => false,
+      };
+    }
+    throw e;
+  }
 }
 
 function _realpathSyncFn(path: string): string {
   return path;
 }
-
 export const realpathSync = Object.assign(_realpathSyncFn, {
   native: (path: string): string => path,
 });
 
 // ---------------------------------------------------------------------------
-// openSync / readSync / closeSync — lightweight fd shim backed by OPFS
+// fd-based API (openSync / readSync / closeSync)
+//
+// openSync routes via dispatch (it takes a path).  readSync / closeSync take
+// an fd, not a path, so they go directly to the OpfsDriver instance.
 // ---------------------------------------------------------------------------
 
-// Simple fd table mapping integer fds to OPFS sync handles (read-only paths).
-type FdEntry = { parts: string[]; pos: number };
-const fdTable = new Map<number, FdEntry>();
-let nextFd = 100; // start above stdio fds
-
-export function openSync(path: string, _flags: string | number, _mode?: number): number {
-  const parts = pathParts(path);
-  const fd = nextFd++;
-  fdTable.set(fd, { parts, pos: 0 });
-  return fd;
+export function openSync(path: string, flags: string | number, mode?: number): number {
+  const { driver, rel } = dispatch(path);
+  return driver.openSync(rel, flags, mode);
 }
 
 export function readSync(
@@ -584,34 +269,25 @@ export function readSync(
   buffer: Uint8Array | Buffer,
   offset: number,
   length: number,
-  position: number | null
+  position: number | null,
 ): number {
-  const entry = fdTable.get(fd);
-  if (!entry) throw new Error(`readSync: invalid fd ${fd}`);
-  const handle = getCachedSyncHandle(entry.parts);
-  if (!handle) {
-    throw new Error(
-      `readSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`
-    );
-  }
-  const readAt = position !== null ? position : entry.pos;
-  const size = handle.getSize();
-  const actualLength = Math.min(length, Math.max(0, size - readAt));
-  if (actualLength <= 0) return 0;
-  const tmp = new Uint8Array(actualLength);
-  const bytesRead = handle.read(tmp, { at: readAt });
-  (buffer as Uint8Array).set(tmp.subarray(0, bytesRead), offset);
-  if (position === null) entry.pos = readAt + bytesRead;
-  return bytesRead;
+  return getOpfsDriver().readSync(fd, buffer as Uint8Array, offset, length, position);
 }
 
 export function closeSync(fd: number): void {
-  fdTable.delete(fd);
+  getOpfsDriver().closeSync(fd);
 }
 
 // ---------------------------------------------------------------------------
-// Methods NOT backed by OPFS — keep throwing
+// Methods NOT backed by OPFS — keep throwing.  Same set as the legacy stub.
 // ---------------------------------------------------------------------------
+
+const notAvailable = (name: string): ((...args: unknown[]) => never) =>
+  (..._args: unknown[]): never => {
+    throw new Error(
+      `node:fs.${name} is not available — I/O must go through Operations interfaces`,
+    );
+  };
 
 export const lstatSync = notAvailable("lstatSync");
 export const readlinkSync = notAvailable("readlinkSync");
@@ -639,7 +315,7 @@ export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
 
 export const promises = {
   /**
-   * Async readdir — wraps the sync shadow tree so SessionManager.list() and
+   * Async readdir — wraps the sync dispatcher so SessionManager.list() and
    * the prune sweep can enumerate session files without crashing.
    * Returns file/directory names (not full paths), matching Node.js semantics.
    */
@@ -662,6 +338,9 @@ export const promises = {
   access: notAvailable("promises.access"),
   rm: notAvailable("promises.rm"),
 };
+
+// Import for default export below.
+import { initOPFSStub as _initOPFSStub } from "../agent/fs-drivers/opfs-state";
 
 export default {
   readFileSync,
@@ -699,5 +378,5 @@ export default {
   unwatchFile,
   constants,
   promises,
-  initOPFSStub,
+  initOPFSStub: _initOPFSStub,
 };

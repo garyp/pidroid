@@ -15,6 +15,7 @@ export default mergeConfig(
     test: {
       environment: "node",
       include: ["tests/**/*.test.ts", "tests/**/*.test.tsx", "src/**/__tests__/**/*.test.ts"],
+      setupFiles: ["tests/setup-default-mount.ts"],
       globals: false,
       pool: "forks",
       poolOptions: {
