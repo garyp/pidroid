@@ -11,14 +11,11 @@
  *  2. Interactive checklists coexist correctly with read-only todo checklists
  *     in the same page session.
  *
- * Note on custom message replay: the Pi SDK does not include custom messages
- * (written by appendCustomMessageEntry / pi.sendMessage()) in the
- * currentSession.messages array that get_messages returns after a session is
- * loaded from JSONL.  Those entries live in the session branch (getBranch())
- * for extension-side reconstruction, but are not visible to fetchHistory().
- * As a result, checklist entries from Phase 1 do NOT re-appear in the UI
- * after reload — the test correctly reflects this by asserting toHaveCount(0)
- * after the reload.
+ * Note on custom message replay: the Pi SDK's buildSessionContext() includes
+ * custom_message entries (written by appendCustomMessageEntry / pi.sendMessage())
+ * in its returned messages array.  After a worker restart, get_messages calls
+ * buildSessionContext(), so custom messages reappear in the UI alongside standard
+ * messages — matching the Pi TUI's session-resume behaviour.
  *
  * Design note: after ANY agent turn (slash command or sentinel), the editor
  * stays disabled while the agent processes the LLM response. Extension slash
@@ -94,10 +91,9 @@ test("checklist reload journey: worker restart, extension reconstruction, coexis
   await page.reload();
   await waitForWorkerBoot(page);
 
-  // Custom messages (the 3 checklist entries from Phase 1) are NOT replayed by
-  // the Pi SDK after continueRecent() — they are absent from currentSession.messages.
-  // The UI starts empty after reload.
-  await expect(page.locator(".msg-checklist")).toHaveCount(0, { timeout: 8_000 });
+  // The 3 checklist entries from Phase 1 are replayed from OPFS via
+  // buildSessionContext() / messagesFromHistory on session_switched.
+  await expect(page.locator(".msg-checklist")).toHaveCount(3, { timeout: 8_000 });
 
   // Editor is enabled right away after a clean boot.
   await expect(editor).toBeEnabled({ timeout: 8_000 });
@@ -118,15 +114,15 @@ test("checklist reload journey: worker restart, extension reconstruction, coexis
   await editor.fill('[MOCK_TOOL_USE:todo:{"action":"add","text":"buy stamps"}]');
   await editor.press("Enter");
 
-  // The todo tool emits a read-only checklist: 1 total (Phase 1 entries are gone after reload).
-  await expect(page.locator(".msg-checklist")).toHaveCount(1, { timeout: 15_000 });
-  const todoEntry = page.locator(".msg-checklist").nth(0);
+  // The todo tool emits a read-only checklist: now 4 total (3 from Phase 1 + 1 todo).
+  await expect(page.locator(".msg-checklist")).toHaveCount(4, { timeout: 15_000 });
+  const todoEntry = page.locator(".msg-checklist").nth(3);
   await expect(todoEntry.locator('input[type="checkbox"]').first()).toBeDisabled();
 
   // Clicking the disabled checkbox must NOT generate a new entry.
   await todoEntry.locator('input[type="checkbox"]').first().click({ force: true });
   await page.waitForTimeout(500);
-  await expect(page.locator(".msg-checklist")).toHaveCount(1);
+  await expect(page.locator(".msg-checklist")).toHaveCount(4);
 
   // Verify the read-only entry has the expected text.
   await expect(todoEntry).toContainText("buy stamps");
