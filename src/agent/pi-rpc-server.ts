@@ -274,6 +274,20 @@ export function createPiRpcServer(
         display,
         details: details ?? null,
       });
+      // Force-persist the session file so that custom_message entries survive
+      // a worker restart even when no assistant message has been written yet.
+      // (SessionManager._persist skips writing until the first assistant message
+      // arrives; extension slash commands that call pi.sendMessage() without an
+      // LLM turn would otherwise be lost on reload.)
+      //
+      // After _rewriteFile we must set flushed=true so that the next
+      // _persist call (when the first assistant message arrives) takes the
+      // "append just the new entry" path rather than the "write all entries"
+      // path — which would duplicate entries already written by this rewrite.
+      if (typeof sm["_rewriteFile"] === "function") {
+        (sm["_rewriteFile"] as () => void).call(sm);
+        sm["flushed"] = true;
+      }
       return entryId;
     }
     (patched as { __pidroidPatchedMessage?: boolean }).__pidroidPatchedMessage = true;
@@ -729,7 +743,7 @@ export function createPiRpcServer(
         return ackResult(toWireSessionStats(currentSession, cwd));
 
       case "get_messages":
-        return ackResult(currentSession.messages);
+        return ackResult(currentSession.sessionManager.buildSessionContext().messages);
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
