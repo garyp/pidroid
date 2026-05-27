@@ -24,7 +24,7 @@ Hello $1, your second arg is $2
       async ({ parts, content }: { parts: string[]; content: string }) => {
         await window.__pidroidTest!.writeOPFS(parts, content);
       },
-      { parts: ["resources", "skills", "my-skill", "SKILL.md"], content: SKILL_MD },
+      { parts: ["home", "user", ".pi", "resources", "skills", "my-skill", "SKILL.md"], content: SKILL_MD },
     );
 
     // Reboot with the seeded skill.
