@@ -229,6 +229,12 @@ window.__pidroidTest = {
   invokeWrite: async (path: string, content: string): Promise<void> => {
     await invoke("fs_write_file", { path, content });
   },
+  // flushOPFS is replaced by App.tsx with a worker-routed version once
+  // PiRpcClient is ready. Before that it is a no-op: no worker has run, so
+  // there are no buffered writes to drain.
+  flushOPFS: async () => {
+    // No-op before worker is ready.
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

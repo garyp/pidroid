@@ -199,6 +199,8 @@ export function App() {
             // WebView's origin — the two are different on Android.
             window.__pidroidTest.writeOPFS = (parts, content) =>
               rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
+            window.__pidroidTest.flushOPFS = () =>
+              rpcClient._sendWorkerTestMessage({ op: "flushBuffer" });
             window.__pidroidTest.clearOPFS = () =>
               rpcClient._sendWorkerTestMessage({ op: "clearResources" });
             // Signal service mode so tests can verify the transport.

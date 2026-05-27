@@ -94,9 +94,20 @@ declare global {
       getCommands: () => Promise<{ name: string; description?: string; source: string }[]>;
       /**
        * Recursively remove every entry from the OPFS root so each test starts
-       * from a clean slate. Throws if any removal fails (fail fast).
+       * from a clean slate. Closes all open sync access handles first (to avoid
+       * removeEntry failures), then deletes all OPFS entries. Throws if any
+       * removal fails (fail fast).
        */
       clearOPFS: () => Promise<void>;
+      /**
+       * Flush the worker's deferred OPFS write buffer, ensuring any buffered
+       * writes are committed to OPFS files before the worker is killed (e.g.
+       * before page.reload()). No-op if the buffer is empty.
+       *
+       * Only meaningful after PiRpcClient is wired up in App.tsx; before that
+       * it is a no-op since no worker writes can have been buffered.
+       */
+      flushOPFS: () => Promise<void>;
       /**
        * Return internal performance timing markers recorded by main.tsx and App.tsx.
        * All times are performance.now() values (ms since page time origin).

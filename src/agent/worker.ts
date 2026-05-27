@@ -81,7 +81,7 @@ import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } fr
 import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
-import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
+import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
 import { OpfsDriver } from "./fs-drivers/opfs";
@@ -95,7 +95,7 @@ import {
 } from "../stubs/opfs-paths";
 import { runOpfsMigrationWithLock } from "../stubs/opfs-path-migration";
 import { writeSystemApprovals } from "./system-approvals";
-import { getOpfsSessionDirHandle } from "./opfs-fs-root";
+import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
@@ -1040,6 +1040,10 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               break;
             }
             case "clearResources": {
+              // Close all open sync handles before deleting — removeEntry throws
+              // if a file has an active FileSystemSyncAccessHandle held by this
+              // worker.
+              closeAllPooledHandles();
               const root = await navigator.storage.getDirectory();
               const names: string[] = [];
               for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
@@ -1051,6 +1055,10 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               reply();
               break;
             }
+            case "flushBuffer":
+              await drainWriteBuffer();
+              reply();
+              break;
             default:
               // TypeScript exhaustiveness: if a new op is added to WorkerTestRequest
               // without a case here, the compiler will error on this line.
