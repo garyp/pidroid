@@ -240,6 +240,38 @@ describe("pi-rpc-server: custom_message_appended", () => {
     expect(appended1).toHaveLength(1);
   });
 
+  it("force-persists by calling _rewriteFile and setting flushed=true when custom message is appended", async () => {
+    const { port1: serverPort } = createInMemoryChannel();
+
+    const rewriteFile = vi.fn();
+    const fakeSmWithRewrite = {
+      ...makeFakeSessionManager(),
+      _rewriteFile: rewriteFile,
+      flushed: false,
+      // Simulate the real Pi SDK class name so the "fail loudly" branch is
+      // taken for missing _rewriteFile on real instances, while the
+      // force-persist branch is taken here because _rewriteFile is present.
+      constructor: { name: "SessionManager" },
+    };
+
+    const session = makeFakeSession({ sessionManager: fakeSmWithRewrite });
+    const runtime = makeFakeRuntime(session);
+
+    createPiRpcServer({ port: serverPort, runtime });
+    await flushMicrotasks();
+
+    // Calling appendCustomMessageEntry should trigger the force-persist patch.
+    session.sessionManager.appendCustomMessageEntry(
+      "checklist",
+      "test content",
+      true,
+      { items: [] },
+    );
+
+    expect(rewriteFile).toHaveBeenCalledOnce();
+    expect(fakeSmWithRewrite.flushed).toBe(true);
+  });
+
   it("installs the interceptor on the new session after rebind", async () => {
     const { port1: serverPort, port2: clientPort } = createInMemoryChannel();
 

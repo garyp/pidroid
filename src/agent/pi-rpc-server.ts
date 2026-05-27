@@ -284,9 +284,15 @@ export function createPiRpcServer(
       // _persist call (when the first assistant message arrives) takes the
       // "append just the new entry" path rather than the "write all entries"
       // path — which would duplicate entries already written by this rewrite.
-      if (typeof sm["_rewriteFile"] === "function") {
-        (sm["_rewriteFile"] as () => void).call(sm);
+      const rewriteFileFn = sm["_rewriteFile"];
+      if (typeof rewriteFileFn === "function") {
+        (rewriteFileFn as () => void).call(sm);
         sm["flushed"] = true;
+      } else if (sm.constructor?.name === "SessionManager") {
+        throw new Error(
+          "[pi-rpc-server] SessionManager._rewriteFile not found — Pi SDK internals changed. " +
+          "Custom messages will not survive worker restarts. Update installCustomMessageEntryInterceptor.",
+        );
       }
       return entryId;
     }
