@@ -691,7 +691,7 @@ async function init(): Promise<void> {
   //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
   //   - pi.onCustomEntryAction(handler) — PiDroid extension point
   //   - ctx.sessionManager.getBranch() → SessionEntry[]
-  const SAMPLE_CHECKLIST_JS_PATH = "/resources/extensions/sample-checklist.js";
+  const SAMPLE_CHECKLIST_JS_PATH = extensionBundlePath("sample-checklist");
   const sampleChecklistJsBundle = [
     "// sample-checklist — interactive checklist demo extension.",
     "module.exports = function sampleChecklistFactory(pi) {",
@@ -752,7 +752,7 @@ async function init(): Promise<void> {
     "  });",
     "};",
   ].join("\n");
-  await primeSyncHandle(["resources", "extensions", "sample-checklist.js"]);
+  await primeSyncHandle(pathParts(extensionBundlePath("sample-checklist")));
   writeFileSync(SAMPLE_CHECKLIST_JS_PATH, sampleChecklistJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
