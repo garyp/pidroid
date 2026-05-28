@@ -47,6 +47,9 @@ function makeFakeSessionManager() {
   return {
     getLeafId: vi.fn().mockReturnValue("leaf-1"),
     getSessionDir: vi.fn().mockReturnValue("/sessions"),
+    // fileEntries is inspected by the hasAssistant guard in the force-persist
+    // block. Default to empty (no assistant message) so force-persist runs.
+    fileEntries: [] as Array<{ type: string; message?: { role?: string } }>,
     appendCustomEntry: vi.fn().mockImplementation((_customType: string, _data?: unknown) => {
       return `entry-${++entryIdCounter}`;
     }),
@@ -238,6 +241,42 @@ describe("pi-rpc-server: custom_message_appended", () => {
     // not a production scenario. The key guarantee is no double-emit on port1.
     const appended1 = events1.filter((e) => e.type === "custom_message_appended");
     expect(appended1).toHaveLength(1);
+    // port2 must receive zero custom_message_appended events — confirms the
+    // patch was not re-installed on the second server's port.
+    const appended2 = events2.filter((e) => e.type === "custom_message_appended");
+    expect(appended2).toHaveLength(0);
+  });
+
+  it("force-persists by calling _rewriteFile and setting flushed=true when custom message is appended", async () => {
+    const { port1: serverPort } = createInMemoryChannel();
+
+    const rewriteFile = vi.fn();
+    const fakeSmWithRewrite = {
+      ...makeFakeSessionManager(),
+      _rewriteFile: rewriteFile,
+      flushed: false,
+      // Simulate the real Pi SDK class name so the "fail loudly" branch is
+      // taken for missing _rewriteFile on real instances, while the
+      // force-persist branch is taken here because _rewriteFile is present.
+      constructor: { name: "SessionManager" },
+    };
+
+    const session = makeFakeSession({ sessionManager: fakeSmWithRewrite });
+    const runtime = makeFakeRuntime(session);
+
+    createPiRpcServer({ port: serverPort, runtime });
+    await flushMicrotasks();
+
+    // Calling appendCustomMessageEntry should trigger the force-persist patch.
+    session.sessionManager.appendCustomMessageEntry(
+      "checklist",
+      "test content",
+      true,
+      { items: [] },
+    );
+
+    expect(rewriteFile).toHaveBeenCalledOnce();
+    expect(fakeSmWithRewrite.flushed).toBe(true);
   });
 
   it("installs the interceptor on the new session after rebind", async () => {

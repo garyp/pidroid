@@ -8,14 +8,15 @@
 import { getMessageRenderer } from "../message-renderer-registry";
 
 interface CustomMessageProps {
+  entryId: string;
   type: string;
   data: unknown;
 }
 
-export function CustomMessage({ type, data }: CustomMessageProps) {
+export function CustomMessage({ entryId, type, data }: CustomMessageProps) {
   const renderer = getMessageRenderer(type);
   if (renderer) {
-    return <>{renderer(data)}</>;
+    return <>{renderer(data, entryId)}</>;
   }
   // Fallback: show a compact tag plus a pretty-printed JSON payload so that
   // extension authors can see the data without a registered renderer.

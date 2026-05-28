@@ -12,6 +12,8 @@ import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
+import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
+import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
 import { handleOAuthCallback } from "./oauth";
 import {
   createServicePort,
@@ -197,6 +199,8 @@ export function App() {
             // WebView's origin — the two are different on Android.
             window.__pidroidTest.writeOPFS = (parts, content) =>
               rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
+            window.__pidroidTest.flushOPFS = () =>
+              rpcClient._sendWorkerTestMessage({ op: "flushBuffer" });
             window.__pidroidTest.clearOPFS = () =>
               rpcClient._sendWorkerTestMessage({ op: "clearResources" });
             // Signal service mode so tests can verify the transport.
@@ -260,6 +264,7 @@ export function App() {
 
           clientRef.current = rpcClient;
           setClient(rpcClient);
+          setRpcClientForRenderers(rpcClient);
           console.log("[pidroid] attached to AgentService via Tauri-IPC transport (5d)");
           return;
         }
@@ -391,6 +396,7 @@ export function App() {
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);
+      setRpcClientForRenderers(rpcClient);
     })();
 
     return () => {
@@ -399,6 +405,7 @@ export function App() {
       // Dispose the service port listener if we're in service mode.
       servicePortRef.current?.dispose();
       servicePortRef.current = null;
+      setRpcClientForRenderers(null);
     };
   }, []);
 

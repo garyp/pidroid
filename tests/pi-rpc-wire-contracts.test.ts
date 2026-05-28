@@ -79,6 +79,9 @@ function makeFakeSessionManager() {
   return {
     getLeafId: vi.fn().mockReturnValue("leaf-1"),
     getSessionDir: vi.fn().mockReturnValue("/sessions"),
+    // fileEntries is inspected by the hasAssistant guard in the force-persist
+    // block. Default to empty (no assistant message) so force-persist runs.
+    fileEntries: [] as Array<{ type: string; message?: { role?: string } }>,
     appendCustomEntry: vi.fn().mockImplementation((_type: string, _data?: unknown) => {
       return `entry-${++entryIdCounter}`;
     }),
@@ -90,6 +93,7 @@ function makeFakeSessionManager() {
   } as unknown as {
     getLeafId: ReturnType<typeof vi.fn>;
     getSessionDir: ReturnType<typeof vi.fn>;
+    fileEntries: Array<{ type: string; message?: { role?: string } }>;
     appendCustomEntry: ReturnType<typeof vi.fn>;
     appendCustomMessageEntry: ReturnType<typeof vi.fn>;
   };

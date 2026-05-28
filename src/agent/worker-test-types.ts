@@ -22,7 +22,8 @@
 /** The op-specific part of a request (no envelope fields). */
 export type WorkerTestOp =
   | { op: "writeResource"; parts: string[]; content: string }
-  | { op: "clearResources" };
+  | { op: "clearResources" }
+  | { op: "flushBuffer" };
 
 // ---------------------------------------------------------------------------
 // Full wire envelopes

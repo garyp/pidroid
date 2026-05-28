@@ -46,6 +46,7 @@ type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
 import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
+import { wrapPiForExtension } from "./extension-host";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -116,8 +117,15 @@ export class OPFSResourceLoader implements ResourceLoader {
         if (!factory) {
           throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
         }
+        // Wrap the factory so that pi-coding-agent's runner calls into a
+        // PiDroid-augmented `pi` (adds onCustomEntryAction; auto-tags
+        // appendEntry payloads with __pidroidExt). Extension name is derived
+        // from the bundle filename without the .js extension.
+        const extensionName = entry.replace(/\.js$/, "");
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const ext = await (loadExtensionFromFactory as any)(factory, cwd, noopBus, runtime, extensionPath);
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi));
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
       } catch (err) {
         errors.push({ path: extensionPath, error: String(err) });

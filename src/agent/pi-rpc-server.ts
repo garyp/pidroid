@@ -10,6 +10,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
+import { dispatchCustomEntryAction } from "./extension-host";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
 import type { ToolPool } from "./tool-pool";
@@ -273,6 +274,31 @@ export function createPiRpcServer(
         display,
         details: details ?? null,
       });
+      // Only force-persist when no assistant message exists yet. When an assistant
+      // message is already present, _persist() handles the write correctly.
+      // When no assistant exists, _persist() skips writing entirely (hasAssistant
+      // guard), so we must write manually to ensure the entry survives a restart.
+      // TODO: Remove this workaround if pi-coding-agent exposes a public flush API.
+      // Note: the sequence "force-persist → second user msg → assistant _persist"
+      // (which would cause _persist to reset flushed=false and then append-all on
+      // top of already-written content) cannot occur in practice because the editor
+      // is disabled while the agent processes a turn. Documented here for future
+      // maintainers.
+      const hasAssistant = (sm["fileEntries"] as Array<{ type: string; message?: { role?: string } }>).some(
+        (e) => e.type === "message" && e.message?.role === "assistant",
+      );
+      if (!hasAssistant) {
+        const rewriteFileFn = sm["_rewriteFile"];
+        if (typeof rewriteFileFn === "function") {
+          (rewriteFileFn as () => void).call(sm);
+          sm["flushed"] = true;
+        } else if (sm.constructor?.name === "SessionManager") {
+          throw new Error(
+            "[pi-rpc-server] SessionManager._rewriteFile not found — Pi SDK internals changed. " +
+            "Custom messages will not survive worker restarts. Update installCustomMessageEntryInterceptor.",
+          );
+        }
+      }
       return entryId;
     }
     (patched as { __pidroidPatchedMessage?: boolean }).__pidroidPatchedMessage = true;
@@ -728,7 +754,7 @@ export function createPiRpcServer(
         return ackResult(toWireSessionStats(currentSession, cwd));
 
       case "get_messages":
-        return ackResult(currentSession.messages);
+        return ackResult(currentSession.sessionManager.buildSessionContext().messages);
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
@@ -1145,6 +1171,19 @@ export function createPiRpcServer(
         }
         const key = await options.authStorage.getApiKey(command.provider);
         return ackResult(key ?? null);
+      }
+
+      // ── Custom entry actions (fire-and-forget, no response sent) ──────────
+      case "custom_entry_action": {
+        // Fire-and-forget: dispatch to the registered extension handler and
+        // do not send a response. The client does not await.
+        dispatchCustomEntryAction(command.extensionName, {
+          subKey: command.handlerSubKey,
+          action: command.action,
+          payload: command.payload,
+          entryId: command.entryId,
+        });
+        break;
       }
 
     }

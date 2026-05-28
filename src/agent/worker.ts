@@ -46,6 +46,7 @@ import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoSource from "../extensions-default/todo.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import sessionShareSource from "../extensions-default/session-share.ts?raw";
+import sampleChecklistSource from "../extensions-default/sample-checklist.ts?raw";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -80,7 +81,7 @@ import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } fr
 import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
-import { initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
+import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
 import { OpfsDriver } from "./fs-drivers/opfs";
@@ -94,7 +95,7 @@ import {
 } from "../stubs/opfs-paths";
 import { runOpfsMigrationWithLock } from "../stubs/opfs-path-migration";
 import { writeSystemApprovals } from "./system-approvals";
-import { getOpfsSessionDirHandle } from "./opfs-fs-root";
+import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
@@ -238,6 +239,7 @@ async function init(): Promise<void> {
       { name: "todo", source: todoSource },
       { name: "web-fetch", source: webFetchSource },
       { name: "session-share", source: sessionShareSource },
+      { name: "sample-checklist", source: sampleChecklistSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -435,6 +437,20 @@ async function init(): Promise<void> {
     "module.exports = function todoFactory(pi) {",
     "  var todos = [];",
     "  var nextId = 1;",
+    "  function emitChecklist() {",
+    "    var content = todos.length > 0",
+    "      ? \"Todos:\\n\" + todos.map(function(t) { return \"[\" + (t.done ? \"x\" : \" \") + \"] #\" + t.id + \": \" + t.text; }).join(\"\\n\")",
+    "      : \"Todos: (empty)\";",
+    "    pi.sendMessage({",
+    "      customType: \"checklist\",",
+    "      content: content,",
+    "      display: true,",
+    "      details: {",
+    "        items: todos.map(function(t) { return { id: t.id, text: t.text, done: t.done }; }),",
+    "        title: \"Todos\",",
+    "      },",
+    "    });",
+    "  }",
     "  function reconstructState(ctx) {",
     "    todos = [];",
     "    nextId = 1;",
@@ -491,6 +507,7 @@ async function init(): Promise<void> {
     "        var newTodo = { id: nextId++, text: params.text, done: false };",
     "        todos.push(newTodo);",
     "        updateWidget(ctx);",
+    "        emitChecklist();",
     "        return {",
     "          content: [{ type: \"text\", text: \"Added todo #\" + newTodo.id + \": \" + newTodo.text }],",
     "          details: { action: \"add\", todos: todos.slice(), nextId: nextId },",
@@ -509,6 +526,7 @@ async function init(): Promise<void> {
     "        }",
     "        found.done = !found.done;",
     "        updateWidget(ctx);",
+    "        emitChecklist();",
     "        return {",
     "          content: [{ type: \"text\", text: \"Todo #\" + found.id + \" \" + (found.done ? \"completed\" : \"uncompleted\") }],",
     "          details: { action: \"toggle\", todos: todos.slice(), nextId: nextId },",
@@ -519,6 +537,7 @@ async function init(): Promise<void> {
     "        todos = [];",
     "        nextId = 1;",
     "        updateWidget(ctx);",
+    "        emitChecklist();",
     "        return {",
     "          content: [{ type: \"text\", text: \"Cleared \" + count + \" todos\" }],",
     "          details: { action: \"clear\", todos: [], nextId: 1 },",
@@ -659,6 +678,82 @@ async function init(): Promise<void> {
   ].join("\n");
   await primeSyncHandle(pathParts(extensionBundlePath("session-share")));
   writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
+
+  // Write the sample-checklist extension bundle to OPFS. Registers the `/checklist`
+  // command. Users run `/checklist milk, eggs, bread` to get a tappable checklist.
+  // Demonstrates the interactive custom-entry mechanism: onCustomEntryAction routes
+  // toggle actions by subKey, and session_start/session_tree reconstruct state from
+  // the last matching custom_entry snapshot for each subKey.
+  //
+  // API contract (verified against dist/core/extensions/types.d.ts):
+  //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - pi.sendMessage({ customType, content, display, details }) — CustomMessageEntry
+  //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
+  //   - pi.onCustomEntryAction(handler) — PiDroid extension point
+  //   - ctx.sessionManager.getBranch() → SessionEntry[]
+  const SAMPLE_CHECKLIST_JS_PATH = extensionBundlePath("sample-checklist");
+  const sampleChecklistJsBundle = [
+    "// sample-checklist — interactive checklist demo extension.",
+    "module.exports = function sampleChecklistFactory(pi) {",
+    "  var lists = new Map();",
+    "  function emit(subKey) {",
+    "    var items = lists.get(subKey);",
+    "    if (!items) return;",
+    "    var content = \"Checklist '\" + subKey + \"':\\n\" + items.map(function(i) { return \"[\" + (i.done ? \"x\" : \" \") + \"] \" + i.text; }).join(\"\\n\");",
+    "    pi.sendMessage({",
+    "      customType: \"checklist\",",
+    "      content: content,",
+    "      display: true,",
+    "      details: {",
+    "        items: items.map(function(i) { return { id: i.id, text: i.text, done: i.done }; }),",
+    "        title: subKey,",
+    "        handlerSubKey: subKey,",
+    "      },",
+    "    });",
+    "  }",
+    "  function reconstruct(ctx) {",
+    "    lists.clear();",
+    "    var branch = ctx.sessionManager.getBranch();",
+    "    for (var i = 0; i < branch.length; i++) {",
+    "      var e = branch[i];",
+    "      if (e.type !== \"custom_message\") continue;",
+    "      if (e.customType !== \"checklist\") continue;",
+    "      if (!e.details || e.details.__pidroidExt !== \"sample-checklist\") continue;",
+    "      var subKey = e.details.handlerSubKey;",
+    "      if (!subKey || !Array.isArray(e.details.items)) continue;",
+    "      lists.set(subKey, e.details.items.map(function(it) { return { id: it.id, text: it.text, done: it.done }; }));",
+    "    }",
+    "  }",
+    "  pi.on(\"session_start\", async function(_e, ctx) { reconstruct(ctx); });",
+    "  pi.on(\"session_tree\", async function(_e, ctx) { reconstruct(ctx); });",
+    "  pi.onCustomEntryAction(function(event) {",
+    "    if (event.action !== \"toggle\") return;",
+    "    var items = lists.get(event.subKey);",
+    "    if (!items) return;",
+    "    var payload = event.payload || {};",
+    "    if (payload.itemId === undefined) return;",
+    "    var item = null;",
+    "    for (var i = 0; i < items.length; i++) { if (items[i].id === payload.itemId) { item = items[i]; break; } }",
+    "    if (!item) return;",
+    "    item.done = !item.done;",
+    "    emit(event.subKey);",
+    "  });",
+    "  pi.registerCommand(\"checklist\", {",
+    "    description: \"Create an interactive checklist from a comma-separated list\",",
+    "    handler: async function(args, _ctx) {",
+    "      var argString = typeof args === \"string\" ? args : \"\";",
+    "      var texts = argString.split(\",\").map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; });",
+    "      if (texts.length === 0) return;",
+    "      var subKey = \"list-\" + Date.now();",
+    "      var items = texts.map(function(text, i) { return { id: i + 1, text: text, done: false }; });",
+    "      lists.set(subKey, items);",
+    "      emit(subKey);",
+    "    },",
+    "  });",
+    "};",
+  ].join("\n");
+  await primeSyncHandle(pathParts(extensionBundlePath("sample-checklist")));
+  writeFileSync(SAMPLE_CHECKLIST_JS_PATH, sampleChecklistJsBundle);
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
@@ -945,6 +1040,10 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               break;
             }
             case "clearResources": {
+              // Close all open sync handles before deleting — removeEntry throws
+              // if a file has an active FileSystemSyncAccessHandle held by this
+              // worker.
+              closeAllPooledHandles();
               const root = await navigator.storage.getDirectory();
               const names: string[] = [];
               for await (const [name] of root as unknown as AsyncIterable<[string, FileSystemHandle]>) {
@@ -956,6 +1055,10 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               reply();
               break;
             }
+            case "flushBuffer":
+              await drainWriteBuffer();
+              reply();
+              break;
             default:
               // TypeScript exhaustiveness: if a new op is added to WorkerTestRequest
               // without a case here, the compiler will error on this line.

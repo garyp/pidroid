@@ -19,24 +19,24 @@ describe("CustomMessage", () => {
   });
 
   it("calls the registered renderer", () => {
-    render(<CustomMessage type="my-type" data={{ text: "hello" }} />);
+    render(<CustomMessage type="my-type" data={{ text: "hello" }} entryId="test-e" />);
     expect(screen.getByText("custom: hello")).toBeDefined();
   });
 
   it("renders fallback for unknown type", () => {
-    render(<CustomMessage type="unknown-type" data={{}} />);
+    render(<CustomMessage type="unknown-type" data={{}} entryId="test-e" />);
     expect(screen.getByText(/unknown-type/)).toBeDefined();
   });
 
   it("respects later re-registration of same type", () => {
     // First registration (set in beforeEach above): renders "custom: <text>"
-    render(<CustomMessage type="my-type" data={{ text: "first" }} />);
+    render(<CustomMessage type="my-type" data={{ text: "first" }} entryId="test-e" />);
     expect(screen.getByText("custom: first")).toBeDefined();
     cleanup();
 
     // Re-register with a completely different renderer
     registerMessageRenderer("my-type", (_data) => <span>replaced renderer</span>);
-    render(<CustomMessage type="my-type" data={{ text: "first" }} />);
+    render(<CustomMessage type="my-type" data={{ text: "first" }} entryId="test-e" />);
     expect(screen.getByText("replaced renderer")).toBeDefined();
   });
 });

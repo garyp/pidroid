@@ -128,7 +128,7 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
     case "skill_invocation":
       return <SkillInvocationMessage skillName={entry.skillName} argsText={entry.argsText} />;
     case "custom":
-      return <CustomMessage type={entry.type} data={entry.data} />;
+      return <CustomMessage entryId={entry.id} type={entry.type} data={entry.data} />;
     case "image":
       return <InlineImage src={entry.src} alt={entry.alt} />;
     default: {
