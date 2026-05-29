@@ -40,6 +40,13 @@ info() {
   echo "[wasm-build] $*"
 }
 
+# stamp_ok <wasm_dest> <expected_version>
+# Returns 0 (true) if wasm_dest exists and its .stamp file matches expected_version.
+stamp_ok() {
+  local wasm="$1" expected="$2"
+  [[ -f "$wasm" ]] && [[ -f "${wasm}.stamp" ]] && [[ "$(cat "${wasm}.stamp")" == "$expected" ]]
+}
+
 # ---------------------------------------------------------------------------
 # Prerequisite checks
 # ---------------------------------------------------------------------------
@@ -136,24 +143,34 @@ build_wasm() {
 # ---------------------------------------------------------------------------
 
 info "=== Building findutils ==="
-build_wasm \
-  "https://github.com/uutils/findutils.git" \
-  "v0.8.0" \
-  "findutils" \
-  "findutils" \
-  "$DEST_DIR/findutils.wasm"
+if stamp_ok "$DEST_DIR/findutils.wasm" "v0.8.0"; then
+  info "findutils: up-to-date (v0.8.0), skipping"
+else
+  build_wasm \
+    "https://github.com/uutils/findutils.git" \
+    "v0.8.0" \
+    "findutils" \
+    "findutils" \
+    "$DEST_DIR/findutils.wasm"
+  printf 'v0.8.0' > "$DEST_DIR/findutils.wasm.stamp" || die "failed to write findutils.wasm.stamp"
+fi
 
 # ---------------------------------------------------------------------------
 # diffutils
 # ---------------------------------------------------------------------------
 
 info "=== Building diffutils ==="
-build_wasm \
-  "https://github.com/uutils/diffutils.git" \
-  "v0.5.0" \
-  "diffutils" \
-  "diffutils" \
-  "$DEST_DIR/diffutils.wasm"
+if stamp_ok "$DEST_DIR/diffutils.wasm" "v0.5.0"; then
+  info "diffutils: up-to-date (v0.5.0), skipping"
+else
+  build_wasm \
+    "https://github.com/uutils/diffutils.git" \
+    "v0.5.0" \
+    "diffutils" \
+    "diffutils" \
+    "$DEST_DIR/diffutils.wasm"
+  printf 'v0.5.0' > "$DEST_DIR/diffutils.wasm.stamp" || die "failed to write diffutils.wasm.stamp"
+fi
 
 # ---------------------------------------------------------------------------
 # Summary
