@@ -36,8 +36,9 @@ the fetch script verifies both.
 
 ## How to populate the bundle
 
-Any of the npm scripts below will run `wasm:fetch` as a `pre*` hook
-automatically:
+### Fetched binaries (wash, coreutils)
+
+Any of the npm scripts below run `wasm:fetch` automatically as a `pre*` hook:
 
 - `npm run build`
 - `npm run android:dev`
@@ -53,6 +54,24 @@ npm run wasm:fetch
 Re-running is cheap (the script hashes existing files and skips if they
 match the lockfile). If a lockfile entry's hash changes, the script
 re-downloads.
+
+### Built-from-source binaries (findutils, diffutils)
+
+The Android scripts above (`android:dev`, `android:build`,
+`test:android:build`) also run `wasm:build-utils` automatically via the
+`wasm:prepare` pre-hook. Build results are cached in
+`~/.cache/pidroid-wasm-build/` and re-used on subsequent runs via stamp
+files (a `.stamp` sidecar records the version tag; if it matches, the
+build is skipped). The desktop `npm run build` does **not** run
+`wasm:build-utils` — findutils and diffutils are not needed there.
+
+To populate them manually:
+
+```
+npm run wasm:build-utils
+```
+
+This step requires `rustup target add wasm32-wasip1` (see prerequisites below).
 
 ## Updating the pin
 
@@ -97,8 +116,10 @@ Note: Rust builds are not byte-reproducible by default. The tag and Rust
 toolchain version are pinned in `scripts/build-wasm-utils.sh`; that is
 the best we can do without a hermetic build environment.
 
-This step is NOT part of the normal `npm run build` pipeline (too slow,
-requires Rust). Run it once when you want to update the local binaries.
+This step runs automatically for any `android:*` or `test:android*` script
+via the `wasm:prepare` pre-hook. It is NOT part of `npm run build` (desktop)
+because findutils and diffutils are not needed there. Stamp files ensure the
+build is skipped when the pinned version is already present locally.
 
 ## Compile-time gating (build.rs)
 
