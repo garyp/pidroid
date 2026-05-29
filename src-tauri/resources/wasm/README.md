@@ -109,7 +109,7 @@ outputs here:
 
 | File | Source tag | Build cache |
 |---|---|---|
-| `findutils.wasm` | `uutils/findutils@v0.8.0` | `~/.cache/pidroid-wasm-build/findutils/` |
+| `findutils.wasm` | `uutils/findutils@0.8.0` | `~/.cache/pidroid-wasm-build/findutils/` |
 | `diffutils.wasm` | `uutils/diffutils@v0.5.0` | `~/.cache/pidroid-wasm-build/diffutils/` |
 
 Note: Rust builds are not byte-reproducible by default. The tag and Rust

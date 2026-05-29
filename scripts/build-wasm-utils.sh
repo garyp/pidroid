@@ -22,7 +22,7 @@
 # you pin hashes.
 #
 # PINNED VERSIONS
-#   findutils: uutils/findutils tag v0.8.0
+#   findutils: uutils/findutils tag 0.8.0
 #   diffutils: uutils/diffutils tag v0.5.0
 
 set -euo pipefail
@@ -143,16 +143,16 @@ build_wasm() {
 # ---------------------------------------------------------------------------
 
 info "=== Building findutils ==="
-if stamp_ok "$DEST_DIR/findutils.wasm" "v0.8.0"; then
-  info "findutils: up-to-date (v0.8.0), skipping"
+if stamp_ok "$DEST_DIR/findutils.wasm" "0.8.0"; then
+  info "findutils: up-to-date (0.8.0), skipping"
 else
   build_wasm \
     "https://github.com/uutils/findutils.git" \
-    "v0.8.0" \
+    "0.8.0" \
     "findutils" \
     "findutils" \
     "$DEST_DIR/findutils.wasm"
-  printf 'v0.8.0' > "$DEST_DIR/findutils.wasm.stamp" || die "failed to write findutils.wasm.stamp"
+  printf '0.8.0' > "$DEST_DIR/findutils.wasm.stamp" || die "failed to write findutils.wasm.stamp"
 fi
 
 # ---------------------------------------------------------------------------
