@@ -50,43 +50,43 @@ Existing React/Flutter renderers were explicitly *not* a deciding factor — we 
 
 Extensions in the worker emit A2UI surface operations; the main thread hosts a **generic A2UI renderer with no knowledge of any specific extension type**. Operations travel over the existing Pi RPC channel rather than A2UI's usual HTTP/SSE transport.
 
-#### Two vocabularies: Components vs. Elements
+#### Two vocabularies: Components vs. Widgets
 
-The system has two distinct concepts that both could be called "components." To avoid the collision, this spec — and the code — names them differently:
+The system has two distinct concepts that could both be called "components." We keep the A2UI name on the renderer side (so our wire and catalog match the spec verbatim) and rename the PiDroid worker-side concept:
 
-- **Element** — a low-level A2UI UI primitive that lives in the catalog on the **renderer** side (`Text`, `Row`, `Button`, `Checkbox`). An extension references elements by type name; the renderer owns their implementation. On the A2UI wire these are literally called "components," but PiDroid's API surfaces them as **elements** so the name doesn't clash with the worker-side `Component`. Element type names are plain strings; a tree of them is an `ElementTree` of `ElementNode`s.
-- **Component** — a high-level, stateful **worker**-side controller (Pi-terminal-aligned: `ChecklistComponent`, `ProgressComponent`). It owns interaction logic and *builds* element trees. This is the thing a factory returns.
+- **Component** — a low-level A2UI UI primitive that lives in the catalog on the **renderer** side (`Text`, `Row`, `Button`, `Checkbox`). An extension references components by type name; the renderer owns their implementation. This matches A2UI exactly: the wire operation is `updateComponents`, the catalog is a catalog "of components," and component type names are plain strings. A tree of them is a `ComponentTree` of `ComponentNode`s.
+- **Widget** — a high-level, stateful **worker**-side controller (`ChecklistWidget`, `ProgressWidget`). It owns interaction logic and *builds* component trees. This is the thing a factory returns. (The role is Pi-terminal's `Component`; we rename it to `Widget` here so the renderer-side name can stay aligned with A2UI.)
 
-In one sentence: **worker-side Components build renderer-side Element trees.**
+In one sentence: **worker-side Widgets build renderer-side Component trees.**
 
 #### Three conceptual layers
 
 The worker-side API has three conceptual layers. **These names are for this document only — they must not appear as `L1`/`L2`/`L3` labels in the code.** The implementation names each API for what it does.
 
-**Surface protocol (lowest).** The post-creation A2UI wire operations carried over Pi RPC: `updateComponents`, `updateDataModel`, `deleteSurface`. The `Surface` handle (Section 3) exposes these as `updateElements`, `updateDataModel`, and `delete`, plus a PiDroid-only `close` for overlays. The fourth A2UI operation, `createSurface`, is emitted by the **runtime** at placement time (Section 3 → Surface creation), not by extension code — so it is not a method on `Surface`.
+**Surface protocol (lowest).** The post-creation A2UI wire operations carried over Pi RPC: `updateComponents`, `updateDataModel`, `deleteSurface`. The `Surface` handle (Section 3) exposes these as `updateComponents`, `updateDataModel`, and `delete`, plus a PiDroid-only `close` for overlays. The fourth A2UI operation, `createSurface`, is emitted by the **runtime** at placement time (Section 3 → Surface creation), not by extension code — so it is not a method on `Surface`.
 
-**Surface render helper (middle).** A `render(surface, tree)` convenience function that constructs a full `ElementTree` and calls `surface.updateElements()` in one step. This is the everyday path for components that re-render wholesale. An optional diffing pass — send only changed elements — can be layered in later without an API change. Components that need incremental control call the protocol operations directly instead.
+**Surface render helper (middle).** A `render(surface, tree)` convenience function that constructs a full `ComponentTree` and calls `surface.updateComponents()` in one step. This is the everyday path for widgets that re-render wholesale. An optional diffing pass — send only changed components — can be layered in later without an API change. Widgets that need incremental control call the protocol operations directly instead.
 
-**Component library (highest).** Pre-built implementations of the `Component` interface that compose catalog elements via the render helper or protocol operations. Shipped as `@pidroid/components` (`ChecklistComponent`, `ProgressComponent`, `CardComponent`, …). Extension authors instantiate these instead of authoring element trees by hand, and can define their own components against the same interface. Built-ins have no privileged status.
+**Widget library (highest).** Pre-built implementations of the `Widget` interface that compose catalog components via the render helper or protocol operations. Shipped as `@pidroid/widgets` (`ChecklistWidget`, `ProgressWidget`, `CardWidget`, …). Extension authors instantiate these instead of authoring component trees by hand, and can define their own widgets against the same interface. Built-ins have no privileged status.
 
-### The Component interface
+### The Widget interface
 
-PiDroid's `Component` mirrors Pi terminal's in name and role, with a contract adapted for a push (rather than pull) rendering model:
+PiDroid's `Widget` plays the role of Pi terminal's `Component`, with a contract adapted for a push (rather than pull) rendering model:
 
 ```typescript
 // Pi terminal (reference)            // PiDroid
-interface Component {                 interface Component {
+interface Component {                 interface Widget {
   render(width: number): string[]       action?(event: string, context: unknown): void
   handleInput?(data: string): void      dispose?(): void
   dispose?(): void                    }
 }
 ```
 
-- `action(event, context)` replaces `handleInput`. It receives typed A2UI user-action events routed back from the renderer via Pi RPC — a button tap, a checkbox toggle, a form submission. Dispatch is fire-and-forget; the component responds by calling surface operations.
+- `action(event, context)` replaces `handleInput`. It receives typed A2UI user-action events routed back from the renderer via Pi RPC — a button tap, a checkbox toggle, a form submission. Dispatch is fire-and-forget; the widget responds by calling surface operations.
 - `dispose()` runs when the surface is torn down.
-- Both methods are optional. A component that renders static content and never reacts implements neither — its factory renders once and returns an empty object.
+- Both methods are optional. A widget that renders static content and never reacts implements neither — its factory renders once and returns an empty object.
 
-There is intentionally **no `resize`/layout-change method** — see [Decision D1](#decision-d1--no-component-level-resize).
+There is intentionally **no `resize`/layout-change method** — see [Decision D1](#decision-d1--no-widget-level-resize).
 
 ### The factory pattern
 
@@ -95,17 +95,17 @@ Identical to Pi terminal's, with `tui: TUI` replaced by `surface: Surface`:
 ```typescript
 // Pi terminal              // PiDroid
 (tui: TUI, theme: Theme)    (surface: Surface, theme: Theme)
-  => Component                => Component
+  => Component                => Widget
 
 // Named for use in the ctx.ui signatures (Section 3):
-type ComponentFactory = (surface: Surface, theme: Theme) => Component
+type WidgetFactory = (surface: Surface, theme: Theme) => Widget
 ```
 
-The factory runs in the worker. It wires up the component, performs the initial render via `render(surface, tree)` or protocol operations, and returns the `Component` for subsequent interactions. No code crosses the worker/main-thread boundary — only A2UI data operations, via Pi RPC.
+The factory runs in the worker. It wires up the widget, performs the initial render via `render(surface, tree)` or protocol operations, and returns the `Widget` for subsequent interactions. No code crosses the worker/main-thread boundary — only A2UI data operations, via Pi RPC.
 
 ### Why structure and data are separate
 
-A2UI separates a surface's **element tree** (structure: which elements exist, how they nest, what actions they carry — sent via `updateElements`) from its **data model** (values: the text shown, which items are checked — patched via `updateDataModel`). Elements bind their properties to data-model paths; a data-model patch re-renders only the bound elements. This is what makes incremental updates cheap: a progress bar advancing 100 steps sends 100 tiny value patches rather than 100 full tree replacements. The full operation set is in Section 3; this note explains why the separation exists at the architecture level.
+A2UI separates a surface's **component tree** (structure: which components exist, how they nest, what actions they carry — sent via `updateComponents`) from its **data model** (values: the text shown, which items are checked — patched via `updateDataModel`). Components bind their properties to data-model paths; a data-model patch re-renders only the bound components. This is what makes incremental updates cheap: a progress bar advancing 100 steps sends 100 tiny value patches rather than 100 full tree replacements. The full operation set is in Section 3; this note explains why the separation exists at the architecture level.
 
 ---
 
@@ -113,13 +113,13 @@ A2UI separates a surface's **element tree** (structure: which elements exist, ho
 
 ### What the catalog is
 
-The catalog is the set of element types the renderer knows how to render. Extensions reference types by **name** in their element trees; they cannot inject new renderer code. This is the primary security property — an untrusted extension can only describe UI from a curated vocabulary.
+The catalog is the set of component types the renderer knows how to render. Extensions reference types by **name** in their component trees; they cannot inject new renderer code. This is the primary security property — an untrusted extension can only describe UI from a curated vocabulary.
 
-The catalog is a **static, compile/deploy-time contract** shared out-of-band between the renderer and the worker. Per the A2UI spec, the agent (our worker) cannot define new element types on the fly; every type must already be implemented by the renderer. This is not a limitation to work around — it is the property that makes the system safe and the frontend portable.
+The catalog is a **static, compile/deploy-time contract** shared out-of-band between the renderer and the worker. Per the A2UI spec, the agent (our worker) cannot define new component types on the fly; every type must already be implemented by the renderer. This is not a limitation to work around — it is the property that makes the system safe and the frontend portable.
 
 ### Catalog identity
 
-A2UI scopes element type names per-**surface**, not per-element. Each `createSurface` operation declares a `catalogId`; the bare type names inside that surface are resolved against it. PiDroid defines a single catalog identified by a **URN** (location-independent; no DNS domain required, and it need not resolve to a real resource):
+A2UI scopes component type names per-**surface**, not per-component. Each `createSurface` operation declares a `catalogId`; the bare type names inside that surface are resolved against it. PiDroid defines a single catalog identified by a **URN** (location-independent; no DNS domain required, and it need not resolve to a real resource):
 
 ```
 urn:pidroid:catalog:v1
@@ -127,7 +127,7 @@ urn:pidroid:catalog:v1
 
 The version lives in the identifier. Any breaking change to the catalog — removing or renaming a type, or changing a type's contract — requires bumping to `urn:pidroid:catalog:v2`. This is the stability boundary that insulates us from A2UI's pre-1.0 churn: the catalog id is the contract, and the renderer can map a given catalog version onto whatever the underlying A2UI schema version requires.
 
-Element type names on the wire are **plain bare strings** (`"Checkbox"`, `"Column"`), never namespace-qualified. The catalog id on the surface supplies the namespace.
+Component type names on the wire are **plain bare strings** (`"Checkbox"`, `"Column"`), never namespace-qualified. The catalog id on the surface supplies the namespace.
 
 ### The PiDroid catalog contents
 
@@ -158,11 +158,11 @@ The exact primitive set must be verified against the current A2UI v0.9 Basic Cat
 
 Catalog entries live in the renderer. Adding one requires a renderer change — a PiDroid release plus equivalent work in every future frontend (Flutter, React Native). The bar is therefore high.
 
-**Add a catalog entry only when** the element has rendering semantics that genuinely cannot be composed from existing elements: a syntax-highlighted code block (needs a tokenizer at render time), a chart (needs a canvas/SVG renderer), a map, a video player.
+**Add a catalog entry only when** the component has rendering semantics that genuinely cannot be composed from existing components: a syntax-highlighted code block (needs a tokenizer at render time), a chart (needs a canvas/SVG renderer), a map, a video player.
 
-**Do not add a catalog entry when** the element is merely awkward to compose but technically possible. A checklist is a `Column` of `Row(Checkbox, Text)` pairs. A settings form is `Column(TextInput, …, Button)`. A status card is `Card(Text, Text, Button)`. Verbose composition belongs in the worker-side Component library, not the renderer.
+**Do not add a catalog entry when** the component is merely awkward to compose but technically possible. A checklist is a `Column` of `Row(Checkbox, Text)` pairs. A settings form is `Column(TextInput, …, Button)`. A status card is `Card(Text, Text, Button)`. Verbose composition belongs in the worker-side Widget library, not the renderer.
 
-Most new UI capability ships as worker-side components in `@pidroid/components`, which can evolve without touching the renderer. Keeping the renderer thin and the catalog stable is what keeps the frontend portable.
+Most new UI capability ships as worker-side widgets in `@pidroid/widgets`, which can evolve without touching the renderer. Keeping the renderer thin and the catalog stable is what keeps the frontend portable.
 
 ---
 
@@ -178,8 +178,8 @@ A2UI has four surface operations: `createSurface`, `updateComponents`, `updateDa
 
 ```typescript
 interface Surface {
-  // A2UI updateComponents — add or update elements by id (upsert). Structure.
-  updateElements(elements: ElementNode[]): void
+  // A2UI updateComponents — add or update components by id (upsert). Structure.
+  updateComponents(components: ComponentNode[]): void
 
   // A2UI updateDataModel — patch a single value in the surface's data model. Values.
   updateDataModel(path: string, value: unknown): void
@@ -193,18 +193,18 @@ interface Surface {
 }
 ```
 
-> The method named `updateElements` carries what A2UI calls "components" on the wire — renamed in our API per the Component/Element distinction in Section 1. There is no extension-facing method for `createSurface` (runtime-only, above).
+> `updateComponents` matches the A2UI wire operation name verbatim (Section 1 keeps the renderer-side "component" vocabulary). There is no extension-facing method for `createSurface` (runtime-only, above).
 
 The render convenience helper is **separate** from `Surface` — a utility layered above the protocol, not a method on the protocol boundary:
 
 ```typescript
-// Constructs the full element tree and calls surface.updateElements(). The everyday path.
-function render(surface: Surface, tree: ElementTree): void
+// Constructs the full component tree and calls surface.updateComponents(). The everyday path.
+function render(surface: Surface, tree: ComponentTree): void
 ```
 
-Most components call `render(surface, tree)`. Components that benefit from incremental updates — a progress bar, a live result list — call `surface.updateDataModel(path, value)` (or `surface.updateElements(...)` for partial structural changes) directly. `close()` is meaningful only on surfaces created by `ctx.ui.custom()`.
+Most widgets call `render(surface, tree)`. Widgets that benefit from incremental updates — a progress bar, a live result list — call `surface.updateDataModel(path, value)` (or `surface.updateComponents(...)` for partial structural changes) directly. `close()` is meaningful only on surfaces created by `ctx.ui.custom()`.
 
-> The exact wire shapes — `updateComponents` taking an array of element nodes, `updateDataModel` taking a single `path`/`value` pair, `createSurface` carrying `surfaceId` + `catalogId` — follow A2UI v0.9 and must be re-verified against the pinned schema version during implementation.
+> The exact wire shapes — `updateComponents` taking an array of component nodes, `updateDataModel` taking a single `path`/`value` pair, `createSurface` carrying `surfaceId` + `catalogId` — follow A2UI v0.9 and must be re-verified against the pinned schema version during implementation.
 
 ### `ctx.ui` — aligned with Pi terminal
 
@@ -224,12 +224,12 @@ ctx.ui.setWorkingVisible(visible: boolean): void
 ```typescript
 ctx.ui.setWidget(
   key: string,
-  factory: ComponentFactory | undefined,
+  factory: WidgetFactory | undefined,
   options?: { position: "aboveEditor" | "belowEditor" }
 ): void
 
-ctx.ui.setHeader(factory: ComponentFactory | undefined): void
-ctx.ui.setFooter(factory: ComponentFactory | undefined): void
+ctx.ui.setHeader(factory: WidgetFactory | undefined): void
+ctx.ui.setFooter(factory: WidgetFactory | undefined): void
 ```
 
 Passing `undefined` removes the surface and restores the default, matching Pi terminal.
@@ -238,7 +238,7 @@ Passing `undefined` removes the surface and restores the default, matching Pi te
 
 ```typescript
 ctx.ui.custom<T>(
-  factory: (surface: Surface, theme: Theme, done: (result: T) => void) => Component,
+  factory: (surface: Surface, theme: Theme, done: (result: T) => void) => Widget,
   options: { overlay: true; overlayOptions?: OverlayOptions }
 ): Promise<T>
 ```
@@ -259,42 +259,42 @@ These are pass-through — PiDroid renders native bottom sheets, alerts, and toa
 ### In-chat rendering: `pi.registerMessageRenderer`
 
 ```typescript
-type MessageComponentFactory<T = unknown> = (
+type MessageWidgetFactory<T = unknown> = (
   message: CustomMessage<T>,
   surface: Surface,
   theme: Theme
-) => Component
+) => Widget
 
 pi.registerMessageRenderer<T>(
   customType: string,
-  factory: MessageComponentFactory<T>
+  factory: MessageWidgetFactory<T>
 ): void
 ```
 
-The factory receives the message (with `details` typed as `T`), the surface for this chat entry, and the theme; it renders and returns the component. Running in the worker, it resolves Gap 2: the factory and component logic stay worker-side, communicating with the main-thread renderer only through surface operations over Pi RPC.
+The factory receives the message (with `details` typed as `T`), the surface for this chat entry, and the theme; it renders and returns the widget. Running in the worker, it resolves Gap 2: the factory and widget logic stay worker-side, communicating with the main-thread renderer only through surface operations over Pi RPC.
 
 ```typescript
 pi.registerMessageRenderer<ChecklistData>("checklist", (message, surface, theme) => {
-  return new ChecklistComponent(message.details, surface, theme)
+  return new ChecklistWidget(message.details, surface, theme)
 })
 ```
 
-### Component lifecycle
+### Widget lifecycle
 
 ```
-factory(surface, theme[, done])   →  Component
+factory(surface, theme[, done])   →  Widget
         │   (factory performs the initial render)
         ▼
-component.action(event, context)  ← user interactions (zero or more)
+widget.action(event, context)     ← user interactions (zero or more)
         ▼
-component.dispose()               ← surface removed
+widget.dispose()                  ← surface removed
 ```
 
-All methods on the returned component are optional.
+All methods on the returned widget are optional.
 
-### Component library (`@pidroid/components`)
+### Widget library (`@pidroid/widgets`)
 
-Pre-built `Component` implementations. Each takes typed constructor arguments, manages its surface via the render helper or incremental operations, and implements `action` as needed. Initial set: `ChecklistComponent`, `ProgressComponent`, `CardComponent`. New components are worker-side code that composes catalog primitives — added with no renderer change.
+Pre-built `Widget` implementations. Each takes typed constructor arguments, manages its surface via the render helper or incremental operations, and implements `action` as needed. Initial set: `ChecklistWidget`, `ProgressWidget`, `CardWidget`. New widgets are worker-side code that composes catalog components — added with no renderer change.
 
 ---
 
@@ -324,7 +324,7 @@ Starting as a closed enum; loosen to an open string later only if an extension g
 
 Surfaces are rendering state. Session history is the conversation record. They are managed independently.
 
-Surface operations (`updateElements`, `updateDataModel`, and the `render` helper) are applied in memory and **never** write to the session JSONL. The session JSONL changes only when an extension explicitly calls `pi.sendMessage()`.
+Surface operations (`updateComponents`, `updateDataModel`, and the `render` helper) are applied in memory and **never** write to the session JSONL. The session JSONL changes only when an extension explicitly calls `pi.sendMessage()`.
 
 This is the resolution of the orthogonality insight: extensions opt into session-history/LLM participation deliberately, at the moments that matter; everything else is transient.
 
@@ -358,7 +358,7 @@ pi.registerMessageRenderer<ChecklistData>("checklist", (message, surface, theme)
     pi.session.messages, "checklist", d => d.listId
   )
   const state = current.get(message.details.listId) ?? message.details
-  return new ChecklistComponent(state, surface, theme)
+  return new ChecklistWidget(state, surface, theme)
 })
 ```
 
@@ -390,29 +390,29 @@ PiDroid will use the official A2UI React renderer package if its catalog-registr
 
 ### Catalog registration
 
-Registration is **namespaced by catalog id**. A2UI resolves an element type name only within the surface's declared `catalogId`, and the protocol explicitly allows one renderer to support multiple catalogs at once. So the registry is two-level — `(catalogId, elementType) → renderer` — not a flat map of bare type names. Registration happens once at app boot, before any surface renders. Elements are registered as a group under their catalog id rather than repeating the namespace on every call:
+Registration is **namespaced by catalog id**. A2UI resolves a component type name only within the surface's declared `catalogId`, and the protocol explicitly allows one renderer to support multiple catalogs at once. So the registry is two-level — `(catalogId, componentType) → renderer` — not a flat map of bare type names. Registration happens once at app boot, before any surface renders. Components are registered as a group under their catalog id rather than repeating the namespace on every call:
 
 ```typescript
 registerCatalog(PIDROID_CATALOG_ID, {
-  Text: TextElement,
-  Row: RowElement,
-  Column: ColumnElement,
-  Button: ButtonElement,
-  Checkbox: CheckboxElement,
-  ProgressBar: ProgressBarElement,
+  Text: TextComponent,
+  Row: RowComponent,
+  Column: ColumnComponent,
+  Button: ButtonComponent,
+  Checkbox: CheckboxComponent,
+  ProgressBar: ProgressBarComponent,
   // ... full PiDroid catalog (urn:pidroid:catalog:v1)
 })
 ```
 
-This is the only place element type names bind to rendering code. Extensions never touch it.
+This is the only place component type names bind to rendering code. Extensions never touch it.
 
-Namespacing matters for two reasons, both already in the design: (1) it makes the catalog-id-as-stability-boundary real — when we bump to `urn:pidroid:catalog:v2`, the renderer can register both `v1` and `v2` element sets side by side and serve in-flight `v1` surfaces during a migration; (2) it keeps the door open to a future third-party catalog without bare-name collisions (e.g. two catalogs both defining `Card`). The renderer resolves an incoming surface's `catalogId` + element `type` against this registry; an unknown `(catalogId, type)` pair renders the `[custom: type]` fallback placeholder rather than throwing (see error handling below).
+Namespacing matters for two reasons, both already in the design: (1) it makes the catalog-id-as-stability-boundary real — when we bump to `urn:pidroid:catalog:v2`, the renderer can register both `v1` and `v2` component sets side by side and serve in-flight `v1` surfaces during a migration; (2) it keeps the door open to a future third-party catalog without bare-name collisions (e.g. two catalogs both defining `Card`). The renderer resolves an incoming surface's `catalogId` + component `type` against this registry; an unknown `(catalogId, type)` pair renders the `[custom: type]` fallback placeholder rather than throwing (see error handling below).
 
-> A2UI does **not** specify a merge/precedence rule for element-name collisions *within* a single merged catalog. We sidestep this entirely: PiDroid ships exactly one catalog id at a time, and the two-level registry keys every element by its catalog, so collisions across catalogs cannot occur.
+> A2UI does **not** specify a merge/precedence rule for component-name collisions *within* a single merged catalog. We sidestep this entirely: PiDroid ships exactly one catalog id at a time, and the two-level registry keys every component by its catalog, so collisions across catalogs cannot occur.
 
 ### Surface containers
 
-**In-chat surfaces** render inside `MessageList`: each anchor message owns a surface id, and `MessageList` places a `<SurfaceContainer surfaceId={…} />` at the right position. Incoming `updateElements`/`updateDataModel` events re-render the container.
+**In-chat surfaces** render inside `MessageList`: each anchor message owns a surface id, and `MessageList` places a `<SurfaceContainer surfaceId={…} />` at the right position. Incoming `updateComponents`/`updateDataModel` events re-render the container.
 
 **Out-of-chat surfaces** render in named slot containers (`<SlotContainer slot={…} />`) in the app layout. Creating a surface for a slot assigns its id to that container.
 
@@ -420,17 +420,17 @@ Both container types share the same surface-rendering logic; only their position
 
 ### Action routing
 
-When the user interacts with a rendered element, the renderer emits an A2UI `userAction` with `{ eventName, surfaceId, sourceComponentId, context }` (`sourceComponentId` is A2UI's wire field name for the element that fired). PiDroid routes it to the worker via a Pi RPC command; the worker-side client dispatches it to the **Component** registered for that surface, calling `component.action(eventName, context)`. Dispatch is fire-and-forget; the Component responds with surface operations if needed.
+When the user interacts with a rendered component, the renderer emits an A2UI `userAction` with `{ eventName, surfaceId, sourceComponentId, context }` (`sourceComponentId` is A2UI's wire field name for the component that fired). PiDroid routes it to the worker via a Pi RPC command; the worker-side client dispatches it to the **Widget** registered for that surface, calling `widget.action(eventName, context)`. Dispatch is fire-and-forget; the Widget responds with surface operations if needed.
 
 ### Error handling
 
-A2UI defines exactly two client-to-server message types: `action` and `error`. We adopt `action` as above. We handle `error` at the **framework level only — it is not part of the extension-facing `Component` API** (there is no `onError`). See [Decision D2](#decision-d2--framework-level-error-handling-no-extension-facing-error-api).
+A2UI defines exactly two client-to-server message types: `action` and `error`. We adopt `action` as above. We handle `error` at the **framework level only — it is not part of the extension-facing `Widget` API** (there is no `onError`). See [Decision D2](#decision-d2--framework-level-error-handling-no-extension-facing-error-api).
 
 On a failed surface operation (unknown component type, malformed tree, unresolvable data binding), the renderer:
 1. Renders the `[custom: type]` fallback for that one surface, so the user sees something is wrong rather than a blank, **and**
 2. Emits the A2UI `error` message back to the worker over Pi RPC.
 
-The worker-side runtime receives the `error` and fails clear: it logs loudly and surfaces the failure to the developer (dev builds may throw). It does **not** route the error to the component, and it does **not** tear down the agent session — an isolated render failure in one surface must not destroy the whole conversation. That bounded blast radius is the specific reason this path degrades rather than hard-failing the worker.
+The worker-side runtime receives the `error` and fails clear: it logs loudly and surfaces the failure to the developer (dev builds may throw). It does **not** route the error to the widget, and it does **not** tear down the agent session — an isolated render failure in one surface must not destroy the whole conversation. That bounded blast radius is the specific reason this path degrades rather than hard-failing the worker.
 
 ### Frontend portability
 
@@ -462,7 +462,7 @@ It is a **thin utility, not a framework.** Extensions call it explicitly inside 
 
 ### Shared type constants
 
-The wire protocol matches string identifiers on both sides — `customType` names, slot names, element type names, JSONL entry-type strings, event names. A typo is a silent no-render, not a compile error. (PR #5 hit exactly this: a reconstruction filter checked the wrong entry-type string and silently did nothing for the entire prior implementation.) A shared constants module gives both sides one source of truth:
+The wire protocol matches string identifiers on both sides — `customType` names, slot names, component type names, JSONL entry-type strings, event names. A typo is a silent no-render, not a compile error. (PR #5 hit exactly this: a reconstruction filter checked the wrong entry-type string and silently did nothing for the entire prior implementation.) A shared constants module gives both sides one source of truth:
 
 ```typescript
 export const PIDROID_CATALOG_ID = "urn:pidroid:catalog:v1"
@@ -473,8 +473,8 @@ export const Slots = {
   Overlay: "overlay", Sidebar: "sidebar",
 } as const
 
-// Element type names for the PiDroid catalog (urn:pidroid:catalog:v1)
-export const ElementTypes = {
+// Component type names for the PiDroid catalog (urn:pidroid:catalog:v1)
+export const ComponentTypes = {
   Row: "Row", Column: "Column", List: "List", Card: "Card",
   Text: "Text", Image: "Image", Icon: "Icon", Divider: "Divider",
   Button: "Button", Checkbox: "Checkbox", TextInput: "TextInput",
@@ -504,19 +504,19 @@ This subsumes the deferred `update_custom_message` in-place-update API from the 
 
 ## Recorded decisions
 
-### Decision D1 — No component-level `resize`
+### Decision D1 — No widget-level `resize`
 
-**Decision:** The `Component` interface has no `resize`/layout-change method. Responsive layout is owned entirely by the renderer, using A2UI's layout primitives (`Row`/`Column` weights, `Card`).
+**Decision:** The `Widget` interface has no `resize`/layout-change method. Responsive layout is owned entirely by the renderer, using A2UI's layout primitives (`Row`/`Column` weights, `Card`).
 
-**Why considered:** Pi terminal's `Component.render(width)` is a layout-change callback (called on initial layout and on terminal resize). PiDroid has direct analogues — phone rotation, tablet split-screen, window resize — which suggested a `resize(width, height)` method so a component could restructure at breakpoints (e.g. table ↔ stacked list).
+**Why considered:** Pi terminal's `Component.render(width)` is a layout-change callback (called on initial layout and on terminal resize). PiDroid has direct analogues — phone rotation, tablet split-screen, window resize — which suggested a `resize(width, height)` method so a widget could restructure at breakpoints (e.g. table ↔ stacked list).
 
 **Why rejected for now:** A2UI deliberately has **no** resize/viewport mechanism. Its only client-to-server messages are `action` and `error`; its design philosophy is "renderer owns responsive layout, agent owns content." A2UI's layout system is far richer than terminal character arrays, so the `render(width)` parallel is weaker than it first appears — renderer-side reflow covers the common cases. Adding `resize` would be a PiDroid-only mechanism outside A2UI's model, bolted onto a parallel side channel, for a need we don't yet have.
 
-**Re-add path if needed:** Do not add a side channel. Instead surface layout changes *through A2UI's existing action protocol*: on mount/resize the renderer emits a `pidroid:resized` action carrying `{ width, height }` in its `context`. The component updates the data model with layout-affecting values (e.g. `/compact = true`) and data-bound components adapt. This keeps responsive layout inside the action model rather than introducing a new message type. Adopt only when a concrete "restructure at breakpoint" use case appears.
+**Re-add path if needed:** Do not add a side channel. Instead surface layout changes *through A2UI's existing action protocol*: on mount/resize the renderer emits a `pidroid:resized` action carrying `{ width, height }` in its `context`. The widget updates the data model with layout-affecting values (e.g. `/compact = true`) and data-bound components adapt. This keeps responsive layout inside the action model rather than introducing a new message type. Adopt only when a concrete "restructure at breakpoint" use case appears.
 
 ### Decision D2 — Framework-level `error` handling, no extension-facing error API
 
-**Decision:** A2UI's `error` client-to-server message is handled at the framework level (diagnostic + fail-clear). It is not exposed on the `Component` interface; there is no `onError`.
+**Decision:** A2UI's `error` client-to-server message is handled at the framework level (diagnostic + fail-clear). It is not exposed on the `Widget` interface; there is no `onError`.
 
 **Why:** A2UI's `error` exists largely because its "agent" is often an LLM generating UI on the fly — the error feeds back so the model can regenerate a corrected tree. That loop does not apply to PiDroid: extensions are deterministic TypeScript, so a malformed tree is a code bug, not something to self-correct at runtime. Routing render errors to extension code would invite swallowing real bugs.
 
@@ -537,11 +537,11 @@ Carry these into the implementation plan; they are checks, not open design quest
 
 ## Test coverage (per AGENTS.md three-layer policy)
 
-- **Unit (vitest):** `Surface` operation construction; the `render` helper; `reconstructFromHistory`; compaction sweep; each `@pidroid/components` component's tree-building and `action` handling in isolation (mock surface).
+- **Unit (vitest):** `Surface` operation construction; the `render` helper; `reconstructFromHistory`; compaction sweep; each `@pidroid/widgets` widget's tree-building and `action` handling in isolation (mock surface).
 
-- **Playwright E2E:** this is a UI-heavy system, so the E2E layer is the acceptance gate for *visual appearance* and *user-visible behavior* — not just wire round-trips. The renderer-side unit tests confirm a given `ElementNode[]` produces the right React tree; the E2E tests confirm the rendered tree actually looks and behaves correctly in a real browser. Coverage:
+- **Playwright E2E:** this is a UI-heavy system, so the E2E layer is the acceptance gate for *visual appearance* and *user-visible behavior* — not just wire round-trips. The renderer-side unit tests confirm a given `ComponentNode[]` produces the right React tree; the E2E tests confirm the rendered tree actually looks and behaves correctly in a real browser. Coverage:
 
-  - **Per-element rendering & interaction** — one spec per catalog element type, each driving the element through a real surface from the worker and asserting on the DOM the user sees:
+  - **Per-component rendering & interaction** — one spec per catalog component type, each driving the component through a real surface from the worker and asserting on the DOM the user sees:
     - *Layout containers* (`Row`, `Column`, `Card`): children render in the declared order/orientation; nesting works; `Card` chrome (border/title) appears.
     - *Text variants* (`Text`, `Heading`): correct text content and heading level/role in the DOM.
     - *Button*: click dispatches the expected `action` event back to the worker; disabled state blocks dispatch.
@@ -551,12 +551,12 @@ Carry these into the implementation plan; they are checks, not open design quest
     - *ChoicePicker / MultipleChoice*: single- vs multi-select semantics; selection dispatches the chosen option id(s).
     - *DateTimeInput*: a selected date/time dispatches a well-formed value.
   - **Surface lifecycle & placement** — in-chat surface anchors at its chat position and persists across later turns; out-of-chat slot placement (`header`, `footer`, `above-chat`, `above-input`, `sidebar`) renders in the correct region; overlay `custom()` opens, resolves via `close(result)`, and returns the result to the awaiting worker call; `delete()` / `deleteSurface` removes the surface.
-  - **Incremental update paths** — `updateElements` re-renders structure without remounting unaffected siblings; `updateDataModel` updates bound values in place (distinguishes the in-place-update path from the snapshot-per-change path).
+  - **Incremental update paths** — `updateComponents` re-renders structure without remounting unaffected siblings; `updateDataModel` updates bound values in place (distinguishes the in-place-update path from the snapshot-per-change path).
   - **Responsive slot remapping** — narrow viewport collapses `sidebar` into its fallback slot; verifies the placement logic at real breakpoints.
-  - **Error fallback** — a malformed/unknown element type renders the fallback per [Decision D2](#decision-d2--framework-level-error-handling-no-extension-facing-error-api) without tearing down the surrounding surface or chat.
+  - **Error fallback** — a malformed/unknown component type renders the fallback per [Decision D2](#decision-d2--framework-level-error-handling-no-extension-facing-error-api) without tearing down the surrounding surface or chat.
   - **Coexistence** — an interactive (`sample-checklist`) surface and a read-only (`todo`) surface render in the same session without interfering.
 
-- **Screenshot / visual-regression (optional, deferrable):** add Playwright `toHaveScreenshot()` snapshot assertions for a representative gallery of each catalog element in its default, interactive, and error states, plus the out-of-chat slot layouts at desktop and narrow breakpoints. This catches CSS/layout regressions the DOM-assertion tests miss. **Flagged as optionally deferrable to a separate project** — snapshot baselines need per-platform regeneration (font/rendering differences between CI and Android WebView), so the maintenance cost may outweigh the value until the catalog stabilizes. Recommendation: land the DOM-assertion E2E specs above first; add screenshot baselines once the element set is frozen.
+- **Screenshot / visual-regression (optional, deferrable):** add Playwright `toHaveScreenshot()` snapshot assertions for a representative gallery of each catalog component in its default, interactive, and error states, plus the out-of-chat slot layouts at desktop and narrow breakpoints. This catches CSS/layout regressions the DOM-assertion tests miss. **Flagged as optionally deferrable to a separate project** — snapshot baselines need per-platform regeneration (font/rendering differences between CI and Android WebView), so the maintenance cost may outweigh the value until the catalog stabilizes. Recommendation: land the DOM-assertion E2E specs above first; add screenshot baselines once the component set is frozen.
 
 - **Android emulator:** surface operations over real Pi RPC / MessagePort, action round-trips through the worker-tauri-host bridge, catalog rendering under Android WebView CSP. (Touches `src/agent/**`, `src/lib/worker-tauri-host.ts`, and Pi RPC — Android verification is mandatory.)
 
