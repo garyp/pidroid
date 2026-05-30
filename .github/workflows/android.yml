@@ -55,8 +55,6 @@ jobs:
         uses: actions/cache@v5
         with:
           path: |
-            src-tauri/resources/wasm/findutils.wasm
-            src-tauri/resources/wasm/findutils.wasm.stamp
             src-tauri/resources/wasm/diffutils.wasm
             src-tauri/resources/wasm/diffutils.wasm.stamp
             ~/.cache/pidroid-wasm-build
@@ -64,10 +62,12 @@ jobs:
             ~/.cargo/git
           key: wasm-built-${{ runner.os }}-${{ hashFiles('scripts/build-wasm-utils.sh') }}
 
-      - name: Install binaryen (wasm-opt)
-        run: sudo apt-get install -y binaryen
+      - name: Install binaryen (wasm-opt) and WASI sysroot
+        run: sudo apt-get install -y binaryen wasi-libc
 
       - name: Prepare WASM bundle
+        env:
+          WASI_SYSROOT: /usr/share/wasi-sysroot
         run: npm run wasm:prepare
 
       - name: Set up JDK 21

@@ -12,11 +12,16 @@
 //!
 //! # Optional binaries
 //!
-//! coreutils, findutils, and diffutils are included only when their .wasm files
-//! are present in `resources/wasm/` at build time. `build.rs` generates
-//! `wasm_bundles.rs` (in OUT_DIR) with an `optional_wasm()` function that
-//! returns `Some(bytes)` or `None` accordingly. wash and tiny-exit are always
-//! required; their absence causes a compile-time error via `include_bytes!`.
+//! coreutils and diffutils are included only when their .wasm files are present
+//! in `resources/wasm/` at build time. `build.rs` generates `wasm_bundles.rs`
+//! (in OUT_DIR) with an `optional_wasm()` function that returns `Some(bytes)`
+//! or `None` accordingly. wash and tiny-exit are always required; their absence
+//! causes a compile-time error via `include_bytes!`.
+//!
+//! findutils and ripgrep remain in the ALLOWED list so the runtime error message
+//! is accurate ("not bundled yet"), but they are deferred pending upstream WASI
+//! support: findutils has deep Unix syscall deps (getgrnam, sysconf(ARG_MAX))
+//! with no WASI equivalent; ripgrep has no official WASI build.
 
 // Include the build.rs-generated file that handles optional WASM binaries.
 include!(concat!(env!("OUT_DIR"), "/wasm_bundles.rs"));
@@ -36,8 +41,8 @@ fn embedded_wasm(name: &str) -> Option<&'static [u8]> {
     match name {
         "wash.wasm" => Some(include_bytes!("../resources/wasm/wash.wasm")),
         "tiny-exit.wasm" => Some(include_bytes!("../resources/wasm/tiny-exit.wasm")),
-        // coreutils, findutils, diffutils: conditionally included by build.rs.
-        // ripgrep: no WASI build available yet.
+        // coreutils, diffutils: conditionally included by build.rs.
+        // findutils, ripgrep: deferred — no WASI-compatible upstream version.
         other => optional_wasm(other),
     }
 }
