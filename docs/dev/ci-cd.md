@@ -25,13 +25,13 @@ The suite is split into three parallel jobs so wall-clock time is bounded by the
 
 | Job | Steps | Timeout |
 |---|---|---|
-| `js` | checkout → npm ci → WASM fetch → typecheck → unit tests | 15 min |
+| `js` | checkout → npm ci → typecheck → unit tests | 15 min |
 | `e2e` | checkout → npm ci → WASM fetch → Playwright install → E2E tests | 15 min |
 | `rust` | checkout → npm ci → Tauri Linux deps → Rust setup → WASM fetch → cargo check + test | 20 min |
 
-Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and shared across all three via `actions/cache`. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
+Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and fetched by the `e2e` and `rust` jobs, which exercise the real Tauri asset-serving path. The `js` job skips WASM fetch entirely — unit tests inline WASM bytes as literals or mock the `invoke` function; no test reads from `src-tauri/resources/wasm/` at runtime. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
 
-**Why the `rust` job needs Node/npm.** `npm run wasm:fetch` is the script that downloads the WASM bundle. Even though `cargo test` doesn't use npm, it may load WASM fixtures from `src-tauri/resources/wasm/` at test time.
+**Why the `rust` job needs Node/npm.** `npm run wasm:fetch` is the script that downloads the WASM bundle. Even though `cargo test` doesn't use npm, Rust integration tests load WASM fixtures from `src-tauri/resources/wasm/` at test time.
 
 **Why Tauri Linux deps only in `rust`.** The `libwebkit2gtk-4.1-dev` family is required by `cargo check` of the desktop Rust target (wry pulls them in via pkg-config). The `js` and `e2e` jobs never invoke cargo, so they skip the ~90 s apt install.
 
