@@ -76,7 +76,7 @@ Flow:
 
 All actions use major-version pins (`@v5`, `@v6`, `@v7`). Dependabot handles minor/patch bumps. When GitHub deprecates a major version, the workflow will fail with a deprecation warning — bump to the next major at that point.
 
-Node version is pinned at `24` (LTS). This matches the local dev environment. Do not use `lts/*` — that would silently upgrade when a new LTS drops and could break the suite if the new version has breaking changes.
+Node version is read from `.nvmrc` via `node-version-file: '.nvmrc'` in all `setup-node` steps. To bump Node, update `.nvmrc` — the workflows pick it up automatically. Do not hardcode the version in workflow files.
 
 ---
 
