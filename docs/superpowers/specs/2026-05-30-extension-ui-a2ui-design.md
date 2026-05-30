@@ -54,7 +54,7 @@ Extensions in the worker emit A2UI surface operations; the main thread hosts a *
 
 The system has two distinct concepts that could both be called "components." We keep the A2UI name on the renderer side (so our wire and catalog match the spec verbatim) and rename the PiDroid worker-side concept:
 
-- **Component** — a low-level A2UI UI primitive that lives in the catalog on the **renderer** side (`Text`, `Row`, `Button`, `Checkbox`). An extension references components by type name; the renderer owns their implementation. This matches A2UI exactly: the wire operation is `updateComponents`, the catalog is a catalog "of components," and component type names are plain strings. A tree of them is a `ComponentTree` of `ComponentNode`s.
+- **Component** — a low-level A2UI UI primitive that lives in the catalog on the **renderer** side (`Text`, `Row`, `Button`, `CheckBox`). An extension references components by type name; the renderer owns their implementation. This matches A2UI exactly: the wire operation is `updateComponents`, the catalog is a catalog "of components," and component type names are plain strings. A tree of them is a `ComponentTree` of `ComponentNode`s.
 - **Widget** — a high-level, stateful **worker**-side controller (`ChecklistWidget`, `ProgressWidget`). It owns interaction logic and *builds* component trees. This is the thing a factory returns. (The role is Pi-terminal's `Component`; we rename it to `Widget` here so the renderer-side name can stay aligned with A2UI.)
 
 In one sentence: **worker-side Widgets build renderer-side Component trees.**
@@ -127,32 +127,34 @@ urn:pidroid:catalog:v1
 
 The version lives in the identifier. Any breaking change to the catalog — removing or renaming a type, or changing a type's contract — requires bumping to `urn:pidroid:catalog:v2`. This is the stability boundary that insulates us from A2UI's pre-1.0 churn: the catalog id is the contract, and the renderer can map a given catalog version onto whatever the underlying A2UI schema version requires.
 
-Component type names on the wire are **plain bare strings** (`"Checkbox"`, `"Column"`), never namespace-qualified. The catalog id on the surface supplies the namespace.
+Component type names on the wire are **plain bare strings** (`"CheckBox"`, `"Column"`), never namespace-qualified. The catalog id on the surface supplies the namespace.
 
 ### The PiDroid catalog contents
 
-**Adopted from A2UI's Basic Catalog:**
+The A2UI v0.9 **Basic Catalog** (`catalogId: https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json`) defines 18 components: `Text`, `Image`, `Icon`, `Video`, `AudioPlayer`, `Row`, `Column`, `List`, `Card`, `Tabs`, `Modal`, `Divider`, `Button`, `TextField`, `CheckBox`, `ChoicePicker`, `Slider`, `DateTimeInput`. PiDroid's `urn:pidroid:catalog:v1` re-exports the subset it needs (reusing the reference implementations from `@a2ui/react`'s basic catalog under our own catalog id) and adds what's missing.
 
-| Type | Role |
+**Adopted from the Basic Catalog (exact spec names):**
+
+| Type | Role / notes |
 |---|---|
-| `Row`, `Column`, `List` | Layout containers |
-| `Card` | Elevated container with optional header |
-| `Text` | Styled text (heading/body/caption variants) |
+| `Row`, `Column`, `List` | Layout containers (`children` is a `ChildList` of component-id refs; `justify`/`align`/`direction`) |
+| `Card` | Container with a single `child` id ref |
+| `Text` | Styled text. **Headings are `Text` with `variant: "h1".."h5"`** — there is no separate `Heading` component (`variant` ∈ h1–h5 / body / caption) |
 | `Image`, `Icon` | Media |
 | `Divider` | Visual separator |
-| `Button` | Tap/click action trigger |
-| `DateTimeInput` | Date/time picker |
-| `ChoicePicker`, `MultipleChoice` | Single- and multi-select inputs |
+| `Button` | Tap/click trigger. Takes a single `child` id ref (e.g. a `Text`) + `variant`, **not** a bare label prop |
+| `TextField` | General text entry (`label`, `value`, `variant` ∈ longText / number / shortText / obscured). This is A2UI's text-input component — there is no `TextInput` |
+| `CheckBox` | A single labelled toggle (`label`, `value`). **Note the capital `B`** — the spec name is `CheckBox`, not `Checkbox` |
+| `ChoicePicker` | Single- *and* multi-select via `variant` ∈ mutuallyExclusive / multipleSelection. There is no separate `MultipleChoice` component |
+| `DateTimeInput` | Date/time picker (`value` ISO-8601, `enableDate`, `enableTime`) |
 
-**PiDroid additions:**
+**PiDroid additions (not in the Basic Catalog):**
 
 | Type | Justification |
 |---|---|
-| `Checkbox` | A single labelled toggle; `ChoicePicker` is an awkward substitute for simple checked/unchecked state |
-| `TextInput` | General text entry; the Basic Catalog has no text field beyond date pickers |
-| `ProgressBar` | Display-only progress indicator; composition from layout primitives can't express the semantics or styling |
+| `ProgressBar` | Display-only progress indicator. The Basic Catalog's nearest primitive is `Slider`, which is an *interactive* input; a read-only progress indicator needs its own component. (Open implementation choice: ship a custom `ProgressBar` vs. render a read-only `Slider` — see Resolved verifications.) |
 
-The exact primitive set must be verified against the current A2UI v0.9 Basic Catalog before implementation — v0.9 may already cover some additions.
+The Basic Catalog already covers `CheckBox` and `TextField`, so — unlike an earlier draft of this spec — they are **adopted, not additions**. `ProgressBar` is the only genuine addition the walking-skeleton-era catalog needs.
 
 ### Policy: when to add a catalog entry
 
@@ -160,7 +162,7 @@ Catalog entries live in the renderer. Adding one requires a renderer change — 
 
 **Add a catalog entry only when** the component has rendering semantics that genuinely cannot be composed from existing components: a syntax-highlighted code block (needs a tokenizer at render time), a chart (needs a canvas/SVG renderer), a map, a video player.
 
-**Do not add a catalog entry when** the component is merely awkward to compose but technically possible. A checklist is a `Column` of `Row(Checkbox, Text)` pairs. A settings form is `Column(TextInput, …, Button)`. A status card is `Card(Text, Text, Button)`. Verbose composition belongs in the worker-side Widget library, not the renderer.
+**Do not add a catalog entry when** the component is merely awkward to compose but technically possible. A checklist is a `Column` of `Row(CheckBox, Text)` pairs. A settings form is `Column(TextField, …, Button)`. A status card is `Card(Text, Text, Button)`. Verbose composition belongs in the worker-side Widget library, not the renderer.
 
 Most new UI capability ships as worker-side widgets in `@pidroid/widgets`, which can evolve without touching the renderer. Keeping the renderer thin and the catalog stable is what keeps the frontend portable.
 
@@ -204,7 +206,7 @@ function render(surface: Surface, tree: ComponentTree): void
 
 Most widgets call `render(surface, tree)`. Widgets that benefit from incremental updates — a progress bar, a live result list — call `surface.updateDataModel(path, value)` (or `surface.updateComponents(...)` for partial structural changes) directly. `close()` is meaningful only on surfaces created by `ctx.ui.custom()`.
 
-> The exact wire shapes — `updateComponents` taking an array of component nodes, `updateDataModel` taking a single `path`/`value` pair, `createSurface` carrying `surfaceId` + `catalogId` — follow A2UI v0.9 and must be re-verified against the pinned schema version during implementation.
+> Wire shapes are **confirmed** against the A2UI v0.9 schemas (`server_to_client.json`, `client_to_server.json`): every server-to-client message is `{ version: "v0.9", <op>: {...} }`. `createSurface` carries `{ surfaceId, catalogId, theme?, sendDataModel? }`. `updateComponents` carries `{ surfaceId, components: ComponentNode[] }` — a **flat array** in which exactly one node has `id: "root"`; each `ComponentNode` has an `id` plus a `component` discriminator const (e.g. `"Text"`) and that type's properties, with children referenced by id via a `ChildList` (never inlined). `updateDataModel` carries `{ surfaceId, path?, value? }` (single path+value; omit `value` to delete at `path`; omit `path` or use `/` for the whole model). `deleteSurface` carries `{ surfaceId }`. Data bindings are `{ "path": "<JSON Pointer>" }`.
 
 ### `ctx.ui` — aligned with Pi terminal
 
@@ -386,25 +388,27 @@ await pi.sendMessage({
 
 The renderer has no knowledge of specific extension types. It receives surface operations over Pi RPC and renders them against the `urn:pidroid:catalog:v1` catalog. The current `CustomMessage.tsx` + type-specific registry (`message-renderer-registry.ts`) are replaced by this single generic renderer.
 
-PiDroid will use the official A2UI React renderer package if its catalog-registration and integration API fit; otherwise a compatible custom React renderer over the same wire operations is the fallback. This is an implementation choice to settle before building, not a design constraint.
+PiDroid uses the official A2UI reference renderer — npm `@a2ui/react` paired with `@a2ui/web_core`, imported via the versioned `/v0_9` subpath. (May 2026 research confirmed `@a2ui/react@0.10.0` exists, is Apache-2.0, supports both v0.9 and v0.10 protocols through versioned entrypoints, and exposes a *pluggable* catalog API — so building a custom renderer from scratch is unnecessary.) `@a2ui/web_core`'s `MessageProcessor` consumes the raw server-to-client operations; `@a2ui/react`'s surface component renders the processed state; a custom `Catalog` maps PiDroid's component type names to React implementations. The only remaining check is React-19 peer compatibility in our Vite/Tauri build — gated as the first plan task, with a thin custom renderer over the same operations as the documented fallback if it fails.
 
 ### Catalog registration
 
-Registration is **namespaced by catalog id**. A2UI resolves a component type name only within the surface's declared `catalogId`, and the protocol explicitly allows one renderer to support multiple catalogs at once. So the registry is two-level — `(catalogId, componentType) → renderer` — not a flat map of bare type names. Registration happens once at app boot, before any surface renders. Components are registered as a group under their catalog id rather than repeating the namespace on every call:
+Registration is **namespaced by catalog id**. A2UI resolves a component type name only within the surface's declared `catalogId`, and `@a2ui/web_core`'s `MessageProcessor` is explicitly constructed with a *list* of catalogs, resolving each surface's declared `catalogId` against them. So registration is per-catalog — a `Catalog(catalogUrl, components)` instance keyed by its id — not a flat global map of bare type names. We assemble PiDroid's catalog once at app boot, before any surface renders. Conceptually:
 
 ```typescript
-registerCatalog(PIDROID_CATALOG_ID, {
+// Conceptual shape — concrete API is @a2ui/web_core's Catalog +
+// createComponentImplementation; exact signatures pinned in the plan.
+const pidroidCatalog = buildCatalog(PIDROID_CATALOG_ID, {
   Text: TextComponent,
   Row: RowComponent,
   Column: ColumnComponent,
   Button: ButtonComponent,
-  Checkbox: CheckboxComponent,
+  CheckBox: CheckBoxComponent,   // note the capital B — A2UI's spec name
   ProgressBar: ProgressBarComponent,
   // ... full PiDroid catalog (urn:pidroid:catalog:v1)
 })
 ```
 
-This is the only place component type names bind to rendering code. Extensions never touch it.
+Most of these implementations are reused from `@a2ui/react`'s basic-catalog components (they already implement `Text`/`Row`/`Column`/`Button`/`CheckBox`/etc.); only genuine additions like `ProgressBar` are hand-written. This is the only place component type names bind to rendering code. Extensions never touch it.
 
 Namespacing matters for two reasons, both already in the design: (1) it makes the catalog-id-as-stability-boundary real — when we bump to `urn:pidroid:catalog:v2`, the renderer can register both `v1` and `v2` component sets side by side and serve in-flight `v1` surfaces during a migration; (2) it keeps the door open to a future third-party catalog without bare-name collisions (e.g. two catalogs both defining `Card`). The renderer resolves an incoming surface's `catalogId` + component `type` against this registry; an unknown `(catalogId, type)` pair renders the `[custom: type]` fallback placeholder rather than throwing (see error handling below).
 
@@ -420,7 +424,7 @@ Both container types share the same surface-rendering logic; only their position
 
 ### Action routing
 
-When the user interacts with a rendered component, the renderer emits an A2UI `userAction` with `{ eventName, surfaceId, sourceComponentId, context }` (`sourceComponentId` is A2UI's wire field name for the component that fired). PiDroid routes it to the worker via a Pi RPC command; the worker-side client dispatches it to the **Widget** registered for that surface, calling `widget.action(eventName, context)`. Dispatch is fire-and-forget; the Widget responds with surface operations if needed.
+When the user interacts with a rendered component, A2UI emits a client-to-server `action` message with `{ name, surfaceId, sourceComponentId, timestamp, context }` — all five fields required (`name` is the component's `action.event.name`; `sourceComponentId` is the component that fired; `timestamp` is ISO-8601). PiDroid routes it to the worker via a Pi RPC command; the worker-side client dispatches it to the **Widget** registered for that surface, calling `widget.action(name, context)`. Dispatch is fire-and-forget; the Widget responds with surface operations if needed.
 
 ### Error handling
 
@@ -473,13 +477,16 @@ export const Slots = {
   Overlay: "overlay", Sidebar: "sidebar",
 } as const
 
-// Component type names for the PiDroid catalog (urn:pidroid:catalog:v1)
+// Component type names for the PiDroid catalog (urn:pidroid:catalog:v1).
+// Names match A2UI's Basic Catalog verbatim (CheckBox, TextField, ChoicePicker);
+// ProgressBar is the one PiDroid addition. There is no Heading (Text variant)
+// and no MultipleChoice (ChoicePicker variant).
 export const ComponentTypes = {
   Row: "Row", Column: "Column", List: "List", Card: "Card",
   Text: "Text", Image: "Image", Icon: "Icon", Divider: "Divider",
-  Button: "Button", Checkbox: "Checkbox", TextInput: "TextInput",
+  Button: "Button", CheckBox: "CheckBox", TextField: "TextField",
   ProgressBar: "ProgressBar", DateTimeInput: "DateTimeInput",
-  ChoicePicker: "ChoicePicker", MultipleChoice: "MultipleChoice",
+  ChoicePicker: "ChoicePicker",
 } as const
 
 // JSONL entry-type strings that bit us before
@@ -524,14 +531,14 @@ This subsumes the deferred `update_custom_message` in-place-update API from the 
 
 ---
 
-## Open implementation-time verifications
+## Resolved verifications (May 2026 research)
 
-Carry these into the implementation plan; they are checks, not open design questions:
+These were open at design time and are now settled against the actual A2UI v0.9 schemas and published packages. Two small implementation-time checks remain, called out below.
 
-1. **Pin an A2UI schema version** and verify the exact wire shapes of `createSurface` (`catalogId` field), `updateComponents` (component array), `updateDataModel` (single `path`/`value`), and the `userAction` payload against it.
-2. **Confirm the PiDroid catalog primitive set** against A2UI v0.9's Basic Catalog — v0.9 may already provide `Checkbox`/`TextInput`/`ProgressBar` equivalents, changing which are "additions."
-3. **Decide React renderer**: official A2UI React package vs. a custom renderer over the same operations — based on whether its catalog-registration API fits.
-4. **Verify there is no agent-side TS SDK** (research indicated Python-only) and that constructing schema-conforming JSON directly is the worker-side path.
+1. **A2UI schema version + wire shapes — RESOLVED.** Pinned to **v0.9** (`google/A2UI`, `specification/v0_9/`). Exact shapes are recorded in Section 3's wire-shape note and Section 5's action note: every S→C message is `{ version: "v0.9", <op>: {...} }`; the C→S message key is **`action`** (not `userAction`) with `{ name, surfaceId, sourceComponentId, timestamp, context }`; component nodes use a `component` discriminator const. *Remaining check:* `@a2ui/react`'s latest published version is `0.10.0` — pin the `/v0_9` import subpath so we render the v0.9 protocol.
+2. **Catalog primitive set — RESOLVED.** Verified against `specification/v0_9/catalogs/basic/catalog.json` (18 components). Corrected names folded into Section 2: `CheckBox` and `TextField` are **in** the Basic Catalog (adopted, not additions); `MultipleChoice` and `Heading` do not exist (use `ChoicePicker` variant and `Text` variant); **`ProgressBar` is the sole genuine addition.** *Remaining choice:* ship a custom `ProgressBar` vs. render a read-only `Slider` — defer to the catalog plan.
+3. **React renderer — RESOLVED: adopt the official package.** `@a2ui/react` (+ `@a2ui/web_core`) is published, Apache-2.0, and has a pluggable catalog API (`Catalog` + `createComponentImplementation`). We adopt it rather than build a custom renderer. The one gating risk — React-19 peer compatibility in our Vite/Tauri build — is the **first task of the walking-skeleton plan**, with a thin custom renderer over the raw operations as the documented fallback.
+4. **Agent-side TS SDK — RESOLVED: none exists.** A2UI ships only Python and Kotlin agent SDKs. The worker constructs schema-conforming JSON directly via hand-authored typed builders (validated against `server_to_client.json`).
 
 ---
 
@@ -542,13 +549,13 @@ Carry these into the implementation plan; they are checks, not open design quest
 - **Playwright E2E:** this is a UI-heavy system, so the E2E layer is the acceptance gate for *visual appearance* and *user-visible behavior* — not just wire round-trips. The renderer-side unit tests confirm a given `ComponentNode[]` produces the right React tree; the E2E tests confirm the rendered tree actually looks and behaves correctly in a real browser. Coverage:
 
   - **Per-component rendering & interaction** — one spec per catalog component type, each driving the component through a real surface from the worker and asserting on the DOM the user sees:
-    - *Layout containers* (`Row`, `Column`, `Card`): children render in the declared order/orientation; nesting works; `Card` chrome (border/title) appears.
-    - *Text variants* (`Text`, `Heading`): correct text content and heading level/role in the DOM.
-    - *Button*: click dispatches the expected `action` event back to the worker; disabled state blocks dispatch.
-    - *Checkbox*: full toggle round-trip (click → `action` → worker emits updated snapshot → checkbox reflects new `checked` state); read-only checkbox (no `handlerSubKey`) is non-interactive.
-    - *TextInput*: typing updates the bound data-model path; submit/blur dispatches the value; bound default value pre-populates.
+    - *Layout containers* (`Row`, `Column`, `Card`): children (referenced by id via `ChildList`) render in the declared order/orientation; nesting works; `Card` chrome appears.
+    - *Text variants* (`Text` with `variant` h1–h5 / body / caption): correct text content and heading level/role in the DOM.
+    - *Button*: its `child` (e.g. a `Text`) renders; click dispatches the expected `action` (with `name`) back to the worker; disabled state blocks dispatch.
+    - *CheckBox*: full toggle round-trip (click → `action` → worker emits updated snapshot → checkbox reflects new `value`); read-only checkbox (no `handlerSubKey`) is non-interactive.
+    - *TextField*: typing updates the bound data-model path; submit/blur dispatches the value; bound default value pre-populates; `variant` (shortText / longText / number / obscured) behaves.
     - *ProgressBar*: reflects a `value` from the data model and updates in place when the worker patches the data model (no new chat entry).
-    - *ChoicePicker / MultipleChoice*: single- vs multi-select semantics; selection dispatches the chosen option id(s).
+    - *ChoicePicker*: both `variant`s — `mutuallyExclusive` (single-select) and `multipleSelection` (multi-select); selection dispatches the chosen option id(s).
     - *DateTimeInput*: a selected date/time dispatches a well-formed value.
   - **Surface lifecycle & placement** — in-chat surface anchors at its chat position and persists across later turns; out-of-chat slot placement (`header`, `footer`, `above-chat`, `above-input`, `sidebar`) renders in the correct region; overlay `custom()` opens, resolves via `close(result)`, and returns the result to the awaiting worker call; `delete()` / `deleteSurface` removes the surface.
   - **Incremental update paths** — `updateComponents` re-renders structure without remounting unaffected siblings; `updateDataModel` updates bound values in place (distinguishes the in-place-update path from the snapshot-per-change path).
