@@ -24,7 +24,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version-file: '.nvmrc'
           cache: 'npm'
 
       - name: Install npm deps
@@ -44,14 +44,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Cache WASM bundle
-        uses: actions/cache@v5
-        with:
-          path: src-tauri/resources/wasm
-          key: wasm-${{ hashFiles('src-tauri/resources/wasm/bundle.lock.json') }}
-
-      - name: Fetch WASM bundle
-        run: npm run wasm:fetch
+      - uses: ./.github/actions/fetch-wasm
 
       - name: Determine version (for tagged releases)
         id: ver

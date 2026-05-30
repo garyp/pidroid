@@ -21,18 +21,21 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 
 The reusable fast suite is the primary CI gate. It runs on every PR and push to main (via `ci.yml`), and also as a pre-flight gate before APK builds.
 
-Steps:
-1. Checkout, Node 24, `npm ci`.
-2. Install Tauri Linux dependencies (webkit2gtk-4.1-dev, soup-3.0, etc.) — required for `cargo check` of the desktop Rust target even though the fast suite doesn't build a desktop binary.
-3. Rust stable via `dtolnay/rust-toolchain@stable`.
-4. Cache: `src-tauri/target` keyed on `Cargo.lock`, plus WASM bundle keyed on `bundle.lock.json`.
-5. `npm run wasm:fetch` — downloads the WASM bundle (wash.wasm, coreutils.wasm, etc.) from the remote cache. Fast if the bundle.lock.json key hits.
-6. `npx tsc --noEmit` — TypeScript strict check.
-7. `npx vitest run` — unit tests (Node env).
-8. `npx playwright install --with-deps chromium` + `npm run test:e2e` — Playwright E2E.
-9. `cargo check + cargo test` — Rust type check and Rust unit tests.
+The suite is split into three parallel jobs so wall-clock time is bounded by the slowest job rather than their sum:
 
-Timeout: 25 minutes. The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for PRs means only the latest push in a PR runs; main-branch pushes do not cancel each other.
+| Job | Steps | Timeout |
+|---|---|---|
+| `js` | checkout → npm ci → typecheck → unit tests | 15 min |
+| `e2e` | checkout → npm ci → WASM fetch → Playwright install → E2E tests | 15 min |
+| `rust` | checkout → npm ci → Tauri Linux deps → Rust setup → WASM fetch → cargo check + test | 20 min |
+
+Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and fetched by the `e2e` and `rust` jobs, which exercise the real Tauri asset-serving path. The `js` job skips WASM fetch entirely — unit tests inline WASM bytes as literals or mock the `invoke` function; no test reads from `src-tauri/resources/wasm/` at runtime. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
+
+**Why the `rust` job needs Node/npm.** `npm run wasm:fetch` is the script that downloads the WASM bundle. Even though `cargo test` doesn't use npm, Rust integration tests load WASM fixtures from `src-tauri/resources/wasm/` at test time.
+
+**Why Tauri Linux deps only in `rust`.** The `libwebkit2gtk-4.1-dev` family is required by `cargo check` of the desktop Rust target (wry pulls them in via pkg-config). The `js` and `e2e` jobs never invoke cargo, so they skip the ~90 s apt install.
+
+The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for PRs (set in `ci.yml`) means only the latest push in a PR runs; main-branch pushes do not cancel each other.
 
 ---
 
@@ -73,7 +76,7 @@ Flow:
 
 All actions use major-version pins (`@v5`, `@v6`, `@v7`). Dependabot handles minor/patch bumps. When GitHub deprecates a major version, the workflow will fail with a deprecation warning — bump to the next major at that point.
 
-Node version is pinned at `24` (LTS). This matches the local dev environment. Do not use `lts/*` — that would silently upgrade when a new LTS drops and could break the suite if the new version has breaking changes.
+Node version is read from `.nvmrc` via `node-version-file: '.nvmrc'` in all `setup-node` steps. To bump Node, update `.nvmrc` — the workflows pick it up automatically. Do not hardcode the version in workflow files.
 
 ---
 
