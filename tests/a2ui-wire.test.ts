@@ -8,6 +8,7 @@ import {
 import { PIDROID_CATALOG_ID, type ComponentNode } from "../src/ui/a2ui/protocol";
 import type { PiRpcEvent, PiRpcCommand } from "../src/pi-rpc/types";
 import type { A2uiActionMessage } from "../src/ui/a2ui/protocol";
+import { pidroidCatalog, PIDROID_CATALOG_TYPES } from "../src/ui/a2ui/catalog";
 
 describe("a2ui wire builders", () => {
   it("createSurface carries surfaceId + catalogId, no root/theme/sendDataModel", () => {
@@ -47,5 +48,14 @@ describe("surface-op Pi RPC payloads", () => {
     const cmd: PiRpcCommand = { id: "cmd-1", type: "surface_action", action };
     expect(cmd.type).toBe("surface_action");
     expect(cmd.action.name).toBe("toggle");
+  });
+});
+
+describe("pidroidCatalog", () => {
+  it("is registered under the PiDroid URN and exposes the Phase 1 primitives", () => {
+    expect(pidroidCatalog.id).toBe(PIDROID_CATALOG_ID);
+    for (const type of PIDROID_CATALOG_TYPES) {
+      expect(pidroidCatalog.components.has(type)).toBe(true);
+    }
   });
 });
