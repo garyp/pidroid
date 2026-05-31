@@ -837,7 +837,12 @@ export function createPiRpcServer(
         let customMsgEntryIdx = 0;
         const annotated = contextMessages.map((msg) => {
           const m = msg as unknown as Record<string, unknown>;
-          if (m["role"] !== "custom") return msg;
+          if (m["role"] !== "custom" || m["display"] === false) return msg;
+          // Only consume a display:true entry for display:true custom messages.
+          // display:false snapshot messages must not advance the index — they
+          // are not in displayTrueEntries, so consuming a slot would mis-align
+          // every subsequent display:true anchor (e.g. list-B falls back to a
+          // synthetic ID when a display:false snapshot precedes it).
           const entry = displayTrueEntries[customMsgEntryIdx++];
           if (!entry) return msg;
           // Attach the real entryId so messagesFromHistory can use it for

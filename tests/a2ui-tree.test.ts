@@ -35,6 +35,17 @@ describe("tree builders", () => {
     expect(hasTemplate).toBe(true);
   });
 
+  it("Button emits a singular child prop (not children array)", () => {
+    const nodes = flatten(Button({
+      child: Text("Label"),
+      action: { event: { name: "click" } },
+    }));
+    const button = nodes.find(n => n.component === "Button");
+    expect(button).toBeDefined();
+    expect((button as Record<string, unknown>).child).toBeDefined();
+    expect((button as Record<string, unknown>).children).toBeUndefined();
+  });
+
   it("bind produces a JSON-Pointer data binding", () => {
     expect(bind("/x")).toEqual({ path: "/x" });
     expect(bind("label")).toEqual({ path: "label" });
