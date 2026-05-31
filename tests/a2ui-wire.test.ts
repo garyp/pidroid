@@ -6,6 +6,8 @@ import {
   deleteSurfaceMsg,
 } from "../src/ui/a2ui/wire";
 import { PIDROID_CATALOG_ID, type ComponentNode } from "../src/ui/a2ui/protocol";
+import type { PiRpcEvent, PiRpcCommand } from "../src/pi-rpc/types";
+import type { A2uiActionMessage } from "../src/ui/a2ui/protocol";
 
 describe("a2ui wire builders", () => {
   it("createSurface carries surfaceId + catalogId, no root/theme/sendDataModel", () => {
@@ -30,5 +32,20 @@ describe("a2ui wire builders", () => {
   });
   it("deleteSurface carries just surfaceId", () => {
     expect(deleteSurfaceMsg("s1").deleteSurface).toEqual({ surfaceId: "s1" });
+  });
+});
+
+describe("surface-op Pi RPC payloads", () => {
+  it("surface_op event wraps an A2uiWireMessage", () => {
+    const ev: PiRpcEvent = { type: "surface_op", surfaceId: "s1", message: createSurfaceMsg("s1", PIDROID_CATALOG_ID) };
+    expect(ev.type).toBe("surface_op");
+    expect(ev.surfaceId).toBe("s1");
+    expect(ev.message.createSurface?.surfaceId).toBe("s1");
+  });
+  it("surface_action command wraps an A2uiActionMessage", () => {
+    const action: A2uiActionMessage = { name: "toggle", surfaceId: "s1", sourceComponentId: "row", timestamp: new Date().toISOString(), context: { itemId: 1 } };
+    const cmd: PiRpcCommand = { id: "cmd-1", type: "surface_action", action };
+    expect(cmd.type).toBe("surface_action");
+    expect(cmd.action.name).toBe("toggle");
   });
 });

@@ -8,6 +8,7 @@
  */
 
 import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -454,6 +455,20 @@ export class PiRpcClient {
       action: params.action,
       payload: params.payload,
     } as PiRpcCommand);
+  }
+
+  // ---------------------------------------------------------------------------
+  // A2UI surface actions
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Fire-and-forget: post a `surface_action` command to the worker.
+   * No response is awaited — the worker forwards the action to the active
+   * surface handler which updates its data model and re-emits surface_op events.
+   */
+  sendSurfaceAction(action: A2uiActionMessage): void {
+    const id = `cmd-${this.nextId++}`;
+    this.postCommand({ id, type: "surface_action", action } as PiRpcCommand);
   }
 
   /**
