@@ -12,6 +12,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { sampleChecklistFactory } from "../src/extensions-default/sample-checklist";
 import { Surface } from "../src/agent/widgets/surface";
+import { reconstructItems } from "../src/agent/widgets/reconstruct";
 
 function buildPi() {
   const commands: Record<string, (args: unknown, ctx: unknown) => Promise<void>> = {};
@@ -154,6 +155,69 @@ describe("sample-checklist (A2UI)", () => {
     const result = factory(message, {}) as { onAction?: unknown };
     expect(result).toBeDefined();
     expect(typeof (result as { onAction?: unknown }).onAction).toBe("function");
+  });
+
+  it("history → reconstructItems chain: widget initialises from latest snapshot in buildSessionContext().messages payload", () => {
+    const { pi, getRendererFactory } = buildPi();
+
+    // Simulate the payload returned by buildSessionContext().messages:
+    // two entries with role:"custom" — an initial display:true anchor and a
+    // display:false snapshot with the toggled state.
+    const mockMessages: unknown[] = [
+      {
+        role: "custom",
+        customType: "checklist",
+        display: true,
+        details: { listId: "L1", items: [{ id: "1", label: "milk", done: false }] },
+      },
+      {
+        role: "custom",
+        customType: "checklist",
+        display: false,
+        details: { listId: "L1", items: [{ id: "1", label: "milk", done: true }] },
+      },
+    ];
+    (pi.ui.history as ReturnType<typeof vi.fn>).mockReturnValue(mockMessages);
+
+    // reconstructItems must pick the display:false snapshot (done:true), not the initial.
+    // The factory calls piX.ui.reconstructItems(piX.ui.history(), listId) — two args.
+    // Wire through to the real implementation so it actually filters the mock history.
+    (pi.ui.reconstructItems as ReturnType<typeof vi.fn>).mockImplementation(
+      (_history: unknown[], listId: string) => reconstructItems(mockMessages, listId),
+    );
+
+    sampleChecklistFactory(pi as never);
+
+    const factory = getRendererFactory()!;
+    const surface = new Surface("surf-hist", () => {});
+    const widget = factory(
+      {
+        entryId: "e-hist",
+        customType: "checklist",
+        display: true,
+        content: "",
+        details: { listId: "L1", items: [{ id: "1", label: "milk", done: false }] },
+      },
+      surface,
+    ) as { render: (s: Surface) => void; onAction: (action: unknown) => void };
+
+    widget.render(surface);
+
+    // After a no-op toggle and immediate re-toggle, the persist call should
+    // reflect the snapshot state (done:true toggled back to done:false).
+    // Simpler: trigger the toggle action — the widget starts from done:true
+    // (from the snapshot), so toggling item "1" makes it done:false.
+    widget.onAction({ name: "toggle", surfaceId: "surf-hist", context: { itemId: "1" } });
+
+    expect(pi.sendMessage).toHaveBeenCalledWith({
+      customType: "checklist",
+      content: "",
+      display: false,
+      details: {
+        listId: "L1",
+        items: [{ id: "1", label: "milk", done: false }],
+      },
+    });
   });
 
   it("persist callback emits a display:false snapshot message", () => {

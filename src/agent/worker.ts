@@ -815,7 +815,8 @@ async function init(): Promise<void> {
   // pi.ui.history() is called lazily by message renderers, so this late
   // binding is safe — no renderer runs before the server is ready.
   extDeps.getHistory = () =>
-    (runtime.session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    (runtime.session.sessionManager as unknown as { buildSessionContext?: () => { messages: unknown[] } })
+      .buildSessionContext?.().messages ?? [];
 
   // Collect extension loader errors before the server is created so we can
   // emit them as extension_error events once the server port is ready.

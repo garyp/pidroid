@@ -21,7 +21,9 @@ export function reconstructItems(history: unknown[], listId: string): ChecklistI
   let latestSnapshot: ChecklistItem[] | undefined;
   for (const raw of history) {
     const e = raw as CustomLike;
-    if (e.role !== "custom" || e.customType !== "checklist") continue;
+    const hasRole = e.role === "custom" && e.customType === "checklist";
+    const hasType = (e as { type?: string }).type === "custom_message" && e.customType === "checklist";
+    if (!hasRole && !hasType) continue;
     const d = e.details as { listId?: string; items?: ChecklistItem[] } | undefined;
     if (!d || d.listId !== listId || !Array.isArray(d.items)) continue;
     if (e.display === false) latestSnapshot = d.items;
