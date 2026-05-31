@@ -1982,3 +1982,40 @@ Plan complete and saved to `docs/superpowers/plans/2026-05-30-extension-ui-a2ui-
 **2. Inline Execution** — Execute tasks in this session using `superpowers:executing-plans`, batch execution with checkpoints for review.
 
 Which approach?
+
+---
+
+## Task 1 Findings
+
+Verified live against `@a2ui/react@0.10.0` + `@a2ui/web_core@0.10.0` installed type declarations. **Adopt-the-renderer path: IN EFFECT.**
+
+**React 19 peer:** CONFIRMED compatible. `@a2ui/react` declares `peerDependencies: { react: "^18.0.0 || ^19.0.0" }`. Minor note: transitive dep `@a2ui/markdown-it@0.0.4` has an internal peer conflict wanting `@a2ui/web_core@^0.9.2` while we install `0.10.0`. npm overrides with a warning. This does NOT affect our usage — we never import `@a2ui/markdown-it` directly. Not a blocker.
+
+**`MessageProcessor` construction and usage:**
+- Constructor: `new MessageProcessor(catalogs: Catalog<T>[], actionHandler?: ActionListener)`
+- Action ingestion: `processor.processMessages(messages: A2uiMessage[])` — no `ingest()` method
+- Surface lookup: `processor.model.getSurface(id)` where `model` is a `SurfaceGroupModel<T>`
+- Also available: `processor.model.surfacesMap: ReadonlyMap<string, SurfaceModel<T>>`
+- Group-level action events: `processor.model.onAction` (fires for all surfaces)
+
+**`basicCatalog` and `Catalog`:**
+- `basicCatalog` exported from `@a2ui/react/v0_9`; has `.components: ReadonlyMap<string, ReactComponentImplementation>`
+- Access by name: `basicCatalog.components.get("Text")`, `.get("Button")` etc.
+- `Catalog` constructor: `new Catalog(id: string, components: T[])` — array, NOT a Map
+- `Catalog.id: string` and `Catalog.components: ReadonlyMap<string, T>` are readable properties
+
+**`A2uiSurface` prop names and action callback shape:**
+- `A2uiSurface` takes a SINGLE prop: `surface: SurfaceModel<ReactComponentImplementation>`
+- No separate `model`, `catalog`, or `onAction` props — all bundled in the `SurfaceModel`
+- Action routing options: (a) pass `actionHandler` to `MessageProcessor` constructor (global for all surfaces), (b) subscribe via `surface.onAction.subscribe(handler)` per surface, or (c) `processor.model.onAction.subscribe(handler)` for the group
+- `onAction` emits `A2uiClientAction: { name, surfaceId, sourceComponentId, timestamp, context }` — ALL 5 fields present (strict Zod schema, all required). No assembly needed by the container.
+
+**Context path resolution:**
+- Per-instance (template) path resolution is element-RELATIVE by default: `{ "path": "id" }` resolves to the current item's `id` field (no leading `/`)
+- Absolute paths (from data model root) use a leading `/`: `{ "path": "/items/0/id" }`
+- Task 6's ChecklistWidget uses element-relative paths (`bind("id")`, `bind("mark")`, `bind("label")`)
+
+**Wire shape confirmations:**
+- `updateDataModel` field is `value` (not v0.8 `contents`) — confirmed by the Zod schema
+- `createSurface` has NO `root` field; the root component is identified by `id: "root"` in the flat array
+- `componentProperties` wrapper does NOT exist — component discriminator and props are flat siblings
