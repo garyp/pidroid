@@ -42,33 +42,16 @@ jobs:
         with:
           targets: x86_64-linux-android,wasm32-wasip1
 
-      - name: Cache cargo + WASM bundle
+      - name: Cache cargo
         uses: actions/cache@v5
         with:
-          path: |
-            src-tauri/target
-            src-tauri/resources/wasm
-          key: cargo-android-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/resources/wasm/bundle.lock.json') }}
+          path: src-tauri/target
+          key: cargo-android-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: cargo-android-${{ runner.os }}-
 
-      - name: Cache built WASM utilities
-        uses: actions/cache@v5
-        with:
-          path: |
-            src-tauri/resources/wasm/diffutils.wasm
-            src-tauri/resources/wasm/diffutils.wasm.stamp
-            ~/.cache/pidroid-wasm-build
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: wasm-built-${{ runner.os }}-${{ hashFiles('scripts/build-wasm-utils.sh') }}
+      - uses: ./.github/actions/fetch-wasm
 
-      - name: Install binaryen (wasm-opt) and WASI sysroot
-        run: sudo apt-get install -y binaryen wasi-libc
-
-      - name: Build WASM utilities (diffutils)
-        env:
-          WASI_SYSROOT: /usr/share/wasi-sysroot
-        run: npm run wasm:build-utils
+      - uses: ./.github/actions/build-wasm-utils
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5

@@ -1,0 +1,29 @@
+name: Build WASM utilities
+description: >
+  Restore built WASM utilities from cache (keyed on build-wasm-utils.sh),
+  install binaryen + WASI sysroot, and build any missing utilities from source.
+  Currently builds diffutils.wasm; findutils is deferred pending upstream WASI support.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache built WASM utilities
+      uses: actions/cache@v5
+      with:
+        path: |
+          src-tauri/resources/wasm/diffutils.wasm
+          src-tauri/resources/wasm/diffutils.wasm.stamp
+          ~/.cache/pidroid-wasm-build
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: wasm-built-${{ runner.os }}-${{ hashFiles('scripts/build-wasm-utils.sh') }}
+
+    - name: Install binaryen (wasm-opt) and WASI sysroot
+      run: sudo apt-get install -y binaryen wasi-libc
+      shell: bash
+
+    - name: Build WASM utilities (diffutils)
+      env:
+        WASI_SYSROOT: /usr/share/wasi-sysroot
+      run: npm run wasm:build-utils
+      shell: bash
