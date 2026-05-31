@@ -6,6 +6,7 @@ import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import type { AuthStorage } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
@@ -198,7 +199,9 @@ export function createPiRpcServer(
 
   function syncRenderers(): void {
     for (const [customType, factory] of takeRegisteredRenderers()) {
-      surfaceRuntime.registerRenderer(customType, factory);
+      if (!surfaceRuntime.hasRenderer(customType)) {
+        surfaceRuntime.registerRenderer(customType, factory);
+      }
     }
   }
 
@@ -597,22 +600,16 @@ export function createPiRpcServer(
     const entries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
     const lite: CustomMessageLite[] = [];
     for (const entry of entries) {
-      const e = entry as {
-        customType?: string;
-        id?: string;
-        display?: boolean;
-        content?: unknown;
-        details?: unknown;
-      };
-      if (typeof e.customType === "string" && typeof e.id === "string") {
-        lite.push({
-          entryId: e.id,
-          customType: e.customType,
-          display: e.display !== false,
-          content: (e.content as string | unknown[]) ?? "",
-          details: e.details ?? null,
-        });
-      }
+      const e = entry as { type?: string };
+      if (e.type !== "custom_message") continue;
+      const cme = entry as CustomMessageEntry;
+      lite.push({
+        entryId: cme.id,
+        customType: cme.customType,
+        display: cme.display !== false,
+        content: cme.content ?? "",
+        details: cme.details ?? null,
+      });
     }
     surfaceRuntime.materializeAll(lite);
   }

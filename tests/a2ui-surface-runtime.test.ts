@@ -68,4 +68,14 @@ describe("SurfaceRuntime", () => {
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
+
+  it("is idempotent: second materialize for same entryId is a no-op", () => {
+    const emit = vi.fn();
+    const rt = new SurfaceRuntime(emit);
+    rt.registerRenderer("checklist", () => makeWidget({ actions: [] }));
+    rt.materialize({ entryId: "e1", customType: "checklist", display: true, details: {}, content: "" });
+    emit.mockClear();
+    rt.materialize({ entryId: "e1", customType: "checklist", display: true, details: {}, content: "" });
+    expect(emit).not.toHaveBeenCalled();
+  });
 });
