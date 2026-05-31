@@ -9,10 +9,16 @@
  *   4. Tapping a row fires a surface_action Pi RPC command back to the worker,
  *      which re-emits updateDataModel → A2UI re-renders the toggled row.
  *
- * NOTE: Steps 2–4 require the sample-checklist extension to be ported to the
- * A2UI widget model (Task 8). Until that migration is complete this test will
- * fail at the "renders three rows" assertion — that is expected and acceptable.
- * The unit tests (SurfaceStore) and build pass fully (Task 7 complete).
+ * DOM shape (A2UI v0.9 basicCatalog, no markdown renderer configured):
+ *   <button>                 ← Button component
+ *     <div style="flex-direction: row">  ← Row
+ *       <div>[ ]</div>       ← Text(mark)  — "[ ]" or "[x]"
+ *       <div>milk</div>      ← Text(label)
+ *     </div>
+ *   </button>
+ *
+ * We scope assertions to button elements containing the label text to avoid
+ * strict-mode violations when the same text also appears in the chat message.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
@@ -35,19 +41,25 @@ test("checklist surface renders rows and toggles via the live channel", async ({
   await page.keyboard.press("Escape");
   await page.keyboard.press("Enter");
 
-  // The generic A2UI surface renders three rows via pidroidCatalog primitives.
-  // NOTE: The exact selectors depend on how the sample-checklist extension
-  // emits its A2UI components (Task 8). Once Task 8 is done, these items
-  // should be visible as Text components within the surface container.
-  await expect(page.getByText("milk")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("eggs")).toBeVisible();
-  await expect(page.getByText("bread")).toBeVisible();
+  // The generic A2UI surface renders three rows as Button components.
+  // Scope to buttons to avoid strict-mode violations with the chat message text.
+  const milkRow = page.locator("button").filter({ hasText: "milk" });
+  const eggsRow = page.locator("button").filter({ hasText: "eggs" });
+  const breadRow = page.locator("button").filter({ hasText: "bread" });
 
-  // Tap to toggle the "milk" row via surface_action → worker re-emits
-  // updateDataModel → SurfaceStore notifies → A2uiSurfaceContainer re-renders.
-  // The exact UI change depends on the extension's A2UI component definition.
-  await page.getByText("milk").click();
-  // After toggle the item remains visible (just state changes internally).
-  await expect(page.getByText("milk")).toBeVisible({ timeout: 5_000 });
-  await expect(page.getByText("eggs")).toBeVisible(); // others unaffected
+  await expect(milkRow).toBeVisible({ timeout: 10_000 });
+  await expect(eggsRow).toBeVisible();
+  await expect(breadRow).toBeVisible();
+
+  // All items start undone.
+  await expect(milkRow).toContainText("[ ]");
+  await expect(eggsRow).toContainText("[ ]");
+  await expect(breadRow).toContainText("[ ]");
+
+  // Tap to toggle milk: surface_action → worker re-emits updateDataModel →
+  // SurfaceStore notifies → A2uiSurfaceContainer re-renders with "[x]".
+  await milkRow.click();
+  await expect(milkRow).toContainText("[x]", { timeout: 5_000 });
+  await expect(eggsRow).toContainText("[ ]"); // others unaffected
+  await expect(breadRow).toContainText("[ ]");
 });
