@@ -14,6 +14,7 @@ import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
+import { attachSurfaceStore, surfaceStore } from "./ui/a2ui/surface-store";
 import { handleOAuthCallback } from "./oauth";
 import {
   createServicePort,
@@ -265,6 +266,7 @@ export function App() {
           clientRef.current = rpcClient;
           setClient(rpcClient);
           setRpcClientForRenderers(rpcClient);
+          attachSurfaceStore(rpcClient);
           console.log("[pidroid] attached to AgentService via Tauri-IPC transport (5d)");
           return;
         }
@@ -397,6 +399,7 @@ export function App() {
       clientRef.current = rpcClient;
       setClient(rpcClient);
       setRpcClientForRenderers(rpcClient);
+      attachSurfaceStore(rpcClient);
     })();
 
     return () => {
@@ -406,6 +409,7 @@ export function App() {
       servicePortRef.current?.dispose();
       servicePortRef.current = null;
       setRpcClientForRenderers(null);
+      surfaceStore.detach();
     };
   }, []);
 

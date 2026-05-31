@@ -160,11 +160,15 @@ describe("CustomMessage + renderer registry: entryId plumbing", () => {
   });
 });
 
-describe("CustomMessage + Checklist (registered) integration", () => {
-  it("renders interactive checklist via the registered renderer and routes taps", () => {
-    const sendCustomEntryAction = vi.fn();
-    setRpcClientForRenderers({ sendCustomEntryAction } as never);
-    render(
+describe("CustomMessage + A2uiSurfaceContainer (registered) integration", () => {
+  // Task 7: the "checklist" custom type is now routed to A2uiSurfaceContainer.
+  // React no longer knows what a checklist is — rendering is driven by surface_op
+  // events from the worker via SurfaceStore. Without any surface_op events the
+  // container renders nothing (returns null), which is the correct unit-test
+  // behaviour (full interactivity is covered by the E2E suite).
+  it("checklist type routes to A2uiSurfaceContainer and renders nothing without surface ops", () => {
+    setRpcClientForRenderers(null);
+    const { container } = render(
       <CustomMessage
         entryId="entry-xyz"
         type="checklist"
@@ -175,14 +179,7 @@ describe("CustomMessage + Checklist (registered) integration", () => {
         }}
       />,
     );
-    fireEvent.click(screen.getByRole("checkbox"));
-    expect(sendCustomEntryAction).toHaveBeenCalledWith({
-      entryId: "entry-xyz",
-      extensionName: "sample-checklist",
-      handlerSubKey: "list-1",
-      action: "toggle",
-      payload: { itemId: 1 },
-    });
-    setRpcClientForRenderers(null);
+    // No checkbox — the A2uiSurfaceContainer waits for surface_op events.
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
   });
 });
