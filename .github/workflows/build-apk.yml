@@ -60,10 +60,10 @@ jobs:
       - name: Install binaryen (wasm-opt) and WASI sysroot
         run: sudo apt-get install -y binaryen wasi-libc
 
-      - name: Prepare WASM bundle
+      - name: Build WASM utilities (diffutils)
         env:
           WASI_SYSROOT: /usr/share/wasi-sysroot
-        run: npm run wasm:prepare
+        run: npm run wasm:build-utils
 
       - name: Determine version (for tagged releases)
         id: ver
