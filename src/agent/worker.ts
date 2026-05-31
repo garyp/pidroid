@@ -681,73 +681,51 @@ async function init(): Promise<void> {
 
   // Write the sample-checklist extension bundle to OPFS. Registers the `/checklist`
   // command. Users run `/checklist milk, eggs, bread` to get a tappable checklist.
-  // Demonstrates the interactive custom-entry mechanism: onCustomEntryAction routes
-  // toggle actions by subKey, and session_start/session_tree reconstruct state from
-  // the last matching custom_entry snapshot for each subKey.
+  // Demonstrates the A2UI surface-driven pattern: registerMessageRenderer builds a
+  // ChecklistWidget per display:true anchor message, toggle state persists via
+  // display:false snapshots, and reconstructItems rebuilds state from history on reload.
   //
   // API contract (verified against dist/core/extensions/types.d.ts):
   //   - pi.registerCommand(name, { handler(args, ctx) })
+  //   - pi.registerMessageRenderer(customType, (message, surface) => Widget)
   //   - pi.sendMessage({ customType, content, display, details }) — CustomMessageEntry
-  //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
-  //   - pi.onCustomEntryAction(handler) — PiDroid extension point
-  //   - ctx.sessionManager.getBranch() → SessionEntry[]
+  //   - pi.ui.{Text,Row,Column,Button,List,bind,ChecklistWidget,reconstructItems,history}
+  //   - Items shape: { id: string, label: string, done: boolean }
   const SAMPLE_CHECKLIST_JS_PATH = extensionBundlePath("sample-checklist");
   const sampleChecklistJsBundle = [
-    "// sample-checklist — interactive checklist demo extension.",
+    "// sample-checklist — interactive checklist demo (A2UI surface-driven).",
     "module.exports = function sampleChecklistFactory(pi) {",
-    "  var lists = new Map();",
-    "  function emit(subKey) {",
-    "    var items = lists.get(subKey);",
-    "    if (!items) return;",
-    "    var content = \"Checklist '\" + subKey + \"':\\n\" + items.map(function(i) { return \"[\" + (i.done ? \"x\" : \" \") + \"] \" + i.text; }).join(\"\\n\");",
-    "    pi.sendMessage({",
-    "      customType: \"checklist\",",
-    "      content: content,",
-    "      display: true,",
-    "      details: {",
-    "        items: items.map(function(i) { return { id: i.id, text: i.text, done: i.done }; }),",
-    "        title: subKey,",
-    "        handlerSubKey: subKey,",
-    "      },",
-    "    });",
-    "  }",
-    "  function reconstruct(ctx) {",
-    "    lists.clear();",
-    "    var branch = ctx.sessionManager.getBranch();",
-    "    for (var i = 0; i < branch.length; i++) {",
-    "      var e = branch[i];",
-    "      if (e.type !== \"custom_message\") continue;",
-    "      if (e.customType !== \"checklist\") continue;",
-    "      if (!e.details || e.details.__pidroidExt !== \"sample-checklist\") continue;",
-    "      var subKey = e.details.handlerSubKey;",
-    "      if (!subKey || !Array.isArray(e.details.items)) continue;",
-    "      lists.set(subKey, e.details.items.map(function(it) { return { id: it.id, text: it.text, done: it.done }; }));",
+    "  pi.registerMessageRenderer(\"checklist\", function (message, surface) {",
+    "    var details = message.details || {};",
+    "    var listId = details.listId;",
+    "    var items = pi.ui.reconstructItems(pi.ui.history(), listId);",
+    "    if (!items || items.length === 0) items = details.items || [];",
+    "    function persist(updated) {",
+    "      pi.sendMessage({",
+    "        customType: \"checklist\",",
+    "        content: \"\",",
+    "        display: false,",
+    "        details: { listId: listId, items: updated },",
+    "      });",
     "    }",
-    "  }",
-    "  pi.on(\"session_start\", async function(_e, ctx) { reconstruct(ctx); });",
-    "  pi.on(\"session_tree\", async function(_e, ctx) { reconstruct(ctx); });",
-    "  pi.onCustomEntryAction(function(event) {",
-    "    if (event.action !== \"toggle\") return;",
-    "    var items = lists.get(event.subKey);",
-    "    if (!items) return;",
-    "    var payload = event.payload || {};",
-    "    if (payload.itemId === undefined) return;",
-    "    var item = null;",
-    "    for (var i = 0; i < items.length; i++) { if (items[i].id === payload.itemId) { item = items[i]; break; } }",
-    "    if (!item) return;",
-    "    item.done = !item.done;",
-    "    emit(event.subKey);",
+    "    return new pi.ui.ChecklistWidget({ listId: listId, items: items }, persist);",
     "  });",
+    "",
     "  pi.registerCommand(\"checklist\", {",
     "    description: \"Create an interactive checklist from a comma-separated list\",",
-    "    handler: async function(args, _ctx) {",
+    "    handler: async function (args, _ctx) {",
     "      var argString = typeof args === \"string\" ? args : \"\";",
-    "      var texts = argString.split(\",\").map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; });",
+    "      var texts = argString.split(\",\").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });",
     "      if (texts.length === 0) return;",
-    "      var subKey = \"list-\" + Date.now();",
-    "      var items = texts.map(function(text, i) { return { id: i + 1, text: text, done: false }; });",
-    "      lists.set(subKey, items);",
-    "      emit(subKey);",
+    "      var listId = \"list-\" + Date.now();",
+    "      var items = texts.map(function (text, i) { return { id: String(i + 1), label: text, done: false }; });",
+    "      var content = \"Checklist:\\n\" + items.map(function (it) { return \"[ ] \" + it.label; }).join(\"\\n\");",
+    "      pi.sendMessage({",
+    "        customType: \"checklist\",",
+    "        content: content,",
+    "        display: true,",
+    "        details: { listId: listId, items: items },",
+    "      });",
     "    },",
     "  });",
     "};",
@@ -755,11 +733,17 @@ async function init(): Promise<void> {
   await primeSyncHandle(pathParts(extensionBundlePath("sample-checklist")));
   writeFileSync(SAMPLE_CHECKLIST_JS_PATH, sampleChecklistJsBundle);
 
+  // Mutable deps object threaded into wrapPiForExtension via OPFSResourceLoader.
+  // getHistory is updated after the runtime is created (runtime is not available
+  // at resource-loader construction time). Extensions call pi.ui.history() lazily
+  // (at renderer run time), so the deferred assignment is safe.
+  const extDeps = { getHistory: (): unknown[] => [] };
+
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
   // createAgentSessionRuntime calls it on first session creation.
   const t0ResourceLoader = t();
-  const resourceLoader = new OPFSResourceLoader();
+  const resourceLoader = new OPFSResourceLoader(undefined, extDeps);
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
   const resourceLoaderMs = t() - t0ResourceLoader;
 
@@ -826,6 +810,12 @@ async function init(): Promise<void> {
     sessionManager,
   });
   const runtimeMs = t() - t0Runtime;
+
+  // Wire the session-history accessor now that the runtime is available.
+  // pi.ui.history() is called lazily by message renderers, so this late
+  // binding is safe — no renderer runs before the server is ready.
+  extDeps.getHistory = () =>
+    (runtime.session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
 
   // Collect extension loader errors before the server is created so we can
   // emit them as extension_error events once the server port is ready.

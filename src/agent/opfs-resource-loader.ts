@@ -46,7 +46,7 @@ type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
 import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
-import { wrapPiForExtension } from "./extension-host";
+import { wrapPiForExtension, type ExtensionHostDeps } from "./extension-host";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -63,7 +63,10 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
  * agent starts cleanly even when the user has not installed any resources.
  */
 export class OPFSResourceLoader implements ResourceLoader {
-  constructor(private readonly root: string = PATH_RESOURCES_DIR) {}
+  constructor(
+    private readonly root: string = PATH_RESOURCES_DIR,
+    private readonly extensionDeps: ExtensionHostDeps = { getHistory: () => [] },
+  ) {}
 
   private _extensionsResult: LoadExtensionsResult | null = null;
 
@@ -123,7 +126,7 @@ export class OPFSResourceLoader implements ResourceLoader {
         // from the bundle filename without the .js extension.
         const extensionName = entry.replace(/\.js$/, "");
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi));
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);

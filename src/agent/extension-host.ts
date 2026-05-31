@@ -1,5 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
+import { Text, Row, Column, Button, List, bind } from "./widgets/tree";
+import { ChecklistWidget } from "./widgets/checklist-widget";
+import { reconstructItems } from "./widgets/reconstruct";
+
+export interface ExtensionHostDeps {
+  getHistory: () => unknown[];
+}
 
 export interface CustomEntryActionEvent {
   subKey: string;
@@ -13,7 +20,11 @@ export type CustomEntryActionHandler = (event: CustomEntryActionEvent) => void;
 const handlers = new Map<string, CustomEntryActionHandler>();
 const messageRenderers = new Map<string, MessageRendererFactory>();
 
-export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI): ExtensionAPI {
+export function wrapPiForExtension(
+  extensionName: string,
+  raw: ExtensionAPI,
+  deps: ExtensionHostDeps = { getHistory: () => [] },
+): ExtensionAPI {
   const wrapped = Object.create(Object.getPrototypeOf(raw)) as Record<string, unknown>;
   for (const key in raw) {
     wrapped[key] = (raw as unknown as Record<string, unknown>)[key];
@@ -75,6 +86,21 @@ export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI): Ex
       );
     }
     messageRenderers.set(customType, renderer);
+  };
+
+  // Expose the A2UI widget toolkit as pi.ui so that inline JS extension
+  // bundles can access widget builders, ChecklistWidget, reconstructItems,
+  // and a live session-history accessor without importing Node modules.
+  wrapped["ui"] = {
+    Text,
+    Row,
+    Column,
+    Button,
+    List,
+    bind,
+    ChecklistWidget,
+    reconstructItems,
+    history: () => deps.getHistory(),
   };
 
   return wrapped as unknown as ExtensionAPI;
