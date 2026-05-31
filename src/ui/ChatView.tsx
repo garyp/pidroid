@@ -97,8 +97,15 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
         }
       }
     } else if (role === "custom" && msg["display"] !== false && typeof msg["customType"] === "string") {
+      // Use the real entryId if the server annotated the message with one
+      // (see get_messages handler in pi-rpc-server.ts). This is required for
+      // A2uiSurfaceContainer to derive the correct surfaceId
+      // (surfaceIdForEntry(entryId)) after a page reload, matching the surfaceId
+      // that the worker computed in materializeFromHistory. Falls back to a
+      // synthetic position-based id for backward compatibility.
+      const entryId = typeof msg["id"] === "string" && msg["id"] ? msg["id"] : `hist-${i}-0`;
       entries.push({
-        id: `hist-${i}-0`,
+        id: entryId,
         kind: "custom",
         type: msg["customType"],
         data: msg["details"] ?? null,

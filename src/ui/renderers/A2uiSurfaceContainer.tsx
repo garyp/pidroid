@@ -9,8 +9,14 @@
  * The MessageProcessor and action handler are re-created only when surfaceId
  * changes, not on every message arrival. The surface is looked up from
  * processor.model after each processMessages call.
+ *
+ * Incremental processing: the store accumulates messages (append-only). We
+ * track how many messages each processor instance has already seen so we only
+ * feed it new messages on each render — re-processing from the beginning would
+ * cause `MessageProcessor` to throw "Surface already exists" on the second
+ * `createSurface` message.
  */
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import { surfaceStore } from "../a2ui/surface-store";
 import { surfaceIdForEntry } from "../a2ui/protocol";
 import { pidroidCatalog } from "../a2ui/catalog";
@@ -18,7 +24,7 @@ import { getRpcClientForRenderers } from "./rpc-client-holder";
 // A2UI v0.9 renderer components (API confirmed in Task 1 spike — see src/ui/a2ui/wire.ts).
 import { MessageProcessor } from "@a2ui/web_core/v0_9";
 import { A2uiSurface } from "@a2ui/react/v0_9";
-import type { A2uiMessage } from "@a2ui/web_core/v0_9";
+import type { A2uiMessage, ComponentApi } from "@a2ui/web_core/v0_9";
 
 interface A2uiSurfaceContainerProps {
   entryId: string;
@@ -49,16 +55,30 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
     });
   }, [surfaceId]);
 
-  // Process all buffered messages whenever the version bumps. useMemo with
-  // version in the deps re-runs this after each surface_op, keeping the
-  // processor's internal model in sync with the store.
+  // Track how many messages the current processor instance has already seen.
+  // Reset to 0 whenever the processor is re-created (i.e. surfaceId changes).
+  const processedCountRef = useRef(0);
+  const prevProcessorRef = useRef<MessageProcessor<ComponentApi> | null>(null);
+  if (prevProcessorRef.current !== processor) {
+    prevProcessorRef.current = processor;
+    processedCountRef.current = 0;
+  }
+
+  // Feed only newly-arrived messages to the processor on each render.
+  // useMemo with version in the deps re-runs this after each surface_op,
+  // keeping the processor's internal model in sync with the store without
+  // re-processing messages that have already been applied.
   const surface = useMemo(() => {
     const messages = surfaceStore.getMessages(surfaceId);
-    // Cast: A2uiWireMessage is structurally identical to A2uiMessage from
-    // @a2ui/web_core. The wire type is defined in protocol.ts with the same
-    // shape; the cast is safe and avoids a hard dependency on the upstream
-    // type in protocol.ts (which would couple our wire protocol to the library).
-    processor.processMessages(messages as unknown as A2uiMessage[]);
+    const newMessages = messages.slice(processedCountRef.current);
+    if (newMessages.length > 0) {
+      // Cast: A2uiWireMessage is structurally identical to A2uiMessage from
+      // @a2ui/web_core. The wire type is defined in protocol.ts with the same
+      // shape; the cast is safe and avoids a hard dependency on the upstream
+      // type in protocol.ts (which would couple our wire protocol to the library).
+      processor.processMessages(newMessages as unknown as A2uiMessage[]);
+      processedCountRef.current = messages.length;
+    }
     return processor.model.getSurface(surfaceId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surfaceId, version, processor]);

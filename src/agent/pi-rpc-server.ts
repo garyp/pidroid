@@ -815,8 +815,38 @@ export function createPiRpcServer(
       case "get_session_stats":
         return ackResult(toWireSessionStats(currentSession, cwd));
 
-      case "get_messages":
-        return ackResult(currentSession.sessionManager.buildSessionContext().messages);
+      case "get_messages": {
+        // Build context messages and annotate display:true custom messages with
+        // their real entryId so that A2uiSurfaceContainer can compute the correct
+        // surfaceId (surfaceIdForEntry(entryId)) after a page reload.
+        //
+        // buildSessionContext().messages does not carry entryIds — CustomMessage
+        // is a plain { role:"custom", customType, display, details } object with
+        // no id field. We correlate by position: filter getEntries() to only
+        // display:true custom_message entries (the same ones that appear in the
+        // LLM context), then zip them with the role:"custom" messages in the
+        // context array. Both sequences are in the same chronological order.
+        const contextMessages = currentSession.sessionManager.buildSessionContext().messages;
+        const allEntries = (currentSession.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+        // Collect display:true custom_message entries in order — these are the
+        // entries that contributed a role:"custom" message to the LLM context.
+        const displayTrueEntries = allEntries.filter((e) => {
+          const entry = e as { type?: string; display?: boolean };
+          return entry.type === "custom_message" && entry.display !== false;
+        }) as Array<{ id: string; customType: string }>;
+        let customMsgEntryIdx = 0;
+        const annotated = contextMessages.map((msg) => {
+          const m = msg as unknown as Record<string, unknown>;
+          if (m["role"] !== "custom") return msg;
+          const entry = displayTrueEntries[customMsgEntryIdx++];
+          if (!entry) return msg;
+          // Attach the real entryId so messagesFromHistory can use it for
+          // surfaceIdForEntry(). This field is not part of the upstream
+          // CustomMessage type — it is a PiDroid-only annotation.
+          return { ...m, id: entry.id };
+        });
+        return ackResult(annotated);
+      }
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
