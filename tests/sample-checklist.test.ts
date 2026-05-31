@@ -12,7 +12,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { sampleChecklistFactory } from "../src/extensions-default/sample-checklist";
 import { Surface } from "../src/agent/widgets/surface";
-import { reconstructItems } from "../src/agent/widgets/reconstruct";
+import { reconstructItems } from "../src/agent/widgets/checklist/reconstruct";
 
 function buildPi() {
   const commands: Record<string, (args: unknown, ctx: unknown) => Promise<void>> = {};

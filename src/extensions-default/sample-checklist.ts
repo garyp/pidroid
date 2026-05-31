@@ -1,9 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Surface } from "../agent/widgets/surface";
 import type { CustomMessageLite } from "../agent/widgets/widget";
-import { ChecklistWidget } from "../agent/widgets/checklist-widget";
-import { reconstructItems } from "../agent/widgets/reconstruct";
-import type { ChecklistItem } from "../agent/widgets/reconstruct";
+import { ChecklistWidget } from "../agent/widgets/checklist/widget";
+import { reconstructItems } from "../agent/widgets/checklist/reconstruct";
+import type { ChecklistItem } from "../agent/widgets/checklist/reconstruct";
 
 interface ChecklistMessageDetails {
   listId?: string;

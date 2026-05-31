@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
 import { Text, Row, Column, Button, List, bind } from "./widgets/tree";
-import { ChecklistWidget } from "./widgets/checklist-widget";
-import { reconstructItems } from "./widgets/reconstruct";
+import { ChecklistWidget } from "./widgets/checklist/widget";
+import { reconstructItems } from "./widgets/checklist/reconstruct";
 
 export interface ExtensionHostDeps {
   getHistory: () => unknown[];

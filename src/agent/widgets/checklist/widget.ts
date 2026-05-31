@@ -1,7 +1,7 @@
-import { Surface } from "./surface";
-import { Column, Row, Text, Button, List, bind } from "./tree";
-import type { Widget } from "./widget";
-import type { A2uiActionMessage } from "../../ui/a2ui/protocol";
+import { Surface } from "../surface";
+import { Column, Row, Text, Button, List, bind } from "../tree";
+import type { Widget } from "../widget";
+import type { A2uiActionMessage } from "../../../ui/a2ui/protocol";
 import type { ChecklistItem } from "./reconstruct";
 
 interface MarkedItem extends ChecklistItem {

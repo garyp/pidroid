@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { reconstructItems } from "../src/agent/widgets/reconstruct";
+import { reconstructItems } from "../src/agent/widgets/checklist/reconstruct";
 
 describe("reconstructItems", () => {
   it("returns the latest display:false snapshot for a listId", () => {
@@ -20,7 +20,7 @@ describe("reconstructItems", () => {
   });
 });
 
-import { ChecklistWidget } from "../src/agent/widgets/checklist-widget";
+import { ChecklistWidget } from "../src/agent/widgets/checklist/widget";
 import { Surface } from "../src/agent/widgets/surface";
 
 describe("ChecklistWidget", () => {
