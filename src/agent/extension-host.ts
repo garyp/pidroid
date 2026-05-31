@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { MessageRendererFactory } from "./widgets/widget";
 
 export interface CustomEntryActionEvent {
   subKey: string;
@@ -10,6 +11,7 @@ export interface CustomEntryActionEvent {
 export type CustomEntryActionHandler = (event: CustomEntryActionEvent) => void;
 
 const handlers = new Map<string, CustomEntryActionHandler>();
+const messageRenderers = new Map<string, MessageRendererFactory>();
 
 export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI): ExtensionAPI {
   const wrapped = Object.create(Object.getPrototypeOf(raw)) as Record<string, unknown>;
@@ -66,13 +68,20 @@ export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI): Ex
     handlers.set(extensionName, handler);
   };
 
-  wrapped["registerMessageRenderer"] = (customType: string, _renderer: unknown): void => {
-    console.warn(
-      `[pidroid] pi.registerMessageRenderer is a no-op in PiDroid (extension '${extensionName}', customType '${customType}'). PiDroid uses built-in main-thread renderers; see the Compatibility section of the checklist design spec.`,
-    );
+  wrapped["registerMessageRenderer"] = (customType: string, renderer: MessageRendererFactory): void => {
+    if (messageRenderers.has(customType)) {
+      console.warn(
+        `[pidroid] extension '${extensionName}' re-registered renderer for '${customType}' (last-write-wins).`,
+      );
+    }
+    messageRenderers.set(customType, renderer);
   };
 
   return wrapped as unknown as ExtensionAPI;
+}
+
+export function takeRegisteredRenderers(): Array<[string, MessageRendererFactory]> {
+  return [...messageRenderers.entries()];
 }
 
 export function dispatchCustomEntryAction(
@@ -98,4 +107,5 @@ export function dispatchCustomEntryAction(
 
 export function _resetForTests(): void {
   handlers.clear();
+  messageRenderers.clear();
 }

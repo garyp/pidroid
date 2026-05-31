@@ -240,14 +240,15 @@ describe("extension-host: wrapPiForExtension", () => {
     );
   });
 
-  it("registerMessageRenderer becomes a warning-only no-op", () => {
+  it("registerMessageRenderer registers the factory without calling the raw method or warning", () => {
     const raw = makeRawPi();
     const pi = wrapPiForExtension("legacy-ext", raw as never);
-    pi.registerMessageRenderer("widget", (() => undefined) as never);
+    const factory = (() => undefined) as never;
+    pi.registerMessageRenderer("widget", factory);
+    // The raw pi.registerMessageRenderer is NOT called — we handle it ourselves.
     expect(raw.registerMessageRenderer).not.toHaveBeenCalled();
-    expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining("legacy-ext"),
-    );
+    // No warning emitted on first registration.
+    expect(console.warn).not.toHaveBeenCalled();
   });
 });
 
