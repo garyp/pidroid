@@ -27,6 +27,32 @@
 
 ---
 
+## Success Criteria (Definition of Done)
+
+Phase 1 is complete when **every** box below is checkable. Each is falsifiable — it names the exact thing to run/grep/assert, not a vibe.
+
+**Functional**
+- [ ] **SC1 — Generic render.** Running `/checklist milk, eggs, bread` renders three tappable rows drawn by the generic renderer. **Falsify:** `grep -ri "checklist" src/ui/a2ui/ src/ui/renderers/A2uiSurfaceContainer.tsx` returns **zero** matches — React/renderer code has no knowledge of the "checklist" concept; only the worker and the `registerMessageRenderer("checklist", …)` registration key know the name.
+- [ ] **SC2 — Live incremental toggle.** Tapping a row flips exactly that row's mark (`[ ]`↔`[x]`) and leaves siblings unchanged. **Falsify:** the toggle emits **one `updateDataModel`** op for `/items/<idx>` and **no `updateComponents`** op (assert on the captured wire stream in the e2e — a full component re-push is a failure, not just slower).
+- [ ] **SC3 — Surfaces never persist to JSONL.** **Falsify:** after creating and toggling a checklist, the session JSONL contains **no** `createSurface`/`updateComponents`/`updateDataModel`/`deleteSurface` payloads (grep the OPFS session file). The only checklist-related entries are the `display:true` anchor and `display:false` snapshot `custom_message` entries.
+- [ ] **SC4 — Reload persistence via reconstruction.** After toggling `milk` done and reloading the page (worker + session restart), `milk` is still `[x]`, `eggs` is still `[ ]`, and the surface is interactive again. **Falsify:** Task 9's journey test (`tests/e2e/a2ui-checklist-journey.spec.ts`) passes — state comes back from the `display:false` snapshot through `reconstructItems`, not from replayed surface ops.
+- [ ] **SC5 — Action round-trip routing.** A tap produces a C→S `surface_action` (`{ name, surfaceId, sourceComponentId, timestamp, context }`) that the worker routes by `surfaceId → Widget`; an action for an unknown `surfaceId` is warned-and-dropped, not thrown (Task 5 unit test).
+
+**Structural / cleanup**
+- [ ] **SC6 — One checklist code path.** `src/ui/renderers/Checklist.tsx` is deleted and `grep -rn "sendCustomEntryAction\|handlerSubKey" src/` shows no remaining checklist-specific caller (Task 11). The A2UI path is the only checklist path.
+- [ ] **SC7 — A2UI shape isolated.** All `@a2ui/*` wire-shape coupling lives in `src/ui/a2ui/{protocol,wire,catalog}.ts`; no other file hardcodes A2UI op/field names. **Falsify:** `grep -rn "createSurface\|updateComponents\|updateDataModel\|deleteSurface" src/ --include=*.ts --include=*.tsx` outside `src/ui/a2ui/` and `src/pi-rpc/` returns only builder *calls*, never inline literal op objects.
+
+**Quality gates (all four test layers green)**
+- [ ] **SC8 — Unit:** `npm test` passes (protocol, wire, tree, surface, surface-runtime, checklist-widget, surface-store).
+- [ ] **SC9 — Build/type:** `npm run build` passes (`tsc --noEmit` clean; strict mode, no unused locals/params).
+- [ ] **SC10 — E2E + journey:** `npm run test:e2e -- a2ui-checklist` passes (happy path + reload journey).
+- [ ] **SC11 — Android:** `npm run test:android:bash` and `npm run test:android` pass — the `surface_op`/`surface_action` MessagePort hops are verified on a real WebView (mandatory; unit+Playwright green is **not** sufficient).
+
+**Explicit non-goals (asserting these did NOT ship is part of done)**
+- No catalog component beyond `Text`/`Row`/`Column`/`Button`; no native input two-way binding/`autoCommit`; no local/custom functions; no `Checkable.checks`/`VALIDATION_FAILED`; no out-of-chat slot/overlay placement; no theming wire schema; no `@pidroid/widgets` package; no resize. Each is a later phase per the spec's [Conformance Map](2026-05-30-extension-ui-a2ui-design.md#a2ui-v09-conformance-map).
+
+---
+
 ## File Structure
 
 **New files:**
