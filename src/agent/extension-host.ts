@@ -1,8 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
 import { Text, Row, Column, Button, List, bind } from "./widgets/tree";
-import { ChecklistWidget } from "./widgets/checklist/widget";
-import { reconstructItems } from "./widgets/checklist/reconstruct";
 
 export interface ExtensionHostDeps {
   getHistory: () => unknown[];
@@ -88,9 +86,11 @@ export function wrapPiForExtension(
     messageRenderers.set(customType, renderer);
   };
 
-  // Expose the A2UI widget toolkit as pi.ui so that inline JS extension
-  // bundles can access widget builders, ChecklistWidget, reconstructItems,
-  // and a live session-history accessor without importing Node modules.
+  // Expose A2UI tree builders and a live session-history accessor on pi.ui
+  // so user-installed CJS extension bundles can build widget trees without
+  // importing Node modules. Widget implementations (e.g. ChecklistWidget) are
+  // intentionally NOT exposed here — extensions should import them directly or
+  // bundle their own widget logic.
   wrapped["ui"] = {
     Text,
     Row,
@@ -98,8 +98,6 @@ export function wrapPiForExtension(
     Button,
     List,
     bind,
-    ChecklistWidget,
-    reconstructItems,
     history: () => deps.getHistory(),
   };
 

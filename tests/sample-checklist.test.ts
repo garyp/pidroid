@@ -12,7 +12,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { sampleChecklistFactory } from "../src/extensions-default/sample-checklist";
 import { Surface } from "../src/agent/widgets/surface";
-import { reconstructItems } from "../src/agent/widgets/checklist/reconstruct";
 
 function buildPi() {
   const commands: Record<string, (args: unknown, ctx: unknown) => Promise<void>> = {};
@@ -32,12 +31,10 @@ function buildPi() {
       },
     ),
     sendMessage,
-    // The TS reference file accesses pi.ui.history and pi.ui.reconstructItems
-    // via the piX cast; these must be present on the mock.
+    // history() is the only pi.ui accessor sample-checklist calls at runtime;
+    // reconstructItems and ChecklistWidget are imported directly by the TS module.
     ui: {
       history: vi.fn(() => [] as unknown[]),
-      reconstructItems: vi.fn(() => [] as { id: string; label: string; done: boolean }[]),
-      ChecklistWidget: vi.fn(),
     },
   };
 
@@ -112,11 +109,6 @@ describe("sample-checklist (A2UI)", () => {
 
   it("message renderer returns a ChecklistWidget constructed with correct init and persist", () => {
     const { pi, getRendererFactory } = buildPi();
-    // Provide reconstructItems return value via the pi.ui mock
-    const fakeItems = [{ id: "1", label: "milk", done: false }];
-    (pi.ui.reconstructItems as ReturnType<typeof vi.fn>).mockReturnValue(fakeItems);
-    (pi.ui.history as ReturnType<typeof vi.fn>).mockReturnValue(["entry1"]);
-
     sampleChecklistFactory(pi as never);
 
     const factory = getRendererFactory()!;
@@ -125,7 +117,7 @@ describe("sample-checklist (A2UI)", () => {
       customType: "checklist",
       display: true,
       content: "",
-      details: { listId: "list-123", items: [] },
+      details: { listId: "list-123", items: [{ id: "1", label: "milk", done: false }] },
     };
     const result = factory(message, {}) as { onAction?: unknown };
 
@@ -138,8 +130,7 @@ describe("sample-checklist (A2UI)", () => {
 
   it("message renderer falls back to details.items when history has no match", () => {
     const { pi, getRendererFactory } = buildPi();
-    // reconstructItems returns empty — renderer should use details.items
-    (pi.ui.reconstructItems as ReturnType<typeof vi.fn>).mockReturnValue([]);
+    // history() returns [] → reconstructItems finds nothing → falls back to details.items
     const fallbackItems = [{ id: "1", label: "deploy", done: false }];
     sampleChecklistFactory(pi as never);
 
@@ -179,13 +170,8 @@ describe("sample-checklist (A2UI)", () => {
     ];
     (pi.ui.history as ReturnType<typeof vi.fn>).mockReturnValue(mockMessages);
 
-    // reconstructItems must pick the display:false snapshot (done:true), not the initial.
-    // The factory calls piX.ui.reconstructItems(piX.ui.history(), listId) — two args.
-    // Wire through to the real implementation so it actually filters the mock history.
-    (pi.ui.reconstructItems as ReturnType<typeof vi.fn>).mockImplementation(
-      (_history: unknown[], listId: string) => reconstructItems(mockMessages, listId),
-    );
-
+    // reconstructItems is called directly (not via pi.ui) and runs against the
+    // mocked history — it must pick the display:false snapshot (done:true).
     sampleChecklistFactory(pi as never);
 
     const factory = getRendererFactory()!;
@@ -222,7 +208,7 @@ describe("sample-checklist (A2UI)", () => {
 
   it("persist callback emits a display:false snapshot message", () => {
     const { pi, getRendererFactory } = buildPi();
-    (pi.ui.reconstructItems as ReturnType<typeof vi.fn>).mockReturnValue([]);
+    // history() returns [] → reconstructItems finds nothing → falls back to details.items
     const seedItems = [{ id: "1", label: "milk", done: false }];
     sampleChecklistFactory(pi as never);
 

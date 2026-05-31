@@ -30,8 +30,6 @@ interface PiDroidChecklistExt {
   }): void;
   ui: {
     history: () => unknown[];
-    reconstructItems: typeof reconstructItems;
-    ChecklistWidget: typeof ChecklistWidget;
   };
 }
 
@@ -44,7 +42,7 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
   piX.registerMessageRenderer("checklist", (message, _surface) => {
     const details = (message.details as ChecklistMessageDetails | null) ?? {};
     const listId = details.listId ?? "";
-    let items = piX.ui.reconstructItems(piX.ui.history(), listId);
+    let items = reconstructItems(piX.ui.history(), listId);
     if (items.length === 0) {
       items = Array.isArray(details.items) ? (details.items as ChecklistItem[]) : [];
     }

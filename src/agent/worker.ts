@@ -46,7 +46,7 @@ import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
 import todoSource from "../extensions-default/todo.ts?raw";
 import webFetchSource from "../extensions-default/web-fetch.ts?raw";
 import sessionShareSource from "../extensions-default/session-share.ts?raw";
-import sampleChecklistSource from "../extensions-default/sample-checklist.ts?raw";
+import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -239,7 +239,6 @@ async function init(): Promise<void> {
       { name: "todo", source: todoSource },
       { name: "web-fetch", source: webFetchSource },
       { name: "session-share", source: sessionShareSource },
-      { name: "sample-checklist", source: sampleChecklistSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -679,60 +678,6 @@ async function init(): Promise<void> {
   await primeSyncHandle(pathParts(extensionBundlePath("session-share")));
   writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
 
-  // Write the sample-checklist extension bundle to OPFS. Registers the `/checklist`
-  // command. Users run `/checklist milk, eggs, bread` to get a tappable checklist.
-  // Demonstrates the A2UI surface-driven pattern: registerMessageRenderer builds a
-  // ChecklistWidget per display:true anchor message, toggle state persists via
-  // display:false snapshots, and reconstructItems rebuilds state from history on reload.
-  //
-  // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerCommand(name, { handler(args, ctx) })
-  //   - pi.registerMessageRenderer(customType, (message, surface) => Widget)
-  //   - pi.sendMessage({ customType, content, display, details }) — CustomMessageEntry
-  //   - pi.ui.{Text,Row,Column,Button,List,bind,ChecklistWidget,reconstructItems,history}
-  //   - Items shape: { id: string, label: string, done: boolean }
-  const SAMPLE_CHECKLIST_JS_PATH = extensionBundlePath("sample-checklist");
-  const sampleChecklistJsBundle = [
-    "// sample-checklist — interactive checklist demo (A2UI surface-driven).",
-    "module.exports = function sampleChecklistFactory(pi) {",
-    "  pi.registerMessageRenderer(\"checklist\", function (message, surface) {",
-    "    var details = message.details || {};",
-    "    var listId = details.listId;",
-    "    var items = pi.ui.reconstructItems(pi.ui.history(), listId);",
-    "    if (!items || items.length === 0) items = details.items || [];",
-    "    function persist(updated) {",
-    "      pi.sendMessage({",
-    "        customType: \"checklist\",",
-    "        content: \"\",",
-    "        display: false,",
-    "        details: { listId: listId, items: updated },",
-    "      });",
-    "    }",
-    "    return new pi.ui.ChecklistWidget({ listId: listId, items: items }, persist);",
-    "  });",
-    "",
-    "  pi.registerCommand(\"checklist\", {",
-    "    description: \"Create an interactive checklist from a comma-separated list\",",
-    "    handler: async function (args, _ctx) {",
-    "      var argString = typeof args === \"string\" ? args : \"\";",
-    "      var texts = argString.split(\",\").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });",
-    "      if (texts.length === 0) return;",
-    "      var listId = \"list-\" + Date.now();",
-    "      var items = texts.map(function (text, i) { return { id: String(i + 1), label: text, done: false }; });",
-    "      var content = \"Checklist:\\n\" + items.map(function (it) { return \"[ ] \" + it.label; }).join(\"\\n\");",
-    "      pi.sendMessage({",
-    "        customType: \"checklist\",",
-    "        content: content,",
-    "        display: true,",
-    "        details: { listId: listId, items: items },",
-    "      });",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("sample-checklist")));
-  writeFileSync(SAMPLE_CHECKLIST_JS_PATH, sampleChecklistJsBundle);
-
   // Mutable deps object threaded into wrapPiForExtension via OPFSResourceLoader.
   // getHistory is updated after the runtime is created (runtime is not available
   // at resource-loader construction time). Extensions call pi.ui.history() lazily
@@ -742,8 +687,15 @@ async function init(): Promise<void> {
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
   // createAgentSessionRuntime calls it on first session creation.
+  //
+  // Built-in extensions are registered as TypeScript factories directly so they
+  // can import from the worker module graph (e.g. ChecklistWidget) rather than
+  // relying on pi.ui injection. User-installed extensions continue to use the
+  // OPFS CJS bundle path.
   const t0ResourceLoader = t();
-  const resourceLoader = new OPFSResourceLoader(undefined, extDeps);
+  const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
+    { name: "sample-checklist", factory: sampleChecklistFactory as never },
+  ]);
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
   const resourceLoaderMs = t() - t0ResourceLoader;
 

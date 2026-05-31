@@ -62,10 +62,16 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
  * Gracefully returns empty results for absent resource directories so the
  * agent starts cleanly even when the user has not installed any resources.
  */
+export interface BuiltInExtension {
+  name: string;
+  factory: ExtensionFactory;
+}
+
 export class OPFSResourceLoader implements ResourceLoader {
   constructor(
     private readonly root: string = PATH_RESOURCES_DIR,
     private readonly extensionDeps: ExtensionHostDeps = { getHistory: () => [] },
+    private readonly builtInExtensions: ReadonlyArray<BuiltInExtension> = [],
   ) {}
 
   private _extensionsResult: LoadExtensionsResult | null = null;
@@ -78,19 +84,13 @@ export class OPFSResourceLoader implements ResourceLoader {
   }
 
   /**
-   * Load extension JS bundles from /resources/extensions/*.js in OPFS.
+   * Load extensions from two sources:
+   *   1. Built-in TypeScript factories registered at construction time (always).
+   *   2. User-installed JS bundles from /resources/extensions/*.js in OPFS (if present).
    *
-   * Evaluates each bundle with a minimal CommonJS shim (module.exports = factory),
-   * calls loadExtensionFromFactory, and collects errors without throwing.
    * Must be called once at worker startup before createAgentSessionRuntime.
    */
   async loadExtensionsAsync(cwd: string): Promise<LoadExtensionsResult> {
-    const dir = `${this.root}/extensions`;
-    if (!existsSync(dir)) {
-      this._extensionsResult = { extensions: [], errors: [], runtime: createExtensionRuntime() };
-      return this._extensionsResult;
-    }
-
     const runtime = createExtensionRuntime();
     // No-op EventBus shim — the real bus is bound by ExtensionRunner.bindCore().
     const noopBus: { emit: () => void; on: () => () => void } = {
@@ -100,38 +100,52 @@ export class OPFSResourceLoader implements ResourceLoader {
     const extensions: LoadExtensionsResult["extensions"] = [];
     const errors: LoadExtensionsResult["errors"] = [];
 
-    for (const entry of readdirSync(dir)) {
-      if (!entry.endsWith(".js")) continue;
-      const extensionPath = `${dir}/${entry}`;
+    // Built-in TypeScript factories: registered directly without the CJS eval shim.
+    for (const { name, factory } of this.builtInExtensions) {
       try {
-        const source = readFileSync(extensionPath, { encoding: "utf-8" }) as string;
-        // Minimal CommonJS shim: extension bundles use `module.exports = factory`
-        // or `exports.default = factory`. No require() support — bundles must be
-        // self-contained (single file, no dynamic imports).
-        const mod: { exports: unknown } = { exports: {} };
-        // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
-        new Function("module", "exports", source)(mod, mod.exports);
-        const factory: ExtensionFactory | null =
-          typeof (mod.exports as { default?: unknown }).default === "function"
-            ? ((mod.exports as { default: ExtensionFactory }).default)
-            : typeof mod.exports === "function"
-              ? (mod.exports as ExtensionFactory)
-              : null;
-        if (!factory) {
-          throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
-        }
-        // Wrap the factory so that pi-coding-agent's runner calls into a
-        // PiDroid-augmented `pi` (adds onCustomEntryAction; auto-tags
-        // appendEntry payloads with __pidroidExt). Extension name is derived
-        // from the bundle filename without the .js extension.
-        const extensionName = entry.replace(/\.js$/, "");
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps));
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
+        const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, `builtin://${name}`);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
       } catch (err) {
-        errors.push({ path: extensionPath, error: String(err) });
+        errors.push({ path: `builtin://${name}`, error: String(err) });
+      }
+    }
+
+    // User-installed CJS bundles from OPFS.
+    const dir = `${this.root}/extensions`;
+    if (existsSync(dir)) {
+      for (const entry of readdirSync(dir)) {
+        if (!entry.endsWith(".js")) continue;
+        const extensionPath = `${dir}/${entry}`;
+        try {
+          const source = readFileSync(extensionPath, { encoding: "utf-8" }) as string;
+          // Minimal CommonJS shim: extension bundles use `module.exports = factory`
+          // or `exports.default = factory`. No require() support — bundles must be
+          // self-contained (single file, no dynamic imports).
+          const mod: { exports: unknown } = { exports: {} };
+          // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
+          new Function("module", "exports", source)(mod, mod.exports);
+          const factory: ExtensionFactory | null =
+            typeof (mod.exports as { default?: unknown }).default === "function"
+              ? ((mod.exports as { default: ExtensionFactory }).default)
+              : typeof mod.exports === "function"
+                ? (mod.exports as ExtensionFactory)
+                : null;
+          if (!factory) {
+            throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
+          }
+          // Extension name is derived from the bundle filename without the .js extension.
+          const extensionName = entry.replace(/\.js$/, "");
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
+          extensions.push(ext as LoadExtensionsResult["extensions"][number]);
+        } catch (err) {
+          errors.push({ path: extensionPath, error: String(err) });
+        }
       }
     }
 
