@@ -1,7 +1,8 @@
-name: Build WASM utilities
+name: Set up WASM utilities build environment
 description: >
-  Restore built WASM utilities from cache (keyed on build-wasm-utils.sh),
-  install binaryen + WASI sysroot, and build any missing utilities from source.
+  Restore built WASM utilities from cache (keyed on build-wasm-utils.sh) and
+  install binaryen + WASI sysroot. The actual build (wasm:build-utils) is run
+  by npm pre-hooks when the first downstream command needs the utilities.
   Currently builds diffutils.wasm; findutils is deferred pending upstream WASI support.
 
 runs:
@@ -20,10 +21,4 @@ runs:
 
     - name: Install binaryen (wasm-opt) and WASI sysroot
       run: sudo apt-get install -y binaryen wasi-libc
-      shell: bash
-
-    - name: Build WASM utilities (diffutils)
-      env:
-        WASI_SYSROOT: /usr/share/wasi-sysroot
-      run: npm run wasm:build-utils
       shell: bash

@@ -1,5 +1,8 @@
-name: Fetch WASM bundle
-description: Restore WASM bundle from cache (keyed on bundle.lock.json) and fetch any missing files.
+name: Restore WASM bundle cache
+description: >
+  Restore the pre-built WASM bundle from cache (keyed on bundle.lock.json).
+  On a cache miss the bundle directory is empty; npm pre-hooks (wasm:fetch)
+  download any missing files before the first command that needs them.
 
 runs:
   using: composite
@@ -9,7 +12,3 @@ runs:
       with:
         path: src-tauri/resources/wasm
         key: wasm-${{ hashFiles('src-tauri/resources/wasm/bundle.lock.json') }}
-
-    - name: Fetch WASM bundle
-      run: npm run wasm:fetch
-      shell: bash

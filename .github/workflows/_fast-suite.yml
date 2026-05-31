@@ -98,6 +98,4 @@ jobs:
       - uses: ./.github/actions/fetch-wasm
 
       - name: Rust check + tests
-        run: |
-          cargo check --manifest-path src-tauri/Cargo.toml
-          cargo test --manifest-path src-tauri/Cargo.toml
+        run: npm run rust:ci

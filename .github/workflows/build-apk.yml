@@ -67,12 +67,7 @@ jobs:
       - name: Build debug APK (64-bit only)
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
-        run: |
-          npx tauri android build \
-            --apk \
-            --debug \
-            --target aarch64 \
-            --target x86_64
+        run: npm run build:apk
 
       - name: Locate APK
         id: locate
