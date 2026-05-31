@@ -4,6 +4,8 @@
 
 **Date:** 2026-05-30
 
+**Phasing.** This spec describes the *complete* `urn:pidroid:catalog:v1` system. It is delivered in phases. **Phase 1** (the first implementation plan) is the thinnest end-to-end vertical: it replaces the PR #5 checklist with an A2UI vertical exercising surface creation, the data model, a `ChildList` template, `Button`-driven interaction, incremental `updateDataModel`, action routing, and reload persistence. Later phases add the remaining catalog components, local/custom functions, native input two-way binding (`autoCommit`), `checks`, overlays, and the out-of-chat slots. A feature being "deferred to a later phase" means it is part of this spec but not built in Phase 1 — it is *not* out of scope. The [Conformance Map](#a2ui-v09-conformance-map) records the per-feature status.
+
 **Supersedes/builds on:**
 - [Extension Custom UI — Problem Statement and Design Sketch](../explorations/2026-05-21-extension-custom-ui-prd-sketch.md) (problem framing, design space, Gap 2)
 - [Checklist Renderer Implementation — Takeaways](../explorations/2026-05-26-checklist-renderer-implementation-takeaways.md) (evidence from PR #5; follow-up items this spec resolves)
@@ -63,7 +65,7 @@ In one sentence: **worker-side Widgets build renderer-side Component trees.**
 
 The worker-side API has three conceptual layers. **These names are for this document only — they must not appear as `L1`/`L2`/`L3` labels in the code.** The implementation names each API for what it does.
 
-**Surface protocol (lowest).** The post-creation A2UI wire operations carried over Pi RPC: `updateComponents`, `updateDataModel`, `deleteSurface`. The `Surface` handle (Section 3) exposes these as `updateComponents`, `updateDataModel`, and `delete`, plus a PiDroid-only `close` for overlays. The fourth A2UI operation, `createSurface`, is emitted by the **runtime** at placement time (Section 3 → Surface creation), not by extension code — so it is not a method on `Surface`.
+**Surface protocol (lowest).** The post-creation A2UI wire operations carried over Pi RPC: `updateComponents`, `updateDataModel`, `deleteSurface`. The `Surface` handle (Section 3) exposes these as `updateComponents`, `updateDataModel`, and `delete` — **exactly the three post-creation A2UI operations, 1:1, with no PiDroid-only additions.** The fourth A2UI operation, `createSurface`, is emitted by the **runtime** at placement time (Section 3 → Surface creation), not by extension code — so it is not a method on `Surface`. Overlay dismissal-with-result is *not* a `Surface` method either; it is the `done(result)` callback the runtime passes to the `ctx.ui.custom()` factory (Section 3 → Overlay), which keeps `Surface` aligned verbatim with A2UI.
 
 **Surface render helper (middle).** A `render(surface, tree)` convenience function that constructs a full `ComponentTree` and calls `surface.updateComponents()` in one step. This is the everyday path for widgets that re-render wholesale. An optional diffing pass — send only changed components — can be layered in later without an API change. Widgets that need incremental control call the protocol operations directly instead.
 
@@ -127,6 +129,8 @@ urn:pidroid:catalog:v1
 
 The version lives in the identifier. Any breaking change to the catalog — removing or renaming a type, or changing a type's contract — requires bumping to `urn:pidroid:catalog:v2`. This is the stability boundary that insulates us from A2UI's pre-1.0 churn: the catalog id is the contract, and the renderer can map a given catalog version onto whatever the underlying A2UI schema version requires.
 
+> **Divergence from A2UI convention (intentional, schema-valid).** A2UI's own catalogs use resolvable `https://` URLs as `catalogId` (e.g. the Basic Catalog's `https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json`), and the client advertises supported catalogs by id. The `catalogId` field is a plain string with no format constraint, so a URN is schema-valid. We choose a URN because PiDroid's catalog is not a published, dereferenceable document and is shared out-of-band between our own worker and renderer (single-vendor — see [Capabilities](#capabilities-omitted-inline-catalog)); a DNS-rooted URL would falsely imply a resolvable resource we don't host.
+
 Component type names on the wire are **plain bare strings** (`"CheckBox"`, `"Column"`), never namespace-qualified. The catalog id on the surface supplies the namespace.
 
 ### The PiDroid catalog contents
@@ -154,7 +158,7 @@ The A2UI v0.9 **Basic Catalog** (`catalogId: https://a2ui.org/specification/v0_9
 |---|---|
 | `ProgressBar` | Display-only progress indicator. The Basic Catalog's nearest primitive is `Slider`, which is an *interactive* input; a read-only progress indicator needs its own component. (Open implementation choice: ship a custom `ProgressBar` vs. render a read-only `Slider` — see Resolved verifications.) |
 
-The Basic Catalog already covers `CheckBox` and `TextField`, so — unlike an earlier draft of this spec — they are **adopted, not additions**. `ProgressBar` is the only genuine addition the walking-skeleton-era catalog needs.
+The Basic Catalog already covers `CheckBox` and `TextField`, so — unlike an earlier draft of this spec — they are **adopted, not additions**. `ProgressBar` is the only genuine addition the full catalog needs (Phase 1 itself uses only `Column`/`Button`/`Text`).
 
 ### Policy: when to add a catalog entry
 
@@ -166,6 +170,27 @@ Catalog entries live in the renderer. Adding one requires a renderer change — 
 
 Most new UI capability ships as worker-side widgets in `@pidroid/widgets`, which can evolve without touching the renderer. Keeping the renderer thin and the catalog stable is what keeps the frontend portable.
 
+### Local/custom functions (deferred past Phase 1)
+
+A2UI catalogs may declare **functions** — named, pre-registered client-side operations (`required`, `regex`, `email`, `formatString`, `formatDate`, `formatCurrency`, `openUrl`, `and`/`or`/`not`, …). The agent references them **by name only** in two places: `functionCall` actions (`action: { functionCall: { call, args } }`) and computed bindings (`${formatDate(value:${/d}, format:'…')}`). The safety property mirrors the catalog's: **the agent can only name a registered function; it never transmits code.** Functions execute on the renderer, client-side, **fire-and-forget — the worker is not notified** (e.g. a `functionCall: openUrl` opens a URL without the extension ever hearing about it).
+
+PiDroid's `urn:pidroid:catalog:v1` **ships no functions in Phase 1.** This is safe: confirmed against `catalog.json`, the Basic Catalog *components* do not depend on the `functions` table to render — `TextField` validation is a raw `validationRegexp` string prop, not a function reference — so a components-only catalog renders correctly. (Implementation note: if `@a2ui/web_core`'s `Catalog`/`MessageProcessor` requires a functions argument, pass an empty `[]`, not `undefined`.)
+
+When functions are adopted in a later phase, the spec commitments are:
+- **Renderer-fixed registry.** Function implementations live in the renderer alongside component implementations, versioned as part of the catalog id. Extensions may only *name* a function — never define or ship one. Adding/removing a function is a `v2` change.
+- **Formatting-first, gate side-effects.** Adopt the pure formatting/derivation subset first (`formatString`, `formatNumber`, `formatCurrency`, `formatDate`, `pluralize`) — high value (client-side formatting with no round-trip), minimal security surface. Side-effecting functions (e.g. `openUrl`) are gated/opt-in and documented as bypassing the extension's `action` handler.
+- **Builder support.** The worker-side action builder gains a `functionCall` variant alongside the `event` variant.
+
+### Client-side checks (`Checkable`, deferred past Phase 1)
+
+Every interactive component mixes in `Checkable` — an optional `checks: CheckRule[]`, each `{ condition: DynamicBoolean, message }`. A failed check on submit produces the `VALIDATION_FAILED` `error` (Section 5 → Error handling). `checks` reference the validation functions above, so they ride the same deferral: **part of `urn:pidroid:catalog:v1`, not built in Phase 1.** The renderer must not require a `checks` array to be present (it is optional); Phase 1 emits components without it.
+
+### Capabilities (omitted; inline catalog) {#capabilities-omitted-inline-catalog}
+
+A2UI's capability negotiation is **entirely about catalog support** and lives in *transport metadata* (A2A Agent Cards / MCP init), not the surface wire protocol. The complete v0.9 surface is small: the client advertises `supportedCatalogIds: string[]` (required) and optionally `inlineCatalogs: Catalog[]` (a catalog *defined inline* in the client's capabilities — components + functions + theme); the server advertises `supportedCatalogIds` and `acceptsInlineCatalogs: boolean` (gates whether it will read the client's inline catalogs). There are no other capability fields — it is not a general feature-flag system.
+
+PiDroid **omits capability negotiation entirely.** We are single-vendor: the worker ("server") and renderer ("client") ship together, the catalog is pinned (`urn:pidroid:catalog:v1`), and versioning is handled by the catalog-id-as-stability-boundary design above. There is no negotiation partner — the `catalogId` on each `createSurface` *is* the implicit capability assertion, and the renderer's per-catalog registry already rejects unknown `(catalogId, type)` pairs. Conceptually PiDroid's catalog is an **inline catalog** (a non-published, out-of-band definition) that we simply never advertise over a handshake. This omission is deliberate, not an oversight.
+
 ---
 
 ## Section 3 — Worker-side API
@@ -176,26 +201,24 @@ A2UI has four surface operations: `createSurface`, `updateComponents`, `updateDa
 
 ### The Surface handle
 
-`Surface` is the typed handle over a surface's post-creation operations plus the Pi RPC transport. Three of its methods map directly to A2UI wire operations; `close` is a PiDroid-only convenience for overlays:
+`Surface` is the typed handle over a surface's post-creation operations plus the Pi RPC transport. All three methods map **1:1** to A2UI wire operations — there are no PiDroid-only methods:
 
 ```typescript
 interface Surface {
-  // A2UI updateComponents — add or update components by id (upsert). Structure.
+  // A2UI updateComponents — send the surface's component list (each node keyed
+  // by id; exactly one node has id "root"). Structure.
   updateComponents(components: ComponentNode[]): void
 
-  // A2UI updateDataModel — patch a single value in the surface's data model. Values.
+  // A2UI updateDataModel — set a value at a JSON-Pointer path in the surface's
+  // data model (omit value to delete at path; path "/" replaces the whole model).
   updateDataModel(path: string, value: unknown): void
 
   // A2UI deleteSurface — tear down the surface.
   delete(): void
-
-  // PiDroid-only (overlays): dismiss and resolve the enclosing custom() promise.
-  // Internally also deletes the surface.
-  close<T>(result?: T): void
 }
 ```
 
-> `updateComponents` matches the A2UI wire operation name verbatim (Section 1 keeps the renderer-side "component" vocabulary). There is no extension-facing method for `createSurface` (runtime-only, above).
+> `updateComponents` matches the A2UI wire operation name verbatim (Section 1 keeps the renderer-side "component" vocabulary). There is no extension-facing method for `createSurface` (runtime-only, above). Overlay dismissal is the `done(result)` callback (Overlay, below), not a `Surface` method.
 
 The render convenience helper is **separate** from `Surface` — a utility layered above the protocol, not a method on the protocol boundary:
 
@@ -204,9 +227,49 @@ The render convenience helper is **separate** from `Surface` — a utility layer
 function render(surface: Surface, tree: ComponentTree): void
 ```
 
-Most widgets call `render(surface, tree)`. Widgets that benefit from incremental updates — a progress bar, a live result list — call `surface.updateDataModel(path, value)` (or `surface.updateComponents(...)` for partial structural changes) directly. `close()` is meaningful only on surfaces created by `ctx.ui.custom()`.
+Most widgets call `render(surface, tree)`. Widgets that benefit from incremental updates — a progress bar, a live result list, a checklist — call `surface.updateDataModel(path, value)` (or `surface.updateComponents(...)` for partial structural changes) directly. Overlay surfaces resolve their result through the `done()` callback (Overlay, below), never through a `Surface` method.
 
-> Wire shapes are **confirmed** against the A2UI v0.9 schemas (`server_to_client.json`, `client_to_server.json`): every server-to-client message is `{ version: "v0.9", <op>: {...} }`. `createSurface` carries `{ surfaceId, catalogId, theme?, sendDataModel? }`. `updateComponents` carries `{ surfaceId, components: ComponentNode[] }` — a **flat array** in which exactly one node has `id: "root"`; each `ComponentNode` has an `id` plus a `component` discriminator const (e.g. `"Text"`) and that type's properties, with children referenced by id via a `ChildList` (never inlined). `updateDataModel` carries `{ surfaceId, path?, value? }` (single path+value; omit `value` to delete at `path`; omit `path` or use `/` for the whole model). `deleteSurface` carries `{ surfaceId }`. Data bindings are `{ "path": "<JSON Pointer>" }`.
+> Wire shapes are **confirmed** against the A2UI v0.9 Zod schemas (`renderers/web_core/src/v0_9/schema/{server-to-client,client-to-server,common-types}.ts`) and the protocol spec (`specification/v0_9/docs/a2ui_protocol.md`): every server-to-client message is `{ version: "v0.9", <op>: {...} }`. `createSurface` carries `{ surfaceId, catalogId, theme?, sendDataModel? }` — there is **no `root` field on `createSurface`** (see below). `updateComponents` carries `{ surfaceId, components: ComponentNode[] }` — a **flat array** in which exactly one node has `id: "root"` (the root is identified by that id, not by a separate field); each `ComponentNode` has an `id` plus a `component` discriminator const (e.g. `"Text"`) **as siblings of** that type's properties (flat shape `{ id, component, ...props }`, **not** a `componentProperties` wrapper), with `unevaluatedProperties: false` (stray props fail validation), and children referenced by id via a `ChildList` (never inlined). `updateDataModel` carries `{ surfaceId, path?, value? }` (the field is `value`, **not** the v0.8 `contents`; omit `value` to delete at `path`; omit `path` or use `/` for the whole model). `deleteSurface` carries `{ surfaceId }`. Data bindings are `{ "path": "<JSON Pointer>" }` placed where a literal value would go.
+
+### The data model & how Widgets learn about input
+
+A2UI's interaction model is rigid and deliberate, and it shapes how PiDroid Widgets are written:
+
+- Each surface has a **client-held data model** (a JSON object). Component properties bind to it with `{ "path": "<JSON Pointer>" }` instead of a literal. A bound component re-renders reactively when the model changes.
+- **Input components** (`CheckBox`, `TextField`, `Slider`, …) bind their `value` to a path and, on user interaction, write the new value to that path in the **client** model **immediately and locally — with no message to the worker.** Confirmed against the schema: `CheckBox` is `{ label, value }` only; none of the input components carry an `action`.
+- **`Button` is the only component with an `action`**, and it is the *only* way a user interaction reaches the worker. A Button's action does not mutate local state; local mutation happens only through bound inputs.
+- An action is `{ event: { name, context? } }` (server branch) or `{ functionCall: {…} }` (local branch, Functions §). For server events, `context` is a `Record<string, DynamicValue>` and each `{ path }` in it is **resolved against the current client model and the resolved value is sent** in the action payload.
+
+So the worker is notified only on a Button action, and it receives exactly the values named in that action's `context`.
+
+**PiDroid's default commit channel is the action `context` — not `sendDataModel`.** `createSurface` accepts a `sendDataModel: true` flag that makes the client attach the *entire* surface data model to every client→server message; PiDroid leaves it off and instead carries only the changed values in `context` (minimal wire traffic). `sendDataModel` is documented as an opt-in for the rare Widget that genuinely needs the whole model at once (e.g. a large form submitted in one shot). There is **no pull** — A2UI has no `getClientDataModel`/data-model request; the only way the worker sees client state is action `context` or `sendDataModel`.
+
+**The worker holds the authoritative copy of the model.** Because it authors the initial `updateDataModel`, the worker already has the model; it applies each incremental change as actions arrive and persists the snapshot (Section 4). The client keeps its own copy for rendering. Both converge because the same deterministic change is applied on each side. If the worker rejects or adjusts a value, it emits a corrective `updateDataModel`.
+
+#### Interactive lists: the `ChildList` template (the checklist pattern)
+
+The idiomatic A2UI way to render a data-bound list is a `ChildList` **template** — a container whose `children` is `{ componentId, path }` rather than a static id array. The renderer instantiates the template component once per element of the list at `path`, binding each instance's props to that element. A checklist is built this way:
+
+```jsonc
+// 1. seed the model
+updateDataModel("/", { items: [ {label:"Buy milk", done:false},
+                                {label:"Walk dog", done:true} ] })
+
+// 2. structure: a Column whose rows come from /items via a template
+updateComponents([
+  { id:"root", component:"Column",
+    children: { componentId:"row", path:"/items" } },
+  // template row: a Button whose child shows the label + check state
+  { id:"row", component:"Button",
+    child:"rowLabel",
+    action:{ event:{ name:"toggle", context:{ index:"<per-instance index>" } } } },
+  { id:"rowLabel", component:"Text", text:{ path:"label" } },
+])
+```
+
+A tap fires `toggle` with just the row's index; the worker flips `/items/<index>/done` in its authoritative copy, emits an incremental `updateDataModel("/items/<index>/done", true)`, and persists. The check state is shown by binding (e.g. a `Text`/`Icon` reading `{ path: "done" }`); the *interaction* is the `Button`. This is the **Phase 1 design** — see the [Conformance Map](#a2ui-v09-conformance-map).
+
+> **Why a `Button` row and not an interactive `CheckBox`?** Because `CheckBox` toggles are silent — A2UI has no on-change-to-server hook — so a button-less checklist could never notify the worker (and therefore could never persist) without diverging from A2UI. Modeling each row as a `Button` (with a bound check indicator) keeps the renderer 100% A2UI-conformant; the toggle round-trips to the worker, which owns and persists state. **Native input two-way binding** (a real `CheckBox` that mutates the client model locally for instant feedback) plus an **`autoCommit`** surface flag (the renderer auto-fires a standard action on each bound-value change so the worker still gets notified) is a documented **later-phase** option — it trades a small renderer-side addition for instant-local toggling. It is deferred, not rejected.
 
 ### `ctx.ui` — aligned with Pi terminal
 
@@ -245,7 +308,9 @@ ctx.ui.custom<T>(
 ): Promise<T>
 ```
 
-The overlay factory receives a third argument, `done(result)`; calling it dismisses the overlay and resolves the returned promise. `OverlayOptions` mirrors Pi terminal's (anchor, width, maxHeight, responsive `visible()` callback, focus management). Responsive visibility here is a *renderer-side* concern — it never round-trips to the worker.
+The overlay factory receives a third argument, `done(result)`; calling it resolves the returned promise and emits `deleteSurface`. `done` is a worker-side closure — the Widget computes `result` from the actions it receives, then calls `done(result)`; nothing about the promise crosses the boundary. `OverlayOptions` mirrors Pi terminal's (anchor, width, maxHeight, responsive `visible()` callback, focus management). Responsive visibility here is a *renderer-side* concern — it never round-trips to the worker.
+
+> **Overlays do not use the A2UI `Modal` component.** A2UI's `Modal` is fully client-self-contained (`{ trigger, content }`, opened by another component, returns nothing) and cannot deliver a worker-driven open or a result. PiDroid overlays are instead a **surface placed in the `overlay` slot** (Section 4): the runtime emits `createSurface` for the overlay surface, the Widget populates it with `updateComponents`, the result arrives as an ordinary `action` from a `Button` inside, and `done(result)` resolves the promise and deletes the surface. `Modal` is reserved for a possible future client-only dialog that needs zero worker involvement.
 
 **Platform-native dialogs (no A2UI surface; map to native mobile UI):**
 
@@ -430,11 +495,17 @@ When the user interacts with a rendered component, A2UI emits a client-to-server
 
 A2UI defines exactly two client-to-server message types: `action` and `error`. We adopt `action` as above. We handle `error` at the **framework level only — it is not part of the extension-facing `Widget` API** (there is no `onError`). See [Decision D2](#decision-d2--framework-level-error-handling-no-extension-facing-error-api).
 
-On a failed surface operation (unknown component type, malformed tree, unresolvable data binding), the renderer:
-1. Renders the `[custom: type]` fallback for that one surface, so the user sees something is wrong rather than a blank, **and**
-2. Emits the A2UI `error` message back to the worker over Pi RPC.
+Two distinct failure paths, kept separate:
 
-The worker-side runtime receives the `error` and fails clear: it logs loudly and surfaces the failure to the developer (dev builds may throw). It does **not** route the error to the widget, and it does **not** tear down the agent session — an isolated render failure in one surface must not destroy the whole conversation. That bounded blast radius is the specific reason this path degrades rather than hard-failing the worker.
+1. **A2UI `error` (`VALIDATION_FAILED`).** The spec-defined `error` message is specifically a client-side validation failure — shape `{ code: "VALIDATION_FAILED", surfaceId, path, message }`, emitted when a `checks` rule or a `TextField.validationRegexp` fails on submit. PiDroid receives the full structured payload (including the human-readable `message` and the `path` to the failing field) and, because the worker maps `surfaceId → Widget`, it can name the **source extension/widget** in the diagnostic. PiDroid does not use validation in Phase 1 (Functions/`checks` are deferred), so this path is dormant until those land.
+
+2. **PiDroid renderer fallback (internal — not an A2UI `error`).** An unknown `(catalogId, type)` pair, a malformed tree, or an unresolvable binding is a *PiDroid-renderer-internal* condition, not the A2UI `error` message. The renderer renders the `[custom: type]` fallback for that one surface (so the user sees something is wrong rather than a blank) and reports the failure to the worker over Pi RPC through PiDroid's own diagnostic channel.
+
+In both cases the worker-side runtime **fails clear**: it logs loudly with the `surfaceId`, `path`/type, `message`, and owning extension, and surfaces the failure to the developer (dev builds may throw). It does **not** route the error to the widget, and it does **not** tear down the agent session — an isolated render failure in one surface must not destroy the whole conversation. That bounded blast radius is the specific reason this path degrades rather than hard-failing the worker.
+
+### Theming (renderer-side, off the wire)
+
+A2UI's theming is explicitly "a responsibility of the catalog implementation." The protocol allows an optional `theme` object on `createSurface` (typed `z.any()`), but **the reference basic-catalog renderer ignores it entirely and themes via host CSS variables** — the catalog components are not wired to consume an agent-supplied `theme`. PiDroid follows that model: since we own both the worker catalog and the React renderer, **theming is renderer-side via host CSS variables** driven by PiDroid's existing app theme (light/dark, accent). Worker Widgets do **not** emit `theme` on `createSurface` (it would be ignored); a Widget that needs to influence appearance semantically uses a component `variant` (e.g. a `Button` `variant: "primary"`), not a per-surface theme. Theme never crosses the worker→main wire. (A2UI's catalog can also declare a theme *schema* — a `$defs.theme` object naming `primaryColor` etc. — but that is a catalog-authoring concern, not a `Catalog`-constructor wire field; we don't model it.)
 
 ### Frontend portability
 
@@ -519,7 +590,11 @@ This subsumes the deferred `update_custom_message` in-place-update API from the 
 
 **Why rejected for now:** A2UI deliberately has **no** resize/viewport mechanism. Its only client-to-server messages are `action` and `error`; its design philosophy is "renderer owns responsive layout, agent owns content." A2UI's layout system is far richer than terminal character arrays, so the `render(width)` parallel is weaker than it first appears — renderer-side reflow covers the common cases. Adding `resize` would be a PiDroid-only mechanism outside A2UI's model, bolted onto a parallel side channel, for a need we don't yet have.
 
-**Re-add path if needed:** Do not add a side channel. Instead surface layout changes *through A2UI's existing action protocol*: on mount/resize the renderer emits a `pidroid:resized` action carrying `{ width, height }` in its `context`. The widget updates the data model with layout-affecting values (e.g. `/compact = true`) and data-bound components adapt. This keeps responsive layout inside the action model rather than introducing a new message type. Adopt only when a concrete "restructure at breakpoint" use case appears.
+**Re-add path if needed (not committed):** If a concrete "restructure at breakpoint" use case appears, two approaches are on the table — we commit to neither now:
+- *In-band, via the action protocol:* on mount/resize the renderer emits a `pidroid:resized` action carrying `{ width, height }` in `context`; the widget patches the data model with layout-affecting values (e.g. `/compact = true`) and bound components adapt. Keeps everything inside A2UI's existing action model.
+- *Out-of-band:* expose viewport/breakpoint state to the worker through a separate PiDroid channel, outside the A2UI surface protocol.
+
+The in-band approach is preferred for staying within A2UI, but the choice is deferred until the need is real.
 
 ### Decision D2 — Framework-level `error` handling, no extension-facing error API
 
@@ -527,7 +602,73 @@ This subsumes the deferred `update_custom_message` in-place-update API from the 
 
 **Why:** A2UI's `error` exists largely because its "agent" is often an LLM generating UI on the fly — the error feeds back so the model can regenerate a corrected tree. That loop does not apply to PiDroid: extensions are deterministic TypeScript, so a malformed tree is a code bug, not something to self-correct at runtime. Routing render errors to extension code would invite swallowing real bugs.
 
-**Behavior:** Renderer shows the fallback placeholder for the one failed surface *and* reports the `error` to the worker over Pi RPC; the worker-side runtime logs loudly / surfaces to the developer (dev builds may throw), without tearing down the agent session. See Section 5 → Error handling.
+**Behavior:** Two separate paths (Section 5 → Error handling): A2UI's `error` is specifically `VALIDATION_FAILED { code, surfaceId, path, message }` (dormant until `checks`/validation land); PiDroid's own unknown-type/malformed-tree fallback is an internal diagnostic, not an A2UI `error`. Both surface the failure to the worker, which logs loudly with the owning extension named (resolved via `surfaceId → Widget`) and may throw in dev builds, without tearing down the agent session.
+
+---
+
+## A2UI v0.9 Conformance Map
+
+How PiDroid maps to every A2UI v0.9 feature. **Status** is one of: **Phase 1** (built in the first plan), **Later phase** (in this spec, deferred), **Diverged** (intentional deviation), **Omitted** (deliberately not adopted, with rationale), **N/A — transport** (an A2A/transport concern Pi RPC handles differently). "Omitted" and "Later phase" both mean *considered and decided* — neither is an oversight.
+
+### Protocol operations & envelope
+
+| A2UI feature | Status | Note |
+|---|---|---|
+| Envelope `{ version: "v0.9", <op>: {…} }` | Phase 1 | Carried over Pi RPC instead of HTTP/SSE. |
+| `createSurface` (S→C) | Phase 1 | Runtime-emitted at placement (not extension-facing). Carries `{ surfaceId, catalogId, theme?, sendDataModel? }`. PiDroid emits neither `theme` nor `sendDataModel`. |
+| `updateComponents` (S→C) | Phase 1 | Flat `ComponentNode[]`; root is the node with `id:"root"` (no `root` field). |
+| `updateDataModel` (S→C) | Phase 1 | `{ surfaceId, path?, value? }`. Used for the checklist model + incremental toggles. |
+| `deleteSurface` (S→C) | Phase 1 | `Surface.delete()`; also the overlay close path. |
+| `action` (C→S) | Phase 1 | Routed worker-side by `surfaceId → Widget`. |
+| `error` (C→S) = `VALIDATION_FAILED` | Later phase | Dormant until `checks`/validation land; structured `{ code, surfaceId, path, message }` handled framework-level (D2). |
+| `sendDataModel` flag | Later phase / opt-in | Default off; PiDroid uses targeted action `context` instead. Available for whole-model cases. |
+| `getClientDataModel` / model pull | N/A | Does not exist in v0.9 — A2UI has no pull. Worker holds the authoritative copy instead. |
+
+### Catalog & components
+
+| A2UI feature | Status | Note |
+|---|---|---|
+| Named-type catalog, no component injection | Phase 1 | The core security property. |
+| `catalogId` per surface | Phase 1 / Diverged | We use a **URN** (`urn:pidroid:catalog:v1`) where A2UI examples use resolvable URLs — schema-valid; rationale in Catalog identity. |
+| `Column`, `Button`, `Text` | Phase 1 | The Phase 1 checklist vocabulary. |
+| `Row`, `List`, `Card`, `Image`, `Icon`, `Divider`, `TextField`, `CheckBox`, `ChoicePicker`, `DateTimeInput`, `Slider` | Later phase | In `urn:pidroid:catalog:v1`; not exercised by Phase 1. |
+| `Tabs`, `AudioPlayer`, `Video` | Later phase | Adopt when a use case needs them. |
+| `Modal` | Omitted (for overlays) | Overlays use a surface in the `overlay` slot + action, not `Modal` (Section 3 → Overlay). `Modal` reserved for future client-only dialogs. |
+| `ProgressBar` (PiDroid addition) | Later phase | Not in Basic Catalog; ship custom vs. read-only `Slider` is an open impl choice. |
+| Theme schema (`$defs.theme`) | Omitted | Theming is renderer-side via host CSS vars (Section 5 → Theming). |
+
+### Data model, binding & lists
+
+| A2UI feature | Status | Note |
+|---|---|---|
+| Per-surface client data model | Phase 1 | Worker seeds it; worker keeps the authoritative copy. |
+| `{ path }` data binding | Phase 1 | Used for the row label / check display. |
+| `ChildList` template `{ componentId, path }` | Phase 1 | The checklist's row generator. |
+| `ChildList` static `ComponentId[]` | Phase 1 | The default for fixed structure. |
+| Input two-way binding (silent local mutation) | Later phase | `CheckBox`/`TextField`/`Slider` writing the client model locally; pairs with `autoCommit`. Phase 1 uses `Button` rows instead. |
+| `autoCommit` (PiDroid renderer flag) | Later phase / Diverged | Renderer auto-fires a standard action on bound-value change so the worker is notified. Small renderer-side addition; deferred. |
+
+### Actions & functions
+
+| A2UI feature | Status | Note |
+|---|---|---|
+| `action.event { name, context? }` | Phase 1 | The toggle action; `context` carries only the changed values via `{path}` resolution. |
+| Action `context` with resolved `{path}` values | Phase 1 | PiDroid's default commit channel. |
+| `action.functionCall` (local) | Later phase | Part of Functions; fire-and-forget, worker not notified. |
+| Catalog `functions` (formatting subset) | Later phase | Renderer-fixed registry, formatting-first (Section 2 → Functions). |
+| Catalog `functions` (side-effecting, e.g. `openUrl`) | Later phase / gated | Opt-in; bypasses the extension action handler. |
+| `Checkable.checks` | Later phase | Validation rules; produce `VALIDATION_FAILED`. |
+
+### Capabilities, transport & theming
+
+| A2UI feature | Status | Note |
+|---|---|---|
+| `a2uiClientCapabilities.supportedCatalogIds` | Omitted | Single-vendor; `catalogId` on each surface is the implicit assertion (Section 2 → Capabilities). |
+| `inlineCatalogs` / `acceptsInlineCatalogs` | Omitted | Our catalog is conceptually an inline catalog we never advertise. |
+| A2A transport metadata / Agent Cards / MCP init | N/A | PiDroid uses Pi RPC, not A2A; no handshake. |
+| AG-UI event envelope | N/A | Pi RPC is our typed bidirectional channel (Appendix A). |
+| Agent `theme` on `createSurface` | Omitted | Renderer-side host CSS vars instead (Section 5 → Theming). |
+| Resize / viewport feedback | Omitted (re-add path noted) | No A2UI mechanism; D1 keeps two re-add options open, commits to neither. |
 
 ---
 
@@ -537,8 +678,8 @@ These were open at design time and are now settled against the actual A2UI v0.9 
 
 1. **A2UI schema version + wire shapes — RESOLVED.** Pinned to **v0.9** (`google/A2UI`, `specification/v0_9/`). Exact shapes are recorded in Section 3's wire-shape note and Section 5's action note: every S→C message is `{ version: "v0.9", <op>: {...} }`; the C→S message key is **`action`** (not `userAction`) with `{ name, surfaceId, sourceComponentId, timestamp, context }`; component nodes use a `component` discriminator const. *Remaining check:* `@a2ui/react`'s latest published version is `0.10.0` — pin the `/v0_9` import subpath so we render the v0.9 protocol.
 2. **Catalog primitive set — RESOLVED.** Verified against `specification/v0_9/catalogs/basic/catalog.json` (18 components). Corrected names folded into Section 2: `CheckBox` and `TextField` are **in** the Basic Catalog (adopted, not additions); `MultipleChoice` and `Heading` do not exist (use `ChoicePicker` variant and `Text` variant); **`ProgressBar` is the sole genuine addition.** *Remaining choice:* ship a custom `ProgressBar` vs. render a read-only `Slider` — defer to the catalog plan.
-3. **React renderer — RESOLVED: adopt the official package.** `@a2ui/react` (+ `@a2ui/web_core`) is published, Apache-2.0, and has a pluggable catalog API (`Catalog` + `createComponentImplementation`). We adopt it rather than build a custom renderer. The one gating risk — React-19 peer compatibility in our Vite/Tauri build — is the **first task of the walking-skeleton plan**, with a thin custom renderer over the raw operations as the documented fallback.
-4. **Agent-side TS SDK — RESOLVED: none exists.** A2UI ships only Python and Kotlin agent SDKs. The worker constructs schema-conforming JSON directly via hand-authored typed builders (validated against `server_to_client.json`).
+3. **React renderer — RESOLVED: adopt the official package.** `@a2ui/react` (+ `@a2ui/web_core`) is published, Apache-2.0, and has a pluggable catalog API (`Catalog` + `createComponentImplementation`). We adopt it rather than build a custom renderer. The one gating risk — React-19 peer compatibility in our Vite/Tauri build — is the **first task of the Phase 1 plan**, with a thin custom renderer over the raw operations as the documented fallback.
+4. **Agent-side TS SDK — RESOLVED: none exists.** A2UI ships only Python and Kotlin agent SDKs. The worker constructs schema-conforming JSON directly via hand-authored typed builders (validated against the v0.9 Zod schemas in `renderers/web_core/src/v0_9/schema/`).
 
 ---
 
@@ -552,7 +693,7 @@ These were open at design time and are now settled against the actual A2UI v0.9 
     - *Layout containers* (`Row`, `Column`, `Card`): children (referenced by id via `ChildList`) render in the declared order/orientation; nesting works; `Card` chrome appears.
     - *Text variants* (`Text` with `variant` h1–h5 / body / caption): correct text content and heading level/role in the DOM.
     - *Button*: its `child` (e.g. a `Text`) renders; click dispatches the expected `action` (with `name`) back to the worker; disabled state blocks dispatch.
-    - *CheckBox*: full toggle round-trip (click → `action` → worker emits updated snapshot → checkbox reflects new `value`); read-only checkbox (no `handlerSubKey`) is non-interactive.
+    - *CheckBox* (later-phase, native-binding component): bound `value` reflects the data model and re-renders on `updateDataModel`; with `autoCommit`, a toggle writes the client model locally **and** fires a standard action to the worker. (Phase 1's checklist uses `Button` rows, not interactive `CheckBox`es — see the Button/interactive-list tests.)
     - *TextField*: typing updates the bound data-model path; submit/blur dispatches the value; bound default value pre-populates; `variant` (shortText / longText / number / obscured) behaves.
     - *ProgressBar*: reflects a `value` from the data model and updates in place when the worker patches the data model (no new chat entry).
     - *ChoicePicker*: both `variant`s — `mutuallyExclusive` (single-select) and `multipleSelection` (multi-select); selection dispatches the chosen option id(s).
