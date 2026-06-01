@@ -93,6 +93,27 @@ describe("FormWidget", () => {
 
     expect(submitted).not.toBeNull();
     expect(submitted?.["/name"]).toBe("Bob");
+    expect(submitted?.["/active"]).toBe(false);
+    expect(submitted?.["/priority"]).toEqual(["low"]);
+    expect(submitted?.["/weight"]).toBe(50);
+    const deleted = ops.some((m) => m.deleteSurface !== undefined);
+    expect(deleted).toBe(true);
+  });
+
+  it("onAction('submit') with no onSubmit does not throw and still deletes surface", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    ops.length = 0;
+    expect(() =>
+      w.onAction({
+        name: "submit",
+        surfaceId: "s1",
+        sourceComponentId: "btn",
+        timestamp: "t",
+        context: {},
+      }),
+    ).not.toThrow();
     const deleted = ops.some((m) => m.deleteSurface !== undefined);
     expect(deleted).toBe(true);
   });
