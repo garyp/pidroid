@@ -1868,3 +1868,59 @@ Plan complete and saved to `docs/superpowers/plans/2026-06-01-extension-ui-a2ui-
 **2. Inline Execution** — Execute in this session using `superpowers:executing-plans`, batch execution with checkpoints.
 
 Which approach?
+
+---
+
+## Phase 3 Completion Summary
+
+**Completed:** 2026-06-01. All 8 mandatory tasks delivered (Task 9 cut per plan's explicit cut condition). All success criteria SC1–SC12 met.
+
+### Success Criteria Verification
+
+| Criterion | Status | Notes |
+|---|---|---|
+| **SC1** — Catalog extended: `PIDROID_CATALOG_TYPES.length === 14` | ✅ | Asserted in `tests/a2ui-catalog-phase3.test.tsx` |
+| **SC2** — CheckBox autoCommit fires `updateDataModel` for `/active` | ✅ | `tests/e2e/a2ui-phase3.spec.ts` + Android emulator spec |
+| **SC3** — TextField autoCommit fires `updateDataModel` for `/name` | ✅ | `tests/e2e/a2ui-phase3.spec.ts` + Android emulator spec |
+| **SC4** — ChoicePicker autoCommit fires `updateDataModel` for `/priority` | ✅ | `tests/e2e/a2ui-phase3.spec.ts` |
+| **SC5** — Slider autoCommit fires `updateDataModel` for `/weight` | ✅ | `tests/e2e/a2ui-phase3.spec.ts` |
+| **SC6** — DateTimeInput cataloged: `pidroidCatalog.components.get("DateTimeInput")` non-null | ✅ | Catalog + builder in Tasks 4+5; interactive E2E deferred as planned |
+| **SC7** — Submit collects full snapshot and calls `onSubmit` | ✅ | `tests/a2ui-form-widget.test.ts` — snapshot verified for all 4 fields |
+| **SC8** — Phase 1+2 regression-free | ✅ | `npm test` — 1186/1186 passed; no existing test changed meaning |
+| **SC9** — Unit: `npm test` PASS | ✅ | 1186/1186 passed (118 files) |
+| **SC10** — Build/type: `npm run build` PASS | ✅ | `tsc --noEmit` clean, strict mode |
+| **SC11** — E2E: Phase 3 spec PASS | ✅ | `tests/e2e/a2ui-phase3.spec.ts` — 5 tests passed |
+| **SC12** — Android: `test:android:bash` and `test:android` PASS | ✅ | 14 files, 52 passed, 1 skipped (pre-existing unrelated skip) |
+| **SC13** — Checklist migration to native `CheckBox` | ⏭ | Cut per plan's explicit cut condition: "SC1–SC12 are fully met without it." Carried to a later phase. |
+
+### Explicit Non-Goals Confirmed Not Shipped
+
+`DateTimeInput` interactive E2E (browser-platform-specific picker UI, deferred as planned). `ChecklistWidget` migration to `CheckBox` (SC13, cut per plan). Local/custom functions; `checks`/`VALIDATION_FAILED`; out-of-chat slot/overlay placement; theming wire schema; `@pidroid/widgets` package. None shipped. Each remains deferred per the spec's Conformance Map.
+
+---
+
+### Divergences from Plan
+
+**1. Renderer approach revised by Task 1 findings — per-path subscribe, not global hook**
+
+The plan's Task 3 described a "global all-changes subscription hook" on `DataModel`. Task 1's live spike found no such hook exists — only per-path `DataModel.subscribe(path, callback)`. Revised approach: after `processMessages()`, read the current paths from `surfaceStore.getDataPaths(surfaceId)` and subscribe to each individually. An `isProcessingWorkerUpdateRef` flag (set `true` inside `processMessages()`) suppresses worker-initiated updates to prevent the `$autoCommit` feedback loop. This required adding `SurfaceStore.getDataPaths()` (not in the original plan) alongside `getAutoCommit()`.
+
+**2. Worker boot marker gate removed — critical infrastructure fix**
+
+A pre-existing commit (`4c5dda4 fix(worker): suppress expected noise in E2E test logs`) had wrapped the `AGENT_WORKER_BOOT_MARKER` log in `if (import.meta.env.PIDROID_TEST_SEAM !== "1")`. Since Android test APKs are built with `PIDROID_TEST_SEAM=1`, the marker was tree-shaken from the worker bundle and never appeared in logcat — causing all 11 existing Android specs to time out at boot-wait. Fixed by removing the guard; the boot marker now logs unconditionally. The Playwright E2E fixture already suppresses `[pidroid]` console messages independently, so this adds only one harmless extra log line in E2E output. Committed as `16cb0b0 fix(worker): restore boot marker log in test APKs`.
+
+**3. `ChoicePicker` autoCommit value shape is always `string[]`**
+
+The plan's SC4 stated `surface.setData("/priority", <string>)`. The actual A2UI v0.9 spec uses `string[]` for all `ChoicePicker` values, including `mutuallyExclusive`; selecting "medium" emits `["medium"]`, not `"medium"`. The E2E and unit tests were written accordingly (`value: ["medium"]`). The SC4 description in the plan is imprecise; the implementation is correct per the upstream spec.
+
+---
+
+### Deferred Items (carried to later phases)
+
+- **SC13 — Checklist migration to native `CheckBox`** — explicitly cuttable per plan; Task 9 cut. Carry to Phase 4 or a dedicated migration task.
+- **`DateTimeInput` interactive E2E** — browser-platform-specific date picker UI makes reliable E2E difficult; catalog + builder are in place for when a test strategy is decided.
+- **`checks`/`VALIDATION_FAILED`** — per spec Conformance Map.
+- **Out-of-chat slot/overlay placement** — per spec Conformance Map.
+- **Local/custom functions** — per spec Conformance Map.
+- **Theming wire schema** — per spec Conformance Map.
+- **`@pidroid/widgets` package** — per spec Conformance Map.
