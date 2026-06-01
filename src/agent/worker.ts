@@ -47,6 +47,7 @@ import { todoFactory } from "../extensions-default/todo";
 import { webFetchFactory } from "../extensions-default/web-fetch";
 import { sessionShareFactory } from "../extensions-default/session-share";
 import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
+import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -351,6 +352,7 @@ async function init(): Promise<void> {
     { name: "web-fetch", factory: webFetchFactory as never },
     { name: "session-share", factory: sessionShareFactory as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
+    { name: "sample-progress", factory: sampleProgressFactory as never },
   ]);
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
   const resourceLoaderMs = t() - t0ResourceLoader;

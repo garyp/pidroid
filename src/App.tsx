@@ -395,6 +395,12 @@ export function App() {
             window.__pidroidTest.getSessionId = () => _inProcSessionId;
           }
         });
+        // Expose surfaceStore messages for Phase 2 A2UI E2E tests.
+        // Returns all buffered wire messages across every surface so tests can
+        // assert op-type invariants (e.g. SC2: only updateDataModel after initial
+        // updateComponents) without knowing the surfaceId in advance.
+        window.__pidroidTest.getAllSurfaceMessages = () =>
+          surfaceStore.getAllMessages();
       }
       clientRef.current = rpcClient;
       setClient(rpcClient);

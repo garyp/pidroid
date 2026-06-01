@@ -206,6 +206,9 @@ window.__pidroidTest = {
   // getSessionId returns the sessionId from the most recent session_switched event.
   // Replaced by App.tsx after the first session_switched event is received.
   getSessionId: (): string | null => null,
+  // getAllSurfaceMessages is replaced by App.tsx once PiRpcClient + surfaceStore are wired.
+  // Returns an empty array before the surface store has been attached.
+  getAllSurfaceMessages: () => [],
   // getMessages is replaced by App.tsx once the PiRpcClient is constructed.
   getMessages: () => {
     return Promise.reject(new Error("[test-seam] getMessages called before PiRpcClient was ready"));

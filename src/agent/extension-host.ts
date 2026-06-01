@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
-import { Text, Row, Column, Button, List, bind } from "./widgets/tree";
+import { Text, Row, Column, Button, List, bind, Card, Image, Icon, Divider, ProgressBar } from "./widgets/tree";
 
 export interface ExtensionHostDeps {
   getHistory: () => unknown[];
@@ -39,6 +39,12 @@ export function wrapPiForExtension(
     Button,
     List,
     bind,
+    // Phase 2 display-catalog additions
+    Card,
+    Image,
+    Icon,
+    Divider,
+    ProgressBar,
     history: () => deps.getHistory(),
   };
 
