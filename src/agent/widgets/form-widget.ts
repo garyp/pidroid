@@ -1,0 +1,66 @@
+import type { A2uiActionMessage } from "../../ui/a2ui/protocol";
+import type { Widget } from "./widget";
+import { Surface } from "./surface";
+import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, Slider, Button, bind } from "./tree";
+
+export interface FormWidgetInit {
+  title: string;
+  onSubmit?: (data: Record<string, unknown>) => void;
+}
+
+export class FormWidget implements Widget {
+  private surface: Surface | undefined;
+
+  constructor(private readonly init: FormWidgetInit) {}
+
+  render(surface: Surface): void {
+    this.surface = surface;
+
+    const tree = Card({
+      child: Column({
+        children: [
+          Text(this.init.title, { variant: "h3" }),
+          TextField({ label: "Name", value: bind("/name") }),
+          CheckBox({ label: "Active", value: bind("/active") }),
+          ChoicePicker({
+            label: "Priority",
+            options: [
+              { label: "Low", value: "low" },
+              { label: "Medium", value: "medium" },
+              { label: "High", value: "high" },
+            ],
+            value: bind("/priority"),
+            variant: "mutuallyExclusive",
+          }),
+          Slider({ label: "Weight (0–100)", value: bind("/weight"), min: 0, max: 100, step: 1 }),
+          Row({
+            children: [
+              Button({
+                child: Text("Submit"),
+                action: { event: { name: "submit" } },
+              }),
+            ],
+          }),
+        ],
+      }),
+    });
+
+    surface.create(
+      tree,
+      { "/name": "", "/active": false, "/priority": ["low"], "/weight": 50 },
+      { autoCommit: true },
+    );
+  }
+
+  onAction(action: A2uiActionMessage): void {
+    if (action.name === "$autoCommit") {
+      const { path, value } = action.context as { path: string; value: unknown };
+      this.surface?.setData(path, value);
+      return;
+    }
+    if (action.name === "submit") {
+      this.init.onSubmit?.(this.surface?.snapshot() ?? {});
+      this.surface?.delete();
+    }
+  }
+}

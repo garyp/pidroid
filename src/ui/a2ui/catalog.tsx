@@ -4,7 +4,7 @@ import { z } from "zod";
 import { PIDROID_CATALOG_ID } from "./protocol";
 import { ProgressBar } from "./components/ProgressBar";
 
-/** All component types in urn:pidroid:catalog:v1. Phase 1: Text/Row/Column/Button. Phase 2: the rest. */
+/** All component types in urn:pidroid:catalog:v1. Phase 1: Text/Row/Column/Button. Phase 2: the rest. Phase 3: input components. */
 export const PIDROID_CATALOG_TYPES = [
   "Text",
   "Row",
@@ -15,6 +15,11 @@ export const PIDROID_CATALOG_TYPES = [
   "Icon",
   "Divider", // Phase 2 — adopted from basicCatalog
   "ProgressBar", // Phase 2 — PiDroid addition (not in basicCatalog)
+  "CheckBox",
+  "TextField",
+  "ChoicePicker",
+  "DateTimeInput",
+  "Slider", // Phase 3 — adopted from basicCatalog
 ] as const;
 
 export type PidroidCatalogType = (typeof PIDROID_CATALOG_TYPES)[number];

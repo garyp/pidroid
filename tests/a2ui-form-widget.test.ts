@@ -1,0 +1,135 @@
+import { describe, it, expect } from "vitest";
+import { FormWidget } from "../src/agent/widgets/form-widget";
+import { Surface } from "../src/agent/widgets/surface";
+import type { A2uiWireMessage, A2uiActionMessage } from "../src/ui/a2ui/protocol";
+
+describe("FormWidget", () => {
+  function makeSurface() {
+    const ops: A2uiWireMessage[] = [];
+    const surface = new Surface("s1", (m) => ops.push(m));
+    return { surface, ops };
+  }
+
+  it("render() emits createSurface with sendDataModel: true (autoCommit)", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "Test Form" });
+    w.render(surface);
+    const cs = ops.find((m) => m.createSurface !== undefined);
+    expect(cs?.createSurface?.sendDataModel).toBe(true);
+  });
+
+  it("render() component tree includes CheckBox, TextField, ChoicePicker, Slider, Button", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "Test" });
+    w.render(surface);
+    const uc = ops.find((m) => m.updateComponents !== undefined);
+    const types = uc?.updateComponents?.components.map((c) => c.component) ?? [];
+    expect(types).toContain("CheckBox");
+    expect(types).toContain("TextField");
+    expect(types).toContain("ChoicePicker");
+    expect(types).toContain("Slider");
+    expect(types).toContain("Button");
+  });
+
+  it("render() seeds data model with /name, /active, /priority, /weight", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    const paths = ops
+      .filter((m) => m.updateDataModel !== undefined)
+      .map((m) => m.updateDataModel?.path);
+    expect(paths).toContain("/name");
+    expect(paths).toContain("/active");
+    expect(paths).toContain("/priority");
+    expect(paths).toContain("/weight");
+  });
+
+  it("onAction('$autoCommit') calls surface.setData with path+value (SC2-SC5)", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    ops.length = 0;
+
+    const action: A2uiActionMessage = {
+      name: "$autoCommit",
+      surfaceId: "s1",
+      sourceComponentId: "root.1",
+      timestamp: "2026-06-01T00:00:00.000Z",
+      context: { path: "/name", value: "Alice" },
+    };
+    w.onAction(action);
+
+    expect(ops).toHaveLength(1);
+    const update = ops[0] as { updateDataModel?: { path?: string; value?: unknown } };
+    expect(update.updateDataModel?.path).toBe("/name");
+    expect(update.updateDataModel?.value).toBe("Alice");
+  });
+
+  it("onAction('submit') calls onSubmit with current snapshot and deletes surface (SC7)", () => {
+    const { surface, ops } = makeSurface();
+    let submitted: Record<string, unknown> | null = null;
+    const w = new FormWidget({
+      title: "T",
+      onSubmit: (data) => { submitted = data; },
+    });
+    w.render(surface);
+
+    w.onAction({
+      name: "$autoCommit",
+      surfaceId: "s1",
+      sourceComponentId: "c",
+      timestamp: "t",
+      context: { path: "/name", value: "Bob" },
+    });
+
+    ops.length = 0;
+    w.onAction({
+      name: "submit",
+      surfaceId: "s1",
+      sourceComponentId: "btn",
+      timestamp: "t",
+      context: {},
+    });
+
+    expect(submitted).not.toBeNull();
+    expect(submitted?.["/name"]).toBe("Bob");
+    expect(submitted?.["/active"]).toBe(false);
+    expect(submitted?.["/priority"]).toEqual(["low"]);
+    expect(submitted?.["/weight"]).toBe(50);
+    const deleted = ops.some((m) => m.deleteSurface !== undefined);
+    expect(deleted).toBe(true);
+  });
+
+  it("onAction('submit') with no onSubmit does not throw and still deletes surface", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    ops.length = 0;
+    expect(() =>
+      w.onAction({
+        name: "submit",
+        surfaceId: "s1",
+        sourceComponentId: "btn",
+        timestamp: "t",
+        context: {},
+      }),
+    ).not.toThrow();
+    const deleted = ops.some((m) => m.deleteSurface !== undefined);
+    expect(deleted).toBe(true);
+  });
+
+  it("onAction for unknown event is a no-op (no throw)", () => {
+    const { surface } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    expect(() =>
+      w.onAction({
+        name: "unknown",
+        surfaceId: "s1",
+        sourceComponentId: "c",
+        timestamp: "t",
+        context: {},
+      }),
+    ).not.toThrow();
+  });
+});

@@ -148,6 +148,120 @@ export function ProgressBar(opts: {
   };
 }
 
+// ─── Phase 3 interactive input additions ──────────────────────────────────────
+
+export function CheckBox(opts: {
+  label: string | DataBinding;
+  value: boolean | DataBinding;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "CheckBox",
+    props: {
+      label: opts.label,
+      value: opts.value,
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/** TextField: Single- or multi-line text input. label is required per A2UI schema. */
+export function TextField(opts: {
+  label: string;
+  value?: string | DataBinding;
+  variant?: "longText" | "number" | "shortText" | "obscured";
+  placeholder?: string;
+  validationRegexp?: string;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "TextField",
+    props: {
+      label: opts.label,
+      ...(opts.value !== undefined && { value: opts.value }),
+      ...(opts.variant !== undefined && { variant: opts.variant }),
+      ...(opts.placeholder !== undefined && { placeholder: opts.placeholder }),
+      ...(opts.validationRegexp !== undefined && { validationRegexp: opts.validationRegexp }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/** Shape of a single option in a ChoicePicker. */
+export interface ChoiceOption {
+  label: string;
+  value: string;
+}
+
+/**
+ * ChoicePicker: Single- or multi-select from a static list.
+ * A2UI always uses string[] for value — mutuallyExclusive uses a single-element array.
+ */
+export function ChoicePicker(opts: {
+  options: ChoiceOption[];
+  value: string[] | DataBinding;
+  variant: "mutuallyExclusive" | "multipleSelection";
+  label?: string;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "ChoicePicker",
+    props: {
+      options: opts.options,
+      value: opts.value,
+      variant: opts.variant,
+      ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/** DateTimeInput: Date and/or time picker. value is ISO-8601. */
+export function DateTimeInput(opts: {
+  value: string | DataBinding;
+  enableDate?: boolean;
+  enableTime?: boolean;
+  label?: string;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "DateTimeInput",
+    props: {
+      value: opts.value,
+      ...(opts.enableDate !== undefined && { enableDate: opts.enableDate }),
+      ...(opts.enableTime !== undefined && { enableTime: opts.enableTime }),
+      ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/**
+ * Slider: Interactive numeric range input. max is REQUIRED per A2UI schema.
+ * Unlike the display-only ProgressBar, a Slider is an input — drags fire
+ * "$autoCommit" to the worker when autoCommit is enabled.
+ */
+export function Slider(opts: {
+  value: number | DataBinding;
+  max: number | DataBinding;
+  min?: number;
+  step?: number;
+  label?: string;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "Slider",
+    props: {
+      value: opts.value,
+      max: opts.max,
+      ...(opts.min !== undefined && { min: opts.min }),
+      ...(opts.step !== undefined && { step: opts.step }),
+      ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
 export function flatten(rootBuilder: TreeNode): ComponentNode[] {
   const out: ComponentNode[] = [];
 

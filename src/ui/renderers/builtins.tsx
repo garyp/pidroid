@@ -23,3 +23,7 @@ registerMessageRenderer("progress", (_data, entryId) => (
 registerMessageRenderer("imgtest", (_data, entryId) => (
   <A2uiSurfaceContainer entryId={entryId} />
 ));
+
+registerMessageRenderer("form", (_data, entryId) => (
+  <A2uiSurfaceContainer entryId={entryId} />
+));

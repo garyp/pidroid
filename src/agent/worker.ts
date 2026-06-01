@@ -48,6 +48,7 @@ import { webFetchFactory } from "../extensions-default/web-fetch";
 import { sessionShareFactory } from "../extensions-default/session-share";
 import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { sampleProgressFactory } from "../extensions-default/sample-progress";
+import { sampleFormFactory } from "../extensions-default/sample-form";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -353,6 +354,7 @@ async function init(): Promise<void> {
     { name: "session-share", factory: sessionShareFactory as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
+    { name: "sample-form", factory: sampleFormFactory as never },
   ]);
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
   const resourceLoaderMs = t() - t0ResourceLoader;
@@ -554,9 +556,11 @@ async function init(): Promise<void> {
 
   // worker_ready is emitted by createPiRpcServer once its onmessage handler
   // is attached — no separate emit needed here.
-  if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
-    console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
-  }
+  // NOTE: this log is NOT gated behind PIDROID_TEST_SEAM because Android emulator
+  // tests detect worker boot by searching for this exact string in logcat. Suppressing
+  // it in test builds (which use PIDROID_TEST_SEAM=1) caused all Android boot waits to
+  // time out. The Playwright E2E fixture filters console output independently.
+  console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
 }
 
 init().catch((err) => {
