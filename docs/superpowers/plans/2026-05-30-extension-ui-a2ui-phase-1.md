@@ -2081,9 +2081,9 @@ This also surfaced a command name divergence: `undo-redo.ts` and `session-share.
 
 The plan placed `checklist-widget.ts` and `reconstruct.ts` directly at `src/agent/widgets/`. Per PR feedback, checklist-specific code was moved to `src/agent/widgets/checklist/` (`widget.ts`, `reconstruct.ts`) to keep the top-level widgets directory free of domain-specific code. Import paths in all callers updated accordingly.
 
-**5. Android a2ui-checklist spec superseded by existing bash spec**
+**5. Android a2ui-checklist spec written as planned**
 
-The plan called for a new `tests/android/a2ui-checklist.spec.ts` mirroring the e2e happy path on the real Android WebView. A spec was written but subsequently retired: the Android test harness mounts a fixed test page (not the full application UI), so driving the `/checklist` command via the composer requires a full app boot that the bash-spec harness doesn't support. The mandatory Android verification was satisfied instead by the existing `tests/android/bash.spec.ts` (which exercises the worker-side transport layer) combined with the full `npm run test:android` suite, which runs against the real WebView and covers the MessagePort/structured-clone behavior the plan was concerned about.
+`tests/android/a2ui-checklist.spec.ts` was written and kept as the plan specified. The Android test harness runs the full production app (real debug APK, real WebView via CDP, real Tauri IPC) — not a test page stub. The spec boots the app, drives the composer textarea with `/checklist milk, eggs`, waits for the A2UI surface to render items in the DOM, clicks a row, and asserts the `[x]` toggle mark appears — the full surface_op → surface_action → updateDataModel round-trip on a real Android WebView. The "retire legacy Android spec" commit message during development referred to an intermediate draft version of the spec that was replaced by the final implementation.
 
 ---
 
