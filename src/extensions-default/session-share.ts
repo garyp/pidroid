@@ -30,7 +30,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { invoke } from "@tauri-apps/api/core";
 
 export function sessionShareFactory(pi: ExtensionAPI): void {
-  pi.registerCommand("/share", {
+  pi.registerCommand("share", {
     description: "Share the current session via the native share sheet",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       const sessionFile = ctx.sessionManager.getSessionFile();

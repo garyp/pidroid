@@ -41,11 +41,11 @@ setLlmActiveProvider("anthropic");
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
-import mobileDefaultsSource from "../extensions-default/mobile-defaults.ts?raw";
-import undoRedoSource from "../extensions-default/undo-redo.ts?raw";
-import todoSource from "../extensions-default/todo.ts?raw";
-import webFetchSource from "../extensions-default/web-fetch.ts?raw";
-import sessionShareSource from "../extensions-default/session-share.ts?raw";
+import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
+import { undoRedoFactory } from "../extensions-default/undo-redo";
+import { todoFactory } from "../extensions-default/todo";
+import { webFetchFactory } from "../extensions-default/web-fetch";
+import { sessionShareFactory } from "../extensions-default/session-share";
 import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
@@ -91,7 +91,6 @@ import {
   PATH_SETTINGS_GLOBAL,
   PATH_SETTINGS_PROJECT,
   PATH_APPROVALS_JSON,
-  extensionBundlePath,
 } from "../stubs/opfs-paths";
 import { runOpfsMigrationWithLock } from "../stubs/opfs-path-migration";
 import { writeSystemApprovals } from "./system-approvals";
@@ -234,11 +233,6 @@ async function init(): Promise<void> {
   try {
     await writeSystemApprovals(PATH_APPROVALS_JSON, [
       { name: "permission-gate", source: permissionGateSource },
-      { name: "mobile-defaults", source: mobileDefaultsSource },
-      { name: "undo-redo", source: undoRedoSource },
-      { name: "todo", source: todoSource },
-      { name: "web-fetch", source: webFetchSource },
-      { name: "session-share", source: sessionShareSource },
     ]);
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
@@ -330,353 +324,6 @@ async function init(): Promise<void> {
   const settingsStorage = new OPFSSettingsStorage();
   const settingsMs = t() - t0Settings;
 
-  // Write the mobile-defaults extension bundle to OPFS so OPFSResourceLoader
-  // can pick it up from resources/extensions/*.js on the next loadExtensionsAsync
-  // call. The bundle is a self-contained CommonJS module (evaluated via the
-  // minimal `new Function("module", "exports", source)` shim in OPFSResourceLoader).
-  //
-  // NOTE: The ExtensionAPI does not expose setAutoCompaction; the session_start
-  // handler is a stub pending upstream API exposure. See mobile-defaults.ts.
-  const MOBILE_DEFAULTS_JS_PATH = extensionBundlePath("mobile-defaults");
-  const mobileDefaultsJsBundle = [
-    "// mobile-defaults — sensible defaults for mobile use.",
-    "// TODO: Enable auto-compaction when ExtensionAPI exposes setAutoCompaction.",
-    "// setAutoCompactionEnabled lives on AgentSession, not ExtensionAPI.",
-    "module.exports = function mobileDefaultsFactory(pi) {",
-    "  pi.on(\"session_start\", function(_event, _ctx) {",
-    "    console.log(\"[mobile-defaults] session_start (auto-compaction stub — upstream API gap)\");",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("mobile-defaults")));
-  writeFileSync(MOBILE_DEFAULTS_JS_PATH, mobileDefaultsJsBundle);
-
-  // Write the undo-redo extension bundle to OPFS so OPFSResourceLoader can pick
-  // it up. Registers /undo and /redo slash commands. Sessions are append-only JSONL;
-  // these commands record checkpoint marker entries (not true rollback).
-  //
-  // API contract (verified against types.d.ts):
-  //   - pi.registerCommand(name, { handler(args, ctx) })
-  //   - pi.appendEntry(customType, data?)
-  //   - ctx.ui.confirm(title, message) → Promise<boolean>
-  //   - ctx.ui.notify(message, type?) → void
-  //   - ctx.sessionManager.getEntries() → SessionEntry[]
-  const UNDO_REDO_JS_PATH = extensionBundlePath("undo-redo");
-  const undoRedoJsBundle = [
-    "// undo-redo — /undo and /redo checkpoint commands.",
-    "// Sessions are append-only JSONL; these commands record checkpoint markers.",
-    "// TODO: True branch-based undo (via fork()) is a future enhancement.",
-    "module.exports = function undoRedoFactory(pi) {",
-    // Register without a leading slash: pi-coding-agent's _tryExecuteExtensionCommand
-    // does text.slice(1) to strip the leading "/" from the user's input before
-    // calling getCommand(). Extensions must register bare names; pi-rpc-server's
-    // get_commands handler adds the "/" prefix back for the UI dropdown.
-    "  pi.registerCommand(\"undo\", {",
-    "    description: \"Record an undo checkpoint for the most recent agent turn\",",
-    "    handler: async function(_args, ctx) {",
-    "      var confirmed = await ctx.ui.confirm(",
-    "        \"Undo last turn\",",
-    "        \"This records an undo checkpoint marker in the session. The history is preserved — pi sessions are append-only.\",",
-    "      );",
-    "      if (!confirmed) return;",
-    "      pi.appendEntry(\"undo_checkpoint\", { action: \"undo\", timestamp: Date.now() });",
-    "    },",
-    "  });",
-    "  pi.registerCommand(\"redo\", {",
-    "    description: \"Re-apply the most recently undone turn\",",
-    "    handler: async function(_args, ctx) {",
-    "      var entries = ctx.sessionManager.getEntries();",
-    "      var reversed = entries.slice().reverse();",
-    "      var lastUndo = null;",
-    "      for (var i = 0; i < reversed.length; i++) {",
-    "        var e = reversed[i];",
-    "        if (e.type === \"custom\" && e.customType === \"undo_checkpoint\") {",
-    "          lastUndo = e;",
-    "          break;",
-    "        }",
-    "      }",
-    "      if (!lastUndo) {",
-    "        ctx.ui.notify(\"Nothing to redo.\", \"info\");",
-    "        return;",
-    "      }",
-    "      var confirmed = await ctx.ui.confirm(",
-    "        \"Redo\",",
-    "        \"Reapply the previously undone turn by recording a redo checkpoint marker.\",",
-    "      );",
-    "      if (!confirmed) return;",
-    "      pi.appendEntry(\"redo_checkpoint\", { action: \"redo\", timestamp: Date.now() });",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("undo-redo")));
-  writeFileSync(UNDO_REDO_JS_PATH, undoRedoJsBundle);
-
-  // Write the todo extension bundle to OPFS. Registers the `todo` tool using the
-  // upstream action+details model (list/add/toggle/clear). State is stored in
-  // tool result details so session branches automatically get correct state.
-  // Registers session_start and session_tree listeners to reconstruct in-memory
-  // state from history. Updates the above-editor widget (WidgetSlot) on every
-  // tool call. Registers a /todos command that shows a ctx.ui.notify summary
-  // (pi-tui TodoListComponent is terminal-only and cannot be ported to WebView).
-  //
-  // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
-  //   - execute returns: { content: [{type:"text", text}], details: TodoDetails }
-  //   - pi.on("session_start" | "session_tree", async (event, ctx) => ...)
-  //   - pi.registerCommand(name, { handler(args, ctx) })
-  //   - ctx.sessionManager.getBranch() → SessionEntry[]
-  //   - ctx.ui.setWidget(key, lines, opts)  ← on ExtensionUIContext, NOT on pi
-  //   - ctx.ui.notify(message, type?) — info toast for /todos command
-  const TODO_JS_PATH = extensionBundlePath("todo");
-  const todoJsBundle = [
-    "// todo — action+details todo tool matching upstream pi-coding-agent/examples/extensions/todo.ts.",
-    "// State stored in tool result details; session_start/session_tree reconstruct from history.",
-    "// /todos command uses ctx.ui.notify (replaces pi-tui TodoListComponent, terminal-only).",
-    "module.exports = function todoFactory(pi) {",
-    "  var todos = [];",
-    "  var nextId = 1;",
-    "  function emitChecklist() {",
-    "    var content = todos.length > 0",
-    "      ? \"Todos:\\n\" + todos.map(function(t) { return \"[\" + (t.done ? \"x\" : \" \") + \"] #\" + t.id + \": \" + t.text; }).join(\"\\n\")",
-    "      : \"Todos: (empty)\";",
-    "    pi.sendMessage({",
-    "      customType: \"checklist\",",
-    "      content: content,",
-    "      display: true,",
-    "      details: {",
-    "        items: todos.map(function(t) { return { id: t.id, text: t.text, done: t.done }; }),",
-    "        title: \"Todos\",",
-    "      },",
-    "    });",
-    "  }",
-    "  function reconstructState(ctx) {",
-    "    todos = [];",
-    "    nextId = 1;",
-    "    var branch = ctx.sessionManager.getBranch();",
-    "    for (var i = 0; i < branch.length; i++) {",
-    "      var entry = branch[i];",
-    "      if (entry.type !== \"message\") continue;",
-    "      var msg = entry.message;",
-    "      if (msg.role !== \"toolResult\" || msg.toolName !== \"todo\") continue;",
-    "      if (msg.details) {",
-    "        todos = msg.details.todos;",
-    "        nextId = msg.details.nextId;",
-    "      }",
-    "    }",
-    "  }",
-    "  function updateWidget(ctx) {",
-    "    if (todos.length === 0) {",
-    "      ctx.ui.setWidget(\"todo\", [\"(no todos)\"], { placement: \"aboveEditor\" });",
-    "      return;",
-    "    }",
-    "    var lines = todos.map(function(t) {",
-    "      return (t.done ? \"\\u2611\" : \"\\u2610\") + \" #\" + t.id + \": \" + t.text;",
-    "    });",
-    "    ctx.ui.setWidget(\"todo\", lines, { placement: \"aboveEditor\" });",
-    "  }",
-    "  pi.on(\"session_start\", async function(_event, ctx) { reconstructState(ctx); });",
-    "  pi.on(\"session_tree\", async function(_event, ctx) { reconstructState(ctx); });",
-    "  pi.registerTool({",
-    "    name: \"todo\",",
-    "    label: \"Todo\",",
-    "    description: \"Manage a todo list. Actions: list, add (text required), toggle (id required), clear\",",
-    "    parameters: {",
-    "      type: \"object\",",
-    "      properties: {",
-    "        action: { type: \"string\", enum: [\"list\", \"add\", \"toggle\", \"clear\"], description: \"Action to perform\" },",
-    "        text: { type: \"string\", description: \"Todo text (required for add)\" },",
-    "        id: { type: \"number\", description: \"Todo ID (required for toggle)\" },",
-    "      },",
-    "      required: [\"action\"],",
-    "    },",
-    "    execute: async function(_toolCallId, params, _signal, _onUpdate, ctx) {",
-    "      var action = params.action;",
-    "      if (action === \"list\") {",
-    "        updateWidget(ctx);",
-    "        return {",
-    "          content: [{ type: \"text\", text: todos.length ? todos.map(function(t) { return \"[\" + (t.done ? \"x\" : \" \") + \"] #\" + t.id + \": \" + t.text; }).join(\"\\n\") : \"No todos\" }],",
-    "          details: { action: \"list\", todos: todos.slice(), nextId: nextId },",
-    "        };",
-    "      }",
-    "      if (action === \"add\") {",
-    "        if (!params.text) {",
-    "          return { content: [{ type: \"text\", text: \"Error: text required for add\" }], details: { action: \"add\", todos: todos.slice(), nextId: nextId, error: \"text required\" } };",
-    "        }",
-    "        var newTodo = { id: nextId++, text: params.text, done: false };",
-    "        todos.push(newTodo);",
-    "        updateWidget(ctx);",
-    "        emitChecklist();",
-    "        return {",
-    "          content: [{ type: \"text\", text: \"Added todo #\" + newTodo.id + \": \" + newTodo.text }],",
-    "          details: { action: \"add\", todos: todos.slice(), nextId: nextId },",
-    "        };",
-    "      }",
-    "      if (action === \"toggle\") {",
-    "        if (params.id === undefined) {",
-    "          return { content: [{ type: \"text\", text: \"Error: id required for toggle\" }], details: { action: \"toggle\", todos: todos.slice(), nextId: nextId, error: \"id required\" } };",
-    "        }",
-    "        var found = null;",
-    "        for (var j = 0; j < todos.length; j++) {",
-    "          if (todos[j].id === params.id) { found = todos[j]; break; }",
-    "        }",
-    "        if (!found) {",
-    "          return { content: [{ type: \"text\", text: \"Todo #\" + params.id + \" not found\" }], details: { action: \"toggle\", todos: todos.slice(), nextId: nextId, error: \"#\" + params.id + \" not found\" } };",
-    "        }",
-    "        found.done = !found.done;",
-    "        updateWidget(ctx);",
-    "        emitChecklist();",
-    "        return {",
-    "          content: [{ type: \"text\", text: \"Todo #\" + found.id + \" \" + (found.done ? \"completed\" : \"uncompleted\") }],",
-    "          details: { action: \"toggle\", todos: todos.slice(), nextId: nextId },",
-    "        };",
-    "      }",
-    "      if (action === \"clear\") {",
-    "        var count = todos.length;",
-    "        todos = [];",
-    "        nextId = 1;",
-    "        updateWidget(ctx);",
-    "        emitChecklist();",
-    "        return {",
-    "          content: [{ type: \"text\", text: \"Cleared \" + count + \" todos\" }],",
-    "          details: { action: \"clear\", todos: [], nextId: 1 },",
-    "        };",
-    "      }",
-    "      return { content: [{ type: \"text\", text: \"Unknown action: \" + action }], details: { action: \"list\", todos: todos.slice(), nextId: nextId, error: \"unknown action: \" + action } };",
-    "    },",
-    "  });",
-    "  pi.registerCommand(\"todos\", {",
-    "    description: \"Show all todos on the current branch\",",
-    "    handler: async function(_args, ctx) {",
-    "      if (todos.length === 0) {",
-    "        ctx.ui.notify(\"No todos yet. Ask the agent to add some!\", \"info\");",
-    "        return;",
-    "      }",
-    "      var doneCount = todos.filter(function(t) { return t.done; }).length;",
-    "      var preview = todos.slice(0, 5).map(function(t) { return (t.done ? \"\\u2611\" : \"\\u2610\") + \" #\" + t.id + \": \" + t.text; });",
-    "      var suffix = todos.length > 5 ? \"\\n\\u2026and \" + (todos.length - 5) + \" more\" : \"\";",
-    "      ctx.ui.notify(doneCount + \"/\" + todos.length + \" completed\\n\" + preview.join(\"\\n\") + suffix, \"info\");",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("todo")));
-  writeFileSync(TODO_JS_PATH, todoJsBundle);
-
-  // Write the web-fetch extension bundle to OPFS. Registers the `web_fetch` tool
-  // with per-domain confirmation (Allow once / Allow for session / Deny) via
-  // ctx.ui.select (3-option; verified in types.d.ts). Executes via pi.exec("curl",
-  // [...]) — separate args, no shell injection. Output trimmed to 32 KB.
-  //
-  // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerTool({name, label, description, parameters, execute(toolCallId, params, signal, onUpdate, ctx)})
-  //   - execute returns: { content: [{type:"text", text}], details: null }
-  //   - pi.exec(command, args, opts?) → { stdout, stderr, code, killed }
-  //   - ctx.ui.select(title, options) → Promise<string | undefined>
-  const WEB_FETCH_JS_PATH = extensionBundlePath("web-fetch");
-  const webFetchJsBundle = [
-    "// web-fetch — web_fetch tool with per-domain confirmation + session allowlist.",
-    "// pi.exec(command, args) — separate argv, no shell injection.",
-    "// ctx.ui.select(title, options) — 3-option UX (Allow once / Allow for session / Deny).",
-    "var MAX_BYTES = 32 * 1024;",
-    "module.exports = function webFetchFactory(pi) {",
-    "  var sessionAllowlist = new Set();",
-    "  pi.registerTool({",
-    "    name: \"web_fetch\",",
-    "    label: \"Fetch Web Page\",",
-    "    description: \"Fetch the content of a URL. Requires user approval for unfamiliar domains.\",",
-    "    parameters: {",
-    "      type: \"object\",",
-    "      properties: {",
-    "        url: { type: \"string\", description: \"The URL to fetch (must be http or https)\" },",
-    "      },",
-    "      required: [\"url\"],",
-    "    },",
-    "    execute: async function(_toolCallId, params, _signal, _onUpdate, ctx) {",
-    "      var url = params.url;",
-    "      var parsed;",
-    "      try { parsed = new URL(url); } catch(e) {",
-    "        return { content: [{ type: \"text\", text: \"Invalid URL: could not parse the provided URL.\" }], details: null };",
-    "      }",
-    "      if (parsed.protocol !== \"https:\" && parsed.protocol !== \"http:\") {",
-    "        return { content: [{ type: \"text\", text: \"Refused: only http/https URLs are allowed (got \" + parsed.protocol + \").\" }], details: null };",
-    "      }",
-    "      var domain = parsed.hostname;",
-    "      if (!sessionAllowlist.has(domain)) {",
-    "        var choice = await ctx.ui.select(",
-    "          \"Allow web fetch from \" + domain + \"?\",",
-    "          [\"Allow once\", \"Allow for session\", \"Deny\"],",
-    "        );",
-    "        if (!choice || choice === \"Deny\") {",
-    "          return { content: [{ type: \"text\", text: \"Error: User denied web fetch for \" + domain + \".\" }], details: null };",
-    "        }",
-    "        if (choice === \"Allow for session\") { sessionAllowlist.add(domain); }",
-    "      }",
-    "      var result;",
-    "      try {",
-    "        result = await pi.exec(\"curl\", [\"-s\", \"-L\", \"--max-time\", \"15\", url]);",
-    "      } catch(err) {",
-    "        return { content: [{ type: \"text\", text: \"Error fetching \" + url + \": \" + String(err) }], details: null };",
-    "      }",
-    "      var stdout = result.stdout;",
-    "      if (result.code !== 0 && stdout.length === 0) {",
-    "        return { content: [{ type: \"text\", text: (\"Error fetching \" + url + \": curl exited with code \" + result.code + \". \" + result.stderr).trim() }], details: null };",
-    "      }",
-    "      var text = stdout;",
-    "      if (text.length > MAX_BYTES) { text = text.slice(0, MAX_BYTES) + \"\\n\\n[Response trimmed at 32 KB]\"; }",
-    "      return { content: [{ type: \"text\", text: text }], details: null };",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("web-fetch")));
-  writeFileSync(WEB_FETCH_JS_PATH, webFetchJsBundle);
-
-  // Write the session-share extension bundle to OPFS. Registers the `/share` command.
-  // Uses the native Android share sheet (Intent.ACTION_SEND) via the `share_text`
-  // Tauri command. No endpoint configuration required — the system chooser handles
-  // the rest (Gmail, Drive, Telegram, Copy, etc.).
-  //
-  // The bundle accesses `share_text` via globalThis.__TAURI_INTERNALS__.invoke,
-  // which is installed by worker-tauri-proxy.ts and proxied to the main thread.
-  //
-  // API contract (verified against dist/core/extensions/types.d.ts):
-  //   - pi.registerCommand(name, { handler(args, ctx) })
-  //   - pi.exec(command, args) → { stdout, stderr, code, killed }
-  //   - ctx.ui.notify(message, type?) → void
-  //   - ctx.sessionManager.getSessionFile() → string | undefined
-  const SESSION_SHARE_JS_PATH = extensionBundlePath("session-share");
-  const sessionShareJsBundle = [
-    "// session-share — /share command that opens the Android native share sheet.",
-    "// Session path from ctx.sessionManager.getSessionFile(). No endpoint config needed.",
-    "// share_text Tauri command called via globalThis.__TAURI_INTERNALS__.invoke.",
-    "module.exports = function sessionShareFactory(pi) {",
-    // Register without a leading slash (pi-coding-agent strips "/" before lookup).
-    "  pi.registerCommand(\"share\", {",
-    "    description: \"Share the current session via the native share sheet\",",
-    "    handler: async function(_args, ctx) {",
-    "      var sessionFile = ctx.sessionManager.getSessionFile();",
-    "      if (!sessionFile) {",
-    "        ctx.ui.notify(\"No active session file \\u2014 start a session before sharing.\", \"error\");",
-    "        return;",
-    "      }",
-    "      ctx.ui.notify(\"Sharing session\\u2026\", \"info\");",
-    "      var catResult = await pi.exec(\"cat\", [sessionFile]);",
-    "      if (catResult.code !== 0) {",
-    "        ctx.ui.notify(\"Failed to read session file: \" + (catResult.stderr || (\"exit code \" + catResult.code)), \"error\");",
-    "        return;",
-    "      }",
-    "      try {",
-    "        await globalThis.__TAURI_INTERNALS__.invoke(\"share_text\", { text: catResult.stdout });",
-    "      } catch(err) {",
-    "        ctx.ui.notify(\"Share failed: \" + (err instanceof Error ? err.message : String(err)), \"error\");",
-    "      }",
-    "    },",
-    "  });",
-    "};",
-  ].join("\n");
-  await primeSyncHandle(pathParts(extensionBundlePath("session-share")));
-  writeFileSync(SESSION_SHARE_JS_PATH, sessionShareJsBundle);
 
   // Mutable deps object threaded into wrapPiForExtension via OPFSResourceLoader.
   // getHistory is updated after the runtime is created (runtime is not available
@@ -694,6 +341,11 @@ async function init(): Promise<void> {
   // OPFS CJS bundle path.
   const t0ResourceLoader = t();
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
+    { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
+    { name: "undo-redo", factory: undoRedoFactory as never },
+    { name: "todo", factory: todoFactory as never },
+    { name: "web-fetch", factory: webFetchFactory as never },
+    { name: "session-share", factory: sessionShareFactory as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
   ]);
   await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);

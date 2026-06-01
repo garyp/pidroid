@@ -45,37 +45,37 @@ function buildPi(confirmResult: boolean = true) {
 }
 
 describe("undo-redo extension", () => {
-  it("registers /undo and /redo commands", () => {
+  it("registers undo and redo commands", () => {
     const { pi } = buildPi();
     undoRedoFactory(pi as never);
     const names = (pi.registerCommand.mock.calls as Array<[string, unknown]>).map(([n]) => n);
-    expect(names).toContain("/undo");
-    expect(names).toContain("/redo");
+    expect(names).toContain("undo");
+    expect(names).toContain("redo");
   });
 
-  it("/undo: confirms then appends undo_checkpoint entry", async () => {
+  it("undo: confirms then appends undo_checkpoint entry", async () => {
     const { pi, ui, commands, entries } = buildPi(true);
     undoRedoFactory(pi as never);
     const sessionManager = makeSessionManager();
-    await commands["/undo"]!("", { ui, sessionManager });
+    await commands["undo"]!("", { ui, sessionManager });
     expect(ui.confirm).toHaveBeenCalledOnce();
     expect(entries).toHaveLength(1);
     expect(entries[0]!.customType).toBe("undo_checkpoint");
   });
 
-  it("/undo: does nothing if user cancels", async () => {
+  it("undo: does nothing if user cancels", async () => {
     const { pi, ui, commands, entries } = buildPi(false);
     undoRedoFactory(pi as never);
     const sessionManager = makeSessionManager();
-    await commands["/undo"]!("", { ui, sessionManager });
+    await commands["undo"]!("", { ui, sessionManager });
     expect(entries).toHaveLength(0);
   });
 
-  it("/redo: notifies when no undo_checkpoint exists in session history", async () => {
+  it("redo: notifies when no undo_checkpoint exists in session history", async () => {
     const { pi, ui, commands } = buildPi(true);
     undoRedoFactory(pi as never);
     const sessionManager = makeSessionManager([]);
-    await commands["/redo"]!("", { ui, sessionManager });
+    await commands["redo"]!("", { ui, sessionManager });
     expect(ui.notify).toHaveBeenCalledWith(
       expect.stringContaining("Nothing to redo"),
       "info",
@@ -83,7 +83,7 @@ describe("undo-redo extension", () => {
     expect(ui.confirm).not.toHaveBeenCalled();
   });
 
-  it("/redo: confirms then appends redo_checkpoint when undo_checkpoint exists", async () => {
+  it("redo: confirms then appends redo_checkpoint when undo_checkpoint exists", async () => {
     const { pi, ui, commands, entries } = buildPi(true);
     undoRedoFactory(pi as never);
     const undoEntry: Partial<CustomEntry> = {
@@ -94,7 +94,7 @@ describe("undo-redo extension", () => {
       timestamp: new Date().toISOString(),
     };
     const sessionManager = makeSessionManager([undoEntry as CustomEntry]);
-    await commands["/redo"]!("", { ui, sessionManager });
+    await commands["redo"]!("", { ui, sessionManager });
     expect(ui.confirm).toHaveBeenCalledOnce();
     const redoEntry = entries.find((e) => e.customType === "redo_checkpoint");
     expect(redoEntry).toBeDefined();

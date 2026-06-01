@@ -72,9 +72,9 @@ function buildPi(opts: {
   return { pi, ui, ctx, commands };
 }
 
-/** Call the /share command handler. */
+/** Call the share command handler. */
 async function callShare(commands: Record<string, HandlerFn>, ctx: unknown): Promise<void> {
-  await commands["/share"]!("", ctx);
+  await commands["share"]!("", ctx);
 }
 
 describe("session-share extension", () => {
@@ -83,10 +83,10 @@ describe("session-share extension", () => {
     mockInvoke.mockResolvedValue(null);
   });
 
-  it("registers /share command on factory call", () => {
+  it("registers share command on factory call", () => {
     const { pi } = buildPi();
     sessionShareFactory(pi as never);
-    expect(pi.registerCommand).toHaveBeenCalledWith("/share", expect.objectContaining({ handler: expect.any(Function) }));
+    expect(pi.registerCommand).toHaveBeenCalledWith("share", expect.objectContaining({ handler: expect.any(Function) }));
   });
 
   it("succeeds end-to-end: cat returns content, share_text resolves", async () => {
