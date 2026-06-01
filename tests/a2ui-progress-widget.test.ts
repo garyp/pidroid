@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { ProgressWidget } from "../src/agent/widgets/progress-widget";
 import { Surface } from "../src/agent/widgets/surface";
 
