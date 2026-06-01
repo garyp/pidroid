@@ -10,10 +10,9 @@
  *   2. surface_op events produced by ChecklistWidget travel from the worker
  *      through worker-tauri-proxy → worker-tauri-host → SurfaceStore.
  *   3. A2uiSurfaceContainer folds the ops through MessageProcessor and the
- *      pidroidCatalog renders the items in the DOM.
- *   4. Tapping a row fires a surface_action Pi RPC command (client → worker),
- *      ChecklistWidget.onAction() toggles the item, and updateDataModel arrives
- *      back on the main thread so the DOM reflects the change.
+ *      pidroidCatalog renders the items as CheckBox components in the DOM.
+ *   4. Tapping a checkbox fires a $autoCommit surface_action Pi RPC command
+ *      (client → worker), ChecklistWidget.onAction() persists the toggle.
  *
  * Surface rendering on Android has failed before (CSP blocking @a2ui/react or
  * @a2ui/web_core, structured-clone issues with A2uiWireMessage crossing the
@@ -288,21 +287,45 @@ const WAIT_FOR_TEXT = (text: string, timeoutMs = 10_000): string => `
 `.trim();
 
 /**
- * Find the A2UI Button (rendered by pidroidCatalog) whose inner text includes
- * \`label\`, tap it via .click(), and return 'clicked'. Throws if no such
- * button is found.
+ * Find the A2UI CheckBox (rendered by pidroidCatalog) whose associated label
+ * includes \`label\`, tap the checkbox input via .click(), and return 'clicked'.
  *
- * The ChecklistWidget renders each row as a Button containing a Row of two
- * Text components ([mark] [label]). To trigger the A2UI action handler we must
- * click the actual <button> element — clicking a child Text span would just
- * bubble a normal DOM click that the surface action handler ignores.
+ * The ChecklistWidget (Phase 3) renders each item as a CheckBox with a bound
+ * label and value. A2UI renders CheckBox as <input type="checkbox"> + <label>.
+ * Clicking the <input> fires the onChange handler which calls setValue() and
+ * triggers the autoCommit $autoCommit action to the worker.
  */
-const CLICK_BUTTON_WITH_TEXT = (label: string): string => `
+const CLICK_CHECKBOX_WITH_LABEL = (label: string): string => `
 (async () => {
-  const buttons = [...document.querySelectorAll('button')];
-  const match = buttons.find(el => (el.innerText || '').includes(${JSON.stringify(label)}));
+  // Find all checkbox inputs and look for one whose associated label contains the text.
+  const inputs = [...document.querySelectorAll('input[type="checkbox"]')];
+  let match = null;
+  for (const input of inputs) {
+    // Check the associated <label> element by htmlFor/id, or adjacent label in the DOM.
+    const id = input.id;
+    let labelEl = id ? document.querySelector('label[for="' + id + '"]') : null;
+    if (!labelEl) {
+      // Try parent or sibling label
+      labelEl = input.closest('div')?.querySelector('label') ?? null;
+    }
+    if (labelEl && (labelEl.textContent || '').includes(${JSON.stringify(label)})) {
+      match = input;
+      break;
+    }
+  }
   if (!match) {
-    throw new Error('No <button> with text ' + ${JSON.stringify(label)} + ' found. DOM: ' + document.body.innerText.slice(0, 500));
+    // Fallback: look for label elements containing the text and find the associated input
+    const labels = [...document.querySelectorAll('label')];
+    for (const lbl of labels) {
+      if ((lbl.textContent || '').includes(${JSON.stringify(label)})) {
+        const forId = lbl.htmlFor;
+        const inp = forId ? document.getElementById(forId) : null;
+        if (inp && inp.type === 'checkbox') { match = inp; break; }
+      }
+    }
+  }
+  if (!match) {
+    throw new Error('No checkbox with label ' + ${JSON.stringify(label)} + ' found. DOM: ' + document.body.innerText.slice(0, 500));
   }
   match.click();
   return 'clicked';
@@ -415,43 +438,70 @@ describe("a2ui surface op/action channel (Android)", () => {
   );
 
   // ── Test 3 ──────────────────────────────────────────────────────────────
-  // Tap the "milk" item and verify the toggle round-trip.
+  // Tap the "milk" checkbox and verify the toggle round-trip.
   //
   // Exercises:
-  //   - User click → A2uiSurface fires action → client.sendSurfaceAction
+  //   - User click on <input type="checkbox"> → A2UI setValue → dataModel change
+  //   - autoCommit subscriber fires $autoCommit surface_action → worker
   //   - surface_action Pi RPC command crossing main→worker MessagePort
-  //   - ChecklistWidget.onAction → surface.setData → updateDataModel emitted
-  //   - updateDataModel crossing worker→main MessagePort
-  //   - SurfaceStore notifying → A2uiSurfaceContainer re-renders
-  //   - DOM update visible as toggled mark text
+  //   - ChecklistWidget.onAction($autoCommit) → persist() → display:false snapshot
+  //   - "milk" item stays visible in the DOM after toggle (only checked state changes)
   //
   // This is the critical path that distinguishes "rendering works" (Test 2)
   // from "the full interactive channel is alive" (Test 3).
   it(
     "tapping a checklist item fires surface_action and toggles the item",
     async () => {
-      // Click the "milk" Button — if the surface is correctly rendered as
-      // interactive pidroidCatalog Button components, click() fires the A2UI
-      // action which routes to surface_action over Pi RPC.
+      // Click the "milk" checkbox — if the surface is correctly rendered as
+      // interactive pidroidCatalog CheckBox components, click() fires the A2UI
+      // onChange handler which routes to $autoCommit surface_action over Pi RPC.
       const clickResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        CLICK_BUTTON_WITH_TEXT("milk"),
+        CLICK_CHECKBOX_WITH_LABEL("milk"),
       )) as string;
       expect(clickResult).toBe("clicked");
 
-      // After the surface_action → updateDataModel → re-render cycle, the item
-      // should appear toggled. ChecklistWidget uses "[x]" for done items.
-      // We poll for either the "[x]" mark or the item text remaining visible
-      // (the item persists even after toggle — only the mark changes).
-      //
-      // Wait for "[x]" to appear in the DOM (toggle confirmation).
-      const toggledResult = (await evaluateInTarget(
+      // After the checkbox click, the milk item must still be visible
+      // (CheckBox components don't disappear on toggle — only checked state changes).
+      // We verify the label text still appears in the DOM.
+      const milkStillVisible = (await evaluateInTarget(
         cdpPort,
         "page",
-        WAIT_FOR_TEXT("[x]", 8_000),
+        WAIT_FOR_TEXT("milk", 5_000),
       )) as string;
-      expect(toggledResult, '"[x]" mark should appear after toggle via surface_action').toBe("found");
+      expect(milkStillVisible, '"milk" label should remain visible after toggle').toBe("found");
+
+      // Verify the milk checkbox is now checked. Poll for up to 8s for the
+      // autoCommit $autoCommit round-trip to complete and re-render.
+      const milkChecked = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const labels = [...document.querySelectorAll('label')];
+    for (const lbl of labels) {
+      if ((lbl.textContent || '').includes('milk')) {
+        const forId = lbl.htmlFor;
+        const inp = forId ? document.getElementById(forId) : null;
+        if (inp && inp.type === 'checkbox' && inp.checked) return 'checked';
+        // Also try sibling/adjacent input
+        const parent = lbl.parentElement;
+        const sibling = parent?.querySelector('input[type="checkbox"]');
+        if (sibling && sibling.checked) return 'checked';
+      }
+    }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  // Diagnostic on timeout
+  const inputs = [...document.querySelectorAll('input[type="checkbox"]')];
+  return 'not-checked: ' + inputs.map(i => i.id + '=' + i.checked).join(',');
+})()
+        `.trim(),
+      )) as string;
+      expect(milkChecked, '"milk" checkbox should be checked after toggle').toBe("checked");
 
       // "eggs" must remain visible (other items unaffected).
       const eggsStillFound = (await evaluateInTarget(
@@ -470,7 +520,7 @@ describe("a2ui surface op/action channel (Android)", () => {
             l.includes("[a2ui]") ||
             l.includes("surface_action") ||
             l.includes("updateDataModel") ||
-            l.includes("toggle"),
+            l.includes("autoCommit"),
         )
         .join("\n");
       if (actionLines) {

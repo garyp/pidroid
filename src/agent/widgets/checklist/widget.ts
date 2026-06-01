@@ -1,14 +1,8 @@
 import { Surface } from "../surface";
-import { Column, Row, Text, Button, List, bind } from "../tree";
+import { Column, CheckBox, List, bind } from "../tree";
 import type { Widget } from "../widget";
 import type { A2uiActionMessage } from "../../../ui/a2ui/protocol";
 import type { ChecklistItem } from "./reconstruct";
-
-interface MarkedItem extends ChecklistItem {
-  mark: string;
-}
-
-const markStr = (done: boolean): string => (done ? "[x]" : "[ ]");
 
 export interface ChecklistInit {
   listId: string;
@@ -16,44 +10,72 @@ export interface ChecklistInit {
 }
 
 export class ChecklistWidget implements Widget {
-  private items: MarkedItem[];
+  private items: ChecklistItem[];
   private surface: Surface | undefined;
 
   constructor(
     init: ChecklistInit,
     private readonly persist: (items: ChecklistItem[]) => void,
   ) {
-    this.items = init.items.map((i) => ({ ...i, mark: markStr(i.done) }));
+    this.items = [...init.items];
   }
 
   render(surface: Surface): void {
     this.surface = surface;
+
     const tree = Column({
       children: [
         List({
           path: "/items",
-          itemTemplate: Button({
-            child: Row({ children: [Text(bind("mark")), Text(bind("label"))] }),
-            action: { event: { name: "toggle", context: { itemId: bind("id") } } },
+          itemTemplate: CheckBox({
+            label: bind("label"),
+            value: bind("done"),
           }),
         }),
       ],
     });
-    surface.create(tree, { "/items": this.items });
+
+    surface.create(
+      tree,
+      {
+        "/items": this.items.map(({ id, label, done }) => ({ id, label, done })),
+      },
+      { autoCommit: true },
+    );
   }
 
   onAction(action: A2uiActionMessage): void {
-    if (action.name !== "toggle" || !this.surface) return;
-    const itemId = action.context?.itemId;
-    const idx = this.items.findIndex((i) => i.id === itemId);
-    if (idx < 0) {
-      console.warn(`[a2ui] checklist toggle for unknown itemId '${String(itemId)}'.`);
+    if (action.name !== "$autoCommit" || !this.surface) return;
+
+    const { path, value } = action.context as { path: string; value: unknown };
+
+    if (path === "/items" && Array.isArray(value)) {
+      // Full-array update: A2UI notifies ancestor signals when a list element
+      // changes, so the subscriber on /items receives the whole array. We map
+      // it back to ChecklistItem[], preserving id/label from the current items
+      // in case the A2UI value omits fields we don't bind.
+      const updated: ChecklistItem[] = (
+        value as Array<{ id?: unknown; label?: unknown; done?: unknown }>
+      ).map((item, idx) => ({
+        id: typeof item.id === "string" ? item.id : (this.items[idx]?.id ?? ""),
+        label: typeof item.label === "string" ? item.label : (this.items[idx]?.label ?? ""),
+        done: Boolean(item.done),
+      }));
+      this.items = updated;
+      this.persist(this.items);
       return;
     }
-    const next: MarkedItem = { ...this.items[idx], done: !this.items[idx].done };
-    next.mark = markStr(next.done);
-    this.items[idx] = next;
-    this.surface.setData(`/items/${idx}`, next);
-    this.persist(this.items.map((item) => ({ id: item.id, label: item.label, done: item.done })));
+
+    const match = /^\/items\/(\d+)\/done$/.exec(path);
+    if (!match) return;
+
+    const idx = parseInt(match[1]!, 10);
+    if (idx < 0 || idx >= this.items.length) {
+      console.warn(`[a2ui] checklist $autoCommit: index ${idx} out of range (len ${this.items.length})`);
+      return;
+    }
+
+    this.items[idx] = { ...this.items[idx]!, done: Boolean(value) };
+    this.persist(this.items.map(({ id, label, done }) => ({ id, label, done })));
   }
 }
