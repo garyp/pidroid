@@ -1,6 +1,8 @@
 # A2UI Extension UI — Phase 2 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **⚠️ Prerequisite: Phase 1 must be merged.** This plan assumes all files, types, and mechanisms from `docs/superpowers/plans/2026-05-30-extension-ui-a2ui-phase-1.md` are present in the working tree (`src/ui/a2ui/`, `src/agent/widgets/`, `src/ui/renderers/A2uiSurfaceContainer.tsx`, etc.). If Phase 1 has not landed, **STOP and report blocked** — do not attempt to build on a missing foundation.
 
 **Goal:** Extend PiDroid's `urn:pidroid:catalog:v1` from the Phase 1 vocabulary (`Text`/`Row`/`Column`/`Button`) to include the full display-catalog: `Card`, `Image`, `Icon`, `Divider` (from A2UI's Basic Catalog) and a custom `ProgressBar` — so extensions can render non-interactive informational and status surfaces without any further renderer changes.
 
@@ -19,7 +21,7 @@
 Phase 2 is complete when **every** box below is checkable.
 
 **Functional**
-- [ ] **SC1 — Catalog extended.** `PIDROID_CATALOG_TYPES` contains all nine types: the four from Phase 1 plus `Card`, `Image`, `Icon`, `Divider`, `ProgressBar`. **Falsify:** `grep -c '"' src/ui/a2ui/catalog.ts` counting entries in the const, or the catalog unit test asserts `PIDROID_CATALOG_TYPES.length === 9`.
+- [ ] **SC1 — Catalog extended.** `PIDROID_CATALOG_TYPES` contains all nine types: the four from Phase 1 plus `Card`, `Image`, `Icon`, `Divider`, `ProgressBar`. **Falsify:** the catalog unit test asserts `PIDROID_CATALOG_TYPES.length === 9`.
 - [ ] **SC2 — ProgressBar live update.** Running `/progress` creates a surface whose ProgressBar advances from 0 → 100 % without re-sending the component tree. **Falsify:** in the e2e spec, capture the A2UI message sequence — after the initial `createSurface` + `updateComponents` burst, only `updateDataModel` messages arrive (assert zero additional `updateComponents` during advancement).
 - [ ] **SC3 — Card nesting.** A `Card` node's child renders inside card chrome. **Falsify:** e2e asserts the child element is a descendant of a `[data-a2ui-component="Card"]` node (or equivalent DOM marker produced by `@a2ui/react`).
 - [ ] **SC4 — Divider present.** A `Divider` renders a visible separator. **Falsify:** e2e finds `<hr>` or `[role="separator"]` on the page.
@@ -62,9 +64,10 @@ Phase 2 is complete when **every** box below is checkable.
 **Modified files:**
 - `src/ui/a2ui/catalog.ts` — extend `PIDROID_CATALOG_TYPES` to include `Card`, `Image`, `Icon`, `Divider`, `ProgressBar`; register `ProgressBar` via `createComponentImplementation`; keep the `basicCatalog.components.get(type)` path for the four Basic Catalog additions.
 - `src/agent/widgets/tree.ts` — add builder functions for `Card`, `Image`, `Icon`, `Divider`, `ProgressBar`; if Task 1 reveals a `child`/`children` correction is needed, also update `TreeNode`, `flatten`, and `Button` accordingly.
-- `src/agent/worker.ts` — import and load the `sampleProgressFactory` (same pattern as `sample-checklist`).
+- `src/agent/extension-host.ts` — extend the `wrapped["ui"]` tree-builder block to include the five new builder functions (`Card`, `Image`, `Icon`, `Divider`, `ProgressBar`). **Note:** widget classes (`ProgressWidget`) are NOT added here — extensions import those directly. Only tree builders go on `pi.ui`.
+- `src/agent/worker.ts` — import and load the `sampleProgressFactory` (same pattern as `sample-checklist`; exact mechanism confirmed in Task 1 Step 3).
 
-**Unchanged:** `src/ui/a2ui/protocol.ts`, `src/ui/a2ui/wire.ts`, `src/ui/a2ui/surface-store.ts`, `src/ui/renderers/A2uiSurfaceContainer.tsx`, `src/pi-rpc/types.ts`, `src/pi-rpc/client.ts`, `src/agent/widgets/surface.ts`, `src/agent/widgets/surface-runtime.ts`, `src/agent/widgets/widget.ts`, `src/agent/widgets/checklist/`, **`src/agent/extension-host.ts`** — `pi.ui` exposes only tree builders + `history()`; widget classes are never injected there. Extensions import widgets directly as TypeScript modules.
+**Unchanged:** `src/ui/a2ui/protocol.ts`, `src/ui/a2ui/wire.ts`, `src/ui/a2ui/surface-store.ts`, `src/ui/renderers/A2uiSurfaceContainer.tsx`, `src/pi-rpc/types.ts`, `src/pi-rpc/client.ts`, `src/agent/widgets/surface.ts`, `src/agent/widgets/surface-runtime.ts`, `src/agent/widgets/widget.ts`, `src/agent/widgets/checklist/`.
 
 ---
 
@@ -134,9 +137,37 @@ Append a "Task 1 findings" block at the bottom of this file with:
 - Icon props: <list>; icon set: <material-icons / bundled SVGs / other>; requires font load: yes/no
 - Divider props: <list>
 - Phase 1 Button `children` format: correct as-is | needs `child` correction
+- `loadExtension` call form in worker.ts: <exact call>
+- Location in worker.ts: <line/region>
+- Card DOM marker: <data-a2ui-component="Card" | CSS class | other>
+- Icon DOM element: <span.material-icons | svg | other>
+- Divider DOM element: <hr | div[role="separator"] | other>
 ```
 
-There is no test step for Task 1 — the findings inform Tasks 2–4. **Do not skip Task 1; later tasks contain `// ← confirmed in Task 1` markers that must be reconciled against the recorded findings before those steps run.**
+- [ ] **Step 5: Verify the extension loading mechanism in worker.ts**
+
+Open `src/agent/worker.ts`. Find where `sampleChecklistFactory` (the Phase 1 sample extension) is imported and loaded. Record:
+- The exact import path and call form (e.g., `loadExtension(sampleChecklistFactory)` or a different registration API).
+- Where in the file the call appears (top-level? inside an init function? in the main message handler?).
+
+This pins the pattern that Task 6 follows. Task 6 Step 2 says "follow the identical pattern" — that pattern must be confirmed here, not guessed.
+
+- [ ] **Step 6: Verify basicCatalog DOM markers for reliable E2E selectors**
+
+The e2e spec (Task 7) uses `[data-a2ui-component='Card']`, `hr | [role='separator']`, and `.material-icons | [aria-label='schedule']` as selectors. Confirm these against the actual basicCatalog source:
+
+```bash
+# Card DOM output:
+grep -r '"Card"\|data-a2ui' node_modules/@a2ui/react/dist/v0_9/ --include="*.js" | head -10
+# Icon DOM output:
+grep -r '"Icon"\|material-icons\|MaterialIcon' node_modules/@a2ui/react/dist/v0_9/ --include="*.js" | head -10
+# Divider DOM output:
+grep -r '"Divider"\|separator\|<hr' node_modules/@a2ui/react/dist/v0_9/ --include="*.js" | head -10
+```
+
+Record the actual markers. If they differ from the Task 7 selectors, update those selectors before running the e2e spec.
+
+There is no test step for Task 1 — the findings inform Tasks 2–6. **Do not skip Task 1; later tasks contain `// ← confirmed in Task 1` markers that must be reconciled against the recorded findings before those steps run.**
 
 ---
 
@@ -609,31 +640,52 @@ export function ProgressBar(opts: {
 }
 ```
 
-- [ ] **Step 4: Run tree tests to verify they pass**
+- [ ] **Step 4: Extend `pi.ui` in `extension-host.ts` with new tree builders**
+
+Open `src/agent/extension-host.ts`. Find the `wrapped["ui"]` block where Phase 1 sets `Text`, `Row`, `Column`, `Button`, `List`, `bind`, and `history`. Add the five new builders to the same block:
+
+```ts
+import {
+  Text, Row, Column, Button, List, bind,
+  Card, Image, Icon, Divider, ProgressBar,  // Phase 2 additions
+} from "./widgets/tree";
+
+// In the wrapped["ui"] assignment:
+wrapped["ui"] = {
+  Text, Row, Column, Button, List, bind,
+  Card, Image, Icon, Divider, ProgressBar,  // Phase 2
+  history: () => deps.getHistory(),
+};
+```
+
+> **Only tree builders go on `pi.ui`.** Widget classes (`ProgressWidget`, etc.) are NOT added here — extensions import them directly from their TypeScript module. This mirrors the Phase 1 pattern exactly.
+
+- [ ] **Step 5: Run tree tests to verify they pass**
 
 Run: `npx vitest run tests/a2ui-tree-phase2.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Run the full unit suite (regression check)**
+- [ ] **Step 6: Run the full unit suite (regression check)**
 
 Run: `npm test`
 Expected: PASS. If the `singleChild` change to `flatten` breaks the Phase 1 checklist-widget test, it means `Button` previously passed with `children: [id]` on the wire — investigate whether `@a2ui/react`'s Button renders from `children[0]` or `child`, and adjust accordingly.
 
-- [ ] **Step 6: Build check**
+- [ ] **Step 7: Build check**
 
 Run: `npm run build`
 Expected: PASS — `tsc --noEmit` clean; no unused params (the `props?: Record<string, unknown>` optional spread is consumed, not unused).
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
-git add src/agent/widgets/tree.ts tests/a2ui-tree-phase2.test.ts
+git add src/agent/widgets/tree.ts src/agent/extension-host.ts tests/a2ui-tree-phase2.test.ts
 git commit -m "$(cat <<'EOF'
 feat(a2ui): tree builders for Card, Image, Icon, Divider, ProgressBar
 
 Phase 2 display-catalog builder functions. Card/Button use singleChild flag
 (if Task 1 confirmed child:string format) so flatten emits `child: id` not
 `children: [id]`. ProgressBar builder accepts numeric value or {path} binding.
+Extends pi.ui in extension-host.ts with the five new builders.
 
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 EOF
@@ -852,7 +904,7 @@ EOF
 
 The sample extension wires up `ProgressWidget` to the `"progress"` custom type and a `/progress` command. It follows the same pattern as `sample-checklist.ts`: a proper TypeScript factory file that imports `ProgressWidget` directly (no `pi.ui` involvement — widget classes are never injected there). The command emits a `display:true` anchor, the worker materializes it into a surface, and the command handler captures the widget via a closure and drives `widget.advance()` in a loop — simulating async work.
 
-**`pi.ui` is NOT changed.** `extension-host.ts` is NOT modified. Widgets are imported directly; only tree builders and `history()` live on `pi.ui`.
+**Widget classes are NOT added to `pi.ui`.** `extension-host.ts` is modified in Task 4 (tree builders only — `Card`, `Image`, `Icon`, `Divider`, `ProgressBar` added to `wrapped["ui"]`). This task only wires up the extension factory and the sample command.
 
 - [ ] **Step 1: Write the TypeScript factory**
 
@@ -929,7 +981,7 @@ loadExtension(sampleProgressFactory);
 - [ ] **Step 3: Build and unit suite**
 
 Run: `npm run build && npm test`
-Expected: PASS. `tsc --noEmit` must be clean — `noUnusedLocals`/`noUnusedParameters` will catch the `_args`/`_ctx` pattern if the cast approach differs from sample-checklist. Copy sample-checklist's exact cast pattern to avoid surprises.
+Expected: PASS. `tsc --noEmit` must be clean. `_args` and `_ctx` are correctly underscore-prefixed and exempt from `noUnusedParameters` — they will not cause errors. The real compile risk is the `registerMessageRenderer` cast: if the cast in Step 1 diverges from the exact pattern `sample-checklist.ts` uses, TypeScript may complain about the argument type. Verify that the cast matches `sample-checklist.ts` exactly before running the build.
 
 - [ ] **Step 4: Commit**
 
@@ -957,6 +1009,17 @@ EOF
 This spec covers SC1–SC6: renders each new catalog component in a real browser over the live channel, verifies ProgressBar incremental updates generate only `updateDataModel` ops, and confirms Card nesting, Divider presence, Icon rendering, and Image with a data URL.
 
 Reuse the composer `testId` selectors from the existing e2e specs (`composer-input`, `composer-send`).
+
+- [ ] **Step 0: Read the Phase 1 e2e spec to copy the A2UI op capture mechanism**
+
+Read `tests/e2e/a2ui-checklist.spec.ts` (the established A2UI e2e spec from Phase 1).
+
+Identify:
+- How the spec captures A2UI surface ops (console listener? `page.evaluate`? registered hook? test fixture?).
+- The exact helper/function used to assert on op sequences.
+- Selector patterns used for A2UI components.
+
+Use these patterns verbatim in Step 1. Do not introduce a new console-based `captureA2uiOps` implementation if the checklist spec already has a better mechanism.
 
 - [ ] **Step 1: Write the Playwright spec**
 
@@ -1109,16 +1172,20 @@ test.describe("A2UI Phase 2 — display catalog", () => {
 Run: `npm run test:e2e -- a2ui-phase2`
 Expected: PASS. If a test fails because the selector does not match the actual A2UI DOM (e.g. Card uses a different data attribute), inspect the browser, update the selector, and re-run. The assertions are the invariant; the selectors are the implementation detail.
 
-- [ ] **Step 3: Remove the `/imgtest` command if still present**
+- [ ] **Step 3: Keep the `/imgtest` command with a TODO comment**
 
-Once the Image test is green:
-```bash
-# Remove the imgtest command from both files:
-# src/extensions-default/sample-progress.ts — delete registerCommand("imgtest") + registerMessageRenderer("imgtest")
-# src/agent/worker.ts — delete the imgtest block from the sampleProgressJsBundle string
-npm run build && npm test && npm run test:e2e -- a2ui-phase2
+The Image e2e test (`"Image renders <img> with data-URL src"`) depends on `/imgtest` to create a surface. Removing the command will break the test — the Image renderer would be gone and the test would have nothing to trigger. **Do not attempt to remove `/imgtest`.**
+
+Add a TODO comment in `src/extensions-default/sample-progress.ts` above the imgtest registration block:
+
+```ts
+// TODO: Remove once Image e2e can be driven via a real extension command (not test scaffolding).
+pi.registerCommand("imgtest", { ... });
+pi.registerMessageRenderer("imgtest", ...);
 ```
-Expected: PASS (the Image test itself should still pass — the renderer is gone but the test now has no `/imgtest` command to trigger, so it will fail). **If removing the command breaks the Image test, leave the imgtest registration in place and add a TODO comment: "Remove imgtest once the Image e2e can be driven via a real extension command."** This is the pragmatic call — the test coverage is more important than the temporary scaffolding.
+
+Run: `npm run build && npm test && npm run test:e2e -- a2ui-phase2`
+Expected: PASS — all five tests green, including the Image test.
 
 - [ ] **Step 4: Commit**
 
@@ -1238,7 +1305,7 @@ EOF
 - `ProgressWidgetInit.iconName: string` is the exact prop passed to `Icon({ name: opts.iconName })` in the tree. ✓
 - The `ProgressBar` tree builder export is distinct from `ProgressBar` the React component — different modules, never co-imported. Tests disambiguate via `import { ProgressBar as ProgressBarNode }`. ✓
 - `surface.create(tree, { "/progress": 0 })` seeds the `/progress` path; `surface.setData("/progress", clamped)` targets the same path. ✓
-- `sample-progress.ts` imports `ProgressWidget` directly — **no `pi.ui` injection, no `extension-host.ts` change**. `pi.ui` remains tree-builders + `history()` only, consistent with Phase 1 completion. ✓
+- `extension-host.ts` IS modified in Task 4 — the five new tree builders (`Card`, `Image`, `Icon`, `Divider`, `ProgressBar`) are added to the `wrapped["ui"]` block, exactly as Phase 1 added `Text`/`Row`/`Column`/`Button`/`List`. Widget classes (`ProgressWidget`) are NOT on `pi.ui` — `sample-progress.ts` imports `ProgressWidget` directly. The invariant holds: `pi.ui` is tree-builders + `history()` only. ✓
 
 ---
 
@@ -1257,6 +1324,11 @@ EOF
 - Divider props: <e.g. none | orientation?: "horizontal"|"vertical">
 - Phase 1 Button `children` format: <correct as-is (children: [id]) | needs child correction (child: id)>
 - flatten `singleChild` flag needed: <yes | no>
+- `loadExtension` call form in worker.ts: <e.g. loadExtension(sampleChecklistFactory) | other>
+- Location in worker.ts: <e.g. top-level after imports | inside initExtensions()>
+- Card DOM marker: <e.g. data-a2ui-component="Card" | CSS class | other>
+- Icon DOM element: <e.g. span.material-icons | svg[aria-label] | other>
+- Divider DOM element: <e.g. hr | div[role="separator"] | other>
 ```
 
 ---
