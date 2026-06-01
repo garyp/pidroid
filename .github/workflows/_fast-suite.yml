@@ -89,10 +89,21 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Rust dependencies
+      - name: Set up sccache
+        # sccache caches rustc outputs at the object-file level, including
+        # [patch.crates-io] path deps (like vendor/tauri-plugin-stronghold)
+        # that Swatinem/rust-cache explicitly excludes. This prevents the
+        # 6-minute stronghold+iota_stronghold recompile on every CI run.
+        uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Cache Rust registry
+        # Keep Swatinem for ~/.cargo/registry cache (avoids re-downloading
+        # crate sources from crates.io). Compilation artifacts are covered
+        # by sccache above, so we no longer need to cache the target dir here.
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> src-tauri/target
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: ./.github/actions/fetch-wasm
