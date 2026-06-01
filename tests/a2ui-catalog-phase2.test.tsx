@@ -2,11 +2,11 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { basicCatalog } from "@a2ui/react/v0_9";
 import { render, cleanup } from "@testing-library/react";
-
-afterEach(cleanup);
 import { pidroidCatalog, PIDROID_CATALOG_TYPES } from "../src/ui/a2ui/catalog";
 import { PIDROID_CATALOG_ID } from "../src/ui/a2ui/protocol";
 import { ProgressBar } from "../src/ui/a2ui/components/ProgressBar";
+
+afterEach(cleanup);
 
 describe("a2ui catalog phase 2 additions", () => {
   it("ProgressBar is NOT in basicCatalog (PiDroid must register it separately)", () => {
