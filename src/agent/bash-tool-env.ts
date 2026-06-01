@@ -49,6 +49,15 @@ export class BashToolEnv {
         // `WebAssembly.compile` accepts it.
         const raw = await this.invoke("asset_serving", { name });
         const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as unknown as number[]);
+        // An empty buffer means the binary is not available in this environment
+        // (e.g. E2E tests return Uint8Array(0) intentionally). Mark as absent
+        // without attempting compilation — WebAssembly.compile rejects on empty
+        // input and the resulting warning floods CI logs.
+        if (bytes.byteLength === 0) {
+          const err = new Error("binary not available");
+          err.name = "BinaryUnavailable";
+          throw err;
+        }
         const module = await WebAssembly.compile(bytes);
         return { name, module };
       }),
@@ -64,7 +73,10 @@ export class BashToolEnv {
         // is made (getModule returns undefined → caller throws).
         const name = names[idx]!;
         const reason = result.reason instanceof Error ? result.reason.message : String(result.reason);
-        console.warn(`[BashToolEnv] failed to load ${name}: ${reason}`);
+        // BinaryUnavailable is an expected absence (e.g. E2E test mock) — not a warn-worthy event.
+        if (!(result.reason instanceof Error && result.reason.name === "BinaryUnavailable")) {
+          console.warn(`[BashToolEnv] failed to load ${name}: ${reason}`);
+        }
         this._failed.push({ name, reason });
       }
     }
