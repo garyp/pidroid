@@ -21,7 +21,7 @@ describe("a2ui catalog phase 2 additions", () => {
 });
 
 describe("pidroidCatalog phase 2", () => {
-  it("covers all nine Phase 1+2 types", () => {
+  it("covers all fourteen Phase 1+2+3 types", () => {
     const expected = [
       "Text",
       "Row",
@@ -32,6 +32,11 @@ describe("pidroidCatalog phase 2", () => {
       "Icon",
       "Divider", // Phase 2 (basicCatalog)
       "ProgressBar", // Phase 2 (PiDroid custom)
+      "CheckBox",
+      "TextField",
+      "ChoicePicker",
+      "DateTimeInput",
+      "Slider", // Phase 3 (basicCatalog)
     ];
     expect([...PIDROID_CATALOG_TYPES]).toEqual(expect.arrayContaining(expected));
     expect(PIDROID_CATALOG_TYPES.length).toBe(expected.length);
@@ -41,7 +46,7 @@ describe("pidroidCatalog phase 2", () => {
     expect(pidroidCatalog.id).toBe(PIDROID_CATALOG_ID);
   });
 
-  it("all nine types are resolvable via the catalog (non-null implementation)", () => {
+  it("all fourteen types are resolvable via the catalog (non-null implementation)", () => {
     for (const type of PIDROID_CATALOG_TYPES) {
       expect(pidroidCatalog.components.get(type)).toBeDefined();
     }
