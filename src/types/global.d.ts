@@ -255,6 +255,24 @@ declare global {
        * Only available when PIDROID_TEST_SEAM=1. Task 5.6.
        */
       invokeWrite: (path: string, content: string) => Promise<void>;
+      /**
+       * Return all buffered A2UI wire messages across every known surface.
+       * Used by Phase 2 E2E tests to assert op-type invariants (e.g. SC2: only
+       * updateDataModel ops after the initial updateComponents push) without
+       * needing to know the surfaceId in advance.
+       *
+       * Each message has exactly one op key set: createSurface, updateComponents,
+       * updateDataModel, or deleteSurface.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      getAllSurfaceMessages: () => Array<{
+        version: string;
+        createSurface?: { surfaceId: string; catalogId: string };
+        updateComponents?: { surfaceId: string; components: unknown[] };
+        updateDataModel?: { surfaceId: string; path?: string; value?: unknown };
+        deleteSurface?: { surfaceId: string };
+      }>;
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;

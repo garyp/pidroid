@@ -80,7 +80,7 @@ export function sampleProgressFactory(pi: ExtensionAPI): void {
       render(s: Surface): void {
         const tree = Column({
           children: [
-            Image({ url: svgDataUrl, alt: "test" }),
+            Image({ url: svgDataUrl, description: "test" }),
           ],
         });
         s.create(tree, {});

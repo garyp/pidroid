@@ -24,12 +24,13 @@ describe("Phase 2 tree builders", () => {
   });
 
   describe("Image", () => {
-    it("flattens to { component: 'Image', url, alt }", () => {
-      // NOTE: the A2UI Image prop is `url` (not `src`)
-      const nodes = flatten(Image({ url: "data:image/png;base64,abc", alt: "test" }));
+    it("flattens to { component: 'Image', url, description }", () => {
+      // NOTE: the A2UI Image prop is `url` (not `src`) and `description` (not `alt`).
+      // basicCatalog ImageApi uses `description` for accessibility text → HTML alt.
+      const nodes = flatten(Image({ url: "data:image/png;base64,abc", description: "test" }));
       expect(nodes[0].component).toBe("Image");
       expect((nodes[0] as { url?: string }).url).toBe("data:image/png;base64,abc");
-      expect((nodes[0] as { alt?: string }).alt).toBe("test");
+      expect((nodes[0] as { description?: string }).description).toBe("test");
     });
 
     it("accepts a data binding for url", () => {

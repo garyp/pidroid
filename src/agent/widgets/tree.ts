@@ -78,10 +78,17 @@ export function Card(opts: { child: TreeNode; props?: Record<string, unknown> })
   };
 }
 
-/** Image: Renders an <img>. `url` may be a literal URL/data-URI or a data binding. */
+/**
+ * Image: Renders an <img>.
+ * `url` may be a literal URL/data-URI or a data binding.
+ * `description` maps to the basicCatalog ImageApi `description` prop, which
+ * becomes the HTML `alt` attribute. Do NOT pass `alt` — the upstream API
+ * uses `description` for accessibility text.
+ */
 export function Image(opts: {
   url: string | DataBinding;
-  alt?: string;
+  /** Accessibility text — rendered as the HTML alt attribute via ImageApi. */
+  description?: string;
   width?: string | number;
   height?: string | number;
   props?: Record<string, unknown>;
@@ -90,7 +97,7 @@ export function Image(opts: {
     component: "Image",
     props: {
       url: opts.url,
-      ...(opts.alt !== undefined && { alt: opts.alt }),
+      ...(opts.description !== undefined && { description: opts.description }),
       ...(opts.width !== undefined && { width: opts.width }),
       ...(opts.height !== undefined && { height: opts.height }),
       ...(opts.props ?? {}),

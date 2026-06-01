@@ -50,6 +50,20 @@ export class SurfaceStore {
   getMessages(surfaceId: string): A2uiWireMessage[] {
     return this.surfaces.get(surfaceId)?.messages ?? [];
   }
+
+  /**
+   * Return all buffered messages across every known surface.
+   * Used by the Phase 2 E2E test seam to assert op-type invariants without
+   * knowing the surfaceId in advance. Returns a flat array in arrival order
+   * per surface (surface ordering is iteration order of the internal Map).
+   */
+  getAllMessages(): A2uiWireMessage[] {
+    const out: A2uiWireMessage[] = [];
+    for (const state of this.surfaces.values()) {
+      out.push(...state.messages);
+    }
+    return out;
+  }
 }
 
 export const surfaceStore = new SurfaceStore();
