@@ -37,11 +37,7 @@ describe("CustomMessage + A2uiSurfaceContainer (registered) integration", () => 
       <CustomMessage
         entryId="entry-xyz"
         type="checklist"
-        data={{
-          items: [{ id: 1, text: "a", done: false }],
-          handlerSubKey: "list-1",
-          __pidroidExt: "sample-checklist",
-        }}
+        data={{ items: [{ id: 1, label: "a", done: false }], listId: "list-1" }}
       />,
     );
     // No checkbox — the A2uiSurfaceContainer waits for surface_op events.

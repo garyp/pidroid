@@ -141,21 +141,7 @@ export type PiRpcCommand =
       type: "surface_action";
       action: A2uiActionMessage;
     }
-  // Fire-and-forget main→worker event: user tapped an interactive element
-  // (e.g. checkbox) in a custom message entry rendered by a PiDroid built-in
-  // renderer. The server dispatches this to the registered extension handler
-  // via extension-host's dispatcher map; no response is sent. The `id` field
-  // is required by the discriminated union shape but unused — the client
-  // does not await a reply.
-  | {
-      id: string;
-      type: "custom_entry_action";
-      entryId: string;
-      extensionName: string;
-      handlerSubKey: string;
-      action: string;
-      payload: unknown;
-    };
+;
 
 /**
  * Wire shape for a single model entry returned by `list_models`.

@@ -11,7 +11,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
-import { dispatchCustomEntryAction, takeRegisteredRenderers } from "./extension-host";
+import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer } from "../stubs/node-fs";
@@ -1274,19 +1274,6 @@ export function createPiRpcServer(
       case "surface_action":
         surfaceRuntime.dispatchAction(command.action);
         return;
-
-      // ── Custom entry actions (fire-and-forget, no response sent) ──────────
-      case "custom_entry_action": {
-        // Fire-and-forget: dispatch to the registered extension handler and
-        // do not send a response. The client does not await.
-        dispatchCustomEntryAction(command.extensionName, {
-          subKey: command.handlerSubKey,
-          action: command.action,
-          payload: command.payload,
-          entryId: command.entryId,
-        });
-        break;
-      }
 
     }
 
