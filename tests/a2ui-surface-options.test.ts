@@ -114,4 +114,12 @@ describe("SurfaceStore.getDataPaths()", () => {
     push({ version: "v0.9", updateDataModel: { surfaceId: "s1", path: "/x", value: 1 } });
     expect(store.getDataPaths("s1")).toEqual(["/x"]);
   });
+
+  it("deduplicates paths — setData for same path multiple times returns it once", () => {
+    const { store, push } = makeStore();
+    push({ version: "v0.9", updateDataModel: { surfaceId: "s1", path: "/name", value: "" } });
+    push({ version: "v0.9", updateDataModel: { surfaceId: "s1", path: "/name", value: "Alice" } });
+    push({ version: "v0.9", updateDataModel: { surfaceId: "s1", path: "/active", value: false } });
+    expect(store.getDataPaths("s1")).toEqual(["/name", "/active"]);
+  });
 });

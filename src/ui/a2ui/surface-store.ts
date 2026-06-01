@@ -73,9 +73,11 @@ export class SurfaceStore {
 
   getDataPaths(surfaceId: string): string[] {
     const messages = this.surfaces.get(surfaceId)?.messages ?? [];
-    return messages
-      .filter((m) => m.updateDataModel?.path !== undefined)
-      .map((m) => m.updateDataModel!.path!);
+    const seen = new Set<string>();
+    for (const m of messages) {
+      if (m.updateDataModel?.path !== undefined) seen.add(m.updateDataModel.path);
+    }
+    return [...seen];
   }
 }
 
