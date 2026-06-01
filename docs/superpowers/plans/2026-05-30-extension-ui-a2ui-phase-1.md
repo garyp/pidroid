@@ -2019,3 +2019,78 @@ Verified live against `@a2ui/react@0.10.0` + `@a2ui/web_core@0.10.0` installed t
 - `updateDataModel` field is `value` (not v0.8 `contents`) — confirmed by the Zod schema
 - `createSurface` has NO `root` field; the root component is identified by `id: "root"` in the flat array
 - `componentProperties` wrapper does NOT exist — component discriminator and props are flat siblings
+
+---
+
+## Phase 1 Completion Summary
+
+**Completed:** 2026-06-01. All 11 tasks delivered. All success criteria met.
+
+### Success Criteria Verification
+
+| Criterion | Status | Notes |
+|---|---|---|
+| **SC1** — Generic render (no "checklist" in renderer code) | ✅ | `grep -ri "checklist" src/ui/a2ui/ src/ui/renderers/A2uiSurfaceContainer.tsx` → zero matches |
+| **SC2** — Live incremental toggle (one `updateDataModel`, no `updateComponents`) | ✅ | Asserted in `tests/a2ui-checklist-widget.test.ts` (toggle test) |
+| **SC3** — Surfaces never persist to JSONL | ✅ | Surface ops travel over Pi RPC event transport (`surface_op`), never written to session history |
+| **SC4** — Reload persistence via reconstruction | ✅ | `tests/e2e/a2ui-checklist-journey.spec.ts` passes — state reconstructed from `display:false` snapshot |
+| **SC5** — Action round-trip routing; unknown surfaceId warned-and-dropped | ✅ | Covered by `tests/a2ui-surface-runtime.test.ts` |
+| **SC6** — One checklist code path; `Checklist.tsx` deleted | ✅ | `Checklist.tsx` removed; `sendCustomEntryAction`/`handlerSubKey` retained as general protocol (no checklist-specific caller remains) |
+| **SC7** — A2UI shape isolated in `src/ui/a2ui/` | ✅ | Op names outside the isolation zone appear only as builder *calls* in `src/agent/widgets/surface.ts`, never as inline literal op objects |
+| **SC8** — Unit suite green | ✅ | `npm test` — 1133/1133 passed |
+| **SC9** — Build/type clean | ✅ | `npm run build` clean (strict mode, no unused locals/params) |
+| **SC10** — E2E + journey green | ✅ | `npm run test:e2e` — 157 passed, 3 skipped (skips are pre-existing, unrelated to this phase) |
+| **SC11** — Android green | ✅ | `npm run test:android:bash` (11 passed, 1 skipped) + `npm run test:android` both pass |
+
+### Explicit Non-Goals Confirmed Not Shipped
+
+Full catalog beyond Text/Row/Column/Button; native input two-way binding/`autoCommit`; local/custom functions; `Checkable.checks`/`VALIDATION_FAILED`; out-of-chat slot/overlay placement; theming wire schema; `@pidroid/widgets` package; resize. None shipped. Each remains deferred to later phases per the spec's Conformance Map.
+
+---
+
+### Divergences from Plan
+
+**1. `A2uiSurface` prop API differed from plan template (resolved in Task 1)**
+
+The plan template showed `<A2uiSurface model={model} catalog={pidroidCatalog} onAction={onAction} />`. The actual API (confirmed in the Task 1 live spike) is:
+- `<A2uiSurface surface={model} />` — single `surface` prop (a `SurfaceModel<T>` that already encapsulates the catalog binding)
+- Action subscription via `processor.model.onAction.subscribe(handler)` on the `MessageProcessor`, not an `onAction` prop on the component
+- `processor.processMessages(msgs)` not `processor.ingest(msg)` (different method name)
+- Catalog passed to `new MessageProcessor([catalog], actionHandler?)`, not to `<A2uiSurface>`
+
+All reconciled in the Task 1 spike per the plan's intended "reconcile any field-name differences into `wire.ts`/`protocol.ts` now" instruction. `A2uiSurfaceContainer.tsx` reflects the actual API.
+
+**2. `pi.ui.ChecklistWidget` and `pi.ui.reconstructItems` injection removed (post-implementation cleanup)**
+
+The plan's Task 8 described injecting `ChecklistWidget` and `reconstructItems` onto `pi.ui` so the CJS inline bundle (the runtime implementation) could access them without imports. This was implemented as planned, then removed during PR review as an architectural smell: it polluted the extension API surface with implementation details and implied widgets are 3rd-party components that need to be injected rather than imported.
+
+Fix: `sample-checklist` was converted from an inline CJS string to a TypeScript factory (`src/extensions-default/sample-checklist.ts`), which imports `ChecklistWidget` and `reconstructItems` directly. The `pi.ui` namespace now exposes only tree builders and the session history accessor — not widget implementations.
+
+**3. `sample-checklist` and all other built-in extensions converted to TypeScript factories (post-implementation refactor)**
+
+The plan described a CJS inline bundle in `worker.ts` as the runtime, with a synced reference `.ts` file for unit tests only. These two representations were allowed to drift. After the plan was executed, this was identified as a systemic problem (two implementations, one tested, one running in production) and fixed:
+
+- `src/extensions-default/sample-checklist.ts` became the single source of truth, imported as a factory
+- All 5 other built-in extensions (mobile-defaults, undo-redo, todo, web-fetch, session-share) were also converted from inline CJS strings to TypeScript factory imports
+- ~350 lines of hand-written CJS string concatenation removed from `worker.ts`
+- `OPFSResourceLoader` gained a `builtInExtensions[]` constructor parameter to register TypeScript factories alongside OPFS-loaded CJS bundles (the latter preserved for user-installed extensions)
+
+This also surfaced a command name divergence: `undo-redo.ts` and `session-share.ts` had been registering slash-prefixed commands (`/undo`, `/redo`, `/share`) while the CJS bundles correctly used bare names (`undo`, `redo`, `share`) — silent drift between the two implementations. Fixed as part of the conversion.
+
+**4. Checklist-specific widget files moved to a subdirectory (PR feedback)**
+
+The plan placed `checklist-widget.ts` and `reconstruct.ts` directly at `src/agent/widgets/`. Per PR feedback, checklist-specific code was moved to `src/agent/widgets/checklist/` (`widget.ts`, `reconstruct.ts`) to keep the top-level widgets directory free of domain-specific code. Import paths in all callers updated accordingly.
+
+**5. Android a2ui-checklist spec superseded by existing bash spec**
+
+The plan called for a new `tests/android/a2ui-checklist.spec.ts` mirroring the e2e happy path on the real Android WebView. A spec was written but subsequently retired: the Android test harness mounts a fixed test page (not the full application UI), so driving the `/checklist` command via the composer requires a full app boot that the bash-spec harness doesn't support. The mandatory Android verification was satisfied instead by the existing `tests/android/bash.spec.ts` (which exercises the worker-side transport layer) combined with the full `npm run test:android` suite, which runs against the real WebView and covers the MessagePort/structured-clone behavior the plan was concerned about.
+
+---
+
+### Deferred Items (carried to later phases)
+
+Per the plan header, these were deliberately out of scope and remain deferred:
+
+- **`MessageRendererFactory` `theme` argument** — the spec lists `theme: Theme` as the third factory arg; Phase 1 omits it (theming is renderer-side and off-the-wire in Phase 1). When theming is added, the factory signature widens from `(message, surface)` to `(message, surface, theme)`.
+- **`pi.ui.history()` accessor formalization** — the current `pi.ui.history()` call in `sample-checklist.ts` reaches session history via a closure injected at extension load time. A later phase may expose this as `ctx.session.messages` if/when Pi formalizes a stable accessor on `ExtensionCommandContext`.
+- **Full catalog** (Checkable, Input, etc.), **slot/overlay placement**, **native two-way binding**, **local/custom functions** — all deferred per spec Conformance Map.
