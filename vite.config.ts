@@ -228,6 +228,13 @@ export default defineConfig({
     warnMissingOAuthEnvVars,
   ],
   clearScreen: false,
+  optimizeDeps: {
+    include: [
+      "@a2ui/react/v0_9",
+      "@a2ui/web_core/v0_9",
+      "zod",
+    ],
+  },
   // Use relative asset paths so agent-only.html works when served via
   // WebViewAssetLoader (https://appassets.androidplatform.net/).
   // Absolute paths like "/assets/..." would resolve relative to the origin

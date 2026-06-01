@@ -163,6 +163,31 @@ describe("messagesFromHistory", () => {
     });
   });
 
+  it("uses the server-annotated id field as the entry id when present (for A2UI surface reload)", () => {
+    // The get_messages handler annotates display:true custom messages with the
+    // real JSONL entryId so A2uiSurfaceContainer can compute the correct surfaceId
+    // after a page reload (surfaceIdForEntry(entryId) must match on both sides).
+    const entries = messagesFromHistory([
+      {
+        role: "custom",
+        customType: "checklist",
+        display: true,
+        id: "msg-entry-42",
+        details: { listId: "L1", items: [] },
+      },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.id).toBe("msg-entry-42");
+  });
+
+  it("falls back to synthetic hist-{i}-0 id when no server-annotated id is present", () => {
+    const entries = messagesFromHistory([
+      { role: "custom", customType: "checklist", display: true, details: {} },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.id).toBe("hist-0-0");
+  });
+
   it("skips role:custom message when display is false", () => {
     const entries = messagesFromHistory([
       { role: "custom", customType: "internal", display: false, details: {} },

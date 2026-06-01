@@ -1,86 +1,84 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Surface } from "../agent/widgets/surface";
+import type { CustomMessageLite } from "../agent/widgets/widget";
+import { ChecklistWidget } from "../agent/widgets/checklist/widget";
+import { reconstructItems } from "../agent/widgets/checklist/reconstruct";
+import type { ChecklistItem } from "../agent/widgets/checklist/reconstruct";
 
-interface ChecklistItem {
-  id: number;
-  text: string;
-  done: boolean;
+interface ChecklistMessageDetails {
+  listId?: string;
+  items?: ChecklistItem[];
 }
 
-interface PiDroidExtensionAPI extends ExtensionAPI {
-  onCustomEntryAction(
-    handler: (event: { subKey: string; action: string; payload: unknown; entryId: string }) => void,
+// PiDroid augments ExtensionAPI with registerMessageRenderer (2-arg version)
+// and pi.ui toolkit. Cast through unknown to avoid conflicting with the
+// upstream 3-arg MessageRenderer<T> signature (which is TUI-specific).
+interface PiDroidChecklistExt {
+  registerMessageRenderer(
+    customType: string,
+    factory: (message: CustomMessageLite, surface: Surface) => ChecklistWidget,
   ): void;
+  registerCommand(
+    name: string,
+    def: { description: string; handler: (args: unknown, ctx: unknown) => Promise<void> },
+  ): void;
+  sendMessage(message: {
+    customType: string;
+    content: string;
+    display: boolean;
+    details?: unknown;
+  }): void;
+  ui: {
+    history: () => unknown[];
+  };
 }
 
 export function sampleChecklistFactory(pi: ExtensionAPI): void {
-  const piX = pi as PiDroidExtensionAPI;
-  const lists = new Map<string, ChecklistItem[]>();
+  const piX = pi as unknown as PiDroidChecklistExt;
 
-  const emit = (subKey: string): void => {
-    const items = lists.get(subKey);
-    if (!items) return;
-    const content =
-      `Checklist '${subKey}':\n` +
-      items.map((i) => `[${i.done ? "x" : " "}] ${i.text}`).join("\n");
-    piX.sendMessage({
-      customType: "checklist",
-      content,
-      display: true,
-      details: {
-        items: items.map((i) => ({ id: i.id, text: i.text, done: i.done })),
-        title: subKey,
-        handlerSubKey: subKey,
-        // __pidroidExt injected automatically by wrapPiForExtension
-      },
-    });
-  };
-
-  const reconstruct = (ctx: ExtensionContext): void => {
-    lists.clear();
-    const branch = ctx.sessionManager.getBranch();
-    for (const entry of branch) {
-      const e = entry as {
-        type?: string;
-        customType?: string;
-        details?: { items?: ChecklistItem[]; handlerSubKey?: string; __pidroidExt?: string };
-      };
-      if (e.type !== "custom_message") continue;
-      if (e.customType !== "checklist") continue;
-      if (e.details?.__pidroidExt !== "sample-checklist") continue;
-      const subKey = e.details?.handlerSubKey;
-      if (!subKey || !Array.isArray(e.details?.items)) continue;
-      lists.set(subKey, e.details.items.map((i) => ({ id: i.id, text: i.text, done: i.done })));
+  // Register a renderer that builds a live ChecklistWidget for every
+  // display:true "checklist" message.  reconstructItems prefers the most
+  // recent display:false snapshot so that toggles survive a worker restart.
+  piX.registerMessageRenderer("checklist", (message, _surface) => {
+    const details = (message.details as ChecklistMessageDetails | null) ?? {};
+    const listId = details.listId ?? "";
+    let items = reconstructItems(piX.ui.history(), listId);
+    if (items.length === 0) {
+      items = Array.isArray(details.items) ? (details.items as ChecklistItem[]) : [];
     }
-  };
-
-  piX.on("session_start", async (_event, ctx) => reconstruct(ctx));
-  piX.on("session_tree", async (_event, ctx) => reconstruct(ctx));
-
-  piX.onCustomEntryAction((event) => {
-    if (event.action !== "toggle") return;
-    const items = lists.get(event.subKey);
-    if (!items) return;
-    const itemId = (event.payload as { itemId?: number })?.itemId;
-    if (itemId === undefined) return;
-    const item = items.find((i) => i.id === itemId);
-    if (!item) return;
-    item.done = !item.done;
-    emit(event.subKey);
+    function persist(updated: ChecklistItem[]): void {
+      piX.sendMessage({
+        customType: "checklist",
+        content: "",
+        display: false,
+        details: { listId, items: updated },
+      });
+    }
+    return new ChecklistWidget({ listId, items }, persist);
   });
 
   piX.registerCommand("checklist", {
     description: "Create an interactive checklist from a comma-separated list",
-    handler: async (args: unknown, _ctx: ExtensionContext) => {
+    handler: async (args: unknown) => {
       const argString = typeof args === "string" ? args : "";
       const texts = argString
         .split(",")
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
       if (texts.length === 0) return;
-      const subKey = `list-${Date.now()}`;
-      const items: ChecklistItem[] = texts.map((text, i) => ({ id: i + 1, text, done: false }));
-      lists.set(subKey, items);
-      emit(subKey);
+      const listId = `list-${Date.now()}`;
+      const items: ChecklistItem[] = texts.map((label, i) => ({
+        id: String(i + 1),
+        label,
+        done: false,
+      }));
+      const content = "Checklist:\n" + items.map((it) => `[ ] ${it.label}`).join("\n");
+      piX.sendMessage({
+        customType: "checklist",
+        content,
+        display: true,
+        details: { listId, items },
+      });
     },
   });
 }

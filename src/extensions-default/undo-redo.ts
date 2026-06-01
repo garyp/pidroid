@@ -17,7 +17,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import type { CustomEntry } from "@earendil-works/pi-coding-agent";
 
 export function undoRedoFactory(pi: ExtensionAPI): void {
-  pi.registerCommand("/undo", {
+  pi.registerCommand("undo", {
     description: "Record an undo checkpoint for the most recent agent turn",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       const confirmed = await ctx.ui.confirm(
@@ -29,7 +29,7 @@ export function undoRedoFactory(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerCommand("/redo", {
+  pi.registerCommand("redo", {
     description: "Re-apply the most recently undone turn",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       const entries = ctx.sessionManager.getEntries();

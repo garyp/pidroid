@@ -22,6 +22,8 @@
  *   all wire envelope types, all extension UI param types
  */
 
+import type { A2uiWireMessage, A2uiActionMessage } from "../ui/a2ui/protocol";
+
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 export type { ThinkingLevel };
 
@@ -129,21 +131,17 @@ export type PiRpcCommand =
   | { id: string; type: "remove_provider_api_key"; provider: string }
   | { id: string; type: "list_provider_api_keys" }
   | { id: string; type: "get_provider_api_key"; provider: string }
-  // Fire-and-forget main→worker event: user tapped an interactive element
-  // (e.g. checkbox) in a custom message entry rendered by a PiDroid built-in
-  // renderer. The server dispatches this to the registered extension handler
-  // via extension-host's dispatcher map; no response is sent. The `id` field
-  // is required by the discriminated union shape but unused — the client
-  // does not await a reply.
+  // Fire-and-forget main→worker surface action: user interacted with a
+  // surface rendered by A2UI (e.g. tapped a button or toggled a checkbox).
+  // The worker forwards this to the active surface handler; no response is
+  // sent. The `id` field is required by the discriminated union shape but
+  // unused — the client does not await a reply.
   | {
       id: string;
-      type: "custom_entry_action";
-      entryId: string;
-      extensionName: string;
-      handlerSubKey: string;
-      action: string;
-      payload: unknown;
-    };
+      type: "surface_action";
+      action: A2uiActionMessage;
+    }
+;
 
 /**
  * Wire shape for a single model entry returned by `list_models`.
@@ -266,6 +264,14 @@ export type PiRpcEvent =
       entryId: string;
       customType: string;
       data: unknown;
+    }
+  // Emitted from the worker when an A2UI surface operation is produced
+  // (e.g. createSurface, updateComponents, updateDataModel, deleteSurface).
+  // The main thread routes this to the surface renderer identified by surfaceId.
+  | {
+      type: "surface_op";
+      surfaceId: string;
+      message: A2uiWireMessage;
     }
   // Emitted when an extension injects a custom message into LLM context via
   // appendCustomMessageEntry() (e.g. ctx.ui.sendMessage() or

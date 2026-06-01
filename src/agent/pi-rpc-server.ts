@@ -6,11 +6,14 @@ import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import type { AuthStorage } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
-import { dispatchCustomEntryAction } from "./extension-host";
+import { takeRegisteredRenderers } from "./extension-host";
+import { SurfaceRuntime } from "./widgets/surface-runtime";
+import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
 import type { ToolPool } from "./tool-pool";
@@ -182,6 +185,26 @@ export function createPiRpcServer(
   // resource loaders / skill files installed).
   const skillContentCache = new Map<string, SkillContentResult>();
 
+  // A2UI surface runtime: materializes display:true custom messages into surfaces,
+  // emits v0.9 wire ops to the main thread, and routes client actions back to widgets.
+  const surfaceRuntime = new SurfaceRuntime((message) => {
+    const surfaceId =
+      message.createSurface?.surfaceId ??
+      message.updateComponents?.surfaceId ??
+      message.updateDataModel?.surfaceId ??
+      message.deleteSurface?.surfaceId ??
+      "unknown";
+    sendEvent(port, { type: "surface_op", surfaceId, message });
+  });
+
+  function syncRenderers(): void {
+    for (const [customType, factory] of takeRegisteredRenderers()) {
+      if (!surfaceRuntime.hasRenderer(customType)) {
+        surfaceRuntime.registerRenderer(customType, factory);
+      }
+    }
+  }
+
   function requestUI<T>(method: ExtensionUIMethod, params: unknown): Promise<T> {
     const requestId = allocRequestId();
     return new Promise<T>((resolve, reject) => {
@@ -274,6 +297,16 @@ export function createPiRpcServer(
         display,
         details: details ?? null,
       });
+      syncRenderers();
+      if (display !== false) {
+        surfaceRuntime.materialize({
+          entryId,
+          customType,
+          display: true,
+          content,
+          details: details ?? null,
+        } satisfies CustomMessageLite);
+      }
       // Only force-persist when no assistant message exists yet. When an assistant
       // message is already present, _persist() handles the write correctly.
       // When no assistant exists, _persist() skips writing entirely (hasAssistant
@@ -557,6 +590,32 @@ export function createPiRpcServer(
     cwd,
   });
 
+  // Rebuild the in-memory surface state from the session's persisted entries.
+  // Called on boot and on every session rebind so surfaces are consistent with
+  // the loaded session. Uses getEntries() (not buildSessionContext().messages)
+  // because CustomMessage does not carry an entry id.
+  function materializeFromHistory(session: typeof currentSession): void {
+    syncRenderers();
+    surfaceRuntime.reset();
+    const entries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    const lite: CustomMessageLite[] = [];
+    for (const entry of entries) {
+      const e = entry as { type?: string };
+      if (e.type !== "custom_message") continue;
+      const cme = entry as CustomMessageEntry;
+      lite.push({
+        entryId: cme.id,
+        customType: cme.customType,
+        display: cme.display !== false,
+        content: cme.content ?? "",
+        details: cme.details ?? null,
+      });
+    }
+    surfaceRuntime.materializeAll(lite);
+  }
+
+  materializeFromHistory(currentSession);
+
   // Install the rebind callback so the runtime notifies us on session switch.
   runtime.setRebindSession(async (newSession: AgentSession) => {
     unsubscribeSession();
@@ -582,6 +641,9 @@ export function createPiRpcServer(
     // Invalidate skill content cache — the new session may have different
     // skill files (e.g., different extension set or resource root).
     skillContentCache.clear();
+    // Rebuild surfaces from the new session's history so that any display:true
+    // custom messages that were persisted before the switch are re-materialized.
+    materializeFromHistory(newSession);
     sendEvent(port, {
       type: "session_switched",
       sessionPath: currentSession.sessionFile,
@@ -753,8 +815,43 @@ export function createPiRpcServer(
       case "get_session_stats":
         return ackResult(toWireSessionStats(currentSession, cwd));
 
-      case "get_messages":
-        return ackResult(currentSession.sessionManager.buildSessionContext().messages);
+      case "get_messages": {
+        // Build context messages and annotate display:true custom messages with
+        // their real entryId so that A2uiSurfaceContainer can compute the correct
+        // surfaceId (surfaceIdForEntry(entryId)) after a page reload.
+        //
+        // buildSessionContext().messages does not carry entryIds — CustomMessage
+        // is a plain { role:"custom", customType, display, details } object with
+        // no id field. We correlate by position: filter getEntries() to only
+        // display:true custom_message entries (the same ones that appear in the
+        // LLM context), then zip them with the role:"custom" messages in the
+        // context array. Both sequences are in the same chronological order.
+        const contextMessages = currentSession.sessionManager.buildSessionContext().messages;
+        const allEntries = (currentSession.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+        // Collect display:true custom_message entries in order — these are the
+        // entries that contributed a role:"custom" message to the LLM context.
+        const displayTrueEntries = allEntries.filter((e) => {
+          const entry = e as { type?: string; display?: boolean };
+          return entry.type === "custom_message" && entry.display !== false;
+        }) as Array<{ id: string; customType: string }>;
+        let customMsgEntryIdx = 0;
+        const annotated = contextMessages.map((msg) => {
+          const m = msg as unknown as Record<string, unknown>;
+          if (m["role"] !== "custom" || m["display"] === false) return msg;
+          // Only consume a display:true entry for display:true custom messages.
+          // display:false snapshot messages must not advance the index — they
+          // are not in displayTrueEntries, so consuming a slot would mis-align
+          // every subsequent display:true anchor (e.g. list-B falls back to a
+          // synthetic ID when a display:false snapshot precedes it).
+          const entry = displayTrueEntries[customMsgEntryIdx++];
+          if (!entry) return msg;
+          // Attach the real entryId so messagesFromHistory can use it for
+          // surfaceIdForEntry(). This field is not part of the upstream
+          // CustomMessage type — it is a PiDroid-only annotation.
+          return { ...m, id: entry.id };
+        });
+        return ackResult(annotated);
+      }
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
@@ -1173,18 +1270,10 @@ export function createPiRpcServer(
         return ackResult(key ?? null);
       }
 
-      // ── Custom entry actions (fire-and-forget, no response sent) ──────────
-      case "custom_entry_action": {
-        // Fire-and-forget: dispatch to the registered extension handler and
-        // do not send a response. The client does not await.
-        dispatchCustomEntryAction(command.extensionName, {
-          subKey: command.handlerSubKey,
-          action: command.action,
-          payload: command.payload,
-          entryId: command.entryId,
-        });
-        break;
-      }
+      // ── A2UI surface actions (fire-and-forget, no response sent) ─────────
+      case "surface_action":
+        surfaceRuntime.dispatchAction(command.action);
+        return;
 
     }
 

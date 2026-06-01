@@ -8,6 +8,7 @@
  */
 
 import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -428,32 +429,19 @@ export class PiRpcClient {
     });
   }
 
+
   // ---------------------------------------------------------------------------
-  // Extension entry actions
+  // A2UI surface actions
   // ---------------------------------------------------------------------------
 
   /**
-   * Fire-and-forget: post a `custom_entry_action` command to the worker.
-   * No response is awaited — the worker handles the action asynchronously and
-   * emits updated entry events via the normal event stream.
+   * Fire-and-forget: post a `surface_action` command to the worker.
+   * No response is awaited — the worker forwards the action to the active
+   * surface handler which updates its data model and re-emits surface_op events.
    */
-  sendCustomEntryAction(params: {
-    entryId: string;
-    extensionName: string;
-    handlerSubKey: string;
-    action: string;
-    payload: unknown;
-  }): void {
+  sendSurfaceAction(action: A2uiActionMessage): void {
     const id = `cmd-${this.nextId++}`;
-    this.postCommand({
-      id,
-      type: "custom_entry_action",
-      entryId: params.entryId,
-      extensionName: params.extensionName,
-      handlerSubKey: params.handlerSubKey,
-      action: params.action,
-      payload: params.payload,
-    } as PiRpcCommand);
+    this.postCommand({ id, type: "surface_action", action } as PiRpcCommand);
   }
 
   /**

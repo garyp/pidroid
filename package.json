@@ -37,6 +37,8 @@
     "test:android:deep-link": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts tests/android/deep-link.spec.ts"
   },
   "dependencies": {
+    "@a2ui/react": "^0.10.0",
+    "@a2ui/web_core": "^0.10.0",
     "@bjorn3/browser_wasi_shim": "^0.4.2",
     "@earendil-works/pi-agent-core": "^0.75.4",
     "@earendil-works/pi-ai": "^0.75.4",
@@ -50,7 +52,8 @@
     "minimatch": "^10.2.5",
     "path-browserify": "^1.0.1",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
