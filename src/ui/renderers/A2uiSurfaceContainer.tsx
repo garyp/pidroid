@@ -78,8 +78,11 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
       // shape; the cast is safe and avoids a hard dependency on the upstream
       // type in protocol.ts (which would couple our wire protocol to the library).
       isProcessingWorkerUpdateRef.current = true;
-      processor.processMessages(newMessages as unknown as A2uiMessage[]);
-      isProcessingWorkerUpdateRef.current = false;
+      try {
+        processor.processMessages(newMessages as unknown as A2uiMessage[]);
+      } finally {
+        isProcessingWorkerUpdateRef.current = false;
+      }
       processedCountRef.current = messages.length;
     }
     return processor.model.getSurface(surfaceId);
@@ -89,8 +92,8 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
   const autoCommit = surfaceStore.getAutoCommit(surfaceId);
   const dataPaths = useMemo(
     () => (autoCommit ? surfaceStore.getDataPaths(surfaceId) : []),
-    // dataPaths only changes when the surface is recreated (surfaceId changes).
-    // Version changes don't add new initial paths after the first createSurface.
+    // Paths are fixed at createSurface time — widgets don't add new bindings after
+    // initial creation. Excluding version avoids re-subscribing on every worker message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [autoCommit, surfaceId],
   );
