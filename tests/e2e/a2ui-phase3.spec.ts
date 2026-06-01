@@ -1,0 +1,225 @@
+/**
+ * E2E: A2UI Phase 3 input components — autoCommit round-trips.
+ *
+ * These tests drive the /form extension command introduced in Phase 3 and verify
+ * the full $autoCommit loop: user input → renderer fires "$autoCommit" action →
+ * worker onAction() calls surface.setData() → updateDataModel op observed via
+ * test seam (getAllSurfaceMessages).
+ *
+ *   SC2 — CheckBox autoCommit: toggling checkbox emits updateDataModel
+ *          { path: "/active", value: true }.
+ *
+ *   SC3 — TextField autoCommit: filling text field and blurring emits
+ *          updateDataModel { path: "/name", value: "Alice" }.
+ *
+ *   SC4 — ChoicePicker autoCommit: clicking the "Medium" radio button emits
+ *          updateDataModel { path: "/priority", value: ["medium"] }.
+ *          NOTE: ChoicePicker value is always string[], even for mutuallyExclusive.
+ *
+ *   SC5 — Slider autoCommit: setting slider to 75 emits updateDataModel
+ *          { path: "/weight", value: 75 }.
+ *
+ *   SC7 — Submit: clicking Submit sends snapshot to onSubmit, calls
+ *          surface.delete(), and the form disappears (text input no longer visible).
+ *          deleteSurface op must appear in getAllSurfaceMessages.
+ *
+ * DOM shapes confirmed from basicCatalog source:
+ *   TextField:        <input type="text">
+ *   CheckBox:         <input type="checkbox">
+ *   ChoicePicker:     <input type="radio"> per option (Low, Medium, High)
+ *   Slider:           <input type="range">
+ *   Button(Submit):   <button> with text "Submit"
+ */
+import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
+import type { Page } from "@playwright/test";
+
+// -------------------------------------------------------------------
+// Helpers
+// -------------------------------------------------------------------
+
+/**
+ * Wait for a slash command to appear in the dropdown (confirming the extension
+ * has loaded) then clear the editor.
+ */
+async function waitForCommand(page: Page, commandName: string): Promise<void> {
+  const editor = page.getByPlaceholder(/Type a message/);
+  await editor.fill("/");
+  await expect(
+    page.locator(".slash-dropdown-name").filter({ hasText: commandName }),
+  ).toBeVisible({ timeout: 8_000 });
+  await editor.fill("");
+}
+
+/**
+ * Submit a slash command via the composer. Presses Escape first to dismiss
+ * any open slash dropdown, then Enter to send.
+ */
+async function sendCommand(page: Page, command: string): Promise<void> {
+  const editor = page.getByPlaceholder(/Type a message/);
+  await editor.fill(command);
+  await page.keyboard.press("Escape"); // dismiss slash dropdown
+  await page.keyboard.press("Enter");
+}
+
+/**
+ * Boot the page, wait for worker, confirm /form command is registered,
+ * send /form, and wait for the form's text input to appear.
+ */
+async function openForm(page: Page): Promise<void> {
+  await page.goto("/");
+  await waitForWorkerBoot(page);
+  await waitForCommand(page, "form");
+  await sendCommand(page, "/form");
+  // Wait for the TextField (first text input) to be visible — confirms form rendered.
+  await expect(page.locator('input[type="text"]').first()).toBeVisible({ timeout: 10_000 });
+}
+
+// -------------------------------------------------------------------
+// SC3 — TextField autoCommit
+// -------------------------------------------------------------------
+
+test("SC3: TextField autoCommit — fill 'Alice' → updateDataModel /name", async ({ page }) => {
+  await openForm(page);
+
+  const field = page.locator('input[type="text"]').first();
+  await field.fill("Alice");
+  // Blur to trigger the onChange/onBlur path that fires $autoCommit.
+  await page.keyboard.press("Tab");
+
+  // Wait for the autoCommit round-trip to complete.
+  await page.waitForTimeout(500);
+
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+
+  // Find any updateDataModel op for /name with value "Alice".
+  const found = ops.some(
+    (op) =>
+      op.updateDataModel &&
+      op.updateDataModel.path === "/name" &&
+      op.updateDataModel.value === "Alice",
+  );
+  expect(found).toBe(true);
+});
+
+// -------------------------------------------------------------------
+// SC2 — CheckBox autoCommit
+// -------------------------------------------------------------------
+
+test("SC2: CheckBox autoCommit — toggle → updateDataModel /active: true", async ({ page }) => {
+  await openForm(page);
+
+  const checkbox = page.locator('input[type="checkbox"]').first();
+  await checkbox.click();
+
+  // Wait for the autoCommit round-trip to complete.
+  await page.waitForTimeout(300);
+
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+
+  // Initial value is false; toggling once should commit true.
+  const found = ops.some(
+    (op) =>
+      op.updateDataModel &&
+      op.updateDataModel.path === "/active" &&
+      op.updateDataModel.value === true,
+  );
+  expect(found).toBe(true);
+});
+
+// -------------------------------------------------------------------
+// SC4 — ChoicePicker autoCommit
+// -------------------------------------------------------------------
+
+test("SC4: ChoicePicker autoCommit — select Medium → updateDataModel /priority: [\"medium\"]", async ({
+  page,
+}) => {
+  await openForm(page);
+
+  // Try getByLabel first (radio button associated with its label "Medium").
+  // Fall back to nth(1) if no association exists.
+  const mediumRadio = page.getByLabel("Medium");
+  const fallback = page.locator('input[type="radio"]').nth(1);
+
+  // Use whichever is visible.
+  const radioVisible = await mediumRadio.isVisible().catch(() => false);
+  if (radioVisible) {
+    await mediumRadio.click();
+  } else {
+    await fallback.click();
+  }
+
+  // Wait for the autoCommit round-trip to complete.
+  await page.waitForTimeout(300);
+
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+
+  // ChoicePicker value is always string[] — check for ["medium"] (array, not string).
+  const found = ops.some(
+    (op) =>
+      op.updateDataModel &&
+      op.updateDataModel.path === "/priority" &&
+      Array.isArray(op.updateDataModel.value) &&
+      (op.updateDataModel.value as string[]).length === 1 &&
+      (op.updateDataModel.value as string[])[0] === "medium",
+  );
+  expect(found).toBe(true);
+});
+
+// -------------------------------------------------------------------
+// SC5 — Slider autoCommit
+// -------------------------------------------------------------------
+
+test("SC5: Slider autoCommit — set to 75 → updateDataModel /weight: 75", async ({ page }) => {
+  await openForm(page);
+
+  const slider = page.locator('input[type="range"]').first();
+  await slider.fill("75");
+  // Dispatch an "input" event so React's synthetic onChange fires.
+  await slider.dispatchEvent("input");
+  // Blur to ensure any onBlur commit path also fires.
+  await page.keyboard.press("Tab");
+
+  // Wait for the autoCommit round-trip to complete.
+  await page.waitForTimeout(300);
+
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+
+  // The value should be numeric 75 (not the string "75").
+  const found = ops.some(
+    (op) =>
+      op.updateDataModel &&
+      op.updateDataModel.path === "/weight" &&
+      op.updateDataModel.value === 75,
+  );
+  expect(found).toBe(true);
+});
+
+// -------------------------------------------------------------------
+// SC7 — Submit: snapshot collected, surface deleted
+// -------------------------------------------------------------------
+
+test("SC7: Submit — clicks Submit, surface deleted, text input disappears", async ({ page }) => {
+  await openForm(page);
+
+  // Fill the name field so the snapshot has a non-empty value.
+  const field = page.locator('input[type="text"]').first();
+  await field.fill("Bob");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(200);
+
+  // Click Submit button.
+  const submitBtn = page.getByRole("button", { name: "Submit" });
+  await expect(submitBtn).toBeVisible({ timeout: 5_000 });
+  await submitBtn.click();
+
+  // Wait for the surface to be deleted.
+  await page.waitForTimeout(300);
+
+  // The text input should no longer be visible (form unmounted).
+  await expect(page.locator('input[type="text"]').first()).not.toBeVisible({ timeout: 3_000 });
+
+  // deleteSurface must appear in the surface message log.
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+  const deleted = ops.some((op) => !!op.deleteSurface);
+  expect(deleted).toBe(true);
+});
