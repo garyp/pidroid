@@ -22,10 +22,20 @@ export class Surface {
     private readonly emit: EmitSink,
   ) {}
 
-  create(rootBuilder: TreeNode, initialData: Record<string, unknown>): void {
+  create(
+    rootBuilder: TreeNode,
+    initialData: Record<string, unknown>,
+    options?: { autoCommit?: boolean },
+  ): void {
     this.components = flatten(rootBuilder);
     this.data = { ...initialData };
-    this.emit(createSurfaceMsg(this.surfaceId, PIDROID_CATALOG_ID));
+    this.emit(
+      createSurfaceMsg(
+        this.surfaceId,
+        PIDROID_CATALOG_ID,
+        options?.autoCommit ? { sendDataModel: true } : undefined,
+      ),
+    );
     this.emit(updateComponentsMsg(this.surfaceId, this.components));
     for (const [path, value] of Object.entries(this.data)) {
       this.emit(updateDataModelMsg(this.surfaceId, path, value));

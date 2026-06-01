@@ -46,8 +46,19 @@
  */
 import { A2UI_VERSION, type A2uiWireMessage, type ComponentNode } from "./protocol";
 
-export function createSurfaceMsg(surfaceId: string, catalogId: string): A2uiWireMessage {
-  return { version: A2UI_VERSION, createSurface: { surfaceId, catalogId } };
+export function createSurfaceMsg(
+  surfaceId: string,
+  catalogId: string,
+  options?: { sendDataModel?: boolean },
+): A2uiWireMessage {
+  return {
+    version: A2UI_VERSION,
+    createSurface: {
+      surfaceId,
+      catalogId,
+      ...(options?.sendDataModel ? { sendDataModel: true } : {}),
+    },
+  };
 }
 
 export function updateComponentsMsg(surfaceId: string, components: ComponentNode[]): A2uiWireMessage {

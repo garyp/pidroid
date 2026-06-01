@@ -64,6 +64,19 @@ export class SurfaceStore {
     }
     return out;
   }
+
+  getAutoCommit(surfaceId: string): boolean {
+    const messages = this.surfaces.get(surfaceId)?.messages ?? [];
+    const csMsg = messages.find((m) => m.createSurface !== undefined);
+    return csMsg?.createSurface?.sendDataModel === true;
+  }
+
+  getDataPaths(surfaceId: string): string[] {
+    const messages = this.surfaces.get(surfaceId)?.messages ?? [];
+    return messages
+      .filter((m) => m.updateDataModel?.path !== undefined)
+      .map((m) => m.updateDataModel!.path!);
+  }
 }
 
 export const surfaceStore = new SurfaceStore();

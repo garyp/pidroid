@@ -30,7 +30,7 @@ export interface ComponentNode {
 /** A2UI v0.9 server→client wire message. Exactly one op key is set. */
 export interface A2uiWireMessage {
   version: typeof A2UI_VERSION;
-  createSurface?: { surfaceId: string; catalogId: string };
+  createSurface?: { surfaceId: string; catalogId: string; sendDataModel?: boolean };
   updateComponents?: { surfaceId: string; components: ComponentNode[] };
   updateDataModel?: { surfaceId: string; path?: string; value?: unknown };
   deleteSurface?: { surfaceId: string };
