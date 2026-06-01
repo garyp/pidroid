@@ -31,7 +31,8 @@
  *   Button(Submit):   <button> with text "Submit"
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
-import type { Page } from "@playwright/test";
+
+type Page = import("@playwright/test").Page;
 
 // -------------------------------------------------------------------
 // Helpers
@@ -87,7 +88,26 @@ test("SC3: TextField autoCommit — fill 'Alice' → updateDataModel /name", asy
   await page.keyboard.press("Tab");
 
   // Wait for the autoCommit round-trip to complete.
-  await page.waitForTimeout(500);
+  await page.waitForFunction(
+    ({ path, value }) =>
+      (
+        window as {
+          __pidroidTest?: {
+            getAllSurfaceMessages?: () => Array<{
+              updateDataModel?: { path?: string; value?: unknown };
+            }>;
+          };
+        }
+      ).__pidroidTest
+        ?.getAllSurfaceMessages?.()
+        ?.some(
+          (op) =>
+            op.updateDataModel?.path === path &&
+            JSON.stringify(op.updateDataModel?.value) === JSON.stringify(value),
+        ) ?? false,
+    { path: "/name", value: "Alice" },
+    { timeout: 5_000 },
+  );
 
   const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
 
@@ -112,7 +132,26 @@ test("SC2: CheckBox autoCommit — toggle → updateDataModel /active: true", as
   await checkbox.click();
 
   // Wait for the autoCommit round-trip to complete.
-  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    ({ path, value }) =>
+      (
+        window as {
+          __pidroidTest?: {
+            getAllSurfaceMessages?: () => Array<{
+              updateDataModel?: { path?: string; value?: unknown };
+            }>;
+          };
+        }
+      ).__pidroidTest
+        ?.getAllSurfaceMessages?.()
+        ?.some(
+          (op) =>
+            op.updateDataModel?.path === path &&
+            JSON.stringify(op.updateDataModel?.value) === JSON.stringify(value),
+        ) ?? false,
+    { path: "/active", value: true },
+    { timeout: 5_000 },
+  );
 
   const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
 
@@ -135,21 +174,31 @@ test("SC4: ChoicePicker autoCommit — select Medium → updateDataModel /priori
 }) => {
   await openForm(page);
 
-  // Try getByLabel first (radio button associated with its label "Medium").
-  // Fall back to nth(1) if no association exists.
-  const mediumRadio = page.getByLabel("Medium");
-  const fallback = page.locator('input[type="radio"]').nth(1);
-
-  // Use whichever is visible.
-  const radioVisible = await mediumRadio.isVisible().catch(() => false);
-  if (radioVisible) {
-    await mediumRadio.click();
-  } else {
-    await fallback.click();
-  }
+  // ChoicePicker renders <label> wrapping <input type="radio"> (no htmlFor).
+  // Playwright's getByLabel matches wrapping labels, so this is deterministic.
+  await page.getByLabel("Medium").click();
 
   // Wait for the autoCommit round-trip to complete.
-  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    ({ path, value }) =>
+      (
+        window as {
+          __pidroidTest?: {
+            getAllSurfaceMessages?: () => Array<{
+              updateDataModel?: { path?: string; value?: unknown };
+            }>;
+          };
+        }
+      ).__pidroidTest
+        ?.getAllSurfaceMessages?.()
+        ?.some(
+          (op) =>
+            op.updateDataModel?.path === path &&
+            JSON.stringify(op.updateDataModel?.value) === JSON.stringify(value),
+        ) ?? false,
+    { path: "/priority", value: ["medium"] },
+    { timeout: 5_000 },
+  );
 
   const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
 
@@ -180,7 +229,26 @@ test("SC5: Slider autoCommit — set to 75 → updateDataModel /weight: 75", asy
   await page.keyboard.press("Tab");
 
   // Wait for the autoCommit round-trip to complete.
-  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    ({ path, value }) =>
+      (
+        window as {
+          __pidroidTest?: {
+            getAllSurfaceMessages?: () => Array<{
+              updateDataModel?: { path?: string; value?: unknown };
+            }>;
+          };
+        }
+      ).__pidroidTest
+        ?.getAllSurfaceMessages?.()
+        ?.some(
+          (op) =>
+            op.updateDataModel?.path === path &&
+            JSON.stringify(op.updateDataModel?.value) === JSON.stringify(value),
+        ) ?? false,
+    { path: "/weight", value: 75 },
+    { timeout: 5_000 },
+  );
 
   const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
 
@@ -205,17 +273,14 @@ test("SC7: Submit — clicks Submit, surface deleted, text input disappears", as
   const field = page.locator('input[type="text"]').first();
   await field.fill("Bob");
   await page.keyboard.press("Tab");
-  await page.waitForTimeout(200);
 
   // Click Submit button.
   const submitBtn = page.getByRole("button", { name: "Submit" });
   await expect(submitBtn).toBeVisible({ timeout: 5_000 });
   await submitBtn.click();
 
-  // Wait for the surface to be deleted.
-  await page.waitForTimeout(300);
-
   // The text input should no longer be visible (form unmounted).
+  // This already guarantees the surface was deleted on the React side.
   await expect(page.locator('input[type="text"]').first()).not.toBeVisible({ timeout: 3_000 });
 
   // deleteSurface must appear in the surface message log.
