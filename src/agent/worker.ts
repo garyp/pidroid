@@ -205,17 +205,21 @@ async function init(): Promise<void> {
   setJsDriverRegistry(jsDrivers);
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
-  // storage pressure. Best-effort — non-blocking.
+  // storage pressure. Best-effort — non-blocking. Guard the API existence check
+  // so environments that don't implement navigator.storage.persist (e.g.
+  // Playwright's worker context) don't produce a TypeError warning.
   const t0Persist = t();
-  try {
-    const persisted = await navigator.storage.persist();
-    if (!persisted) {
-      console.warn(
-        "[worker] navigator.storage.persist() returned false — OPFS may be evictable under storage pressure",
-      );
+  if (typeof navigator.storage?.persist === "function") {
+    try {
+      const persisted = await navigator.storage.persist();
+      if (!persisted) {
+        console.warn(
+          "[worker] navigator.storage.persist() returned false — OPFS may be evictable under storage pressure",
+        );
+      }
+    } catch (e) {
+      console.warn("[worker] navigator.storage.persist() failed:", e);
     }
-  } catch (e) {
-    console.warn("[worker] navigator.storage.persist() failed:", e);
   }
   const persistMs = t() - t0Persist;
 
@@ -491,14 +495,16 @@ async function init(): Promise<void> {
     totalMs,
   });
 
-  console.log(
-    `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
-    ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
-    ` modelsJson=${modelsJsonMs.toFixed(0)} bashInit=${bashInitMs.toFixed(0)}` +
-    ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
-    ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
-    ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,
-  );
+  if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
+    console.log(
+      `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
+      ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
+      ` modelsJson=${modelsJsonMs.toFixed(0)} bashInit=${bashInitMs.toFixed(0)}` +
+      ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
+      ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
+      ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,
+    );
+  }
 
   // Step 8: Best-effort OPFS pruning sweep — deferred to avoid blocking worker_ready.
   // Run after the server is wired up so it executes during idle time rather than
@@ -546,7 +552,9 @@ async function init(): Promise<void> {
 
   // worker_ready is emitted by createPiRpcServer once its onmessage handler
   // is attached — no separate emit needed here.
-  console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
+  if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
+    console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
+  }
 }
 
 init().catch((err) => {
