@@ -191,9 +191,10 @@ describe("sample-checklist (A2UI)", () => {
 
     // After a no-op toggle and immediate re-toggle, the persist call should
     // reflect the snapshot state (done:true toggled back to done:false).
-    // Simpler: trigger the toggle action — the widget starts from done:true
-    // (from the snapshot), so toggling item "1" makes it done:false.
-    widget.onAction({ name: "toggle", surfaceId: "surf-hist", context: { itemId: "1" } });
+    // Simpler: trigger the $autoCommit action with the full /items array —
+    // A2UI sends ancestor signals, so the subscriber receives /items with the
+    // whole array. Widget starts from done:true (from snapshot); we send done:false.
+    widget.onAction({ name: "$autoCommit", surfaceId: "surf-hist", sourceComponentId: "root.tmpl", timestamp: "t", context: { path: "/items", value: [{ id: "1", label: "milk", done: false }] } });
 
     expect(pi.sendMessage).toHaveBeenCalledWith({
       customType: "checklist",
@@ -229,11 +230,13 @@ describe("sample-checklist (A2UI)", () => {
     // Call render to prime this.surface inside ChecklistWidget.
     widget.render(surface);
 
-    // Trigger a toggle action — ChecklistWidget.onAction will call persist.
+    // Trigger a $autoCommit action with the full /items array — ChecklistWidget.onAction will call persist.
     widget.onAction({
-      name: "toggle",
+      name: "$autoCommit",
       surfaceId: "surf-e4",
-      context: { itemId: "1" },
+      sourceComponentId: "root.tmpl",
+      timestamp: "t",
+      context: { path: "/items", value: [{ id: "1", label: "milk", done: true }] },
     });
 
     expect(pi.sendMessage).toHaveBeenCalledWith({

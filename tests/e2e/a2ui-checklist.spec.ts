@@ -5,24 +5,24 @@
  *   1. The /checklist command triggers the sample-checklist extension.
  *   2. The extension emits surface_op events that SurfaceStore buffers.
  *   3. A2uiSurfaceContainer folds the ops through MessageProcessor and renders
- *      via A2uiSurface (pidroidCatalog primitives: Text, Row, Column, Button).
- *   4. Tapping a row fires a surface_action Pi RPC command back to the worker,
- *      which re-emits updateDataModel → A2UI re-renders the toggled row.
+ *      via A2uiSurface (pidroidCatalog primitives: CheckBox, Column, List).
+ *   4. Checking a checkbox fires a $autoCommit surface_action Pi RPC command
+ *      back to the worker, which persists the toggle.
  *
- * DOM shape (A2UI v0.9 basicCatalog, no markdown renderer configured):
- *   <button>                 ← Button component
- *     <div style="flex-direction: row">  ← Row
- *       <div>[ ]</div>       ← Text(mark)  — "[ ]" or "[x]"
- *       <div>milk</div>      ← Text(label)
+ * DOM shape (A2UI v0.9 basicCatalog with autoCommit, Phase 3):
+ *   <div>                        ← CheckBox container (flex column)
+ *     <div>                      ← row (flex row, align-center)
+ *       <input type="checkbox">  ← checkbox input (checked = done)
+ *       <label>milk</label>      ← label text
  *     </div>
- *   </button>
+ *   </div>
  *
- * We scope assertions to button elements containing the label text to avoid
- * strict-mode violations when the same text also appears in the chat message.
+ * We use getByLabel() to find checkboxes by their associated label text,
+ * and assert checked state directly on the input element.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
-test("checklist surface renders rows and toggles via the live channel", async ({ page }) => {
+test("checklist surface renders checkboxes and toggles via the live channel", async ({ page }) => {
   await page.goto("/");
   await waitForWorkerBoot(page);
 
@@ -41,25 +41,24 @@ test("checklist surface renders rows and toggles via the live channel", async ({
   await page.keyboard.press("Escape");
   await page.keyboard.press("Enter");
 
-  // The generic A2UI surface renders three rows as Button components.
-  // Scope to buttons to avoid strict-mode violations with the chat message text.
-  const milkRow = page.locator("button").filter({ hasText: "milk" });
-  const eggsRow = page.locator("button").filter({ hasText: "eggs" });
-  const breadRow = page.locator("button").filter({ hasText: "bread" });
+  // The generic A2UI surface renders three CheckBox components.
+  // Use getByLabel to find checkboxes by their label text.
+  const milkCheckbox = page.getByLabel("milk");
+  const eggsCheckbox = page.getByLabel("eggs");
+  const breadCheckbox = page.getByLabel("bread");
 
-  await expect(milkRow).toBeVisible({ timeout: 10_000 });
-  await expect(eggsRow).toBeVisible();
-  await expect(breadRow).toBeVisible();
+  await expect(milkCheckbox).toBeVisible({ timeout: 10_000 });
+  await expect(eggsCheckbox).toBeVisible();
+  await expect(breadCheckbox).toBeVisible();
 
-  // All items start undone.
-  await expect(milkRow).toContainText("[ ]");
-  await expect(eggsRow).toContainText("[ ]");
-  await expect(breadRow).toContainText("[ ]");
+  // All items start undone (unchecked).
+  await expect(milkCheckbox).not.toBeChecked();
+  await expect(eggsCheckbox).not.toBeChecked();
+  await expect(breadCheckbox).not.toBeChecked();
 
-  // Tap to toggle milk: surface_action → worker re-emits updateDataModel →
-  // SurfaceStore notifies → A2uiSurfaceContainer re-renders with "[x]".
-  await milkRow.click();
-  await expect(milkRow).toContainText("[x]", { timeout: 5_000 });
-  await expect(eggsRow).toContainText("[ ]"); // others unaffected
-  await expect(breadRow).toContainText("[ ]");
+  // Click to toggle milk: fires $autoCommit surface_action → worker persists.
+  await milkCheckbox.click();
+  await expect(milkCheckbox).toBeChecked({ timeout: 5_000 });
+  await expect(eggsCheckbox).not.toBeChecked(); // others unaffected
+  await expect(breadCheckbox).not.toBeChecked();
 });

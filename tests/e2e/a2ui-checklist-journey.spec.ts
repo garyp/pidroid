@@ -2,12 +2,12 @@
  * Journey: A2UI checklist toggle state survives a page reload.
  *
  * Invariants:
- *   1. After `/checklist milk, eggs`, both items appear undone (mark = "[ ]").
- *   2. Toggling milk → milk shows done (mark = "[x]"), eggs unchanged ("[ ]").
+ *   1. After `/checklist milk, eggs`, both items appear undone (unchecked).
+ *   2. Toggling milk → milk shows done (checked), eggs unchanged (unchecked).
  *   3. After page.reload(), the worker restarts, the session reloads from OPFS
  *      history, and ChecklistWidget.render re-fires via reconstructItems():
- *        - milk stays done  ("[x]")
- *        - eggs stays undone ("[ ]")
+ *        - milk stays done  (checked)
+ *        - eggs stays undone (unchecked)
  *   4. The surface is still interactive after reload: toggling eggs works.
  *
  * The surface is NEVER written to the JSONL session file. Persistence happens
@@ -15,16 +15,16 @@
  * → pi.sendMessage({ display: false, ... }). On reload, reconstructItems() scans
  * history() for the most-recent display:false entry and rebuilds state.
  *
- * DOM shape (A2UI v0.9 basicCatalog, no markdown renderer configured):
- *   <button>                 ← Button component
- *     <div style="flex-direction: row">  ← Row
- *       <div>[ ]</div>       ← Text(mark)  — "[ ]" or "[x]"
- *       <div>milk</div>      ← Text(label)
+ * DOM shape (A2UI v0.9 basicCatalog, Phase 3 — autoCommit + CheckBox):
+ *   <div>                        ← CheckBox container (flex column)
+ *     <div>                      ← row (flex row, align-center)
+ *       <input type="checkbox">  ← checkbox input (checked = done)
+ *       <label>milk</label>      ← label text
  *     </div>
- *   </button>
+ *   </div>
  *
- * We scope assertions to the button containing the label so "[x]" vs "[ ]"
- * is unambiguous even when multiple items share the same mark string.
+ * We use getByLabel() to find checkboxes by their associated label text,
+ * and assert checked state directly on the input element.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
@@ -47,25 +47,23 @@ test("checklist toggle state survives a session reload", async ({ page }) => {
   await page.keyboard.press("Escape"); // dismiss slash dropdown
   await page.keyboard.press("Enter");
 
-  // Both items should be visible as undone.
-  // Scope to the button containing each label to avoid strict-mode issues
-  // when multiple items share the same mark string.
-  const milkRow = page.locator("button").filter({ hasText: "milk" });
-  const eggsRow = page.locator("button").filter({ hasText: "eggs" });
+  // Both items should be visible as CheckBox components.
+  const milkCheckbox = page.getByLabel("milk");
+  const eggsCheckbox = page.getByLabel("eggs");
 
-  await expect(milkRow).toBeVisible({ timeout: 10_000 });
-  await expect(eggsRow).toBeVisible();
+  await expect(milkCheckbox).toBeVisible({ timeout: 10_000 });
+  await expect(eggsCheckbox).toBeVisible();
 
-  // Verify initial state: both show "[ ]" (undone).
-  await expect(milkRow).toContainText("[ ]");
-  await expect(eggsRow).toContainText("[ ]");
+  // Verify initial state: both unchecked (undone).
+  await expect(milkCheckbox).not.toBeChecked();
+  await expect(eggsCheckbox).not.toBeChecked();
 
-  // Toggle milk done by clicking the button row.
-  await milkRow.click();
+  // Toggle milk done by clicking the checkbox.
+  await milkCheckbox.click();
 
-  // milk → done, eggs → unchanged.
-  await expect(milkRow).toContainText("[x]", { timeout: 5_000 });
-  await expect(eggsRow).toContainText("[ ]");
+  // milk → done (checked), eggs → unchanged (unchecked).
+  await expect(milkCheckbox).toBeChecked({ timeout: 5_000 });
+  await expect(eggsCheckbox).not.toBeChecked();
 
   // Reload the page → worker restarts → session reloads from OPFS history
   // → the display:true anchor re-renders → reconstructItems finds the
@@ -74,16 +72,16 @@ test("checklist toggle state survives a session reload", async ({ page }) => {
   await waitForWorkerBoot(page);
 
   // After reload the surface re-materialises from reconstructItems().
-  // milk must still be done; eggs must still be undone.
-  const milkRowAfterReload = page.locator("button").filter({ hasText: "milk" });
-  const eggsRowAfterReload = page.locator("button").filter({ hasText: "eggs" });
+  // milk must still be done (checked); eggs must still be undone (unchecked).
+  const milkCheckboxAfterReload = page.getByLabel("milk");
+  const eggsCheckboxAfterReload = page.getByLabel("eggs");
 
-  await expect(milkRowAfterReload).toBeVisible({ timeout: 15_000 });
-  await expect(milkRowAfterReload).toContainText("[x]");
-  await expect(eggsRowAfterReload).toContainText("[ ]");
+  await expect(milkCheckboxAfterReload).toBeVisible({ timeout: 15_000 });
+  await expect(milkCheckboxAfterReload).toBeChecked();
+  await expect(eggsCheckboxAfterReload).not.toBeChecked();
 
   // The surface is still interactive after reload: toggling eggs must work.
-  await eggsRowAfterReload.click();
-  await expect(eggsRowAfterReload).toContainText("[x]", { timeout: 5_000 });
-  await expect(milkRowAfterReload).toContainText("[x]"); // milk unchanged
+  await eggsCheckboxAfterReload.click();
+  await expect(eggsCheckboxAfterReload).toBeChecked({ timeout: 5_000 });
+  await expect(milkCheckboxAfterReload).toBeChecked(); // milk unchanged
 });
