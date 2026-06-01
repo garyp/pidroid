@@ -60,6 +60,87 @@ export function List(opts: { path: string; itemTemplate: TreeNode }): TreeNode {
   return { component: "__list__", props: {}, list: { path: opts.path, itemTemplate: opts.itemTemplate } };
 }
 
+// ─── Phase 2 display-catalog additions ────────────────────────────────────────
+
+/**
+ * Card: Container with a single child.
+ * Wire shape: { component: "Card", child: "<childId>" } — singular string, not array.
+ * Uses the same childPropKey mechanism as Button.
+ */
+export function Card(opts: { child: TreeNode; props?: Record<string, unknown> }): TreeNode {
+  return {
+    component: "Card",
+    props: { ...(opts.props ?? {}) },
+    children: [opts.child],
+    // CardApi uses `child` (singular ComponentId) not `children` (ChildList).
+    // flatten uses childPropKey to emit the child id under "child" not "children".
+    childPropKey: "child",
+  };
+}
+
+/** Image: Renders an <img>. `url` may be a literal URL/data-URI or a data binding. */
+export function Image(opts: {
+  url: string | DataBinding;
+  alt?: string;
+  width?: string | number;
+  height?: string | number;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "Image",
+    props: {
+      url: opts.url,
+      ...(opts.alt !== undefined && { alt: opts.alt }),
+      ...(opts.width !== undefined && { width: opts.width }),
+      ...(opts.height !== undefined && { height: opts.height }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/**
+ * Icon: Named icon glyph.
+ * Uses Material Symbols Outlined font (requires font loaded in index.html).
+ * `name` is a Material Symbols icon name (e.g. "check_circle", "schedule").
+ */
+export function Icon(opts: {
+  name: string | DataBinding;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "Icon",
+    props: {
+      name: opts.name,
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
+/** Divider: Visual separator. No required props; optional `axis` ("horizontal" | "vertical"). */
+export function Divider(props?: Record<string, unknown>): TreeNode {
+  return { component: "Divider", props: { ...(props ?? {}) } };
+}
+
+/**
+ * ProgressBar builder. When imported alongside the React component of the same name,
+ * use an alias: `import { ProgressBar as ProgressBarNode } from "./widgets/tree"`.
+ * `value` is 0–1; A2UI resolves `{ path }` data bindings before calling the React component.
+ */
+export function ProgressBar(opts: {
+  value: number | DataBinding;
+  label?: string | DataBinding;
+  props?: Record<string, unknown>;
+}): TreeNode {
+  return {
+    component: "ProgressBar",
+    props: {
+      value: opts.value,
+      ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.props ?? {}),
+    },
+  };
+}
+
 export function flatten(rootBuilder: TreeNode): ComponentNode[] {
   const out: ComponentNode[] = [];
 
