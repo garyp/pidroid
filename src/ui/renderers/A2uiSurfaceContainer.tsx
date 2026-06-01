@@ -16,7 +16,7 @@
  * cause `MessageProcessor` to throw "Surface already exists" on the second
  * `createSurface` message.
  */
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { surfaceStore } from "../a2ui/surface-store";
 import { surfaceIdForEntry } from "../a2ui/protocol";
 import { pidroidCatalog } from "../a2ui/catalog";
@@ -63,6 +63,7 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
     prevProcessorRef.current = processor;
     processedCountRef.current = 0;
   }
+  const isProcessingWorkerUpdateRef = useRef(false);
 
   // Feed only newly-arrived messages to the processor on each render.
   // useMemo with version in the deps re-runs this after each surface_op,
@@ -76,12 +77,46 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
       // @a2ui/web_core. The wire type is defined in protocol.ts with the same
       // shape; the cast is safe and avoids a hard dependency on the upstream
       // type in protocol.ts (which would couple our wire protocol to the library).
+      isProcessingWorkerUpdateRef.current = true;
       processor.processMessages(newMessages as unknown as A2uiMessage[]);
+      isProcessingWorkerUpdateRef.current = false;
       processedCountRef.current = messages.length;
     }
     return processor.model.getSurface(surfaceId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surfaceId, version, processor]);
+
+  const autoCommit = surfaceStore.getAutoCommit(surfaceId);
+  const dataPaths = useMemo(
+    () => (autoCommit ? surfaceStore.getDataPaths(surfaceId) : []),
+    // dataPaths only changes when the surface is recreated (surfaceId changes).
+    // Version changes don't add new initial paths after the first createSurface.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [autoCommit, surfaceId],
+  );
+
+  useEffect(() => {
+    if (!autoCommit || !surface || dataPaths.length === 0) return;
+
+    const subscriptions = dataPaths.map((path) =>
+      surface.dataModel.subscribe<unknown>(path, (value) => {
+        if (isProcessingWorkerUpdateRef.current) return;
+        const client = getRpcClientForRenderers();
+        if (!client) return;
+        client.sendSurfaceAction({
+          name: "$autoCommit",
+          surfaceId,
+          sourceComponentId: "unknown",
+          timestamp: new Date().toISOString(),
+          context: { path, value },
+        } as Parameters<typeof client.sendSurfaceAction>[0]);
+      }),
+    );
+
+    return () => {
+      for (const sub of subscriptions) sub.unsubscribe();
+    };
+  }, [autoCommit, surfaceId, surface, dataPaths]);
 
   if (!surface) return null;
 
