@@ -38,6 +38,7 @@ export interface ButtonAction {
 export function Button(opts: {
   child: TreeNode;
   action: ButtonAction;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   if (!opts || opts.child === undefined) {
@@ -48,7 +49,11 @@ export function Button(opts: {
   }
   return {
     component: "Button",
-    props: { action: opts.action, ...(opts.props ?? {}) },
+    props: {
+      action: opts.action,
+      ...(opts.checks !== undefined && { checks: opts.checks }),
+      ...(opts.props ?? {}),
+    },
     children: [opts.child],
     // ButtonApi uses `child` (singular ComponentId) not `children` (ChildList).
     // flatten uses childPropKey to emit the child id under "child" not "children".

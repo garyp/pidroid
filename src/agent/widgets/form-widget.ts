@@ -42,6 +42,9 @@ export class FormWidget implements Widget {
               Button({
                 child: Text("Submit"),
                 action: { event: { name: "submit" } },
+                // Disable submit when name is empty — button-level checks block the
+                // action client-side (sets disabled=true) per A2UI v0.9 behavior.
+                checks: [{ condition: required("/name"), message: "Name is required" }],
               }),
             ],
           }),
