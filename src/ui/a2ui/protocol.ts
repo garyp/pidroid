@@ -56,6 +56,8 @@ export interface A2uiActionMessage {
 export interface A2uiErrorMessage {
   code: string;
   surfaceId: string;
-  path: string;
   message: string;
+  path?: string;
+  expression?: string;
+  details?: unknown;
 }

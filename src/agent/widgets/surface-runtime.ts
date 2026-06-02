@@ -64,8 +64,14 @@ export class SurfaceRuntime {
    */
   dispatchError(error: A2uiErrorMessage): void {
     const customType = this.customTypes.get(error.surfaceId) ?? "unknown";
+    const detail = error.expression != null
+      ? `expression='${error.expression}'`
+      : error.path != null
+        ? `path='${error.path}'`
+        : "";
+    const detailPart = detail ? ` ${detail}` : "";
     console.error(
-      `[a2ui] ${error.code} — extension='${customType}' surfaceId='${error.surfaceId}' path='${error.path}' message='${error.message}'`,
+      `[a2ui] ${error.code} — extension='${customType}' surfaceId='${error.surfaceId}'${detailPart} message='${error.message}'`,
     );
   }
 

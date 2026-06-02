@@ -123,4 +123,26 @@ describe("SurfaceRuntime.dispatchError()", () => {
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  it("EXPRESSION_ERROR payload (expression, no path) is logged correctly", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { runtime } = makeRuntime();
+      runtime.materialize({ entryId: "e1", display: true, customType: "form", content: "", details: {} });
+      runtime.dispatchError({
+        code: "EXPRESSION_ERROR",
+        surfaceId: "surface-e1",
+        message: "Unknown function 'unknownFn'",
+        expression: "unknownFn",
+        details: { stack: "Error at..." },
+      });
+      expect(errSpy).toHaveBeenCalledOnce();
+      const msg = errSpy.mock.calls[0][0] as string;
+      expect(msg).toContain("EXPRESSION_ERROR");
+      expect(msg).toContain("expression='unknownFn'");
+      expect(msg).not.toContain("path=");
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });
