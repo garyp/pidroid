@@ -42,8 +42,8 @@ export class FormWidget implements Widget {
               Button({
                 child: Text("Submit"),
                 action: { event: { name: "submit" } },
-                // Disable submit when name is empty — button-level checks block the
-                // action client-side (sets disabled=true) per A2UI v0.9 behavior.
+                // TextField checks above show inline validation; button-level checks
+                // here actually gate the submit action. Both layers are required.
                 checks: [{ condition: required("/name"), message: "Name is required" }],
               }),
             ],
