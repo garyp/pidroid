@@ -8,7 +8,7 @@
  */
 
 import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
-import type { A2uiActionMessage } from "../ui/a2ui/protocol";
+import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
 /** Maximum number of `extension_error` events retained for late-subscriber replay. */
@@ -442,6 +442,16 @@ export class PiRpcClient {
   sendSurfaceAction(action: A2uiActionMessage): void {
     const id = `cmd-${this.nextId++}`;
     this.postCommand({ id, type: "surface_action", action } as PiRpcCommand);
+  }
+
+  /**
+   * Fire-and-forget: post a `surface_error` command to the worker.
+   * No response is awaited — the worker logs the error framework-level per
+   * Decision D2 (no widget callback, no session teardown).
+   */
+  sendSurfaceError(error: A2uiErrorMessage): void {
+    const id = `cmd-${this.nextId++}`;
+    this.postCommand({ id, type: "surface_error", error } as PiRpcCommand);
   }
 
   /**

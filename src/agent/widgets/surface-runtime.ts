@@ -1,11 +1,12 @@
 import { Surface, type EmitSink } from "./surface";
-import { surfaceIdForEntry, type A2uiActionMessage } from "../../ui/a2ui/protocol";
+import { surfaceIdForEntry, type A2uiActionMessage, type A2uiErrorMessage } from "../../ui/a2ui/protocol";
 import type { CustomMessageLite, MessageRendererFactory, Widget } from "./widget";
 
 export class SurfaceRuntime {
   private readonly factories = new Map<string, MessageRendererFactory>();
   private readonly widgets = new Map<string, Widget>();
   private readonly surfaces = new Map<string, Surface>();
+  private readonly customTypes = new Map<string, string>();
 
   constructor(private readonly emit: EmitSink) {}
 
@@ -34,6 +35,7 @@ export class SurfaceRuntime {
     const widget = factory(message, surface);
     this.surfaces.set(surfaceId, surface);
     this.widgets.set(surfaceId, widget);
+    this.customTypes.set(surfaceId, message.customType);
     widget.render(surface);
   }
 
@@ -54,8 +56,22 @@ export class SurfaceRuntime {
     }
   }
 
+  /**
+   * Handles a renderer-side A2UI error (typically EXPRESSION_ERROR from a
+   * malformed check condition function call).
+   * Per Decision D2: framework-level only — logs loudly, does NOT call any
+   * widget method, does NOT tear down the session.
+   */
+  dispatchError(error: A2uiErrorMessage): void {
+    const customType = this.customTypes.get(error.surfaceId) ?? "unknown";
+    console.error(
+      `[a2ui] ${error.code} — extension='${customType}' surfaceId='${error.surfaceId}' path='${error.path}' message='${error.message}'`,
+    );
+  }
+
   reset(): void {
     this.widgets.clear();
     this.surfaces.clear();
+    this.customTypes.clear();
   }
 }

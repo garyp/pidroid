@@ -22,7 +22,8 @@
  *   all wire envelope types, all extension UI param types
  */
 
-import type { A2uiWireMessage, A2uiActionMessage } from "../ui/a2ui/protocol";
+import type { A2uiWireMessage, A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
+export type { A2uiWireMessage, A2uiActionMessage, A2uiErrorMessage };
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 export type { ThinkingLevel };
@@ -140,6 +141,12 @@ export type PiRpcCommand =
       id: string;
       type: "surface_action";
       action: A2uiActionMessage;
+    }
+  | {
+      id: string;
+      type: "surface_error";
+      /** A2UI error from the renderer (EXPRESSION_ERROR or VALIDATION_FAILED). Fire-and-forget; no response. */
+      error: A2uiErrorMessage;
     }
 ;
 
