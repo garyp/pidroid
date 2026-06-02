@@ -37,7 +37,7 @@ async function waitForCommand(page: Page, commandName: string): Promise<void> {
   const editor = page.getByPlaceholder(/Type a message/);
   await editor.fill("/");
   await expect(
-    page.locator(".slash-dropdown-name").filter({ hasText: commandName }),
+    page.locator(".slash-dropdown-name").filter({ hasText: new RegExp(`^/${commandName}$`) }),
   ).toBeVisible({ timeout: 8_000 });
   await editor.fill("");
 }
