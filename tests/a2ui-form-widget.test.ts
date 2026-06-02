@@ -133,3 +133,40 @@ describe("FormWidget", () => {
     ).not.toThrow();
   });
 });
+
+describe("FormWidget Phase 4 — required check on name field", () => {
+  function makeSurface() {
+    const ops: A2uiWireMessage[] = [];
+    const surface = new Surface("s1", (m) => ops.push(m));
+    return { surface, ops };
+  }
+
+  it("render() component tree contains checks on the TextField node (SC4)", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "Test" });
+    w.render(surface);
+    const uc = ops.find((m) => m.updateComponents !== undefined);
+    const textField = uc?.updateComponents?.components.find(
+      (c) => c.component === "TextField",
+    );
+    expect(textField).toBeDefined();
+    const tf = textField as { checks?: unknown[] };
+    expect(Array.isArray(tf.checks)).toBe(true);
+    expect(tf.checks!.length).toBeGreaterThan(0);
+  });
+
+  it("the required check condition targets /name path", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "Test" });
+    w.render(surface);
+    const uc = ops.find((m) => m.updateComponents !== undefined);
+    const textField = uc?.updateComponents?.components.find(
+      (c) => c.component === "TextField",
+    );
+    const check = (textField as { checks?: Array<{ condition?: unknown; message?: string }> })
+      ?.checks?.[0];
+    expect(check?.message).toBeTruthy();
+    const condStr = JSON.stringify(check?.condition ?? {});
+    expect(condStr).toContain("/name");
+  });
+});
