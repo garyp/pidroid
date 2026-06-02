@@ -63,6 +63,76 @@ export function pluralize(
   return call("pluralize", { value, ...opts });
 }
 
+// ─── Boolean logic ───────────────────────────────────────────────────────────
+
+/** True when every value in the list is truthy. */
+export function and(...values: unknown[]): FunctionCallExpr {
+  return call("and", { values }, "boolean");
+}
+
+/** True when at least one value in the list is truthy. */
+export function or(...values: unknown[]): FunctionCallExpr {
+  return call("or", { values }, "boolean");
+}
+
+/** Logical negation. */
+export function not(value: unknown): FunctionCallExpr {
+  return call("not", { value }, "boolean");
+}
+
+// ─── Arithmetic ──────────────────────────────────────────────────────────────
+
+export function add(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("add", { a, b }, "number");
+}
+
+export function subtract(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("subtract", { a, b }, "number");
+}
+
+export function multiply(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("multiply", { a, b }, "number");
+}
+
+export function divide(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("divide", { a, b }, "number");
+}
+
+// ─── Comparison ──────────────────────────────────────────────────────────────
+
+export function equals(a: unknown, b: unknown): FunctionCallExpr {
+  return call("equals", { a, b }, "boolean");
+}
+
+/** Registry name is "not_equals" (snake_case per basicCatalog convention). */
+export function notEquals(a: unknown, b: unknown): FunctionCallExpr {
+  return call("not_equals", { a, b }, "boolean");
+}
+
+export function greaterThan(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("greater_than", { a, b }, "boolean");
+}
+
+export function lessThan(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("less_than", { a, b }, "boolean");
+}
+
+// ─── String predicates ───────────────────────────────────────────────────────
+
+export function contains(string: string | DataBinding, substring: string | DataBinding): FunctionCallExpr {
+  return call("contains", { string, substring }, "boolean");
+}
+
+/** Registry name is "starts_with". */
+export function startsWith(string: string | DataBinding, prefix: string | DataBinding): FunctionCallExpr {
+  return call("starts_with", { string, prefix }, "boolean");
+}
+
+/** Registry name is "ends_with". */
+export function endsWith(string: string | DataBinding, suffix: string | DataBinding): FunctionCallExpr {
+  return call("ends_with", { string, suffix }, "boolean");
+}
+
 export interface TreeNode {
   component: string;
   props: Record<string, unknown>;

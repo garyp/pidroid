@@ -5,16 +5,30 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  add,
+  and,
   bind,
   Button,
   call,
+  contains,
+  divide,
+  endsWith,
+  equals,
   flatten,
   formatCurrency,
   formatDate,
   formatNumber,
   formatString,
+  greaterThan,
+  lessThan,
+  multiply,
+  not,
+  notEquals,
   openUrl,
+  or,
   pluralize,
+  startsWith,
+  subtract,
   Text,
 } from "../src/agent/widgets/tree";
 import { wrapPiForExtension } from "../src/agent/extension-host";
@@ -190,6 +204,91 @@ describe("Button() with functionCall action", () => {
   });
 });
 
+// ─── Boolean logic ───────────────────────────────────────────────────────────
+
+describe("and()", () => {
+  it("produces call:'and' with values array and returnType:'boolean'", () => {
+    expect(and(true, false)).toEqual({ call: "and", args: { values: [true, false] }, returnType: "boolean" });
+  });
+  it("accepts data bindings in the values list", () => {
+    expect(and(bind("/a"), bind("/b"))).toEqual({
+      call: "and",
+      args: { values: [{ path: "/a" }, { path: "/b" }] },
+      returnType: "boolean",
+    });
+  });
+});
+
+describe("or()", () => {
+  it("produces call:'or' with values array", () => {
+    expect(or(true, false)).toEqual({ call: "or", args: { values: [true, false] }, returnType: "boolean" });
+  });
+});
+
+describe("not()", () => {
+  it("produces call:'not' with single value", () => {
+    expect(not(bind("/active"))).toEqual({ call: "not", args: { value: { path: "/active" } }, returnType: "boolean" });
+  });
+});
+
+// ─── Arithmetic ──────────────────────────────────────────────────────────────
+
+describe("add() / subtract() / multiply() / divide()", () => {
+  it("add produces call:'add' with a and b", () => {
+    expect(add(bind("/x"), 1)).toEqual({ call: "add", args: { a: { path: "/x" }, b: 1 }, returnType: "number" });
+  });
+  it("subtract produces call:'subtract'", () => {
+    expect(subtract(10, bind("/y"))).toEqual({ call: "subtract", args: { a: 10, b: { path: "/y" } }, returnType: "number" });
+  });
+  it("multiply produces call:'multiply'", () => {
+    expect(multiply(bind("/a"), bind("/b"))).toMatchObject({ call: "multiply", returnType: "number" });
+  });
+  it("divide produces call:'divide'", () => {
+    expect(divide(bind("/total"), 100)).toMatchObject({ call: "divide", returnType: "number" });
+  });
+});
+
+// ─── Comparison ──────────────────────────────────────────────────────────────
+
+describe("equals() / notEquals() / greaterThan() / lessThan()", () => {
+  it("equals produces call:'equals'", () => {
+    expect(equals(bind("/status"), "active")).toEqual({
+      call: "equals",
+      args: { a: { path: "/status" }, b: "active" },
+      returnType: "boolean",
+    });
+  });
+  it("notEquals uses registry name 'not_equals'", () => {
+    expect(notEquals(bind("/x"), 0)).toMatchObject({ call: "not_equals", returnType: "boolean" });
+  });
+  it("greaterThan uses registry name 'greater_than'", () => {
+    expect(greaterThan(bind("/score"), 50)).toMatchObject({ call: "greater_than", returnType: "boolean" });
+  });
+  it("lessThan uses registry name 'less_than'", () => {
+    expect(lessThan(bind("/age"), 18)).toMatchObject({ call: "less_than", returnType: "boolean" });
+  });
+});
+
+// ─── String predicates ───────────────────────────────────────────────────────
+
+describe("contains() / startsWith() / endsWith()", () => {
+  it("contains produces call:'contains' with string and substring args", () => {
+    expect(contains(bind("/text"), "hello")).toEqual({
+      call: "contains",
+      args: { string: { path: "/text" }, substring: "hello" },
+      returnType: "boolean",
+    });
+  });
+  it("startsWith uses registry name 'starts_with' with prefix arg", () => {
+    expect(startsWith(bind("/slug"), "user-")).toMatchObject({ call: "starts_with" });
+    expect(startsWith(bind("/slug"), "user-").args).toMatchObject({ prefix: "user-" });
+  });
+  it("endsWith uses registry name 'ends_with' with suffix arg", () => {
+    expect(endsWith(bind("/filename"), ".ts")).toMatchObject({ call: "ends_with" });
+    expect(endsWith(bind("/filename"), ".ts").args).toMatchObject({ suffix: ".ts" });
+  });
+});
+
 // ─── extension-host exports ───────────────────────────────────────────────────
 
 describe("extension-host Phase 5 exports", () => {
@@ -207,5 +306,17 @@ describe("extension-host Phase 5 exports", () => {
     expect(typeof ui.formatCurrency).toBe("function");
     expect(typeof ui.pluralize).toBe("function");
     expect(typeof ui.openUrl).toBe("function");
+  });
+
+  it("exposes boolean, arithmetic, comparison, and string helpers on wrapped.ui", () => {
+    const wrapped = wrapPiForExtension("test-ext", mockPi) as unknown as {
+      ui: Record<string, unknown>;
+    };
+    const ui = wrapped.ui;
+    for (const name of ["and", "or", "not", "add", "subtract", "multiply", "divide",
+                        "equals", "notEquals", "greaterThan", "lessThan",
+                        "contains", "startsWith", "endsWith"]) {
+      expect(typeof ui[name], `ui.${name}`).toBe("function");
+    }
   });
 });
