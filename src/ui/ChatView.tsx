@@ -11,6 +11,7 @@ import { Header } from "./Header";
 import { Footer } from "./Footer";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { WidgetSlot, type Widget } from "./WidgetSlot";
+import { SlotPanel } from "./renderers/SlotPanel";
 
 // ---------------------------------------------------------------------------
 // History reconstruction
@@ -560,6 +561,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
         model={model}
         thinkingLevel={thinkingLevel}
       />
+      <SlotPanel slot="header" />
 
       {/* Compaction banner — non-blocking, hides on compaction_end */}
       {isCompacting && (
@@ -568,6 +570,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
         </div>
       )}
 
+      <SlotPanel slot="above-chat" />
       <MessageList entries={messages} onToggleThinking={toggleThinking} onToggleToolCall={toggleToolCall} />
 
       <WorkingIndicator streaming={isStreaming} message={extensionWorkingMessage ?? undefined} />
@@ -599,6 +602,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       )}
 
       <WidgetSlot widgets={widgetsAbove} />
+      <SlotPanel slot="above-input" />
 
       <Editor
         onSend={onSend}
@@ -615,6 +619,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       <WidgetSlot widgets={widgetsBelow} />
 
       <Footer stats={sessionStats} footerEntries={footerEntries} />
+      <SlotPanel slot="footer" />
     </div>
   );
 }
