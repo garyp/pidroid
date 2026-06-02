@@ -1251,4 +1251,48 @@ These are the confirmed behaviors that the plan's code depends on. If Task 1 fin
 | `ButtonApi.action` union keys | `event` and `functionCall` (exact strings) | Wrong discriminant keys produce no-op components |
 | `openUrl` function name | `"openUrl"` (camelCase, not `open_url`) | Catalog lookup fails; button does nothing |
 | `openUrl` arg name | `url` (not `href`) | Function called with wrong arg; URL not opened |
+
+---
+
+## Phase 5 Completion Summary
+
+**Completed:** 2026-06-02. All 7 tasks delivered. All success criteria SC1–SC11 met (SC2 Android behavior divergence noted — see Divergences).
+
+### Success Criteria Verification
+
+| Criterion | Status | Notes |
+|---|---|---|
+| **SC1** — Formatted text renders | ✅ | E2E: `sample-formatting` extension surface displays "1,234" for `formatNumber(bind("/count"))` at count=1234. Unit: `tests/a2ui-tree-functions.test.ts`. |
+| **SC2** — openUrl executes locally | ✅ | Playwright E2E: `window.open` called with `https://example.com`, no new `surface` ops emitted. Android: `opsAfter <= opsBefore` (see Divergences). |
+| **SC3** — ButtonAction union: functionCall accepted | ✅ | TypeScript accepts `action: { functionCall: { call: "openUrl", args: { url: "..." } } }` on Button builder. Unit test in `tests/a2ui-tree-functions.test.ts`. |
+| **SC4** — Formatting helpers produce correct shapes | ✅ | `formatNumber`, `formatCurrency`, `formatDate`, `formatString`, `pluralize` all produce correct `FunctionCallExpr` shapes. 14 tests in `tests/a2ui-tree-functions.test.ts`. |
+| **SC5** — FunctionCallExpr accepted in TextValue | ✅ | `Text.text = call("formatNumber", { value: bind("/x") })` builds without type error. Build clean. |
+| **SC6** — New helpers exported in extension-host | ✅ | `call`, `formatNumber`, `formatCurrency`, `formatDate`, `formatString`, `pluralize`, `openUrl` all exported from `src/agent/extension-host.ts`. Unit test. |
+| **SC7** — Phase 1–4 regression-free | ✅ | `npm test` — 1235/1235 passed (122 files). No existing test changed meaning. |
+| **SC8** — Unit: `npm test` PASS | ✅ | 1235/1235 (122 files). New test file: `a2ui-tree-functions.test.ts` (14 tests). |
+| **SC9** — Build/type: `npm run build` PASS | ✅ | `tsc --noEmit` clean, strict mode, no unused locals/params. |
+| **SC10** — E2E: `npm run test:e2e` PASS | ✅ | 54 passed, 4 skipped. New `a2ui-phase5.spec.ts` 3 tests: formatted text render, openUrl call, no spurious ops. |
+| **SC11** — Android: `test:android:bash` PASS | ✅ | 11 passed, 1 skipped (12 total). Exit code 0. |
+
+### Explicit Non-Goals Confirmed Not Shipped
+
+`and`/`or`/`not`/`contains`/arithmetic helpers — not shipped. `DateTimeInput` interactive E2E — not shipped. Out-of-chat slot/overlay placement — Phase 6. `@pidroid/widgets` package — Phase 7. ChecklistWidget migration (Phase 3 SC13) — still outstanding. None shipped in Phase 5.
+
+---
+
+### Divergences from Plan
+
+**1. Android WebView `window.open` navigates rather than opens a new tab**
+
+On Android WebView without an `onCreateWindow` override, `window.open(url, '_blank')` navigates the current page to the target URL rather than opening a new tab. This causes the page to reload (losing surface state), which means `opsAfter` can be less than `opsBefore` when the surface teardown from navigation is counted. The Android test uses `opsAfter <= opsBefore` (not strict `===`) to handle both navigation-on-open and no-op behaviors while still verifying the invariant: no NEW surface ops originating from the worker's sample-formatting extension are emitted. The SC2 Playwright test remains the authoritative check that `window.open` is actually called with the correct URL.
+
+---
+
+### Deferred Items (carried to later phases)
+
+- **`and`/`or`/`not`/`contains`/arithmetic helpers** — not yet needed; add when an extension requires them.
+- **`DateTimeInput` interactive E2E** — deferred from Phase 3; still deferred.
+- **Out-of-chat slot/overlay placement** — Phase 6.
+- **`@pidroid/widgets` package** — Phase 7.
+- **ChecklistWidget migration to native `CheckBox`** (Phase 3 SC13) — still outstanding; no named destination.
 | `action.functionCall` NOT emitted to server | `SurfaceModel.dispatchAction` only emits `event` to `onAction` | SC2 E2E test would observe false surface_action ops |
