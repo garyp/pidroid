@@ -1251,6 +1251,7 @@ These are the confirmed behaviors that the plan's code depends on. If Task 1 fin
 | `ButtonApi.action` union keys | `event` and `functionCall` (exact strings) | Wrong discriminant keys produce no-op components |
 | `openUrl` function name | `"openUrl"` (camelCase, not `open_url`) | Catalog lookup fails; button does nothing |
 | `openUrl` arg name | `url` (not `href`) | Function called with wrong arg; URL not opened |
+| `action.functionCall` NOT emitted to server | `SurfaceModel.dispatchAction` only emits `event` to `onAction` | SC2 E2E test would observe false surface_action ops |
 
 ---
 
@@ -1294,4 +1295,3 @@ On Android WebView without an `onCreateWindow` override, `window.open(url, '_bla
 - **`DateTimeInput` interactive E2E** — deferred from Phase 3; still deferred.
 - **Out-of-chat slot/overlay placement** — Phase 6.
 - **`@pidroid/widgets` package** — Phase 7.
-| `action.functionCall` NOT emitted to server | `SurfaceModel.dispatchAction` only emits `event` to `onAction` | SC2 E2E test would observe false surface_action ops |
