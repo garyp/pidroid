@@ -4,6 +4,65 @@ import { bind } from "../../ui/a2ui/protocol";
 export { bind };
 export type { DataBinding };
 
+export interface FunctionCallExpr {
+  call: string;
+  args: Record<string, unknown>;
+  returnType?: string;
+}
+
+export function call(
+  name: string,
+  args: Record<string, unknown>,
+  returnType?: string,
+): FunctionCallExpr {
+  const expr: FunctionCallExpr = { call: name, args };
+  if (returnType !== undefined) expr.returnType = returnType;
+  return expr;
+}
+
+/** Format a date/timestamp using a Unicode TR35 CLDR pattern (e.g. "MMMM d, yyyy"). */
+export function formatDate(value: string | DataBinding, format: string): FunctionCallExpr {
+  return call("formatDate", { value, format });
+}
+
+/**
+ * Interpolate `${/path}` placeholders in a template string using the surface
+ * data model. The template arg name in the library is `value` (not `template`).
+ * Example: formatString("Hello ${/name}!") renders "Hello Alice!" when
+ * the data model has { "/name": "Alice" }.
+ */
+export function formatString(template: string): FunctionCallExpr {
+  return call("formatString", { value: template });
+}
+
+/** Format a number with optional decimal places and thousands grouping. */
+export function formatNumber(
+  value: number | DataBinding,
+  opts?: { decimals?: number; grouping?: boolean },
+): FunctionCallExpr {
+  return call("formatNumber", { value, ...(opts ?? {}) });
+}
+
+/** Format a number as a currency string (e.g. formatCurrency(bind("/price"), "USD")). */
+export function formatCurrency(
+  value: number | DataBinding,
+  currency: string,
+  opts?: { decimals?: number; grouping?: boolean },
+): FunctionCallExpr {
+  return call("formatCurrency", { value, currency, ...(opts ?? {}) });
+}
+
+/**
+ * Select a plural form based on CLDR plural categories. `other` is required
+ * as the fallback. English typically needs only `one` and `other`.
+ */
+export function pluralize(
+  value: number | DataBinding,
+  opts: { other: string; zero?: string; one?: string; two?: string; few?: string; many?: string },
+): FunctionCallExpr {
+  return call("pluralize", { value, ...opts });
+}
+
 export interface TreeNode {
   component: string;
   props: Record<string, unknown>;
@@ -17,7 +76,7 @@ export interface TreeNode {
   childPropKey?: string;
 }
 
-type TextValue = string | DataBinding;
+type TextValue = string | DataBinding | FunctionCallExpr;
 
 export function Text(value: TextValue, props: Record<string, unknown> = {}): TreeNode {
   return { component: "Text", props: { text: value, ...props } };
