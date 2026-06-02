@@ -1265,11 +1265,11 @@ These are the confirmed behaviors that the plan's code depends on. If Task 1 fin
 | **SC1** — Formatted text renders | ✅ | E2E: `sample-formatting` extension surface displays "1,234" for `formatNumber(bind("/count"))` at count=1234. Unit: `tests/a2ui-tree-functions.test.ts`. |
 | **SC2** — openUrl executes locally | ✅ | Playwright E2E: `window.open` called with `https://example.com`, no new `surface` ops emitted. Android: `opsAfter <= opsBefore` (see Divergences). |
 | **SC3** — ButtonAction union: functionCall accepted | ✅ | TypeScript accepts `action: { functionCall: { call: "openUrl", args: { url: "..." } } }` on Button builder. Unit test in `tests/a2ui-tree-functions.test.ts`. |
-| **SC4** — Formatting helpers produce correct shapes | ✅ | `formatNumber`, `formatCurrency`, `formatDate`, `formatString`, `pluralize` all produce correct `FunctionCallExpr` shapes. 14 tests in `tests/a2ui-tree-functions.test.ts`. |
+| **SC4** — Formatting helpers produce correct shapes | ✅ | `formatNumber`, `formatCurrency`, `formatDate`, `formatString`, `pluralize` all produce correct `FunctionCallExpr` shapes. 20 tests in `tests/a2ui-tree-functions.test.ts`. |
 | **SC5** — FunctionCallExpr accepted in TextValue | ✅ | `Text.text = call("formatNumber", { value: bind("/x") })` builds without type error. Build clean. |
 | **SC6** — New helpers exported in extension-host | ✅ | `call`, `formatNumber`, `formatCurrency`, `formatDate`, `formatString`, `pluralize`, `openUrl` all exported from `src/agent/extension-host.ts`. Unit test. |
 | **SC7** — Phase 1–4 regression-free | ✅ | `npm test` — 1235/1235 passed (122 files). No existing test changed meaning. |
-| **SC8** — Unit: `npm test` PASS | ✅ | 1235/1235 (122 files). New test file: `a2ui-tree-functions.test.ts` (14 tests). |
+| **SC8** — Unit: `npm test` PASS | ✅ | 1235/1235 (122 files). New test file: `a2ui-tree-functions.test.ts` (20 tests). |
 | **SC9** — Build/type: `npm run build` PASS | ✅ | `tsc --noEmit` clean, strict mode, no unused locals/params. |
 | **SC10** — E2E: `npm run test:e2e` PASS | ✅ | 54 passed, 4 skipped. New `a2ui-phase5.spec.ts` 3 tests: formatted text render, openUrl call, no spurious ops. |
 | **SC11** — Android: `test:android:bash` PASS | ✅ | 11 passed, 1 skipped (12 total). Exit code 0. |
