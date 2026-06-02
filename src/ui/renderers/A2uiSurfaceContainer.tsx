@@ -18,7 +18,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { surfaceStore } from "../a2ui/surface-store";
-import { surfaceIdForEntry } from "../a2ui/protocol";
+import { surfaceIdForEntry, type A2uiErrorMessage } from "../a2ui/protocol";
 import { pidroidCatalog } from "../a2ui/catalog";
 import { getRpcClientForRenderers } from "./rpc-client-holder";
 // A2UI v0.9 renderer components (API confirmed in Task 1 spike — see src/ui/a2ui/wire.ts).
@@ -120,6 +120,20 @@ export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
       for (const sub of subscriptions) sub.unsubscribe();
     };
   }, [autoCommit, surfaceId, surface, dataPaths]);
+
+  useEffect(() => {
+    if (!surface) return undefined;
+
+    const sub = surface.onError.subscribe((error: unknown) => {
+      const client = getRpcClientForRenderers();
+      if (!client) return;
+      client.sendSurfaceError(error as A2uiErrorMessage);
+    });
+
+    return () => {
+      sub.unsubscribe();
+    };
+  }, [surface, surfaceId]);
 
   if (!surface) return null;
 
