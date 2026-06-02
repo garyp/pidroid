@@ -40,7 +40,7 @@ Phase 5 is complete when **every** box below is checkable.
 - `DateTimeInput` interactive E2E.
 - Out-of-chat slot/overlay placement — Phase 6.
 - `@pidroid/widgets` package — Phase 7.
-- ChecklistWidget migration SC13 (still outstanding).
+- ChecklistWidget migration SC13 (completed in Phase 3).
 
 ---
 
@@ -1276,7 +1276,7 @@ These are the confirmed behaviors that the plan's code depends on. If Task 1 fin
 
 ### Explicit Non-Goals Confirmed Not Shipped
 
-`and`/`or`/`not`/`contains`/arithmetic helpers — not shipped. `DateTimeInput` interactive E2E — not shipped. Out-of-chat slot/overlay placement — Phase 6. `@pidroid/widgets` package — Phase 7. ChecklistWidget migration (Phase 3 SC13) — still outstanding. None shipped in Phase 5.
+`and`/`or`/`not`/`contains`/arithmetic helpers — not shipped. `DateTimeInput` interactive E2E — not shipped. Out-of-chat slot/overlay placement — Phase 6. `@pidroid/widgets` package — Phase 7. ChecklistWidget migration (Phase 3 SC13) — completed in Phase 3. None of the remaining non-goals shipped in Phase 5.
 
 ---
 
@@ -1294,5 +1294,4 @@ On Android WebView without an `onCreateWindow` override, `window.open(url, '_bla
 - **`DateTimeInput` interactive E2E** — deferred from Phase 3; still deferred.
 - **Out-of-chat slot/overlay placement** — Phase 6.
 - **`@pidroid/widgets` package** — Phase 7.
-- **ChecklistWidget migration to native `CheckBox`** (Phase 3 SC13) — still outstanding; no named destination.
 | `action.functionCall` NOT emitted to server | `SurfaceModel.dispatchAction` only emits `event` to `onAction` | SC2 E2E test would observe false surface_action ops |
