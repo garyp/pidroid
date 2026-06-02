@@ -90,9 +90,9 @@ export function Column(opts: { children: TreeNode[]; props?: Record<string, unkn
   return { component: "Column", props: { ...(opts.props ?? {}) }, children: opts.children };
 }
 
-export interface ButtonAction {
-  event: { name: string; context?: Record<string, DataBinding | string | number | boolean> };
-}
+export type ButtonAction =
+  | { event: { name: string; context?: Record<string, DataBinding | string | number | boolean> } }
+  | { functionCall: { call: string; args: Record<string, unknown>; returnType?: string } };
 
 export function Button(opts: {
   child: TreeNode;
@@ -103,8 +103,11 @@ export function Button(opts: {
   if (!opts || opts.child === undefined) {
     throw new Error("[a2ui] Button requires an explicit `child` node (no label-to-Text synthesis).");
   }
-  if (opts.action === undefined || opts.action.event === undefined || !opts.action.event.name) {
-    throw new Error("[a2ui] Button requires an explicit `action` with event.name (no default action).");
+  if (opts.action === undefined) {
+    throw new Error("[a2ui] Button requires an explicit `action`.");
+  }
+  if ("event" in opts.action && !opts.action.event.name) {
+    throw new Error("[a2ui] Button event action requires action.event.name (no default event name).");
   }
   return {
     component: "Button",
@@ -118,6 +121,14 @@ export function Button(opts: {
     // flatten uses childPropKey to emit the child id under "child" not "children".
     childPropKey: "child",
   };
+}
+
+/**
+ * Create a Button action that opens a URL locally — window.open(url, '_blank').
+ * The worker does not receive a surface_action for this click.
+ */
+export function openUrl(url: string): ButtonAction {
+  return { functionCall: { call: "openUrl", args: { url }, returnType: "void" } };
 }
 
 export function List(opts: { path: string; itemTemplate: TreeNode }): TreeNode {

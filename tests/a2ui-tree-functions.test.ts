@@ -6,15 +6,18 @@
 import { describe, expect, it } from "vitest";
 import {
   bind,
+  Button,
   call,
   flatten,
   formatCurrency,
   formatDate,
   formatNumber,
   formatString,
+  openUrl,
   pluralize,
   Text,
 } from "../src/agent/widgets/tree";
+import { wrapPiForExtension } from "../src/agent/extension-host";
 
 // ─── FunctionCallExpr type + call() ──────────────────────────────────────────
 
@@ -133,5 +136,76 @@ describe("Text() with FunctionCallExpr", () => {
       call: "formatNumber",
       args: { value: { path: "/count" }, grouping: true },
     });
+  });
+});
+
+// ─── openUrl() ───────────────────────────────────────────────────────────────
+
+describe("openUrl()", () => {
+  it("produces a ButtonAction with functionCall shape", () => {
+    const action = openUrl("https://a2ui.org");
+    expect(action).toEqual({
+      functionCall: { call: "openUrl", args: { url: "https://a2ui.org" }, returnType: "void" },
+    });
+  });
+});
+
+// ─── ButtonAction union — functionCall variant ───────────────────────────────
+
+describe("Button() with functionCall action", () => {
+  it("accepts openUrl action and produces correct component node", () => {
+    const node = Button({ child: Text("Open"), action: openUrl("https://a2ui.org") });
+    const components = flatten(node);
+    const root = components.find((c) => c.id === "root");
+    expect(root?.action).toEqual({
+      functionCall: { call: "openUrl", args: { url: "https://a2ui.org" }, returnType: "void" },
+    });
+  });
+
+  it("does not throw for a functionCall action with no event name", () => {
+    expect(() =>
+      Button({
+        child: Text("Open"),
+        action: { functionCall: { call: "openUrl", args: { url: "https://a2ui.org" } } },
+      }),
+    ).not.toThrow();
+  });
+
+  it("still throws if event action has no name", () => {
+    expect(() =>
+      Button({
+        child: Text("Broken"),
+        action: { event: { name: "" } },
+      }),
+    ).toThrow(/event.name/);
+  });
+
+  it("still accepts valid event action", () => {
+    expect(() =>
+      Button({
+        child: Text("Submit"),
+        action: { event: { name: "submit" } },
+      }),
+    ).not.toThrow();
+  });
+});
+
+// ─── extension-host exports ───────────────────────────────────────────────────
+
+describe("extension-host Phase 5 exports", () => {
+  const mockPi = { registerMessageRenderer: () => {}, ui: {} } as never;
+
+  it("exposes call, formatDate, formatString, formatNumber, formatCurrency, pluralize, openUrl on wrapped.ui", () => {
+    const wrapped = wrapPiForExtension("test-ext", mockPi) as unknown as {
+      ui: Record<string, unknown>;
+    };
+    const ui = wrapped.ui;
+    expect(typeof ui.call).toBe("function");
+    expect(typeof ui.formatDate).toBe("function");
+    expect(typeof ui.formatString).toBe("function");
+    expect(typeof ui.formatNumber).toBe("function");
+    expect(typeof ui.formatCurrency).toBe("function");
+    expect(typeof ui.pluralize).toBe("function");
+    expect(typeof ui.openUrl).toBe("function");
   });
 });
