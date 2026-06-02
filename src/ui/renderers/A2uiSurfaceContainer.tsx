@@ -1,7 +1,7 @@
 /**
  * A2uiSurfaceContainer — generic A2UI surface renderer.
  *
- * Subscribes to the SurfaceStore for a given entryId, folds all buffered
+ * Subscribes to the SurfaceStore for a given surfaceId, folds all buffered
  * surface_op messages through a MessageProcessor (backed by pidroidCatalog),
  * and renders the surface via A2uiSurface. User-initiated actions are forwarded
  * to the worker via sendSurfaceAction (fire-and-forget).
