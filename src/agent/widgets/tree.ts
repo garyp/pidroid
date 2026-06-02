@@ -38,6 +38,7 @@ export interface ButtonAction {
 export function Button(opts: {
   child: TreeNode;
   action: ButtonAction;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   if (!opts || opts.child === undefined) {
@@ -48,7 +49,11 @@ export function Button(opts: {
   }
   return {
     component: "Button",
-    props: { action: opts.action, ...(opts.props ?? {}) },
+    props: {
+      action: opts.action,
+      ...(opts.checks !== undefined && { checks: opts.checks }),
+      ...(opts.props ?? {}),
+    },
     children: [opts.child],
     // ButtonApi uses `child` (singular ComponentId) not `children` (ChildList).
     // flatten uses childPropKey to emit the child id under "child" not "children".
@@ -150,9 +155,31 @@ export function ProgressBar(opts: {
 
 // ─── Phase 3 interactive input additions ──────────────────────────────────────
 
+export interface FunctionCallCondition {
+  call: string;
+  args: Record<string, unknown>;
+  returnType?: "boolean";
+}
+
+export type CheckCondition = boolean | DataBinding | FunctionCallCondition;
+
+export interface CheckRule {
+  condition: CheckCondition;
+  message: string;
+}
+
+export function required(path: string): FunctionCallCondition {
+  return {
+    call: "required",
+    args: { value: { path } },
+    returnType: "boolean",
+  };
+}
+
 export function CheckBox(opts: {
   label: string | DataBinding;
   value: boolean | DataBinding;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   return {
@@ -160,6 +187,7 @@ export function CheckBox(opts: {
     props: {
       label: opts.label,
       value: opts.value,
+      ...(opts.checks !== undefined && { checks: opts.checks }),
       ...(opts.props ?? {}),
     },
   };
@@ -172,6 +200,7 @@ export function TextField(opts: {
   variant?: "longText" | "number" | "shortText" | "obscured";
   placeholder?: string;
   validationRegexp?: string;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   return {
@@ -182,6 +211,7 @@ export function TextField(opts: {
       ...(opts.variant !== undefined && { variant: opts.variant }),
       ...(opts.placeholder !== undefined && { placeholder: opts.placeholder }),
       ...(opts.validationRegexp !== undefined && { validationRegexp: opts.validationRegexp }),
+      ...(opts.checks !== undefined && { checks: opts.checks }),
       ...(opts.props ?? {}),
     },
   };
@@ -202,6 +232,7 @@ export function ChoicePicker(opts: {
   value: string[] | DataBinding;
   variant: "mutuallyExclusive" | "multipleSelection";
   label?: string;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   return {
@@ -211,6 +242,7 @@ export function ChoicePicker(opts: {
       value: opts.value,
       variant: opts.variant,
       ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.checks !== undefined && { checks: opts.checks }),
       ...(opts.props ?? {}),
     },
   };
@@ -222,6 +254,7 @@ export function DateTimeInput(opts: {
   enableDate?: boolean;
   enableTime?: boolean;
   label?: string;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   return {
@@ -231,6 +264,7 @@ export function DateTimeInput(opts: {
       ...(opts.enableDate !== undefined && { enableDate: opts.enableDate }),
       ...(opts.enableTime !== undefined && { enableTime: opts.enableTime }),
       ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.checks !== undefined && { checks: opts.checks }),
       ...(opts.props ?? {}),
     },
   };
@@ -247,6 +281,7 @@ export function Slider(opts: {
   min?: number;
   step?: number;
   label?: string;
+  checks?: CheckRule[];
   props?: Record<string, unknown>;
 }): TreeNode {
   return {
@@ -257,6 +292,7 @@ export function Slider(opts: {
       ...(opts.min !== undefined && { min: opts.min }),
       ...(opts.step !== undefined && { step: opts.step }),
       ...(opts.label !== undefined && { label: opts.label }),
+      ...(opts.checks !== undefined && { checks: opts.checks }),
       ...(opts.props ?? {}),
     },
   };

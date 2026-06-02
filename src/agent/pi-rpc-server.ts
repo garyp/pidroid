@@ -1275,6 +1275,10 @@ export function createPiRpcServer(
         surfaceRuntime.dispatchAction(command.action);
         return;
 
+      case "surface_error":
+        surfaceRuntime.dispatchError(command.error);
+        return;
+
     }
 
   }

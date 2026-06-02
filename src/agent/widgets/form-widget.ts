@@ -1,7 +1,7 @@
 import type { A2uiActionMessage } from "../../ui/a2ui/protocol";
 import type { Widget } from "./widget";
 import { Surface } from "./surface";
-import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, Slider, Button, bind } from "./tree";
+import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, Slider, Button, bind, required } from "./tree";
 
 export interface FormWidgetInit {
   title: string;
@@ -20,7 +20,11 @@ export class FormWidget implements Widget {
       child: Column({
         children: [
           Text(this.init.title, { variant: "h3" }),
-          TextField({ label: "Name", value: bind("/name") }),
+          TextField({
+            value: bind("/name"),
+            label: "Name",
+            checks: [{ condition: required("/name"), message: "Name is required" }],
+          }),
           CheckBox({ label: "Active", value: bind("/active") }),
           ChoicePicker({
             label: "Priority",
@@ -38,6 +42,9 @@ export class FormWidget implements Widget {
               Button({
                 child: Text("Submit"),
                 action: { event: { name: "submit" } },
+                // TextField checks above show inline validation; button-level checks
+                // here actually gate the submit action. Both layers are required.
+                checks: [{ condition: required("/name"), message: "Name is required" }],
               }),
             ],
           }),

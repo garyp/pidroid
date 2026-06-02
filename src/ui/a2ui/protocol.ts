@@ -44,3 +44,20 @@ export interface A2uiActionMessage {
   timestamp: string;
   context: Record<string, unknown>;
 }
+
+/**
+ * A2UI client-to-server error message (C→S).
+ * Fired by the renderer when a function call in a check condition fails
+ * (EXPRESSION_ERROR) or, in future A2UI versions, when a checks rule fails
+ * validation (VALIDATION_FAILED). Per Decision D2: handled framework-level
+ * only — logs loudly but does not tear down the session or call widget.onError.
+ * Shape confirmed against A2UI v0.9 client-to-server schema.
+ */
+export interface A2uiErrorMessage {
+  code: string;
+  surfaceId: string;
+  message: string;
+  path?: string;
+  expression?: string;
+  details?: unknown;
+}

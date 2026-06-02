@@ -59,4 +59,4 @@ const progressBarImpl = createComponentImplementation(ProgressBarApi, ({ props }
 export const pidroidCatalog = new Catalog(PIDROID_CATALOG_ID, [
   ...basicComponents,
   progressBarImpl,
-]);
+], [...basicCatalog.functions.values()]);
