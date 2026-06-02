@@ -108,5 +108,18 @@ jobs:
 
       - uses: ./.github/actions/fetch-wasm
 
+      - name: Start sccache server
+        # Start the sccache daemon before cargo runs. If the GHA cache backend
+        # is unavailable (transient outage), we skip RUSTC_WRAPPER so cargo
+        # falls back to direct compilation rather than failing hard.
+        run: |
+          $SCCACHE_PATH --start-server \
+            && echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV \
+            || echo "sccache server failed to start; compiling without cache"
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+
       - name: Rust check + tests
         run: npm run rust:ci
+        env:
+          SCCACHE_GHA_ENABLED: "true"
