@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
-import { Text, Row, Column, Button, List, bind, Card, Image, Icon, Divider, ProgressBar, CheckBox, TextField, ChoicePicker, DateTimeInput, Slider } from "./widgets/tree";
+import { Text, Row, Column, Button, List, bind, Card, Image, Icon, Divider, ProgressBar, CheckBox, TextField, ChoicePicker, DateTimeInput, Slider, call, formatDate, formatString, formatNumber, formatCurrency, pluralize, openUrl, and, or, not, add, subtract, multiply, divide, equals, notEquals, greaterThan, lessThan, contains, startsWith, endsWith } from "./widgets/tree";
 
 export interface ExtensionHostDeps {
   getHistory: () => unknown[];
@@ -51,6 +51,29 @@ export function wrapPiForExtension(
     ChoicePicker,
     DateTimeInput,
     Slider,
+    // Phase 5 function-call expression helpers
+    call,
+    formatDate,
+    formatString,
+    formatNumber,
+    formatCurrency,
+    pluralize,
+    openUrl,
+    // Boolean, arithmetic, comparison, and string predicate helpers
+    and,
+    or,
+    not,
+    add,
+    subtract,
+    multiply,
+    divide,
+    equals,
+    notEquals,
+    greaterThan,
+    lessThan,
+    contains,
+    startsWith,
+    endsWith,
     history: () => deps.getHistory(),
   };
 

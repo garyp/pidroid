@@ -33,7 +33,7 @@ async function waitForExtensionCommand(
   const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
   await textarea.fill("/");
   await expect(
-    page.locator(".slash-dropdown-name").filter({ hasText: commandName }),
+    page.locator(".slash-dropdown-name").filter({ hasText: new RegExp(`^/${commandName.replace(/^\//, "")}$`) }),
   ).toBeVisible({ timeout: 8_000 });
   await textarea.fill("");
 }

@@ -4,6 +4,135 @@ import { bind } from "../../ui/a2ui/protocol";
 export { bind };
 export type { DataBinding };
 
+export interface FunctionCallExpr {
+  call: string;
+  args: Record<string, unknown>;
+  returnType?: string;
+}
+
+export function call(
+  name: string,
+  args: Record<string, unknown>,
+  returnType?: string,
+): FunctionCallExpr {
+  const expr: FunctionCallExpr = { call: name, args };
+  if (returnType !== undefined) expr.returnType = returnType;
+  return expr;
+}
+
+/** Format a date/timestamp using a Unicode TR35 CLDR pattern (e.g. "MMMM d, yyyy"). */
+export function formatDate(value: string | DataBinding, format: string): FunctionCallExpr {
+  return call("formatDate", { value, format });
+}
+
+/**
+ * Interpolate `${/path}` placeholders in a template string using the surface
+ * data model. The template arg name in the library is `value` (not `template`).
+ * Example: formatString("Hello ${/name}!") renders "Hello Alice!" when
+ * the data model has { "/name": "Alice" }.
+ */
+export function formatString(template: string): FunctionCallExpr {
+  return call("formatString", { value: template });
+}
+
+/** Format a number with optional decimal places and thousands grouping. */
+export function formatNumber(
+  value: number | DataBinding,
+  opts?: { decimals?: number; grouping?: boolean },
+): FunctionCallExpr {
+  return call("formatNumber", { value, ...(opts ?? {}) });
+}
+
+/** Format a number as a currency string (e.g. formatCurrency(bind("/price"), "USD")). */
+export function formatCurrency(
+  value: number | DataBinding,
+  currency: string,
+  opts?: { decimals?: number; grouping?: boolean },
+): FunctionCallExpr {
+  return call("formatCurrency", { value, currency, ...(opts ?? {}) });
+}
+
+/**
+ * Select a plural form based on CLDR plural categories. `other` is required
+ * as the fallback. English typically needs only `one` and `other`.
+ */
+export function pluralize(
+  value: number | DataBinding,
+  opts: { other: string; zero?: string; one?: string; two?: string; few?: string; many?: string },
+): FunctionCallExpr {
+  return call("pluralize", { value, ...opts });
+}
+
+// ─── Boolean logic ───────────────────────────────────────────────────────────
+
+/** True when every value in the list is truthy. */
+export function and(...values: unknown[]): FunctionCallExpr {
+  return call("and", { values }, "boolean");
+}
+
+/** True when at least one value in the list is truthy. */
+export function or(...values: unknown[]): FunctionCallExpr {
+  return call("or", { values }, "boolean");
+}
+
+/** Logical negation. */
+export function not(value: unknown): FunctionCallExpr {
+  return call("not", { value }, "boolean");
+}
+
+// ─── Arithmetic ──────────────────────────────────────────────────────────────
+
+export function add(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("add", { a, b }, "number");
+}
+
+export function subtract(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("subtract", { a, b }, "number");
+}
+
+export function multiply(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("multiply", { a, b }, "number");
+}
+
+export function divide(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("divide", { a, b }, "number");
+}
+
+// ─── Comparison ──────────────────────────────────────────────────────────────
+
+export function equals(a: unknown, b: unknown): FunctionCallExpr {
+  return call("equals", { a, b }, "boolean");
+}
+
+/** Registry name is "not_equals" (snake_case per basicCatalog convention). */
+export function notEquals(a: unknown, b: unknown): FunctionCallExpr {
+  return call("not_equals", { a, b }, "boolean");
+}
+
+export function greaterThan(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("greater_than", { a, b }, "boolean");
+}
+
+export function lessThan(a: number | DataBinding, b: number | DataBinding): FunctionCallExpr {
+  return call("less_than", { a, b }, "boolean");
+}
+
+// ─── String predicates ───────────────────────────────────────────────────────
+
+export function contains(string: string | DataBinding, substring: string | DataBinding): FunctionCallExpr {
+  return call("contains", { string, substring }, "boolean");
+}
+
+/** Registry name is "starts_with". */
+export function startsWith(string: string | DataBinding, prefix: string | DataBinding): FunctionCallExpr {
+  return call("starts_with", { string, prefix }, "boolean");
+}
+
+/** Registry name is "ends_with". */
+export function endsWith(string: string | DataBinding, suffix: string | DataBinding): FunctionCallExpr {
+  return call("ends_with", { string, suffix }, "boolean");
+}
+
 export interface TreeNode {
   component: string;
   props: Record<string, unknown>;
@@ -17,7 +146,7 @@ export interface TreeNode {
   childPropKey?: string;
 }
 
-type TextValue = string | DataBinding;
+type TextValue = string | DataBinding | FunctionCallExpr;
 
 export function Text(value: TextValue, props: Record<string, unknown> = {}): TreeNode {
   return { component: "Text", props: { text: value, ...props } };
@@ -31,9 +160,9 @@ export function Column(opts: { children: TreeNode[]; props?: Record<string, unkn
   return { component: "Column", props: { ...(opts.props ?? {}) }, children: opts.children };
 }
 
-export interface ButtonAction {
-  event: { name: string; context?: Record<string, DataBinding | string | number | boolean> };
-}
+export type ButtonAction =
+  | { event: { name: string; context?: Record<string, DataBinding | string | number | boolean> } }
+  | { functionCall: { call: string; args: Record<string, unknown>; returnType?: string } };
 
 export function Button(opts: {
   child: TreeNode;
@@ -44,8 +173,11 @@ export function Button(opts: {
   if (!opts || opts.child === undefined) {
     throw new Error("[a2ui] Button requires an explicit `child` node (no label-to-Text synthesis).");
   }
-  if (opts.action === undefined || opts.action.event === undefined || !opts.action.event.name) {
-    throw new Error("[a2ui] Button requires an explicit `action` with event.name (no default action).");
+  if (opts.action === undefined) {
+    throw new Error("[a2ui] Button requires an explicit `action`.");
+  }
+  if ("event" in opts.action && !opts.action.event.name) {
+    throw new Error("[a2ui] Button event action requires action.event.name (no default event name).");
   }
   return {
     component: "Button",
@@ -59,6 +191,14 @@ export function Button(opts: {
     // flatten uses childPropKey to emit the child id under "child" not "children".
     childPropKey: "child",
   };
+}
+
+/**
+ * Create a Button action that opens a URL locally — window.open(url, '_blank').
+ * The worker does not receive a surface_action for this click.
+ */
+export function openUrl(url: string): ButtonAction {
+  return { functionCall: { call: "openUrl", args: { url }, returnType: "void" } };
 }
 
 export function List(opts: { path: string; itemTemplate: TreeNode }): TreeNode {
