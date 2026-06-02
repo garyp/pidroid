@@ -13,6 +13,9 @@ import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
+import { SlotRuntime } from "./widgets/slot-runtime";
+import type { SurfaceSlot } from "../pi-rpc/types";
+import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
@@ -187,7 +190,7 @@ export function createPiRpcServer(
 
   // A2UI surface runtime: materializes display:true custom messages into surfaces,
   // emits v0.9 wire ops to the main thread, and routes client actions back to widgets.
-  const surfaceRuntime = new SurfaceRuntime((message) => {
+  function emitSurfaceOp(message: A2uiWireMessage): void {
     const surfaceId =
       message.createSurface?.surfaceId ??
       message.updateComponents?.surfaceId ??
@@ -195,7 +198,17 @@ export function createPiRpcServer(
       message.deleteSurface?.surfaceId ??
       "unknown";
     sendEvent(port, { type: "surface_op", surfaceId, message });
-  });
+  }
+
+  const surfaceRuntime = new SurfaceRuntime(emitSurfaceOp);
+
+  const slotRuntime = new SlotRuntime(
+    emitSurfaceOp,
+    (slot: SurfaceSlot, key: string, surfaceId: string) =>
+      sendEvent(port, { type: "slot_surface_claim", slot, key, surfaceId }),
+    (slot: SurfaceSlot, key: string) =>
+      sendEvent(port, { type: "slot_surface_release", slot, key }),
+  );
 
   function syncRenderers(): void {
     for (const [customType, factory] of takeRegisteredRenderers()) {
@@ -527,8 +540,13 @@ export function createPiRpcServer(
     setStatus: (key: string, text: string | undefined) => {
       void requestUI("setStatus", { key, text: text ?? null });
     },
-    setWidget: ((key: string, content: string[] | undefined) => {
-      void requestUI("setWidget", { key, lines: content ?? null, placement: "above" });
+    setWidget: ((
+      key: string,
+      factory: import("./widgets/slot-runtime").WidgetFactory | undefined,
+      options?: { position?: "aboveEditor" | "belowEditor" },
+    ) => {
+      const slot: SurfaceSlot = options?.position === "belowEditor" ? "above-input" : "above-chat";
+      slotRuntime.setSlot(slot, key, factory ?? undefined);
     }) as ExtensionUIContext["setWidget"],
     setWorkingMessage: (message?: string) => {
       void requestUI("setWorkingMessage", { message: message ?? null });
@@ -536,8 +554,12 @@ export function createPiRpcServer(
     setTitle: (title: string) => {
       void requestUI("setTitle", { title });
     },
-    setFooter: () => { /* no-op: TUI-only */ },
-    setHeader: () => { /* no-op: TUI-only */ },
+    setFooter: ((factory: import("./widgets/slot-runtime").WidgetFactory | undefined) => {
+      slotRuntime.setSlot("footer", "_footer_", factory ?? undefined);
+    }) as unknown as ExtensionUIContext["setFooter"],
+    setHeader: ((factory: import("./widgets/slot-runtime").WidgetFactory | undefined) => {
+      slotRuntime.setSlot("header", "_header_", factory ?? undefined);
+    }) as unknown as ExtensionUIContext["setHeader"],
     setEditorText: () => { /* no-op: PiDroid uses onSetEditorText via App.tsx */ },
     getEditorText: () => "",
     pasteToEditor: () => { /* no-op */ },
@@ -553,7 +575,8 @@ export function createPiRpcServer(
     setWorkingVisible: () => { /* no-op */ },
     setWorkingIndicator: () => { /* no-op */ },
     setHiddenThinkingLabel: () => { /* no-op */ },
-    custom: (() => Promise.resolve(undefined)) as ExtensionUIContext["custom"],
+    custom: (<T>(factory: import("./widgets/slot-runtime").OverlayFactory<T>) =>
+      slotRuntime.custom(factory)) as unknown as ExtensionUIContext["custom"],
     onTerminalInput: () => () => { /* no-op */ },
     // Theme methods are TUI-only; return safe defaults for PiDroid.
     get theme() { return {} as never; },
@@ -597,6 +620,7 @@ export function createPiRpcServer(
   function materializeFromHistory(session: typeof currentSession): void {
     syncRenderers();
     surfaceRuntime.reset();
+    slotRuntime.reset();
     const entries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
     const lite: CustomMessageLite[] = [];
     for (const entry of entries) {
@@ -1271,9 +1295,15 @@ export function createPiRpcServer(
       }
 
       // ── A2UI surface actions (fire-and-forget, no response sent) ─────────
-      case "surface_action":
-        surfaceRuntime.dispatchAction(command.action);
+      case "surface_action": {
+        const routed = command.action.surfaceId.startsWith("slot:")
+          ? slotRuntime.dispatchAction(command.action)
+          : surfaceRuntime.dispatchAction(command.action);
+        if (!routed && command.action.surfaceId.startsWith("slot:")) {
+          console.warn(`[a2ui] surface_action for unknown slot surfaceId '${command.action.surfaceId}' dropped`);
+        }
         return;
+      }
 
       case "surface_error":
         surfaceRuntime.dispatchError(command.error);
