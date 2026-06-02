@@ -14,6 +14,7 @@ import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import { SlotRuntime } from "./widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory } from "./widgets/slot-runtime";
 import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
@@ -542,11 +543,11 @@ export function createPiRpcServer(
     },
     setWidget: ((
       key: string,
-      factory: import("./widgets/slot-runtime").WidgetFactory | undefined,
+      factory: WidgetFactory | undefined,
       options?: { position?: "aboveEditor" | "belowEditor" },
     ) => {
       const slot: SurfaceSlot = options?.position === "belowEditor" ? "above-input" : "above-chat";
-      slotRuntime.setSlot(slot, key, factory ?? undefined);
+      slotRuntime.setSlot(slot, key, factory);
     }) as ExtensionUIContext["setWidget"],
     setWorkingMessage: (message?: string) => {
       void requestUI("setWorkingMessage", { message: message ?? null });
@@ -554,11 +555,11 @@ export function createPiRpcServer(
     setTitle: (title: string) => {
       void requestUI("setTitle", { title });
     },
-    setFooter: ((factory: import("./widgets/slot-runtime").WidgetFactory | undefined) => {
-      slotRuntime.setSlot("footer", "_footer_", factory ?? undefined);
+    setFooter: ((factory: WidgetFactory | undefined) => {
+      slotRuntime.setSlot("footer", "_footer_", factory);
     }) as unknown as ExtensionUIContext["setFooter"],
-    setHeader: ((factory: import("./widgets/slot-runtime").WidgetFactory | undefined) => {
-      slotRuntime.setSlot("header", "_header_", factory ?? undefined);
+    setHeader: ((factory: WidgetFactory | undefined) => {
+      slotRuntime.setSlot("header", "_header_", factory);
     }) as unknown as ExtensionUIContext["setHeader"],
     setEditorText: () => { /* no-op: PiDroid uses onSetEditorText via App.tsx */ },
     getEditorText: () => "",
@@ -575,7 +576,7 @@ export function createPiRpcServer(
     setWorkingVisible: () => { /* no-op */ },
     setWorkingIndicator: () => { /* no-op */ },
     setHiddenThinkingLabel: () => { /* no-op */ },
-    custom: (<T>(factory: import("./widgets/slot-runtime").OverlayFactory<T>) =>
+    custom: (<T>(factory: OverlayFactory<T>) =>
       slotRuntime.custom(factory)) as unknown as ExtensionUIContext["custom"],
     onTerminalInput: () => () => { /* no-op */ },
     // Theme methods are TUI-only; return safe defaults for PiDroid.
@@ -1296,11 +1297,13 @@ export function createPiRpcServer(
 
       // ── A2UI surface actions (fire-and-forget, no response sent) ─────────
       case "surface_action": {
-        const routed = command.action.surfaceId.startsWith("slot:")
-          ? slotRuntime.dispatchAction(command.action)
-          : surfaceRuntime.dispatchAction(command.action);
-        if (!routed && command.action.surfaceId.startsWith("slot:")) {
-          console.warn(`[a2ui] surface_action for unknown slot surfaceId '${command.action.surfaceId}' dropped`);
+        if (command.action.surfaceId.startsWith("slot:")) {
+          const routed = slotRuntime.dispatchAction(command.action);
+          if (!routed) {
+            console.warn(`[a2ui] surface_action for unknown slot surfaceId '${command.action.surfaceId}' dropped`);
+          }
+        } else {
+          surfaceRuntime.dispatchAction(command.action);
         }
         return;
       }
