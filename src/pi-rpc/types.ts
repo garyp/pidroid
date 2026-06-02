@@ -175,6 +175,9 @@ export interface SlashCommandInfo {
   source: SlashCommandSource;
 }
 
+/** Slot position where extension UI surfaces can be rendered. */
+export type SurfaceSlot = "header" | "footer" | "above-chat" | "above-input" | "overlay" | "sidebar";
+
 /**
  * Result shape for `get_skill_content`.
  * Returns the raw template body (placeholders intact) and an optional hint.
@@ -322,7 +325,14 @@ export type PiRpcEvent =
       runtimeMs: number;
       rpcServerMs: number;
       totalMs: number;
-    };
+    }
+  // A2UI slot surface lifecycle events (Phase 6)
+  // Emitted when the worker creates a new surface for a slot.
+  // The main thread should start rendering this surface at the slot position.
+  | { type: "slot_surface_claim"; slot: SurfaceSlot; key: string; surfaceId: string }
+  // Emitted when the worker destroys a slot surface.
+  // The main thread should stop rendering the surface at this slot.
+  | { type: "slot_surface_release"; slot: SurfaceSlot; key: string };
 
 export type MessageDelta =
   | { type: "text_start"; contentIndex: number }
