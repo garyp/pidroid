@@ -544,14 +544,17 @@ export function createPiRpcServer(
     setWidget: ((
       key: string,
       content: WidgetFactory | string[] | undefined,
-      options?: { position?: "aboveEditor" | "belowEditor" },
+      options?: { position?: "aboveEditor" | "belowEditor" | "sidebar" },
     ) => {
-      const slot: SurfaceSlot = options?.position === "belowEditor" ? "above-input" : "above-chat";
+      const slot: SurfaceSlot =
+        options?.position === "belowEditor" ? "above-input" :
+        options?.position === "sidebar" ? "sidebar" :
+        "above-chat";
       if (typeof content === "function") {
         slotRuntime.setSlot(slot, key, content);
         return;
       }
-      // Legacy string-array path used by built-in extensions (e.g. todo).
+      // Legacy string-array path: "sidebar" is not supported; treat as "above".
       const placement = options?.position === "belowEditor" ? "below" : "above";
       void requestUI("setWidget", { key, lines: (content as string[] | undefined) ?? null, placement });
       // When clearing (undefined), also release any slot surface this key may have claimed
