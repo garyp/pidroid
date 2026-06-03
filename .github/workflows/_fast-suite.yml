@@ -90,11 +90,21 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up sccache
-        # sccache caches rustc outputs at the object-file level, including
-        # [patch.crates-io] path deps (like vendor/tauri-plugin-stronghold)
-        # that Swatinem/rust-cache explicitly excludes. This prevents the
-        # 6-minute stronghold+iota_stronghold recompile on every CI run.
+        # Installs the sccache binary. We use sccache's local-disk backend and
+        # persist it ourselves via actions/cache below, bypassing sccache's
+        # built-in GHA backend which returns persistent HTTP errors on this repo.
         uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Cache sccache artifacts
+        # Persist sccache's local disk cache across runs. Keyed on Cargo.lock so
+        # the cache is reused whenever deps haven't changed, with a prefix
+        # fallback so partial hits still warm most crates.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sccache
+          key: sccache-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            sccache-${{ runner.os }}-
 
       - name: Cache Rust registry
         # Keep Swatinem for ~/.cargo/registry cache (avoids re-downloading
@@ -108,18 +118,9 @@ jobs:
 
       - uses: ./.github/actions/fetch-wasm
 
-      - name: Start sccache server
-        # Start the sccache daemon before cargo runs. If the GHA cache backend
-        # is unavailable (transient outage), we skip RUSTC_WRAPPER so cargo
-        # falls back to direct compilation rather than failing hard.
-        run: |
-          $SCCACHE_PATH --start-server \
-            && echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV \
-            || echo "sccache server failed to start; compiling without cache"
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-
       - name: Rust check + tests
         run: npm run rust:ci
+        env:
+          RUSTC_WRAPPER: sccache
         env:
           SCCACHE_GHA_ENABLED: "true"
