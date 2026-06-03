@@ -1,8 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { Surface } from "../agent/widgets/surface";
-import type { WidgetFactory, OverlayFactory, SlotWidget } from "../agent/widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory, SlotWidget, Theme } from "../agent/widgets/slot-runtime";
 import { Column, Text, Button } from "../agent/widgets/tree";
+import { CardWidget } from "../agent/widgets/card-widget";
 
 interface PiDroidSlotExt {
   registerCommand(
@@ -16,7 +17,7 @@ interface PiDroidSlotCtx {
     setWidget(
       key: string,
       factory: WidgetFactory | undefined,
-      options?: { position?: "aboveEditor" | "belowEditor" },
+      options?: { position?: "aboveEditor" | "belowEditor" | "sidebar" },
     ): void;
     setHeader(factory: WidgetFactory | undefined): void;
     setFooter(factory: WidgetFactory | undefined): void;
@@ -53,11 +54,37 @@ function makeCounterFactory(label: string): WidgetFactory {
   };
 }
 
+/** Sidebar factory: shows a theme-aware counter. Demonstrates that factories
+ *  receive the real app colorScheme as of the moment they are called. */
+function makeSidebarFactory(): WidgetFactory {
+  return (surface: Surface, theme: Theme): SlotWidget => {
+    let count = 0;
+    const buildTree = () =>
+      Column({
+        children: [
+          Text(`Sidebar (${theme.colorScheme})`, { variant: "h4" }),
+          Text(`Count: ${count}`),
+          Button({ child: Text("Increment"), action: { event: { name: "inc" } } }),
+        ],
+      });
+    surface.create(buildTree(), { "/count": count });
+    return {
+      onAction(action: A2uiActionMessage) {
+        if (action.name === "inc") {
+          count++;
+          surface.setData("/count", count);
+          surface.setComponents(buildTree());
+        }
+      },
+    };
+  };
+}
+
 export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
   const piX = pi as unknown as PiDroidSlotExt;
 
   piX.registerCommand("slot-demo", {
-    description: "Demo slot widget: /slot-demo [above|below|header|footer|clear]",
+    description: "Demo slot widget: /slot-demo [above|below|header|footer|sidebar|card|clear]",
     handler: async (args: unknown, ctx: PiDroidSlotCtx) => {
       const arg = typeof args === "string" ? args.trim() : "";
 
@@ -69,8 +96,28 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
         ctx.ui.setHeader(makeCounterFactory("Header"));
       } else if (arg === "footer") {
         ctx.ui.setFooter(makeCounterFactory("Footer"));
+      } else if (arg === "sidebar") {
+        ctx.ui.setWidget("sidebar-demo", makeSidebarFactory(), { position: "sidebar" });
+      } else if (arg === "card") {
+        // Demo: instantiate CardWidget directly — not exposed on pi.widgets.
+        const widget = new CardWidget({
+          title: "PhaseCard",
+          body: "Rendered via CardWidget — no tree building required.",
+          actions: [{ label: "Dismiss", event: "dismiss" }],
+          onAction: (event) => {
+            if (event === "dismiss") {
+              ctx.ui.setWidget("card-demo", undefined, { position: "aboveEditor" });
+            }
+          },
+        });
+        ctx.ui.setWidget("card-demo", (surface: Surface) => {
+          widget.render(surface);
+          return widget;
+        }, { position: "aboveEditor" });
       } else if (arg === "clear") {
         ctx.ui.setWidget("demo", undefined);
+        ctx.ui.setWidget("sidebar-demo", undefined, { position: "sidebar" });
+        ctx.ui.setWidget("card-demo", undefined);
         ctx.ui.setHeader(undefined);
         ctx.ui.setFooter(undefined);
       }
