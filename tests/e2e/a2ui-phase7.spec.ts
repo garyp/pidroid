@@ -71,8 +71,11 @@ test("SC1b (Phase 7): switching to light theme — sidebar factory receives colo
   await expect(themePicker).toBeVisible({ timeout: 5_000 });
   await themePicker.selectOption("light");
 
-  // Navigate back to Chat
+  // Navigate back to Chat — ChatView re-mounts and async-reloads commands.
   await page.getByRole("button", { name: "Chat", exact: true }).click();
+  // Wait for commands to reload before sending; without this, sendCommand races
+  // against the async fetchCommands() call and gets "Unknown command: /slot-demo".
+  await waitForCommand(page, "slot-demo");
 
   // Mount a fresh sidebar widget — factory call should see colorScheme "light"
   await sendCommand(page, "/slot-demo sidebar");
