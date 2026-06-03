@@ -122,5 +122,3 @@ jobs:
         run: npm run rust:ci
         env:
           RUSTC_WRAPPER: sccache
-        env:
-          SCCACHE_GHA_ENABLED: "true"
