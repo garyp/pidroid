@@ -543,11 +543,20 @@ export function createPiRpcServer(
     },
     setWidget: ((
       key: string,
-      factory: WidgetFactory | undefined,
+      content: WidgetFactory | string[] | undefined,
       options?: { position?: "aboveEditor" | "belowEditor" },
     ) => {
       const slot: SurfaceSlot = options?.position === "belowEditor" ? "above-input" : "above-chat";
-      slotRuntime.setSlot(slot, key, factory);
+      if (typeof content === "function") {
+        slotRuntime.setSlot(slot, key, content);
+        return;
+      }
+      // Legacy string-array path used by built-in extensions (e.g. todo).
+      const placement = options?.position === "belowEditor" ? "below" : "above";
+      void requestUI("setWidget", { key, lines: (content as string[] | undefined) ?? null, placement });
+      // When clearing (undefined), also release any slot surface this key may have claimed
+      // (e.g. the same key was previously set via the factory path).
+      if (content === undefined) slotRuntime.setSlot(slot, key, undefined);
     }) as ExtensionUIContext["setWidget"],
     setWorkingMessage: (message?: string) => {
       void requestUI("setWorkingMessage", { message: message ?? null });
