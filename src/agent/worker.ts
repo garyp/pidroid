@@ -360,7 +360,10 @@ async function init(): Promise<void> {
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
     { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
   ]);
-  await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+  const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+  if (extErrors.length > 0) {
+    console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
+  }
   const resourceLoaderMs = t() - t0ResourceLoader;
 
   const factory: CreateAgentSessionRuntimeFactory = async ({

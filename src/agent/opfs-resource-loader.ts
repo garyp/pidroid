@@ -109,6 +109,7 @@ export class OPFSResourceLoader implements ResourceLoader {
         const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, `builtin://${name}`);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
       } catch (err) {
+        console.error(`[pidroid] builtin extension '${name}' failed to load:`, String(err));
         errors.push({ path: `builtin://${name}`, error: String(err) });
       }
     }

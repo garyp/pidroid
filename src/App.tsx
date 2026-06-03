@@ -54,6 +54,13 @@ export function App() {
   // the Tauri deep-link plugin listener unnecessarily).
   const clientRef = useRef<PiRpcClient | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
+
+  // Clear slot surfaces when the user navigates away from the chat tab so
+  // stale slot panels don't re-appear when they come back (SC7).
+  useEffect(() => {
+    if (tab !== "chat") slotSurfaceStore.reset();
+  }, [tab]);
+
   // Keep a ref to the service port so we can dispose it on cleanup.
   const servicePortRef = useRef<ServiceRpcPort | null>(null);
 

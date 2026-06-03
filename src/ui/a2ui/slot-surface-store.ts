@@ -42,6 +42,12 @@ export class SlotSurfaceStore {
     this.unsubscribe = undefined;
   }
 
+  reset(): void {
+    this.slotCache.clear();
+    this.version++;
+    for (const l of this.listeners) l();
+  }
+
   getSurfacesForSlot(slot: SurfaceSlot): ReadonlyArray<SlotEntry> {
     return this.slotCache.get(slot) ?? EMPTY_ENTRIES;
   }
