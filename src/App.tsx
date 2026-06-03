@@ -6,7 +6,7 @@ import { DiagnosticsView } from "./ui/DiagnosticsView";
 import { ExtensionUIHost } from "./ui/ExtensionUIHost";
 import { SessionsView } from "./ui/SessionsView";
 import { SettingsView } from "./ui/SettingsView";
-import { ThemeProvider } from "./ui/ThemeProvider";
+import { ThemeProvider, useTheme } from "./ui/ThemeProvider";
 import { PiRpcClient } from "./pi-rpc/client";
 import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
@@ -44,6 +44,14 @@ async function waitForAgentReady(timeoutMs = 15_000, pollMs = 300): Promise<Agen
     "[pidroid] Timed out waiting for AgentService worker to become ready " +
     `(${timeoutMs}ms). Check logcat for '[pidroid] agent worker started'.`,
   );
+}
+
+function ThemeSender({ client }: { client: PiRpcClient }) {
+  const { theme } = useTheme();
+  useEffect(() => {
+    client.sendThemeChanged(theme);
+  }, [client, theme]);
+  return null;
 }
 
 export function App() {
@@ -536,6 +544,7 @@ export function App() {
 
   return (
     <ThemeProvider>
+      <ThemeSender client={client} />
       <div className="app">
         <CredentialFailureBanner client={client} />
         <nav className="tab-bar">
