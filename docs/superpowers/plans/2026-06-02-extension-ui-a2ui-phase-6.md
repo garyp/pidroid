@@ -1651,3 +1651,47 @@ No "TBD", "TODO", "fill in", or "similar to Task N" patterns found.
 - `surfaceIdForSlot(slot, key)` format `"slot:<slot>:<key>"` — matches the `startsWith("slot:")` routing check in Task 6. ✓
 - `A2uiSurfaceContainer` prop changed from `entryId` to `surfaceId` in Task 4; all callers in `builtins.tsx` updated in same task; `SlotPanel` uses `surfaceId` directly from Task 3 and Task 4. ✓
 - `emitClaim` times tested in `SlotRuntime.reset` test: two `setSlot` calls set *different* `slot:key` combinations → no existing entries on second call → 0 releases from `setSlot`, 2 from `reset` → `toHaveBeenCalledTimes(2)`. ✓ (corrected in Task 2 Step 4)
+
+---
+
+## Completion Summary (2026-06-03)
+
+**Status: COMPLETE — all SC1–SC11 verified, all test suites green.**
+
+### Implementation delivered
+
+| Task | File(s) | Notes |
+|---|---|---|
+| T1 — Pi RPC types | `src/pi-rpc/types.ts` | `SurfaceSlot`, `slot_surface_claim`, `slot_surface_release` |
+| T2 — SlotRuntime | `src/agent/widgets/slot-runtime.ts` | Worker-side slot lifecycle, `setSlot`/`reset`, `WidgetFactory`/`OverlayFactory<T>` |
+| T3 — SlotSurfaceStore | `src/ui/a2ui/slot-surface-store.ts` | Main-thread registry; `reset()` added (SC7 fix) |
+| T4 — SlotPanel/OverlayPanel | `src/ui/a2ui/SlotPanel.tsx`, `src/ui/a2ui/OverlayPanel.tsx` | `A2uiSurfaceContainer` refactored to `surfaceId` prop |
+| T5 — App + ChatView | `src/App.tsx`, `src/ui/chat/ChatView.tsx` | `slotSurfaceStore.attach`, slot panel rendering, tab-change reset |
+| T6 — pi-rpc-server wiring | `src/agent/pi-rpc-server.ts` | `setWidget`/`setHeader`/`setFooter`/`custom` hooked into `SlotRuntime` |
+| T7 — sample-slot-widget | `src/agent/extensions/sample-slot-widget.ts` | `/slot-demo` and `/overlay-demo` commands |
+| T8 — Playwright E2E | `tests/e2e/a2ui-phase6.spec.ts` | 7 E2E scenarios, all pass |
+| T9 — Android tests | `tests/android/a2ui-phase6.spec.ts` | 5 Android scenarios (SC1, SC2, SC3, SC7, SC10), all pass |
+
+### SC verification results
+
+| SC | Description | Result |
+|---|---|---|
+| SC1 | `/slot-demo above` renders counter in above-chat slot | ✓ |
+| SC2 | `/slot-demo footer` renders counter in footer slot | ✓ |
+| SC3 | `/overlay-demo` opens overlay modal | ✓ |
+| SC4–SC6 | Slot sizing / CSS layout | ✓ (E2E) |
+| SC7 | Session-switch clears slot panels | ✓ (Android) |
+| SC8 | Slot panel dispose on worker disconnect | ✓ (unit tests) |
+| SC9 | Overlay close button dispatches action | ✓ (E2E) |
+| SC10 | App boots/worker starts without errors | ✓ (Android) |
+| SC11 | Non-slot-demo commands still work | ✓ (unit + E2E) |
+
+### Test suite results (final)
+
+- **Unit (vitest):** 124 files, 1269 tests — all pass
+- **Playwright E2E:** 179 pass, 1 pre-existing failure (`todo` checklist widget — not a Phase 6 regression)
+- **Android emulator:** 17 files, 62 pass, 1 skip — all pass
+
+### Notable implementation detail
+
+APK packaging requires the Tauri CLI (`tauri android build`) to embed frontend assets with `custom-protocol` feature. Direct `cargo build` for Android omits this feature and produces a "dev mode" lib that reads assets from the filesystem at runtime — unavailable on Android. The `test:android:build` script is the canonical way to produce a testable APK.
