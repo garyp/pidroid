@@ -15,6 +15,8 @@ import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDe
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
 import { attachSurfaceStore, surfaceStore } from "./ui/a2ui/surface-store";
+import { attachSlotSurfaceStore, slotSurfaceStore } from "./ui/a2ui/slot-surface-store";
+import { OverlayPanel } from "./ui/renderers/SlotPanel";
 import { handleOAuthCallback } from "./oauth";
 import {
   createServicePort,
@@ -52,6 +54,13 @@ export function App() {
   // the Tauri deep-link plugin listener unnecessarily).
   const clientRef = useRef<PiRpcClient | null>(null);
   const [tab, setTab] = useState<Tab>("chat");
+
+  // Clear slot surfaces when the user navigates away from the chat tab so
+  // stale slot panels don't re-appear when they come back (SC7).
+  useEffect(() => {
+    if (tab !== "chat") slotSurfaceStore.reset();
+  }, [tab]);
+
   // Keep a ref to the service port so we can dispose it on cleanup.
   const servicePortRef = useRef<ServiceRpcPort | null>(null);
 
@@ -267,6 +276,7 @@ export function App() {
           setClient(rpcClient);
           setRpcClientForRenderers(rpcClient);
           attachSurfaceStore(rpcClient);
+          attachSlotSurfaceStore(rpcClient);
           console.log("[pidroid] attached to AgentService via Tauri-IPC transport (5d)");
           return;
         }
@@ -406,6 +416,7 @@ export function App() {
       setClient(rpcClient);
       setRpcClientForRenderers(rpcClient);
       attachSurfaceStore(rpcClient);
+      attachSlotSurfaceStore(rpcClient);
     })();
 
     return () => {
@@ -416,6 +427,7 @@ export function App() {
       servicePortRef.current = null;
       setRpcClientForRenderers(null);
       surfaceStore.detach();
+      slotSurfaceStore.detach();
     };
   }, []);
 
@@ -578,6 +590,7 @@ export function App() {
           onSetWidget={onSetWidget}
           onSetEditorText={onSetEditorText}
         />
+        <OverlayPanel />
       </div>
     </ThemeProvider>
   );

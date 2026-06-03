@@ -50,6 +50,7 @@ import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
+import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
 import { getModel } from "@earendil-works/pi-ai";
 import type { KnownProvider } from "@earendil-works/pi-ai";
 import {
@@ -357,8 +358,12 @@ async function init(): Promise<void> {
     { name: "sample-progress", factory: sampleProgressFactory as never },
     { name: "sample-form", factory: sampleFormFactory as never },
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
+    { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
   ]);
-  await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+  const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
+  if (extErrors.length > 0) {
+    console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
+  }
   const resourceLoaderMs = t() - t0ResourceLoader;
 
   const factory: CreateAgentSessionRuntimeFactory = async ({

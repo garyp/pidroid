@@ -1,7 +1,7 @@
 /**
  * A2uiSurfaceContainer — generic A2UI surface renderer.
  *
- * Subscribes to the SurfaceStore for a given entryId, folds all buffered
+ * Subscribes to the SurfaceStore for a given surfaceId, folds all buffered
  * surface_op messages through a MessageProcessor (backed by pidroidCatalog),
  * and renders the surface via A2uiSurface. User-initiated actions are forwarded
  * to the worker via sendSurfaceAction (fire-and-forget).
@@ -18,7 +18,7 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { surfaceStore } from "../a2ui/surface-store";
-import { surfaceIdForEntry, type A2uiErrorMessage } from "../a2ui/protocol";
+import type { A2uiErrorMessage } from "../a2ui/protocol";
 import { pidroidCatalog } from "../a2ui/catalog";
 import { getRpcClientForRenderers } from "./rpc-client-holder";
 // A2UI v0.9 renderer components (API confirmed in Task 1 spike — see src/ui/a2ui/wire.ts).
@@ -27,11 +27,10 @@ import { A2uiSurface } from "@a2ui/react/v0_9";
 import type { A2uiMessage, ComponentApi } from "@a2ui/web_core/v0_9";
 
 interface A2uiSurfaceContainerProps {
-  entryId: string;
+  surfaceId: string;
 }
 
-export function A2uiSurfaceContainer({ entryId }: A2uiSurfaceContainerProps) {
-  const surfaceId = surfaceIdForEntry(entryId);
+export function A2uiSurfaceContainer({ surfaceId }: A2uiSurfaceContainerProps) {
 
   // Re-subscribe whenever surfaceId changes; useSyncExternalStore ties React
   // renders to the store's version counter so the component re-renders on
