@@ -68,7 +68,7 @@ Flow:
 4. Upload as workflow artifact (30-day retention).
 5. For tag pushes: attach to the GitHub Release via `softprops/action-gh-release@v3`.
 
-`npx tauri android init` runs before the build step. `src-tauri/gen/android/` is gitignored and generated fresh each time. `init` is idempotent and fast (<10 s) so caching the gen tree is not worth the complexity.
+`npm run android:init` (= `tauri android init && android:sync-sources`) runs before the build step. `src-tauri/gen/android/` is gitignored and generated fresh each time. `init` is idempotent and fast (<10 s) so caching the gen tree is not worth the complexity.
 
 ---
 
