@@ -130,6 +130,13 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
     },
   });
 
+  piX.registerCommand("set-sidebar", {
+    description: "Demo sidebar slot widget (narrow viewport toggle)",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      ctx.ui.setWidget("sidebar-main", makeCounterFactory("Sidebar"), { position: "sidebar" });
+    },
+  });
+
   piX.registerCommand("overlay-demo", {
     description: "Demo overlay: shows a modal with Confirm / Cancel buttons",
     handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {

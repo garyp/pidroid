@@ -81,6 +81,33 @@ test("OV2: overlay uses default dimensions when OverlayOptions is omitted", asyn
 });
 
 // ---------------------------------------------------------------------------
+// MOB1–MOB3 — Sidebar mobile accessibility
+// ---------------------------------------------------------------------------
+
+test("MOB1: sidebar toggle button appears on narrow viewport when sidebar has a surface", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 }); // iPhone-sized
+  await bootAndSend(page, "/set-sidebar");
+  const toggleBtn = page.locator("[data-testid='sidebar-toggle']");
+  await expect(toggleBtn).toBeVisible({ timeout: 5_000 });
+});
+
+test("MOB2: sidebar drawer opens and renders slot content on narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await bootAndSend(page, "/set-sidebar");
+  await page.locator("[data-testid='sidebar-toggle']").click();
+  const drawer = page.locator("[data-testid='sidebar-drawer']");
+  await expect(drawer).toBeVisible({ timeout: 3_000 });
+  await expect(drawer.locator(".slot-panel")).toBeVisible();
+});
+
+test("MOB3: sidebar toggle button is hidden on wide viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await bootAndSend(page, "/set-sidebar");
+  const toggleBtn = page.locator("[data-testid='sidebar-toggle']");
+  await expect(toggleBtn).not.toBeVisible();
+});
+
+// ---------------------------------------------------------------------------
 // SD1 — in-chat surface shows read-only after surface.delete()
 // ---------------------------------------------------------------------------
 
