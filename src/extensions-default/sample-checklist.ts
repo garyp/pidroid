@@ -1,9 +1,14 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Surface } from "../agent/widgets/surface";
-import type { CustomMessageLite } from "../agent/widgets/widget";
-import { ChecklistWidget } from "../agent/widgets/checklist/widget";
-import { reconstructItems } from "../agent/widgets/checklist/reconstruct";
-import type { ChecklistItem } from "../agent/widgets/checklist/reconstruct";
+import {
+  ChecklistWidget,
+  reconstructItems,
+} from "@pidroid/widgets";
+import type {
+  Surface,
+  CustomMessageLite,
+  ChecklistItem,
+  Theme,
+} from "@pidroid/widgets";
 
 interface ChecklistMessageDetails {
   listId?: string;
@@ -16,7 +21,7 @@ interface ChecklistMessageDetails {
 interface PiDroidChecklistExt {
   registerMessageRenderer(
     customType: string,
-    factory: (message: CustomMessageLite, surface: Surface, theme: import("../agent/widgets/slot-runtime").Theme) => ChecklistWidget,
+    factory: (message: CustomMessageLite, surface: Surface, theme: Theme) => ChecklistWidget,
   ): void;
   registerCommand(
     name: string,

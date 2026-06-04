@@ -217,6 +217,9 @@ const plainAliases: AliasOptions = {
       // not in the exports map. Alias the path for the same reason as above.
       "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js":
         resolve(__dirname, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js"),
+      // Worker-side widget library alias — extensions import via "@pidroid/widgets"
+      // instead of deep relative paths. Resolves to the barrel export.
+      "@pidroid/widgets": resolve(__dirname, "src/agent/widgets/index.ts"),
 };
 
 
