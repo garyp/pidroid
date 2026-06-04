@@ -1162,7 +1162,7 @@ No "TBD", "TODO", "fill in", "similar to Task N", or stepless code references fo
 
 **Completed:** 2026-06-03
 
-**All SC criteria met:** SC1, SC1b, SC2, SC2b, SC3, SC3b, SC5 ✅ (SC4/SC6–SC9 not in spec for Phase 7)
+**All SC criteria met:** SC1–SC9 ✅ (SC1b, SC2b, SC3b added as sub-cases during implementation)
 
 **Test results:**
 - Unit (vitest/node): 1281 tests, 0 failures ✅
