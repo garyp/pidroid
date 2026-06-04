@@ -20,6 +20,7 @@ import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
+import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ToolPool } from "./tool-pool";
 import type { BashToolEnv } from "./bash-tool-env";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
@@ -200,6 +201,8 @@ export function createPiRpcServer(
       "unknown";
     sendEvent(port, { type: "surface_op", surfaceId, message });
   }
+
+  const compactionRegistrations: CompactionRegistration[] = [];
 
   const surfaceRuntime = new SurfaceRuntime(emitSurfaceOp);
 
@@ -521,7 +524,7 @@ export function createPiRpcServer(
   // Only confirm, notify, select, and the basic setters are wired here; the
   // terminal-only methods (onTerminalInput, getEditorText, etc.) are no-ops since
   // PiDroid has no TUI layer.
-  const piUIContext: ExtensionUIContext = {
+  const piUIContext = {
     confirm: (title: string, message: string) =>
       requestUI<{ confirmed: boolean }>("confirm", { title, message }).then(
         (r) => r.confirmed,
@@ -598,7 +601,13 @@ export function createPiRpcServer(
     setTheme: () => ({ success: false as const, error: "Theme switching not supported in PiDroid" }),
     getToolsExpanded: () => false,
     setToolsExpanded: () => { /* no-op */ },
-  };
+    registerCompactableType<T>(customType: string, keyFn: (details: T) => string): void {
+      compactionRegistrations.push({
+        customType,
+        keyFn: keyFn as (details: unknown) => string,
+      });
+    },
+  } as unknown as ExtensionUIContext;
 
   // Bind the UI context to the initial session's extension runner so that
   // extension commands (e.g. /undo, /share) have a live ctx.ui.
@@ -634,7 +643,8 @@ export function createPiRpcServer(
     syncRenderers();
     surfaceRuntime.reset();
     slotRuntime.reset();
-    const entries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    const rawEntries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    const entries = compactHistory(rawEntries, compactionRegistrations);
     const lite: CustomMessageLite[] = [];
     for (const entry of entries) {
       const e = entry as { type?: string };
