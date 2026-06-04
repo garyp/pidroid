@@ -10,13 +10,13 @@ interface ChecklistMessageDetails {
   items?: ChecklistItem[];
 }
 
-// PiDroid augments ExtensionAPI with registerMessageRenderer (2-arg version)
+// PiDroid augments ExtensionAPI with registerMessageRenderer (3-arg version)
 // and pi.ui toolkit. Cast through unknown to avoid conflicting with the
 // upstream 3-arg MessageRenderer<T> signature (which is TUI-specific).
 interface PiDroidChecklistExt {
   registerMessageRenderer(
     customType: string,
-    factory: (message: CustomMessageLite, surface: Surface) => ChecklistWidget,
+    factory: (message: CustomMessageLite, surface: Surface, theme: import("../agent/widgets/slot-runtime").Theme) => ChecklistWidget,
   ): void;
   registerCommand(
     name: string,
@@ -39,7 +39,7 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
   // Register a renderer that builds a live ChecklistWidget for every
   // display:true "checklist" message.  reconstructItems prefers the most
   // recent display:false snapshot so that toggles survive a worker restart.
-  piX.registerMessageRenderer("checklist", (message, _surface) => {
+  piX.registerMessageRenderer("checklist", (message, _surface, _theme) => {
     const details = (message.details as ChecklistMessageDetails | null) ?? {};
     const listId = details.listId ?? "";
     let items = reconstructItems(piX.ui.history(), listId);

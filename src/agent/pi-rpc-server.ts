@@ -1338,6 +1338,10 @@ export function createPiRpcServer(
         surfaceRuntime.dispatchError(command.error);
         return;
 
+      case "a2ui_theme_changed":
+        surfaceRuntime.setTheme({ colorScheme: command.colorScheme });
+        return;
+
     }
 
   }
