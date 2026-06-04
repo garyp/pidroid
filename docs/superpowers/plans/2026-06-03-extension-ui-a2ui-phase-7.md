@@ -1181,6 +1181,7 @@ No "TBD", "TODO", "fill in", "similar to Task N", or stepless code references fo
 - `OverlayOptions` width/maxHeight customization — remains hardcoded in `OverlayPanel`
 - `pidroid:resized` resize notification — deferred per D1 (add when a concrete use case appears)
 - `pi.widgets` namespace on extension-host — widgets use direct class imports per "intentionally NOT exposed" decision
+- Sidebar portrait accessibility — on narrow viewports the sidebar slot is CSS-hidden (`display:none`) with no affordance to reveal it. Users cannot access sidebar widgets in portrait/mobile. Needs a toggle button (slide-over panel or bottom sheet) that appears when the sidebar slot has content.
 
 **Android notes:**
 - SC1 timing: sidebar may be CSS-hidden on emulator portrait; use `element.textContent` not `document.body.innerText` (which excludes hidden nodes) to verify widget content.
