@@ -1353,9 +1353,6 @@ export function createPiRpcServer(
         return;
 
       case "a2ui_theme_changed":
-        // TODO: wire ThemeProvider (src/ui/ThemeProvider.tsx) to emit this
-        // command when the user toggles the app theme. Currently the runtime
-        // infrastructure is in place but no UI code posts this command.
         slotRuntime.setTheme({ colorScheme: command.colorScheme });
         surfaceRuntime.setTheme({ colorScheme: command.colorScheme });
         return;

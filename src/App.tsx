@@ -46,9 +46,10 @@ async function waitForAgentReady(timeoutMs = 15_000, pollMs = 300): Promise<Agen
   );
 }
 
-function ThemeSender({ client }: { client: PiRpcClient }) {
+function ThemeSender({ client }: { client: PiRpcClient | null }) {
   const { theme } = useTheme();
   useEffect(() => {
+    if (!client) return;
     client.sendThemeChanged(theme);
   }, [client, theme]);
   return null;
