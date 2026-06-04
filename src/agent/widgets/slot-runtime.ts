@@ -3,7 +3,11 @@ import type { SurfaceSlot } from "../../pi-rpc/types";
 import type { EmitSink } from "./surface";
 import { Surface } from "./surface";
 
-export type Theme = Record<string, unknown>;
+export interface Theme {
+  colorScheme: "dark" | "light";
+}
+
+const DEFAULT_THEME: Theme = { colorScheme: "dark" };
 
 export interface SlotWidget {
   onAction?(action: A2uiActionMessage): void;
@@ -17,16 +21,19 @@ export function surfaceIdForSlot(slot: SurfaceSlot, key: string): string {
   return `slot:${slot}:${key}`;
 }
 
-const EMPTY_THEME: Theme = {};
-
 export class SlotRuntime {
   private readonly entries = new Map<string, { surface: Surface; widget: SlotWidget }>();
+  private currentTheme: Theme = DEFAULT_THEME;
 
   constructor(
     private readonly emitOp: EmitSink,
     private readonly emitClaim: (slot: SurfaceSlot, key: string, surfaceId: string) => void,
     private readonly emitRelease: (slot: SurfaceSlot, key: string) => void,
   ) {}
+
+  setTheme(theme: Theme): void {
+    this.currentTheme = theme;
+  }
 
   setSlot(slot: SurfaceSlot, key: string, factory: WidgetFactory | undefined): void {
     const mapKey = `${slot}:${key}`;
@@ -39,7 +46,7 @@ export class SlotRuntime {
     if (factory === undefined) return;
     const surfaceId = surfaceIdForSlot(slot, key);
     const surface = new Surface(surfaceId, this.emitOp);
-    const widget = factory(surface, EMPTY_THEME);
+    const widget = factory(surface, this.currentTheme);
     this.entries.set(mapKey, { surface, widget });
     this.emitClaim(slot, key, surfaceId);
   }
@@ -60,7 +67,7 @@ export class SlotRuntime {
         }
         resolve(result);
       };
-      const widget = factory(surface, EMPTY_THEME, done);
+      const widget = factory(surface, this.currentTheme, done);
       this.entries.set(mapKey, { surface, widget });
       this.emitClaim(slot, key, surfaceId);
     });

@@ -571,35 +571,40 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       )}
 
       <SlotPanel slot="above-chat" />
-      <MessageList entries={messages} onToggleThinking={toggleThinking} onToggleToolCall={toggleToolCall} />
+      <div className="chat-body">
+        <div className="chat-main">
+          <MessageList entries={messages} onToggleThinking={toggleThinking} onToggleToolCall={toggleToolCall} />
 
-      <WorkingIndicator streaming={isStreaming} message={extensionWorkingMessage ?? undefined} />
+          <WorkingIndicator streaming={isStreaming} message={extensionWorkingMessage ?? undefined} />
 
-      {/* Stop button — visible while the agent is running so the user can
-          interrupt the current turn. client.abort() is already wired on the
-          worker side; this provides the missing UI affordance. */}
-      {isStreaming && (
-        <button
-          className="stop-btn"
-          onClick={() => void onAbort()}
-          style={{ margin: "4px 8px", padding: "4px 12px", cursor: "pointer" }}
-          aria-label="Stop"
-        >
-          Stop
-        </button>
-      )}
+          {/* Stop button — visible while the agent is running so the user can
+              interrupt the current turn. client.abort() is already wired on the
+              worker side; this provides the missing UI affordance. */}
+          {isStreaming && (
+            <button
+              className="stop-btn"
+              onClick={() => void onAbort()}
+              style={{ margin: "4px 8px", padding: "4px 12px", cursor: "pointer" }}
+              aria-label="Stop"
+            >
+              Stop
+            </button>
+          )}
 
-      {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
-      {(isStreaming || queueCount > 0) && (
-        <div className={`status${isStreaming ? " streaming" : ""}`} style={{ padding: "2px 8px", fontSize: "0.8em", color: "var(--fg-dim)" }}>
-          {isStreaming ? "agent is thinking…" : ""}
-          {queueCount > 0 && (
-            <span className="queue-badge" style={{ marginLeft: "8px", opacity: 0.7 }}>
-              ({queueCount} queued)
-            </span>
+          {/* Streaming status badge — kept for queue count display; Footer handles main stats */}
+          {(isStreaming || queueCount > 0) && (
+            <div className={`status${isStreaming ? " streaming" : ""}`} style={{ padding: "2px 8px", fontSize: "0.8em", color: "var(--fg-dim)" }}>
+              {isStreaming ? "agent is thinking…" : ""}
+              {queueCount > 0 && (
+                <span className="queue-badge" style={{ marginLeft: "8px", opacity: 0.7 }}>
+                  ({queueCount} queued)
+                </span>
+              )}
+            </div>
           )}
         </div>
-      )}
+        <SlotPanel slot="sidebar" />
+      </div>
 
       <WidgetSlot widgets={widgetsAbove} />
       <SlotPanel slot="above-input" />

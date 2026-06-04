@@ -61,6 +61,8 @@ Both Playwright and the Android vitest global setup set these flags. Production 
 
 **Android custom sources live in `src-tauri/android/` (shadow dir).** `scripts/sync-android-sources.sh` rsyncs that tree to `src-tauri/gen/android/` via `pre-android:*` npm hooks. Edit only in `src-tauri/android/`. We tried a Tauri plugin and reverted — see [`docs/superpowers/decisions/2026-05-20-shadow-dir-vs-tauri-plugin.md`](docs/superpowers/decisions/2026-05-20-shadow-dir-vs-tauri-plugin.md).
 
+**`src-tauri/gen/` is gitignored; regenerate it from scratch on every fresh checkout or worktree.** Never create a symlink from a worktree's `src-tauri/gen` to the main repo's — Gradle's `rootDirRel = "../../../"` follows symlinks, making Cargo compile the main repo's source instead of the worktree's. Setup is one command: `npm run android:init` (runs `tauri android init` + `android:sync-sources`). After that, `npm run test:android:build` works normally — `tauri android build` runs Cargo via `cargo_mobile2` *before* calling Gradle, which populates `gen/android/app/src/main/java/app/pidroid/generated/` with the wry/tauri Kotlin codegen files (`TauriActivity.kt` etc.) that Gradle's Kotlin compiler needs.
+
 **Worker test-seam channel is intentionally NOT Pi RPC.** OPFS writes from test code route through the worker via a marker-tagged envelope (`__pidroidWorkerTest: true`) — not via Pi RPC commands. Pollution of the typed protocol with test-only commands was explicitly rejected. See [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastructure.md#worker-test-seam-channel) for the pattern and when to use it.
 
 ## Android verification is mandatory for worker-side changes

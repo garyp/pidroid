@@ -148,6 +148,11 @@ export type PiRpcCommand =
       /** A2UI error from the renderer (EXPRESSION_ERROR or VALIDATION_FAILED). Fire-and-forget; no response. */
       error: A2uiErrorMessage;
     }
+  | {
+      id: string;
+      type: "a2ui_theme_changed";
+      colorScheme: "dark" | "light";
+    }
 ;
 
 /**
