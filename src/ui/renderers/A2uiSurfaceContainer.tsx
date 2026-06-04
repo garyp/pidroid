@@ -136,7 +136,27 @@ export function A2uiSurfaceContainer({ surfaceId }: A2uiSurfaceContainerProps) {
 
   if (!surface) return null;
 
+  const deleted = surfaceStore.isDeleted(surfaceId);
+
   // A2uiSurface takes a single `surface` prop (confirmed in Task 1 spike).
   // The action handler is wired via the MessageProcessor constructor above.
-  return <A2uiSurface surface={surface} />;
+  // When soft-deleted, wrap in a relative-positioned container and overlay a
+  // pointer-events shield so the last state stays visible but non-interactive.
+  return (
+    <div className="a2ui-surface-container" style={{ position: "relative" }}>
+      <A2uiSurface surface={surface} />
+      {deleted && (
+        <div
+          className="surface-deleted-shield"
+          style={{
+            position: "absolute",
+            inset: 0,
+            pointerEvents: "none",
+            opacity: 0.7,
+          }}
+          aria-hidden="true"
+        />
+      )}
+    </div>
+  );
 }

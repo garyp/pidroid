@@ -79,3 +79,29 @@ test("OV2: overlay uses default dimensions when OverlayOptions is omitted", asyn
   // Default maxWidth is 480px — panel must fit within that.
   expect(box?.width).toBeLessThanOrEqual(490);
 });
+
+// ---------------------------------------------------------------------------
+// SD1 — in-chat surface shows read-only after surface.delete()
+// ---------------------------------------------------------------------------
+
+test("SD1: in-chat surface shows read-only after surface.delete()", async ({ page }) => {
+  // Create a checklist surface — it uses a surface- prefixed surfaceId.
+  await bootAndSend(page, "/checklist apples, bananas");
+  const surface = page.locator(".a2ui-surface-container").first();
+  await expect(surface).toBeVisible({ timeout: 5_000 });
+
+  // Before delete: shield must NOT be present.
+  await expect(surface.locator(".surface-deleted-shield")).not.toBeVisible();
+
+  // Trigger surface.delete() via the test-helper command registered by
+  // the sample-checklist extension.
+  await sendCommand(page, "/delete-checklist-surface");
+
+  // After delete: shield must be visible (pointer-events: none overlay).
+  const overlay = surface.locator(".surface-deleted-shield");
+  await expect(overlay).toBeVisible({ timeout: 3_000 });
+
+  // The surface content (checklist items) must still be visible.
+  await expect(surface.locator("text=apples")).toBeVisible();
+  await expect(surface.locator("text=bananas")).toBeVisible();
+});

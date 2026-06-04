@@ -5,6 +5,7 @@ import type { A2uiWireMessage } from "./protocol";
 interface SurfaceState {
   messages: A2uiWireMessage[];
   version: number;
+  deleted: boolean;
   listeners: Set<() => void>;
 }
 
@@ -17,6 +18,19 @@ export class SurfaceStore {
     this.unsubscribe = client.subscribe((event: PiRpcEvent) => {
       if (event.type !== "surface_op") return;
       const state = this.ensure(event.surfaceId);
+      // Intercept deleteSurface for in-chat surfaces (surface- prefix):
+      // instead of unmounting, mark soft-deleted so the UI shows the last
+      // state read-only. Other surface types (slot:*, overlay:*) are not
+      // intercepted — they rely on their own teardown path.
+      if (
+        event.message.deleteSurface !== undefined &&
+        event.surfaceId.startsWith("surface-")
+      ) {
+        state.deleted = true;
+        state.version += 1;
+        for (const l of state.listeners) l();
+        return;
+      }
       state.messages.push(event.message);
       state.version += 1;
       for (const l of state.listeners) l();
@@ -31,7 +45,7 @@ export class SurfaceStore {
   private ensure(surfaceId: string): SurfaceState {
     let s = this.surfaces.get(surfaceId);
     if (!s) {
-      s = { messages: [], version: 0, listeners: new Set() };
+      s = { messages: [], version: 0, deleted: false, listeners: new Set() };
       this.surfaces.set(surfaceId, s);
     }
     return s;
@@ -78,6 +92,15 @@ export class SurfaceStore {
       if (m.updateDataModel?.path !== undefined) seen.add(m.updateDataModel.path);
     }
     return [...seen];
+  }
+
+  /**
+   * Returns true if the surface has been soft-deleted via a deleteSurface op.
+   * Only meaningful for in-chat surfaces (surface- prefix); slot/overlay surfaces
+   * are torn down via their own lifecycle and will always return false here.
+   */
+  isDeleted(surfaceId: string): boolean {
+    return this.surfaces.get(surfaceId)?.deleted ?? false;
   }
 }
 

@@ -36,10 +36,15 @@ interface PiDroidChecklistExt {
 export function sampleChecklistFactory(pi: ExtensionAPI): void {
   const piX = pi as unknown as PiDroidChecklistExt;
 
+  // Track the most recently created checklist surface so the
+  // /delete-checklist-surface command can call surface.delete() on it.
+  let lastChecklistSurface: Surface | undefined;
+
   // Register a renderer that builds a live ChecklistWidget for every
   // display:true "checklist" message.  reconstructItems prefers the most
   // recent display:false snapshot so that toggles survive a worker restart.
-  piX.registerMessageRenderer("checklist", (message, _surface, _theme) => {
+  piX.registerMessageRenderer("checklist", (message, surface, _theme) => {
+    lastChecklistSurface = surface;
     const details = (message.details as ChecklistMessageDetails | null) ?? {};
     const listId = details.listId ?? "";
     let items = reconstructItems(piX.ui.history(), listId);
@@ -79,6 +84,15 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
         display: true,
         details: { listId, items },
       });
+    },
+  });
+
+  piX.registerCommand("delete-checklist-surface", {
+    description: "Delete the most recently created checklist surface (test helper)",
+    handler: async () => {
+      if (lastChecklistSurface) {
+        lastChecklistSurface.delete();
+      }
     },
   });
 }
