@@ -1,7 +1,7 @@
 import type { A2uiActionMessage } from "../../ui/a2ui/protocol";
 import type { Widget } from "./widget";
 import { Surface } from "./surface";
-import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, Slider, Button, bind, required } from "./tree";
+import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, DateTimeInput, Slider, Button, bind, required } from "./tree";
 
 export interface FormWidgetInit {
   title: string;
@@ -36,6 +36,7 @@ export class FormWidget implements Widget {
             value: bind("/priority"),
             variant: "mutuallyExclusive",
           }),
+          DateTimeInput({ value: bind("/date"), enableDate: true, enableTime: false }),
           Slider({ label: "Weight (0–100)", value: bind("/weight"), min: 0, max: 100, step: 1 }),
           Row({
             children: [
@@ -54,7 +55,7 @@ export class FormWidget implements Widget {
 
     surface.create(
       tree,
-      { "/name": "", "/active": false, "/priority": ["low"], "/weight": 50 },
+      { "/name": "", "/active": false, "/priority": ["low"], "/date": "", "/weight": 50 },
       { autoCommit: true },
     );
   }

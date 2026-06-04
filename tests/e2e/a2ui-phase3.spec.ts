@@ -263,6 +263,58 @@ test("SC5: Slider autoCommit — set to 75 → updateDataModel /weight: 75", asy
 });
 
 // -------------------------------------------------------------------
+// SC6 — DateTimeInput autoCommit
+// -------------------------------------------------------------------
+
+test("SC6: DateTimeInput autoCommit — fill '2026-06-05' → updateDataModel /date", async ({
+  page,
+}) => {
+  await openForm(page);
+
+  // DateTimeInput renders <input type="date">. Playwright's fill() sets the
+  // underlying .value property directly (bypassing the OS picker dialog), and
+  // dispatchEvent("change") fires React's synthetic onChange → setValue →
+  // dataModel subscription → $autoCommit → updateDataModel.
+  const dateInput = page.locator('input[type="date"]').first();
+  await dateInput.fill("2026-06-05");
+  // Dispatch "change" so React's onChange handler fires (same pattern as Slider
+  // which dispatches "input"). The component's handleChange reads e.target.value.
+  await dateInput.dispatchEvent("change");
+
+  // Wait for the autoCommit round-trip to complete.
+  await page.waitForFunction(
+    ({ path, value }) =>
+      (
+        window as {
+          __pidroidTest?: {
+            getAllSurfaceMessages?: () => Array<{
+              updateDataModel?: { path?: string; value?: unknown };
+            }>;
+          };
+        }
+      ).__pidroidTest
+        ?.getAllSurfaceMessages?.()
+        ?.some(
+          (op) =>
+            op.updateDataModel?.path === path &&
+            JSON.stringify(op.updateDataModel?.value) === JSON.stringify(value),
+        ) ?? false,
+    { path: "/date", value: "2026-06-05" },
+    { timeout: 5_000 },
+  );
+
+  const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());
+
+  const found = ops.some(
+    (op) =>
+      op.updateDataModel &&
+      op.updateDataModel.path === "/date" &&
+      op.updateDataModel.value === "2026-06-05",
+  );
+  expect(found).toBe(true);
+});
+
+// -------------------------------------------------------------------
 // SC7 — Submit: snapshot collected, surface deleted
 // -------------------------------------------------------------------
 
