@@ -14,7 +14,7 @@ import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import { SlotRuntime } from "./widgets/slot-runtime";
-import type { WidgetFactory, OverlayFactory } from "./widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory, OverlayOptions } from "./widgets/slot-runtime";
 import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
@@ -208,8 +208,8 @@ export function createPiRpcServer(
 
   const slotRuntime = new SlotRuntime(
     emitSurfaceOp,
-    (slot: SurfaceSlot, key: string, surfaceId: string) =>
-      sendEvent(port, { type: "slot_surface_claim", slot, key, surfaceId }),
+    (slot: SurfaceSlot, key: string, surfaceId: string, options) =>
+      sendEvent(port, { type: "slot_surface_claim", slot, key, surfaceId, options }),
     (slot: SurfaceSlot, key: string) =>
       sendEvent(port, { type: "slot_surface_release", slot, key }),
   );
@@ -591,8 +591,22 @@ export function createPiRpcServer(
     setWorkingVisible: () => { /* no-op */ },
     setWorkingIndicator: () => { /* no-op */ },
     setHiddenThinkingLabel: () => { /* no-op */ },
-    custom: (<T>(factory: OverlayFactory<T>) =>
-      slotRuntime.custom(factory)) as unknown as ExtensionUIContext["custom"],
+    custom: ((...args: Parameters<ExtensionUIContext["custom"]>) => {
+      const [factory, upstreamOptions] = args;
+      // Extract overlayOptions from the upstream TUI options shape.
+      // overlayOptions may be a static object or a () => OverlayOptions thunk;
+      // we only support the static form — call it if it's a function.
+      const rawOverlay = upstreamOptions?.overlayOptions;
+      const tuiOverlay = typeof rawOverlay === "function" ? rawOverlay() : rawOverlay;
+      // Map TUI OverlayOptions (SizeValue = number|string) to our CSS-string OverlayOptions.
+      const overlayOptions: OverlayOptions | undefined = tuiOverlay
+        ? {
+            width: tuiOverlay.width !== undefined ? String(tuiOverlay.width) : undefined,
+            maxHeight: tuiOverlay.maxHeight !== undefined ? String(tuiOverlay.maxHeight) : undefined,
+          }
+        : undefined;
+      return slotRuntime.custom(factory as unknown as OverlayFactory<unknown>, overlayOptions);
+    }) as unknown as ExtensionUIContext["custom"],
     onTerminalInput: () => () => { /* no-op */ },
     // Theme methods are TUI-only; return safe defaults for PiDroid.
     get theme() { return {} as never; },

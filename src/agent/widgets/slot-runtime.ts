@@ -17,6 +17,13 @@ export interface SlotWidget {
 export type WidgetFactory = (surface: Surface, theme: Theme) => SlotWidget;
 export type OverlayFactory<T> = (surface: Surface, theme: Theme, done: (result: T) => void) => SlotWidget;
 
+export interface OverlayOptions {
+  /** CSS width value, e.g. "400px" or "90vw". Defaults to "480px". */
+  width?: string;
+  /** CSS max-height value, e.g. "70vh". Defaults to "80vh". */
+  maxHeight?: string;
+}
+
 export function surfaceIdForSlot(slot: SurfaceSlot, key: string): string {
   return `slot:${slot}:${key}`;
 }
@@ -36,7 +43,7 @@ export class SlotRuntime {
 
   constructor(
     private readonly emitOp: EmitSink,
-    private readonly emitClaim: (slot: SurfaceSlot, key: string, surfaceId: string) => void,
+    private readonly emitClaim: (slot: SurfaceSlot, key: string, surfaceId: string, options?: OverlayOptions) => void,
     private readonly emitRelease: (slot: SurfaceSlot, key: string) => void,
   ) {}
 
@@ -71,7 +78,7 @@ export class SlotRuntime {
     this.emitClaim(slot, key, surfaceId);
   }
 
-  custom<T>(factory: OverlayFactory<T>): Promise<T> {
+  custom<T>(factory: OverlayFactory<T>, options?: OverlayOptions): Promise<T> {
     return new Promise<T>((resolve) => {
       const slot: SurfaceSlot = "overlay";
       const key = crypto.randomUUID();
@@ -89,7 +96,7 @@ export class SlotRuntime {
       };
       const widget = factory(surface, this.currentTheme, done);
       this.entries.set(mapKey, { surface, widget, slot, key });
-      this.emitClaim(slot, key, surfaceId);
+      this.emitClaim(slot, key, surfaceId, options);
     });
   }
 

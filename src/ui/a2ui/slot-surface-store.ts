@@ -1,9 +1,11 @@
 import type { PiRpcClient } from "../../pi-rpc/client";
 import type { PiRpcEvent, SurfaceSlot } from "../../pi-rpc/types";
+import type { OverlayOptions } from "../../agent/widgets/slot-runtime";
 
-interface SlotEntry {
+export interface SlotEntry {
   key: string;
   surfaceId: string;
+  options?: OverlayOptions;
 }
 
 const EMPTY_ENTRIES: ReadonlyArray<SlotEntry> = [];
@@ -18,12 +20,12 @@ export class SlotSurfaceStore {
     this.unsubscribe?.();
     this.unsubscribe = client.subscribe((event: PiRpcEvent) => {
       if (event.type === "slot_surface_claim") {
-        const { slot, key, surfaceId } = event;
+        const { slot, key, surfaceId, options } = event;
         const existing = this.slotCache.get(slot) ?? [];
         const idx = existing.findIndex((e) => e.key === key);
         const updated = [...existing];
-        if (idx >= 0) updated[idx] = { key, surfaceId };
-        else updated.push({ key, surfaceId });
+        if (idx >= 0) updated[idx] = { key, surfaceId, options };
+        else updated.push({ key, surfaceId, options });
         this.slotCache.set(slot, updated);
         this.version++;
         for (const l of this.listeners) l();

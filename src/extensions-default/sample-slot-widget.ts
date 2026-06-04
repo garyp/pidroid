@@ -21,7 +21,13 @@ interface PiDroidSlotCtx {
     ): void;
     setHeader(factory: WidgetFactory | undefined): void;
     setFooter(factory: WidgetFactory | undefined): void;
-    custom<T>(factory: OverlayFactory<T>, options: { overlay: true }): Promise<T>;
+    custom<T>(
+      factory: OverlayFactory<T>,
+      options?: {
+        overlay?: boolean;
+        overlayOptions?: { width?: string | number; maxHeight?: string | number };
+      },
+    ): Promise<T>;
   };
 }
 
@@ -149,6 +155,61 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
         { overlay: true },
       );
       console.log(`[overlay-demo] result: ${result}`);
+    },
+  });
+
+  piX.registerCommand("overlay-wide", {
+    description: "Demo overlay with custom width (600px) via OverlayOptions",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      const result = await ctx.ui.custom<"confirmed" | "cancelled">(
+        (surface: Surface, _theme, done): SlotWidget => {
+          surface.create(
+            Column({
+              children: [
+                Text("Wide overlay (600px)"),
+                Button({ child: Text("Confirm"), action: { event: { name: "confirm" } } }),
+                Button({ child: Text("Cancel"), action: { event: { name: "cancel" } } }),
+              ],
+            }),
+            {},
+          );
+          return {
+            onAction(action: A2uiActionMessage) {
+              if (action.name === "confirm") done("confirmed");
+              else if (action.name === "cancel") done("cancelled");
+            },
+          };
+        },
+        { overlay: true, overlayOptions: { width: "600px" } },
+      );
+      console.log(`[overlay-wide] result: ${result}`);
+    },
+  });
+
+  piX.registerCommand("overlay-default", {
+    description: "Demo overlay using default OverlayOptions dimensions",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      const result = await ctx.ui.custom<"confirmed" | "cancelled">(
+        (surface: Surface, _theme, done): SlotWidget => {
+          surface.create(
+            Column({
+              children: [
+                Text("Default overlay"),
+                Button({ child: Text("Confirm"), action: { event: { name: "confirm" } } }),
+                Button({ child: Text("Cancel"), action: { event: { name: "cancel" } } }),
+              ],
+            }),
+            {},
+          );
+          return {
+            onAction(action: A2uiActionMessage) {
+              if (action.name === "confirm") done("confirmed");
+              else if (action.name === "cancel") done("cancelled");
+            },
+          };
+        },
+      );
+      console.log(`[overlay-default] result: ${result}`);
     },
   });
 }

@@ -37,7 +37,7 @@ export function OverlayPanel() {
         background: "rgba(0,0,0,0.5)",
       }}
     >
-      {surfaces.map(({ key, surfaceId }) => (
+      {surfaces.map(({ key, surfaceId, options }) => (
         <div
           key={key}
           className="overlay-panel"
@@ -45,9 +45,9 @@ export function OverlayPanel() {
             background: "var(--bg)",
             borderRadius: "8px",
             padding: "16px",
-            maxWidth: "480px",
+            maxWidth: options?.width ?? "480px",
             width: "100%",
-            maxHeight: "80vh",
+            maxHeight: options?.maxHeight ?? "80vh",
             overflow: "auto",
           }}
         >
