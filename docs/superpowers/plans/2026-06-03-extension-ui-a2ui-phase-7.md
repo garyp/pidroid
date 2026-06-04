@@ -1183,6 +1183,6 @@ No "TBD", "TODO", "fill in", "similar to Task N", or stepless code references fo
 - `pi.widgets` namespace on extension-host — widgets use direct class imports per "intentionally NOT exposed" decision
 
 **Android notes:**
-- Worktree Gradle build follows symlink `src-tauri/gen → <main-repo>/src-tauri/gen`; `rust { rootDirRel = "../../../" }` resolves to main repo root, so Cargo compiles main repo source and embeds main repo `dist/`. Fix: copy worktree Phase 7 `dist/` to main repo `dist/` before rebuilding APK.
 - SC1 timing: sidebar may be CSS-hidden on emulator portrait; use `element.textContent` not `document.body.innerText` (which excludes hidden nodes) to verify widget content.
 - SC3 CSP filter: exclude `__TAURI_CHANNEL__` and `ipc.localhost` lines from CSP error assertions; Tauri's internal channel IPC triggers pre-existing CSP reports unrelated to A2UI.
+- Worktree Android setup: `src-tauri/gen/` is gitignored. After `tauri android init`, the wry/tauri Kotlin codegen files (`generated/TauriActivity.kt` etc.) must be pre-populated by running a Cargo cross-compile with `WRY_ANDROID_KOTLIN_FILES_OUT_DIR` set, before calling `npm run test:android:build`. See AGENTS.md for the full sequence. **Never symlink a worktree's `src-tauri/gen` to the main repo** — `rootDirRel = "../../../"` follows symlinks and Cargo would embed the main repo's `dist/` instead of the worktree's.
