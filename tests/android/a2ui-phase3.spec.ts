@@ -307,17 +307,17 @@ const CLICK_SUBMIT_BUTTON = `
 `.trim();
 
 /**
- * Wait for input[type="text"] to disappear (form surface deleted).
+ * Wait for the soft-delete shield to appear (surface is soft-deleted, not removed).
  */
-const WAIT_FOR_TEXT_INPUT_GONE = `
+const WAIT_FOR_SURFACE_DELETED_SHIELD = `
 (async () => {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
-    const el = document.querySelector('input[type="text"]');
-    if (!el) return 'gone';
+    const el = document.querySelector('.surface-deleted-shield');
+    if (el) return 'found';
     await new Promise(r => setTimeout(r, 200));
   }
-  throw new Error('input[type="text"] still present after 10s — surface was not deleted');
+  throw new Error('.surface-deleted-shield not found after 10s — surface was not soft-deleted');
 })()
 `.trim();
 
@@ -459,13 +459,13 @@ describe("a2ui Phase 3 form surface (Android)", () => {
       )) as string;
       expect(clickResult).toBe("clicked");
 
-      // Wait for the text input to disappear — confirms the surface was unmounted.
-      const inputGone = (await evaluateInTarget(
+      // Wait for the soft-delete shield — confirms the surface was soft-deleted (non-interactive).
+      const shieldFound = (await evaluateInTarget(
         cdpPort,
         "page",
-        WAIT_FOR_TEXT_INPUT_GONE,
+        WAIT_FOR_SURFACE_DELETED_SHIELD,
       )) as string;
-      expect(inputGone, "input[type=\"text\"] should disappear after Submit").toBe("gone");
+      expect(shieldFound, ".surface-deleted-shield should appear after Submit (soft-delete)").toBe("found");
 
       // Confirm deleteSurface op arrived in the surface message log.
       const deleteFound = (await evaluateInTarget(

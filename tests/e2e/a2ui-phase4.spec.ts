@@ -125,8 +125,10 @@ test("SC7 regression (Phase 4): filling name and submitting still works", async 
   await expect(submitBtn).toBeVisible({ timeout: 5_000 });
   await submitBtn.click();
 
-  // The text input should no longer be visible (form unmounted).
-  await expect(page.locator('input[type="text"]').first()).not.toBeVisible({ timeout: 3_000 });
+  // The surface is now soft-deleted — content stays visible but shielded (non-interactive).
+  // Check for the shield overlay instead of the input disappearing.
+  const surface = page.locator(".a2ui-surface-container").first();
+  await expect(surface.locator(".surface-deleted-shield")).toBeVisible({ timeout: 3_000 });
 
   // deleteSurface must appear in the surface message log.
   const ops = await page.evaluate(() => window.__pidroidTest!.getAllSurfaceMessages());

@@ -144,7 +144,9 @@ export function A2uiSurfaceContainer({ surfaceId }: A2uiSurfaceContainerProps) {
   // pointer-events shield so the last state stays visible but non-interactive.
   return (
     <div className="a2ui-surface-container" style={{ position: "relative" }}>
-      <A2uiSurface surface={surface} />
+      <div style={deleted ? { pointerEvents: "none" } : undefined}>
+        <A2uiSurface surface={surface} />
+      </div>
       {deleted && (
         <div
           className="surface-deleted-shield"
