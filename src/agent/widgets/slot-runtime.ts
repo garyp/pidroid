@@ -22,7 +22,16 @@ export function surfaceIdForSlot(slot: SurfaceSlot, key: string): string {
 }
 
 export class SlotRuntime {
-  private readonly entries = new Map<string, { surface: Surface; widget: SlotWidget }>();
+  private readonly entries = new Map<string, {
+    surface: Surface;
+    widget: SlotWidget;
+    slot: SurfaceSlot;
+    key: string;
+    /** Present for non-overlay slots only. Overlay entries use custom() which
+     *  captures a one-shot done() in the factory closure; storing it here would
+     *  allow re-invocation on setTheme(), which must not happen. */
+    factory?: WidgetFactory;
+  }>();
   private currentTheme: Theme = DEFAULT_THEME;
 
   constructor(
@@ -33,6 +42,17 @@ export class SlotRuntime {
 
   setTheme(theme: Theme): void {
     this.currentTheme = theme;
+    // Re-create all active slot widgets with the new theme.
+    // Snapshot entries before iteration because setSlot mutates the map.
+    // Skip overlay entries — overlays are short-lived and their factory
+    // closures already captured the done() callback; re-creation would
+    // invoke a synthetic factory that returns the already-disposed widget.
+    const toRecreate = [...this.entries.values()].filter(
+      (e): e is typeof e & { factory: WidgetFactory } => e.slot !== "overlay" && e.factory !== undefined,
+    );
+    for (const { slot, key, factory } of toRecreate) {
+      this.setSlot(slot, key, factory);
+    }
   }
 
   setSlot(slot: SurfaceSlot, key: string, factory: WidgetFactory | undefined): void {
@@ -47,7 +67,7 @@ export class SlotRuntime {
     const surfaceId = surfaceIdForSlot(slot, key);
     const surface = new Surface(surfaceId, this.emitOp);
     const widget = factory(surface, this.currentTheme);
-    this.entries.set(mapKey, { surface, widget });
+    this.entries.set(mapKey, { surface, widget, factory, slot, key });
     this.emitClaim(slot, key, surfaceId);
   }
 
@@ -68,7 +88,7 @@ export class SlotRuntime {
         resolve(result);
       };
       const widget = factory(surface, this.currentTheme, done);
-      this.entries.set(mapKey, { surface, widget });
+      this.entries.set(mapKey, { surface, widget, slot, key });
       this.emitClaim(slot, key, surfaceId);
     });
   }
@@ -88,11 +108,8 @@ export class SlotRuntime {
   }
 
   reset(): void {
-    for (const [mapKey, { widget }] of this.entries) {
+    for (const { widget, slot, key } of this.entries.values()) {
       widget.dispose?.();
-      const colonIdx = mapKey.indexOf(":");
-      const slot = mapKey.slice(0, colonIdx) as SurfaceSlot;
-      const key = mapKey.slice(colonIdx + 1);
       this.emitRelease(slot, key);
     }
     this.entries.clear();

@@ -1339,6 +1339,7 @@ export function createPiRpcServer(
         return;
 
       case "a2ui_theme_changed":
+        slotRuntime.setTheme({ colorScheme: command.colorScheme });
         surfaceRuntime.setTheme({ colorScheme: command.colorScheme });
         return;
 
