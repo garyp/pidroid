@@ -6,6 +6,7 @@ interface SurfaceState {
   messages: A2uiWireMessage[];
   version: number;
   deleted: boolean;
+  deletedMsg: A2uiWireMessage | undefined;
   listeners: Set<() => void>;
 }
 
@@ -26,7 +27,7 @@ export class SurfaceStore {
         event.message.deleteSurface !== undefined &&
         event.surfaceId.startsWith("surface-")
       ) {
-        state.messages.push(event.message);
+        state.deletedMsg = event.message;
         state.deleted = true;
         state.version += 1;
         for (const l of state.listeners) l();
@@ -46,7 +47,7 @@ export class SurfaceStore {
   private ensure(surfaceId: string): SurfaceState {
     let s = this.surfaces.get(surfaceId);
     if (!s) {
-      s = { messages: [], version: 0, deleted: false, listeners: new Set() };
+      s = { messages: [], version: 0, deleted: false, deletedMsg: undefined, listeners: new Set() };
       this.surfaces.set(surfaceId, s);
     }
     return s;
@@ -76,6 +77,7 @@ export class SurfaceStore {
     const out: A2uiWireMessage[] = [];
     for (const state of this.surfaces.values()) {
       out.push(...state.messages);
+      if (state.deletedMsg !== undefined) out.push(state.deletedMsg);
     }
     return out;
   }

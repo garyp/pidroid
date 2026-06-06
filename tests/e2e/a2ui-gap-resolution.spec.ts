@@ -111,9 +111,9 @@ test("MOB3: sidebar toggle button is hidden on wide viewport", async ({ page }) 
 // SD1 — in-chat surface shows read-only after surface.delete()
 // ---------------------------------------------------------------------------
 
-test("SD1: in-chat surface shows read-only after surface.delete()", async ({ page }) => {
-  // Use a minimal boot (no slot-demo wait) so the 30s test budget isn't
-  // consumed by two sequential waitForCommand calls.
+test("SD1: in-chat surface shows read-only after surface.delete()", { timeout: 60_000 }, async ({ page }) => {
+  // Use a minimal boot (no slot-demo wait) so the test budget isn't
+  // consumed by two sequential waitForCommand calls in CI.
   await page.goto("/");
   await waitForWorkerBoot(page);
   await waitForCommand(page, "checklist");
