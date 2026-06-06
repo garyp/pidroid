@@ -112,8 +112,12 @@ test("MOB3: sidebar toggle button is hidden on wide viewport", async ({ page }) 
 // ---------------------------------------------------------------------------
 
 test("SD1: in-chat surface shows read-only after surface.delete()", async ({ page }) => {
-  // Create a checklist surface — it uses a surface- prefixed surfaceId.
-  await bootAndSend(page, "/checklist apples, bananas");
+  // Use a minimal boot (no slot-demo wait) so the 30s test budget isn't
+  // consumed by two sequential waitForCommand calls.
+  await page.goto("/");
+  await waitForWorkerBoot(page);
+  await waitForCommand(page, "checklist");
+  await sendCommand(page, "/checklist apples, bananas");
   const surface = page.locator(".a2ui-surface-container").first();
   await expect(surface).toBeVisible({ timeout: 5_000 });
 

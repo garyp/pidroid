@@ -83,6 +83,13 @@ html, body, #root {
   }
 }
 
+/* Slot panel inside the drawer must be visible regardless of viewport width. */
+.sidebar-drawer .slot-panel.slot-sidebar {
+  display: block;
+  width: auto;
+  border-left: none;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;

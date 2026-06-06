@@ -26,6 +26,7 @@ export class SurfaceStore {
         event.message.deleteSurface !== undefined &&
         event.surfaceId.startsWith("surface-")
       ) {
+        state.messages.push(event.message);
         state.deleted = true;
         state.version += 1;
         for (const l of state.listeners) l();
