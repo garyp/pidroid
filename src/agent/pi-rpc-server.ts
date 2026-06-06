@@ -965,6 +965,18 @@ export function createPiRpcServer(
         }
         const contentBase64 = toBase64(bytes);
 
+        // Prefer the native share sheet (Android ACTION_SEND).  On non-Android
+        // platforms invoke rejects with "share_text not available on this platform";
+        // we catch that and fall through to the fs_copy_in path below.
+        const text = new TextDecoder().decode(bytes);
+        try {
+          await invoke("share_text", { text });
+          try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
+          return ackResult("shared");
+        } catch {
+          // Not Android, or size limit exceeded — fall through to fs_copy_in.
+        }
+
         // Determine the host-relative destination under app_data_dir/exports/.
         const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;
 
