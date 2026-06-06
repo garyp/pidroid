@@ -31,10 +31,9 @@ function buildPi() {
       },
     ),
     sendMessage,
-    // history() is the only pi.ui accessor sample-checklist calls at runtime;
-    // reconstructItems and ChecklistWidget are imported directly by the TS module.
     ui: {
       history: vi.fn(() => [] as unknown[]),
+      registerCompactableType: vi.fn(),
     },
   };
 
