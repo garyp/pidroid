@@ -28,7 +28,8 @@
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
-test("checklist toggle state survives a session reload", { timeout: 60_000 }, async ({ page }) => {
+test("checklist toggle state survives a session reload", async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto("/");
   await waitForWorkerBoot(page);
 
