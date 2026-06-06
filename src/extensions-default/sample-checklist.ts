@@ -34,11 +34,16 @@ interface PiDroidChecklistExt {
   }): void;
   ui: {
     history: () => unknown[];
+    registerCompactableType<T>(customType: string, keyFn: (details: T) => string): void;
   };
 }
 
 export function sampleChecklistFactory(pi: ExtensionAPI): void {
   const piX = pi as unknown as PiDroidChecklistExt;
+
+  // Register checklist as a compactable type so boot-time compaction removes
+  // superseded display:false snapshots, keeping only the latest per listId.
+  piX.ui.registerCompactableType<ChecklistMessageDetails>("checklist", (d) => d.listId ?? "");
 
   // Track the most recently created checklist surface so the
   // /delete-checklist-surface command can call surface.delete() on it.
