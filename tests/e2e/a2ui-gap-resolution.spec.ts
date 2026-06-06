@@ -116,9 +116,8 @@ test("SD1: in-chat surface shows read-only after surface.delete()", async ({ pag
   await page.goto("/");
   await waitForWorkerBoot(page);
 
-  // Wait for the checklist command via the test-seam RPC API rather than the
-  // slash dropdown. Avoids editor.fill("/") interactions that can block fill()
-  // when the test runs late in a CI suite.
+  // Wait for checklist command registration via test-seam RPC poll — avoids
+  // editor.fill("/") slash-dropdown interaction that can block in CI.
   await page.waitForFunction(
     async () => {
       const cmds = await window.__pidroidTest
@@ -141,15 +140,18 @@ test("SD1: in-chat surface shows read-only after surface.delete()", async ({ pag
   // Before delete: shield must NOT be present.
   await expect(surface.locator(".surface-deleted-shield")).not.toBeVisible();
 
-  // Trigger surface.delete() via the test-helper command registered by
-  // the sample-checklist extension.
-  await editor.fill("/delete-checklist-surface");
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Enter");
+  // Trigger surface.delete() via the test-seam sendPrompt rather than the
+  // editor: the editor is disabled while the checklist agent turn is running,
+  // but sendPrompt acks immediately and queues the command for execution once
+  // the current turn completes — no need to wait for the editor to re-enable.
+  await page.evaluate(async () => {
+    await window.__pidroidTest!.sendPrompt("/delete-checklist-surface");
+  });
 
   // After delete: shield must be visible (pointer-events: none overlay).
+  // Allow up to 30 s for the checklist turn + delete turn to complete.
   const overlay = surface.locator(".surface-deleted-shield");
-  await expect(overlay).toBeVisible({ timeout: 3_000 });
+  await expect(overlay).toBeVisible({ timeout: 30_000 });
 
   // The surface content (checklist items) must still be visible.
   await expect(surface.locator("text=apples")).toBeVisible();
