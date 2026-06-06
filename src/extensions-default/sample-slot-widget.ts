@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { Surface } from "../agent/widgets/surface";
-import type { WidgetFactory, OverlayFactory, SlotWidget, Theme } from "../agent/widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory, SlotWidget } from "../agent/widgets/slot-runtime";
 import { Column, Text, Button } from "../agent/widgets/tree";
 import { CardWidget } from "../agent/widgets/card-widget";
 
@@ -60,15 +60,13 @@ function makeCounterFactory(label: string): WidgetFactory {
   };
 }
 
-/** Sidebar factory: shows a theme-aware counter. Demonstrates that factories
- *  receive the real app colorScheme as of the moment they are called. */
 function makeSidebarFactory(): WidgetFactory {
-  return (surface: Surface, theme: Theme): SlotWidget => {
+  return (surface: Surface): SlotWidget => {
     let count = 0;
     const buildTree = () =>
       Column({
         children: [
-          Text(`Sidebar (${theme.colorScheme})`, { variant: "h4" }),
+          Text("Sidebar", { variant: "h4" }),
           Text(`Count: ${count}`),
           Button({ child: Text("Increment"), action: { event: { name: "inc" } } }),
         ],
@@ -141,7 +139,7 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
     description: "Demo overlay: shows a modal with Confirm / Cancel buttons",
     handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
-        (surface: Surface, _theme, done): SlotWidget => {
+        (surface: Surface, done): SlotWidget => {
           surface.create(
             Column({
               children: [
@@ -169,7 +167,7 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
     description: "Demo overlay with custom width (600px) via OverlayOptions",
     handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
-        (surface: Surface, _theme, done): SlotWidget => {
+        (surface: Surface, done): SlotWidget => {
           surface.create(
             Column({
               children: [
@@ -197,7 +195,7 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
     description: "Demo overlay using default OverlayOptions dimensions",
     handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
-        (surface: Surface, _theme, done): SlotWidget => {
+        (surface: Surface, done): SlotWidget => {
           surface.create(
             Column({
               children: [

@@ -1,8 +1,6 @@
 /**
- * E2E: A2UI Phase 7 — Theme propagation, sidebar slot, CardWidget.
+ * E2E: A2UI Phase 7 — Sidebar slot, CardWidget.
  *
- *   SC1 — default theme "dark" → factory receives colorScheme "dark"
- *   SC1b — switch to "light" in Settings → new factory call receives "light"
  *   SC2 — /slot-demo sidebar → sidebar panel visible on wide viewport (≥ 1024px)
  *   SC2b — narrow viewport (375px) → sidebar panel hidden via CSS
  *   SC3 — /slot-demo card → CardWidget title + body in .slot-above-chat
@@ -40,49 +38,6 @@ async function boot(page: Page): Promise<void> {
   await waitForWorkerBoot(page);
   await waitForCommand(page, "slot-demo");
 }
-
-// ---------------------------------------------------------------------------
-// SC1 — Default theme "dark" → sidebar factory receives colorScheme "dark"
-// ---------------------------------------------------------------------------
-
-test("SC1 (Phase 7): default theme is dark — sidebar factory receives colorScheme dark", async ({
-  page,
-}) => {
-  await boot(page);
-  await sendCommand(page, "/slot-demo sidebar");
-
-  const panel = page.locator(".slot-panel.slot-sidebar");
-  await expect(panel).toBeVisible({ timeout: 8_000 });
-  await expect(panel).toContainText("Sidebar (dark)", { timeout: 5_000 });
-});
-
-// ---------------------------------------------------------------------------
-// SC1b — Switching to "light" delivers updated colorScheme to next factory
-// ---------------------------------------------------------------------------
-
-test("SC1b (Phase 7): switching to light theme — sidebar factory receives colorScheme light", async ({
-  page,
-}) => {
-  await boot(page);
-
-  // Switch to light theme in Settings
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const themePicker = page.locator("#settings-theme");
-  await expect(themePicker).toBeVisible({ timeout: 5_000 });
-  await themePicker.selectOption("light");
-
-  // Navigate back to Chat — ChatView re-mounts and async-reloads commands.
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
-  // Wait for commands to reload before sending; without this, sendCommand races
-  // against the async fetchCommands() call and gets "Unknown command: /slot-demo".
-  await waitForCommand(page, "slot-demo");
-
-  // Mount a fresh sidebar widget — factory call should see colorScheme "light"
-  await sendCommand(page, "/slot-demo sidebar");
-  const panel = page.locator(".slot-panel.slot-sidebar");
-  await expect(panel).toBeVisible({ timeout: 8_000 });
-  await expect(panel).toContainText("Sidebar (light)", { timeout: 5_000 });
-});
 
 // ---------------------------------------------------------------------------
 // SC2 — Sidebar slot renders on wide viewport (≥ 1024px)

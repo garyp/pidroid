@@ -1,8 +1,6 @@
 /**
- * Android emulator tests for Phase 7: theme propagation, sidebar slot, CardWidget.
+ * Android emulator tests for Phase 7: sidebar slot, CardWidget.
  *
- *   SC1  — sidebar factory receives colorScheme in its Theme argument; text
- *          rendered inside the slot surface reflects it.
  *   SC2  — sidebar slot renders visibly on a 1024-px-wide (landscape) viewport.
  *   SC3  — CardWidget renders its title and body inside an above-chat slot on the
  *          real Android WebView (verifies CSP-safe rendering under WebView 148).
@@ -234,8 +232,7 @@ describe("a2ui Phase 7 — theming, sidebar slot, CardWidget (Android)", () => {
   });
 
   // ── Test 1 ──────────────────────────────────────────────────────────────
-  // Boot and wait for extensions to load. The worker boot marker confirms
-  // SlotRuntime is initialised with DEFAULT_THEME = { colorScheme: "dark" }.
+  // Boot and wait for extensions to load.
   it(
     "app boots and worker starts without uncaught errors",
     async () => {
@@ -255,23 +252,12 @@ describe("a2ui Phase 7 — theming, sidebar slot, CardWidget (Android)", () => {
     120_000,
   );
 
-  // ── Test 2 (SC1) ─────────────────────────────────────────────────────────
-  // Sidebar factory renders the colorScheme token in visible surface text.
-  //
-  // makeSidebarFactory() builds Text(`Sidebar (${theme.colorScheme})`) as the
-  // first child. Because DEFAULT_THEME is { colorScheme: "dark" } and no
-  // a2ui_theme_changed command has been sent yet, the factory receives "dark".
-  // The rendered slot panel must contain "Sidebar (dark)".
-  //
-  // Exercises:
-  //   - a2ui_theme_changed default path (no command needed; SlotRuntime.currentTheme
-  //     is DEFAULT_THEME from construction)
-  //   - "sidebar" position routing in pi-rpc-server.ts → SlotRuntime.setSlot(…, "sidebar")
-  //   - slot_surface_claim event for slot="sidebar" crossing the Wry MessagePort
-  //   - SlotPanel(slot="sidebar") in ChatView.tsx mounting inside .chat-body
-  //   - Theme object reaching the factory on Android WebView 148 (structured-clone safe)
+  // ── Test 2 (SC2 setup) ───────────────────────────────────────────────────
+  // Populate the sidebar slot so Test 3 can verify its visibility.
+  // Exercises: "sidebar" position routing → SlotRuntime.setSlot("sidebar")
+  //   + slot_surface_claim event crossing the Wry MessagePort.
   it(
-    "SC1: sidebar factory receives colorScheme 'dark' (default theme) on Android",
+    "SC2 setup: sidebar slot populates on Android",
     async () => {
       await evaluateInTarget(
         cdpPort,
@@ -285,34 +271,6 @@ describe("a2ui Phase 7 — theming, sidebar slot, CardWidget (Android)", () => {
         WAIT_FOR_SELECTOR(".slot-panel.slot-sidebar", 25_000),
       )) as string;
       expect(slotFound, ".slot-panel.slot-sidebar should appear in the DOM").toBe("found");
-
-      // The sidebar factory renders Text(`Sidebar (${theme.colorScheme})`).
-      // The panel may be display:none on narrow viewports; use textContent (not
-      // innerText) so the check works regardless of CSS visibility.
-      const textFound = (await evaluateInTarget(
-        cdpPort,
-        "page",
-        `(async () => {
-          const deadline = Date.now() + 15000;
-          while (Date.now() < deadline) {
-            const el = document.querySelector('.slot-panel.slot-sidebar');
-            if (el && el.textContent?.includes('Sidebar (dark)')) return 'found';
-            await new Promise(r => setTimeout(r, 200));
-          }
-          const el = document.querySelector('.slot-panel.slot-sidebar');
-          throw new Error('Sidebar (dark) not in sidebar textContent after 15000ms. textContent: ' + (el?.textContent?.slice(0, 200) ?? 'null'));
-        })()`,
-      )) as string;
-      expect(textFound, '"Sidebar (dark)" should be in the sidebar slot textContent').toBe(
-        "found",
-      );
-
-      const log = await dumpLogcat();
-      const claimLines = log
-        .split("\n")
-        .filter((l) => l.includes("slot_surface_claim") || l.includes("SlotRuntime"))
-        .join("\n");
-      console.log("[a2ui-phase7] sidebar slot_surface_claim logcat lines:", claimLines || "(none)");
     },
     60_000,
   );

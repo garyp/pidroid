@@ -18,7 +18,7 @@ export type { ChecklistItem } from "./checklist/reconstruct";
 // ─── Core types ──────────────────────────────────────────────────────────────
 export type { Widget, CustomMessageLite, MessageRendererFactory } from "./widget";
 export { Surface } from "./surface";
-export type { Theme, SlotWidget, WidgetFactory, OverlayFactory, OverlayOptions } from "./slot-runtime";
+export type { SlotWidget, WidgetFactory, OverlayFactory, OverlayOptions } from "./slot-runtime";
 
 // ─── Tree / component builders ───────────────────────────────────────────────
 export {

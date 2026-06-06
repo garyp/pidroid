@@ -1,22 +1,14 @@
 import { Surface, type EmitSink } from "./surface";
 import { surfaceIdForEntry, type A2uiActionMessage, type A2uiErrorMessage } from "../../ui/a2ui/protocol";
 import type { CustomMessageLite, MessageRendererFactory, Widget } from "./widget";
-import type { Theme } from "./slot-runtime";
-
-const DEFAULT_THEME: Theme = { colorScheme: "dark" as const };
 
 export class SurfaceRuntime {
   private readonly factories = new Map<string, MessageRendererFactory>();
   private readonly widgets = new Map<string, Widget>();
   private readonly surfaces = new Map<string, Surface>();
   private readonly customTypes = new Map<string, string>();
-  private currentTheme: Theme = DEFAULT_THEME;
 
   constructor(private readonly emit: EmitSink) {}
-
-  setTheme(theme: Theme): void {
-    this.currentTheme = theme;
-  }
 
   registerRenderer(customType: string, factory: MessageRendererFactory): void {
     if (this.factories.has(customType)) {
@@ -40,7 +32,7 @@ export class SurfaceRuntime {
     if (this.widgets.has(surfaceId)) return;
 
     const surface = new Surface(surfaceId, this.emit);
-    const widget = factory(message, surface, this.currentTheme);
+    const widget = factory(message, surface);
     this.surfaces.set(surfaceId, surface);
     this.widgets.set(surfaceId, widget);
     this.customTypes.set(surfaceId, message.customType);

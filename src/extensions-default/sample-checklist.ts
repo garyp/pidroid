@@ -7,7 +7,6 @@ import type {
   Surface,
   CustomMessageLite,
   ChecklistItem,
-  Theme,
 } from "@pidroid/widgets";
 
 interface ChecklistMessageDetails {
@@ -21,7 +20,7 @@ interface ChecklistMessageDetails {
 interface PiDroidChecklistExt {
   registerMessageRenderer(
     customType: string,
-    factory: (message: CustomMessageLite, surface: Surface, theme: Theme) => ChecklistWidget,
+    factory: (message: CustomMessageLite, surface: Surface) => ChecklistWidget,
   ): void;
   registerCommand(
     name: string,
@@ -48,7 +47,7 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
   // Register a renderer that builds a live ChecklistWidget for every
   // display:true "checklist" message.  reconstructItems prefers the most
   // recent display:false snapshot so that toggles survive a worker restart.
-  piX.registerMessageRenderer("checklist", (message, surface, _theme) => {
+  piX.registerMessageRenderer("checklist", (message, surface) => {
     lastChecklistSurface = surface;
     const details = (message.details as ChecklistMessageDetails | null) ?? {};
     const listId = details.listId ?? "";
