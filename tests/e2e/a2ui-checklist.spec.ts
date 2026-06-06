@@ -31,7 +31,7 @@ test("checklist surface renders checkboxes and toggles via the live channel", as
   const editor = page.getByPlaceholder(/Type a message/);
   await editor.fill("/");
   await expect(
-    page.locator(".slash-dropdown-name").filter({ hasText: "checklist" }),
+    page.locator(".slash-dropdown-name").filter({ hasText: /^\/checklist$/ }),
   ).toBeVisible({ timeout: 8_000 });
   await editor.fill("");
 

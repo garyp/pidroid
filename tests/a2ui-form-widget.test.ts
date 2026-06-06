@@ -18,7 +18,7 @@ describe("FormWidget", () => {
     expect(cs?.createSurface?.sendDataModel).toBe(true);
   });
 
-  it("render() component tree includes CheckBox, TextField, ChoicePicker, Slider, Button", () => {
+  it("render() component tree includes CheckBox, TextField, ChoicePicker, DateTimeInput, Slider, Button", () => {
     const { surface, ops } = makeSurface();
     const w = new FormWidget({ title: "Test" });
     w.render(surface);
@@ -27,11 +27,12 @@ describe("FormWidget", () => {
     expect(types).toContain("CheckBox");
     expect(types).toContain("TextField");
     expect(types).toContain("ChoicePicker");
+    expect(types).toContain("DateTimeInput");
     expect(types).toContain("Slider");
     expect(types).toContain("Button");
   });
 
-  it("render() seeds data model with /name, /active, /priority, /weight", () => {
+  it("render() seeds data model with /name, /active, /priority, /date, /weight", () => {
     const { surface, ops } = makeSurface();
     const w = new FormWidget({ title: "T" });
     w.render(surface);
@@ -41,6 +42,7 @@ describe("FormWidget", () => {
     expect(paths).toContain("/name");
     expect(paths).toContain("/active");
     expect(paths).toContain("/priority");
+    expect(paths).toContain("/date");
     expect(paths).toContain("/weight");
   });
 
@@ -95,6 +97,7 @@ describe("FormWidget", () => {
     expect(submitted?.["/name"]).toBe("Bob");
     expect(submitted?.["/active"]).toBe(false);
     expect(submitted?.["/priority"]).toEqual(["low"]);
+    expect(submitted?.["/date"]).toBe("");
     expect(submitted?.["/weight"]).toBe(50);
     const deleted = ops.some((m) => m.deleteSurface !== undefined);
     expect(deleted).toBe(true);

@@ -4,6 +4,7 @@ import { Text, Row, Column, Button, List, bind, Card, Image, Icon, Divider, Prog
 
 export interface ExtensionHostDeps {
   getHistory: () => unknown[];
+  registerCompactableType: (customType: string, keyFn: (details: unknown) => string) => void;
 }
 
 const messageRenderers = new Map<string, MessageRendererFactory>();
@@ -11,7 +12,7 @@ const messageRenderers = new Map<string, MessageRendererFactory>();
 export function wrapPiForExtension(
   extensionName: string,
   raw: ExtensionAPI,
-  deps: ExtensionHostDeps = { getHistory: () => [] },
+  deps: ExtensionHostDeps = { getHistory: () => [], registerCompactableType: () => {} },
 ): ExtensionAPI {
   const wrapped = Object.create(Object.getPrototypeOf(raw)) as Record<string, unknown>;
   for (const key in raw) {
@@ -75,6 +76,8 @@ export function wrapPiForExtension(
     startsWith,
     endsWith,
     history: () => deps.getHistory(),
+    registerCompactableType: <T>(customType: string, keyFn: (details: T) => string) =>
+      deps.registerCompactableType(customType, keyFn as (details: unknown) => string),
   };
 
   return wrapped as unknown as ExtensionAPI;

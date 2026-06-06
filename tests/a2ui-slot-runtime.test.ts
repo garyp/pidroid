@@ -61,7 +61,7 @@ describe("SlotRuntime.custom", () => {
   it("resolves Promise when done() is called with the result", async () => {
     const { rt, emitClaim, emitRelease } = makeRuntime();
     let capturedDone: ((v: string) => void) | undefined;
-    const factory = vi.fn((_surface, _theme, done: (v: string) => void) => {
+    const factory = vi.fn((_surface, done: (v: string) => void) => {
       capturedDone = done;
       return {};
     });

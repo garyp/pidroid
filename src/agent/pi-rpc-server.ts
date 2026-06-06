@@ -14,12 +14,13 @@ import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import { SlotRuntime } from "./widgets/slot-runtime";
-import type { WidgetFactory, OverlayFactory } from "./widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory, OverlayOptions } from "./widgets/slot-runtime";
 import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
+import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ToolPool } from "./tool-pool";
 import type { BashToolEnv } from "./bash-tool-env";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
@@ -109,6 +110,13 @@ export interface PiRpcServerOptions {
    * Required for: list_models, list_provider_api_keys (to enumerate providers).
    */
   modelRegistry?: ModelRegistry;
+  /**
+   * Compaction registrations collected at extension factory init time (before
+   * createPiRpcServer is called). Extensions call pi.ui.registerCompactableType()
+   * during factory execution; those registrations are harvested here so that
+   * boot-time compaction can remove superseded display:false snapshots.
+   */
+  compactionRegistrations?: CompactionRegistration[];
 }
 
 let nextMessageId = 1;
@@ -201,12 +209,14 @@ export function createPiRpcServer(
     sendEvent(port, { type: "surface_op", surfaceId, message });
   }
 
+  const compactionRegistrations: CompactionRegistration[] = [...(options.compactionRegistrations ?? [])];
+
   const surfaceRuntime = new SurfaceRuntime(emitSurfaceOp);
 
   const slotRuntime = new SlotRuntime(
     emitSurfaceOp,
-    (slot: SurfaceSlot, key: string, surfaceId: string) =>
-      sendEvent(port, { type: "slot_surface_claim", slot, key, surfaceId }),
+    (slot: SurfaceSlot, key: string, surfaceId: string, options) =>
+      sendEvent(port, { type: "slot_surface_claim", slot, key, surfaceId, options }),
     (slot: SurfaceSlot, key: string) =>
       sendEvent(port, { type: "slot_surface_release", slot, key }),
   );
@@ -521,7 +531,7 @@ export function createPiRpcServer(
   // Only confirm, notify, select, and the basic setters are wired here; the
   // terminal-only methods (onTerminalInput, getEditorText, etc.) are no-ops since
   // PiDroid has no TUI layer.
-  const piUIContext: ExtensionUIContext = {
+  const piUIContext = {
     confirm: (title: string, message: string) =>
       requestUI<{ confirmed: boolean }>("confirm", { title, message }).then(
         (r) => r.confirmed,
@@ -588,8 +598,22 @@ export function createPiRpcServer(
     setWorkingVisible: () => { /* no-op */ },
     setWorkingIndicator: () => { /* no-op */ },
     setHiddenThinkingLabel: () => { /* no-op */ },
-    custom: (<T>(factory: OverlayFactory<T>) =>
-      slotRuntime.custom(factory)) as unknown as ExtensionUIContext["custom"],
+    custom: ((...args: Parameters<ExtensionUIContext["custom"]>) => {
+      const [factory, upstreamOptions] = args;
+      // Extract overlayOptions from the upstream TUI options shape.
+      // overlayOptions may be a static object or a () => OverlayOptions thunk;
+      // we only support the static form — call it if it's a function.
+      const rawOverlay = upstreamOptions?.overlayOptions;
+      const tuiOverlay = typeof rawOverlay === "function" ? rawOverlay() : rawOverlay;
+      // Map TUI OverlayOptions (SizeValue = number|string) to our CSS-string OverlayOptions.
+      const overlayOptions: OverlayOptions | undefined = tuiOverlay
+        ? {
+            width: tuiOverlay.width !== undefined ? String(tuiOverlay.width) : undefined,
+            maxHeight: tuiOverlay.maxHeight !== undefined ? String(tuiOverlay.maxHeight) : undefined,
+          }
+        : undefined;
+      return slotRuntime.custom(factory as unknown as OverlayFactory<unknown>, overlayOptions);
+    }) as unknown as ExtensionUIContext["custom"],
     onTerminalInput: () => () => { /* no-op */ },
     // Theme methods are TUI-only; return safe defaults for PiDroid.
     get theme() { return {} as never; },
@@ -598,7 +622,13 @@ export function createPiRpcServer(
     setTheme: () => ({ success: false as const, error: "Theme switching not supported in PiDroid" }),
     getToolsExpanded: () => false,
     setToolsExpanded: () => { /* no-op */ },
-  };
+    registerCompactableType<T>(customType: string, keyFn: (details: T) => string): void {
+      compactionRegistrations.push({
+        customType,
+        keyFn: keyFn as (details: unknown) => string,
+      });
+    },
+  } as unknown as ExtensionUIContext;
 
   // Bind the UI context to the initial session's extension runner so that
   // extension commands (e.g. /undo, /share) have a live ctx.ui.
@@ -634,7 +664,8 @@ export function createPiRpcServer(
     syncRenderers();
     surfaceRuntime.reset();
     slotRuntime.reset();
-    const entries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    const rawEntries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
+    const entries = compactHistory(rawEntries, compactionRegistrations);
     const lite: CustomMessageLite[] = [];
     for (const entry of entries) {
       const e = entry as { type?: string };
@@ -1319,10 +1350,6 @@ export function createPiRpcServer(
         }
         return;
       }
-
-      case "a2ui_theme_changed":
-        slotRuntime.setTheme({ colorScheme: command.colorScheme });
-        return;
 
       case "surface_error":
         surfaceRuntime.dispatchError(command.error);

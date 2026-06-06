@@ -14,4 +14,7 @@ export interface Widget {
   onAction(action: A2uiActionMessage): void;
 }
 
-export type MessageRendererFactory = (message: CustomMessageLite, surface: Surface) => Widget;
+export type MessageRendererFactory = (
+  message: CustomMessageLite,
+  surface: Surface,
+) => Widget;

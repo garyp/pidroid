@@ -25,15 +25,16 @@ export class Surface {
   create(
     rootBuilder: TreeNode,
     initialData: Record<string, unknown>,
-    options?: { autoCommit?: boolean },
+    options?: { autoCommit?: boolean; sendDataModel?: boolean },
   ): void {
     this.components = flatten(rootBuilder);
     this.data = { ...initialData };
+    const wantsDataModel = options?.autoCommit === true || options?.sendDataModel === true;
     this.emit(
       createSurfaceMsg(
         this.surfaceId,
         PIDROID_CATALOG_ID,
-        options?.autoCommit ? { sendDataModel: true } : undefined,
+        wantsDataModel ? { sendDataModel: true } : undefined,
       ),
     );
     this.emit(updateComponentsMsg(this.surfaceId, this.components));

@@ -148,11 +148,6 @@ export type PiRpcCommand =
       /** A2UI error from the renderer (EXPRESSION_ERROR or VALIDATION_FAILED). Fire-and-forget; no response. */
       error: A2uiErrorMessage;
     }
-  | {
-      id: string;
-      type: "a2ui_theme_changed";
-      colorScheme: "dark" | "light";
-    }
 ;
 
 /**
@@ -334,7 +329,7 @@ export type PiRpcEvent =
   // A2UI slot surface lifecycle events (Phase 6)
   // Emitted when the worker creates a new surface for a slot.
   // The main thread should start rendering this surface at the slot position.
-  | { type: "slot_surface_claim"; slot: SurfaceSlot; key: string; surfaceId: string }
+  | { type: "slot_surface_claim"; slot: SurfaceSlot; key: string; surfaceId: string; options?: import("../agent/widgets/slot-runtime").OverlayOptions }
   // Emitted when the worker destroys a slot surface.
   // The main thread should stop rendering the surface at this slot.
   | { type: "slot_surface_release"; slot: SurfaceSlot; key: string };

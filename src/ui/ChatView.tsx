@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import { PiRpcClient } from "../pi-rpc/client";
 import type { FooterEntry, ImageContentWire, PiRpcEvent, WireSessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
@@ -12,6 +12,7 @@ import { Footer } from "./Footer";
 import { WorkingIndicator } from "./WorkingIndicator";
 import { WidgetSlot, type Widget } from "./WidgetSlot";
 import { SlotPanel } from "./renderers/SlotPanel";
+import { slotSurfaceStore } from "./a2ui/slot-surface-store";
 
 // ---------------------------------------------------------------------------
 // History reconstruction
@@ -160,6 +161,15 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   // TODO: wire model from a Pi RPC event when the server emits one (no model_changed event yet).
   const model: string | undefined = undefined;
 
+  // ── Sidebar mobile accessibility ─────────────────────────────────────────
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const sidebarSurfaces = useSyncExternalStore(
+    (listener) => slotSurfaceStore.subscribe(listener),
+    () => slotSurfaceStore.getSurfacesForSlot("sidebar"),
+  );
+  const hasSidebar = sidebarSurfaces.length > 0;
+
   // Footer state — session stats are polled after each agent turn and on mount.
   const [sessionStats, setSessionStats] = useState<WireSessionStats | undefined>(undefined);
   // Track whether a stats fetch is already in flight to avoid stacking requests.
@@ -255,6 +265,11 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   useEffect(() => {
     void fetchCommands();
   }, [fetchCommands]);
+
+  // Close the sidebar drawer when all sidebar surfaces are removed.
+  useEffect(() => {
+    if (!hasSidebar) setSidebarOpen(false);
+  }, [hasSidebar]);
 
   // Fetch session stats on mount and poll every 2 s.
   useEffect(() => {
@@ -563,6 +578,19 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       />
       <SlotPanel slot="header" />
 
+      {/* Sidebar toggle — visible only on narrow viewports when sidebar has content */}
+      {hasSidebar && (
+        <button
+          className="sidebar-toggle"
+          data-testid="sidebar-toggle"
+          onClick={() => setSidebarOpen((v) => !v)}
+          aria-label="Toggle sidebar"
+          aria-expanded={sidebarOpen}
+        >
+          ☰
+        </button>
+      )}
+
       {/* Compaction banner — non-blocking, hides on compaction_end */}
       {isCompacting && (
         <div className="compaction-banner" style={{ padding: "4px 8px", background: "var(--banner-bg)", color: "var(--banner-fg)", fontSize: "0.8em", borderBottom: "1px solid var(--border)" }}>
@@ -625,6 +653,27 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
 
       <Footer stats={sessionStats} footerEntries={footerEntries} />
       <SlotPanel slot="footer" />
+
+      {/* Sidebar drawer — bottom sheet on narrow viewports */}
+      {hasSidebar && sidebarOpen && (
+        <div
+          className="sidebar-drawer"
+          data-testid="sidebar-drawer"
+          role="complementary"
+          aria-label="Sidebar"
+        >
+          <div className="sidebar-drawer-header">
+            <button
+              className="sidebar-drawer-close"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+            >
+              ✕
+            </button>
+          </div>
+          <SlotPanel slot="sidebar" />
+        </div>
+      )}
     </div>
   );
 }

@@ -1,16 +1,20 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Surface } from "../agent/widgets/surface";
-import type { CustomMessageLite } from "../agent/widgets/widget";
-import { ChecklistWidget } from "../agent/widgets/checklist/widget";
-import { reconstructItems } from "../agent/widgets/checklist/reconstruct";
-import type { ChecklistItem } from "../agent/widgets/checklist/reconstruct";
+import {
+  ChecklistWidget,
+  reconstructItems,
+} from "@pidroid/widgets";
+import type {
+  Surface,
+  CustomMessageLite,
+  ChecklistItem,
+} from "@pidroid/widgets";
 
 interface ChecklistMessageDetails {
   listId?: string;
   items?: ChecklistItem[];
 }
 
-// PiDroid augments ExtensionAPI with registerMessageRenderer (2-arg version)
+// PiDroid augments ExtensionAPI with registerMessageRenderer (3-arg version)
 // and pi.ui toolkit. Cast through unknown to avoid conflicting with the
 // upstream 3-arg MessageRenderer<T> signature (which is TUI-specific).
 interface PiDroidChecklistExt {
@@ -30,16 +34,26 @@ interface PiDroidChecklistExt {
   }): void;
   ui: {
     history: () => unknown[];
+    registerCompactableType<T>(customType: string, keyFn: (details: T) => string): void;
   };
 }
 
 export function sampleChecklistFactory(pi: ExtensionAPI): void {
   const piX = pi as unknown as PiDroidChecklistExt;
 
+  // Register checklist as a compactable type so boot-time compaction removes
+  // superseded display:false snapshots, keeping only the latest per listId.
+  piX.ui.registerCompactableType<ChecklistMessageDetails>("checklist", (d) => d.listId ?? "");
+
+  // Track the most recently created checklist surface so the
+  // /delete-checklist-surface command can call surface.delete() on it.
+  let lastChecklistSurface: Surface | undefined;
+
   // Register a renderer that builds a live ChecklistWidget for every
   // display:true "checklist" message.  reconstructItems prefers the most
   // recent display:false snapshot so that toggles survive a worker restart.
-  piX.registerMessageRenderer("checklist", (message, _surface) => {
+  piX.registerMessageRenderer("checklist", (message, surface) => {
+    lastChecklistSurface = surface;
     const details = (message.details as ChecklistMessageDetails | null) ?? {};
     const listId = details.listId ?? "";
     let items = reconstructItems(piX.ui.history(), listId);
@@ -79,6 +93,15 @@ export function sampleChecklistFactory(pi: ExtensionAPI): void {
         display: true,
         details: { listId, items },
       });
+    },
+  });
+
+  piX.registerCommand("delete-checklist-surface", {
+    description: "Delete the most recently created checklist surface (test helper)",
+    handler: async () => {
+      if (lastChecklistSurface) {
+        lastChecklistSurface.delete();
+      }
     },
   });
 }

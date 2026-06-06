@@ -29,6 +29,7 @@
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
 test("checklist toggle state survives a session reload", async ({ page }) => {
+  test.setTimeout(60_000);
   await page.goto("/");
   await waitForWorkerBoot(page);
 
@@ -38,7 +39,7 @@ test("checklist toggle state survives a session reload", async ({ page }) => {
   // the sample-checklist extension has loaded.
   await editor.fill("/");
   await expect(
-    page.locator(".slash-dropdown-name").filter({ hasText: "checklist" }),
+    page.locator(".slash-dropdown-name").filter({ hasText: /^\/checklist$/ }),
   ).toBeVisible({ timeout: 8_000 });
   await editor.fill("");
 

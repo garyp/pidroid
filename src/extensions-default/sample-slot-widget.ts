@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { Surface } from "../agent/widgets/surface";
-import type { WidgetFactory, OverlayFactory, SlotWidget, Theme } from "../agent/widgets/slot-runtime";
+import type { WidgetFactory, OverlayFactory, SlotWidget } from "../agent/widgets/slot-runtime";
 import { Column, Text, Button } from "../agent/widgets/tree";
 import { CardWidget } from "../agent/widgets/card-widget";
 
@@ -21,7 +21,13 @@ interface PiDroidSlotCtx {
     ): void;
     setHeader(factory: WidgetFactory | undefined): void;
     setFooter(factory: WidgetFactory | undefined): void;
-    custom<T>(factory: OverlayFactory<T>, options: { overlay: true }): Promise<T>;
+    custom<T>(
+      factory: OverlayFactory<T>,
+      options?: {
+        overlay?: boolean;
+        overlayOptions?: { width?: string | number; maxHeight?: string | number };
+      },
+    ): Promise<T>;
   };
 }
 
@@ -54,15 +60,13 @@ function makeCounterFactory(label: string): WidgetFactory {
   };
 }
 
-/** Sidebar factory: shows a theme-aware counter. Demonstrates that factories
- *  receive the real app colorScheme as of the moment they are called. */
 function makeSidebarFactory(): WidgetFactory {
-  return (surface: Surface, theme: Theme): SlotWidget => {
+  return (surface: Surface): SlotWidget => {
     let count = 0;
     const buildTree = () =>
       Column({
         children: [
-          Text(`Sidebar (${theme.colorScheme})`, { variant: "h4" }),
+          Text("Sidebar", { variant: "h4" }),
           Text(`Count: ${count}`),
           Button({ child: Text("Increment"), action: { event: { name: "inc" } } }),
         ],
@@ -124,11 +128,18 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
     },
   });
 
+  piX.registerCommand("set-sidebar", {
+    description: "Demo sidebar slot widget (narrow viewport toggle)",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      ctx.ui.setWidget("sidebar-main", makeCounterFactory("Sidebar"), { position: "sidebar" });
+    },
+  });
+
   piX.registerCommand("overlay-demo", {
     description: "Demo overlay: shows a modal with Confirm / Cancel buttons",
     handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
-        (surface: Surface, _theme, done): SlotWidget => {
+        (surface: Surface, done): SlotWidget => {
           surface.create(
             Column({
               children: [
@@ -149,6 +160,61 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
         { overlay: true },
       );
       console.log(`[overlay-demo] result: ${result}`);
+    },
+  });
+
+  piX.registerCommand("overlay-wide", {
+    description: "Demo overlay with custom width (600px) via OverlayOptions",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      const result = await ctx.ui.custom<"confirmed" | "cancelled">(
+        (surface: Surface, done): SlotWidget => {
+          surface.create(
+            Column({
+              children: [
+                Text("Wide overlay (600px)"),
+                Button({ child: Text("Confirm"), action: { event: { name: "confirm" } } }),
+                Button({ child: Text("Cancel"), action: { event: { name: "cancel" } } }),
+              ],
+            }),
+            {},
+          );
+          return {
+            onAction(action: A2uiActionMessage) {
+              if (action.name === "confirm") done("confirmed");
+              else if (action.name === "cancel") done("cancelled");
+            },
+          };
+        },
+        { overlay: true, overlayOptions: { width: "600px" } },
+      );
+      console.log(`[overlay-wide] result: ${result}`);
+    },
+  });
+
+  piX.registerCommand("overlay-default", {
+    description: "Demo overlay using default OverlayOptions dimensions",
+    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+      const result = await ctx.ui.custom<"confirmed" | "cancelled">(
+        (surface: Surface, done): SlotWidget => {
+          surface.create(
+            Column({
+              children: [
+                Text("Default overlay"),
+                Button({ child: Text("Confirm"), action: { event: { name: "confirm" } } }),
+                Button({ child: Text("Cancel"), action: { event: { name: "cancel" } } }),
+              ],
+            }),
+            {},
+          );
+          return {
+            onAction(action: A2uiActionMessage) {
+              if (action.name === "confirm") done("confirmed");
+              else if (action.name === "cancel") done("cancelled");
+            },
+          };
+        },
+      );
+      console.log(`[overlay-default] result: ${result}`);
     },
   });
 }

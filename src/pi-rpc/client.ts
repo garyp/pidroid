@@ -454,11 +454,6 @@ export class PiRpcClient {
     this.postCommand({ id, type: "surface_error", error } as PiRpcCommand);
   }
 
-  sendThemeChanged(colorScheme: "dark" | "light"): void {
-    const id = `cmd-${this.nextId++}`;
-    this.postCommand({ id, type: "a2ui_theme_changed", colorScheme } as PiRpcCommand);
-  }
-
   /**
    * Dispatch a synthetic event to all subscribers.
    * Used only by the E2E test seam to simulate worker-emitted events without
