@@ -84,7 +84,7 @@ describe("extension-host: wrapPiForExtension", () => {
   it("pi.ui exposes tree builders and a history accessor", () => {
     const raw = makeRawPi();
     const history = [{ role: "custom", customType: "checklist" }];
-    const pi = wrapPiForExtension("ext-x", raw as never, { getHistory: () => history });
+    const pi = wrapPiForExtension("ext-x", raw as never, { getHistory: () => history, registerCompactableType: () => {} });
     const ui = (pi as unknown as { ui: Record<string, unknown> }).ui;
     expect(typeof ui["Text"]).toBe("function");
     expect(typeof ui["Row"]).toBe("function");

@@ -110,6 +110,13 @@ export interface PiRpcServerOptions {
    * Required for: list_models, list_provider_api_keys (to enumerate providers).
    */
   modelRegistry?: ModelRegistry;
+  /**
+   * Compaction registrations collected at extension factory init time (before
+   * createPiRpcServer is called). Extensions call pi.ui.registerCompactableType()
+   * during factory execution; those registrations are harvested here so that
+   * boot-time compaction can remove superseded display:false snapshots.
+   */
+  compactionRegistrations?: CompactionRegistration[];
 }
 
 let nextMessageId = 1;
@@ -202,7 +209,7 @@ export function createPiRpcServer(
     sendEvent(port, { type: "surface_op", surfaceId, message });
   }
 
-  const compactionRegistrations: CompactionRegistration[] = [];
+  const compactionRegistrations: CompactionRegistration[] = [...(options.compactionRegistrations ?? [])];
 
   const surfaceRuntime = new SurfaceRuntime(emitSurfaceOp);
 

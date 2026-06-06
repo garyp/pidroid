@@ -77,6 +77,7 @@ import type {
 import { invoke } from "@tauri-apps/api/core";
 import { createPiRpcServer, notifyCredentialPersistFailed } from "./pi-rpc-server";
 import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
+import type { CompactionRegistration } from "./session-compactor";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
@@ -337,7 +338,16 @@ async function init(): Promise<void> {
   // getHistory is updated after the runtime is created (runtime is not available
   // at resource-loader construction time). Extensions call pi.ui.history() lazily
   // (at renderer run time), so the deferred assignment is safe.
-  const extDeps = { getHistory: (): unknown[] => [] };
+  // registerCompactableType is called eagerly at factory init time (before the
+  // runtime exists); registrations are harvested into compactionRegistrations and
+  // forwarded to createPiRpcServer so boot-time compaction can use them.
+  const compactionRegistrations: CompactionRegistration[] = [];
+  const extDeps = {
+    getHistory: (): unknown[] => [],
+    registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
+      compactionRegistrations.push({ customType, keyFn });
+    },
+  };
 
   // Create the resource loader once and prime extension bundles before the
   // runtime is created, so getExtensions() returns real results when
@@ -468,6 +478,7 @@ async function init(): Promise<void> {
     resourceLoader,
     authStorage,
     modelRegistry: sharedModelRegistry,
+    compactionRegistrations,
   });
   const rpcServerMs = t() - t0RpcServer;
 

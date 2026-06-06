@@ -70,7 +70,7 @@ export interface BuiltInExtension {
 export class OPFSResourceLoader implements ResourceLoader {
   constructor(
     private readonly root: string = PATH_RESOURCES_DIR,
-    private readonly extensionDeps: ExtensionHostDeps = { getHistory: () => [] },
+    private readonly extensionDeps: ExtensionHostDeps = { getHistory: () => [], registerCompactableType: () => {} },
     private readonly builtInExtensions: ReadonlyArray<BuiltInExtension> = [],
   ) {}
 
