@@ -113,12 +113,28 @@ test("MOB3: sidebar toggle button is hidden on wide viewport", async ({ page }) 
 
 test("SD1: in-chat surface shows read-only after surface.delete()", async ({ page }) => {
   test.setTimeout(60_000);
-  // Use a minimal boot (no slot-demo wait) so the test budget isn't
-  // consumed by two sequential waitForCommand calls in CI.
   await page.goto("/");
   await waitForWorkerBoot(page);
-  await waitForCommand(page, "checklist");
-  await sendCommand(page, "/checklist apples, bananas");
+
+  // Wait for the checklist command via the test-seam RPC API rather than the
+  // slash dropdown. Avoids editor.fill("/") interactions that can block fill()
+  // when the test runs late in a CI suite.
+  await page.waitForFunction(
+    async () => {
+      const cmds = await window.__pidroidTest
+        ?.getCommands()
+        .catch(() => null);
+      return Array.isArray(cmds) && cmds.some((c) => c.name === "/checklist");
+    },
+    null,
+    { timeout: 20_000 },
+  );
+
+  const editor = page.getByPlaceholder(/Type a message/);
+  await editor.fill("/checklist apples, bananas");
+  await page.keyboard.press("Escape"); // dismiss slash dropdown
+  await page.keyboard.press("Enter");
+
   const surface = page.locator(".a2ui-surface-container").first();
   await expect(surface).toBeVisible({ timeout: 5_000 });
 
@@ -127,7 +143,9 @@ test("SD1: in-chat surface shows read-only after surface.delete()", async ({ pag
 
   // Trigger surface.delete() via the test-helper command registered by
   // the sample-checklist extension.
-  await sendCommand(page, "/delete-checklist-surface");
+  await editor.fill("/delete-checklist-surface");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
 
   // After delete: shield must be visible (pointer-events: none overlay).
   const overlay = surface.locator(".surface-deleted-shield");
