@@ -2,9 +2,15 @@
  * Unit tests for messagesFromHistory() — the pure function that converts
  * raw AgentMessage[] from get_messages into ChatEntry[].
  *
+ * Messages are stored by pi-coding-agent in its internal format:
+ *   - tool calls: type "toolCall" with field "arguments" (not Anthropic API
+ *     "tool_use" / "input")
+ *   - tool results: role "toolResult" with field "toolCallId" (not role "user"
+ *     with type "tool_result" / "tool_use_id")
+ *
  * Covers: user text (string + block), assistant text, thinking blocks,
- * tool_use paired with tool_result, custom messages (display:true/false),
- * unknown roles (ignored), empty input.
+ * toolCall + toolResult, custom messages (display:true/false), unknown roles
+ * (ignored), empty input.
  */
 import { describe, it, expect } from "vitest";
 import { messagesFromHistory } from "../src/ui/ChatView";
@@ -71,16 +77,16 @@ describe("messagesFromHistory", () => {
     });
   });
 
-  it("produces kind:tool_call from tool_use block (pending initially)", () => {
+  it("produces kind:tool_call from toolCall block (pending initially)", () => {
     const entries = messagesFromHistory([
       {
         role: "assistant",
         content: [
           {
-            type: "tool_use",
+            type: "toolCall",
             id: "toolu_1",
             name: "read_file",
-            input: { path: "/foo.txt" },
+            arguments: { path: "/foo.txt" },
           },
         ],
       },
@@ -95,15 +101,18 @@ describe("messagesFromHistory", () => {
     expect((entries[0] as { input: string }).input).toContain("/foo.txt");
   });
 
-  it("fills tool_call output and status:ok from matching tool_result", () => {
+  it("fills tool_call output and status:ok from matching toolResult message", () => {
     const entries = messagesFromHistory([
       {
         role: "assistant",
-        content: [{ type: "tool_use", id: "toolu_1", name: "read_file", input: {} }],
+        content: [{ type: "toolCall", id: "toolu_1", name: "read_file", arguments: {} }],
       },
       {
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "file contents" }],
+        role: "toolResult",
+        toolCallId: "toolu_1",
+        toolName: "read_file",
+        content: "file contents",
+        isError: false,
       },
     ]);
     expect(entries).toHaveLength(1);
@@ -115,33 +124,45 @@ describe("messagesFromHistory", () => {
     });
   });
 
-  it("extracts text from tool_result content block array", () => {
+  it("extracts text from toolResult content block array", () => {
     const entries = messagesFromHistory([
       {
         role: "assistant",
-        content: [{ type: "tool_use", id: "toolu_2", name: "bash", input: { command: "ls" } }],
+        content: [{ type: "toolCall", id: "toolu_2", name: "bash", arguments: { command: "ls" } }],
       },
       {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: "toolu_2",
-            content: [{ type: "text", text: "file.txt\ndir/" }],
-          },
-        ],
+        role: "toolResult",
+        toolCallId: "toolu_2",
+        toolName: "bash",
+        content: [{ type: "text", text: "file.txt\ndir/" }],
+        isError: false,
       },
     ]);
     expect(entries[0]).toMatchObject({ kind: "tool_call", status: "ok", output: "file.txt\ndir/" });
   });
 
-  it("ignores tool_result with unknown tool_use_id (no crash)", () => {
+  it("sets status:error on tool_call when toolResult has isError:true", () => {
+    const entries = messagesFromHistory([
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "toolu_3", name: "bash", arguments: {} }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "toolu_3",
+        toolName: "bash",
+        content: [{ type: "text", text: "command not found" }],
+        isError: true,
+      },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "tool_call", status: "error", output: "command not found" });
+  });
+
+  it("ignores role:toolResult with unknown toolCallId (no crash)", () => {
     expect(() =>
       messagesFromHistory([
-        {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "toolu_unknown", content: "x" }],
-        },
+        { role: "toolResult", toolCallId: "toolu_unknown", content: "x", isError: false },
       ]),
     ).not.toThrow();
   });
@@ -212,44 +233,44 @@ describe("messagesFromHistory", () => {
     expect(entries).toHaveLength(0);
   });
 
-  it("handles a realistic multi-turn sequence: user → assistant text+tool → user with result → custom", () => {
+  it("handles a realistic multi-turn sequence: user → thinking+toolCall → toolResult → assistant reply → custom", () => {
     const raw = [
-      { role: "user", content: "add milk to list" },
+      { role: "user", content: "list files" },
       {
         role: "assistant",
         content: [
-          { type: "text", text: "I'll add that." },
-          { type: "tool_use", id: "t1", name: "todo", input: { action: "add", text: "milk" } },
+          { type: "thinking", thinking: "I'll run ls." },
+          { type: "text", text: "Let me check." },
+          { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } },
         ],
       },
       {
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: "t1", content: "Added todo #1: milk" }],
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "bash",
+        content: [{ type: "text", text: "README.md\nsrc/" }],
+        isError: false,
+      },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Found 2 items." }],
       },
       {
         role: "custom",
         customType: "checklist",
         display: true,
-        details: { items: [{ id: 1, text: "milk", done: false }], title: "Todos" },
+        details: { items: [], title: "Files" },
       },
     ];
 
     const entries = messagesFromHistory(raw);
-    // user(1) + assistant text(1) + tool_call(1, filled by tool_result) + custom(1) = 4
-    expect(entries).toHaveLength(4);
-
-    expect(entries[0]).toMatchObject({ kind: "user", text: "add milk to list" });
-    expect(entries[1]).toMatchObject({ kind: "assistant", text: "I'll add that.", complete: true });
-    expect(entries[2]).toMatchObject({
-      kind: "tool_call",
-      toolName: "todo",
-      status: "ok",
-      output: "Added todo #1: milk",
-    });
-    expect(entries[3]).toMatchObject({
-      kind: "custom",
-      type: "checklist",
-      data: { items: [{ id: 1, text: "milk", done: false }], title: "Todos" },
-    });
+    // user(1) + thinking(1) + assistant text(1) + tool_call filled(1) + assistant reply(1) + custom(1) = 6
+    expect(entries).toHaveLength(6);
+    expect(entries[0]).toMatchObject({ kind: "user" });
+    expect(entries[1]).toMatchObject({ kind: "thinking" });
+    expect(entries[2]).toMatchObject({ kind: "assistant", text: "Let me check." });
+    expect(entries[3]).toMatchObject({ kind: "tool_call", toolName: "bash", status: "ok", output: "README.md\nsrc/" });
+    expect(entries[4]).toMatchObject({ kind: "assistant", text: "Found 2 items." });
+    expect(entries[5]).toMatchObject({ kind: "custom", type: "checklist" });
   });
 });

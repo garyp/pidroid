@@ -55,12 +55,6 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
           if (block["type"] === "text" && typeof block["text"] === "string" && block["text"]) {
             entries.push({ id: `hist-${i}-${blockIdx}`, kind: "user", text: block["text"] });
             blockIdx++;
-          } else if (block["type"] === "tool_result" && typeof block["tool_use_id"] === "string") {
-            const idx = toolEntryByUseId.get(block["tool_use_id"]);
-            const e = idx !== undefined ? entries[idx] : undefined;
-            if (e && e.kind === "tool_call") {
-              entries[idx!] = { ...e, output: extractHistoryText(block["content"]), status: "ok" };
-            }
           }
         }
       }
@@ -85,18 +79,27 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
             collapsed: true,
           });
           blockIdx++;
-        } else if (block["type"] === "tool_use" && typeof block["id"] === "string" && typeof block["name"] === "string") {
+        } else if (block["type"] === "toolCall" && typeof block["id"] === "string" && typeof block["name"] === "string") {
           toolEntryByUseId.set(block["id"], entries.length);
           entries.push({
             id: `hist-${i}-${blockIdx}`,
             kind: "tool_call",
             toolName: block["name"],
-            input: block["input"] ? JSON.stringify(block["input"], null, 2) : "",
+            input: block["arguments"] ? JSON.stringify(block["arguments"], null, 2) : "",
             status: "pending",
             collapsed: true,
           });
           blockIdx++;
         }
+      }
+    } else if (role === "toolResult" && typeof msg["toolCallId"] === "string") {
+      // pi-ai internal format stores tool results as a separate message with
+      // role "toolResult" rather than as a "user" message with tool_result blocks.
+      const idx = toolEntryByUseId.get(msg["toolCallId"] as string);
+      const e = idx !== undefined ? entries[idx] : undefined;
+      if (e && e.kind === "tool_call") {
+        const isError = msg["isError"] === true;
+        entries[idx!] = { ...e, output: extractHistoryText(msg["content"]), status: isError ? "error" : "ok" };
       }
     } else if (role === "custom" && msg["display"] !== false && typeof msg["customType"] === "string") {
       // Use the real entryId if the server annotated the message with one
