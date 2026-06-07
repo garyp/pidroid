@@ -16,6 +16,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 | OAuth flow + provider registry | [`docs/architecture/oauth-flow.md`](docs/architecture/oauth-flow.md) |
 | Security boundary (Rust-side enforcement) | [`docs/architecture/security.md`](docs/architecture/security.md) |
 | Slash commands (pi command → PiDroid mapping) | [`docs/architecture/slash-commands.md`](docs/architecture/slash-commands.md) |
+| Displaying UI (extensions + in-chat; A2UI) — agent-facing | [`docs/agent/ui/index.md`](docs/agent/ui/index.md) |
 | Test infrastructure (3-layer policy, helpers, worker test-seam) | [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastructure.md) |
 | CI/CD workflows | [`docs/dev/ci-cd.md`](docs/dev/ci-cd.md) |
 | User setup: foreground service permission | [`docs/setup/foreground-service.md`](docs/setup/foreground-service.md) |
