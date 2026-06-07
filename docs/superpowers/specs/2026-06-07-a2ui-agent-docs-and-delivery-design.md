@@ -224,10 +224,26 @@ The catalog exposure the research calls for lives entirely in the tool's
 `parameters` schema + `description`/`promptGuidelines` plus the bundled
 [`reference.md`](#documentation-reuse-referencemd-as-the-shared-catalog-doc) the
 model reads on demand — all controllable by the extension, so **no core hook is
-needed**. Add a validate-and-report path in `execute` (return a tool error
-describing the schema violation) so the model can self-correct on the next
-call — the lightweight equivalent of the ecosystem's retry loop, without a custom
-generation loop.
+needed**. Add a **validate-and-report** path in `execute`: validate the args the
+model passed against the catalog and, on failure, return a normal **tool-error
+result** describing the violation. This is the lightweight equivalent of the
+ecosystem's generate-validate-retry loop (AG2's `validate_responses=True`), and
+lighter in *mechanism, not token cost*:
+
+- **No new control flow** — reuse pi-coding-agent's existing tool-call → result →
+  next-turn loop. A tool-calling model, seeing the error result, re-calls
+  `display_ui` with corrected args on its own. AG2 instead builds a dedicated
+  controller that re-invokes the model itself.
+- **No output parsing** — the payload arrives as structured tool arguments, so we
+  never extract A2UI JSON from free-text (which direct-generation loops must).
+- **No runtime/harness changes** — it is ~3 lines inside one extension's
+  `execute`.
+
+Honest trade-off: the retry is **model-elective** (we report; the model decides
+to retry — reliable with tool-calling models but not a hard-bounded loop unless
+we add a counter) and each retry is a **visible agent turn** rather than a hidden
+internal regeneration. Lighter to build and maintain, not necessarily cheaper per
+retry; the visibility is arguably a feature (transparent failures).
 
 **Delivery — a default extension, not core.** Ship it as
 `src/extensions-default/display-ui.ts`, registered in `src/agent/worker.ts`'s
@@ -291,16 +307,51 @@ when the tool lands:
    The model calling `display_ui` emits **JSON**, not TS, so add a section
    describing the component object shape the tool accepts (`{ component, ...props,
    children }` referencing the catalog) — it maps 1:1 to the builders/catalog.
-2. **Single source for component descriptions.** To prevent drift, the
-   per-component descriptions should live in one place that feeds *both*
-   `reference.md` and the `display_ui` `parameters` schema (e.g. generate the
-   tool's schema annotations from the same catalog definition the doc is built
-   from). If full generation is too much for the first cut, at minimum
-   cross-check them in review.
+2. **Single-source the catalog → tool schema + doc.** This is the chosen
+   approach, and the existing catalog makes it tractable (see
+   [Catalog suitability](#catalog-suitability-for-single-sourcing) below):
+   - **Structure for free.** Each component already carries the **Zod schema the
+     renderer validates against** (`pidroidCatalog.components`, from
+     `@a2ui/react`'s `basicCatalog` + PiDroid's `ProgressBarApi`). Generate the
+     `display_ui` `parameters` (Zod → JSON Schema) from those schemas, so the
+     tool's accepted shape and the renderer's validation **cannot drift**.
+   - **Descriptions via a PiDroid-owned overlay.** The schemas carry *no*
+     natural-language descriptions and 13/14 components are upstream-owned, so the
+     "when to use / what this prop means" prose lives in a PiDroid-owned overlay
+     map keyed by component (and prop) name. That overlay is the **single source**
+     that renders into both `reference.md`'s per-component prose **and** the tool
+     schema's `.describe()` annotations — not extra work, just the doc prose in a
+     structured form.
+   - **Drift guard.** A unit test asserts every `PIDROID_CATALOG_TYPES` entry has
+     an overlay description (mirroring the existing `basicCatalog is missing …`
+     throw in `catalog.tsx`), so an upstream catalog change can't silently leave a
+     component undocumented.
 3. **Repoint the model.** Part B's `getAppendSystemPrompt()` pointer gains a line:
    when you intend to call `display_ui`, read `reference.md` first for the catalog
    and the JSON shape. `in-chat-ui.md` is rewritten (see File map) so `display_ui`
    is the primary path and "Current limitations" reflects what shipped.
+
+#### Catalog suitability for single-sourcing
+
+Findings from `src/ui/a2ui/catalog.tsx` + `@a2ui/react`, confirming the route is
+practical:
+
+- The catalog is a `Catalog` (`urn:pidroid:catalog:v1`) of 14 components:
+  `ProgressBar` is PiDroid-authored (`ProgressBarApi.schema = z.object({…})`); the
+  other 13 are pulled from `@a2ui/react`'s `basicCatalog.components` (a
+  `ReadonlyMap<string, ComponentImplementation>`), each carrying its own **Zod
+  schema**.
+- Those Zod schemas **are the validation source of truth** — the renderer's
+  `MessageProcessor`/`Catalog` validates props against them. So a tool schema
+  derived from them is automatically consistent with what the renderer accepts.
+- `PIDROID_CATALOG_TYPES` is a clean, PiDroid-owned list of the component names —
+  a natural key set for the description overlay and the drift-guard test.
+- **Gap:** the schemas carry no `.describe()` text (verified: descriptions are
+  essentially absent across `@a2ui`), and most components are upstream-owned, so
+  descriptions can't be added at the schema source — hence the PiDroid-owned
+  overlay. Implication: `display_ui` needs a Zod→JSON-Schema step
+  (e.g. `zod-to-json-schema`) plus a merge that layers the overlay descriptions
+  onto the generated schema.
 
 **Alternatives considered:**
 
@@ -353,9 +404,10 @@ assumption:
 | `src-tauri/src/lib.rs` | Modify | Register `/assets/pidroid` mount |
 | `src-tauri/src/mount/snapshot.rs` | Modify | Include new mount in snapshot/tests if enumerated |
 | `src/agent/opfs-resource-loader.ts` | Modify | `getAppendSystemPrompt()` returns the docs pointer (+ a "read reference.md before calling `display_ui`" line, Part C) |
-| `src/extensions-default/display-ui.ts` | **Create** | The `display_ui` default extension (Part C): tool + renderer; validates the full catalog |
+| `src/ui/a2ui/catalog-descriptions.ts` (or similar) | **Create** | PiDroid-owned description overlay (component/prop → prose), keyed by `PIDROID_CATALOG_TYPES`; single source feeding both `reference.md` and the `display_ui` schema |
+| `src/extensions-default/display-ui.ts` | **Create** | The `display_ui` default extension (Part C): tool + renderer. Generates `parameters` from the catalog Zod schemas (Zod→JSON-Schema) + overlay descriptions; validates the full catalog |
 | `src/agent/worker.ts` | Modify | Add `display-ui` to the `builtInExtensions` list (one import + one `{ name, factory }` entry) |
-| `docs/agent/ui/reference.md` | Modify | Add the "component JSON shape" section so it doubles as the `display_ui` model-facing catalog doc (Part C) |
+| `docs/agent/ui/reference.md` | Modify | Add the "component JSON shape" section; ensure per-component prose derives from the description overlay so doc and tool schema can't drift (Part C) |
 | `docs/agent/ui/in-chat-ui.md` | Modify | Once Part C lands, rewrite so `display_ui` is the primary path and "Current limitations" reflects what shipped |
 
 ---
@@ -371,6 +423,10 @@ assumption:
     `onAction` results (mock surface, as existing `a2ui-*-widget.test.ts` do).
     Cover each component class: buttons route events, inputs return a snapshot on
     submit, and a remote `Image` URL is rejected (Android CSP).
+  - **Single-source drift guard:** every `PIDROID_CATALOG_TYPES` entry has a
+    description-overlay entry; the generated `display_ui` `parameters` schema
+    admits exactly the catalog components (no missing/extra). Mirrors the
+    `basicCatalog is missing …` throw in `catalog.tsx`.
   - Rust: `BundledResourcesDriver::pidroid()` lookup/dir-listing over a small
     fixture table (mirror existing bundled-resources tests).
 - **Playwright E2E:** the built-in UI tools render and round-trip in a real
