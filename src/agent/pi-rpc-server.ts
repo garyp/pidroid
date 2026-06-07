@@ -936,12 +936,15 @@ export function createPiRpcServer(
         // js:opfs mount so layer-1 readFileSync / unlinkSync can reach it.
         const opfsIntermediatePath = `/home/user/.pi/tmp/export-${sessionId}-${timestamp}.jsonl`;
 
+        // Prime the sync handle BEFORE writing. writeFileSyncRaw buffers writes
+        // into deferredWrites when no handle exists; primeSyncHandle would then
+        // create a fresh empty file and readFileSync would see empty bytes.
+        // Priming first ensures exportToJsonl's writeFileSync goes straight to
+        // the handle, not into the deferred buffer.
+        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
+
         // Write the JSONL into OPFS via the upstream export call.
         currentSession.exportToJsonl(opfsIntermediatePath);
-
-        // Prime the OPFS sync handle before reading, since the intermediate path
-        // may not have been visited by the handle pool yet.
-        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
 
         const content = readFileSync(opfsIntermediatePath);
 
