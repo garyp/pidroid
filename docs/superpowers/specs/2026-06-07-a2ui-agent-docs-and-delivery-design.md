@@ -208,8 +208,11 @@ validation. What is missing is the **generic emit path**.
 ### Recommended: a single `display_ui` tool, shipped as a default extension
 
 **Mechanism — Pattern B.** Add one LLM-callable `display_ui` tool whose
-parameters are a catalog-constrained UI description (start with a **curated
-subset** of `urn:pidroid:catalog:v1`, not the full grammar). Its `execute`
+parameters are a catalog-constrained UI description covering the **whole
+`urn:pidroid:catalog:v1` catalog** — not a trimmed subset. The catalog is already
+a small (~15), curated set of primitives, and the ecosystem norm (ADK,
+CopilotKit) is to expose the full basic catalog and let the model compose; the
+validate-and-report path below absorbs malformed output. Its `execute`
 validates the model-supplied tree against the catalog, builds it via the
 [`@pidroid/widgets`](../../agent/ui/reference.md#tree-builders) builders, and
 calls `pi.sendMessage({ customType, display: true, details })` against a renderer
@@ -218,11 +221,13 @@ widget's `onAction` → `pi.sendUserMessage` (see
 [in-chat-ui.md](../../agent/ui/in-chat-ui.md#collecting-input-back-from-the-user)).
 
 The catalog exposure the research calls for lives entirely in the tool's
-`parameters` schema + `description`/`promptGuidelines` — all controllable by the
-extension, so **no core hook is needed**. Add a validate-and-report path in
-`execute` (return a tool error describing the schema violation) so the model can
-self-correct on the next call — the lightweight equivalent of the ecosystem's
-retry loop, without a custom generation loop.
+`parameters` schema + `description`/`promptGuidelines` plus the bundled
+[`reference.md`](#documentation-reuse-referencemd-as-the-shared-catalog-doc) the
+model reads on demand — all controllable by the extension, so **no core hook is
+needed**. Add a validate-and-report path in `execute` (return a tool error
+describing the schema violation) so the model can self-correct on the next
+call — the lightweight equivalent of the ecosystem's retry loop, without a custom
+generation loop.
 
 **Delivery — a default extension, not core.** Ship it as
 `src/extensions-default/display-ui.ts`, registered in `src/agent/worker.ts`'s
@@ -233,7 +238,7 @@ like `web-fetch`, `todo`, and the `sample-*` widgets. Rationale:
   `registerTool` (cf. `web-fetch`) + `registerMessageRenderer` + `sendMessage`
   (cf. `sample-progress`) + the shared builders. No privileged runtime access.
 - Keeps PiDroid's core minimal (Pi spirit) and the UI-emit surface in one
-  auditable, swappable module; forks can disable it or narrow the catalog subset
+  auditable, swappable module; forks can disable it or swap the catalog/prompt
   without touching core.
 - It is the **canonical reference** for "let the agent emit UI," giving
   third-party extension authors a template to fork.
@@ -245,11 +250,57 @@ extension supplies components**; no code crosses the boundary, and trees still
 flow through `flatten` + the renderer's catalog validation — the same property
 that lets *any* (even untrusted) extension render UI safely.
 
-**Open design detail (not a blocker):** how much of `urn:pidroid:catalog:v1` the
-`display_ui` schema exposes. Start curated (the components behind the prebuilt
-widgets — text, card, button, choice list, form fields, progress) and widen as
-needed. Consider `pi.setActiveTools` / a setting if the tool should be opt-in to
-avoid tool-list noise.
+#### The real design work (not "which components")
+
+The whole catalog is exposed, so the effort is in handling the component
+*classes* generically and documenting the sharp edges:
+
+- **Buttons → event routing.** The generic renderer routes every `Button` action
+  to the model. Decide the contract: a tapped button's `event.name` (+ resolved
+  `context`) is fed back via `pi.sendUserMessage`, so the model's next turn sees
+  the choice. The model should name events meaningfully.
+- **Inputs → collect-and-return.** `CheckBox`/`TextField`/`ChoicePicker`/
+  `DateTimeInput`/`Slider` only matter if their values come back. The renderer
+  enables [`autoCommit`](../../agent/ui/reference.md#auto-commit) and, on a submit
+  `Button`, returns the surface [`snapshot()`](../../agent/ui/reference.md#the-surface-protocol)
+  to the model. Define how that snapshot is delivered (e.g. a `sendUserMessage`
+  with the JSON, or a `display:false` `sendMessage`).
+- **`ProgressBar` is display-only.** The model can seed an initial value but can't
+  animate it without subsequent `display_ui` calls that patch the data model.
+  Document this so the model doesn't expect self-advancing progress.
+- **Platform constraint: `Image`.** Under Android CSP (`connect-src 'none'`),
+  only `data:` URLs render; remote `http(s)` images silently fail. The tool
+  should reject (validate-and-report) or clearly document remote image URLs.
+
+Also consider `pi.setActiveTools` / a setting if the tool should be opt-in to
+avoid tool-list noise — but the catalog scope itself is settled: expose all of it.
+
+### Documentation reuse: `reference.md` as the shared catalog doc
+
+The bundled [`docs/agent/ui/reference.md`](../../agent/ui/reference.md) already
+documents the full catalog, props, binding, actions, and persistence. It should
+be the **single component reference for both extension authors and the
+`display_ui` tool** — which is exactly the research's "the catalog + descriptions
+must reach the model" principle, realized through PiDroid's existing
+progressive-disclosure path (Part B points the model at it; it reads on demand)
+rather than baking the whole catalog into every system prompt. Required updates
+when the tool lands:
+
+1. **Add a "component JSON shape" section to `reference.md`.** The doc currently
+   presents the worker-side **TS builders** (`Text(...)`, `Row({ children })`).
+   The model calling `display_ui` emits **JSON**, not TS, so add a section
+   describing the component object shape the tool accepts (`{ component, ...props,
+   children }` referencing the catalog) — it maps 1:1 to the builders/catalog.
+2. **Single source for component descriptions.** To prevent drift, the
+   per-component descriptions should live in one place that feeds *both*
+   `reference.md` and the `display_ui` `parameters` schema (e.g. generate the
+   tool's schema annotations from the same catalog definition the doc is built
+   from). If full generation is too much for the first cut, at minimum
+   cross-check them in review.
+3. **Repoint the model.** Part B's `getAppendSystemPrompt()` pointer gains a line:
+   when you intend to call `display_ui`, read `reference.md` first for the catalog
+   and the JSON shape. `in-chat-ui.md` is rewritten (see File map) so `display_ui`
+   is the primary path and "Current limitations" reflects what shipped.
 
 **Alternatives considered:**
 
@@ -301,10 +352,11 @@ assumption:
 | `src-tauri/src/mount/drivers/bundled_resources.rs` | Modify | `BundledResourcesDriver::pidroid()` |
 | `src-tauri/src/lib.rs` | Modify | Register `/assets/pidroid` mount |
 | `src-tauri/src/mount/snapshot.rs` | Modify | Include new mount in snapshot/tests if enumerated |
-| `src/agent/opfs-resource-loader.ts` | Modify | `getAppendSystemPrompt()` returns the docs pointer |
-| `src/extensions-default/display-ui.ts` | **Create** | The `display_ui` default extension (Part C): tool + renderer |
+| `src/agent/opfs-resource-loader.ts` | Modify | `getAppendSystemPrompt()` returns the docs pointer (+ a "read reference.md before calling `display_ui`" line, Part C) |
+| `src/extensions-default/display-ui.ts` | **Create** | The `display_ui` default extension (Part C): tool + renderer; validates the full catalog |
 | `src/agent/worker.ts` | Modify | Add `display-ui` to the `builtInExtensions` list (one import + one `{ name, factory }` entry) |
-| `docs/agent/ui/in-chat-ui.md` | Modify | Once Part C lands, update "Current limitations" to reflect the shipped `display_ui` tool |
+| `docs/agent/ui/reference.md` | Modify | Add the "component JSON shape" section so it doubles as the `display_ui` model-facing catalog doc (Part C) |
+| `docs/agent/ui/in-chat-ui.md` | Modify | Once Part C lands, rewrite so `display_ui` is the primary path and "Current limitations" reflects what shipped |
 
 ---
 
@@ -313,10 +365,12 @@ assumption:
 - **Unit (vitest):**
   - `getAppendSystemPrompt()` returns the expected pointer (string assertion).
   - The `display-ui` extension (Part C): `display_ui`'s `execute` validates the
-    model-supplied tree against the catalog subset (and returns a descriptive
-    tool error on violation, so the model can self-correct), emits the right
+    model-supplied tree against the full catalog (and returns a descriptive tool
+    error on violation, so the model can self-correct), emits the right
     `sendMessage`, and its renderer builds the expected tree and routes
     `onAction` results (mock surface, as existing `a2ui-*-widget.test.ts` do).
+    Cover each component class: buttons route events, inputs return a snapshot on
+    submit, and a remote `Image` URL is rejected (Android CSP).
   - Rust: `BundledResourcesDriver::pidroid()` lookup/dir-listing over a small
     fixture table (mirror existing bundled-resources tests).
 - **Playwright E2E:** the built-in UI tools render and round-trip in a real
@@ -344,10 +398,12 @@ assumption:
 2. **Default-on vs opt-in for `display_ui`.** Always active, or gated behind a
    setting / `setActiveTools`? Default-on maximizes usefulness; opt-in avoids
    tool-list noise for users who never want UI.
-3. **Catalog subset exposed by `display_ui`.** How much of
-   `urn:pidroid:catalog:v1` the tool's `parameters` schema admits. Start curated
-   (components behind the prebuilt widgets) and widen as needed — wider schemas
-   are more capable but harder for the model to get right and to validate.
+3. **Interactive/stateful component contract for `display_ui`.** The catalog
+   scope is settled (expose all of `urn:pidroid:catalog:v1`); the open part is how
+   the generic renderer handles the component *classes*: how a button tap is fed
+   back to the model, how input values are returned on submit, and how the
+   `Image` Android-CSP constraint is enforced (reject vs document). See
+   [Part C → The real design work](#the-real-design-work-not-which-components).
 
 ---
 
@@ -371,5 +427,7 @@ the Part C recommendation:
   https://github.com/google/A2UI
 
 Takeaways applied above: the LLM generates the (catalog-constrained) A2UI;
-per-component descriptions go in the prompt; keep the catalog small; always
-validate and give the model a path to self-correct.
+per-component descriptions reach the model (here via the on-demand
+`reference.md` + the tool schema); keep the *catalog itself* small by design —
+`urn:pidroid:catalog:v1` already is, so expose all of it rather than a subset;
+always validate and give the model a path to self-correct.
