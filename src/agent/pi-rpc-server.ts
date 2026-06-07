@@ -18,7 +18,7 @@ import type { WidgetFactory, OverlayFactory, OverlayOptions } from "./widgets/sl
 import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
-import { drainWriteBuffer } from "../stubs/node-fs";
+import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ToolPool } from "./tool-pool";
@@ -939,12 +939,8 @@ export function createPiRpcServer(
         // Write the JSONL into OPFS via the upstream export call.
         currentSession.exportToJsonl(opfsIntermediatePath);
 
-        // Read the bytes from OPFS using the node:fs stub.
-        const { readFileSync, unlinkSync } = await import("../stubs/node-fs");
-
         // Prime the OPFS sync handle before reading, since the intermediate path
         // may not have been visited by the handle pool yet.
-        const { primeSyncHandle } = await import("../stubs/node-fs");
         await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
 
         const content = readFileSync(opfsIntermediatePath);
