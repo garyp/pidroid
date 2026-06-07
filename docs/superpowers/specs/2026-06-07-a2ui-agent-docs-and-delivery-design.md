@@ -171,36 +171,101 @@ registered (documented in
 With no such extension loaded, interactive UI is unavailable to the agent. Close
 that gap.
 
-**Recommended (first cut): a built-in "interactive UI" extension** that ships by
-default and registers a small set of LLM-callable tools backed by the existing
-[prebuilt widgets](../../agent/ui/reference.md#prebuilt-widgets). Model after the
-existing default extensions (`src/extensions-default/*`, registered in
-`src/agent/worker.ts`'s `OPFSResourceLoader` built-ins list). Suggested tools:
+### How other A2UI implementations expose UI to the agent
 
-- `present_choices({ question, options[], multiple? })` → renders a tap list
-  (`ChoicePicker`/buttons); routes the pick back via `pi.sendUserMessage`.
-- `request_form({ title, fields[] })` → renders a `FormWidget`; returns submitted
-  values.
-- `show_card({ title?, body, actions?[] })` → renders a `CardWidget`.
+This part is informed by how the wider A2UI ecosystem does it (Google ADK,
+CopilotKit/AG-UI, AG2). Across all of them the **LLM itself produces the A2UI**,
+constrained by a catalog — PiDroid's current "extension code builds the tree, the
+LLM can only trigger it" model is the outlier. Two patterns dominate:
 
-Each tool's `execute` validates model-supplied args against its schema, then calls
-`pi.sendMessage({ customType, display: true, details })` against a renderer the
-extension also registers. Security posture is unchanged from A2UI's model: the
-**model supplies data, the extension supplies components**; no code crosses the
-boundary, and trees still flow through `flatten` + the renderer's catalog
-validation.
+- **Single generic tool (Pattern B — CopilotKit/AG-UI):** one injected
+  `render_a2ui` tool the model calls with the UI payload as arguments
+  (`a2ui: { injectA2UITool: true }`). The catalog is a set of component
+  definitions with **natural-language `description` fields injected into the
+  prompt** so the model knows when to reach for each. Validation is enforced by
+  the catalog schema.
+- **Catalog-in-prompt, direct generation (Pattern A — ADK/AG2):** a schema
+  manager (`A2uiSchemaManager.generate_system_prompt(...)`) bakes the catalog
+  schema + descriptions + few-shot examples into the system prompt; the model
+  emits A2UI JSON inline; the host parses and validates, with a
+  **generate → validate → retry** loop (AG2's `validate_responses=True` default).
 
-Add `promptGuidelines` / `promptSnippet` to each tool so the agent knows when to
-use them. Consider `pi.setActiveTools` gating if these should be opt-in.
+Common, load-bearing principles from the official guide and these
+implementations:
 
-**Later option (not first cut): a general `display_ui` tool** that accepts a
-constrained UI description (a safe subset of the catalog as a JSON schema) and
-builds the tree from the builders. More flexible, larger surface area, needs
-careful schema design and validation. Defer until the bespoke-tools approach
-proves insufficient.
+1. **The catalog is the contract, and the model sees it** (components +
+   per-component descriptions in the prompt). *"The `description` field tells the
+   LLM when to use each component."*
+2. **Keep the catalog small** — compose from a trusted set of primitives.
+3. **Always validate model output against the catalog; prefer a retry loop.**
+4. The flat/streaming structure is deliberately LLM-friendly; data binding lets
+   the agent update state without regenerating the tree.
 
-**Rejected:** interpreting LLM free-text as components. Brittle and unsafe; the
-tool boundary is the right contract.
+PiDroid already has the hard parts these rely on: a fixed catalog
+(`urn:pidroid:catalog:v1`), the `flatten` step, and renderer-side catalog
+validation. What is missing is the **generic emit path**.
+
+### Recommended: a single `display_ui` tool, shipped as a default extension
+
+**Mechanism — Pattern B.** Add one LLM-callable `display_ui` tool whose
+parameters are a catalog-constrained UI description (start with a **curated
+subset** of `urn:pidroid:catalog:v1`, not the full grammar). Its `execute`
+validates the model-supplied tree against the catalog, builds it via the
+[`@pidroid/widgets`](../../agent/ui/reference.md#tree-builders) builders, and
+calls `pi.sendMessage({ customType, display: true, details })` against a renderer
+the same extension registers. Action routing (taps/submits) flows back via the
+widget's `onAction` → `pi.sendUserMessage` (see
+[in-chat-ui.md](../../agent/ui/in-chat-ui.md#collecting-input-back-from-the-user)).
+
+The catalog exposure the research calls for lives entirely in the tool's
+`parameters` schema + `description`/`promptGuidelines` — all controllable by the
+extension, so **no core hook is needed**. Add a validate-and-report path in
+`execute` (return a tool error describing the schema violation) so the model can
+self-correct on the next call — the lightweight equivalent of the ecosystem's
+retry loop, without a custom generation loop.
+
+**Delivery — a default extension, not core.** Ship it as
+`src/extensions-default/display-ui.ts`, registered in `src/agent/worker.ts`'s
+`builtInExtensions` list (one import + one `{ name, factory }` entry), exactly
+like `web-fetch`, `todo`, and the `sample-*` widgets. Rationale:
+
+- It needs only the **public extension API** already used by default extensions:
+  `registerTool` (cf. `web-fetch`) + `registerMessageRenderer` + `sendMessage`
+  (cf. `sample-progress`) + the shared builders. No privileged runtime access.
+- Keeps PiDroid's core minimal (Pi spirit) and the UI-emit surface in one
+  auditable, swappable module; forks can disable it or narrow the catalog subset
+  without touching core.
+- It is the **canonical reference** for "let the agent emit UI," giving
+  third-party extension authors a template to fork.
+- Default extensions are **enabled by default**, so the out-of-the-box
+  requirement (Goal 3) is met without a user install.
+
+Security posture is unchanged from A2UI's model: the **model supplies data, the
+extension supplies components**; no code crosses the boundary, and trees still
+flow through `flatten` + the renderer's catalog validation — the same property
+that lets *any* (even untrusted) extension render UI safely.
+
+**Open design detail (not a blocker):** how much of `urn:pidroid:catalog:v1` the
+`display_ui` schema exposes. Start curated (the components behind the prebuilt
+widgets — text, card, button, choice list, form fields, progress) and widen as
+needed. Consider `pi.setActiveTools` / a setting if the tool should be opt-in to
+avoid tool-list noise.
+
+**Alternatives considered:**
+
+- *Bespoke per-capability tools* (`present_choices`, `request_form`,
+  `show_card`): even simpler per tool, but multiplies tools and diverges from the
+  ecosystem's single-generic-tool norm. Acceptable as an even-smaller first slice
+  if `display_ui`'s schema design needs more time, but `display_ui` is the target.
+- *Pattern A (catalog-in-prompt direct generation):* viable, but means parsing UI
+  JSON out of assistant text and a custom validate/retry loop — more moving parts
+  than letting the tool layer enforce structure, given pi-coding-agent is already
+  tool-calling. Documented as the fallback, not the recommendation.
+- *Building `display_ui` into core* rather than an extension: rejected — no core
+  feature depends on it and it needs no privileged internals, so an extension
+  keeps core minimal at no cost.
+- *Interpreting LLM free-text as components:* rejected — brittle and unsafe; the
+  tool boundary is the right contract.
 
 ---
 
@@ -237,9 +302,9 @@ assumption:
 | `src-tauri/src/lib.rs` | Modify | Register `/assets/pidroid` mount |
 | `src-tauri/src/mount/snapshot.rs` | Modify | Include new mount in snapshot/tests if enumerated |
 | `src/agent/opfs-resource-loader.ts` | Modify | `getAppendSystemPrompt()` returns the docs pointer |
-| `src/extensions-default/interactive-ui.ts` (or similar) | **Create** | Built-in UI tools (Part C) |
-| `src/agent/worker.ts` | Modify | Register the built-in UI extension in the `OPFSResourceLoader` built-ins list |
-| `docs/agent/ui/in-chat-ui.md` | Modify | Once Part C lands, update "Current limitations" to reflect the shipped tools |
+| `src/extensions-default/display-ui.ts` | **Create** | The `display_ui` default extension (Part C): tool + renderer |
+| `src/agent/worker.ts` | Modify | Add `display-ui` to the `builtInExtensions` list (one import + one `{ name, factory }` entry) |
+| `docs/agent/ui/in-chat-ui.md` | Modify | Once Part C lands, update "Current limitations" to reflect the shipped `display_ui` tool |
 
 ---
 
@@ -247,10 +312,11 @@ assumption:
 
 - **Unit (vitest):**
   - `getAppendSystemPrompt()` returns the expected pointer (string assertion).
-  - The built-in UI extension (Part C): each tool's `execute` validates args and
-    emits the right `sendMessage`; each renderer builds the expected tree and its
-    `onAction` routes results (mock surface, as existing
-    `a2ui-*-widget.test.ts` do).
+  - The `display-ui` extension (Part C): `display_ui`'s `execute` validates the
+    model-supplied tree against the catalog subset (and returns a descriptive
+    tool error on violation, so the model can self-correct), emits the right
+    `sendMessage`, and its renderer builds the expected tree and routes
+    `onAction` results (mock surface, as existing `a2ui-*-widget.test.ts` do).
   - Rust: `BundledResourcesDriver::pidroid()` lookup/dir-listing over a small
     fixture table (mirror existing bundled-resources tests).
 - **Playwright E2E:** the built-in UI tools render and round-trip in a real
@@ -275,9 +341,35 @@ assumption:
 1. **Mount prefix / path layout.** `/assets/pidroid/docs/ui/...` vs folding
    PiDroid docs under a shared `/assets` scheme. Pick one; keep Part B's pointer
    exact.
-2. **Default-on vs opt-in for the Part C tools.** Always active, or gated behind
-   a setting / `setActiveTools`? Default-on maximizes usefulness; opt-in avoids
+2. **Default-on vs opt-in for `display_ui`.** Always active, or gated behind a
+   setting / `setActiveTools`? Default-on maximizes usefulness; opt-in avoids
    tool-list noise for users who never want UI.
-3. **Scope of the first built-in tool set.** Start with `present_choices` only
-   (smallest useful slice) and add `request_form` / `show_card` once the pattern
-   is proven, or ship all three together.
+3. **Catalog subset exposed by `display_ui`.** How much of
+   `urn:pidroid:catalog:v1` the tool's `parameters` schema admits. Start curated
+   (components behind the prebuilt widgets) and widen as needed — wider schemas
+   are more capable but harder for the model to get right and to validate.
+
+---
+
+## References (Part C ecosystem research)
+
+How other A2UI implementations expose UI generation to the agent — the basis for
+the Part C recommendation:
+
+- A2UI — official guide: *A2UI with any agent framework*
+  (`google/A2UI`, `docs/guides/a2ui-with-any-agent-framework.md`).
+- Google ADK — A2UI integration (`A2uiSchemaManager.generate_system_prompt`,
+  `parse_response` + catalog `validator.validate`):
+  https://google.github.io/adk-docs/integrations/a2ui/
+- CopilotKit / AG-UI — single injected `render_a2ui` tool
+  (`a2ui: { injectA2UITool: true }`), `createCatalog(definitions, renderers, …)`:
+  https://www.copilotkit.ai/blog/build-with-googles-new-a2ui-spec-agent-user-interfaces-with-a2ui-ag-ui
+- AG2 — `A2UIAgent` (system-prompt schema + few-shot, generate-validate-retry
+  loop, `validate_responses=True`):
+  https://docs.ag2.ai/latest/docs/user-guide/reference-agents/a2uiagent/
+- A2UI v0.9 spec and project: https://a2ui.org/specification/v0.9-a2ui/ ·
+  https://github.com/google/A2UI
+
+Takeaways applied above: the LLM generates the (catalog-constrained) A2UI;
+per-component descriptions go in the prompt; keep the catalog small; always
+validate and give the model a path to self-correct.
