@@ -353,6 +353,13 @@ practical:
   (e.g. `zod-to-json-schema`) plus a merge that layers the overlay descriptions
   onto the generated schema.
 
+`display_ui` targets only `urn:pidroid:catalog:v1` (the trusted first-party set)
+and needs none of A2UI's multi-catalog machinery. The separate question of
+*extension-defined* custom components — which must register their own catalog
+rather than being injected into the shared one — is settled in
+[`decisions/2026-06-07-a2ui-custom-components-own-catalog.md`](../decisions/2026-06-07-a2ui-custom-components-own-catalog.md)
+and is out of scope here.
+
 **Alternatives considered:**
 
 - *Bespoke per-capability tools* (`present_choices`, `request_form`,
