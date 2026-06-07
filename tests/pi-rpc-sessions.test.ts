@@ -373,13 +373,42 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(resp!.error).toMatch(/Cannot delete the active session/);
   });
 
+  it("export_session_jsonl invokes share_text and returns 'shared' when share_text succeeds (Android path)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+    // share_text succeeds — simulates Android environment.
+    mockInvoke.mockResolvedValue(undefined);
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.sendWithResult({ type: "export_session_jsonl" } as any);
+
+    // share_text should have been called with the decoded JSONL text.
+    const shareCall = mockInvoke.mock.calls.find((c) => c[0] === "share_text");
+    expect(shareCall).toBeDefined();
+    expect((shareCall![1] as { text: string }).text).toBeTruthy();
+
+    // fs_copy_in must NOT be called when share_text succeeds.
+    expect(mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in")).toBeUndefined();
+
+    expect(result).toBe("shared");
+  });
+
   it("export_session_jsonl calls fs_copy_in via invoke and returns the host path", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    mockInvoke.mockResolvedValue(undefined);
+    // share_text fails — simulates non-Android (desktop) environment.
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
+      return Promise.resolve(undefined);
+    });
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
@@ -404,7 +433,11 @@ describe("pi-rpc-server (session lifecycle)", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    mockInvoke.mockResolvedValue(undefined);
+    // share_text fails — simulates non-Android (desktop) environment.
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
+      return Promise.resolve(undefined);
+    });
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);

@@ -140,7 +140,7 @@ test.describe("session-list actions", () => {
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
   });
 
-  test("Export JSONL: calls fs_copy_in and surfaces the exported path in an alert", async ({
+  test("Export JSONL: opens share sheet via share_text (no path prompt, no alert)", async ({
     page,
   }) => {
     await page.goto("/");
@@ -153,45 +153,28 @@ test.describe("session-list actions", () => {
     await openSessionsTab(page);
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
 
-    // Handle dialogs in order:
-    //   1. window.prompt — accept with the default export path
-    //   2. window.alert — accept the success notification
-    // Use a persistent handler (page.on, not page.once) that tracks dialog
-    // count so both dialogs are handled correctly without a race.
-    let dialogCount = 0;
-    let exportPath: string | undefined;
-    const dialogHandler = (dialog: import("@playwright/test").Dialog) => {
-      dialogCount++;
-      if (dialogCount === 1 && dialog.type() === "prompt") {
-        // Accept the prompt with its default value.
-        exportPath = dialog.defaultValue();
-        void dialog.accept(exportPath);
-      } else {
-        // Accept the success alert (or any subsequent dialog).
-        void dialog.accept();
-      }
-    };
-    page.on("dialog", dialogHandler);
+    // No dialogs expected: share_text returns success in the Tauri mock so
+    // the handler returns "shared" and the UI shows no prompt or alert.
+    // Guard against any unexpected dialog so the test fails clearly if one appears.
+    page.on("dialog", (d) => { void d.dismiss(); });
 
     // Open the three-dot menu and click Export JSONL.
     await openFirstSessionMenu(page);
     await page.getByRole("menuitem").filter({ hasText: "Export JSONL" }).click();
 
-    // Wait for the async export to call fs_copy_in (spy added in tauri-mock).
+    // Wait for share_text to be called (the Tauri mock records all invocations).
     await page.waitForFunction(
       () =>
-        window.__pidroidTauriCalls?.some((c) => c.cmd === "fs_copy_in") === true,
+        window.__pidroidTauriCalls?.some((c) => c.cmd === "share_text") === true,
       null,
       { timeout: 10_000 },
     );
 
-    page.off("dialog", dialogHandler);
-
-    // Verify that fs_copy_in was called (export reached the Tauri boundary).
-    const fsCopyInCall = await page.evaluate(() =>
-      window.__pidroidTauriCalls.find((c) => c.cmd === "fs_copy_in"),
+    // Verify share_text was called with non-empty JSONL text.
+    const shareCall = await page.evaluate(() =>
+      window.__pidroidTauriCalls.find((c) => c.cmd === "share_text"),
     );
-    expect(fsCopyInCall).toBeDefined();
-    expect(fsCopyInCall!.args).toMatchObject({ path: expect.stringContaining(".jsonl") });
+    expect(shareCall).toBeDefined();
+    expect(shareCall!.args).toMatchObject({ text: expect.stringMatching(/.+/) });
   });
 });

@@ -18,7 +18,7 @@ import type { WidgetFactory, OverlayFactory, OverlayOptions } from "./widgets/sl
 import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
-import { drainWriteBuffer } from "../stubs/node-fs";
+import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ToolPool } from "./tool-pool";
@@ -936,16 +936,15 @@ export function createPiRpcServer(
         // js:opfs mount so layer-1 readFileSync / unlinkSync can reach it.
         const opfsIntermediatePath = `/home/user/.pi/tmp/export-${sessionId}-${timestamp}.jsonl`;
 
+        // Prime the sync handle BEFORE writing. writeFileSyncRaw buffers writes
+        // into deferredWrites when no handle exists; primeSyncHandle would then
+        // create a fresh empty file and readFileSync would see empty bytes.
+        // Priming first ensures exportToJsonl's writeFileSync goes straight to
+        // the handle, not into the deferred buffer.
+        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
+
         // Write the JSONL into OPFS via the upstream export call.
         currentSession.exportToJsonl(opfsIntermediatePath);
-
-        // Read the bytes from OPFS using the node:fs stub.
-        const { readFileSync, unlinkSync } = await import("../stubs/node-fs");
-
-        // Prime the OPFS sync handle before reading, since the intermediate path
-        // may not have been visited by the handle pool yet.
-        const { primeSyncHandle } = await import("../stubs/node-fs");
-        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
 
         const content = readFileSync(opfsIntermediatePath);
 
@@ -964,6 +963,18 @@ export function createPiRpcServer(
           return btoa(binary);
         }
         const contentBase64 = toBase64(bytes);
+
+        // Prefer the native share sheet (Android ACTION_SEND).  On non-Android
+        // platforms invoke rejects with "share_text not available on this platform";
+        // we catch that and fall through to the fs_copy_in path below.
+        const text = new TextDecoder().decode(bytes);
+        try {
+          await invoke("share_text", { text });
+          try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
+          return ackResult("shared");
+        } catch {
+          // Not Android, or size limit exceeded — fall through to fs_copy_in.
+        }
 
         // Determine the host-relative destination under app_data_dir/exports/.
         const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;

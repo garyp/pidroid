@@ -132,12 +132,13 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
       }
 
       case "export": {
-        const defaultPath = `/exports/${session.id}-${Date.now()}.jsonl`;
-        const outputPath = window.prompt("Export output path:", defaultPath);
-        if (outputPath === null) return; // cancelled
         try {
-          const writtenPath = await client.exportSessionJsonl<string>(outputPath.trim() || defaultPath);
-          alert(`Exported to: ${writtenPath}`);
+          const result = await client.exportSessionJsonl<string>();
+          // On Android the share sheet is the feedback; no alert needed.
+          // On desktop we fall back to writing under app_data_dir/exports/.
+          if (result !== "shared") {
+            alert(`Exported to: ${result}`);
+          }
         } catch (err) {
           alert(String(err));
         }
