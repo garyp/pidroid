@@ -13,7 +13,7 @@
  *  6. attach() clears both replay caches.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { BashToolEnv, type AssetServingInvoke } from "../src/agent/bash-tool-env";
+import { BashToolEnv, type ModuleLoader } from "../src/agent/bash-tool-env";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent } from "../src/pi-rpc/types";
 import { PiRpcClient } from "../src/pi-rpc/client";
@@ -66,8 +66,9 @@ describe("BashToolEnv.getCapabilities()", () => {
 
   it("reports degraded when JSPI is unavailable (no loaded, no failed)", async () => {
     (WebAssembly as Record<string, unknown>).promising = undefined;
-    const env = new BashToolEnv(vi.fn() as unknown as AssetServingInvoke);
-    await env.initialize(["wash.wasm"]);
+    const loader: ModuleLoader = vi.fn();
+    const env = new BashToolEnv(["wash.wasm"], loader);
+    await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.degraded).toBe(true);
     expect(caps.loaded).toEqual([]);
@@ -76,9 +77,12 @@ describe("BashToolEnv.getCapabilities()", () => {
 
   it("reports loaded binary names on success", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi.fn().mockResolvedValue(TINY_EXIT_BYTES);
-    const env = new BashToolEnv(invoke as unknown as AssetServingInvoke);
-    await env.initialize(["wash.wasm", "coreutils.wasm"]);
+    const loader: ModuleLoader = async (name) => {
+      void name;
+      return WebAssembly.compile(TINY_EXIT_BYTES);
+    };
+    const env = new BashToolEnv(["wash.wasm", "coreutils.wasm"], loader);
+    await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.degraded).toBe(false);
     expect(caps.loaded).toEqual(["wash.wasm", "coreutils.wasm"]);
@@ -87,9 +91,11 @@ describe("BashToolEnv.getCapabilities()", () => {
 
   it("reports failed binary names with reasons on load error", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi.fn().mockRejectedValue(new Error("asset_serving: not found"));
-    const env = new BashToolEnv(invoke as unknown as AssetServingInvoke);
-    await env.initialize(["findutils.wasm"]);
+    const loader: ModuleLoader = async (_name) => {
+      throw new Error("asset_serving: not found");
+    };
+    const env = new BashToolEnv(["findutils.wasm"], loader);
+    await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.degraded).toBe(false);
     expect(caps.loaded).toEqual([]);
@@ -98,11 +104,12 @@ describe("BashToolEnv.getCapabilities()", () => {
 
   it("tracks both loaded and failed when some binaries succeed and some fail", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi.fn()
-      .mockResolvedValueOnce(TINY_EXIT_BYTES) // wash.wasm
-      .mockRejectedValueOnce(new Error("not bundled")); // findutils.wasm
-    const env = new BashToolEnv(invoke as unknown as AssetServingInvoke);
-    await env.initialize(["wash.wasm", "findutils.wasm"]);
+    const loader: ModuleLoader = async (name) => {
+      if (name === "wash.wasm") return WebAssembly.compile(TINY_EXIT_BYTES);
+      throw new Error("not bundled");
+    };
+    const env = new BashToolEnv(["wash.wasm", "findutils.wasm"], loader);
+    await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.loaded).toEqual(["wash.wasm"]);
     expect(caps.failed).toEqual([{ name: "findutils.wasm", reason: "not bundled" }]);

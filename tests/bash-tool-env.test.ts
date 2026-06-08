@@ -1,19 +1,15 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { BashToolEnv, type AssetServingInvoke } from "../src/agent/bash-tool-env";
+import { BashToolEnv, type ModuleLoader } from "../src/agent/bash-tool-env";
 
-// Bytes of src-tauri/resources/wasm/tiny-exit.wasm (96 bytes, checked in).
-// Inlined to avoid the node:fs alias (vitest.config.ts merges vite.config.ts
-// which maps node:fs → the OPFS stub, unavailable in Node env).
-// To regenerate: node -e "const {readFileSync}=require('fs');
-//   console.log(Array.from(readFileSync('src-tauri/resources/wasm/tiny-exit.wasm')).join(','))"
-const TINY_EXIT_BYTES = new Uint8Array([
-  0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 1, 127, 0, 96, 0, 0, 2, 36, 1,
-  22, 119, 97, 115, 105, 95, 115, 110, 97, 112, 115, 104, 111, 116, 95, 112,
-  114, 101, 118, 105, 101, 119, 49, 9, 112, 114, 111, 99, 95, 101, 120, 105,
-  116, 0, 0, 3, 2, 1, 1, 5, 3, 1, 0, 1, 7, 19, 2, 6, 95, 115, 116, 97, 114,
-  116, 0, 1, 6, 109, 101, 109, 111, 114, 121, 2, 0, 10, 8, 1, 6, 0, 65, 0, 16,
-  0, 11,
+// A trivial valid module the mock loader can resolve. Compiled lazily so the
+// test environment (Node) can produce a real WebAssembly.Module instance.
+const TINY_WAT_BYTES = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, // \0asm + version 1
 ]);
+
+async function realModule(): Promise<WebAssembly.Module> {
+  return WebAssembly.compile(TINY_WAT_BYTES);
+}
 
 describe("BashToolEnv", () => {
   let originalPromising: unknown;
@@ -26,58 +22,88 @@ describe("BashToolEnv", () => {
     (WebAssembly as Record<string, unknown>).promising = originalPromising;
   });
 
-  it("is degraded if JSPI is unavailable", async () => {
+  it("probes JSPI in the constructor and is degraded when absent", () => {
     (WebAssembly as Record<string, unknown>).promising = undefined;
-    const invoke: AssetServingInvoke = vi.fn();
-    const env = new BashToolEnv(invoke);
-    await env.initialize(["tiny-exit.wasm"]);
+    const loader: ModuleLoader = vi.fn();
+    const env = new BashToolEnv(["wash.wasm"], loader);
     expect(env.degraded).toBe(true);
-    expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("compiles and caches WASM modules when JSPI is present", async () => {
+  it("does not call the loader when degraded", async () => {
+    (WebAssembly as Record<string, unknown>).promising = undefined;
+    const loader = vi.fn() as unknown as ModuleLoader;
+    const env = new BashToolEnv(["wash.wasm"], loader);
+    await env.ensureInitialized();
+    expect(loader).not.toHaveBeenCalled();
+    expect(env.getModule("wash.wasm")).toBeUndefined();
+  });
+
+  it("compiles each module via the loader on ensureInitialized()", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi.fn().mockResolvedValue(TINY_EXIT_BYTES);
-    const env = new BashToolEnv(invoke);
-    await env.initialize(["tiny-exit.wasm"]);
+    const loader = vi.fn(async (_name: string) => realModule());
+    const env = new BashToolEnv(["wash.wasm", "coreutils.wasm"], loader);
+    await env.ensureInitialized();
     expect(env.degraded).toBe(false);
-    expect(env.getModule("tiny-exit.wasm")).toBeInstanceOf(WebAssembly.Module);
-    expect(invoke).toHaveBeenCalledWith("asset_serving", { name: "tiny-exit.wasm" });
+    expect(loader).toHaveBeenCalledWith("wash.wasm");
+    expect(loader).toHaveBeenCalledWith("coreutils.wasm");
+    expect(env.getModule("wash.wasm")).toBeInstanceOf(WebAssembly.Module);
+    expect(env.getModule("coreutils.wasm")).toBeInstanceOf(WebAssembly.Module);
   });
 
-  it("returns undefined for missing assets without throwing", async () => {
+  it("ensureInitialized() is idempotent — loader runs exactly once per module", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi
-      .fn()
-      .mockRejectedValue(new Error("asset_serving: file not found"));
-    const env = new BashToolEnv(invoke);
-    await env.initialize(["tiny-exit.wasm"]);
-    // Individual load failure warns but doesn't disable the whole env or throw.
-    expect(env.getModule("tiny-exit.wasm")).toBeUndefined();
+    const loader = vi.fn(async (_name: string) => realModule());
+    const env = new BashToolEnv(["wash.wasm"], loader);
+    await Promise.all([env.ensureInitialized(), env.ensureInitialized()]);
+    await env.ensureInitialized();
+    expect(loader).toHaveBeenCalledTimes(1);
   });
 
-  it("getCapabilities() reports loaded and failed binary names", async () => {
+  it("fails fast: a rejected module is recorded in failed, others still load", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce(TINY_EXIT_BYTES)
-      .mockRejectedValueOnce(new Error("not bundled"));
-    const env = new BashToolEnv(invoke);
-    await env.initialize(["tiny-exit.wasm", "missing.wasm"]);
+    const loader = vi.fn(async (name: string) => {
+      if (name === "missing.wasm") throw new Error("not bundled");
+      return realModule();
+    });
+    const env = new BashToolEnv(["wash.wasm", "missing.wasm"], loader);
+    await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.degraded).toBe(false);
-    expect(caps.loaded).toEqual(["tiny-exit.wasm"]);
+    expect(caps.loaded).toEqual(["wash.wasm"]);
     expect(caps.failed).toEqual([{ name: "missing.wasm", reason: "not bundled" }]);
+    expect(env.getModule("missing.wasm")).toBeUndefined();
   });
 
-  it("getCapabilities() reports degraded with empty arrays when JSPI is absent", async () => {
-    (WebAssembly as Record<string, unknown>).promising = undefined;
-    const invoke = vi.fn();
-    const env = new BashToolEnv(invoke);
-    await env.initialize(["tiny-exit.wasm"]);
+  it("getCapabilities() before init reports degraded flag with empty arrays", () => {
+    (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
+    const loader = vi.fn(async (_name: string) => realModule());
+    const env = new BashToolEnv(["wash.wasm"], loader);
     const caps = env.getCapabilities();
-    expect(caps.degraded).toBe(true);
+    expect(caps.degraded).toBe(false);
     expect(caps.loaded).toEqual([]);
     expect(caps.failed).toEqual([]);
+  });
+
+  it("ready handler fires exactly once after the first ensureInitialized()", async () => {
+    (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
+    const loader = vi.fn(async (_name: string) => realModule());
+    const env = new BashToolEnv(["wash.wasm"], loader);
+    const handler = vi.fn();
+    env.setReadyHandler(handler);
+    await env.ensureInitialized();
+    await env.ensureInitialized();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith({
+      degraded: false,
+      loaded: ["wash.wasm"],
+      failed: [],
+    });
+  });
+
+  it("does not throw when no ready handler is registered", async () => {
+    (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
+    const loader = vi.fn(async (_name: string) => realModule());
+    const env = new BashToolEnv(["wash.wasm"], loader);
+    await expect(env.ensureInitialized()).resolves.toBeUndefined();
   });
 });

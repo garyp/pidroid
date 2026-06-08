@@ -155,6 +155,10 @@ export class ExecutionEnvAdapter {
           "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
         );
       }
+      // Lazily compile WASM modules on first bash use. Idempotent: subsequent
+      // calls resolve immediately. The degraded check above short-circuits
+      // before this, so init never runs when JSPI is unavailable.
+      await this.bashToolEnv.ensureInitialized();
       const washModule = this.bashToolEnv.getModule("wash.wasm");
       if (!washModule) {
         throw new Error(

@@ -412,9 +412,10 @@ export class PiRpcClient {
     });
   }
 
-  /** Subscribe to bash capabilities notification from the worker (emitted once
-   *  at boot after BashToolEnv.initialize() completes). Replays the cached
-   *  event immediately if it was received before this subscribe call. */
+  /** Subscribe to bash capabilities notification from the worker. Emitted at
+   *  boot (degraded flag only; loaded/failed empty) and again after the first
+   *  bash command triggers lazy WASM init. Replays the cached event immediately
+   *  if it was received before this subscribe call. */
   onBashCapabilities(
     handler: (caps: { degraded: boolean; loaded: string[]; failed: Array<{ name: string; reason: string }> }) => void,
   ): () => void {

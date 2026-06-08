@@ -16,7 +16,7 @@ function makeMockBashToolEnv(overrides?: Partial<BashToolEnv>): BashToolEnv {
   return {
     degraded: false,
     getModule: vi.fn().mockReturnValue({} as WebAssembly.Module),
-    initialize: vi.fn().mockResolvedValue(undefined),
+    ensureInitialized: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   } as unknown as BashToolEnv;
 }

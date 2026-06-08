@@ -15,6 +15,11 @@ import "./worker-tauri-proxy";
 // Routes through Rust llm_request: validates URL against active provider,
 // streams chunks back via Tauri Channel. CSP connect-src 'none' stays.
 import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
+// Capture the WebView's native fetch BEFORE the llm-fetch polyfill overwrites
+// globalThis.fetch. BashToolEnv's compileStreaming loader uses this to fetch
+// same-origin WASM static assets (/wasm/<name>); routing those through the LLM
+// proxy polyfill would fail the URL allowlist.
+const nativeFetch = (globalThis as { fetch: typeof fetch }).fetch.bind(globalThis);
 (globalThis as any).fetch = llmFetch;
 // Initialize the OAuth token injector with the default provider so that
 // ensureFreshToken() can look up the correct Stronghold key from worker boot.
@@ -80,7 +85,6 @@ import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
-import type { AssetServingInvoke } from "./bash-tool-env";
 import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "./wasi-ext-syscalls-impl";
 import { spawnChildWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
@@ -256,24 +260,15 @@ async function init(): Promise<void> {
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
-  // Phase 3b: Instantiate BashToolEnv and ToolPool. BashToolEnv probes JSPI and
-  // fetches/compiles WASM modules via Tauri asset_serving. ToolPool manages a
-  // fixed pool of tool workers. Both are passed to ExecutionEnvAdapter.
-  //
-  // Optimization: compile all WASM modules in parallel with Promise.all instead
-  // of serially. Saves roughly (N-1) * avg_compile_latency on cold boot.
-  const bashToolEnv = new BashToolEnv(invoke as AssetServingInvoke);
-  await bashToolEnv.initialize([
-    "wash.wasm",
-    "coreutils.wasm",
-    "findutils.wasm",
-    "diffutils.wasm",
-    "ripgrep.wasm",
-  ]);
-
-  // Capture capabilities immediately after initialize() so the per-binary
-  // load results are available to emit once the Pi RPC server is ready.
-  const bashCapabilities = bashToolEnv.getCapabilities();
+  // Phase 3b: Instantiate BashToolEnv and ToolPool. BashToolEnv runs only the
+  // synchronous JSPI probe at construction; WASM modules are compiled lazily on
+  // the first bash command (see ensureInitialized()). The loader streams each
+  // module as a same-origin static asset (/wasm/<name>) through compileStreaming
+  // so V8's persistent code cache skips recompilation on warm restarts.
+  const bashToolEnv = new BashToolEnv(
+    ["wash.wasm", "coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"],
+    (name) => WebAssembly.compileStreaming(nativeFetch(`/wasm/${name}`)),
+  );
   // Register the module accessor so the spawn handler can retrieve compiled
   // modules by name when building the "run" message for the child worker.
   registerModuleAccessor((name) => bashToolEnv.getModule(name));
@@ -469,6 +464,15 @@ async function init(): Promise<void> {
   });
   const rpcServerMs = t() - t0RpcServer;
 
+  // Emit a second bash_capabilities once lazy init completes (on the first bash
+  // command), carrying the full per-module loaded/failed lists. The boot-time
+  // event below carries only the degraded flag with empty lists. The handler is
+  // registered here (after the server exists) and before any bash command can
+  // arrive, so it is always set before it fires.
+  bashToolEnv.setReadyHandler((caps) => {
+    server!.emit({ type: "bash_capabilities", ...caps });
+  });
+
   const totalMs = t() - bootStart;
 
   // Emit buffered extension loader errors so the UI can surface them in
@@ -483,7 +487,7 @@ async function init(): Promise<void> {
   // boot sequence: extension_error* then bash_capabilities.
   server.emit({
     type: "bash_capabilities",
-    ...bashCapabilities,
+    ...bashToolEnv.getCapabilities(),
   });
 
   // Emit the boot phase breakdown so the perf baseline script (and any test

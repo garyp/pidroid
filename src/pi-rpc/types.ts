@@ -303,10 +303,11 @@ export type PiRpcEvent =
       display: boolean;
       details: unknown;
     }
-  // Emitted once at worker boot after BashToolEnv.initialize() completes.
-  // Surfaces per-binary load results so the UI can indicate degraded shell
-  // capability (e.g. missing findutils) without requiring the user to try
-  // a command first.
+  // Emitted twice: once at worker boot (degraded flag only; loaded/failed are
+  // empty because WASM modules are compiled lazily), and again after the first
+  // bash command triggers ensureInitialized(), carrying the full per-binary
+  // load results. Surfaces degraded shell hints without requiring the user to
+  // try a command first.
   | {
       type: "bash_capabilities";
       degraded: boolean;

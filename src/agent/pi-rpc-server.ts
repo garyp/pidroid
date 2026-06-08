@@ -1063,6 +1063,8 @@ export function createPiRpcServer(
           });
           return;
         }
+        // Lazily compile WASM modules on first bash use (idempotent).
+        await options.bashToolEnv.ensureInitialized();
         const washModule = options.bashToolEnv.getModule("wash.wasm");
         if (!washModule) {
           sendResponse(port, {
