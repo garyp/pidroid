@@ -13,7 +13,8 @@ import "./worker-tauri-proxy";
 
 // Polyfill globalThis.fetch BEFORE any imports that may call it.
 // Routes through Rust llm_request: validates URL against active provider,
-// streams chunks back via Tauri Channel. CSP connect-src 'none' stays.
+// streams chunks back via Tauri Channel. CSP is now connect-src 'self'
+// (same-origin allowed; external origins still blocked by policy).
 import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
 // Capture the WebView's native fetch BEFORE the llm-fetch polyfill overwrites
 // globalThis.fetch. BashToolEnv's compileStreaming loader uses this to fetch

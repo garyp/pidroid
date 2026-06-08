@@ -9,7 +9,7 @@
 /// - The system browser shares the user's existing session cookies, so the IdP
 ///   can skip re-authentication for already-signed-in users.
 /// - An embedded WebView inside our app would be subject to our app's CSP
-///   (`connect-src 'none'`), which blocks JS-initiated network requests.
+///   (`connect-src 'self'`), which blocks JS-initiated requests to external origins.
 /// - Users can inspect the URL bar in the system browser, reducing phishing risk.
 ///
 /// On Android, `oauth_open_url` fires `Intent.ACTION_VIEW` via
@@ -20,7 +20,8 @@
 ///
 /// ## Token exchange and refresh
 ///
-/// The JS renderer cannot make direct HTTP requests (CSP `connect-src 'none'`),
+/// The JS renderer cannot make direct HTTP requests to external origins (CSP
+/// `connect-src 'self'` — only same-origin allowed),
 /// so all token operations go through Tauri. `oauth_token_exchange` and
 /// `oauth_token_refresh` are each restricted to the set of token endpoints
 /// in `ALLOWED_TOKEN_ENDPOINTS` — no other endpoint is accepted. This keeps
