@@ -1,5 +1,4 @@
 mod approval_policy;
-mod asset_serving;
 mod deep_link;
 mod external_url;
 mod fs_bridge;
@@ -85,8 +84,6 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
-            // asset_serving
-            asset_serving::asset_serving,
             // deep_link
             deep_link::get_current_deep_link,
             // external_url
