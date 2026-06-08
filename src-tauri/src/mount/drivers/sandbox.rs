@@ -14,8 +14,9 @@ pub struct SandboxDriver {
 }
 
 impl SandboxDriver {
+    // Must stay in sync with sandbox_root() in fs_bridge.rs.
     pub fn new(app: &AppHandle) -> Self {
-        let root = app.path().app_data_dir().expect("app data dir missing");
+        let root = app.path().app_data_dir().expect("app data dir missing").join("workspace");
         Self { root }
     }
 
