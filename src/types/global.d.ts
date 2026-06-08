@@ -11,8 +11,6 @@ interface WorkerBootTimings {
   opfsInitMs: number;
   /** Time to prime the models.json sync handle + write it to OPFS. */
   modelsJsonMs: number;
-  /** Time spent in BashToolEnv.initialize() — fetch + compile all WASM modules. */
-  bashInitMs: number;
   /** Time spent creating StrongholdAuthStorage. */
   authStorageMs: number;
   /** Time to prime settings handles + construct OPFSSettingsStorage. */

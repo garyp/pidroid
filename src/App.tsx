@@ -324,7 +324,6 @@ export function App() {
             persistMs: ev.persistMs,
             opfsInitMs: ev.opfsInitMs,
             modelsJsonMs: ev.modelsJsonMs,
-            bashInitMs: ev.bashInitMs,
             authStorageMs: ev.authStorageMs,
             settingsMs: ev.settingsMs,
             resourceLoaderMs: ev.resourceLoaderMs,

@@ -262,7 +262,6 @@ async function init(): Promise<void> {
   //
   // Optimization: compile all WASM modules in parallel with Promise.all instead
   // of serially. Saves roughly (N-1) * avg_compile_latency on cold boot.
-  const t0BashInit = t();
   const bashToolEnv = new BashToolEnv(invoke as AssetServingInvoke);
   await bashToolEnv.initialize([
     "wash.wasm",
@@ -271,7 +270,6 @@ async function init(): Promise<void> {
     "diffutils.wasm",
     "ripgrep.wasm",
   ]);
-  const bashInitMs = t() - t0BashInit;
 
   // Capture capabilities immediately after initialize() so the per-binary
   // load results are available to emit once the Pi RPC server is ready.
@@ -496,7 +494,6 @@ async function init(): Promise<void> {
     persistMs,
     opfsInitMs,
     modelsJsonMs,
-    bashInitMs,
     authStorageMs,
     settingsMs,
     resourceLoaderMs,
@@ -510,7 +507,7 @@ async function init(): Promise<void> {
     console.log(
       `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
       ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
-      ` modelsJson=${modelsJsonMs.toFixed(0)} bashInit=${bashInitMs.toFixed(0)}` +
+      ` modelsJson=${modelsJsonMs.toFixed(0)}` +
       ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
       ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
       ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,

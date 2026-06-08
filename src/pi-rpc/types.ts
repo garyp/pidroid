@@ -322,7 +322,6 @@ export type PiRpcEvent =
       persistMs: number;
       opfsInitMs: number;
       modelsJsonMs: number;
-      bashInitMs: number;
       authStorageMs: number;
       settingsMs: number;
       resourceLoaderMs: number;
