@@ -1,7 +1,7 @@
 import { defineConfig, type AliasOptions, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "path";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "fs";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -129,11 +129,22 @@ const copyAgentOnlyToAndroidAssets: Plugin = {
       try {
         copyDirRecursive(srcWasm, destWasm);
         console.log(`[pidroid] copied dist/wasm/ → ${destWasm}`);
+        // Remove build-sidecar .stamp files — they are cache markers for the
+        // build script and serve no purpose inside the APK assets.
+        for (const entry of readdirSync(destWasm, { withFileTypes: true })) {
+          if (!entry.isDirectory() && entry.name.endsWith(".stamp")) {
+            rmSync(resolve(destWasm, entry.name));
+          }
+        }
       } catch (err) {
         console.warn(
           `[pidroid] WARNING: could not copy dist/wasm/ to Android assets: ${err}`,
         );
       }
+    } else {
+      console.warn(
+        `[pidroid] WARNING: dist/wasm/ not found — WASM modules will not be available in the service WebView`,
+      );
     }
   },
 };

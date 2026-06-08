@@ -21,9 +21,11 @@ covered by the `.gitignore` pattern `public/wasm/*.wasm`). Only
 The test fixture `tiny-exit.wasm` is committed separately in `src-tauri/resources/`
 (see that directory for details).
 
-All production binaries (`wash.wasm`, `coreutils.wasm`, `findutils.wasm`, `diffutils.wasm`)
-are either fetched via `npm run wasm:fetch` (writes to `public/wasm/`) or built via
-`npm run wasm:build-utils`. Do not commit binary `.wasm` files; they are gitignored.
+Production binaries (`wash.wasm`, `coreutils.wasm`) are fetched via
+`npm run wasm:fetch` (writes to `public/wasm/`). `diffutils.wasm` is built
+from source via `npm run wasm:build-utils`. `findutils.wasm` is deferred —
+no WASI-compatible upstream version exists yet (see script comments).
+Do not commit binary `.wasm` files; they are gitignored.
 
 **Note:** `coreutils.wasm` is bundled but inert from the LLM's perspective until
 subprocess support lands (Phase 3 follow-up). WASI WASM modules cannot spawn other
@@ -67,17 +69,21 @@ Re-running is cheap (the script hashes existing files and skips if they
 match the lockfile). If a lockfile entry's hash changes, the script
 re-downloads.
 
-### Built-from-source binaries (findutils, diffutils)
+### Built-from-source binaries (diffutils only)
 
 The Android scripts above (`android:dev`, `android:build`,
 `test:android:build`) also run `wasm:build-utils` automatically via the
 `wasm:prepare` pre-hook. Build results are cached in
 `~/.cache/pidroid-wasm-build/` and re-used on subsequent runs via stamp
-files (a `.stamp` sidecar records the version tag; if it matches, the
+files (a `.stamp` sidecar records the commit hash; if it matches, the
 build is skipped). The desktop `npm run build` does **not** run
-`wasm:build-utils` — findutils and diffutils are not needed there.
+`wasm:build-utils` — diffutils is not needed there.
 
-To populate them manually:
+`findutils.wasm` is **not** produced by this script — uutils/findutils has
+deep Unix syscall dependencies with no WASI equivalents; it is deferred
+until upstream adds WASI support.
+
+To populate manually:
 
 ```
 npm run wasm:build-utils
@@ -96,8 +102,9 @@ manually, run `sha256sum <file>`, paste into the lockfile.
 
 ## Files built from source
 
-`findutils.wasm` and `diffutils.wasm` have no upstream WASI release
-artifacts, so they must be built locally.
+`diffutils.wasm` has no upstream WASI release artifact, so it must be
+built locally. `findutils.wasm` is deferred — no WASI-compatible upstream
+version is available yet.
 
 ### Prerequisites
 
@@ -119,10 +126,10 @@ This clones (or updates) the uutils forks into
 `~/.cache/pidroid-wasm-build/`, builds them, and copies the `.wasm`
 outputs to `public/wasm/`:
 
-| File | Source tag | Build cache |
+| File | Source pin | Build cache |
 |---|---|---|
-| `findutils.wasm` | `uutils/findutils@0.8.0` | `~/.cache/pidroid-wasm-build/findutils/` |
-| `diffutils.wasm` | `uutils/diffutils@v0.5.0` | `~/.cache/pidroid-wasm-build/diffutils/` |
+| `diffutils.wasm` | `uutils/diffutils@250f935 (post-v0.5.0)` | `~/.cache/pidroid-wasm-build/diffutils/` |
+| `findutils.wasm` | deferred — no WASI-compatible upstream yet | — |
 
 Note: Rust builds are not byte-reproducible by default. The tag and Rust
 toolchain version are pinned in `scripts/build-wasm-utils.sh`; that is
