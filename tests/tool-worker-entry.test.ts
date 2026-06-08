@@ -20,9 +20,8 @@ import { describe, expect, it } from "vitest";
 import { runModule } from "../src/tool-worker/entry";
 import type { ToolRunRequest, ToolWorkerMessage } from "../src/agent/tool-pool-protocol";
 
-// Inlined bytes for src-tauri/resources/wasm/tiny-exit.wasm (96 bytes).
-// Regenerate: node -e "const {readFileSync}=require('fs');
-//   console.log(Array.from(readFileSync('src-tauri/resources/wasm/tiny-exit.wasm')).join(','))"
+// Self-contained inlined bytes for a minimal WASI module that calls proc_exit(0)
+// (96 bytes). The former on-disk fixture was removed; these bytes are the source of truth.
 const TINY_EXIT_BYTES = new Uint8Array([
   0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 1, 127, 0, 96, 0, 0, 2, 36, 1,
   22, 119, 97, 115, 105, 95, 115, 110, 97, 112, 115, 104, 111, 116, 95, 112,

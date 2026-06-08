@@ -92,14 +92,14 @@ describe("BashToolEnv.getCapabilities()", () => {
   it("reports failed binary names with reasons on load error", async () => {
     (WebAssembly as Record<string, unknown>).promising = (fn: Function) => fn;
     const loader: ModuleLoader = async (_name) => {
-      throw new Error("asset_serving: not found");
+      throw new Error("compile failed: not found");
     };
     const env = new BashToolEnv(["findutils.wasm"], loader);
     await env.ensureInitialized();
     const caps = env.getCapabilities();
     expect(caps.degraded).toBe(false);
     expect(caps.loaded).toEqual([]);
-    expect(caps.failed).toEqual([{ name: "findutils.wasm", reason: "asset_serving: not found" }]);
+    expect(caps.failed).toEqual([{ name: "findutils.wasm", reason: "compile failed: not found" }]);
   });
 
   it("tracks both loaded and failed when some binaries succeed and some fail", async () => {
