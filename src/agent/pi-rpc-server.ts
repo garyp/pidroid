@@ -1071,7 +1071,7 @@ export function createPiRpcServer(
             type: "response",
             id: command.id,
             success: false,
-            error: "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
+            error: "bash unavailable: wash.wasm not bundled (see scripts/wasm/README.md)",
           });
           return;
         }

@@ -162,7 +162,7 @@ export class ExecutionEnvAdapter {
       const washModule = this.bashToolEnv.getModule("wash.wasm");
       if (!washModule) {
         throw new Error(
-          "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
+          "bash unavailable: wash.wasm not bundled (see scripts/wasm/README.md)",
         );
       }
 
