@@ -516,7 +516,14 @@ class AgentService : Service() {
                     ): android.webkit.WebResourceResponse? {
                         // Serve all https://appassets.androidplatform.net/ requests
                         // from the APK assets directory via WebViewAssetLoader.
-                        return assetLoader.shouldInterceptRequest(request.url)
+                        val response = assetLoader.shouldInterceptRequest(request.url)
+                        // WebViewAssetLoader guesses MIME from the file extension and
+                        // does not know .wasm, so it returns a generic type that
+                        // WebAssembly.compileStreaming rejects. Force the exact type.
+                        if (response != null && request.url.path?.endsWith(".wasm") == true) {
+                            response.mimeType = "application/wasm"
+                        }
+                        return response
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {

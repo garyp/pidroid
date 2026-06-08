@@ -5,6 +5,10 @@
     <!-- No viewport, no React, no UI — this page is loaded only inside the
          AgentService hidden WebView. It boots the agent worker and nothing else.
          The worker communicates back via Tauri IPC once the bridge (5c) is wired. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; worker-src blob: 'self'"
+    />
   </head>
   <body>
     <script type="module" src="/src/agent-only-entry.ts"></script>
