@@ -195,7 +195,8 @@ export function shadowRemove(parts: string[]): void {
 // could be slow at scale.
 async function populateShadow(
   dir: FileSystemDirectoryHandle,
-  parts: string[]
+  parts: string[],
+  stats: { files: number; dirs: number }
 ): Promise<void> {
   // FileSystemDirectoryHandle is async-iterable as [name, handle] pairs but
   // some TS lib versions don't expose `entries()` — use the protocol directly.
@@ -204,13 +205,15 @@ async function populateShadow(
   >) {
     const childParts = [...parts, name];
     if (handle.kind === "file") {
+      stats.files++;
       const file = await (handle as FileSystemFileHandle).getFile();
       shadowSetFile(childParts, file.size, file.lastModified);
       // Pre-open a sync handle so subsequent sync I/O finds it cached.
       await _primeSyncHandle(childParts);
     } else {
+      stats.dirs++;
       shadowEnsureDir(childParts);
-      await populateShadow(handle as FileSystemDirectoryHandle, childParts);
+      await populateShadow(handle as FileSystemDirectoryHandle, childParts, stats);
     }
   }
 }
@@ -232,7 +235,9 @@ export async function initOPFSStub(): Promise<void> {
   }
   try {
     const root = await getOPFSRoot();
-    await populateShadow(root, []);
+    const stats = { files: 0, dirs: 0 };
+    await populateShadow(root, [], stats);
+    console.log(`[opfs-stub] init: files=${stats.files} dirs=${stats.dirs}`);
   } catch (e) {
     console.error("[opfs-stub] initOPFSStub failed:", e);
     throw e;
