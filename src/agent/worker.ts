@@ -189,7 +189,9 @@ async function init(): Promise<void> {
   // Must run before any code touches OPFS paths that may have moved. Web
   // Locks serialize against a concurrent service-worker boot.
   await runOpfsMigrationWithLock();
+  const migrationMs = t() - bootStart;
 
+  const t0MountSnapshot = t();
   // Fetch the mount snapshot from Rust and build the JS driver registry.
   // This must happen BEFORE any sync filesystem call (initOPFSStub,
   // primeSyncHandle, writeFileSync, etc.) because the layer-1 dispatcher in
@@ -213,6 +215,7 @@ async function init(): Promise<void> {
   jsDrivers.registerAsync("memfs", memfsDriver);
   jsDrivers.freeze();
   setJsDriverRegistry(jsDrivers);
+  const mountSnapshotMs = t() - t0MountSnapshot;
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking. Guard the API existence check
@@ -243,6 +246,7 @@ async function init(): Promise<void> {
   // write SHA-256 hashes for bundled system extensions so ResourceLoaderAdapter
   // can load them without prompting the user. Best-effort: if the write fails
   // (e.g. Rust write_approvals policy gate not yet approved), log and continue.
+  const t0Approvals = t();
   await primeSyncHandle(pathParts(PATH_APPROVALS_JSON));
   try {
     await writeSystemApprovals(PATH_APPROVALS_JSON, [
@@ -251,6 +255,7 @@ async function init(): Promise<void> {
   } catch (e) {
     console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
   }
+  const approvalsMs = t() - t0Approvals;
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
   // so ModelRegistry.create() can read it synchronously via the OPFS-backed
@@ -508,8 +513,11 @@ async function init(): Promise<void> {
   // Emitted before the OPFS prune sweep so it arrives before worker_ready.
   server.emit({
     type: "worker_boot_breakdown",
+    migrationMs,
+    mountSnapshotMs,
     persistMs,
     opfsInitMs,
+    approvalsMs,
     modelsJsonMs,
     authStorageMs,
     settingsMs,
@@ -523,8 +531,9 @@ async function init(): Promise<void> {
   if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
     console.log(
       `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
+      ` migration=${migrationMs.toFixed(0)} mountSnapshot=${mountSnapshotMs.toFixed(0)}` +
       ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
-      ` modelsJson=${modelsJsonMs.toFixed(0)}` +
+      ` approvals=${approvalsMs.toFixed(0)} modelsJson=${modelsJsonMs.toFixed(0)}` +
       ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
       ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
       ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,
