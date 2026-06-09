@@ -5,10 +5,16 @@
  * (i.e. performance.now() inside the worker), not the page time origin.
  */
 interface WorkerBootTimings {
+  /** Time spent in runOpfsMigrationWithLock() (OPFS path migration, web-locked). */
+  migrationMs: number;
+  /** Time from after migration to end of setJsDriverRegistry() (mount snapshot + driver setup). */
+  mountSnapshotMs: number;
   /** Time from worker start to the end of navigator.storage.persist(). */
   persistMs: number;
   /** Time spent in initOPFSStub() (walk OPFS + prime all existing sync handles). */
   opfsInitMs: number;
+  /** Time to prime the approvals sync handle + write system extension SHA-256 hashes. */
+  approvalsMs: number;
   /** Time to prime the models.json sync handle + write it to OPFS. */
   modelsJsonMs: number;
   /** Time spent creating StrongholdAuthStorage. */
