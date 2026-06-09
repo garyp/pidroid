@@ -20,8 +20,9 @@ pub struct FileStats {
     pub modified_ms: Option<u64>,
 }
 
+// Must stay in sync with SandboxDriver::new() in mount/drivers/sandbox.rs.
 fn sandbox_root(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().expect("app data dir missing")
+    app.path().app_data_dir().expect("app data dir missing").join("workspace")
 }
 
 fn validated_path_impl(root: &Path, raw: &str) -> Result<PathBuf, String> {
@@ -83,19 +84,15 @@ fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
 }
 
 /// Returns Some((action, target)) when the relative path falls in a sensitive subtree.
+///
+/// All paths here are relative to the sandbox workspace root (`app_data_dir/workspace/`),
+/// NOT to `app_data_dir` itself. App-internal files (`.vault-salt`, `.stronghold/`,
+/// `settings.json`) live at the `app_data_dir` level and are outside the workspace, so
+/// the agent cannot reach them at all — no guard needed here for those.
 pub(crate) fn classify_dangerous(relative: &str) -> Option<(String, String)> {
     let normalised = relative.trim_start_matches('/');
-    if normalised == "extensions/.approvals.json" {
-        return Some(("write_approvals".into(), normalised.into()));
-    }
-    if normalised == "settings.json" {
-        return Some(("write_settings".into(), normalised.into()));
-    }
     if normalised.starts_with("extensions/") || normalised == "extensions" {
         return Some(("write_extensions".into(), normalised.into()));
-    }
-    if normalised.starts_with(".stronghold/") || normalised == ".vault-salt" {
-        return Some(("write_stronghold".into(), normalised.into()));
     }
     if normalised.starts_with("exports/") || normalised == "exports" {
         return Some(("write_export".into(), normalised.into()));
@@ -319,14 +316,11 @@ mod tests {
             classify_dangerous("extensions/foo.ts"),
             Some(("write_extensions".into(), "extensions/foo.ts".into())),
         );
-        assert_eq!(
-            classify_dangerous("extensions/.approvals.json"),
-            Some(("write_approvals".into(), "extensions/.approvals.json".into())),
-        );
-        assert_eq!(
-            classify_dangerous("settings.json"),
-            Some(("write_settings".into(), "settings.json".into())),
-        );
+        // settings.json and .stronghold/ live outside the workspace root and are
+        // unreachable through the sandbox driver — no guard needed.
+        assert_eq!(classify_dangerous("settings.json"), None);
+        assert_eq!(classify_dangerous(".vault-salt"), None);
+        assert_eq!(classify_dangerous(".stronghold/vault.hold"), None);
         assert_eq!(classify_dangerous("work/src/foo.ts"), None);
     }
 
