@@ -313,7 +313,6 @@ export function App() {
         }
         if (ev.type === "worker_boot_breakdown") {
           window.__pidroidPerfTimings.workerBootBreakdown = {
-            migrationMs: ev.migrationMs,
             mountSnapshotMs: ev.mountSnapshotMs,
             persistMs: ev.persistMs,
             opfsInitMs: ev.opfsInitMs,

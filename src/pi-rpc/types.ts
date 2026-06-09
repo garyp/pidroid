@@ -315,7 +315,6 @@ export type PiRpcEvent =
   // the perf baseline script can retrieve it via CDP.
   | {
       type: "worker_boot_breakdown";
-      migrationMs: number;
       mountSnapshotMs: number;
       persistMs: number;
       opfsInitMs: number;
