@@ -513,8 +513,11 @@ async function init(): Promise<void> {
   // Emitted before the OPFS prune sweep so it arrives before worker_ready.
   server.emit({
     type: "worker_boot_breakdown",
+    migrationMs,
+    mountSnapshotMs,
     persistMs,
     opfsInitMs,
+    approvalsMs,
     modelsJsonMs,
     authStorageMs,
     settingsMs,
@@ -528,8 +531,9 @@ async function init(): Promise<void> {
   if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
     console.log(
       `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
+      ` migration=${migrationMs.toFixed(0)} mountSnapshot=${mountSnapshotMs.toFixed(0)}` +
       ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
-      ` modelsJson=${modelsJsonMs.toFixed(0)}` +
+      ` approvals=${approvalsMs.toFixed(0)} modelsJson=${modelsJsonMs.toFixed(0)}` +
       ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +
       ` resourceLoader=${resourceLoaderMs.toFixed(0)} sessionManager=${sessionManagerMs.toFixed(0)}` +
       ` runtime=${runtimeMs.toFixed(0)} rpcServer=${rpcServerMs.toFixed(0)}`,
