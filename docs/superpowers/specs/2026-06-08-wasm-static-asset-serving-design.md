@@ -1,16 +1,31 @@
 # WASM Static Asset Serving Design
 
 **Date:** 2026-06-08
-**Status:** Approved
-**Motivation:** The Android app shows "Booting agent…" for several seconds on every launch, and bash WASM modules are recompiled from scratch on every cold start. WASM compilation is the single largest boot-time cost. Serving WASM as static, same-origin assets and compiling them with `WebAssembly.compileStreaming` lets V8 populate its persistent code cache, so warm boots skip recompilation entirely on Android and desktop. It also removes ~13 MB of WASM bytes duplicated inside the Rust binary.
+**Status:** Implemented. The APK-shrink and lazy-init goals were met; the **warm-boot code-cache premise was disproved on Android** (see § Outcome).
+**Motivation:** The Android app shows "Booting agent…" for several seconds on every launch, and bash WASM modules are recompiled from scratch on every cold start. WASM compilation is the single largest boot-time cost. The hypothesis was that serving WASM as static, same-origin assets and compiling them with `WebAssembly.compileStreaming` would let V8 populate its persistent code cache so warm boots skip recompilation — **this turned out not to hold on the Android System WebView** (§ Outcome). The design still stands on its other merits: it removes ~13 MB of WASM bytes duplicated inside the Rust binary and moves compilation off the boot critical path via lazy init.
 
 > **Supersedes:** the unmerged `2026-06-07-wasm-lazy-init-and-caching` design (branch `worktree-bridge-cse_01Kj7vJLmnB2cEw41duU5Nco`). That design added an IndexedDB cache of compiled `WebAssembly.Module` objects, which **does not work on the Android WebView** (`WebAssembly.Module` is not structured-cloneable there — `DataCloneError`). V8's streaming code cache replaces it on all platforms. The lazy-initialization half of that design is **good and carried forward here**. The IDB half is dropped.
 
 ---
 
+## Outcome (measured 2026-06-09)
+
+**The warm-boot code-cache win does not materialize on Android.** The § Testing "warm-boot acceptance criterion" (line ~172) was the crux of this design and its escalation clause fired: V8's persistent WASM code cache does **not** survive an Android process restart.
+
+- **Cross-restart:** cold ≈ warm (~619 ms vs ~677 ms total for wash+coreutils+diffutils, 0.91×). No speedup.
+- **In-process re-compile** of the same URL three times in one process: 0.99× — the response is not even cacheable *within* a live process on this WebView.
+
+**Root cause.** On Android, wry serves bundled assets (and `WebViewAssetLoader` likewise) via `WebViewClient.shouldInterceptRequest`, returning a `WebResourceResponse`. Android WebView does **not** insert app-intercepted responses into Chromium's HTTP cache, and V8's code cache is keyed off that HTTP-cache entry. So no response header can enable it — and Tauri's `app.security.headers` allowlist does not even include `Cache-Control` (a config attempt failed schema validation). The only thing that would populate the HTTP cache is serving over a real localhost HTTP socket — a heavy architectural change not worth ~620 ms. Both compiled-module persistence mechanisms (IDB `Module` clone, V8 code cache) are now settled dead ends on Android; **do not re-propose either.** Desktop/WebKitGTK may still get the code-cache win; this constraint is Android-WebView-specific.
+
+**What still stands.** The change is net-positive without the warm-boot win: ~13 MB of WASM removed from the Rust binary, compilation off the boot critical path, and same-origin streaming compile on one code path everywhere. The realistic lever for cold-launch latency is now *hiding* the compile cost (background pre-warm, lazy per-module — see § Future investigations #6), not *eliminating* it via a persistent cache.
+
+**Standing instruments.** The always-on `[wasm-timing] <name> compiled in <ms>ms` log in `BashToolEnv._initialize()` and the opt-in `tests/android/wasm-code-cache.spec.ts` (run with `PIDROID_WASM_CACHE_TEST=1`; add `PIDROID_WASM_CACHE_STRICT=1` to assert a warm speedup) are kept. Re-measure with them if the WebView build or the serving path ever changes.
+
+---
+
 ## Goals
 
-1. Serve the five bash WASM modules (`wash`, `coreutils`, `findutils`, `diffutils`, `ripgrep`) as static same-origin assets fetched by the WebView, and compile them with `WebAssembly.compileStreaming` so V8's code cache persists compiled bytecode across app restarts.
+1. Serve the five bash WASM modules (`wash`, `coreutils`, `findutils`, `diffutils`, `ripgrep`) as static same-origin assets fetched by the WebView, and compile them with `WebAssembly.compileStreaming`. *(The hoped-for cross-restart code-cache persistence did not materialize on Android — see § Outcome — but same-origin streaming compile remains the right single code path.)*
 2. Keep WASM compilation off the boot critical path via lazy initialization (compile on first bash use, not at boot).
 3. Remove the `asset_serving` Rust IPC path and the `include_bytes!` WASM embedding, so WASM bytes exist exactly once (in the asset bundle), shrinking the APK by ~13 MB.
 
@@ -130,9 +145,12 @@ First bash command:
     readyHandler(caps) → server.emit(bash_capabilities)  ← full module list
   ... execute bash command (or report degraded) ...
 
-Subsequent bash commands / warm restarts:
-  ensureInitialized()                                ← resolves immediately
-  compileStreaming hits V8 code cache                ← no recompile (the payoff)
+Subsequent bash commands (same process):
+  ensureInitialized()                                ← resolves immediately (modules already in map)
+
+Warm restarts (new process):
+  ensureInitialized()                                ← recompiles from scratch
+  compileStreaming does NOT hit a persistent cache   ← code cache does not survive on Android (see § Outcome)
 ```
 
 ---
@@ -169,7 +187,7 @@ Three deltas, all low-risk; the real security boundary stays in Rust (`llm_reque
 ### Android emulator (mandatory — touches `src/agent/**`, `vite.config.ts`, and Rust)
 
 - `npm run test:android:bash` confirms `compileStreaming` works on the real WebView and bash runs at the new asset origin.
-- **Warm-boot acceptance criterion (the crux):** run a bash command (compiles), then force-stop and relaunch the app, then run bash again, and confirm the second run does **not** recompile — observed via the boot/timing signal or a compile-path log marker. Option 1's entire payoff depends on the Android System WebView persisting V8's code cache across restarts; this is a property of the device's WebView build, not our code, so it must be verified on-device rather than assumed. If the cache does not persist, escalate and reconsider scope before shipping (the change is still correct and shrinks the APK, but the warm-boot win would be absent).
+- **Warm-boot acceptance criterion (the crux) — RESULT: FAILED, see § Outcome.** Ran a bash command (compiles), force-stopped and relaunched, ran bash again: the second run **did** recompile (cold ≈ warm, 0.91×). The Android System WebView does not persist V8's code cache across restarts, and the response is not cacheable even in-process (0.99×). Per this clause we escalated and reconsidered: the change still ships (it shrinks the APK and moves compile off the boot critical path), but the warm-boot win is absent. Implemented as `tests/android/wasm-code-cache.spec.ts`.
 
 ---
 
@@ -196,3 +214,13 @@ When the foreground service worker has not finished booting by the time the UI o
 ### 5. `navigator.storage.persist()` (`persistMs`)
 
 A best-effort browser API call currently awaited at boot; on some Android/WebView builds it has measurable latency. It could be fire-and-forget since its result gates nothing.
+
+### 6. Lazy per-module compile + background pre-warm (the future direction)
+
+Since the persistent code cache is a dead end on Android (§ Outcome), the only remaining levers for compile latency are **hiding** the cost, not eliminating it. Two complementary moves, both deferred for now:
+
+**Lazy per-module compile — defer until heavy tools land.** Today `BashToolEnv._initialize()` compiles *every* allowlisted module on the first bash command. Because compilation is concurrent (`Promise.allSettled`) the wall-clock cost is ≈ `max(moduleᵢ)`, and `coreutils.wasm` (~9.5 MB) is both the long pole and needed by virtually every command — so deferring the small tail (e.g. `diffutils.wasm`, ~1.15 MB) currently saves ≈ 0 ms of first-command latency and only a little CPU. **This calculus flips the moment a large, rarely-used module is added** — the planned Pyodide-style **Python WASM** build is the motivating case: tens of MB, slow to compile, not needed for the vast majority of tool calls. At that point lazy per-module compile (compile Python only when a `python` command actually runs) becomes clearly worth it.
+
+The blocker is architectural, not in `BashToolEnv` itself: modules are delivered to the tool worker **up-front** via `ToolRunRequest.childModules`, and the in-worker spawn lookup (`getModuleForSpawn`, `wasi-ext-syscalls-impl.ts`) is **synchronous**. Since a shell-script string doesn't statically reveal which tools it invokes, true on-demand laziness requires a new **`request-module` round-trip in the tool-pool protocol** (`tool-pool-protocol.ts`) so the tool worker can pull a module mid-run. MessagePort/protocol changes are a class that has silently broken Android before, so that change must ship with a full `npm run test:android:bash` pass. When Python (or any module ≳ a few MB that isn't universally needed) is added, do this work as its own design cycle.
+
+**Background pre-warm — a lighter, no-risk option, also deferred.** Independently, the ~620 ms first-command compile of the always-needed set (`wash` + `coreutils`) can be *hidden* by kicking off `ensureInitialized()` at worker boot **without awaiting it** (off the critical path, on V8 background threads), so compilation overlaps the seconds before the user sends a first command. ~3-line change, no protocol risk, and it surfaces `bash_capabilities` sooner. Skipped for now (current cold-launch is acceptable); revisit alongside the lazy work or if first-command latency becomes a complaint.
