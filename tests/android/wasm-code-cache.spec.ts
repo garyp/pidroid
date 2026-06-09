@@ -43,7 +43,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
-import { makeSendBashScript } from "./fixtures/page-scripts";
+import { makeSendBashScript, makeWasmRecompileProbe } from "./fixtures/page-scripts";
 
 const execAsync = promisify(execFile);
 
@@ -213,5 +213,47 @@ describe.skipIf(!enabled)("wasm persistent code-cache heuristic", () => {
       }
     },
     300_000,
+  );
+
+  it(
+    "re-uses the cache when re-compiling in the same process (no restart)",
+    async () => {
+      // One boot, no restart. Compile the largest module three times in a row
+      // in the same WebView process and compare. This isolates the IN-PROCESS
+      // cache (V8 in-memory code cache + the process HTTP cache) from the
+      // cross-restart persistence question above. If even this shows no speedup,
+      // the serving path is fundamentally not cacheable on this WebView and no
+      // header change could enable persistent caching.
+      const port = await bootApp(true);
+      const raw = (await evaluateInTarget(
+        port,
+        "page",
+        makeWasmRecompileProbe("coreutils.wasm", 3),
+      )) as string;
+      const { url, times } = JSON.parse(raw) as { url: string; times: number[] };
+
+      console.log(
+        `[wasm-cache] in-process re-compile of ${url}: ${times.map((t) => `${t}ms`).join(" → ")}`,
+      );
+
+      expect(times.length, "probe returned no timings").toBeGreaterThanOrEqual(2);
+      const first = times[0]!;
+      const best = Math.min(...times.slice(1));
+      const verdict =
+        best < first * 0.7
+          ? "CACHE USED in-process — re-compile is faster"
+          : "NO in-process speedup — response appears non-cacheable on this WebView";
+      console.log(
+        `[wasm-cache] in-process verdict: ${verdict} (first ${first}ms, best-subsequent ${best}ms, ${(first / best).toFixed(2)}×)`,
+      );
+
+      if (strict) {
+        expect(
+          best,
+          `STRICT: in-process re-compile (${best}ms) not faster than first (${first}ms)`,
+        ).toBeLessThan(first);
+      }
+    },
+    180_000,
   );
 });
