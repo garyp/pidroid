@@ -210,6 +210,17 @@ async function init(): Promise<void> {
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
 
+  // Start authStorage immediately — it uses Tauri IPC to Stronghold (native
+  // key store), has no OPFS dependency, and is the largest single boot phase.
+  // Awaited below, just before createAgentSessionRuntime needs it.
+  const t0AuthStorage = t();
+  const authStoragePromise = createStrongholdAuthStorage({
+    onPersistError: (err) => {
+      console.error("[worker] Stronghold persist failed:", err);
+      if (server) notifyCredentialPersistFailed(server, err);
+    },
+  });
+
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking. Guard the API existence check
   // so environments that don't implement navigator.storage.persist (e.g.
@@ -303,15 +314,8 @@ async function init(): Promise<void> {
     gateToolDef(tool, { ui, sessionAllowed }),
   );
 
-  // Step 5 / 6: Create AuthStorage backed by Stronghold, then construct the
-  // AgentSessionRuntime via the factory pattern.
-  const t0AuthStorage = t();
-  const authStorage = await createStrongholdAuthStorage({
-    onPersistError: (err) => {
-      console.error("[worker] Stronghold persist failed:", err);
-      if (server) notifyCredentialPersistFailed(server, err);
-    },
-  });
+  // Await authStorage now — all preceding OPFS phases ran concurrently with it.
+  const authStorage = await authStoragePromise;
   const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
