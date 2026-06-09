@@ -265,7 +265,8 @@ async function init(): Promise<void> {
   // synchronous JSPI probe at construction; WASM modules are compiled lazily on
   // the first bash command (see ensureInitialized()). The loader streams each
   // module as a same-origin static asset (/wasm/<name>) through compileStreaming
-  // so V8's persistent code cache skips recompilation on warm restarts.
+  // to overlap fetch with compilation. (V8's persistent code cache does NOT
+  // survive Android process restart here — see the BashToolEnv header comment.)
   const bashToolEnv = new BashToolEnv(
     ["wash.wasm", "coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"],
     (name) => WebAssembly.compileStreaming(nativeFetch(`/wasm/${name}`)),

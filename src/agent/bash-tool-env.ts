@@ -8,8 +8,16 @@
  * `ensureInitialized()` — triggered lazily by the first bash command —
  * compiles every allowlisted module in parallel via the injected
  * `ModuleLoader`. The worker injects a loader that streams same-origin static
- * assets (`/wasm/<name>`) through `WebAssembly.compileStreaming`, so V8's
- * persistent code cache can skip recompilation on warm restarts.
+ * assets (`/wasm/<name>`) through `WebAssembly.compileStreaming`, which overlaps
+ * the network fetch with compilation per module.
+ *
+ * NOTE: compileStreaming does NOT skip recompilation on warm Android restarts.
+ * Measured 2026-06-09 (tests/android/wasm-code-cache.spec.ts): warm-boot compile
+ * time matches cold (~620ms total for wash+coreutils+diffutils), so V8's
+ * persistent code cache is not surviving process death on Android WebView —
+ * almost certainly because the Tauri custom-protocol response carries no
+ * cache-validation headers. The `[wasm-timing]` log in `_initialize()` is the
+ * standing instrument for this; re-measure if the serving path gains caching.
  *
  * Loading is fail-fast: a module that fails to compile is recorded in `failed`
  * and surfaced via getCapabilities(); there is no byte-fetch fallback.
@@ -67,7 +75,15 @@ export class BashToolEnv {
     // roughly max(loadᵢ) rather than the serial sum.
     const results = await Promise.allSettled(
       this.names.map(async (name) => {
+        // Per-module compile timing. Emitted as a parseable, always-on debug
+        // line: V8's persistent WASM code cache has no observable JS API, so the
+        // cold-vs-warm wall-clock delta of compileStreaming is the only signal
+        // for whether the cache survived a process restart. Cost is one
+        // performance.now() pair + one log line per module per worker boot.
+        const start = performance.now();
         const module = await this.compile(name);
+        const ms = performance.now() - start;
+        console.log(`[wasm-timing] ${name} compiled in ${ms.toFixed(1)}ms`);
         return { name, module };
       }),
     );
