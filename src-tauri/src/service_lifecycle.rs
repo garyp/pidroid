@@ -42,7 +42,7 @@
 
 use tauri::{AppHandle, Emitter};
 
-use crate::service_ipc::{AGENT_SEND_QUEUE, AGENT_SERVICE_RUNNING, AGENT_WORKER_READY};
+use crate::service_ipc::{AGENT_OVERLAY_PERMISSION_DENIED, AGENT_SEND_QUEUE, AGENT_SERVICE_RUNNING, AGENT_WORKER_READY};
 
 /// Status of the Android foreground AgentService.
 #[derive(serde::Serialize, Debug)]
@@ -53,6 +53,10 @@ pub struct AgentServiceStatus {
     /// False while the worker is still initialising (between service start and
     /// the first "worker_ready" message from the service WebView).
     pub agent_ready: bool,
+    /// True when the service is running but the hidden WebView could not be created
+    /// because SYSTEM_ALERT_WINDOW is not granted. App.tsx uses this to fall back
+    /// immediately and show the permission dialog.
+    pub overlay_permission_denied: bool,
 }
 
 /// Get the current AgentService status.
@@ -70,11 +74,13 @@ pub fn get_agent_service_status(_app: AppHandle) -> Result<AgentServiceStatus, S
         let running = AGENT_SERVICE_RUNNING.load(std::sync::atomic::Ordering::Acquire);
         let agent_ready =
             running && AGENT_WORKER_READY.load(std::sync::atomic::Ordering::Acquire);
-        Ok(AgentServiceStatus { running, agent_ready })
+        let overlay_permission_denied =
+            running && AGENT_OVERLAY_PERMISSION_DENIED.load(std::sync::atomic::Ordering::Acquire);
+        Ok(AgentServiceStatus { running, agent_ready, overlay_permission_denied })
     }
     #[cfg(not(target_os = "android"))]
     {
-        Ok(AgentServiceStatus { running: false, agent_ready: false })
+        Ok(AgentServiceStatus { running: false, agent_ready: false, overlay_permission_denied: false })
     }
 }
 
@@ -112,6 +118,7 @@ pub fn start_agent_service(_app: AppHandle) -> Result<(), String> {
 pub fn stop_agent_service(_app: AppHandle) -> Result<(), String> {
     AGENT_WORKER_READY.store(false, std::sync::atomic::Ordering::Release);
     AGENT_SERVICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    AGENT_OVERLAY_PERMISSION_DENIED.store(false, std::sync::atomic::Ordering::Release);
     #[cfg(target_os = "android")]
     {
         jni_stop_service()
@@ -312,4 +319,30 @@ fn jni_update_notification(title: String, text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         Ok(())
     })
+}
+
+/// Open the Android overlay permission settings page for this app.
+///
+/// On Android: calls `MainWebViewHolder.openOverlaySettings()` via JNI, which
+/// fires `Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:app.pidroid"))`.
+/// The user lands directly on the "Display over other apps" toggle for PiDroid.
+///
+/// On non-Android: no-op (the button that calls this is only rendered on Android).
+#[tauri::command]
+pub fn open_overlay_settings(_app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        with_jvm(|env| {
+            let cls = env
+                .find_class("app/pidroid/MainWebViewHolder")
+                .map_err(|e| e.to_string())?;
+            env.call_static_method(cls, "openOverlaySettings", "()V", &[])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
 }

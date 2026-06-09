@@ -21,6 +21,7 @@ import { handleOAuthCallback } from "./oauth";
 import {
   createServicePort,
   getAgentServiceStatus,
+  openOverlaySettings,
   startAgentService,
   updateAgentNotification,
   type AgentServiceStatus,
@@ -38,6 +39,9 @@ async function waitForAgentReady(timeoutMs = 15_000, pollMs = 300): Promise<Agen
   while (Date.now() < deadline) {
     const status = await getAgentServiceStatus();
     if (status.agent_ready) return status;
+    // Permission not granted — return immediately so the caller can show the dialog
+    // rather than waiting for the full timeout.
+    if (status.overlay_permission_denied) return status;
     await new Promise((r) => setTimeout(r, pollMs));
   }
   throw new Error(
@@ -63,6 +67,8 @@ export function App() {
 
   // Keep a ref to the service port so we can dispose it on cleanup.
   const servicePortRef = useRef<ServiceRpcPort | null>(null);
+
+  const [overlayPermissionDenied, setOverlayPermissionDenied] = useState(false);
 
   // ── Extension UI state (Phase 9 Task 6) ────────────────────────────────────
   // Lifted here because ExtensionUIHost (which mutates) and ChatView (which
@@ -110,6 +116,14 @@ export function App() {
     editorApiRef.current?.setText(text);
   }, []);
 
+  const handleGrantOverlayPermission = useCallback(async () => {
+    try {
+      await openOverlaySettings();
+    } catch (err) {
+      console.error("[pidroid] open_overlay_settings failed:", err);
+    }
+  }, []);
+
   // Derive above/below widget arrays from the Map for ChatView to consume.
   const widgetsAbove: Widget[] = Array.from(widgetEntries.entries())
     .filter(([, v]) => v.placement === "above")
@@ -147,7 +161,7 @@ export function App() {
       } catch (err) {
         // In desktop dev mode or test environments the command may not exist yet.
         console.debug("[pidroid] get_agent_service_status unavailable:", err);
-        status = { running: false, agent_ready: false };
+        status = { running: false, agent_ready: false, overlay_permission_denied: false };
       }
 
       if (cancelled) return;
@@ -165,6 +179,12 @@ export function App() {
             // Service just started or is still booting — poll for readiness.
             console.log("[pidroid] waiting for agent worker to become ready…");
             readyStatus = await waitForAgentReady();
+            if (readyStatus.overlay_permission_denied) {
+              // Permission not granted — fall through to in-process worker and show dialog.
+              console.warn("[pidroid] AgentService WebView not created: SYSTEM_ALERT_WINDOW not granted");
+              setOverlayPermissionDenied(true);
+              readyStatus = undefined;
+            }
           }
         } catch (startErr) {
           // Service started but worker failed to boot. This is a hard error —
@@ -539,6 +559,17 @@ export function App() {
     <ThemeProvider>
       <div className="app">
         <CredentialFailureBanner client={client} />
+        {overlayPermissionDenied && (
+          <div style={{ padding: "8px 16px", background: "#2a1a0e", color: "#ffb347", display: "flex", alignItems: "center", gap: "12px", fontSize: "13px", flexShrink: 0 }}>
+            <span style={{ flex: 1 }}>Background agent disabled — grant overlay permission for background persistence.</span>
+            <button
+              style={{ padding: "4px 12px", background: "#e67e22", color: "white", border: "none", borderRadius: "4px", cursor: "pointer", flexShrink: 0 }}
+              onClick={handleGrantOverlayPermission}
+            >
+              Grant
+            </button>
+          </div>
+        )}
         <nav className="tab-bar">
           <button
             className={tab === "chat" ? "tab active" : "tab"}

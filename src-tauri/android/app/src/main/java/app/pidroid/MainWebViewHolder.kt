@@ -2,7 +2,9 @@ package app.pidroid
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -140,6 +142,34 @@ object MainWebViewHolder {
             return
         }
         svc.deliverToServiceWebView(msg)
+    }
+
+    /**
+     * Open the Android "Display over other apps" settings page for PiDroid.
+     *
+     * Called by Rust `open_overlay_settings` Tauri command via JNI. Fires the
+     * `Settings.ACTION_MANAGE_OVERLAY_PERMISSION` intent targeted at this package,
+     * taking the user directly to the toggle without navigating through App Info.
+     *
+     * FLAG_ACTIVITY_NEW_TASK is required when starting an activity from a non-activity
+     * context (applicationContext is not an Activity).
+     */
+    @JvmStatic
+    fun openOverlaySettings() {
+        val ctx = appContext ?: run {
+            Log.e(TAG, "[pidroid:lifecycle] openOverlaySettings: appContext not set")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${ctx.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            Log.i(TAG, "[pidroid:lifecycle] openOverlaySettings: launched settings intent")
+        }
     }
 
     // -------------------------------------------------------------------------
