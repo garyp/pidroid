@@ -9,7 +9,7 @@ interface WorkerBootTimings {
   migrationMs: number;
   /** Time from after migration to end of setJsDriverRegistry() (mount snapshot + driver setup). */
   mountSnapshotMs: number;
-  /** Time from worker start to the end of navigator.storage.persist(). */
+  /** Time spent in navigator.storage.persist() (best-effort opt-in to persistent OPFS storage). */
   persistMs: number;
   /** Time spent in initOPFSStub() (walk OPFS + prime all existing sync handles). */
   opfsInitMs: number;
