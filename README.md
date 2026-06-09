@@ -16,7 +16,7 @@ Built with [Tauri 2.x](https://tauri.app/) (Rust + system WebView), [React 19](h
 - **Multi-session support** — fork, clone, switch, and rename sessions. Persistent across app restarts via OPFS-backed JSONL files.
 - **Background sessions on Android** — `AgentService` foreground service hosts the agent worker so it survives the app being backgrounded. Requires the `SYSTEM_ALERT_WINDOW` permission (see Known limitations).
 - **Stronghold-encrypted credential storage** for API keys and OAuth tokens. Vault is unlocked by an app-process key derived from a salt at `<app_data>/.vault-salt`.
-- **Defense-in-depth security**: Rust-side enforcement of file sandbox, approval policy, and LLM provider URL allowlist. CSP `connect-src 'none'` — JS cannot reach the network directly.
+- **Defense-in-depth security**: Rust-side enforcement of file sandbox, approval policy, and LLM provider URL allowlist. CSP `connect-src 'self'` — JS cannot reach external origins directly.
 - **Custom deep-link scheme** (`pidroid://`) — used by the OAuth callback.
 
 ## Known limitations

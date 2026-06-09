@@ -140,7 +140,8 @@ async function performRefresh(providerId: string, refreshToken: string): Promise
   const config = getProviderConfig(providerId);
   const clientId = resolveClientId(config);
 
-  // Token exchange goes through Tauri to avoid the CSP `connect-src 'none'`.
+  // Token exchange goes through Tauri because the token endpoint is an external
+  // origin — blocked even under connect-src 'self' (same-origin only).
   // The oauth_token_refresh command (added in this PR) is allowlisted to the
   // token endpoints registered in the provider registry.
   let response: OAuthRefreshResponse;

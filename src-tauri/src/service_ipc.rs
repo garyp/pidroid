@@ -49,7 +49,7 @@
 // Dispatched via the main webview's on_message (plugin "" = app commands):
 //   fs_read_file, fs_write_file, fs_mkdir, fs_readdir, fs_stat,
 //   fs_remove, fs_exists, fs_realpath, fs_copy_in, read_resource,
-//   llm_request, llm_set_active_provider, asset_serving,
+//   llm_request, llm_set_active_provider,
 //   approval_request, approval_grant, approval_revoke,
 //   platform_info, get_current_deep_link,
 //   oauth_open_url, oauth_token_exchange, oauth_token_refresh,

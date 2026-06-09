@@ -345,7 +345,6 @@ interface WorkerBootBreakdown {
   persistMs: number;
   opfsInitMs: number;
   modelsJsonMs: number;
-  bashInitMs: number;
   authStorageMs: number;
   settingsMs: number;
   resourceLoaderMs: number;
@@ -418,7 +417,7 @@ async function coldBootAndMeasure(): Promise<{
     console.log(
       `[perf] Worker boot breakdown: total=${b.totalMs.toFixed(0)}ms` +
       ` persist=${b.persistMs.toFixed(0)} opfsInit=${b.opfsInitMs.toFixed(0)}` +
-      ` modelsJson=${b.modelsJsonMs.toFixed(0)} bashInit=${b.bashInitMs.toFixed(0)}` +
+      ` modelsJson=${b.modelsJsonMs.toFixed(0)}` +
       ` authStorage=${b.authStorageMs.toFixed(0)} settings=${b.settingsMs.toFixed(0)}` +
       ` resourceLoader=${b.resourceLoaderMs.toFixed(0)} sessionManager=${b.sessionManagerMs.toFixed(0)}` +
       ` runtime=${b.runtimeMs.toFixed(0)} rpcServer=${b.rpcServerMs.toFixed(0)}`,
@@ -564,7 +563,6 @@ function printMarkdownTable(r: BenchmarkResult): void {
     console.log(`| navigator.storage.persist() | ${b.persistMs.toFixed(0)} ms |`);
     console.log(`| OPFS init (initOPFSStub) | ${b.opfsInitMs.toFixed(0)} ms |`);
     console.log(`| models.json prime + write | ${b.modelsJsonMs.toFixed(0)} ms |`);
-    console.log(`| BashToolEnv.initialize (WASM fetch+compile, parallel) | ${b.bashInitMs.toFixed(0)} ms |`);
     console.log(`| StrongholdAuthStorage.create | ${b.authStorageMs.toFixed(0)} ms |`);
     console.log(`| Settings handles prime | ${b.settingsMs.toFixed(0)} ms |`);
     console.log(`| OPFSResourceLoader.loadExtensionsAsync | ${b.resourceLoaderMs.toFixed(0)} ms |`);

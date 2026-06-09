@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fetch and verify the external WASM bundle declared in
-// src-tauri/resources/wasm/bundle.lock.json.
+// scripts/wasm/bundle.lock.json.
 //
 // Behavior:
 // - For each entry: if local file exists with matching SHA256, skip.
@@ -27,8 +27,12 @@ import { gunzipSync } from "node:zlib";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
-const BUNDLE_DIR = resolve(REPO_ROOT, "src-tauri/resources/wasm");
-const LOCK_PATH = join(BUNDLE_DIR, "bundle.lock.json");
+// Binary output dir: a Vite public/ asset dir so the files are served at the
+// origin root (/wasm/<name>) in dev and copied verbatim into dist/ at build.
+const BUNDLE_DIR = resolve(REPO_ROOT, "public/wasm");
+// Lockfile is the committed reproducibility input, kept next to this script.
+// It lives outside public/ so Vite does not copy it into dist/.
+const LOCK_PATH = resolve(REPO_ROOT, "scripts/wasm/bundle.lock.json");
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");

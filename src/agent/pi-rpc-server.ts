@@ -1105,13 +1105,15 @@ export function createPiRpcServer(
           });
           return;
         }
+        // Lazily compile WASM modules on first bash use (idempotent).
+        await options.bashToolEnv.ensureInitialized();
         const washModule = options.bashToolEnv.getModule("wash.wasm");
         if (!washModule) {
           sendResponse(port, {
             type: "response",
             id: command.id,
             success: false,
-            error: "bash unavailable: wash.wasm not bundled (see src-tauri/resources/wasm/README.md)",
+            error: "bash unavailable: wash.wasm not bundled (see scripts/wasm/README.md)",
           });
           return;
         }

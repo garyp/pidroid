@@ -10,5 +10,5 @@ runs:
     - name: Cache WASM bundle
       uses: actions/cache@v5
       with:
-        path: src-tauri/resources/wasm
-        key: wasm-${{ hashFiles('src-tauri/resources/wasm/bundle.lock.json') }}
+        path: public/wasm
+        key: wasm-${{ hashFiles('scripts/wasm/bundle.lock.json') }}

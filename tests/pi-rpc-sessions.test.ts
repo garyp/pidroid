@@ -663,7 +663,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
     const fakeBashToolEnv = {
       degraded: false,
       getModule: vi.fn().mockReturnValue({} as WebAssembly.Module),
-      initialize: vi.fn().mockResolvedValue(undefined),
+      ensureInitialized: vi.fn().mockResolvedValue(undefined),
     };
 
     createPiRpcServer({

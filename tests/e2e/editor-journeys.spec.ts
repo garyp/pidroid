@@ -17,12 +17,14 @@
  *   - Slash dropdown: uses both `.slash-dropdown` class and `role="listbox"`.
  *     Tests use the class (matches existing slash-commands.spec.ts precedent).
  *
- * Bash in E2E: `asset_serving` returns an empty Uint8Array in the tauri mock,
- * so WASM bytes are unavailable. However, `!cmd` pushes a `bash_exec` ChatEntry
- * immediately (before bash runs, streaming:true), so `.msg-bash` is visible
- * even when the underlying bash execution fails or errors. Test 2 is therefore
- * feasible — it checks that the block renders with the command text, and accepts
- * any output content (including error messages from a missing WASM env).
+ * Bash in E2E: WASM modules are served via `/wasm/<name>` (same-origin static
+ * assets from the Vite dev server). However, the WASM runtime (JSPI, wash) may
+ * not be available in the Playwright Chromium build, so bash execution can fail.
+ * `!cmd` pushes a `bash_exec` ChatEntry immediately (before bash runs,
+ * streaming:true), so `.msg-bash` is visible even when the underlying bash
+ * execution fails or errors. Test 2 is therefore feasible — it checks that the
+ * block renders with the command text, and accepts any output content (including
+ * error messages from a missing WASM env).
  */
 
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";

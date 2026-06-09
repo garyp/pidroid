@@ -178,11 +178,6 @@ export const tauriMockInitScript = `
         // Used by export_session_jsonl — accept and record the path.
         fsFiles.set(args.path, args.contentBase64 ?? "");
         return null;
-      case "asset_serving":
-        // Return an empty Uint8Array for all asset_serving calls in e2e tests.
-        // Unit tests that need real WASM bytes use vitest in Node env with
-        // fs.readFileSync directly rather than going through this mock.
-        return new Uint8Array(0);
       case "approval_request":
       case "approval_grant":
       case "approval_revoke":

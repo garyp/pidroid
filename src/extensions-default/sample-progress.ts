@@ -72,7 +72,7 @@ export function sampleProgressFactory(pi: ExtensionAPI): void {
   // Register an imgtest renderer and command for the Image E2E test.
   piX.registerMessageRenderer("imgtest", (_message: CustomMessageLite, _surface: Surface): Widget => {
     // Minimal 1×1 SVG data URL used as the image source so no network request
-    // is needed and CSP connect-src 'none' is satisfied.
+    // is needed; data: URIs are unaffected by connect-src entirely.
     const svgDataUrl =
       "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
 

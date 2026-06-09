@@ -4,7 +4,7 @@
 # WHY THIS EXISTS
 #   uutils/diffutils does not ship WASI release artifacts.
 #   We build it locally and copy the .wasm output into
-#   src-tauri/resources/wasm/, where build.rs picks it up at compile time.
+#   public/wasm/, where Vite serves it as a static asset at /wasm/<name>.
 #
 # DEFERRED TOOLS
 #   findutils.wasm: uutils/findutils has deep Unix syscall dependencies
@@ -109,7 +109,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEST_DIR="$REPO_ROOT/src-tauri/resources/wasm"
+DEST_DIR="$REPO_ROOT/public/wasm"
 CACHE_DIR="${HOME}/.cache/pidroid-wasm-build"
 
 mkdir -p "$DEST_DIR" "$CACHE_DIR"
@@ -220,4 +220,4 @@ info "  findutils.wasm — deep Unix syscall deps; track uutils/findutils for a 
 info "  ripgrep.wasm   — no upstream WASI build available"
 info ""
 info "Next steps:"
-info "  1. Run 'cargo check --manifest-path src-tauri/Cargo.toml' to verify build.rs picks up diffutils.wasm."
+info "  1. Run 'npm run build' — Vite will copy public/wasm/ verbatim into dist/wasm/."

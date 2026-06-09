@@ -69,7 +69,7 @@ The JS-level permission gate (`gateToolDef`, `src/lib/needs-approval.ts`) is UX 
 
 ## LLM Request Allowlist: `llm_request.rs`
 
-All LLM inference requests go through the `llm_request` Tauri command. JS cannot reach the network directly (`connect-src 'none'` CSP).
+All LLM inference requests go through the `llm_request` Tauri command. JS cannot reach external origins directly (`connect-src 'self'` CSP — same-origin only).
 
 `provider_hosts(provider)` maps a provider id to the set of allowed hostnames:
 
@@ -89,11 +89,11 @@ Before making any outbound request, `llm_request` resolves the active provider (
 
 ---
 
-## CSP: `connect-src 'none'`
+## CSP: `connect-src 'self'`
 
-Tauri's CSP configuration for PiDroid sets `connect-src 'none'`. This means:
-- `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource` — all blocked from the renderer.
-- No direct network access from JS, regardless of what URL is requested.
+Tauri's CSP configuration for PiDroid sets `connect-src 'self'`. This means:
+- Same-origin fetches (e.g. bundled `/wasm/*.wasm` static assets) are allowed.
+- `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource` to any external origin are blocked from the renderer.
 - All network-requiring operations (LLM requests, OAuth token exchange, resource loading) go through typed Tauri commands with Rust-side validation.
 
 This is a defence-in-depth measure: even if an extension or the UI is compromised, it cannot reach external servers directly.

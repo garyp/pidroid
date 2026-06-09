@@ -5,8 +5,7 @@
 //
 // Why not Tauri's resource_dir? Because app.path().resource_dir() returns an
 // asset://localhost/... URL on Android which std::fs::read cannot open.
-// include_bytes! is the established cross-platform pattern in this codebase
-// (see src-tauri/src/asset_serving.rs).
+// include_bytes! is the established cross-platform pattern in this codebase.
 
 use std::collections::BTreeSet;
 
