@@ -10,9 +10,9 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 
 | File | Trigger | What it does |
 |---|---|---|
-| `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + Playwright E2E + cargo check/test |
+| `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + cargo check/test |
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
-| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (bash smoke) |
+| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E + Android emulator suite (bash smoke) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
 
 ---
@@ -21,15 +21,16 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 
 The reusable fast suite is the primary CI gate. It runs on every PR and push to main (via `ci.yml`), and also as a pre-flight gate before APK builds.
 
-The suite is split into three parallel jobs so wall-clock time is bounded by the slowest job rather than their sum:
+The suite is split into two parallel jobs so wall-clock time is bounded by the slowest job rather than their sum:
 
 | Job | Steps | Timeout |
 |---|---|---|
 | `js` | checkout → npm ci → typecheck → unit tests | 15 min |
-| `e2e` | checkout → npm ci → WASM fetch → Playwright install → E2E tests | 15 min |
 | `rust` | checkout → npm ci → Tauri Linux deps → Rust setup → WASM fetch → cargo check + test | 20 min |
 
-Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and fetched by the `e2e` and `rust` jobs. The `js` job skips WASM fetch entirely — unit tests inline WASM bytes as literals or mock the `invoke` function; no test reads from `public/wasm/` at runtime. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
+Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and fetched by the `rust` job. The `js` job skips WASM fetch entirely — unit tests inline WASM bytes as literals or mock the `invoke` function; no test reads from `public/wasm/` at runtime. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
+
+Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `android.yml`.
 
 **Why the `rust` job needs Node/npm.** `npm run rust:ci`'s `pre*` hook calls `npm run wasm:fetch`, which downloads the WASM bundle into `public/wasm/`. The production WASM modules are plain static assets served from `public/wasm/` (via Vite) — they are not Tauri resources and are not loaded by `cargo test`. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory.
 
@@ -39,9 +40,14 @@ The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for
 
 ---
 
-## Android Emulator Suite (`android.yml`)
+## Nightly Suite (`android.yml`)
 
-Runs daily and on manual trigger. Tests the bash WASM execution path on a real x86_64 Android emulator.
+Runs daily at 04:00 UTC and on manual trigger (`workflow_dispatch` → **Run workflow** in the GitHub Actions UI). Contains two parallel jobs:
+
+- **`playwright`** — Playwright E2E suite (Chromium). The same tests that used to run on every PR; moved here to keep PR feedback fast.
+- **`android-emulator`** — bash WASM smoke tests on a real x86_64 Android emulator.
+
+To run Playwright on demand without waiting for the nightly, trigger `android.yml` manually from the Actions tab. Both jobs run in parallel; you can see individual results in the workflow summary.
 
 **WebView APK approach.** The AOSP emulator image ships an old system WebView. JSPI requires Chromium 137+. The fix: bundle a Google-signed WebView 148 APK in the repo via git-lfs at `ci/webview/com.google.android.webview_148.0.7778.120-x86_64.apk`, verify its SHA-256 at runtime, push it into the emulator, and install it with `pm install -r -d`.
 
