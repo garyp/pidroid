@@ -342,7 +342,6 @@ function makeScrollBenchScript(messageCount: number): string {
 // ---------------------------------------------------------------------------
 
 interface WorkerBootBreakdown {
-  migrationMs: number;
   mountSnapshotMs: number;
   persistMs: number;
   opfsInitMs: number;
@@ -419,7 +418,7 @@ async function coldBootAndMeasure(): Promise<{
     const b = timings.workerBootBreakdown;
     console.log(
       `[perf] Worker boot breakdown: total=${b.totalMs.toFixed(0)}ms` +
-      ` migration=${b.migrationMs.toFixed(0)} mountSnapshot=${b.mountSnapshotMs.toFixed(0)}` +
+      ` mountSnapshot=${b.mountSnapshotMs.toFixed(0)}` +
       ` persist=${b.persistMs.toFixed(0)} opfsInit=${b.opfsInitMs.toFixed(0)}` +
       ` approvals=${b.approvalsMs.toFixed(0)} modelsJson=${b.modelsJsonMs.toFixed(0)}` +
       ` authStorage=${b.authStorageMs.toFixed(0)} settings=${b.settingsMs.toFixed(0)}` +
@@ -564,7 +563,6 @@ function printMarkdownTable(r: BenchmarkResult): void {
     console.log("### Worker boot breakdown\n");
     console.log("| Phase | Duration |");
     console.log("|---|---|");
-    console.log(`| OPFS migration (runOpfsMigrationWithLock) | ${b.migrationMs.toFixed(0)} ms |`);
     console.log(`| Mount snapshot + driver setup | ${b.mountSnapshotMs.toFixed(0)} ms |`);
     console.log(`| navigator.storage.persist() | ${b.persistMs.toFixed(0)} ms |`);
     console.log(`| OPFS init (initOPFSStub) | ${b.opfsInitMs.toFixed(0)} ms |`);

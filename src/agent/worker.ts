@@ -102,7 +102,6 @@ import {
   PATH_SETTINGS_PROJECT,
   PATH_APPROVALS_JSON,
 } from "../stubs/opfs-paths";
-import { runOpfsMigrationWithLock } from "../stubs/opfs-path-migration";
 import { writeSystemApprovals } from "./system-approvals";
 import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
@@ -185,12 +184,6 @@ export let memfsDriverInstance: MemFsDriver | null = null;
 async function init(): Promise<void> {
   const bootStart = t();
 
-  // Step 0: Migrate any pre-/home/user/.pi/ OPFS data to the new layout.
-  // Must run before any code touches OPFS paths that may have moved. Web
-  // Locks serialize against a concurrent service-worker boot.
-  await runOpfsMigrationWithLock();
-  const migrationMs = t() - bootStart;
-
   const t0MountSnapshot = t();
   // Fetch the mount snapshot from Rust and build the JS driver registry.
   // This must happen BEFORE any sync filesystem call (initOPFSStub,
@@ -216,6 +209,17 @@ async function init(): Promise<void> {
   jsDrivers.freeze();
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
+
+  // Start authStorage immediately — it uses Tauri IPC to Stronghold (native
+  // key store), has no OPFS dependency, and is the largest single boot phase.
+  // Awaited below, just before createAgentSessionRuntime needs it.
+  const t0AuthStorage = t();
+  const authStoragePromise = createStrongholdAuthStorage({
+    onPersistError: (err) => {
+      console.error("[worker] Stronghold persist failed:", err);
+      if (server) notifyCredentialPersistFailed(server, err);
+    },
+  });
 
   // Step 3: Opt-in to persistent OPFS storage so sessions survive eviction under
   // storage pressure. Best-effort — non-blocking. Guard the API existence check
@@ -310,15 +314,8 @@ async function init(): Promise<void> {
     gateToolDef(tool, { ui, sessionAllowed }),
   );
 
-  // Step 5 / 6: Create AuthStorage backed by Stronghold, then construct the
-  // AgentSessionRuntime via the factory pattern.
-  const t0AuthStorage = t();
-  const authStorage = await createStrongholdAuthStorage({
-    onPersistError: (err) => {
-      console.error("[worker] Stronghold persist failed:", err);
-      if (server) notifyCredentialPersistFailed(server, err);
-    },
-  });
+  // Await authStorage now — all preceding OPFS phases ran concurrently with it.
+  const authStorage = await authStoragePromise;
   const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
@@ -513,7 +510,6 @@ async function init(): Promise<void> {
   // Emitted before the OPFS prune sweep so it arrives before worker_ready.
   server.emit({
     type: "worker_boot_breakdown",
-    migrationMs,
     mountSnapshotMs,
     persistMs,
     opfsInitMs,
@@ -531,7 +527,7 @@ async function init(): Promise<void> {
   if (import.meta.env.PIDROID_TEST_SEAM !== "1") {
     console.log(
       `[pidroid] worker boot breakdown: total=${totalMs.toFixed(0)}ms` +
-      ` migration=${migrationMs.toFixed(0)} mountSnapshot=${mountSnapshotMs.toFixed(0)}` +
+      ` mountSnapshot=${mountSnapshotMs.toFixed(0)}` +
       ` persist=${persistMs.toFixed(0)} opfsInit=${opfsInitMs.toFixed(0)}` +
       ` approvals=${approvalsMs.toFixed(0)} modelsJson=${modelsJsonMs.toFixed(0)}` +
       ` authStorage=${authStorageMs.toFixed(0)} settings=${settingsMs.toFixed(0)}` +

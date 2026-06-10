@@ -5,9 +5,7 @@
  * (i.e. performance.now() inside the worker), not the page time origin.
  */
 interface WorkerBootTimings {
-  /** Time spent in runOpfsMigrationWithLock() (OPFS path migration, web-locked). */
-  migrationMs: number;
-  /** Time from after migration to end of setJsDriverRegistry() (mount snapshot + driver setup). */
+  /** Time from worker start to end of setJsDriverRegistry() (mount snapshot + driver setup). */
   mountSnapshotMs: number;
   /** Time spent in navigator.storage.persist() (best-effort opt-in to persistent OPFS storage). */
   persistMs: number;
