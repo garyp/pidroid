@@ -198,6 +198,8 @@ class AgentService : Service() {
      */
     private external fun notifyServiceStopped()
 
+    private external fun notifyOverlayPermissionDenied()
+
     /**
      * JNI function implemented in src-tauri/src/service_ipc.rs.
      *
@@ -437,6 +439,7 @@ class AgentService : Service() {
                     "Grant via: Settings → Apps → PiDroid → Display over other apps, " +
                     "or via adb: adb shell appops set app.pidroid SYSTEM_ALERT_WINDOW allow",
                 )
+                notifyOverlayPermissionDenied()
                 return
             }
         }

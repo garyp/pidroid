@@ -96,6 +96,7 @@ pub fn run() {
             service_lifecycle::get_agent_service_status,
             service_lifecycle::start_agent_service,
             service_lifecycle::stop_agent_service,
+            service_lifecycle::open_overlay_settings,
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
             service_lifecycle::update_agent_notification,

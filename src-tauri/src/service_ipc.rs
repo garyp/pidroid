@@ -109,6 +109,13 @@ pub static AGENT_WORKER_READY: std::sync::atomic::AtomicBool =
 pub static AGENT_SERVICE_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Set to `true` when `AgentService.createHiddenWebView()` cannot proceed because
+/// SYSTEM_ALERT_WINDOW is not granted. App.tsx reads this via `get_agent_service_status`
+/// to fall back immediately instead of waiting the full 15-second timeout.
+/// Reset to `false` in `notifyServiceStarted` so each new service start is fresh.
+pub static AGENT_OVERLAY_PERMISSION_DENIED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Pending messages queued by `agent_send` (UI → service WebView).
 ///
 /// AgentService polls this queue by calling the
@@ -254,6 +261,8 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyServiceStarted(
 ) {
     // Set the service running flag.
     AGENT_SERVICE_RUNNING.store(true, std::sync::atomic::Ordering::Release);
+    // Reset permission-denied flag so a re-launch after granting the permission works.
+    AGENT_OVERLAY_PERMISSION_DENIED.store(false, std::sync::atomic::Ordering::Release);
 
     // Capture the JavaVM on first call (may already be set from getServiceInvokeKey).
     if let Ok(mut guard) = JVM_STORE.lock() {
@@ -297,6 +306,25 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyServiceStopped(
     _class: jni::objects::JClass,
 ) {
     AGENT_SERVICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// JNI function: `AgentService.notifyOverlayPermissionDenied()`.
+///
+/// Called from `AgentService.createHiddenWebView()` when `canDrawOverlays()` returns
+/// `false` on API 23+. Sets `AGENT_OVERLAY_PERMISSION_DENIED` so
+/// `get_agent_service_status` returns `overlay_permission_denied: true`, allowing
+/// App.tsx to fall back to the in-process worker immediately rather than waiting the
+/// 15-second timeout.
+///
+/// # Safety
+/// Safe to call from any thread.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyOverlayPermissionDenied(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    AGENT_OVERLAY_PERMISSION_DENIED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// JNI function: `AgentService.pollAgentSendMessages()` → `String`.

@@ -102,6 +102,8 @@ export async function createServicePort(): Promise<ServiceRpcPort> {
 export interface AgentServiceStatus {
   running: boolean;
   agent_ready: boolean;
+  /** True when the service is running but SYSTEM_ALERT_WINDOW was not granted. */
+  overlay_permission_denied: boolean;
 }
 
 /**
@@ -140,4 +142,14 @@ export async function stopAgentService(): Promise<void> {
  */
 export async function updateAgentNotification(title: string, text: string): Promise<void> {
   return invoke<void>("update_agent_notification", { title, text });
+}
+
+/**
+ * Open the Android overlay permission settings page for PiDroid.
+ * Calls the `open_overlay_settings` Tauri command, which fires
+ * Settings.ACTION_MANAGE_OVERLAY_PERMISSION via a Kotlin Intent.
+ * On non-Android this is a no-op.
+ */
+export async function openOverlaySettings(): Promise<void> {
+  return invoke<void>("open_overlay_settings");
 }
