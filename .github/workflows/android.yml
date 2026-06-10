@@ -1,4 +1,4 @@
-name: Nightly (emulator + Playwright)
+name: Android (emulator)
 
 on:
   schedule:
@@ -6,30 +6,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  playwright:
-    name: Playwright E2E
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      - name: Install npm deps
-        run: npm ci
-
-      - uses: ./.github/actions/fetch-wasm
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
-
-      - name: Playwright E2E
-        run: npm run test:e2e
-
   android-emulator:
     name: bash smoke on Android emulator
     runs-on: ubuntu-latest

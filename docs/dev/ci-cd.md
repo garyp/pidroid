@@ -12,7 +12,8 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 |---|---|---|
 | `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + cargo check/test |
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
-| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E + Android emulator suite (bash smoke) |
+| `playwright.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E (Chromium) |
+| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (bash smoke) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
 
 ---
@@ -40,14 +41,17 @@ The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for
 
 ---
 
-## Nightly Suite (`android.yml`)
+## Playwright E2E (`playwright.yml`)
 
-Runs daily at 04:00 UTC and on manual trigger (`workflow_dispatch` → **Run workflow** in the GitHub Actions UI). Contains two parallel jobs:
+Runs daily at 04:00 UTC and on manual trigger. Installs Chromium via `npx playwright install --with-deps chromium` and runs the full `npm run test:e2e` suite. Playwright does not run on PRs — moved here to keep PR feedback fast.
 
-- **`playwright`** — Playwright E2E suite (Chromium). The same tests that used to run on every PR; moved here to keep PR feedback fast.
-- **`android-emulator`** — bash WASM smoke tests on a real x86_64 Android emulator.
+To trigger on demand: **Actions → Playwright E2E → Run workflow**.
 
-To run Playwright on demand without waiting for the nightly, trigger `android.yml` manually from the Actions tab. Both jobs run in parallel; you can see individual results in the workflow summary.
+## Android Emulator Suite (`android.yml`)
+
+Runs daily at 04:00 UTC and on manual trigger. Tests the bash WASM execution path on a real x86_64 Android emulator.
+
+To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
 **WebView APK approach.** The AOSP emulator image ships an old system WebView. JSPI requires Chromium 137+. The fix: bundle a Google-signed WebView 148 APK in the repo via git-lfs at `ci/webview/com.google.android.webview_148.0.7778.120-x86_64.apk`, verify its SHA-256 at runtime, push it into the emulator, and install it with `pm install -r -d`.
 
