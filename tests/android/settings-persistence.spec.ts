@@ -49,6 +49,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 
 const execAsync = promisify(execFile);
 
@@ -142,11 +143,11 @@ async function waitForTestSeam(cdpPort: number): Promise<void> {
       const has = (await evaluateInTarget(
         p,
         "page",
-        "typeof window.__pidroidTest?.sendSetModel === 'function'",
+        SEAM_WIRED_EXPR,
       )) as boolean;
       return has ? true : undefined;
     },
-    { timeoutMs: 30_000, pollMs: 300, label: "sendSetModel available on test seam" },
+    { timeoutMs: 30_000, pollMs: 300, label: "test seam wired (sendSetModel routed to worker)" },
   );
 
   // Gate 2: Worker fully ready (session_switched received — getSettings will

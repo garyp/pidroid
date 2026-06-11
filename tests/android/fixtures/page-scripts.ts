@@ -2,6 +2,23 @@
 // Only scripts longer than ~5 lines live here; short one-liners stay inline.
 
 /**
+ * Page-script expression that is true once App.tsx has finished wiring the
+ * worker-routed test-seam helpers (sendPrompt, sendBash, sendSetModel,
+ * writeOPFS, getCommands, ...).
+ *
+ * Do NOT gate on `typeof window.__pidroidTest.<method> === 'function'`:
+ * src/test-seam.ts pre-installs every worker-routed method as a stub
+ * function that rejects with "called before PiRpcClient was ready", so a
+ * typeof check passes before wiring and the subsequent call fails (nightly
+ * runs #62/#63 failed exactly this way). `serviceMode` is absent from the
+ * stub object and assigned (true/false) by both the service and in-process
+ * wiring paths in App.tsx, so its presence is the wiring-complete signal
+ * regardless of transport mode.
+ */
+export const SEAM_WIRED_EXPR =
+  "typeof window.__pidroidTest?.serviceMode === 'boolean'";
+
+/**
  * Run a bash command via Pi RPC through window.__pidroidTest.sendBash and
  * return JSON-serialised result: { stdout, stderr, exitCode, runId }.
  *
