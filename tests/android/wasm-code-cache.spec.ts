@@ -33,6 +33,7 @@ import { promisify } from "node:util";
 import {
   adbBin,
   AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -74,18 +75,7 @@ async function bootApp(clearData: boolean): Promise<number> {
   // WebView. The in-process worker is what compiles WASM via compileStreaming.
   await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
   await startApp();
-  await waitFor(
-    0,
-    async () => {
-      try {
-        await forwardWebViewCdp();
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
-  );
+  await awaitInitialCdpSocket();
   await waitFor(
     0,
     async () => {

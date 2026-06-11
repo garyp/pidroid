@@ -29,6 +29,7 @@ import { promisify } from "node:util";
 import {
   adbBin,
   AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -68,18 +69,7 @@ async function bootApp(): Promise<number> {
   await startApp();
 
   // Wait for the initial WebView CDP socket.
-  await waitFor(
-    0,
-    async () => {
-      try {
-        await forwardWebViewCdp();
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
-  );
+  await awaitInitialCdpSocket();
 
   // Wait for the agent worker boot marker (confirms SessionManager + extensions
   // are initialised — including sample-progress). 90s timeout accommodates the
