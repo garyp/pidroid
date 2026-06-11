@@ -36,6 +36,14 @@ describe("android touchscreen input", () => {
     await forceStopApp();
     await clearAppData();
     await clearLogcat();
+    // Deny SYSTEM_ALERT_WINDOW like every other spec: foreground-service.spec
+    // (which runs earlier) grants it and only best-effort revokes it in its
+    // afterAll. If the grant leaks, AgentService creates its hidden overlay
+    // WebView over the screen — invisible to elementFromPoint, but able to
+    // swallow every real tap before it reaches the page.
+    await execAsync(adbBin(), [
+      "shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny",
+    ]).catch(() => undefined);
     await startApp();
     cdpPort = await waitFor(
       0,
@@ -138,6 +146,18 @@ describe("android touchscreen input", () => {
       })()`,
     );
 
+    // Wake the display and dismiss any keyguard before tapping. The
+    // emulator-runner's screen_off_timeout bump has been observed to fail
+    // during boot ("device not found"), leaving the default 30 s timeout; a
+    // sleeping display or keyguard consumes real taps at the system level
+    // while CDP keeps working — matching run #72's diagnostics, where the
+    // page received zero input events from three correctly-aimed taps.
+    await execAsync(adbBin(), ["shell", "input", "keyevent", "KEYCODE_WAKEUP"]).catch(() => undefined);
+    await execAsync(adbBin(), ["shell", "wm", "dismiss-keyguard"]).catch(() => undefined);
+    await execAsync(adbBin(), [
+      "shell", "settings", "put", "system", "screen_off_timeout", "2147483647",
+    ]).catch(() => undefined);
+
     // Tap and wait for the React state update + paint. Input delivery can be
     // dropped or heavily delayed on a loaded CI emulator (nightly run #68:
     // the first tap never activated the tab). Re-tapping the same tab is
@@ -173,10 +193,20 @@ describe("android touchscreen input", () => {
       "page",
       "document.querySelector('button.tab.active')?.textContent?.trim() ?? '<none>'",
     )) as string;
+    // Power/keyguard state for the failure message — if the display is asleep
+    // or a keyguard is showing, real input never reaches the app.
+    const power = await execAsync(adbBin(), ["shell", "dumpsys", "power"]).then(
+      (r) => r.stdout.split("\n").filter((l) => /mWakefulness|mHoldingDisplay/i.test(l)).join("; "),
+      () => "<dumpsys power failed>",
+    );
+    const keyguard = await execAsync(adbBin(), ["shell", "dumpsys", "window"]).then(
+      (r) => r.stdout.split("\n").filter((l) => /keyguardshowing|mdreaminglockscreen/i.test(l)).slice(0, 3).join("; "),
+      () => "<dumpsys window failed>",
+    );
     expect(
       active,
       `tab inactive after 3 taps at device (${deviceX},${deviceY}); CSS (${x.toFixed(1)},${y.toFixed(1)}) of ${vw}x${vh}, screen ${screenW}x${screenH}; ` +
-        `events received by page: ${tapLog}; active tab now: ${activeTab}`,
+        `events received by page: ${tapLog}; active tab now: ${activeTab}; power: ${power}; keyguard: ${keyguard}`,
     ).toBe("Sessions");
   });
 
