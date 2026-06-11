@@ -79,20 +79,31 @@ describe("android touchscreen input", () => {
     const deviceX = Math.round(x * dpr);
     const deviceY = Math.round(y * dpr);
 
-    await deviceTap(deviceX, deviceY);
-    // React state update + paint.
-    const active = await waitFor(
-      cdpPort,
-      async (p) => {
-        const label = (await evaluateInTarget(
-          p,
-          "page",
-          "document.querySelector('button.tab.active')?.textContent?.trim()",
-        )) as string | undefined;
-        return label === "Sessions" ? label : undefined;
-      },
-      { timeoutMs: 5_000, label: "Sessions tab becomes active" },
-    );
+    // Tap and wait for the React state update + paint. Input delivery can be
+    // dropped or heavily delayed on a loaded CI emulator (nightly run #68:
+    // the first tap never activated the tab). Re-tapping the same tab is
+    // idempotent, so retry the tap up to 3 times rather than trusting a
+    // single delivery.
+    let active: string | undefined;
+    for (let attempt = 0; attempt < 3 && active === undefined; attempt++) {
+      await deviceTap(deviceX, deviceY);
+      try {
+        active = await waitFor(
+          cdpPort,
+          async (p) => {
+            const label = (await evaluateInTarget(
+              p,
+              "page",
+              "document.querySelector('button.tab.active')?.textContent?.trim()",
+            )) as string | undefined;
+            return label === "Sessions" ? label : undefined;
+          },
+          { timeoutMs: 5_000, label: "Sessions tab becomes active" },
+        );
+      } catch {
+        // Tab not active after this tap — retry.
+      }
+    }
     expect(active).toBe("Sessions");
   });
 

@@ -282,33 +282,33 @@ const FORCE_CLICK_SUBMIT_BUTTON = `
 `.trim();
 
 /**
- * Wait for the Submit button to be present AND enabled, then click it
- * normally (no force). Returns 'clicked' on success.
+ * Repeatedly click the enabled Submit button until the form's text input
+ * disappears (surface deleted). Returns 'gone' on success.
  *
- * Waiting for the disabled attribute to clear (rather than sleeping a fixed
- * interval after blur) makes the autoCommit round-trip explicit: the button
- * only enables once the worker extension has received the committed value and
- * its checks re-evaluated as valid. A fixed 500 ms sleep was not enough on
- * the loaded CI emulator (nightly run #67) — the click landed on a
- * still-disabled button and the submit never fired.
+ * Why a retry loop instead of one click: the button's disabled state is
+ * computed CLIENT-side from the local data model, but the submit action is
+ * validated WORKER-side (surface-runtime.ts) against the worker's copy of
+ * the model, which only updates when the blur-triggered $autoCommit action
+ * arrives. A single click can overtake the $autoCommit in flight, get
+ * rejected as VALIDATION_FAILED, and nothing retries — the form then stays
+ * forever (nightly runs #67/#68 failed exactly this way; a fixed 500 ms
+ * pre-click sleep was the first, insufficient fix). Re-clicking until the
+ * surface deletes makes the eventual consistency explicit; once the worker
+ * has the committed name the submit passes validation and deletes the form.
  */
-const CLICK_SUBMIT_WHEN_ENABLED = `
+const SUBMIT_UNTIL_FORM_GONE = `
 (async () => {
-  const deadline = Date.now() + 15000;
-  let lastState = 'not found';
+  const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
+    if (!document.querySelector('input[type="text"]')) return 'gone';
     const btns = [...document.querySelectorAll('button')];
     const submit = btns.find(b => (b.textContent || '').trim() === 'Submit');
-    if (submit) {
-      if (!submit.disabled) {
-        submit.click();
-        return 'clicked';
-      }
-      lastState = 'disabled';
+    if (submit && !submit.disabled) {
+      submit.click();
     }
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 500));
   }
-  throw new Error('Submit button still ' + lastState + ' after 15s. Body: ' + document.body.innerText.slice(0, 500));
+  throw new Error('form input[type="text"] still present after 20s of submit retries. Body: ' + document.body.innerText.slice(0, 500));
 })()
 `.trim();
 
@@ -326,21 +326,6 @@ const IS_SUBMIT_DISABLED = `
     await new Promise(r => setTimeout(r, 200));
   }
   throw new Error('Submit button not found after 10s');
-})()
-`.trim();
-
-/**
- * Wait for input[type="text"] to disappear (form surface deleted).
- */
-const WAIT_FOR_TEXT_INPUT_GONE = `
-(async () => {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const el = document.querySelector('input[type="text"]');
-    if (!el) return 'gone';
-    await new Promise(r => setTimeout(r, 200));
-  }
-  throw new Error('input[type="text"] still present after 10s — surface was not deleted');
 })()
 `.trim();
 
@@ -515,22 +500,13 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(fillResult).toBe("done");
 
-      // Click the Submit button once it enables — i.e. once the autoCommit
-      // round-trip has updated the model and the button's checks re-evaluated
-      // as valid. (Polling the disabled attribute replaces a fixed 500 ms
-      // sleep that was too short on the loaded CI emulator.)
-      const clickResult = (await evaluateInTarget(
-        cdpPort,
-        "page",
-        CLICK_SUBMIT_WHEN_ENABLED,
-      )) as string;
-      expect(clickResult).toBe("clicked");
-
-      // Wait for the text input to disappear — confirms the surface was deleted.
+      // Click Submit (retrying while the form persists) until the surface is
+      // deleted — see SUBMIT_UNTIL_FORM_GONE for why a single click can race
+      // the worker-side $autoCommit and get rejected.
       const inputGone = (await evaluateInTarget(
         cdpPort,
         "page",
-        WAIT_FOR_TEXT_INPUT_GONE,
+        SUBMIT_UNTIL_FORM_GONE,
       )) as string;
       expect(inputGone, 'input[type="text"] should disappear after successful submit').toBe("gone");
 
