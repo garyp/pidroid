@@ -143,6 +143,21 @@ export function App() {
       });
       if (cancelled) return;
 
+      if (import.meta.env.PIDROID_TEST_SEAM === "1") {
+        // main.tsx loads the test seam fire-and-forget (void import) so it
+        // can't block first render. Under cold-start I/O pressure that chunk
+        // can lose the race against this effect, in which case the
+        // `window.__pidroidTest` guards below silently skip wiring the
+        // worker-routed helpers and every seam method stays a rejecting stub
+        // (observed as "sendBash still stubbed after 15s" in the Android bash
+        // spec, nightly run #63). Importing the module again is a no-op once
+        // it is loaded; awaiting it makes window.__pidroidTest deterministic
+        // before either wiring path runs. Dead-code-eliminated in production
+        // builds, same as the main.tsx import.
+        await import("./test-seam");
+        if (cancelled) return;
+      }
+
       // ── Phase 6 Task 5d: Service-mode boot path ──────────────────────────
       //
       // On Android, AgentService hosts the worker in a separate hidden WebView.
