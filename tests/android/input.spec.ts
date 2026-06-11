@@ -117,6 +117,27 @@ describe("android touchscreen input", () => {
     const deviceX = Math.round((x / vw) * screenW);
     const deviceY = Math.round((y / vh) * screenH);
 
+    // Record incoming pointer events in the page so a failure can distinguish
+    // "the tap never reached the WebView" (empty log → system-level swallow)
+    // from "it arrived at the wrong coordinates" from "it arrived correctly
+    // but the app did not navigate". Run #71 proved the coordinates and DOM
+    // hit-test are correct, yet taps still failed on the pixel_5 profile —
+    // this log pins down which hop is broken.
+    await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(() => {
+        window.__tapLog = [];
+        for (const t of ['pointerdown', 'touchstart', 'click']) {
+          document.addEventListener(t, (e) => {
+            const p = e.touches && e.touches[0] ? e.touches[0] : e;
+            window.__tapLog.push({ t, x: Math.round(p.clientX ?? -1), y: Math.round(p.clientY ?? -1) });
+          }, true);
+        }
+        return 'armed';
+      })()`,
+    );
+
     // Tap and wait for the React state update + paint. Input delivery can be
     // dropped or heavily delayed on a loaded CI emulator (nightly run #68:
     // the first tap never activated the tab). Re-tapping the same tab is
@@ -142,9 +163,20 @@ describe("android touchscreen input", () => {
         // Tab not active after this tap — retry.
       }
     }
+    const tapLog = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      "JSON.stringify(window.__tapLog ?? null)",
+    )) as string;
+    const activeTab = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      "document.querySelector('button.tab.active')?.textContent?.trim() ?? '<none>'",
+    )) as string;
     expect(
       active,
-      `tab inactive after 3 taps at device (${deviceX},${deviceY}); CSS (${x.toFixed(1)},${y.toFixed(1)}) of ${vw}x${vh}, screen ${screenW}x${screenH}`,
+      `tab inactive after 3 taps at device (${deviceX},${deviceY}); CSS (${x.toFixed(1)},${y.toFixed(1)}) of ${vw}x${vh}, screen ${screenW}x${screenH}; ` +
+        `events received by page: ${tapLog}; active tab now: ${activeTab}`,
     ).toBe("Sessions");
   });
 

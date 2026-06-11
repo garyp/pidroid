@@ -305,14 +305,20 @@ const FORCE_CLICK_SUBMIT_BUTTON = `
  * surface deletes makes the eventual consistency explicit; once the worker
  * has the committed name the submit passes validation and deletes the form.
  */
-const SUBMIT_UNTIL_FORM_GONE = `
+const SUBMIT_UNTIL_DELETED = `
 (async () => {
   const deadline = Date.now() + 30000;
   let clicks = 0;
   let lastDisabled = 'button not found';
   while (Date.now() < deadline) {
+    // Surface deletion is a SOFT delete: the form stays in the DOM behind a
+    // non-interactive shield (same assertion a2ui-phase3's submit test uses).
+    // Waiting for input[type="text"] to leave the DOM — as this test did
+    // until nightly run #71 — can never succeed; its diagnostics showed 59
+    // successful clicks on an enabled button with the form "still present".
+    if (document.querySelector('.surface-deleted-shield')) return 'deleted';
     const input = document.querySelector('input[type="text"]');
-    if (!input) return 'gone';
+    if (!input) return 'deleted';
     // Re-fire focusout each round in case an earlier autoCommit was lost.
     input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     const btns = [...document.querySelectorAll('button')];
@@ -326,13 +332,10 @@ const SUBMIT_UNTIL_FORM_GONE = `
     }
     await new Promise(r => setTimeout(r, 500));
   }
-  // Diagnostics: distinguish "never clicked (button stayed disabled)" from
-  // "clicked but the submit action never deleted the surface", and capture
-  // the surface-op log so the failing hop is identifiable from CI output.
   const input = document.querySelector('input[type="text"]');
   const ops = JSON.stringify(window.__pidroidTest?.getAllSurfaceMessages?.() ?? []).slice(0, 800);
   throw new Error(
-    'form still present after 30s. clicks=' + clicks +
+    'no soft-delete shield after 30s. clicks=' + clicks +
     ' lastDisabled=' + lastDisabled +
     ' inputValue=' + JSON.stringify(input ? input.value : null) +
     ' surfaceOps=' + ops
@@ -529,14 +532,13 @@ describe("a2ui Phase 4 validation (Android)", () => {
       expect(fillResult).toBe("done");
 
       // Click Submit (retrying while the form persists) until the surface is
-      // deleted — see SUBMIT_UNTIL_FORM_GONE for why a single click can race
-      // the worker-side $autoCommit and get rejected.
-      const inputGone = (await evaluateInTarget(
+      // soft-deleted (shield appears) — see SUBMIT_UNTIL_DELETED.
+      const deleted = (await evaluateInTarget(
         cdpPort,
         "page",
-        SUBMIT_UNTIL_FORM_GONE,
+        SUBMIT_UNTIL_DELETED,
       )) as string;
-      expect(inputGone, 'input[type="text"] should disappear after successful submit').toBe("gone");
+      expect(deleted, "surface should be soft-deleted after successful submit").toBe("deleted");
 
       // Confirm deleteSurface op arrived in the surface message log.
       const deleteFound = (await evaluateInTarget(
@@ -546,7 +548,7 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(deleteFound, "deleteSurface op should appear in getAllSurfaceMessages").toBe("found");
     },
-    // SUBMIT_UNTIL_FORM_GONE alone can run 30 s before reporting.
+    // SUBMIT_UNTIL_DELETED alone can run 30 s before reporting.
     90_000,
   );
 });
