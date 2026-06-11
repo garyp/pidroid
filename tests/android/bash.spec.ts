@@ -159,7 +159,7 @@ describe("phase-3c bash smoke", () => {
       expect(jspiMissing, "JSPI is not available — BashToolEnv is degraded").toBe(false);
       expect(loadFailed, "wash.wasm failed to load — see KNOWN ISSUE comment above").toBe(false);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 2 ──────────────────────────────────────────────────────────────
@@ -230,7 +230,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'hello'").toContain("hello");
       expect(result.exitCode, "exit code should be 0").toBe(0);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 3 ──────────────────────────────────────────────────────────────
@@ -257,7 +257,7 @@ describe("phase-3c bash smoke", () => {
 
       expect(result.exitCode, "exit code should be 7").toBe(7);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 4 ──────────────────────────────────────────────────────────────
@@ -289,7 +289,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'hi'").toContain("hi");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 5 ──────────────────────────────────────────────────────────────
@@ -318,7 +318,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain '/tmp'").toContain("/tmp");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 6 ──────────────────────────────────────────────────────────────
@@ -357,7 +357,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'FOO=bar'").toContain("FOO=bar");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 7 ──────────────────────────────────────────────────────────────
@@ -387,7 +387,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'first'").toContain("first");
       expect(result.stdout, "stdout should contain 'second'").toContain("second");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 8 ──────────────────────────────────────────────────────────────
@@ -422,7 +422,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'hello'").toContain("hello");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 9 ──────────────────────────────────────────────────────────────
@@ -456,7 +456,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'subdir'").toContain("subdir");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 10 ──────────────────────────────────────────────────────────────
@@ -487,7 +487,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'marker'").toContain("marker");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 11 ──────────────────────────────────────────────────────────────
@@ -525,7 +525,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'line1'").toContain("line1");
       expect(result.stdout, "stdout should contain 'line2'").toContain("line2");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 12 ──────────────────────────────────────────────────────────────
@@ -578,5 +578,5 @@ describe("phase-3c bash smoke", () => {
 
     // This test always passes — it's a diagnostic data collector.
     expect(Array.isArray(notsupSyscalls)).toBe(true);
-  }, 120_000);
+  }, 240_000);
 });

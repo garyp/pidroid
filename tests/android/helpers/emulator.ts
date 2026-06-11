@@ -132,8 +132,12 @@ export async function forwardWebViewCdp(): Promise<number> {
     const port = 9000 + Math.floor(Math.random() * 1000);
     try {
       await adb("forward", `tcp:${port}`, `localabstract:${socketName}`);
+      // 5 s, not 2 s: on a memory-stressed CI emulator (fresh app boot + GC +
+      // sandboxed renderer competing for CPU) the /json/list response can
+      // take several seconds. With a 2 s abort every poll failed for the full
+      // 30 s CDP window even though the devtools socket existed (run #64).
       const r = await fetch(`http://localhost:${port}/json/list`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: AbortSignal.timeout(5_000),
       });
       const list = (await r.json()) as CdpTarget[];
       if (!Array.isArray(list)) {
