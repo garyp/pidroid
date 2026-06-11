@@ -123,6 +123,12 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
+          # Pixel-class screen (1080x2340 @ 440dpi). The a2ui-phase7 sidebar
+          # test rotates to landscape and needs >= 768 CSS px of width
+          # (2340/2.75 = 851); the action's default AVD profile is too small
+          # to ever reach the breakpoint. Portrait stays below 768 (393), so
+          # both sides of the sidebar CSS breakpoint remain exercised.
+          profile: pixel_5
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: sh /tmp/run-android-tests.sh
         env:

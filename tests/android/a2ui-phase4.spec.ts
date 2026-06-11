@@ -282,22 +282,33 @@ const FORCE_CLICK_SUBMIT_BUTTON = `
 `.trim();
 
 /**
- * Wait for the Submit button and click it normally (no force).
- * Returns 'clicked' on success.
+ * Wait for the Submit button to be present AND enabled, then click it
+ * normally (no force). Returns 'clicked' on success.
+ *
+ * Waiting for the disabled attribute to clear (rather than sleeping a fixed
+ * interval after blur) makes the autoCommit round-trip explicit: the button
+ * only enables once the worker extension has received the committed value and
+ * its checks re-evaluated as valid. A fixed 500 ms sleep was not enough on
+ * the loaded CI emulator (nightly run #67) — the click landed on a
+ * still-disabled button and the submit never fired.
  */
-const CLICK_SUBMIT_BUTTON = `
+const CLICK_SUBMIT_WHEN_ENABLED = `
 (async () => {
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 15000;
+  let lastState = 'not found';
   while (Date.now() < deadline) {
     const btns = [...document.querySelectorAll('button')];
     const submit = btns.find(b => (b.textContent || '').trim() === 'Submit');
     if (submit) {
-      submit.click();
-      return 'clicked';
+      if (!submit.disabled) {
+        submit.click();
+        return 'clicked';
+      }
+      lastState = 'disabled';
     }
     await new Promise(r => setTimeout(r, 200));
   }
-  throw new Error('Submit button not found after 10s. Body: ' + document.body.innerText.slice(0, 500));
+  throw new Error('Submit button still ' + lastState + ' after 15s. Body: ' + document.body.innerText.slice(0, 500));
 })()
 `.trim();
 
@@ -504,15 +515,14 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(fillResult).toBe("done");
 
-      // Wait briefly for the autoCommit round-trip to update the model so that
-      // the button's checks re-evaluate as valid before we click.
-      await new Promise((r) => setTimeout(r, 500));
-
-      // Click the Submit button (no force — it should now be enabled).
+      // Click the Submit button once it enables — i.e. once the autoCommit
+      // round-trip has updated the model and the button's checks re-evaluated
+      // as valid. (Polling the disabled attribute replaces a fixed 500 ms
+      // sleep that was too short on the loaded CI emulator.)
       const clickResult = (await evaluateInTarget(
         cdpPort,
         "page",
-        CLICK_SUBMIT_BUTTON,
+        CLICK_SUBMIT_WHEN_ENABLED,
       )) as string;
       expect(clickResult).toBe("clicked");
 
