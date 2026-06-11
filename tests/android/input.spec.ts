@@ -8,7 +8,10 @@
 // the system bars. If someone removes those lines, this test fails.
 
 import { beforeAll, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
+  adbBin,
   clearAppData,
   clearLogcat,
   deviceTap,
@@ -20,8 +23,11 @@ import {
   waitFor,
 } from "./helpers/emulator";
 
+const execAsync = promisify(execFile);
+
 let cdpPort = 0;
-let dpr = 1;
+let screenW = 0;
+let screenH = 0;
 
 describe("android touchscreen input", () => {
   beforeAll(async () => {
@@ -56,14 +62,28 @@ describe("android touchscreen input", () => {
       // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s.
       { timeoutMs: 60_000, label: "tab bar render" },
     );
-    dpr = (await evaluateInTarget(cdpPort, "page", "window.devicePixelRatio")) as number;
+    // Physical screen size for CSS→screen coordinate mapping below.
+    // `wm size` reports e.g. "Physical size: 1080x2340".
+    const { stdout: wmSize } = await execAsync(adbBin(), ["shell", "wm", "size"]);
+    const m = /(\d+)x(\d+)/.exec(wmSize);
+    if (!m) throw new Error(`could not parse 'wm size' output: ${wmSize}`);
+    screenW = Number(m[1]);
+    screenH = Number(m[2]);
   }, 90_000);
 
   it("tapping a tab button via real touchscreen input navigates", async () => {
     // Query the visible center of the Sessions tab in CSS pixels via the
-    // DOM, convert to device pixels via DPR, and dispatch a real
+    // DOM, map proportionally onto the physical screen, and dispatch a real
     // adb shell input tap. If the system bar were swallowing the tap
     // (i.e. the tab sat behind a status bar overlay) the test would fail.
+    //
+    // Proportional mapping (CSS position / viewport size × physical size)
+    // instead of multiplying by window.devicePixelRatio: the app's WebView is
+    // edge-to-edge fullscreen, so the CSS viewport spans the physical screen
+    // exactly, and the proportion holds regardless of density or viewport
+    // scaling. The DPR-multiply variant assumed CSS px × dpr = screen px,
+    // which broke when the CI emulator moved to the pixel_5 profile (nightly
+    // runs #68/#69: every tap landed off-target and the tab never activated).
     const boxJson = (await evaluateInTarget(
       cdpPort,
       "page",
@@ -71,13 +91,18 @@ describe("android touchscreen input", () => {
         const b = [...document.querySelectorAll('button.tab')].find(b => b.textContent.trim() === 'Sessions');
         if (!b) return null;
         const r = b.getBoundingClientRect();
-        return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+        return JSON.stringify({
+          x: r.left + r.width / 2,
+          y: r.top + r.height / 2,
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+        });
       })()`,
     )) as string;
     expect(boxJson, "Sessions tab found in DOM").not.toBeNull();
-    const { x, y } = JSON.parse(boxJson) as { x: number; y: number };
-    const deviceX = Math.round(x * dpr);
-    const deviceY = Math.round(y * dpr);
+    const { x, y, vw, vh } = JSON.parse(boxJson) as { x: number; y: number; vw: number; vh: number };
+    const deviceX = Math.round((x / vw) * screenW);
+    const deviceY = Math.round((y / vh) * screenH);
 
     // Tap and wait for the React state update + paint. Input delivery can be
     // dropped or heavily delayed on a loaded CI emulator (nightly run #68:

@@ -250,10 +250,19 @@ const FILL_AND_BLUR_TEXT_INPUT = (value: string): string => `
   if (!el) throw new Error('input[type="text"] not found after 10s');
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
   if (!setter) throw new Error('HTMLInputElement value setter unavailable');
+  el.focus();
   setter.call(el, ${JSON.stringify(value)});
   el.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise(r => setTimeout(r, 100));
-  el.dispatchEvent(new Event('blur', { bubbles: true }));
+  // React maps onBlur to native focusout events, so a synthetic
+  // new Event('blur') never triggers the autoCommit handler (nightly run
+  // #69: 40 submit retries all rejected because $autoCommit never reached
+  // the worker). el.blur() on the focused element fires real blur+focusout;
+  // the explicit focusout dispatch is a fallback in case focus() was a no-op
+  // (e.g. the WebView window not focused). A duplicate focusout is harmless —
+  // autoCommit re-sends the same value.
+  el.blur();
+  el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   return 'done';
 })()
 `.trim();
