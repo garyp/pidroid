@@ -7,9 +7,13 @@ on:
 
 jobs:
   android-emulator:
-    name: bash smoke on Android emulator
+    name: full suite on Android emulator
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Setup (SDK + Rust + APK build) is ~15 min; the suite itself is ~5 min
+    # locally but each spec force-stops and reboots the app several times,
+    # which is much slower on the software-rendered CI emulator. 90 min gives
+    # headroom for the per-test recovery paths (240 s caps in bash.spec).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -104,7 +108,7 @@ jobs:
           #!/bin/sh
           set -eu
           bash scripts/install-webview.sh /tmp/google-webview.apk
-          npm run test:android:bash
+          npm run test:android
           RUN_EOF
           chmod +x /tmp/run-android-tests.sh
 

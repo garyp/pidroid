@@ -13,7 +13,7 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 | `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + cargo check/test |
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
 | `playwright.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E (Chromium) |
-| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (bash smoke) |
+| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (full `test:android`) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
 
 ---
@@ -49,7 +49,7 @@ To trigger on demand: **Actions → Playwright E2E → Run workflow**.
 
 ## Android Emulator Suite (`android.yml`)
 
-Runs daily at 04:00 UTC and on manual trigger. Tests the bash WASM execution path on a real x86_64 Android emulator.
+Runs daily at 04:00 UTC and on manual trigger. Runs the full `npm run test:android` suite (all `tests/android/**/*.spec.ts`) on a real x86_64 Android emulator.
 
 To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
@@ -63,7 +63,7 @@ To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
 **Disk space.** ubuntu-latest runners have approximately 14 GB free after system packages. The google_apis system image (~2 GB), WebView APK (143 MB), Rust cross-compile target, and emulator together approach the limit. The workflow deletes pre-installed large items (dotnet, ghc, boost, AGENT_TOOLSDIRECTORY, ghcup) before the emulator step.
 
-**Emulator script.** The test script is written to `/tmp/run-android-tests.sh` before the emulator boots (the `android-emulator-runner` action runs each `script:` line in a separate `sh -c`; shell functions defined inline cause syntax errors). The script: roots the device, identifies the system WebView package name, verifies the bundled APK's package name matches, installs it, activates it as the WebView provider, verifies WebView version >= 137, then calls `npm run test:android:bash`.
+**Emulator script.** The test script is written to `/tmp/run-android-tests.sh` before the emulator boots (the `android-emulator-runner` action runs each `script:` line in a separate `sh -c`; shell functions defined inline cause syntax errors). The script: roots the device, identifies the system WebView package name, verifies the bundled APK's package name matches, installs it, activates it as the WebView provider, verifies WebView version >= 137, then calls `npm run test:android`.
 
 ---
 
