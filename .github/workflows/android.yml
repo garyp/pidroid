@@ -108,6 +108,13 @@ jobs:
           #!/bin/sh
           set -eu
           bash scripts/install-webview.sh /tmp/google-webview.apk
+          # Force background dexopt of the freshly installed WebView (345 MB)
+          # to finish NOW, synchronously, instead of letting it storm I/O
+          # underneath the first test boots — runs #66/#69/#70 lost the first
+          # 3-7 bash tests to multi-minute CDP-socket stalls that cleared once
+          # the system settled.
+          echo "=== pm bg-dexopt-job (force dexopt before tests) ==="
+          adb shell pm bg-dexopt-job || true
           npm run test:android
           RUN_EOF
           chmod +x /tmp/run-android-tests.sh

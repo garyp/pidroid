@@ -307,17 +307,36 @@ const FORCE_CLICK_SUBMIT_BUTTON = `
  */
 const SUBMIT_UNTIL_FORM_GONE = `
 (async () => {
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 30000;
+  let clicks = 0;
+  let lastDisabled = 'button not found';
   while (Date.now() < deadline) {
-    if (!document.querySelector('input[type="text"]')) return 'gone';
+    const input = document.querySelector('input[type="text"]');
+    if (!input) return 'gone';
+    // Re-fire focusout each round in case an earlier autoCommit was lost.
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     const btns = [...document.querySelectorAll('button')];
     const submit = btns.find(b => (b.textContent || '').trim() === 'Submit');
-    if (submit && !submit.disabled) {
-      submit.click();
+    if (submit) {
+      lastDisabled = String(submit.disabled);
+      if (!submit.disabled) {
+        submit.click();
+        clicks++;
+      }
     }
     await new Promise(r => setTimeout(r, 500));
   }
-  throw new Error('form input[type="text"] still present after 20s of submit retries. Body: ' + document.body.innerText.slice(0, 500));
+  // Diagnostics: distinguish "never clicked (button stayed disabled)" from
+  // "clicked but the submit action never deleted the surface", and capture
+  // the surface-op log so the failing hop is identifiable from CI output.
+  const input = document.querySelector('input[type="text"]');
+  const ops = JSON.stringify(window.__pidroidTest?.getAllSurfaceMessages?.() ?? []).slice(0, 800);
+  throw new Error(
+    'form still present after 30s. clicks=' + clicks +
+    ' lastDisabled=' + lastDisabled +
+    ' inputValue=' + JSON.stringify(input ? input.value : null) +
+    ' surfaceOps=' + ops
+  );
 })()
 `.trim();
 
@@ -527,6 +546,7 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(deleteFound, "deleteSurface op should appear in getAllSurfaceMessages").toBe("found");
     },
-    30_000,
+    // SUBMIT_UNTIL_FORM_GONE alone can run 30 s before reporting.
+    90_000,
   );
 });

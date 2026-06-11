@@ -89,18 +89,31 @@ describe("android touchscreen input", () => {
       "page",
       `(() => {
         const b = [...document.querySelectorAll('button.tab')].find(b => b.textContent.trim() === 'Sessions');
-        if (!b) return null;
+        if (!b) return JSON.stringify({ error: 'Sessions tab not in DOM' });
         const r = b.getBoundingClientRect();
-        return JSON.stringify({
-          x: r.left + r.width / 2,
-          y: r.top + r.height / 2,
-          vw: window.innerWidth,
-          vh: window.innerHeight,
-        });
+        // Hit-test candidate points inside the button and pick one where the
+        // button (or a descendant) is actually the topmost element. A
+        // geometrically correct tap is still swallowed if an overlay (e.g.
+        // the "Background agent disabled" banner) covers the tab bar — and
+        // that occlusion is invisible to getBoundingClientRect.
+        for (const [fx, fy] of [[0.5, 0.5], [0.5, 0.25], [0.25, 0.5], [0.75, 0.5], [0.5, 0.75]]) {
+          const px = r.left + r.width * fx;
+          const py = r.top + r.height * fy;
+          const hit = document.elementFromPoint(px, py);
+          if (hit && (hit === b || b.contains(hit))) {
+            return JSON.stringify({ x: px, y: py, vw: window.innerWidth, vh: window.innerHeight });
+          }
+        }
+        const center = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        const desc = center ? center.tagName + '.' + (center.className || '') + ' "' + (center.textContent || '').slice(0, 60) + '"' : 'nothing';
+        return JSON.stringify({ error: 'Sessions tab occluded; elementFromPoint(center) = ' + desc });
       })()`,
     )) as string;
-    expect(boxJson, "Sessions tab found in DOM").not.toBeNull();
-    const { x, y, vw, vh } = JSON.parse(boxJson) as { x: number; y: number; vw: number; vh: number };
+    const box = JSON.parse(boxJson) as
+      | { x: number; y: number; vw: number; vh: number; error?: undefined }
+      | { error: string };
+    if (box.error !== undefined) throw new Error(box.error);
+    const { x, y, vw, vh } = box;
     const deviceX = Math.round((x / vw) * screenW);
     const deviceY = Math.round((y / vh) * screenH);
 
@@ -129,7 +142,10 @@ describe("android touchscreen input", () => {
         // Tab not active after this tap — retry.
       }
     }
-    expect(active).toBe("Sessions");
+    expect(
+      active,
+      `tab inactive after 3 taps at device (${deviceX},${deviceY}); CSS (${x.toFixed(1)},${y.toFixed(1)}) of ${vw}x${vh}, screen ${screenW}x${screenH}`,
+    ).toBe("Sessions");
   });
 
   it("the tab row's top edge sits below the system status bar", async () => {

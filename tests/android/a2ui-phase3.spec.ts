@@ -421,13 +421,15 @@ describe("a2ui Phase 3 form surface (Android)", () => {
       const updateFound = (await evaluateInTarget(
         cdpPort,
         "page",
-        WAIT_FOR_UPDATE_DATA_MODEL("/name", "Android", 10_000),
+        // 30 s: the $autoCommit round-trip (blur -> worker -> updateDataModel echo)
+        // exceeded 10 s on a loaded CI emulator (nightly run #70).
+        WAIT_FOR_UPDATE_DATA_MODEL("/name", "Android", 30_000),
       )) as string;
       expect(updateFound, "updateDataModel { path: /name, value: Android } should arrive").toBe(
         "found",
       );
     },
-    30_000,
+    60_000,
   );
 
   // ── Test 3 ──────────────────────────────────────────────────────────────
