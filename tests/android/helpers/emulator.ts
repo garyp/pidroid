@@ -132,8 +132,12 @@ export async function forwardWebViewCdp(): Promise<number> {
     const port = 9000 + Math.floor(Math.random() * 1000);
     try {
       await adb("forward", `tcp:${port}`, `localabstract:${socketName}`);
+      // 5 s, not 2 s: on a memory-stressed CI emulator (fresh app boot + GC +
+      // sandboxed renderer competing for CPU) the /json/list response can
+      // take several seconds. With a 2 s abort every poll failed for the full
+      // 30 s CDP window even though the devtools socket existed (run #64).
       const r = await fetch(`http://localhost:${port}/json/list`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: AbortSignal.timeout(5_000),
       });
       const list = (await r.json()) as CdpTarget[];
       if (!Array.isArray(list)) {
@@ -175,6 +179,60 @@ export async function forwardWebViewCdp(): Promise<number> {
 
 export async function removeAllForwards(): Promise<void> {
   await adb("forward", "--remove-all").catch(() => undefined);
+}
+
+/**
+ * Wait for the app's WebView CDP socket to appear after startApp().
+ *
+ * On slow CI emulators the WebView occasionally never exposes its devtools
+ * socket within the first window (nightly runs failed with
+ * "waitFor(WebView CDP socket (initial)) timed out after 30000ms"). When that
+ * happens, log a filtered logcat tail for diagnosis, force-stop and relaunch
+ * the app once, and wait a second time before giving up.
+ *
+ * App data is deliberately NOT cleared on the relaunch: callers decide
+ * whether a boot starts from clean data (some specs intentionally preserve
+ * it across boots), and a launch that never exposed a CDP socket has not
+ * gotten far enough to leave meaningful state behind.
+ *
+ * No port is returned — the WebView process can restart during the boot
+ * sequence, leaving any forward set up here stale. Callers must re-run
+ * forwardWebViewCdp() once their boot marker confirms readiness.
+ */
+export async function awaitInitialCdpSocket(options?: { timeoutMs?: number }): Promise<void> {
+  const timeoutMs = options?.timeoutMs ?? 30_000;
+  const attempt = (label: string) =>
+    waitFor(
+      0,
+      async () => {
+        try {
+          await forwardWebViewCdp();
+          return true;
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs, pollMs: 500, label },
+    );
+  try {
+    await attempt("WebView CDP socket (initial)");
+    return;
+  } catch (err) {
+    console.warn(`[emulator] ${String(err)} — relaunching app once. Logcat tail:`);
+    console.warn(await logcatTailForDiagnostics());
+    await forceStopApp();
+    await startApp();
+  }
+  await attempt("WebView CDP socket (after relaunch)");
+}
+
+/** Crash- and app-related logcat tail, for diagnosing boot failures. */
+async function logcatTailForDiagnostics(maxLines = 100): Promise<string> {
+  const log = await dumpLogcat().catch((e) => `dumpLogcat failed: ${String(e)}`);
+  const relevant = log
+    .split("\n")
+    .filter((l) => /pidroid|Tauri|AndroidRuntime|FATAL|chromium|cr_/.test(l));
+  return relevant.slice(-maxLines).join("\n");
 }
 
 export interface CdpTarget {

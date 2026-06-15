@@ -15,7 +15,14 @@
 
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { adbBin } from "./helpers/emulator";
+import {
+  adbBin,
+  forceStopApp,
+  forwardWebViewCdp,
+  removeAllForwards,
+  startApp,
+  waitFor,
+} from "./helpers/emulator";
 
 const exec = promisify(execFile);
 
@@ -79,6 +86,37 @@ export async function setup(): Promise<void> {
   await exec(adb, ["shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny"]).catch(
     () => undefined,
   );
+
+  // 4. Warm-up boot. Android dexopts freshly installed APKs (the app and, in
+  //    CI, the just-installed WebView 148) in the background on first use; on
+  //    a cold CI runner that I/O storm can keep the WebView's devtools socket
+  //    from appearing for many minutes, burning per-test budgets one timeout
+  //    at a time (nightly runs #66/#69 lost ~28 min of bash.spec to this
+  //    before the emulator stabilised). Boot the app once with a generous
+  //    budget OUTSIDE any test's timeout, then force-stop. On a warm machine
+  //    the socket appears in a couple of seconds, so local runs barely notice.
+  try {
+    await startApp();
+    await waitFor(
+      0,
+      async () => {
+        try {
+          await forwardWebViewCdp();
+          return true;
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: 300_000, pollMs: 1_000, label: "warm-up boot CDP socket" },
+    );
+  } catch (err) {
+    // Don't fail the whole suite from setup — the specs' own CDP retries
+    // produce better-attributed failures if the emulator is truly broken.
+    console.warn(`[global-setup] warm-up boot: ${String(err)} — continuing`);
+  } finally {
+    await removeAllForwards();
+    await forceStopApp().catch(() => undefined);
+  }
 }
 
 export async function teardown(): Promise<void> {

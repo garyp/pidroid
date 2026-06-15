@@ -31,6 +31,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 
 // A minimal valid extension that registers one command via the CommonJS shim.
 // OPFSResourceLoader calls: new Function("module", "exports", source)(mod, mod.exports)
@@ -68,12 +69,12 @@ async function waitForTestSeam(port: number): Promise<void> {
       const has = (await evaluateInTarget(
         p,
         "page",
-        "typeof window.__pidroidTest?.writeOPFS === 'function'",
+        SEAM_WIRED_EXPR,
       )) as boolean;
       return has ? true : undefined;
     },
     // Service mode boot (WASM + Stronghold + SessionManager) can take up to 30 s.
-    { timeoutMs: 60_000, label: "window.__pidroidTest.writeOPFS available" },
+    { timeoutMs: 60_000, label: "test seam wired (writeOPFS routed to worker)" },
   );
 }
 

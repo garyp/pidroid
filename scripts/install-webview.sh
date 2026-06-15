@@ -138,28 +138,39 @@ sleep 5
 # ---------------------------------------------------------------------------
 echo "--- Step 6: activate as WebView provider ---"
 adb shell cmd webviewupdate set-webview-implementation "${SYSTEM_PKG}" || true
-# webviewupdate applies the switch asynchronously; wait before querying.
-sleep 5
-
-echo "--- Diagnostics ---"
-adb shell dumpsys webviewupdate 2>/dev/null | head -30 || true
 
 # ---------------------------------------------------------------------------
 # Step 7: verify active WebView version meets the minimum (137 for JSPI)
 # ---------------------------------------------------------------------------
+# The provider switch is asynchronous: dumpsys keeps reporting the factory
+# image's version as "Current WebView package" until the update service
+# finishes the swap. On slow CI runners that can take well past a fixed
+# 5-second sleep (nightly runs failed with "Current" still on the factory
+# version while "Preferred" already showed the newly installed one), so poll
+# until the version meets the minimum.
 echo "--- Step 7: verify WebView >= 137 is active ---"
-ACTIVE=$(adb shell dumpsys webviewupdate | grep "Current WebView package" || echo "")
+k=0
+ACTIVE=""
+WEBVIEW_VER=""
+while true; do
+  ACTIVE=$(adb shell dumpsys webviewupdate 2>/dev/null | grep "Current WebView package" || echo "")
+  # Extract the leading numeric version component (e.g. "148" from "148.0.7778.120").
+  # Numeric comparison never needs updating when Chromium bumps its major version.
+  WEBVIEW_VER=$(echo "$ACTIVE" | grep -oE '[0-9]+\.[0-9]' | head -1 | cut -d'.' -f1)
+  if [[ -n "$WEBVIEW_VER" && "$WEBVIEW_VER" -ge 137 ]]; then
+    break
+  fi
+  k=$((k+1))
+  if [[ "$k" -ge 20 ]]; then
+    echo "--- Diagnostics ---"
+    adb shell dumpsys webviewupdate 2>/dev/null | head -30 || true
+    echo "ERROR: WebView '${WEBVIEW_VER:-unparseable}' < 137 after ${k} checks (need Chromium 137+ for JSPI)" >&2
+    echo "  last dumpsys line: ${ACTIVE:-<no 'Current WebView package' line>}" >&2
+    exit 1
+  fi
+  echo "  Current WebView not >= 137 yet (${ACTIVE:-pending}); retrying ($k/20)..."
+  sleep 3
+done
 echo "$ACTIVE"
-# Extract the leading numeric version component (e.g. "148" from "148.0.7778.120").
-# Numeric comparison never needs updating when Chromium bumps its major version.
-WEBVIEW_VER=$(echo "$ACTIVE" | grep -oE '[0-9]+\.[0-9]' | head -1 | cut -d'.' -f1)
-if [[ -z "$WEBVIEW_VER" ]]; then
-  echo "ERROR: could not parse WebView version from: $ACTIVE" >&2
-  exit 1
-fi
-if [[ "$WEBVIEW_VER" -lt 137 ]]; then
-  echo "ERROR: WebView $WEBVIEW_VER < 137 (need Chromium 137+ for JSPI)" >&2
-  exit 1
-fi
 echo "  WebView version $WEBVIEW_VER >= 137, OK"
 echo "=== WebView installation complete ==="

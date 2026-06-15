@@ -25,6 +25,7 @@ import { promisify } from "node:util";
 import {
   adbBin,
   AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -35,6 +36,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 
 const execAsync = promisify(execFile);
 
@@ -54,18 +56,7 @@ async function bootApp(): Promise<number> {
   await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
   await startApp();
 
-  await waitFor(
-    0,
-    async () => {
-      try {
-        await forwardWebViewCdp();
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
-  );
+  await awaitInitialCdpSocket();
 
   await waitFor(
     0,
@@ -96,11 +87,11 @@ async function waitForTestSeam(cdpPort: number): Promise<void> {
       const has = (await evaluateInTarget(
         p,
         "page",
-        "typeof window.__pidroidTest?.sendPrompt === 'function'",
+        SEAM_WIRED_EXPR,
       )) as boolean;
       return has ? true : undefined;
     },
-    { timeoutMs: 30_000, pollMs: 300, label: "sendPrompt available on test seam" },
+    { timeoutMs: 30_000, pollMs: 300, label: "test seam wired (sendPrompt routed to worker)" },
   );
 
   await waitFor(

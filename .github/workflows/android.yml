@@ -7,9 +7,13 @@ on:
 
 jobs:
   android-emulator:
-    name: bash smoke on Android emulator
+    name: full suite on Android emulator
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Setup (SDK + Rust + APK build) is ~15 min; the suite itself is ~5 min
+    # locally but each spec force-stops and reboots the app several times,
+    # which is much slower on the software-rendered CI emulator. 90 min gives
+    # headroom for the per-test recovery paths (240 s caps in bash.spec).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -104,7 +108,14 @@ jobs:
           #!/bin/sh
           set -eu
           bash scripts/install-webview.sh /tmp/google-webview.apk
-          npm run test:android:bash
+          # Force background dexopt of the freshly installed WebView (345 MB)
+          # to finish NOW, synchronously, instead of letting it storm I/O
+          # underneath the first test boots — runs #66/#69/#70 lost the first
+          # 3-7 bash tests to multi-minute CDP-socket stalls that cleared once
+          # the system settled.
+          echo "=== pm bg-dexopt-job (force dexopt before tests) ==="
+          adb shell pm bg-dexopt-job || true
+          npm run test:android
           RUN_EOF
           chmod +x /tmp/run-android-tests.sh
 
@@ -119,6 +130,12 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
+          # Pixel-class screen (1080x2340 @ 440dpi). The a2ui-phase7 sidebar
+          # test rotates to landscape and needs >= 768 CSS px of width
+          # (2340/2.75 = 851); the action's default AVD profile is too small
+          # to ever reach the breakpoint. Portrait stays below 768 (393), so
+          # both sides of the sidebar CSS breakpoint remain exercised.
+          profile: pixel_5
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: sh /tmp/run-android-tests.sh
         env:

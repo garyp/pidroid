@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import {
   adbBin,
   AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -59,22 +60,9 @@ async function bootApp(): Promise<number> {
   // each test starts with the same in-process-worker path.
   await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
   await startApp();
-  // Wait until the WebView CDP socket appears at least once. We don't keep
-  // this port — the WebView process can restart during the boot sequence
-  // (new PID → new abstract socket name) so the forward set up here would be
-  // stale by the time we return. We re-acquire below after the full boot.
-  await waitFor(
-    0,
-    async () => {
-      try {
-        await forwardWebViewCdp();
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
-  );
+  // Wait for the initial WebView CDP socket. We don't keep the port — see the
+  // helper's doc comment; we re-acquire below after the full boot.
+  await awaitInitialCdpSocket();
   // Wait for the agent worker boot marker so we know BashToolEnv.initialize()
   // has completed before we inspect logcat or send bash commands.
   //
@@ -171,7 +159,7 @@ describe("phase-3c bash smoke", () => {
       expect(jspiMissing, "JSPI is not available — BashToolEnv is degraded").toBe(false);
       expect(loadFailed, "wash.wasm failed to load — see KNOWN ISSUE comment above").toBe(false);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 2 ──────────────────────────────────────────────────────────────
@@ -242,7 +230,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'hello'").toContain("hello");
       expect(result.exitCode, "exit code should be 0").toBe(0);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 3 ──────────────────────────────────────────────────────────────
@@ -269,7 +257,7 @@ describe("phase-3c bash smoke", () => {
 
       expect(result.exitCode, "exit code should be 7").toBe(7);
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 4 ──────────────────────────────────────────────────────────────
@@ -301,7 +289,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'hi'").toContain("hi");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 5 ──────────────────────────────────────────────────────────────
@@ -330,7 +318,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain '/tmp'").toContain("/tmp");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 6 ──────────────────────────────────────────────────────────────
@@ -369,7 +357,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'FOO=bar'").toContain("FOO=bar");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 7 ──────────────────────────────────────────────────────────────
@@ -399,7 +387,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'first'").toContain("first");
       expect(result.stdout, "stdout should contain 'second'").toContain("second");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 8 ──────────────────────────────────────────────────────────────
@@ -434,7 +422,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'hello'").toContain("hello");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 9 ──────────────────────────────────────────────────────────────
@@ -468,7 +456,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'subdir'").toContain("subdir");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 10 ──────────────────────────────────────────────────────────────
@@ -499,7 +487,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.exitCode, "exit code should be 0").toBe(0);
       expect(result.stdout, "stdout should contain 'marker'").toContain("marker");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 11 ──────────────────────────────────────────────────────────────
@@ -537,7 +525,7 @@ describe("phase-3c bash smoke", () => {
       expect(result.stdout, "stdout should contain 'line1'").toContain("line1");
       expect(result.stdout, "stdout should contain 'line2'").toContain("line2");
     },
-    120_000,
+    240_000,
   );
 
   // ── Test 12 ──────────────────────────────────────────────────────────────
@@ -590,5 +578,5 @@ describe("phase-3c bash smoke", () => {
 
     // This test always passes — it's a diagnostic data collector.
     expect(Array.isArray(notsupSyscalls)).toBe(true);
-  }, 120_000);
+  }, 240_000);
 });

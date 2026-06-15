@@ -29,6 +29,7 @@ import { promisify } from "node:util";
 import {
   adbBin,
   AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
   clearAppData,
   clearLogcat,
   dumpLogcat,
@@ -39,6 +40,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 
 const execAsync = promisify(execFile);
 
@@ -68,18 +70,7 @@ async function bootApp(): Promise<number> {
   await startApp();
 
   // Wait for the initial WebView CDP socket.
-  await waitFor(
-    0,
-    async () => {
-      try {
-        await forwardWebViewCdp();
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket (initial)" },
-  );
+  await awaitInitialCdpSocket();
 
   // Wait for the agent worker boot marker (confirms SessionManager + extensions
   // are initialised — including sample-form). 90s timeout accommodates the
@@ -128,11 +119,11 @@ async function waitForTestSeam(cdpPort: number): Promise<void> {
       const has = (await evaluateInTarget(
         p,
         "page",
-        "typeof window.__pidroidTest?.sendPrompt === 'function'",
+        SEAM_WIRED_EXPR,
       )) as boolean;
       return has ? true : undefined;
     },
-    { timeoutMs: 30_000, pollMs: 300, label: "sendPrompt available on test seam" },
+    { timeoutMs: 30_000, pollMs: 300, label: "test seam wired (sendPrompt routed to worker)" },
   );
 
   // Gate 2: isWorkerReady() — session_switched received, extensions registered.
@@ -259,10 +250,19 @@ const FILL_AND_BLUR_TEXT_INPUT = (value: string): string => `
   if (!el) throw new Error('input[type="text"] not found after 10s');
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
   if (!setter) throw new Error('HTMLInputElement value setter unavailable');
+  el.focus();
   setter.call(el, ${JSON.stringify(value)});
   el.dispatchEvent(new Event('input', { bubbles: true }));
   await new Promise(r => setTimeout(r, 100));
-  el.dispatchEvent(new Event('blur', { bubbles: true }));
+  // React maps onBlur to native focusout events, so a synthetic
+  // new Event('blur') never triggers the autoCommit handler (nightly run
+  // #69: 40 submit retries all rejected because $autoCommit never reached
+  // the worker). el.blur() on the focused element fires real blur+focusout;
+  // the explicit focusout dispatch is a fallback in case focus() was a no-op
+  // (e.g. the WebView window not focused). A duplicate focusout is harmless —
+  // autoCommit re-sends the same value.
+  el.blur();
+  el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   return 'done';
 })()
 `.trim();
@@ -291,22 +291,55 @@ const FORCE_CLICK_SUBMIT_BUTTON = `
 `.trim();
 
 /**
- * Wait for the Submit button and click it normally (no force).
- * Returns 'clicked' on success.
+ * Repeatedly click the enabled Submit button until the form's text input
+ * disappears (surface deleted). Returns 'gone' on success.
+ *
+ * Why a retry loop instead of one click: the button's disabled state is
+ * computed CLIENT-side from the local data model, but the submit action is
+ * validated WORKER-side (surface-runtime.ts) against the worker's copy of
+ * the model, which only updates when the blur-triggered $autoCommit action
+ * arrives. A single click can overtake the $autoCommit in flight, get
+ * rejected as VALIDATION_FAILED, and nothing retries — the form then stays
+ * forever (nightly runs #67/#68 failed exactly this way; a fixed 500 ms
+ * pre-click sleep was the first, insufficient fix). Re-clicking until the
+ * surface deletes makes the eventual consistency explicit; once the worker
+ * has the committed name the submit passes validation and deletes the form.
  */
-const CLICK_SUBMIT_BUTTON = `
+const SUBMIT_UNTIL_DELETED = `
 (async () => {
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 30000;
+  let clicks = 0;
+  let lastDisabled = 'button not found';
   while (Date.now() < deadline) {
+    // Surface deletion is a SOFT delete: the form stays in the DOM behind a
+    // non-interactive shield (same assertion a2ui-phase3's submit test uses).
+    // Waiting for input[type="text"] to leave the DOM — as this test did
+    // until nightly run #71 — can never succeed; its diagnostics showed 59
+    // successful clicks on an enabled button with the form "still present".
+    if (document.querySelector('.surface-deleted-shield')) return 'deleted';
+    const input = document.querySelector('input[type="text"]');
+    if (!input) return 'deleted';
+    // Re-fire focusout each round in case an earlier autoCommit was lost.
+    input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     const btns = [...document.querySelectorAll('button')];
     const submit = btns.find(b => (b.textContent || '').trim() === 'Submit');
     if (submit) {
-      submit.click();
-      return 'clicked';
+      lastDisabled = String(submit.disabled);
+      if (!submit.disabled) {
+        submit.click();
+        clicks++;
+      }
     }
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 500));
   }
-  throw new Error('Submit button not found after 10s. Body: ' + document.body.innerText.slice(0, 500));
+  const input = document.querySelector('input[type="text"]');
+  const ops = JSON.stringify(window.__pidroidTest?.getAllSurfaceMessages?.() ?? []).slice(0, 800);
+  throw new Error(
+    'no soft-delete shield after 30s. clicks=' + clicks +
+    ' lastDisabled=' + lastDisabled +
+    ' inputValue=' + JSON.stringify(input ? input.value : null) +
+    ' surfaceOps=' + ops
+  );
 })()
 `.trim();
 
@@ -324,21 +357,6 @@ const IS_SUBMIT_DISABLED = `
     await new Promise(r => setTimeout(r, 200));
   }
   throw new Error('Submit button not found after 10s');
-})()
-`.trim();
-
-/**
- * Wait for input[type="text"] to disappear (form surface deleted).
- */
-const WAIT_FOR_TEXT_INPUT_GONE = `
-(async () => {
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline) {
-    const el = document.querySelector('input[type="text"]');
-    if (!el) return 'gone';
-    await new Promise(r => setTimeout(r, 200));
-  }
-  throw new Error('input[type="text"] still present after 10s — surface was not deleted');
 })()
 `.trim();
 
@@ -513,25 +531,14 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(fillResult).toBe("done");
 
-      // Wait briefly for the autoCommit round-trip to update the model so that
-      // the button's checks re-evaluate as valid before we click.
-      await new Promise((r) => setTimeout(r, 500));
-
-      // Click the Submit button (no force — it should now be enabled).
-      const clickResult = (await evaluateInTarget(
+      // Click Submit (retrying while the form persists) until the surface is
+      // soft-deleted (shield appears) — see SUBMIT_UNTIL_DELETED.
+      const deleted = (await evaluateInTarget(
         cdpPort,
         "page",
-        CLICK_SUBMIT_BUTTON,
+        SUBMIT_UNTIL_DELETED,
       )) as string;
-      expect(clickResult).toBe("clicked");
-
-      // Wait for the text input to disappear — confirms the surface was deleted.
-      const inputGone = (await evaluateInTarget(
-        cdpPort,
-        "page",
-        WAIT_FOR_TEXT_INPUT_GONE,
-      )) as string;
-      expect(inputGone, 'input[type="text"] should disappear after successful submit').toBe("gone");
+      expect(deleted, "surface should be soft-deleted after successful submit").toBe("deleted");
 
       // Confirm deleteSurface op arrived in the surface message log.
       const deleteFound = (await evaluateInTarget(
@@ -541,6 +548,7 @@ describe("a2ui Phase 4 validation (Android)", () => {
       )) as string;
       expect(deleteFound, "deleteSurface op should appear in getAllSurfaceMessages").toBe("found");
     },
-    30_000,
+    // SUBMIT_UNTIL_DELETED alone can run 30 s before reporting.
+    90_000,
   );
 });
