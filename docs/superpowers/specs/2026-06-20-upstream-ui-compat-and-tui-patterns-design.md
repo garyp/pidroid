@@ -90,22 +90,22 @@ namespace (e.g. `pi.a2ui.registerMessageRenderer()`) and leave upstream
   the *interaction* context. Two different things sharing the name "ui".
 
 This violates the repo's type-composition principle ("we want compile-time errors
-on upstream drift, not silent wire-shape divergence", AGENTS.md). Proposal:
+on upstream drift, not silent wire-shape divergence", AGENTS.md). **The app is not
+live, so this is a hard switch — no aliases or deprecation window.** Proposal:
 
 1. **Introduce `pi.a2ui`** as the home for PiDroid's surface/widget API:
-   - `pi.a2ui.registerMessageRenderer(customType, (message, surface, options) =>
-     Widget)` (note: gains `options`, Part C).
-   - `pi.a2ui.builders` (or keep them as named exports of `@pidroid/widgets`; the
-     `pi.a2ui` copy is for CJS extensions that cannot `import`).
+   - `pi.a2ui.registerMessageRenderer(customType, (message, options, surface) =>
+     Widget)` (gains `options` as the **2nd** arg, mirroring upstream's
+     `(message, options, …)` order — Part C).
    - `pi.a2ui.registerCompactableType(...)`, `pi.a2ui.history()`.
-2. **Decide upstream `pi.registerMessageRenderer`'s behavior.** Options:
-   - **(B1, recommended)** Keep it present but **throw a clear error** when called:
-     *"PiDroid renders A2UI, not TUI Components — use `pi.a2ui.registerMessageRenderer`."*
-     A return-type bridge is not viable (Component vs Widget are incompatible).
-   - **(B2)** Detect the return value: if it looks like a `Widget`, route to A2UI;
-     otherwise throw. More magic, less clear. Not recommended.
-3. **Deprecate `pi.ui`** in favor of `pi.a2ui` (alias during a transition, then
-   remove). This removes the `pi.ui` vs `ctx.ui` confusion.
+   - **Builders** (`Text`, `Row`, …): see [Extension module format](#extension-module-format-the-real-driver-of-builders-on-pi) — whether they need to live on `pi.a2ui` depends on how runtime extensions are loaded, not on ESM/CJS preference.
+2. **Replace upstream `pi.registerMessageRenderer` with a hard throw.** Calling it
+   raises a clear error: *"PiDroid renders A2UI, not TUI Components — use
+   `pi.a2ui.registerMessageRenderer`."* A return-type bridge is not viable
+   (`Component` vs `Widget` are incompatible), and we are not keeping a
+   compatibility shim.
+3. **Remove `pi.ui`** outright (no alias) in favor of `pi.a2ui`. This removes the
+   `pi.ui` vs `ctx.ui` confusion.
 4. **Keep `ctx.ui`** under its upstream name (it *is* the upstream interaction
    context) and keep implementing the portable subset there
    ([compat table](../../agent/ui/upstream-compat.md#ctxui--method-by-method)).
@@ -116,9 +116,50 @@ on upstream drift, not silent wire-shape divergence", AGENTS.md). Proposal:
 irreconcilable (terminal `Component` vs A2UI `Widget`). A shared name with
 divergent return types is the worst case — better an explicit separate namespace.
 
-**Docs impact:** `extension-ui.md`, `reference.md`, `in-chat-ui.md` currently
-document `pi.registerMessageRenderer` / `pi.ui`. They must be updated to
-`pi.a2ui.*` if this is accepted. (Flagged, not yet done — pending the decision.)
+### Extension module format (the real driver of "builders on `pi`")
+
+The review asked whether PiDroid needs to support **CJS** extensions, or can focus
+on modern **ESM**. Findings clarify the premise:
+
+- **Upstream has no CJS convention.** Pi loads extensions with
+  [jiti](https://github.com/unjs/jiti) and documents only ESM/TS (`export default
+  function (pi) {…}`, `import` from `@earendil-works/*`). CJS is *not* widespread
+  upstream — so there is no community reason to support it.
+- **But PiDroid's own loader is currently CJS.** jiti doesn't work in the WebView
+  (`src/stubs/jiti-static.ts` throws), so runtime-loaded user extensions from OPFS
+  (`${root}/extensions/*.js`) are evaluated as **CommonJS** via
+  `new Function("module", "exports", source)` (`src/agent/opfs-resource-loader.ts`).
+  Such extensions are **not** part of the Vite build, so they cannot resolve the
+  build-time `@pidroid/widgets` alias **and** cannot use ESM `import`. That — not
+  the upstream community — is the actual reason builders are exposed on the `pi`
+  object today.
+
+So the real decision is about **runtime extension loading**, and ESM/CJS is a
+consequence of it:
+
+- **(F1) Keep runtime user extensions as CJS-`new Function`** → builders **must**
+  stay on `pi.a2ui` (those extensions can neither `import` nor resolve the alias).
+- **(F2) Only support build-time-bundled extensions** (the `src/extensions-default/*`
+  set, anything compiled into the Vite build) → builders can be **dropped** from
+  the API; everyone `import`s from `@pidroid/widgets`. Cleanest API, but no
+  user-installed extensions.
+- **(F3, recommended for "modern ESM") Move runtime loading to ESM** via blob/data
+  `import()` with a runtime-resolvable `@pidroid/widgets` (an import map or a
+  virtual module exposing the bundled widgets). Then user extensions use real
+  `import`, and `pi.a2ui` carries **only** runtime-instance methods
+  (`registerMessageRenderer`, `registerCompactableType`, `history`) — no builders.
+
+**Recommendation:** target **F3** to match the "modern ESM" preference and get the
+cleanest `pi.a2ui` (no duplicated builders). It is more work than F1 (needs WebView
+ESM module loading + import resolution), so if user-installed extensions are not a
+near-term priority, **F2** is the minimal path and still lets us drop builders from
+the API. Either way, **do not** keep the CJS-`new Function` path just to preserve
+builders-on-`pi`. This is the one decision in this spec that needs an explicit
+call — see [Open questions](#open-questions).
+
+**Docs impact:** `extension-ui.md`, `reference.md`, `in-chat-ui.md` document
+`pi.registerMessageRenderer` / `pi.ui`. They will be rewritten to `pi.a2ui.*`
+(hard switch) when this lands. (Flagged, not yet done.)
 
 ---
 
@@ -136,11 +177,13 @@ renderer can show summary-vs-detail. PiDroid's renderer runs **once** to build a
    renderer (a host-level "expand" control on the surface frame, mirroring
    upstream's tool/message expansion).
 2. **Deliver the state to the widget.** Two viable shapes:
-   - **(C1, recommended)** Pass `options` into the factory:
-     `(message, surface, options: { expanded: boolean }) => Widget`, and add an
+   - **(C1, recommended)** Pass `options` as the **2nd** factory arg, mirroring
+     upstream's `(message, options, …)` order:
+     `(message, options: { expanded: boolean }, surface) => Widget`, and add an
      `onOptionsChanged?(options)` to the `Widget` interface so the widget can
      re-render the surface (via `setComponents`/`setData`) on toggle — no full
-     re-materialize.
+     re-materialize. (PiDroid adds `surface` after the upstream args rather than
+     reordering them.)
    - **(C2)** Surface the expanded flag as a reserved **data-model path**
      (e.g. `/$expanded`) the host writes; widgets `bind()` to it. Pure-A2UI, no
      interface change, but leaks a host concept into the data model.
@@ -269,17 +312,61 @@ Scope note: this depends on Part C (the `expanded` plumbing) landing first.
 
 ---
 
-## Part F — Protocol note (review Q5)
+## Part F — Why not upstream `rpc` mode? (review Q5)
 
-For the record (informs Parts C/E): PiDroid does **not** use upstream Pi's `rpc`
-mode (the stdin/stdout JSONL subprocess integration in
-[`docs/rpc.md`](../../../node_modules/@earendil-works/pi-coding-agent/docs/rpc.md)).
-PiDroid **embeds** `AgentSessionRuntime` in a Web Worker and talks to the renderer
-over its own typed `MessageChannel` protocol — "Pi RPC" (`src/pi-rpc/types.ts`),
-a PiDroid-internal name. A2UI surface ops travel as `surface_op` events
-(worker→main) and `surface_action`/`surface_error` commands (main→worker). The
-expand toggle (Part C) and tool-render events (Part E) extend this same protocol;
-they are not part of any upstream wire format.
+**Question:** why a custom protocol — can't we reuse upstream's `rpc` mode and just
+send it over `MessageChannel` instead of stdin/stdout?
+
+**Short answer: it's the wrong layer, it doesn't model PiDroid's rendering, and it
+would forfeit MessageChannel's capabilities. Don't adopt it as the transport.** What
+*is* worth doing is composing PiDroid's types from upstream's where they overlap.
+
+What upstream `rpc` mode actually is
+([`docs/rpc.md`](../../../node_modules/@earendil-works/pi-coding-agent/docs/rpc.md),
+`dist/modes/rpc/rpc-types.d.ts`): a **JSONL-over-stdin/stdout protocol for an
+external process to drive the agent as a subprocess** — `prompt`/`steer`/
+`follow_up`/`abort`, model/thinking control, session management, `bash`,
+`get_messages`/`get_state`, plus events (`agent_*`, `turn_*`, `message_*`,
+`tool_execution_*`, …) and an **Extension-UI sub-protocol** for the *serializable*
+dialogs (`select`/`confirm`/`input`/`editor`/`notify`/`setStatus`/`setWidget`
+(string[] only — "component factories are ignored")/`setTitle`).
+
+Why it's a poor fit for PiDroid:
+
+1. **Layer mismatch — PiDroid runs the agent in-process.** rpc.md itself says: a
+   Node/TS app should use `AgentSession` directly **instead of spawning a
+   subprocess**. PiDroid does exactly that (`AgentSessionRuntime` in the Worker).
+   Adopting rpc mode would mean re-implementing its command handlers around our own
+   in-process SDK just to talk to ourselves — pure overhead, no subprocess to drive.
+2. **No rendering/surface layer.** Upstream has no A2UI. rpc mode has **no**
+   `createSurface`/`updateComponents`/`updateDataModel`/`surface_action` and no
+   "renderer factory runs in the agent and emits draw ops" model (upstream rendering
+   = TUI `Component`s produced in-process). That surface protocol is the *bulk* of
+   `src/pi-rpc/types.ts` and would stay custom regardless.
+3. **rpc's UI sub-protocol is a strict subset of what we need.** It carries only
+   serializable scalars + string widgets and explicitly degrades `custom()`,
+   `setFooter`/`setHeader`, and factories — the very rich, interactive surfaces that
+   are PiDroid's reason to exist.
+4. **JSONL forfeits structured clone + transferables.** `MessageChannel` lets
+   PiDroid **transfer a `MessagePort`** into the agent worker for the tool pool
+   (AGENTS.md). rpc mode is pure LF-delimited strings — it can't transfer ports, and
+   its strict-JSONL framing (LF-only, no `readline`) is meaningless inside the
+   browser. We'd be string-serializing structured data for nothing.
+
+**What we should do instead (aligns with AGENTS.md type-composition):** keep the
+`MessageChannel` transport and the PiDroid surface protocol, but **compose Pi RPC's
+shapes from upstream types** where the concepts already exist — agent-control
+commands and event payloads from the SDK/`core` types, and the Extension-UI dialog
+request/response shapes (which mirror rpc mode's `extension_ui_request` /
+`extension_ui_response`). That gives compile-time drift detection without redeclaring
+upstream shapes, while the A2UI surface layer (no upstream analog) remains
+PiDroid-specific. The expand toggle (Part C) and tool-render events (Part E) extend
+this same protocol.
+
+> Recommended follow-up: audit `src/pi-rpc/types.ts` for places that redeclare
+> upstream command/event/dialog shapes and switch them to import/compose from
+> `@earendil-works/pi-coding-agent` (per AGENTS.md). Tracked as a refactor, not a
+> transport change.
 
 ---
 
@@ -287,11 +374,12 @@ they are not part of any upstream wire format.
 
 | File | Action | For |
 |---|---|---|
-| `src/agent/extension-host.ts` | Modify | Introduce `pi.a2ui`; guard/throw on upstream `pi.registerMessageRenderer`; deprecate `pi.ui` (Part B) |
-| `src/agent/widgets/widget.ts` | Modify | `Widget.onOptionsChanged?`; renderer factory gains `options` (Part C1) |
+| `src/agent/extension-host.ts` | Modify | Introduce `pi.a2ui`; **hard-replace** upstream `pi.registerMessageRenderer` with a throw; **remove** `pi.ui` (Part B) |
+| `src/agent/opfs-resource-loader.ts` | Modify | Extension module format decision (F2/F3): drop CJS-`new Function`; only-bundled (F2) or ESM blob-import + resolvable `@pidroid/widgets` (F3) |
+| `src/agent/widgets/widget.ts` | Modify | `Widget.onOptionsChanged?`; renderer factory is `(message, options, surface)` — `options` 2nd (Part C1) |
 | `src/agent/widgets/surface-runtime.ts` | Modify | Pass `options`/expand state into renderers; re-render on toggle (Part C) |
 | `src/agent/pi-rpc-server.ts` | Modify | Expand toggle routing; `ctx.ui.loader`, richer `select`; bridge `string[]` widgets/header/footer (Parts A,C,D); tool-render hooks (Part E) |
-| `src/pi-rpc/types.ts` | Modify | Surface-expand command/event; tool-render surface events (Parts C,E) |
+| `src/pi-rpc/types.ts` | Modify | Surface-expand command/event; tool-render surface events (Parts C,E); compose agent-control/dialog shapes from upstream types (Part F) |
 | `src/agent/widgets/select-list-widget.ts` | **Create** | `SelectListWidget` (D1) |
 | `src/agent/widgets/loader-widget.ts` | **Create** | `LoaderWidget` (D2) |
 | `src/agent/widgets/settings-widget.ts` | **Create** | `SettingsWidget` (D3) |
@@ -316,8 +404,12 @@ they are not part of any upstream wire format.
 
 ## Open questions
 
-1. **Part B rollout:** alias `pi.ui` → `pi.a2ui` for a deprecation window, or
-   hard-switch? Affects whether the existing UI docs change immediately.
+1. **Extension module format (the one real decision — review Q1).** F2
+   (bundled-only, drop builders from the API) or F3 (ESM blob-import with a
+   runtime-resolvable `@pidroid/widgets`, drop builders, support user extensions)?
+   See [Extension module format](#extension-module-format-the-real-driver-of-builders-on-pi).
+   Recommendation: F3 if user-installed extensions matter near-term, else F2. Not
+   F1. Decided already: hard switch, no aliases (per "app isn't live").
 2. **Working indicator (D4):** simplified label/visibility mapping, or documented
    no-op?
 3. **Tool-render naming:** `a2uiRenderResult`/`a2uiRenderCall` on `ToolDefinition`,
