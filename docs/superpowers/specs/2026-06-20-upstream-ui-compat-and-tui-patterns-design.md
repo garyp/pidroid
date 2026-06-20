@@ -24,6 +24,21 @@ agent. Related: [`2026-06-07-a2ui-agent-docs-and-delivery-design.md`](2026-06-07
 4. Provide the **TUI common patterns** as native A2UI widgets with a similar
    high-level API.
 5. Set a clear, honest **boundary** on how much upstream TUI we emulate.
+6. **Keep the agent worker and renderer independent**, on a path toward extracting
+   the agent worker as a standalone Pi-based library (host app supplies renderer +
+   LLM). This motivates aligning the agent↔renderer boundary with upstream RPC and
+   extending it for A2UI ([Part F](#part-f--protocol-direction-align-with-and-extend-upstream-rpc-review-q5)).
+
+> **Storage-refactor check (main as of `c3f0b51`).** Verified this spec's analysis
+> against the storage/asset refactor merged to main: `opfs-resource-loader.ts` is
+> **unchanged** (the CJS `new Function` loader at line 130 stands → Q1/F-options
+> hold). The asset refactor removed `asset_serving.rs` and moved WASM to
+> `public/wasm` for same-origin serving, but the **mount registry** in `lib.rs`
+> still registers `/assets/pi-coding-agent` via `BundledResourcesDriver` — so the
+> companion spec's doc-bundling (a `/assets/pidroid` mount) is unaffected and, if
+> anything, reinforced. Note: agent-readable files must be on a Read-reachable
+> **mount**, not `public/` (which is HTTP-only), so the mount approach remains
+> correct.
 
 ## Non-goals
 
@@ -189,7 +204,7 @@ renderer can show summary-vs-detail. PiDroid's renderer runs **once** to build a
      interface change, but leaks a host concept into the data model.
 3. Recommend **C1**: explicit and matches upstream's mental model. Wire the toggle
    through the existing `surface_action`/event path
-   ([Q5/protocol](#part-f--protocol-note-review-q5)).
+   ([Part F](#part-f--protocol-direction-align-with-and-extend-upstream-rpc-review-q5)).
 
 This also feeds Part E (tool renderers get the same `expanded`/`isPartial`).
 
@@ -312,61 +327,87 @@ Scope note: this depends on Part C (the `expanded` plumbing) landing first.
 
 ---
 
-## Part F — Why not upstream `rpc` mode? (review Q5)
+## Part F — Protocol direction: align with and extend upstream RPC (review Q5)
 
 **Question:** why a custom protocol — can't we reuse upstream's `rpc` mode and just
 send it over `MessageChannel` instead of stdin/stdout?
 
-**Short answer: it's the wrong layer, it doesn't model PiDroid's rendering, and it
-would forfeit MessageChannel's capabilities. Don't adopt it as the transport.** What
-*is* worth doing is composing PiDroid's types from upstream's where they overlap.
+**Revised position: yes, and we should move toward that.** An earlier draft argued
+against it; that was wrong for PiDroid's architectural goals. The agent worker and
+renderer should be **completely independent** (a future renderer could be Flutter,
+not JS), and the agent worker should be extractable as a **standalone Pi-based
+library** that other apps embed (the app supplies the renderer + the LLM; the
+library supplies the agentic harness). That is *exactly* what upstream RPC mode is
+for — so aligning with it, and extending it for A2UI, is the right direction.
 
-What upstream `rpc` mode actually is
-([`docs/rpc.md`](../../../node_modules/@earendil-works/pi-coding-agent/docs/rpc.md),
-`dist/modes/rpc/rpc-types.d.ts`): a **JSONL-over-stdin/stdout protocol for an
-external process to drive the agent as a subprocess** — `prompt`/`steer`/
-`follow_up`/`abort`, model/thinking control, session management, `bash`,
-`get_messages`/`get_state`, plus events (`agent_*`, `turn_*`, `message_*`,
-`tool_execution_*`, …) and an **Extension-UI sub-protocol** for the *serializable*
-dialogs (`select`/`confirm`/`input`/`editor`/`notify`/`setStatus`/`setWidget`
-(string[] only — "component factories are ignored")/`setTitle`).
+### What actually exists upstream
 
-Why it's a poor fit for PiDroid:
+`runRpcMode(runtimeHost: AgentSessionRuntime): Promise<never>`
+(`dist/modes/rpc/rpc-mode.js`) drives **the same object PiDroid embeds** — an
+`AgentSessionRuntime` — and contains the entire command/event/extension-UI loop:
+`handleCommand` (prompt/steer/abort/model/session/bash/…), `session.subscribe(...)`
+→ events, and `createExtensionUIContext()` for the dialog request/response
+sub-protocol. The transport is `attachJsonlLineReader` + `writeRawStdout`, **wired
+to stdio inside the function**. So:
 
-1. **Layer mismatch — PiDroid runs the agent in-process.** rpc.md itself says: a
-   Node/TS app should use `AgentSession` directly **instead of spawning a
-   subprocess**. PiDroid does exactly that (`AgentSessionRuntime` in the Worker).
-   Adopting rpc mode would mean re-implementing its command handlers around our own
-   in-process SDK just to talk to ourselves — pure overhead, no subprocess to drive.
-2. **No rendering/surface layer.** Upstream has no A2UI. rpc mode has **no**
-   `createSurface`/`updateComponents`/`updateDataModel`/`surface_action` and no
-   "renderer factory runs in the agent and emits draw ops" model (upstream rendering
-   = TUI `Component`s produced in-process). That surface protocol is the *bulk* of
-   `src/pi-rpc/types.ts` and would stay custom regardless.
-3. **rpc's UI sub-protocol is a strict subset of what we need.** It carries only
-   serializable scalars + string widgets and explicitly degrades `custom()`,
-   `setFooter`/`setHeader`, and factories — the very rich, interactive surfaces that
-   are PiDroid's reason to exist.
-4. **JSONL forfeits structured clone + transferables.** `MessageChannel` lets
-   PiDroid **transfer a `MessagePort`** into the agent worker for the tool pool
-   (AGENTS.md). rpc mode is pure LF-delimited strings — it can't transfer ports, and
-   its strict-JSONL framing (LF-only, no `readline`) is meaningless inside the
-   browser. We'd be string-serializing structured data for nothing.
+- The **handler logic is upstream's, not something PiDroid must invent** — this is
+  the correction to the "reimplement the command handlers" claim below.
+- The only true coupling is the **transport** (stdio) and the JSONL framing.
+- Upstream RPC mode **is** an out-of-process UI protocol (the `extension_ui_request`/
+  `extension_ui_response` sub-protocol) — it is not "in-process TUI only." It is
+  just limited today to **text/scalar** UI primitives.
 
-**What we should do instead (aligns with AGENTS.md type-composition):** keep the
-`MessageChannel` transport and the PiDroid surface protocol, but **compose Pi RPC's
-shapes from upstream types** where the concepts already exist — agent-control
-commands and event payloads from the SDK/`core` types, and the Extension-UI dialog
-request/response shapes (which mirror rpc mode's `extension_ui_request` /
-`extension_ui_response`). That gives compile-time drift detection without redeclaring
-upstream shapes, while the A2UI surface layer (no upstream analog) remains
-PiDroid-specific. The expand toggle (Part C) and tool-render events (Part E) extend
-this same protocol.
+### Direction
 
-> Recommended follow-up: audit `src/pi-rpc/types.ts` for places that redeclare
-> upstream command/event/dialog shapes and switch them to import/compose from
-> `@earendil-works/pi-coding-agent` (per AGENTS.md). Tracked as a refactor, not a
-> transport change.
+1. **Drive an `AgentSessionRuntime` over a transport-agnostic RPC layer.** Pursue an
+   **upstream seam** so `runRpcMode` (or an extracted `RpcServer`) accepts a generic
+   transport — a `{ onLine(cb), write(line) }` pair — instead of hardwiring
+   stdio. The `jsonl.ts` helpers are already close (`serializeJsonLine`,
+   `attachJsonlLineReader(stream, onLine)`); they just need a non-Node-stream entry.
+   This is a clean, generally-useful upstream contribution; until it lands, a thin
+   local adaptation of the same loop. PiDroid then carries it over `MessageChannel`
+   (browser) / Tauri IPC (Android).
+2. **Extend the protocol with A2UI, staying mostly compatible.** Add surface
+   messages as **new** types in the existing envelope — `createSurface`/
+   `updateComponents`/`updateDataModel`/`deleteSurface` as agent→client events,
+   `surface_action`/`surface_error` as client→agent commands (plus the expand
+   toggle (Part C) and tool-render surfaces (Part E)). Existing agent commands,
+   events, and `extension_ui_request`/`response` are untouched — A2UI is purely
+   additive. This is upstreamable: it generalizes RPC mode's UI sub-protocol from
+   text primitives to A2UI.
+3. **This fits the "independent renderer" goal better than the status quo, not
+   worse.** PiDroid already runs the renderer *factory* (`registerMessageRenderer` →
+   `Widget`) **inside the worker**, emitting declarative A2UI ops. So the widget
+   logic lives in the library (worker) and the renderer only has to **draw A2UI** —
+   a Flutter renderer needs an A2UI drawer, not a JS runtime. A2UI-over-RPC is the
+   natural boundary for that split.
+
+### Corrections to the earlier draft's arguments
+
+- **"Layer mismatch / reimplement handlers" — withdrawn.** PiDroid embeds
+  `AgentSessionRuntime`, which is precisely what `runRpcMode` consumes. The handler
+  loop is reusable; the work is a transport seam, not reimplementation. "Reimplement
+  the command handlers" only applies if we *keep* a fully custom protocol — the
+  opposite of the recommendation here.
+- **"No rendering layer" — reframed.** Correct that upstream has no A2UI, but RPC
+  mode *does* have an out-of-process UI protocol; the right move is to **extend** it
+  with A2UI (point 2), not to treat its absence as a reason to stay divorced.
+- **"Forfeits transferables" — withdrawn for this boundary.** That concern is about
+  the **agent-worker ↔ tool-pool** protocol (which transfers `MessagePort`s and is a
+  **separate internal concern** — it need not use the RPC protocol at all). The
+  **agent ↔ renderer** boundary (the one in scope here, and the one upstream already
+  splits) carries only JSON-serializable data; JSONL/structured-clone is fine.
+
+### Honest caveats
+
+- `runRpcMode` is stdio-coupled today and the loop isn't exported transport-agnostically
+  → needs the upstream seam (or a maintained local fork of that loop). This is the
+  main work item and the main risk if upstream is unreceptive.
+- High-frequency surface data-model patches become protocol events; fine over
+  JSONL/MessageChannel, but keep updates coarse (batch where possible).
+- `src/pi-rpc/types.ts` should **compose from upstream rpc/SDK types** rather than
+  redeclare, so agent-control/event/dialog shapes track upstream (AGENTS.md), with
+  A2UI types as the additive PiDroid layer.
 
 ---
 
@@ -379,7 +420,8 @@ this same protocol.
 | `src/agent/widgets/widget.ts` | Modify | `Widget.onOptionsChanged?`; renderer factory is `(message, options, surface)` — `options` 2nd (Part C1) |
 | `src/agent/widgets/surface-runtime.ts` | Modify | Pass `options`/expand state into renderers; re-render on toggle (Part C) |
 | `src/agent/pi-rpc-server.ts` | Modify | Expand toggle routing; `ctx.ui.loader`, richer `select`; bridge `string[]` widgets/header/footer (Parts A,C,D); tool-render hooks (Part E) |
-| `src/pi-rpc/types.ts` | Modify | Surface-expand command/event; tool-render surface events (Parts C,E); compose agent-control/dialog shapes from upstream types (Part F) |
+| `src/pi-rpc/types.ts` | Modify | A2UI as **additive** message types over the upstream RPC envelope; surface-expand + tool-render events (Parts C,E); compose agent-control/event/dialog shapes from upstream rpc/SDK types (Part F) |
+| `src/pi-rpc/*` (transport) + upstream | Modify / **upstream PR** | Transport-agnostic RPC layer: drive `AgentSessionRuntime` over `MessageChannel`/Tauri IPC via a `{ onLine, write }` seam instead of stdio; pursue upstream `runRpcMode`/`RpcServer` seam, thin local adaptation until then (Part F) |
 | `src/agent/widgets/select-list-widget.ts` | **Create** | `SelectListWidget` (D1) |
 | `src/agent/widgets/loader-widget.ts` | **Create** | `LoaderWidget` (D2) |
 | `src/agent/widgets/settings-widget.ts` | **Create** | `SettingsWidget` (D3) |
@@ -410,10 +452,16 @@ this same protocol.
    See [Extension module format](#extension-module-format-the-real-driver-of-builders-on-pi).
    Recommendation: F3 if user-installed extensions matter near-term, else F2. Not
    F1. Decided already: hard switch, no aliases (per "app isn't live").
-2. **Working indicator (D4):** simplified label/visibility mapping, or documented
+2. **RPC alignment scope/timing (Part F).** Pursue the upstream transport seam now
+   (and a local adaptation in the interim), or land the A2UI feature work (Parts
+   B–E) first on the current Pi RPC and converge the protocol after? The
+   independent-renderer / standalone-library goals argue for doing the seam sooner;
+   the feature work doesn't strictly block on it. Also: is an upstream PR for the
+   transport seam + A2UI-over-RPC extension in scope, or a maintained local layer?
+4. **Working indicator (D4):** simplified label/visibility mapping, or documented
    no-op?
-3. **Tool-render naming:** `a2uiRenderResult`/`a2uiRenderCall` on `ToolDefinition`,
+5. **Tool-render naming:** `a2uiRenderResult`/`a2uiRenderCall` on `ToolDefinition`,
    vs a nested `a2ui: { renderResult, renderCall }` block, to keep the upstream
    `renderResult` name free for a future bridge.
-4. **`sendMessage` parity:** should PiDroid's `sendMessage` match upstream's
+6. **`sendMessage` parity:** should PiDroid's `sendMessage` match upstream's
    `options` (`triggerTurn`, `deliverAs: "nextTurn"`) and `Promise<void>` return?
