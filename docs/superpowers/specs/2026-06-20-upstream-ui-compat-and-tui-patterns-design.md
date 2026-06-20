@@ -42,49 +42,63 @@ agent. Related: [`2026-06-07-a2ui-agent-docs-and-delivery-design.md`](2026-06-07
 
 ## Non-goals
 
-- Porting the `@earendil-works/pi-tui` `Component` runtime (`render(width):
-  string[]` + raw `handleInput`). See [Part A](#part-a--feasibility-how-much-upstream-tui-can-we-support).
-- Supporting custom editors / autocomplete / raw terminal input.
+- Making upstream interactive TUI `Component`s the *primary* UI path. Native A2UI
+  patterns (Part D) are primary. Hosting `Component`s is a **possible opt-in
+  compatibility layer** — reclassified from "out of scope" per review Q4; see
+  [Part A](#part-a--feasibility-how-much-upstream-tui-can-we-support).
+- Supporting custom editors / autocomplete (still out of scope).
 
 ---
 
 ## Part A — Feasibility: how much upstream TUI *can* we support?
 
 **Question (review Q4):** can we support the full upstream `ctx.ui` + TUI API by
-implementing it in terms of A2UI primitives and PiDroid widgets?
+implementing it in terms of A2UI primitives and PiDroid widgets — and could touch be
+fed through `handleInput` without conflicting with the raw key stream?
 
-**Answer: the high-level *semantics* and *patterns* — yes; arbitrary upstream TUI
-`Component`s verbatim — no, and we shouldn't.** Reasoning:
+**Answer: yes to the high-level patterns (primary), and — per Q4 — hosting upstream
+TUI `Component`s is also feasible as an opt-in compat layer.** A pi-tui `Component`
+is `render(width): string[]` + `handleInput?(data: string)`:
 
-A pi-tui `Component` is `render(width: number): string[]` + `handleInput?(data:
-string)`. Two halves, very different difficulty:
+- **`render(width): string[]`** → bridgeable: draw the lines as a monospace `Text`
+  block. The `string[]` forms of `setWidget`/`setHeader`/`setFooter` already map
+  cleanly.
+- **`handleInput(data)`** — `data` is a **raw terminal-input string**: printable
+  chars, escape sequences (`\x1b[A`), and — confirmed in
+  `@earendil-works/pi-tui` (`stdin-buffer.d.ts`) — **mouse SGR sequences**
+  (`\x1b[<button;x;y;M`). `parseKey`/`matchesKey` return `undefined` for unknown
+  sequences, so components **ignore input they don't recognize**. There is also a
+  private APC convention (`CURSOR_MARKER = \x1b_pi:c\x07`). This means input is an
+  **extensible, non-conflicting channel**:
+  - **Hardware keyboard** (desktop, phone + keyboard) → feed real key sequences;
+    existing extensions work unchanged. This alone makes TUI `Component`s usable on
+    those form factors.
+  - **Touch** → encode as either (a) the **standard SGR mouse protocol** (a tap →
+    a click event at `x;y`, which mouse-aware extensions already handle), or (b) a
+    **PiDroid-private APC sequence** (e.g. `\x1b_pidroid:touch;…\x07`) that existing
+    extensions ignore and touch-aware ones opt into. Either is additive — "just
+    another input form," exactly as the review framed it.
 
-- **Rendering `string[]`** → bridgeable. Lines can be drawn as A2UI `Text`
-  components in a monospace block. The string-array forms of `setWidget`/
-  `setHeader`/`setFooter` (and read-only display components) can therefore be made
-  to "just work."
-- **`handleInput(data)`** → fundamentally mismatched. It expects a **raw key
-  stream** (arrows, enter, escape, `ctrl+c`, Kitty key-release, IME cursor
-  markers). PiDroid is a touch GUI: there is no such stream, and synthesizing keys
-  from taps would produce a terminal-emulator-in-a-phone UX — the opposite of
-  PiDroid's reason to exist (native mobile UI). Components like `SelectList`,
-  `Editor`, `BorderedLoader`, `snake.ts` are interactive via `handleInput` and
-  cannot be hosted natively without re-implementation.
+So hosting upstream `Component`s is **possible**, not impossible. The earlier
+"fundamentally mismatched" claim was too strong.
 
 **Strategy (recommended):**
 
-1. **Bridge the cheap subset:** accept upstream **`string[]`** content for
-   `setWidget`/`setHeader`/`setFooter` (PiDroid already accepts `string[]` for
-   `setWidget`) and render it as text. This makes read-only display widgets from
-   upstream extensions portable.
-2. **Re-implement the patterns natively** (Part D) rather than running upstream
-   interactive `Component`s. Same high-level capability, native touch UX.
-3. **Don't** attempt a general pi-tui runtime or `handleInput` shim. Document it as
-   out of scope ([upstream-compat.md](../../agent/ui/upstream-compat.md)).
+1. **Native A2UI patterns are primary** (Part D): the best touch UX, and what
+   `display_ui` builds on.
+2. **Bridge the `string[]` subset** for `setWidget`/`setHeader`/`setFooter` so
+   read-only upstream display widgets work immediately.
+3. **A pi-tui `Component` host is a viable opt-in compat layer** (own work item, on
+   demand): render `string[]` as monospace text; feed input via the channel above
+   (keys when a keyboard is present; touch encoded as SGR-mouse or a PiDroid APC
+   sequence). Honest UX caveat: line/monospace widgets driven purely by touch are an
+   awkward mobile experience unless the extension designs for it — which is why it's
+   opt-in and secondary, not the default. It does, however, give real value for
+   keyboard form factors and for running existing TUI extensions unmodified.
 
-This keeps PiDroid honest: an upstream extension that only uses scalar `ctx.ui`
-methods + string widgets works; one that ships interactive TUI `Component`s needs a
-PiDroid-native path (the patterns).
+This keeps PiDroid honest: native patterns for great mobile UX; a `Component` host
+available for compatibility, with input as an additive (key + optional touch)
+channel rather than a blocker.
 
 ---
 
@@ -158,19 +172,21 @@ consequence of it:
   set, anything compiled into the Vite build) → builders can be **dropped** from
   the API; everyone `import`s from `@pidroid/widgets`. Cleanest API, but no
   user-installed extensions.
-- **(F3, recommended for "modern ESM") Move runtime loading to ESM** via blob/data
-  `import()` with a runtime-resolvable `@pidroid/widgets` (an import map or a
-  virtual module exposing the bundled widgets). Then user extensions use real
-  `import`, and `pi.a2ui` carries **only** runtime-instance methods
-  (`registerMessageRenderer`, `registerCompactableType`, `history`) — no builders.
+- **(F3, DECIDED) Move runtime loading to ESM** via blob/data `import()` with a
+  runtime-resolvable `@pidroid/widgets` (an import map or a virtual module exposing
+  the bundled widgets). User extensions use real `import`, and `pi.a2ui` carries
+  **only** runtime-instance methods — no builders.
 
-**Recommendation:** target **F3** to match the "modern ESM" preference and get the
-cleanest `pi.a2ui` (no duplicated builders). It is more work than F1 (needs WebView
-ESM module loading + import resolution), so if user-installed extensions are not a
-near-term priority, **F2** is the minimal path and still lets us drop builders from
-the API. Either way, **do not** keep the CJS-`new Function` path just to preserve
-builders-on-`pi`. This is the one decision in this spec that needs an explicit
-call — see [Open questions](#open-questions).
+**Decision (review):** **F3.** User-installed extensions are a must-have for the
+initial version, and ESM is the modern path. Drop the CJS-`new Function` loader;
+load runtime extensions as ESM modules (blob/data `import()`) with `@pidroid/widgets`
+resolvable at runtime (import map / virtual module).
+
+**What remains on `pi.a2ui` after F3:** just the instance-bound methods —
+`registerMessageRenderer` and `registerCompactableType`. Builders move to
+`@pidroid/widgets` (now importable). `history()` should be **dropped** in favor of
+upstream `ctx.sessionManager` (compose, don't redeclare) rather than kept on
+`pi.a2ui`. Net: `pi.a2ui = { registerMessageRenderer, registerCompactableType }`.
 
 **Docs impact:** `extension-ui.md`, `reference.md`, `in-chat-ui.md` document
 `pi.registerMessageRenderer` / `pi.ui`. They will be rewritten to `pi.a2ui.*`
@@ -203,8 +219,8 @@ renderer can show summary-vs-detail. PiDroid's renderer runs **once** to build a
      (e.g. `/$expanded`) the host writes; widgets `bind()` to it. Pure-A2UI, no
      interface change, but leaks a host concept into the data model.
 3. Recommend **C1**: explicit and matches upstream's mental model. Wire the toggle
-   through the existing `surface_action`/event path
-   ([Part F](#part-f--protocol-direction-align-with-and-extend-upstream-rpc-review-q5)).
+   through the existing `surface_action`/event path (the A2UI message family in the
+   [RPC migration spec](2026-06-20-agent-renderer-upstream-rpc-migration-design.md)).
 
 This also feeds Part E (tool renderers get the same `expanded`/`isPartial`).
 
@@ -281,13 +297,40 @@ Multiple labeled settings each cycling through values.
   })
   ```
 
-### D4 — Working indicator (Pattern 4b)
+### D4 — Working indicator (Pattern 4b) — implement fully (review Q8)
 
-Upstream `setWorkingIndicator` customizes the inline spinner during streaming. In
-PiDroid the streaming indicator is host chrome. Options: (a) map a *simplified*
-form (custom label/visibility) onto PiDroid's streaming status, or (b) keep it a
-documented no-op. Recommend (a) **label/visibility only** — frame-array animation
-is terminal-specific and low value on mobile.
+`WorkingIndicatorOptions = { frames?: string[]; intervalMs?: number }` ("frames
+rendered verbatim; empty array hides"). This is **fully implementable** — there's
+nothing terminal-specific about it: the streaming indicator slot cycles the provided
+`frames` at `intervalMs` (and `frames: []` hides it; no args restores the default).
+`ctx.ui.setWorkingIndicator(options?)` becomes functional rather than a no-op.
+
+One caveat, not a blocker: frames may embed **ANSI color codes** (upstream notes
+"extensions must add their own colors"). PiDroid doesn't render ANSI, so it
+**strips ANSI** and renders the plain glyphs/text, applying its own theme. The glyphs
+themselves (`●`, `·`, `•`, emoji, words) render fine, so animation + custom frames
+work; only author-supplied terminal colors are dropped. Document that in
+`upstream-compat.md` (Pattern 4b → ✅, ANSI colors ignored).
+
+### D5 — Dialog options `opts` (review Q3)
+
+`confirm`/`select`/`input` accept `opts?: ExtensionUIDialogOptions = { signal?:
+AbortSignal; timeout?: number }`. PiDroid **ignores** `opts` today — purely an
+implementation simplification (the native dialogs were wired as a bare
+request/response with no signal/timeout plumbing), **not** a design limit. Support
+both:
+
+- **`timeout`** — auto-dismiss after N ms, resolving the documented default
+  (`select`/`input` → `undefined`, `confirm` → `false`), ideally with a live
+  countdown in the dialog. This is *already* modeled in upstream RPC's
+  `extension_ui_request` (`timeout` field, agent-side auto-resolve), so once the
+  [RPC migration](2026-06-20-agent-renderer-upstream-rpc-migration-design.md) lands
+  it comes almost for free; until then, a worker-side timer.
+- **`signal`** — when the caller's `AbortSignal` fires, dismiss the open dialog and
+  resolve the default. Wire abort → a `dismiss(requestId)` message to the renderer.
+
+Track in `upstream-compat.md` (move `select`/`confirm`/`input` from "opts ignored"
+to fully supported once done).
 
 ### Delivery
 
@@ -306,13 +349,15 @@ analogous to message renderers.
 
 Design:
 
-1. **Registration via `ToolDefinition`.** Accept PiDroid-flavored renderer hooks
-   on the tool def (since the upstream ones return `Component`, name them distinctly
-   or namespace under the tool def, e.g. `a2uiRenderCall` / `a2uiRenderResult`, to
-   avoid the same shadowing problem as Part B):
+1. **Registration via a nested `a2ui` block on `ToolDefinition`** (decided, review
+   Q7). Group the PiDroid renderers under `a2ui` so they don't shadow upstream's
+   `renderCall`/`renderResult` (which return `Component`) and leave those names free
+   for a possible future bridge:
    ```ts
-   a2uiRenderResult?: (result, options: { expanded; isPartial }, surface: Surface, ctx) => void;
-   a2uiRenderCall?:   (args,   surface: Surface, ctx) => void;
+   a2ui?: {
+     renderResult?: (result, options: { expanded; isPartial }, surface: Surface, ctx) => void;
+     renderCall?:   (args,   surface: Surface, ctx) => void;
+   };
    ```
 2. **Wire through tool execution.** `pi-rpc-server.ts` already emits
    `tool_execution_start/update/end`. On those, materialize a surface anchored to
@@ -327,87 +372,24 @@ Scope note: this depends on Part C (the `expanded` plumbing) landing first.
 
 ---
 
-## Part F — Protocol direction: align with and extend upstream RPC (review Q5)
+## Part F — Protocol direction (review Q5) → separate spec
 
-**Question:** why a custom protocol — can't we reuse upstream's `rpc` mode and just
-send it over `MessageChannel` instead of stdin/stdout?
+The agent↔renderer protocol direction has its own spec:
+[**Agent↔Renderer over Upstream RPC**](2026-06-20-agent-renderer-upstream-rpc-migration-design.md),
+**to be implemented before** the feature work here. Summary: the agent worker and
+renderer should be fully independent (a future renderer could be Flutter), and the
+worker should be extractable as a standalone Pi-based library — which is what
+upstream RPC mode is for. `runRpcMode(runtimeHost: AgentSessionRuntime)` already
+contains the whole command/event/extension-UI loop over the exact object PiDroid
+embeds; only its **transport** is hardwired to stdio. So we add a transport seam
+(carry it over `MessageChannel`/Tauri IPC) and **extend the protocol with A2UI
+additively** (surface messages alongside the existing agent/dialog messages).
 
-**Revised position: yes, and we should move toward that.** An earlier draft argued
-against it; that was wrong for PiDroid's architectural goals. The agent worker and
-renderer should be **completely independent** (a future renderer could be Flutter,
-not JS), and the agent worker should be extractable as a **standalone Pi-based
-library** that other apps embed (the app supplies the renderer + the LLM; the
-library supplies the agentic harness). That is *exactly* what upstream RPC mode is
-for — so aligning with it, and extending it for A2UI, is the right direction.
-
-### What actually exists upstream
-
-`runRpcMode(runtimeHost: AgentSessionRuntime): Promise<never>`
-(`dist/modes/rpc/rpc-mode.js`) drives **the same object PiDroid embeds** — an
-`AgentSessionRuntime` — and contains the entire command/event/extension-UI loop:
-`handleCommand` (prompt/steer/abort/model/session/bash/…), `session.subscribe(...)`
-→ events, and `createExtensionUIContext()` for the dialog request/response
-sub-protocol. The transport is `attachJsonlLineReader` + `writeRawStdout`, **wired
-to stdio inside the function**. So:
-
-- The **handler logic is upstream's, not something PiDroid must invent** — this is
-  the correction to the "reimplement the command handlers" claim below.
-- The only true coupling is the **transport** (stdio) and the JSONL framing.
-- Upstream RPC mode **is** an out-of-process UI protocol (the `extension_ui_request`/
-  `extension_ui_response` sub-protocol) — it is not "in-process TUI only." It is
-  just limited today to **text/scalar** UI primitives.
-
-### Direction
-
-1. **Drive an `AgentSessionRuntime` over a transport-agnostic RPC layer.** Pursue an
-   **upstream seam** so `runRpcMode` (or an extracted `RpcServer`) accepts a generic
-   transport — a `{ onLine(cb), write(line) }` pair — instead of hardwiring
-   stdio. The `jsonl.ts` helpers are already close (`serializeJsonLine`,
-   `attachJsonlLineReader(stream, onLine)`); they just need a non-Node-stream entry.
-   This is a clean, generally-useful upstream contribution; until it lands, a thin
-   local adaptation of the same loop. PiDroid then carries it over `MessageChannel`
-   (browser) / Tauri IPC (Android).
-2. **Extend the protocol with A2UI, staying mostly compatible.** Add surface
-   messages as **new** types in the existing envelope — `createSurface`/
-   `updateComponents`/`updateDataModel`/`deleteSurface` as agent→client events,
-   `surface_action`/`surface_error` as client→agent commands (plus the expand
-   toggle (Part C) and tool-render surfaces (Part E)). Existing agent commands,
-   events, and `extension_ui_request`/`response` are untouched — A2UI is purely
-   additive. This is upstreamable: it generalizes RPC mode's UI sub-protocol from
-   text primitives to A2UI.
-3. **This fits the "independent renderer" goal better than the status quo, not
-   worse.** PiDroid already runs the renderer *factory* (`registerMessageRenderer` →
-   `Widget`) **inside the worker**, emitting declarative A2UI ops. So the widget
-   logic lives in the library (worker) and the renderer only has to **draw A2UI** —
-   a Flutter renderer needs an A2UI drawer, not a JS runtime. A2UI-over-RPC is the
-   natural boundary for that split.
-
-### Corrections to the earlier draft's arguments
-
-- **"Layer mismatch / reimplement handlers" — withdrawn.** PiDroid embeds
-  `AgentSessionRuntime`, which is precisely what `runRpcMode` consumes. The handler
-  loop is reusable; the work is a transport seam, not reimplementation. "Reimplement
-  the command handlers" only applies if we *keep* a fully custom protocol — the
-  opposite of the recommendation here.
-- **"No rendering layer" — reframed.** Correct that upstream has no A2UI, but RPC
-  mode *does* have an out-of-process UI protocol; the right move is to **extend** it
-  with A2UI (point 2), not to treat its absence as a reason to stay divorced.
-- **"Forfeits transferables" — withdrawn for this boundary.** That concern is about
-  the **agent-worker ↔ tool-pool** protocol (which transfers `MessagePort`s and is a
-  **separate internal concern** — it need not use the RPC protocol at all). The
-  **agent ↔ renderer** boundary (the one in scope here, and the one upstream already
-  splits) carries only JSON-serializable data; JSONL/structured-clone is fine.
-
-### Honest caveats
-
-- `runRpcMode` is stdio-coupled today and the loop isn't exported transport-agnostically
-  → needs the upstream seam (or a maintained local fork of that loop). This is the
-  main work item and the main risk if upstream is unreceptive.
-- High-frequency surface data-model patches become protocol events; fine over
-  JSONL/MessageChannel, but keep updates coarse (batch where possible).
-- `src/pi-rpc/types.ts` should **compose from upstream rpc/SDK types** rather than
-  redeclare, so agent-control/event/dialog shapes track upstream (AGENTS.md), with
-  A2UI types as the additive PiDroid layer.
+Implications for the parts below: the **expand toggle** (Part C) and **tool-render
+surfaces** (Part E) are A2UI messages in that extended protocol; the migration spec
+reserves hooks for them. The two earlier objections that were withdrawn (transport
+"reimplementation"; transferables) are addressed there. This spec assumes that
+protocol exists.
 
 ---
 
@@ -435,8 +417,8 @@ to stdio inside the function**. So:
   throws the guidance error; renderer receives `options.expanded` and
   `onOptionsChanged` fires on toggle; `string[]` widget bridge renders text.
 - **Playwright E2E:** SelectList/Settings/Loader round-trip in a real browser;
-  expand/collapse toggles a custom surface; a tool with `a2uiRenderResult` renders
-  inline and updates on partial/expand.
+  expand/collapse toggles a custom surface; a tool with `a2ui.renderResult` renders
+  inline and updates on partial/expand; `setWorkingIndicator` animates custom frames.
 - **Android emulator (mandatory):** touches `src/agent/**`, `src/pi-rpc/**`,
   `src/agent/pi-rpc-server.ts` → per AGENTS.md run `npm run test:android`. Verify
   surface-expand and tool-render events over real Pi RPC / MessagePort. **No
@@ -444,24 +426,23 @@ to stdio inside the function**. So:
 - **Journey:** tool-render surface created → updated across turns (partial→final) →
   expanded → rebuilt after worker restart.
 
+## Decided (from review)
+
+- **Extension format (Q1):** F3 — ESM runtime loading; user-installed extensions
+  supported; `pi.a2ui = { registerMessageRenderer, registerCompactableType }`.
+- **No backwards compat:** hard switch (remove `pi.ui`; throw on upstream
+  `registerMessageRenderer`).
+- **`options` arg order (Q2):** `(message, options, surface)`.
+- **Tool renderers (Q7):** nested `a2ui: { renderResult, renderCall }` on
+  `ToolDefinition`.
+- **Working indicator (Q8):** implement fully (frames + intervalMs; strip ANSI).
+- **Dialog `opts` (Q3):** support `timeout` + `signal`.
+- **Protocol (Q5):** separate [RPC migration spec](2026-06-20-agent-renderer-upstream-rpc-migration-design.md),
+  implemented first.
+
 ## Open questions
 
-1. **Extension module format (the one real decision — review Q1).** F2
-   (bundled-only, drop builders from the API) or F3 (ESM blob-import with a
-   runtime-resolvable `@pidroid/widgets`, drop builders, support user extensions)?
-   See [Extension module format](#extension-module-format-the-real-driver-of-builders-on-pi).
-   Recommendation: F3 if user-installed extensions matter near-term, else F2. Not
-   F1. Decided already: hard switch, no aliases (per "app isn't live").
-2. **RPC alignment scope/timing (Part F).** Pursue the upstream transport seam now
-   (and a local adaptation in the interim), or land the A2UI feature work (Parts
-   B–E) first on the current Pi RPC and converge the protocol after? The
-   independent-renderer / standalone-library goals argue for doing the seam sooner;
-   the feature work doesn't strictly block on it. Also: is an upstream PR for the
-   transport seam + A2UI-over-RPC extension in scope, or a maintained local layer?
-4. **Working indicator (D4):** simplified label/visibility mapping, or documented
-   no-op?
-5. **Tool-render naming:** `a2uiRenderResult`/`a2uiRenderCall` on `ToolDefinition`,
-   vs a nested `a2ui: { renderResult, renderCall }` block, to keep the upstream
-   `renderResult` name free for a future bridge.
-6. **`sendMessage` parity:** should PiDroid's `sendMessage` match upstream's
+1. **`sendMessage` parity:** should PiDroid's `sendMessage` match upstream's
    `options` (`triggerTurn`, `deliverAs: "nextTurn"`) and `Promise<void>` return?
+2. **F3 import resolution mechanism:** import map vs a virtual `@pidroid/widgets`
+   module for runtime ESM extensions in the WebView — decide during implementation.
