@@ -35,6 +35,7 @@ than repeating it.
 | Build your own reusable widget | [extension-ui.md → Writing a widget](extension-ui.md#writing-a-widget) |
 | Drop down to the raw component tree or surface protocol | [reference.md → Tree builders](reference.md#tree-builders), [reference.md → The surface protocol](reference.md#the-surface-protocol) |
 | Answer the user mid-conversation with interactive UI | [in-chat-ui.md](in-chat-ui.md) |
+| Port an upstream Pi extension / check what `ctx.ui` & TUI APIs work here | [upstream-compat.md](upstream-compat.md) |
 
 ## The model in 30 seconds
 
