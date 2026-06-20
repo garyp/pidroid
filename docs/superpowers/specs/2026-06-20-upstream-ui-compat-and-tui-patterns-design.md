@@ -27,7 +27,8 @@ agent. Related: [`2026-06-07-a2ui-agent-docs-and-delivery-design.md`](2026-06-07
 6. **Keep the agent worker and renderer independent**, on a path toward extracting
    the agent worker as a standalone Pi-based library (host app supplies renderer +
    LLM). This motivates aligning the agent↔renderer boundary with upstream RPC and
-   extending it for A2UI ([Part F](#part-f--protocol-direction-align-with-and-extend-upstream-rpc-review-q5)).
+   extending it for A2UI ([Part F](#part-f--protocol-direction-review-q5--separate-spec) →
+   [RPC migration spec](2026-06-20-agent-renderer-upstream-rpc-migration-design.md)).
 
 > **Storage-refactor check (main as of `c3f0b51`).** Verified this spec's analysis
 > against the storage/asset refactor merged to main: `opfs-resource-loader.ts` is
