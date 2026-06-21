@@ -9,11 +9,12 @@ jobs:
   android-emulator:
     name: full suite on Android emulator
     runs-on: ubuntu-latest
-    # Setup (SDK + Rust + APK build) is ~15 min; the suite itself is ~5 min
-    # locally but each spec force-stops and reboots the app several times,
-    # which is much slower on the software-rendered CI emulator. 90 min gives
-    # headroom for the per-test recovery paths (240 s caps in bash.spec).
-    timeout-minutes: 90
+    # One-time setup (SDK + Rust + WASM) is ~5 min. The suite is ~5 min locally
+    # but each spec force-stops and reboots the app several times, much slower on
+    # the software-rendered CI emulator. Each attempt's suite is capped at 40 min
+    # (see "Write emulator script"); the job runs up to two attempts on fresh
+    # emulators, so 120 min fits setup + 2 × (boot + capped suite) with headroom.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
         with:
@@ -115,11 +116,27 @@ jobs:
           # the system settled.
           echo "=== pm bg-dexopt-job (force dexopt before tests) ==="
           adb shell pm bg-dexopt-job || true
-          npm run test:android
+          # Cap the suite so a degraded emulator (where every spec times out on
+          # boot/CDP/worker-ready) aborts this attempt in ~40 min instead of
+          # grinding to the job wall, leaving time for the fresh-emulator retry.
+          # A healthy suite finishes well under 20 min; a slow-but-working VM in
+          # ~30 min. -k force-kills 30 s after SIGTERM if vitest ignores it.
+          timeout -k 30s 40m npm run test:android
           RUN_EOF
           chmod +x /tmp/run-android-tests.sh
 
-      - name: Run android suite on emulator
+      # GitHub's hosted Android emulator is the dominant source of nightly
+      # flakiness: most runners give a healthy KVM-accelerated VM (full suite
+      # ~20 min, green), but an unlucky one is so degraded that every spec times
+      # out on boot/CDP/worker-ready, or the package manager dies mid WebView
+      # install. Neither is a code defect, and a fresh emulator almost always
+      # clears it — so run the suite on attempt 1 and, only if that fails,
+      # provision a brand-new emulator and run it once more. Each invocation of
+      # android-emulator-runner creates and boots a fresh AVD, so attempt 2 is a
+      # clean VM. The job is green if either attempt passes.
+      - name: Run android suite on emulator (attempt 1)
+        id: android_attempt1
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # google_apis: userdebug build with GMS, no Play Store.
@@ -135,6 +152,21 @@ jobs:
           # (2340/2.75 = 851); the action's default AVD profile is too small
           # to ever reach the breakpoint. Portrait stays below 768 (393), so
           # both sides of the sidebar CSS breakpoint remain exercised.
+          profile: pixel_5
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: sh /tmp/run-android-tests.sh
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
+
+      # Retry once on a fresh emulator only if attempt 1 failed. Same config as
+      # above (see that step for the profile/emulator-options rationale).
+      - name: Run android suite on emulator (attempt 2 — fresh emulator)
+        if: steps.android_attempt1.outcome == 'failure'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
           profile: pixel_5
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: sh /tmp/run-android-tests.sh
