@@ -72,13 +72,12 @@ is `render(width): string[]` + `handleInput?(data: string)`:
   private APC convention (`CURSOR_MARKER = \x1b_pi:c\x07`). This means input is an
   **extensible, non-conflicting channel**:
   - **Hardware keyboard** (desktop, phone + keyboard) → feed real key sequences;
-    existing extensions work unchanged. This alone makes TUI `Component`s usable on
-    those form factors.
-  - **Touch** → encode as either (a) the **standard SGR mouse protocol** (a tap →
-    a click event at `x;y`, which mouse-aware extensions already handle), or (b) a
-    **PiDroid-private APC sequence** (e.g. `\x1b_pidroid:touch;…\x07`) that existing
-    extensions ignore and touch-aware ones opt into. Either is additive — "just
-    another input form," exactly as the review framed it.
+    existing extensions work unchanged.
+  - **Touch** → an **optional** additional input form, encoded as either the
+    standard SGR mouse protocol (`\x1b[<button;x;y;M`) or a PiDroid-private APC
+    sequence. Extensions that don't handle it simply ignore it (no synthesized key
+    presses — we never fake arrows/enter from taps). Touch-aware extensions can opt
+    in; otherwise interaction relies on a keyboard.
 
 So hosting upstream `Component`s is **possible**, not impossible. The earlier
 "fundamentally mismatched" claim was too strong.
@@ -90,12 +89,12 @@ So hosting upstream `Component`s is **possible**, not impossible. The earlier
 2. **Bridge the `string[]` subset** for `setWidget`/`setHeader`/`setFooter` so
    read-only upstream display widgets work immediately.
 3. **A pi-tui `Component` host is a viable opt-in compat layer** (own work item, on
-   demand): render `string[]` as monospace text; feed input via the channel above
-   (keys when a keyboard is present; touch encoded as SGR-mouse or a PiDroid APC
-   sequence). Honest UX caveat: line/monospace widgets driven purely by touch are an
-   awkward mobile experience unless the extension designs for it — which is why it's
-   opt-in and secondary, not the default. It does, however, give real value for
-   keyboard form factors and for running existing TUI extensions unmodified.
+   demand): render `string[]` as styled text (ANSI parsed per [D4](#d4--working-indicator-pattern-4b--implement-fully-review-q8)),
+   feed real keys when a keyboard is present, and optionally touch as above. It is a
+   **compatibility layer only** — no expectation of looking native and no key
+   synthesis. It earns its keep for keyboard form factors and for running existing
+   TUI extensions unmodified; touch-first interactivity remains the job of native
+   A2UI patterns.
 
 This keeps PiDroid honest: native patterns for great mobile UX; a `Component` host
 available for compatibility, with input as an additive (key + optional touch)
@@ -103,13 +102,56 @@ channel rather than a blocker.
 
 ---
 
-## Part B — Namespacing: stop shadowing the upstream API
+## Part B — Namespacing & using the upstream API directly
 
-**Question (review Q6):** should PiDroid put its custom methods in their own
-namespace (e.g. `pi.a2ui.registerMessageRenderer()`) and leave upstream
-`pi.registerMessageRenderer()` as-is?
+**Question (review Q6 + follow-up):** namespace PiDroid's additions (e.g.
+`pi.a2ui.registerMessageRenderer()`)? And why do we have "our own copy" of the API
+at all — shouldn't we use the upstream API + types directly? What else diverges?
 
-**Yes — recommended.** Today PiDroid:
+**We mostly do *not* have our own copy — and where we do, it should be minimized.**
+Audit findings:
+
+- **`pi` (ExtensionAPI) is upstream's, passed through.** `wrapPiForExtension`
+  (`src/agent/extension-host.ts`) clones the real upstream `pi` and adds only two
+  things: `registerMessageRenderer` (which **shadows** upstream's) and `ui`
+  (builders + `history` + `registerCompactableType`). Everything else — `registerTool`,
+  `registerCommand`, `sendMessage`, `sendUserMessage`, `appendEntry`, `exec`,
+  `on`, … — is the upstream implementation, running against the embedded
+  `AgentSessionRuntime`. So there is no parallel API to maintain; just two add-ons.
+- **`sendMessage` is *not actually* diverged.** At runtime it's upstream's
+  (`(message, options?) => Promise<void>`). The apparent divergence is a
+  **documentation/typing artifact**: sample extensions cast `pi as unknown as
+  {…}` to a hand-written narrow interface (to reach the PiDroid additions), and that
+  cast under-declares upstream methods (e.g. `sendMessage(...) : void`). **Fix: ship
+  a proper augmented type** — `type PidroidExtensionAPI = ExtensionAPI & { a2ui:
+  A2uiExtensionApi }` — and have extensions use it. Upstream types + one typed
+  addition; **no narrow casts**, no accidental divergence. (This is also why
+  matching upstream `sendMessage` in the [Decided list](#decided-from-review) is
+  nearly free — the impl already matches; only the *type surfaced to authors* was
+  wrong.)
+- **`ctx.ui` (ExtensionUIContext) is necessarily our own *implementation*, but of
+  the upstream *interface*.** PiDroid is effectively a new GUI "mode" (like rpc mode
+  provides its own `ExtensionUIContext`), so it implements the upstream interface
+  against A2UI/native UI. It's typed `as ExtensionUIContext`. The real divergences
+  there are behavioral, documented in
+  [upstream-compat.md](../../agent/ui/upstream-compat.md): dropped `opts` (Q3 — being
+  fixed), TUI-only methods stubbed (necessary), and — importantly — the factory
+  methods (`setWidget(factory)`/`setHeader`/`setFooter`/`custom`) are cast to the
+  upstream type but actually receive a `Surface`, not `(tui, theme)`. That cast
+  hides a real incompatibility; the [string-array forms](#part-a--feasibility-how-much-upstream-tui-can-we-support)
+  stay compatible.
+- **Tool `renderCall`/`renderResult` are ignored** (upstream `ToolDefinition`
+  accepts them; PiDroid drops them) → addressed via the nested `a2ui` block (Part E).
+- **The pi-rpc protocol types diverge** → converged in the
+  [RPC migration spec](2026-06-20-agent-renderer-upstream-rpc-migration-design.md).
+
+So the **only intentional API-surface additions are A2UI-specific**, and the cleanup
+is: move them under `pi.a2ui`, stop shadowing, and expose them via an augmented
+upstream type instead of narrow casts.
+
+### Namespacing (Q6)
+
+Today PiDroid:
 
 - **Shadows** `pi.registerMessageRenderer` (upstream: `(message, options, theme) =>
   Component`) with an incompatible `(message, surface) => Widget`. An upstream
@@ -180,8 +222,17 @@ consequence of it:
 
 **Decision (review):** **F3.** User-installed extensions are a must-have for the
 initial version, and ESM is the modern path. Drop the CJS-`new Function` loader;
-load runtime extensions as ESM modules (blob/data `import()`) with `@pidroid/widgets`
-resolvable at runtime (import map / virtual module).
+load runtime extensions as ESM modules (blob/data `import()`).
+
+**Import resolution — decided: specifier rewriting (not import maps).** Checked per
+review: **import maps do not work in workers** — the HTML spec scopes import-map
+resolution to the `Window` global, so `WorkerGlobalScope` (where PiDroid loads
+extensions) ignores them. This is a spec-level limitation, not a version gate, so
+WebView 148 doesn't change it. Therefore, before `import()`, **rewrite bare
+specifiers** (`@pidroid/widgets`, and erase type-only `@earendil-works/*` imports)
+to blob/asset URLs of PiDroid's prebuilt bundles, so no bare specifiers remain
+(browsers reject bare specifiers in ESM without an import map). A small, correct
+import rewriter (named/default/namespace/dynamic forms) in the loader.
 
 **What remains on `pi.a2ui` after F3:** just the instance-bound methods —
 `registerMessageRenderer` and `registerCompactableType`. Builders move to
@@ -306,12 +357,19 @@ nothing terminal-specific about it: the streaming indicator slot cycles the prov
 `frames` at `intervalMs` (and `frames: []` hides it; no args restores the default).
 `ctx.ui.setWorkingIndicator(options?)` becomes functional rather than a no-op.
 
-One caveat, not a blocker: frames may embed **ANSI color codes** (upstream notes
-"extensions must add their own colors"). PiDroid doesn't render ANSI, so it
-**strips ANSI** and renders the plain glyphs/text, applying its own theme. The glyphs
-themselves (`●`, `·`, `•`, emoji, words) render fine, so animation + custom frames
-work; only author-supplied terminal colors are dropped. Document that in
-`upstream-compat.md` (Pattern 4b → ✅, ANSI colors ignored).
+One caveat, handled by **parsing ANSI rather than stripping it** (review Q8):
+frames may embed **ANSI SGR escape codes** for color/style (upstream notes
+"extensions must add their own colors"). PiDroid renders to a GUI, not a terminal,
+so it can't pass them through verbatim — but instead of discarding them, a small
+**ANSI-SGR parser** converts them to PiDroid text styling (colored/bold/italic/
+underline spans): truecolor (`38;2;r;g;b`) and 256-color map to their RGB; the
+16-color palette maps to PiDroid theme colors; bold/italic/underline map to the
+equivalent styles. So author-supplied colors are **preserved**, not dropped.
+
+This ANSI→styled-text converter is a **shared building block**, reused by: the
+working indicator, the `string[]` widget/header/footer/status bridge, and the
+opt-in TUI `Component` host (whose `render()` lines are ANSI-styled). Build it once
+(`src/agent/widgets/ansi-to-a2ui.ts` or similar).
 
 ### D5 — Dialog options `opts` (review Q3)
 
@@ -398,8 +456,9 @@ protocol exists.
 
 | File | Action | For |
 |---|---|---|
-| `src/agent/extension-host.ts` | Modify | Introduce `pi.a2ui`; **hard-replace** upstream `pi.registerMessageRenderer` with a throw; **remove** `pi.ui` (Part B) |
-| `src/agent/opfs-resource-loader.ts` | Modify | Extension module format decision (F2/F3): drop CJS-`new Function`; only-bundled (F2) or ESM blob-import + resolvable `@pidroid/widgets` (F3) |
+| `src/agent/extension-host.ts` | Modify | Introduce `pi.a2ui`; **hard-replace** upstream `pi.registerMessageRenderer` with a throw; **remove** `pi.ui`; export `PidroidExtensionAPI = ExtensionAPI & { a2ui: … }` for extensions to use instead of narrow casts (Part B) |
+| `src/agent/opfs-resource-loader.ts` | Modify | F3: drop CJS-`new Function`; load extensions as ESM via blob `import()` with a **bare-specifier rewriter** (import maps don't work in workers) resolving `@pidroid/widgets`→blob URL |
+| `src/agent/widgets/ansi-to-a2ui.ts` | **Create** | Shared ANSI-SGR → PiDroid styled-text converter (working indicator, `string[]` bridge, TUI Component host) — Q8 |
 | `src/agent/widgets/widget.ts` | Modify | `Widget.onOptionsChanged?`; renderer factory is `(message, options, surface)` — `options` 2nd (Part C1) |
 | `src/agent/widgets/surface-runtime.ts` | Modify | Pass `options`/expand state into renderers; re-render on toggle (Part C) |
 | `src/agent/pi-rpc-server.ts` | Modify | Expand toggle routing; `ctx.ui.loader`, richer `select`; bridge `string[]` widgets/header/footer (Parts A,C,D); tool-render hooks (Part E) |
@@ -431,19 +490,27 @@ protocol exists.
 
 - **Extension format (Q1):** F3 — ESM runtime loading; user-installed extensions
   supported; `pi.a2ui = { registerMessageRenderer, registerCompactableType }`.
+- **F3 import resolution:** **specifier rewriting**, not import maps (import maps
+  are spec-excluded from workers).
+- **Use upstream API + types directly:** `pi` stays upstream; expose additions via
+  `type PidroidExtensionAPI = ExtensionAPI & { a2ui: … }` — **no narrow casts** in
+  extensions (the casts were the only source of the apparent `sendMessage`
+  divergence).
+- **`sendMessage`:** match upstream verbatim (`options { triggerTurn, deliverAs }` +
+  `Promise<void>`). The runtime impl already is upstream's; this is a typing fix.
 - **No backwards compat:** hard switch (remove `pi.ui`; throw on upstream
   `registerMessageRenderer`).
 - **`options` arg order (Q2):** `(message, options, surface)`.
 - **Tool renderers (Q7):** nested `a2ui: { renderResult, renderCall }` on
   `ToolDefinition`.
-- **Working indicator (Q8):** implement fully (frames + intervalMs; strip ANSI).
+- **Working indicator (Q8):** implement fully (frames + intervalMs); **parse ANSI
+  SGR → PiDroid styling** (shared ANSI→styled-text util), preserving colors.
 - **Dialog `opts` (Q3):** support `timeout` + `signal`.
 - **Protocol (Q5):** separate [RPC migration spec](2026-06-20-agent-renderer-upstream-rpc-migration-design.md),
   implemented first.
 
 ## Open questions
 
-1. **`sendMessage` parity:** should PiDroid's `sendMessage` match upstream's
-   `options` (`triggerTurn`, `deliverAs: "nextTurn"`) and `Promise<void>` return?
+_(none blocking — Q3 details pending the reviewer's later pass.)_
 2. **F3 import resolution mechanism:** import map vs a virtual `@pidroid/widgets`
    module for runtime ESM extensions in the WebView — decide during implementation.
