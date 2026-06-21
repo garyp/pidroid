@@ -125,8 +125,33 @@ echo "  Pushed: $(adb shell ls -la /data/local/tmp/google-webview.apk)"
 # ---------------------------------------------------------------------------
 echo "--- Step 5: pm install -r -d ---"
 # -r = replace existing; -d = allow downgrade (system may ship a newer build).
-adb shell pm install -r -d /data/local/tmp/google-webview.apk \
-  || { echo "ERROR: pm install failed" >&2; exit 1; }
+#
+# On a loaded CI emulator the package-manager binder connection can drop
+# mid-install ("Failure calling service package: Broken pipe (32)"), and adb can
+# briefly report the device offline right after boot. Both are transient, so
+# retry a few times, re-confirming the device is online and booted between
+# attempts. pm prints "Success" / "Failure ..." to stdout and does not always
+# exit non-zero on a binder error, so match on the output explicitly rather than
+# trusting the exit code alone.
+install_ok=""
+for attempt in 1 2 3 4 5; do
+  # Bounded wait so a genuinely dead emulator fails fast instead of hanging the
+  # job until its 90-minute timeout.
+  timeout 120 adb wait-for-device || true
+  boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') || true
+  if [[ "$boot" != "1" ]]; then
+    echo "  device not booted (sys.boot_completed='${boot:-}') before install attempt $attempt; waiting..."
+    sleep 5
+    continue
+  fi
+  OUT=$(adb shell pm install -r -d /data/local/tmp/google-webview.apk 2>&1) || true
+  case "$OUT" in
+    *Success*) install_ok="1"; break ;;
+  esac
+  echo "  pm install attempt $attempt failed: ${OUT:-<no output>}; retrying..."
+  sleep 5
+done
+[[ -n "$install_ok" ]] || { echo "ERROR: pm install failed after retries" >&2; exit 1; }
 echo "  pm install succeeded"
 # pm install returns before the package manager database is fully committed.
 # Racing into set-webview-implementation causes intermittent "provider not
