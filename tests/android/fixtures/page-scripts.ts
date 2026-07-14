@@ -135,12 +135,18 @@ export const POLL_FOR_SESSIONS_RESULT = `
  * `decision` matches ApprovalSheet's buttons: "Allow once" | "Always for
  * this session" | "Deny".
  *
- * Earlier revision used window.__pidroidTest.sendPrompt() directly — that
- * silently no-ops for real message submission (confirmed against a real
- * emulator: the message never reaches the chat's message list at all, no
- * tool call, no dialog). Every currently-passing Android spec that submits
- * a prompt does so through the real editor textarea instead; sendPrompt is
- * only ever used elsewhere as a readiness probe, never for submission.
+ * Submits through the real editor (matching the browser E2E javascript-tool
+ * spec's approach) rather than window.__pidroidTest.sendPrompt() — not
+ * because sendPrompt is broken (it isn't: confirmed by a throwaway
+ * experiment that sendPrompt + a credential set shows the exact same
+ * ApprovalSheet with no editor interaction at all, and session-resume.spec.ts
+ * uses it successfully) but because it's a more representative test: real
+ * users always go through the editor, and this exercises that whole path
+ * (keystroke → React state → Pi RPC) rather than skipping straight to the
+ * RPC layer. An earlier debugging pass mistakenly attributed a "thinking
+ * forever" hang to sendPrompt itself — the actual cause was a missing
+ * provider credential (see bootApp() below), unrelated to which submission
+ * path is used.
  */
 export function makeSendJsToolScript(
   code: string,
