@@ -54,6 +54,15 @@ interface AgentEntry {
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   /** Defensive per-worker serialization: chains overlapping run() calls for the same agentKey. */
   chain: Promise<void>;
+  /**
+   * Host-call dispatches (e.g. an fs write) that have been sent to `this.host`
+   * but haven't resolved yet. A kill (watchdog/abort/crash) settles the run
+   * immediately without waiting for these — the underlying host call (a real
+   * Tauri invoke) can't be cancelled and keeps running regardless. Tracked so
+   * the settled error can say so, instead of silently implying nothing
+   * happened while a write is still landing.
+   */
+  inFlightHostCalls: Set<Promise<unknown>>;
 }
 
 class Semaphore {
@@ -145,7 +154,13 @@ export class JsEngineManager {
         this.creating.delete(agentKey);
         throw err;
       }
-      const entry: AgentEntry = { handle, pending: undefined, idleTimer: undefined, chain: Promise.resolve() };
+      const entry: AgentEntry = {
+        handle,
+        pending: undefined,
+        idleTimer: undefined,
+        chain: Promise.resolve(),
+        inFlightHostCalls: new Set(),
+      };
       handle.onmessage = (ev) => this.handlePortMessage(agentKey, entry, ev.data);
       this.agents.set(agentKey, entry);
       this.creating.delete(agentKey);
@@ -166,9 +181,13 @@ export class JsEngineManager {
       (data as { type?: unknown }).type === "crashed"
     ) {
       const error = String((data as { error?: unknown }).error ?? "engine worker crashed");
+      const inFlight = entry.inFlightHostCalls.size;
       this.dropAgent(agentKey, entry);
       if (entry.pending) {
-        this.settleRun(entry.pending, { output: "", error: `engine worker crashed: ${error}` });
+        this.settleRun(entry.pending, {
+          output: "",
+          error: `engine worker crashed: ${error}${this.inFlightSuffix(inFlight)}`,
+        });
       }
       return;
     }
@@ -206,9 +225,25 @@ export class JsEngineManager {
         return { error: err instanceof Error ? err.message : String(err) };
       }
     };
-    dispatch().then((result) => {
-      entry.handle.postMessage({ kind: "js_host_result", id, ...result });
+    // Tracked in entry.inFlightHostCalls so a kill that lands before this
+    // settles can say so in the reported error, rather than silently
+    // implying the host call (e.g. a write) never took effect.
+    const call: Promise<void> = dispatch().then((result) => {
+      try {
+        entry.handle.postMessage({ kind: "js_host_result", id, ...result });
+      } catch {
+        // Worker may already be terminated (run was killed/aborted while
+        // this call was in flight) — the underlying host call already ran
+        // to completion regardless; nothing to deliver the result to.
+      }
     });
+    entry.inFlightHostCalls.add(call);
+    void call.finally(() => entry.inFlightHostCalls.delete(call));
+  }
+
+  private inFlightSuffix(count: number): string {
+    if (count === 0) return "";
+    return ` (${count} host call${count === 1 ? "" : "s"} were still in flight and may still take effect)`;
   }
 
   private runOnEntry(
@@ -251,8 +286,9 @@ export class JsEngineManager {
   private killWedgedWorker(agentKey: string, entry: AgentEntry, error: string): void {
     if (!entry.pending) return; // already settled naturally
     const pending = entry.pending;
+    const inFlight = entry.inFlightHostCalls.size;
     this.dropAgent(agentKey, entry);
-    this.settleRun(pending, { output: "", error });
+    this.settleRun(pending, { output: "", error: `${error}${this.inFlightSuffix(inFlight)}` });
   }
 
   private settleRun(pending: PendingRun, result: JsExecResult): void {

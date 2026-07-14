@@ -1,7 +1,7 @@
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { permissionGate } from "../extensions-default";
-import type { PermissionGateContext } from "../extensions-default/permission-gate";
+import { GATED_TOOLS, type PermissionGateContext } from "../extensions-default/permission-gate";
 
 /**
  * Wrap write/edit ToolDefinitions with the permission gate.
@@ -18,11 +18,13 @@ export function gateToolDef<TParams extends object, TDetails>(
   tool: ToolDefinition<any, TDetails>,
   ctx: PermissionGateContext,
 ): ToolDefinition<any, TDetails> {
-  // Note: "bash" is intentionally NOT included here even though it's in
-  // permission-gate.ts's GATED_TOOLS — that's pre-existing (undocumented)
-  // behavior this change does not touch, per the "no bash degradation"
-  // non-goal. Only "javascript" is added for this tool's own gating.
-  if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "javascript") return tool;
+  // Derived from permission-gate.ts's GATED_TOOLS (single source of truth for
+  // "which tools require approval") rather than a separately hand-maintained
+  // list. "bash" is intentionally excluded here even though it's in
+  // GATED_TOOLS — that's pre-existing (undocumented) behavior this does not
+  // touch, per the "no bash degradation" non-goal; bash is gated via the
+  // registered permission-gate extension instead, not this wrapper.
+  if (!GATED_TOOLS.has(tool.name) || tool.name === "bash") return tool;
   const original = tool.execute;
   return {
     ...tool,

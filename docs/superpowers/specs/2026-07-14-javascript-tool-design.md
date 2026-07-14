@@ -129,7 +129,7 @@ Everything above this interface (tool, prompt, gating, manager) is engine-agnost
 `quickjs-emscripten`, asyncify **release** variant (exact variant package pinned in Phase 1 Task 1 after the tri-environment spike). Per `exec()`:
 
 - Fresh runtime + context. **Memory limit 64 MB** (`runtime.setMemoryLimit`), **stack limit** at the library default.
-- **Interrupt handler**: fires periodically during evaluation; returns "interrupt" once `now > deadline` **or** an abort flag is set. This kills pure-compute infinite loops without any worker involvement. (The abort flag is set by a message; it can only land while the guest is suspended awaiting a host call — the worker-level terminate covers the compute-bound case.)
+- **Interrupt handler**: fires periodically during evaluation; returns "interrupt" once `now > deadline` **or** an abort flag is set. This kills pure-compute infinite loops without any worker involvement. (**Corrected post-Task-7**: the sentence below had this backwards. The interrupt handler only runs while the guest is actively executing QuickJS bytecode, so it's exactly the compute-bound case — e.g. an infinite loop — that the abort flag lands on promptly. While the guest is suspended awaiting a host call, control has left the interpreter loop entirely and the interrupt handler can't fire at all; that case relies on the worker-level terminate fallback instead — see §2.4's Abort bullet, also corrected.)
 - Host functions registered as asyncified functions; each `fs.*` call suspends the guest, performs the async host call, resumes with the result or re-throws the host error into the guest (so guest `try/catch` sees `NeedsApproval:`-style messages from Rust).
 - Console capture via injected `console` object; output buffer enforces the 64 KB cap incrementally (a `console.log` loop can't OOM the worker).
 - Context/runtime disposed after every call (v1; persistent-context mode is a Phase 3 flag on the manager, not an engine change).
@@ -154,7 +154,7 @@ Wire protocol lives in `src/agent/js-engine/types.ts` next to the interfaces; it
 - **Lazy spawn** on an agent's first `run()`; **idle teardown** after 5 min unused.
 - **Global semaphore, cap 2** (const, revisit with subagents): callers past the cap queue FIFO. Bounds total engine memory on mobile.
 - **Per-run watchdog**: `timeout + grace (5 s)` wall clock. The in-engine deadline interrupt should fire first; if the worker doesn't reply by the watchdog (engine bug, wedged asyncify state), `worker.terminate()` + reject with the timeout error + drop the map entry (next call respawns). This is the guaranteed kill.
-- **Abort**: `signal` → send an abort message (lands at the next host-call suspension) **and** arm a short terminate fallback (2 s) for compute-bound guests.
+- **Abort**: `signal` → send an abort message (lands promptly for a compute-bound guest, via the interrupt handler) **and** unconditionally arm a short terminate fallback (2 s) — this is what actually settles the run when the guest is suspended awaiting a host call, since the abort message has nothing to interrupt there. (**Corrected post-Task-7**: this bullet previously had the two cases swapped; see §2.2's Interrupt handler bullet.)
 - **Serialization per worker**: one in-flight run per engine worker (asyncify constraint); within a session pi's `executionMode: "sequential"` already enforces this, the manager enforces it defensively anyway.
 - Kill isolation: terminating agent A's worker never touches agent B's.
 

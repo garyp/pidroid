@@ -41,16 +41,20 @@ test.describe("javascript tool", () => {
     await page.keyboard.press("Enter");
 
     // Permission gate — javascript is in GATED_TOOLS like write/edit/bash.
+    // The dialog must show the actual code being approved, not "(no target)".
     const sheet = page.locator('[role="dialog"]');
     await expect(sheet).toBeVisible({ timeout: 15_000 });
     await expect(sheet).toContainText("javascript");
+    await expect(sheet).toContainText("input.toUpperCase()");
     await sheet.getByRole("button", { name: "Allow once" }).click();
     await expect(sheet).not.toBeVisible({ timeout: 8_000 });
 
-    // The tool result reaches the message list once the run completes.
-    await expect(
-      page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first(),
-    ).toBeVisible({ timeout: 15_000 });
+    // The tool result reaches the message list once the run completes, with
+    // its own code-preview rendering (not a generic "code: ...\ntimeout: ..." dump).
+    const toolCall = page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first();
+    await expect(toolCall).toBeVisible({ timeout: 15_000 });
+    await expect(toolCall).toContainText("input.toUpperCase()");
+    await expect(toolCall).not.toContainText("code:");
     await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
 
     // SC1's falsifier: assert the file content on disk (via the test seam),

@@ -36,4 +36,21 @@ describe("ToolCallBlock", () => {
     render(<ToolCallBlock toolName="write" input="x" status="ok" collapsed={false} onToggle={() => {}} renderCall="writing /foo.ts" />);
     expect(screen.getByText("writing /foo.ts")).toBeDefined();
   });
+
+  it("javascript tool shows the code, not a raw key:value dump", () => {
+    const input = JSON.stringify({ code: "return 1 + 1;", timeout: 5000 });
+    const { container } = render(
+      <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(screen.getByText(/return 1 \+ 1;/)).toBeDefined();
+    expect(container.querySelector(".tool-input")?.textContent).not.toContain("code:");
+  });
+
+  it("javascript tool shows the timeout when set", () => {
+    const input = JSON.stringify({ code: "return 1;", timeout: 5000 });
+    render(
+      <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(screen.getByText(/timeout: 5000ms/)).toBeDefined();
+  });
 });

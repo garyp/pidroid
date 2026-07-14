@@ -82,4 +82,27 @@ describe("permission-gate extension", () => {
     );
     expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
   });
+
+  it("shows the code being executed in the javascript approval prompt", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    await permissionGate(
+      { toolName: "javascript", input: { code: "await fs.writeFile('/etc/passwd', 'x');" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
+    expect(title).toContain("await fs.writeFile('/etc/passwd', 'x');");
+    expect(title).not.toContain("(no target)");
+  });
+
+  it("truncates a very long javascript program in the approval prompt", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    const code = "x".repeat(2000);
+    await permissionGate(
+      { toolName: "javascript", input: { code } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
+    expect(title.length).toBeLessThan(code.length);
+    expect(title).toContain("truncated");
+  });
 });

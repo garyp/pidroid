@@ -280,15 +280,22 @@ export class QuickJsEngine implements JsEngine {
     interruptReason: "timeout" | "abort" | undefined,
     timeout: number,
   ): string {
+    // The thrown error's own content is checked before falling back to the
+    // interrupt-reason side channel: interruptReason is set the instant the
+    // interrupt handler decides to abort, but a memory-limit throw from the
+    // allocator can win the race for the same tick (e.g. a loop that both
+    // grows memory and runs long hits both near-simultaneously) — in that
+    // case the actual OOM message is the more accurate cause to report, not
+    // whichever flag the interrupt handler happened to set.
+    const message = typeof dumped === "object" && dumped ? (dumped as DumpedError).message : undefined;
+    if (typeof message === "string" && /out of memory|memory limit/i.test(message)) {
+      return `execution exceeded the memory limit and was terminated (${message})`;
+    }
     if (interruptReason === "timeout") {
       return `execution exceeded ${timeout}ms and was terminated`;
     }
     if (interruptReason === "abort") {
       return "execution aborted";
-    }
-    const message = typeof dumped === "object" && dumped ? (dumped as DumpedError).message : undefined;
-    if (typeof message === "string" && /out of memory|memory limit/i.test(message)) {
-      return `execution exceeded the memory limit and was terminated (${message})`;
     }
     return formatGuestError(dumped);
   }

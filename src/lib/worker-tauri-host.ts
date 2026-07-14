@@ -50,6 +50,21 @@ function isProxyMessage(data: unknown): data is ProxyMessage {
   return typeof data === "object" && data !== null && (data as { __tauri?: unknown }).__tauri === true;
 }
 
+/**
+ * Create a fresh Worker from a module URL alongside the MessageChannel used
+ * to bridge it to its caller — the two steps every worker-spawn path below
+ * needs before wiring up its own onerror/onmessage/tracking logic (which
+ * differs enough per path — relay interception, crash tracking, termination
+ * — that unifying past this point isn't a clear win). Returned together so
+ * callers can't accidentally reference `channel` from a handler assigned
+ * before it exists (spawn_js_engine_worker used to build the channel after
+ * assigning `onerror`, relying on the handler only running asynchronously).
+ */
+function createWorkerChannel(url: string): { worker: Worker; channel: MessageChannel } {
+  const worker = new Worker(new URL(url, import.meta.url), { type: "module" });
+  return { worker, channel: new MessageChannel() };
+}
+
 export function attachWorkerTauriHost(worker: Worker): () => void {
   // workerCallbackId → mainCallbackId. The Rust side ultimately receives
   // mainCallbackId; whenever the main thread invokes that callback, we
@@ -154,10 +169,7 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
         // to the tool worker, and transfer the other port to the agent worker.
         const spawnId = msg.id as number;
         try {
-          const toolWorker = new Worker(
-            new URL(toolWorkerUrl, import.meta.url),
-            { type: "module" },
-          );
+          const { worker: toolWorker, channel } = createWorkerChannel(toolWorkerUrl);
 
           // Forward evaluation-time errors (e.g. import failure, syntax error in
           // entry.ts) as a `tool_worker_crashed` proxy event so ToolPool can
@@ -174,7 +186,6 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
             });
           };
 
-          const channel = new MessageChannel();
           // port1 → agent worker (tool pool uses this to communicate)
           // port2 → tool worker (tool worker uses self.onmessage / self.postMessage)
           //
@@ -211,10 +222,7 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
         // a direct pass-through between the worker and port2.
         const spawnId = msg.id as number;
         try {
-          const jsEngineWorker = new Worker(
-            new URL(jsEngineWorkerUrl, import.meta.url),
-            { type: "module" },
-          );
+          const { worker: jsEngineWorker, channel } = createWorkerChannel(jsEngineWorkerUrl);
 
           let transferred = false;
           jsEngineWorker.onerror = (ev) => {
@@ -241,7 +249,6 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
             }
           };
 
-          const channel = new MessageChannel();
           channel.port2.onmessage = (ev: MessageEvent) => jsEngineWorker.postMessage(ev.data);
           jsEngineWorker.onmessage = (ev: MessageEvent) => channel.port2.postMessage(ev.data);
           channel.port2.start();
@@ -385,12 +392,8 @@ function spawnChildWorkerAndRespond(
   respond: (message: Record<string, unknown>, transfer: Transferable[]) => void,
 ): void {
   try {
-    const childWorker = new Worker(
-      new URL(toolWorkerUrl, import.meta.url),
-      { type: "module" },
-    );
+    const { worker: childWorker, channel } = createWorkerChannel(toolWorkerUrl);
 
-    const channel = new MessageChannel();
     // port1 → caller (spawn handler posts "run", receives "done"/"crashed")
     // port2 → child worker (bridged via the relay pattern)
     //

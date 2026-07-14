@@ -249,6 +249,44 @@ describe("JsEngineManager", () => {
     await expect(p1).resolves.toEqual({ output: JSON.stringify("contents:/a"), error: undefined });
   });
 
+  it("notes in-flight host calls in the settled error when the watchdog kills a run mid-dispatch", async () => {
+    const workers: FakeWorker[] = [];
+    const spawn = vi.fn().mockImplementation(async () => {
+      const w = makeFakeWorker();
+      workers.push(w);
+      return w;
+    });
+    // writeFile never resolves — simulates a Tauri invoke still in flight
+    // when the watchdog fires.
+    let resolveWrite: (() => void) | undefined;
+    const host = makeHost({
+      writeFile: () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    });
+    const manager = new JsEngineManager({ spawn, host, limits: fastLimits() });
+
+    const p1 = manager.run("agent-1", "await fs.writeFile('/a', 'x');", {
+      timeout: 50,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(workers.length).toBe(1));
+
+    workers[0].emit({ kind: "js_host_call", id: 1, method: "writeFile", args: ["/a", "x"] });
+    // The engine never replies to js_run — watchdog fires while the write is
+    // still pending (resolveWrite has not been called).
+    const result = await p1;
+    expect(result.error).toBeDefined();
+    expect(result.error).toContain("host call");
+    expect(result.error).toContain("still in flight");
+
+    // The write "completes" after the kill — must not throw (postMessage to
+    // a terminated worker is caught) even though nothing is listening.
+    resolveWrite?.();
+    await new Promise((r) => setTimeout(r, 10));
+  });
+
   it("serializes overlapping run() calls for the same agentKey (defensive, asyncify constraint)", async () => {
     const workers: FakeWorker[] = [];
     const spawn = vi.fn().mockImplementation(async () => {
