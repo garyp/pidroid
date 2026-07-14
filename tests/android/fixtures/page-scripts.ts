@@ -199,7 +199,24 @@ export function makeSendJsToolScript(
       if (sheet) break;
       await sleep(100);
     }
-    if (!sheet) throw new Error('permission-gate ApprovalSheet did not appear');
+    if (!sheet) {
+      // Diagnostic-rich failure: did the tool run ungated already? What
+      // dialogs/roles exist? Surfaces enough to root-cause without another
+      // blind CI round-trip.
+      const toolBlocks = [...document.querySelectorAll('.msg-tool-call')].map(b => ({
+        name: b.querySelector('.tool-name')?.textContent || null,
+        status: b.querySelector('.tool-status')?.textContent || null,
+      }));
+      const dialogs = [...document.querySelectorAll('[role]')].map(el => ({
+        role: el.getAttribute('role'),
+        className: el.className,
+      }));
+      throw new Error(
+        'permission-gate ApprovalSheet did not appear. toolBlocks=' + JSON.stringify(toolBlocks) +
+        ' dialogs=' + JSON.stringify(dialogs) +
+        ' bodyText=' + JSON.stringify((document.body.innerText || '').slice(0, 500)),
+      );
+    }
     const button = [...sheet.querySelectorAll('button')]
       .find(b => b.textContent.trim() === decisionLabel);
     if (!button) throw new Error('ApprovalSheet button not found: ' + decisionLabel);
