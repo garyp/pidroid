@@ -123,21 +123,24 @@ export const POLL_FOR_SESSIONS_RESULT = `
 
 /**
  * Drive a `javascript` tool call end-to-end through the real agent loop:
- * submit a MOCK_TOOL_USE sentinel prompt (same mechanism as the E2E
- * default-extensions-journey/javascript-tool specs), wait for the
- * permission-gate ApprovalSheet, decide it, then poll the tool-call block
- * (`.msg-tool-call` — see ToolCallBlock.tsx) until its `.tool-status` leaves
- * "pending", and return `{ status, output }` (output is `.tool-output`'s
- * text once expanded, or `null` if the block never settled in time).
+ * submit a MOCK_TOOL_USE sentinel prompt through the real Chat editor (same
+ * DOM-keystroke mechanism as a2ui-phase2.spec.ts's SUBMIT_SLASH_COMMAND, and
+ * the same mechanism the browser E2E javascript-tool.spec.ts uses via
+ * Playwright), wait for the permission-gate ApprovalSheet, decide it, then
+ * poll the tool-call block (`.msg-tool-call` — see ToolCallBlock.tsx) until
+ * its `.tool-status` leaves "pending", and return `{ status, output }`
+ * (output is `.tool-output`'s text once expanded, or `null` if the block
+ * never settled in time).
  *
  * `decision` matches ApprovalSheet's buttons: "Allow once" | "Always for
  * this session" | "Deny".
  *
- * NOT yet run against a real emulator — this session's sandbox has no
- * Android SDK/emulator/JVM (see AGENTS.md and the plan's Task 8 status).
- * Written to mirror bash.spec.ts's `sendBash` stub-retry pattern and
- * POLL_FOR_SESSIONS_RESULT's self-contained DOM polling as closely as
- * possible, since neither can be manually verified here.
+ * Earlier revision used window.__pidroidTest.sendPrompt() directly — that
+ * silently no-ops for real message submission (confirmed against a real
+ * emulator: the message never reaches the chat's message list at all, no
+ * tool call, no dialog). Every currently-passing Android spec that submits
+ * a prompt does so through the real editor textarea instead; sendPrompt is
+ * only ever used elsewhere as a readiness probe, never for submission.
  */
 export function makeSendJsToolScript(
   code: string,
@@ -151,48 +154,35 @@ export function makeSendJsToolScript(
   const sentinel = ${JSON.stringify(sentinel)};
   const decisionLabel = ${JSON.stringify(decision)};
 
-  // Gate: wait for the test seam AND isWorkerReady() (session_switched
-  // received, extensions — including the permission-gate system extension —
-  // registered) before sending the prompt. Same convention as
-  // a2ui-phase2.spec.ts's waitForTestSeam: sending the sentinel before the
-  // permission-gate extension has finished registering its tool-call hook
-  // means the javascript tool runs ungated and no ApprovalSheet ever
-  // appears — the exact failure this gate exists to prevent (found via a
-  // real CI Android run: all 5 tests here failed with "ApprovalSheet did
-  // not appear" while every other spec in the suite passed).
-  {
-    const deadline = Date.now() + 30000;
-    while (Date.now() < deadline) {
-      const seamWired = typeof window.__pidroidTest?.serviceMode === 'boolean';
-      const workerReady = seamWired && window.__pidroidTest.isWorkerReady() === true;
-      if (workerReady) break;
-      await sleep(300);
+  // Locate the chat composer textarea by its placeholder (prefix match) —
+  // same lookup as a2ui-phase2.spec.ts's FIND_EDITOR_SNIPPET.
+  const editor = await (async () => {
+    const findDeadline = Date.now() + 15000;
+    while (Date.now() < findDeadline) {
+      const found = [...document.querySelectorAll('textarea')]
+        .find(t => (t.placeholder || '').startsWith('Type a message'));
+      if (found) return found;
+      await sleep(200);
     }
-  }
+    throw new Error('chat editor (textarea[placeholder^="Type a message"]) not found after 15s');
+  })();
 
-  // sendPrompt is stubbed to reject until PiRpcClient is wired — same retry
-  // pattern as makeSendBashScript.
-  {
-    const deadline = Date.now() + 15000;
-    let lastErr;
-    let sent = false;
-    while (Date.now() < deadline && !sent) {
-      if (typeof window.__pidroidTest?.sendPrompt !== 'function') { await sleep(100); continue; }
-      try {
-        await window.__pidroidTest.sendPrompt(sentinel);
-        sent = true;
-      } catch (err) {
-        if (!String(err).includes('before PiRpcClient was ready')) throw err;
-        lastErr = err;
-        await sleep(200);
-      }
-    }
-    if (!sent) throw new Error('sendPrompt still stubbed after 15s: ' + String(lastErr));
-  }
+  // Submit through the real editor: set value via React's native setter,
+  // dispatch input, then Enter — same as SUBMIT_SLASH_COMMAND.
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLTextAreaElement.prototype, 'value'
+  )?.set;
+  if (!setter) throw new Error('HTMLTextAreaElement value setter unavailable');
+  setter.call(editor, sentinel);
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  await sleep(100);
+  editor.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true,
+  }));
 
   // Wait for the permission-gate ApprovalSheet and decide it.
   {
-    const deadline = Date.now() + 15000;
+    const deadline = Date.now() + 30000;
     let sheet;
     while (Date.now() < deadline) {
       sheet = document.querySelector('[role="dialog"].approval-sheet');
@@ -252,3 +242,61 @@ export function makeSendJsToolScript(
 })()
 `.trim();
 }
+
+/**
+ * Start a fresh chat session by clicking the Sessions tab, then "+ New
+ * session" (SessionsView.tsx), then waiting for navigation back to Chat
+ * (the editor textarea reappearing).
+ *
+ * Required between two makeSendJsToolScript() calls in the same test: the
+ * mock LLM's MOCK_TOOL_USE sentinel is single-use *per conversation* — once
+ * any tool_result exists anywhere in the message history, later sentinels
+ * are echoed instead of triggering a new tool_use (see
+ * src/stubs/llm-fetch-mock.ts's hasToolResult check). A second sentinel in
+ * the *same* session therefore never re-triggers the javascript tool. The
+ * underlying JsEngineManager instance (keyed by cwd, not session id) is
+ * unaffected by starting a new session — it's the same worker/manager the
+ * agent worker already owns — so this still proves respawn "on the same
+ * agent" per SC2's intent, just via a fresh conversation.
+ */
+export const START_NEW_SESSION_SCRIPT = `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const findByText = (tag, text) =>
+    [...document.querySelectorAll(tag)].find(el => el.textContent.trim() === text);
+
+  const sessionsTab = await (async () => {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const btn = findByText('button', 'Sessions');
+      if (btn) return btn;
+      await sleep(100);
+    }
+    throw new Error('Sessions tab button not found');
+  })();
+  sessionsTab.click();
+  await sleep(300);
+
+  const newSessionButton = await (async () => {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const btn = [...document.querySelectorAll('button')]
+        .find(b => b.textContent.includes('New session'));
+      if (btn) return btn;
+      await sleep(100);
+    }
+    throw new Error('"+ New session" button not found');
+  })();
+  newSessionButton.click();
+
+  // Wait for navigation back to Chat (editor textarea reappears).
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const editor = [...document.querySelectorAll('textarea')]
+      .find(t => (t.placeholder || '').startsWith('Type a message'));
+    if (editor) return 'new-session-ready';
+    await sleep(100);
+  }
+  throw new Error('did not navigate back to Chat after starting a new session');
+})()
+`.trim();

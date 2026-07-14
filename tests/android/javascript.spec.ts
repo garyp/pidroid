@@ -33,7 +33,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
-import { makeSendJsToolScript } from "./fixtures/page-scripts";
+import { makeSendJsToolScript, SEAM_WIRED_EXPR, START_NEW_SESSION_SCRIPT } from "./fixtures/page-scripts";
 
 const execAsync = promisify(execFile);
 
@@ -60,7 +60,7 @@ async function bootApp(): Promise<number> {
     },
     { timeoutMs: 90_000, pollMs: 500, label: "agent worker boot marker" },
   );
-  return waitFor(
+  const cdpPort = await waitFor(
     0,
     async () => {
       try {
@@ -71,6 +71,29 @@ async function bootApp(): Promise<number> {
     },
     { timeoutMs: 10_000, pollMs: 500, label: "WebView CDP socket (post-boot)" },
   );
+
+  // A fake credential is REQUIRED for sendPrompt (and, transitively, a real
+  // prompt submitted through the editor) to ever reach the mocked LLM — see
+  // session-resume.spec.ts's setProviderApiKey call. Without one, the agent
+  // loop blocks upstream of llm-fetch and the UI shows "agent is thinking…"
+  // forever, never emitting the mock's canned tool_use stream. Found by
+  // comparing this spec's stuck "thinking" state against session-resume.spec.ts,
+  // the one existing Android spec that submits a real (non-slash) prompt.
+  await waitFor(
+    cdpPort,
+    async (p) => {
+      const has = (await evaluateInTarget(p, "page", SEAM_WIRED_EXPR)) as boolean;
+      return has ? true : undefined;
+    },
+    { timeoutMs: 30_000, pollMs: 300, label: "test seam wired (sendPrompt routed to worker)" },
+  );
+  await evaluateInTarget(
+    cdpPort,
+    "page",
+    `window.__pidroidTest.setProviderApiKey("anthropic", ${JSON.stringify(`sk-test-js-tool-${Date.now()}`)})`,
+  );
+
+  return cdpPort;
 }
 
 async function invokeRead(cdpPort: number, path: string): Promise<string> {
@@ -159,7 +182,12 @@ describe("javascript tool (Android)", () => {
       // to absorb on-device scheduling variance without being meaningless.
       expect(elapsed).toBeLessThan(30_000);
 
-      // Next call on the same agent must succeed — proves respawn.
+      // Next call on the same agent must succeed — proves respawn. A new
+      // session is required first: the mock LLM's sentinel is single-use per
+      // conversation (see START_NEW_SESSION_SCRIPT's doc comment) — the
+      // underlying JsEngineManager instance is unaffected by this, since it's
+      // keyed by cwd, not session id.
+      await evaluateInTarget(cdpPort, "page", START_NEW_SESSION_SCRIPT);
       const rawRecovery = (await evaluateInTarget(
         cdpPort,
         "page",
@@ -196,7 +224,9 @@ describe("javascript tool (Android)", () => {
       expect(result.status).toBe("error");
       expect((result.output ?? "").toLowerCase()).toMatch(/memory/);
 
-      // App/agent worker must still be alive — next call succeeds.
+      // App/agent worker must still be alive — next call succeeds. New
+      // session first — see the SC2 comment on START_NEW_SESSION_SCRIPT.
+      await evaluateInTarget(cdpPort, "page", START_NEW_SESSION_SCRIPT);
       const rawRecovery = (await evaluateInTarget(
         cdpPort,
         "page",
