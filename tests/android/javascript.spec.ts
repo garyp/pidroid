@@ -2,13 +2,11 @@
 // AGENTS.md — this feature is exactly the WASM/CSP/worker-spawn shape that
 // has diverged between unit and Android before).
 //
-// NOT YET RUN: this session's sandbox has no Android SDK, adb, emulator
-// binary, JVM, or /dev/kvm (verified directly — see the plan's Completion
-// Summary and AGENTS.md's "Emulator missing?" guidance). This file is a
-// real, best-effort deliverable mirroring bash.spec.ts's device-lifecycle
-// conventions and page-scripts.ts's polling patterns as closely as
-// possible, but it must be run and debugged on a real device/emulator
-// before Task 8 / SC15 can be signed off.
+// Run and confirmed green against a real emulator — see the plan's
+// Completion Summary (docs/superpowers/plans/2026-07-14-javascript-tool-phase-1.md)
+// for the full verification record and the two real bugs this surfaced
+// (both fixed): a missing provider credential blocking the mocked LLM, and
+// the mock LLM's MOCK_TOOL_USE sentinel being single-use per conversation.
 //
 // Covers:
 //   SC1 — transform round-trip (seed via invokeWrite, verify via invokeRead)
