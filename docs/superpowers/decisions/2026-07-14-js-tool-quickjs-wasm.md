@@ -25,11 +25,21 @@ PiDroid's `bash` tool is backed by a WASI micro-shell (`wash` + uutils `coreutil
 
 Add a **`javascript` tool**: the LLM submits a program; it runs against an injected, capability-scoped host API (filesystem now, more later), with output returned as the tool result.
 
-1. **Engine: QuickJS compiled to WASM** (`quickjs-emscripten`, asyncify release variant). The CSP's existing `wasm-unsafe-eval` permits it; no JSPI, no WASI, no preopens, no process table.
+1. **Engine: QuickJS compiled to WASM** (`quickjs-emscripten`, **release SYNC** variant — corrected from the originally-planned asyncify release variant; see "Correction" below). The CSP's existing `wasm-unsafe-eval` permits it; no JSPI, no WASI, no preopens, no process table.
 2. **Hosting: a dedicated engine worker** (not in the agent worker, not native). Spawned from the main thread via the existing `worker-tauri-host` relay (nested-worker ban), killed via `worker.terminate()` on timeout/abort, respawned lazily.
 3. **Concurrency: worker-per-agent with a global cap**, not a checkout pool. One engine worker per agent session, lazily spawned, idle teardown, semaphore bounding total workers (subagent-ready). Within a session the tool is `executionMode: "sequential"`.
 4. **Uniform interface:** the tool talks only to a `JsEngine` interface (`exec(code, {host, timeout, signal})`), so the engine and its hosting are swappable without touching the tool, prompt, or security layer — the same pattern as `BashOperations`.
 5. **Evaluation phase:** the tool ships **alongside** bash first. Retiring the shell is a separate decision, taken after comparing the two on real tasks.
+
+## Correction (Phase 1 Task 7): asyncify → sync variant + deferred-promise host calls
+
+The plan originally specified `quickjs-emscripten`'s **asyncify** release variant, using `newAsyncifiedFunction` to make `fs.*` host calls look synchronous to the guest (per §2.2 of the spec). Task 1's spike (a single host call) passed in all environments it could reach and did not surface a problem.
+
+Task 7's real end-to-end test (mock LLM → real worker → real engine worker → real cross-thread host-call relay, in both Node and a real browser) found that **`newAsyncifiedFunction` is broken for more than one sequential host call within a single `evalCodeAsync`**: the second (and any subsequent) call's completion crashes with `QuickJS: cannot handle error in suspended function ... QuickJSUseAfterFree: Lifetime not alive`, and the run never settles. Reproduced deterministically in plain Node with no browser/worker/Vite involvement at all — a minimal repro is two `await`ed calls to an asyncified function in the same script — and confirmed against the upstream project's own test suite, which has no test covering more than one sequential call to an asyncified function. A `javascript` tool that can only make one `fs.*` call per program is not viable; this is not a corner case, it's the common case (read-then-write is the whole point of the tool).
+
+**Fix:** switched to the plain (non-asyncify) **release sync** variant. Host calls are now exposed as regular `ctx.newFunction`s that kick off the real (cross-thread) host call and return `ctx.newPromise(nativePromise)` — the "async on host, sync in QuickJS" deferred-promise pattern the library's own README documents and tests, as opposed to the asyncify pattern. The guest's overall completion is read via `ctx.resolvePromise()` + `runtime.executePendingJobs()` (pumped once after eval, and once per host-call settlement) instead of asyncify's suspend/resume. Guest-visible behavior is unchanged (`await fs.readFile(...)` etc. still works — it's a real Promise now, whereas before it merely looked like one).
+
+**Consequence for this decision's own reasoning above:** point 3's "worker-per-agent, not a checkout pool" rationale partly cited asyncify's "one suspended execution per WASM instance" hard constraint as a forcing function. That constraint no longer applies — it was never a general QuickJS limitation, only a consequence of the (now-unused) asyncify build. Worker-per-agent remains the right design regardless, on the *other* grounds already stated here (kill-ability via a dedicated worker, no cross-agent kill collateral, future persistent-REPL-state readiness) — nothing else in this decision changes.
 
 ## Alternatives considered and rejected
 

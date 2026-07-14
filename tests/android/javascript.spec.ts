@@ -1,0 +1,278 @@
+// javascript-tool-phase-1 Android verification (Task 8, mandatory per
+// AGENTS.md — this feature is exactly the WASM/CSP/worker-spawn shape that
+// has diverged between unit and Android before).
+//
+// NOT YET RUN: this session's sandbox has no Android SDK, adb, emulator
+// binary, JVM, or /dev/kvm (verified directly — see the plan's Completion
+// Summary and AGENTS.md's "Emulator missing?" guidance). This file is a
+// real, best-effort deliverable mirroring bash.spec.ts's device-lifecycle
+// conventions and page-scripts.ts's polling patterns as closely as
+// possible, but it must be run and debugged on a real device/emulator
+// before Task 8 / SC15 can be signed off.
+//
+// Covers:
+//   SC1 — transform round-trip (seed via invokeWrite, verify via invokeRead)
+//   SC2 — while(true) kill at the deadline + next-call recovery
+//   SC4 — memory bound (real WebView memory behavior is the point)
+//   SC5 — capability sandbox probes + dangerous-path write -> NeedsApproval
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  adbBin,
+  AGENT_WORKER_BOOT_MARKER,
+  awaitInitialCdpSocket,
+  clearAppData,
+  clearLogcat,
+  dumpLogcat,
+  evaluateInTarget,
+  forceStopApp,
+  forwardWebViewCdp,
+  listDevices,
+  startApp,
+  waitFor,
+} from "./helpers/emulator";
+import { makeSendJsToolScript } from "./fixtures/page-scripts";
+
+const execAsync = promisify(execFile);
+
+async function adb(...args: string[]): Promise<string> {
+  const { stdout } = await execAsync(adbBin(), args, { maxBuffer: 8 * 1024 * 1024 });
+  return stdout;
+}
+
+// Mirrors bash.spec.ts's bootApp() — see that file for the detailed
+// rationale of each step (SYSTEM_ALERT_WINDOW denial forces the in-process
+// worker path; the boot-marker wait; the post-boot CDP re-forward).
+async function bootApp(): Promise<number> {
+  await forceStopApp();
+  await clearAppData();
+  await clearLogcat();
+  await adb("shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny");
+  await startApp();
+  await awaitInitialCdpSocket();
+  await waitFor(
+    0,
+    async () => {
+      const log = await dumpLogcat();
+      return log.includes(AGENT_WORKER_BOOT_MARKER) ? true : undefined;
+    },
+    { timeoutMs: 90_000, pollMs: 500, label: "agent worker boot marker" },
+  );
+  return waitFor(
+    0,
+    async () => {
+      try {
+        return await forwardWebViewCdp();
+      } catch {
+        return undefined;
+      }
+    },
+    { timeoutMs: 10_000, pollMs: 500, label: "WebView CDP socket (post-boot)" },
+  );
+}
+
+async function invokeRead(cdpPort: number, path: string): Promise<string> {
+  return (await evaluateInTarget(
+    cdpPort,
+    "page",
+    `window.__pidroidTest.invokeRead(${JSON.stringify(path)})`,
+  )) as string;
+}
+
+async function invokeWrite(cdpPort: number, path: string, content: string): Promise<void> {
+  await evaluateInTarget(
+    cdpPort,
+    "page",
+    `window.__pidroidTest.invokeWrite(${JSON.stringify(path)}, ${JSON.stringify(content)})`,
+  );
+}
+
+interface JsToolRunResult {
+  status: "ok" | "error" | null;
+  output: string | null;
+}
+
+describe("javascript tool (Android)", () => {
+  beforeAll(async () => {
+    const devices = await listDevices();
+    if (devices.length === 0) {
+      throw new Error("No emulator/device attached. Run `emulator -avd <name>` first.");
+    }
+  }, 10_000);
+
+  afterAll(async () => {
+    await forceStopApp();
+  });
+
+  // ── SC1 ────────────────────────────────────────────────────────────────
+  it(
+    "SC1: reads a seeded file, transforms it, writes the result, and returns a summary",
+    async () => {
+      const cdpPort = await bootApp();
+      await invokeWrite(cdpPort, "/work/input.txt", "hello world");
+
+      const code = [
+        "const input = await fs.readFile('/work/input.txt');",
+        "const upper = input.toUpperCase();",
+        "await fs.writeFile('/work/output.txt', upper);",
+        "console.log('transformed ' + input.length + ' bytes');",
+        "return upper;",
+      ].join(" ");
+
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] SC1 result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+      expect(result.output ?? "").toContain("transformed 11 bytes");
+
+      const written = await invokeRead(cdpPort, "/work/output.txt");
+      expect(written).toBe("HELLO WORLD");
+    },
+    240_000,
+  );
+
+  // ── SC2 ────────────────────────────────────────────────────────────────
+  it(
+    "SC2: while(true) is killed at the deadline, and the next call recovers",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const start = Date.now();
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript("while (true) {}", { timeout: 2000, decision: "Allow once" }),
+      )) as string;
+      const elapsed = Date.now() - start;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] SC2 kill result:", JSON.stringify(result), "elapsed ms:", elapsed);
+
+      expect(result.status).toBe("error");
+      // Watchdog grace (5s) on top of the 2s deadline — generous upper bound
+      // to absorb on-device scheduling variance without being meaningless.
+      expect(elapsed).toBeLessThan(30_000);
+
+      // Next call on the same agent must succeed — proves respawn.
+      const rawRecovery = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript("return 42;", { decision: "Allow once" }),
+      )) as string;
+      const recovery = JSON.parse(rawRecovery) as JsToolRunResult;
+      console.log("[javascript.spec] SC2 recovery result:", JSON.stringify(recovery));
+      expect(recovery.status).toBe("ok");
+      expect(recovery.output ?? "").toContain("42");
+    },
+    240_000,
+  );
+
+  // ── SC4 ────────────────────────────────────────────────────────────────
+  it(
+    "SC4: an unbounded array-growth loop fails with a memory-limit error, and the app stays alive",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = `
+        const arrs = [];
+        while (true) {
+          arrs.push(new Array(1000000).fill("x"));
+        }
+      `;
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { timeout: 20_000, decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] SC4 result:", JSON.stringify(result));
+
+      expect(result.status).toBe("error");
+      expect((result.output ?? "").toLowerCase()).toMatch(/memory/);
+
+      // App/agent worker must still be alive — next call succeeds.
+      const rawRecovery = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript("return 1;", { decision: "Allow once" }),
+      )) as string;
+      const recovery = JSON.parse(rawRecovery) as JsToolRunResult;
+      expect(recovery.status).toBe("ok");
+    },
+    240_000,
+  );
+
+  // ── SC5 ────────────────────────────────────────────────────────────────
+  it(
+    "SC5: capability sandbox probes (fetch/WebAssembly/navigator absent)",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = `
+        return JSON.stringify({
+          fetch: typeof fetch,
+          WebAssembly: typeof WebAssembly,
+          navigator: typeof navigator,
+          indexedDB: typeof indexedDB,
+        });
+      `;
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] SC5 sandbox result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+      // .tool-output renders the JSON-stringified string, itself
+      // JSON-stringified again by our completion-value serialization —
+      // parse through both layers.
+      const probe = JSON.parse(JSON.parse(result.output ?? "null")) as Record<string, string>;
+      expect(probe).toEqual({
+        fetch: "undefined",
+        WebAssembly: "undefined",
+        navigator: "undefined",
+        indexedDB: "undefined",
+      });
+    },
+    240_000,
+  );
+
+  it(
+    "SC5: a write to a dangerous path surfaces NeedsApproval in the tool result",
+    async () => {
+      const cdpPort = await bootApp();
+
+      // extensions/*.ts is a real classify_dangerous path (docs/architecture/
+      // security.md) requiring the write_extensions approval scope — unlike
+      // the bundled read-only /assets/pi-coding-agent mount (a different,
+      // unrelated rejection reason), this is the actual enforce_approval gate.
+      const code = `
+        try {
+          await fs.writeFile('/extensions/evil.ts', 'x');
+          return "did not throw";
+        } catch (e) {
+          return "caught: " + e.message;
+        }
+      `;
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] SC5 dangerous-path result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+      expect(result.output ?? "").toMatch(/NeedsApproval/);
+    },
+    240_000,
+  );
+});

@@ -1,0 +1,89 @@
+// E2E: the `javascript` tool, driven via the mock LLM's MOCK_TOOL_USE
+// sentinel (same mechanism as the todo/web-fetch journey specs). Covers
+// SC1 (transform round-trip, asserted on-disk via the test seam) and the
+// permission-gate prompt (javascript is gated like write/edit/bash).
+import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
+
+const EDITOR_PLACEHOLDER = /Type a message/;
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
+  }
+}
+
+test.describe("javascript tool", () => {
+  test("SC1: reads a seeded file, transforms it, writes the result, and returns a summary", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Seed the input file directly through the mocked Tauri fs bridge — the
+    // same in-memory store the worker's fs_bridge commands ultimately reach.
+    await page.evaluate(async () => {
+      await window.__TAURI_INTERNALS__!.invoke("fs_write_file", {
+        path: "/work/input.txt",
+        content: "hello world",
+      });
+    });
+
+    const code = [
+      "const input = await fs.readFile('/work/input.txt');",
+      "const upper = input.toUpperCase();",
+      "await fs.writeFile('/work/output.txt', upper);",
+      "console.log('transformed ' + input.length + ' bytes');",
+      "return upper;",
+    ].join(" ");
+
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    // Permission gate — javascript is in GATED_TOOLS like write/edit/bash.
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await expect(sheet).toContainText("javascript");
+    await sheet.getByRole("button", { name: "Allow once" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    // The tool result reaches the message list once the run completes.
+    await expect(
+      page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first(),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
+
+    // SC1's falsifier: assert the file content on disk (via the test seam),
+    // not just the tool-result text.
+    const written = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__!.invoke("fs_read_file", { path: "/work/output.txt" }),
+    );
+    expect(written).toBe("HELLO WORLD");
+  });
+
+  test("denying the permission gate blocks the run (isError tool result, no file written)", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const code = "await fs.writeFile('/work/denied.txt', 'should not exist'); return 1;";
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("button", { name: "Deny" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    await expect(
+      page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first(),
+    ).toBeVisible({ timeout: 15_000 });
+
+    const exists = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__!.invoke("fs_exists", { path: "/work/denied.txt" }),
+    );
+    expect(exists).toBe(false);
+  });
+});

@@ -18,7 +18,11 @@ export function gateToolDef<TParams extends object, TDetails>(
   tool: ToolDefinition<any, TDetails>,
   ctx: PermissionGateContext,
 ): ToolDefinition<any, TDetails> {
-  if (tool.name !== "write" && tool.name !== "edit") return tool;
+  // Note: "bash" is intentionally NOT included here even though it's in
+  // permission-gate.ts's GATED_TOOLS — that's pre-existing (undocumented)
+  // behavior this change does not touch, per the "no bash degradation"
+  // non-goal. Only "javascript" is added for this tool's own gating.
+  if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "javascript") return tool;
   const original = tool.execute;
   return {
     ...tool,

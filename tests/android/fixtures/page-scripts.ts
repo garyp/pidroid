@@ -120,3 +120,99 @@ export const POLL_FOR_SESSIONS_RESULT = `
   throw new Error('listSessions did not resolve');
 })()
 `.trim();
+
+/**
+ * Drive a `javascript` tool call end-to-end through the real agent loop:
+ * submit a MOCK_TOOL_USE sentinel prompt (same mechanism as the E2E
+ * default-extensions-journey/javascript-tool specs), wait for the
+ * permission-gate ApprovalSheet, decide it, then poll the tool-call block
+ * (`.msg-tool-call` — see ToolCallBlock.tsx) until its `.tool-status` leaves
+ * "pending", and return `{ status, output }` (output is `.tool-output`'s
+ * text once expanded, or `null` if the block never settled in time).
+ *
+ * `decision` matches ApprovalSheet's buttons: "Allow once" | "Always for
+ * this session" | "Deny".
+ *
+ * NOT yet run against a real emulator — this session's sandbox has no
+ * Android SDK/emulator/JVM (see AGENTS.md and the plan's Task 8 status).
+ * Written to mirror bash.spec.ts's `sendBash` stub-retry pattern and
+ * POLL_FOR_SESSIONS_RESULT's self-contained DOM polling as closely as
+ * possible, since neither can be manually verified here.
+ */
+export function makeSendJsToolScript(
+  code: string,
+  opts: { timeout?: number; decision?: "Allow once" | "Always for this session" | "Deny" } = {},
+): string {
+  const sentinel = `[MOCK_TOOL_USE:javascript:${JSON.stringify({ code, timeout: opts.timeout })}]`;
+  const decision = opts.decision ?? "Allow once";
+  return `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const sentinel = ${JSON.stringify(sentinel)};
+  const decisionLabel = ${JSON.stringify(decision)};
+
+  // sendPrompt is stubbed to reject until PiRpcClient is wired — same retry
+  // pattern as makeSendBashScript.
+  {
+    const deadline = Date.now() + 15000;
+    let lastErr;
+    let sent = false;
+    while (Date.now() < deadline && !sent) {
+      if (typeof window.__pidroidTest?.sendPrompt !== 'function') { await sleep(100); continue; }
+      try {
+        await window.__pidroidTest.sendPrompt(sentinel);
+        sent = true;
+      } catch (err) {
+        if (!String(err).includes('before PiRpcClient was ready')) throw err;
+        lastErr = err;
+        await sleep(200);
+      }
+    }
+    if (!sent) throw new Error('sendPrompt still stubbed after 15s: ' + String(lastErr));
+  }
+
+  // Wait for the permission-gate ApprovalSheet and decide it.
+  {
+    const deadline = Date.now() + 15000;
+    let sheet;
+    while (Date.now() < deadline) {
+      sheet = document.querySelector('[role="dialog"].approval-sheet');
+      if (sheet) break;
+      await sleep(100);
+    }
+    if (!sheet) throw new Error('permission-gate ApprovalSheet did not appear');
+    const button = [...sheet.querySelectorAll('button')]
+      .find(b => b.textContent.trim() === decisionLabel);
+    if (!button) throw new Error('ApprovalSheet button not found: ' + decisionLabel);
+    button.click();
+  }
+
+  // Poll the javascript tool-call block until it leaves "pending".
+  let status = null;
+  let block = null;
+  {
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      const blocks = [...document.querySelectorAll('.msg-tool-call')]
+        .filter(b => (b.querySelector('.tool-name')?.textContent || '').includes('javascript'));
+      block = blocks[blocks.length - 1];
+      if (block) {
+        status = block.querySelector('.tool-status')?.textContent || null;
+        if (status && status !== 'pending') break;
+      }
+      await sleep(250);
+    }
+  }
+  if (!block) return JSON.stringify({ status: null, output: null });
+
+  // Expand the block (if collapsed) so .tool-output is in the DOM, then read it.
+  const toggle = block.querySelector('button');
+  if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+    toggle.click();
+    await sleep(100);
+  }
+  const output = block.querySelector('.tool-output')?.textContent ?? null;
+  return JSON.stringify({ status, output });
+})()
+`.trim();
+}

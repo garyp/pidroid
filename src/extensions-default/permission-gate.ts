@@ -10,7 +10,9 @@ export interface PermissionGateContext {
 
 // Phase 3b adds "bash" — every agent-initiated shell command requires
 // explicit user approval before the ToolPool dispatches it.
-const GATED_TOOLS = new Set(["write", "edit", "bash"]);
+// javascript-tool-phase-1 adds "javascript" — same reasoning: arbitrary,
+// LLM-authored code execution against the project sandbox.
+const GATED_TOOLS = new Set(["write", "edit", "bash", "javascript"]);
 
 export async function permissionGate(
   event: ToolCallEventLike,

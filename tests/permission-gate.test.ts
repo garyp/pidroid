@@ -63,4 +63,23 @@ describe("permission-gate extension", () => {
     );
     expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
   });
+
+  it("prompts the user for javascript tool calls (javascript-tool-phase-1)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    const result = await permissionGate(
+      { toolName: "javascript", input: { code: "return 1;" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(ui.confirm).toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+
+  it("blocks javascript when the user denies (javascript-tool-phase-1)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("deny") };
+    const result = await permissionGate(
+      { toolName: "javascript", input: { code: "fs.writeFile('/etc/passwd', 'x')" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
+  });
 });

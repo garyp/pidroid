@@ -124,6 +124,8 @@ Everything above this interface (tool, prompt, gating, manager) is engine-agnost
 
 ### 2.2 `QuickJsEngine`
 
+> **Corrected in Phase 1 Task 7** (see the decision record's "Correction" section): `quickjs-emscripten`'s asyncify release variant, as originally specified below, is broken for more than one sequential host call per program — verified in both Node and a real browser. The implementation uses the **release SYNC** variant instead, with host calls exposed via the deferred-promise pattern (`ctx.newFunction` + `ctx.newPromise(nativePromise)` + `executePendingJobs`) rather than `newAsyncifiedFunction`. The bullet list below is preserved for historical context; where it says "asyncified function" / "suspends the guest", read "deferred promise resolved via a pumped job queue" — the guest-visible behavior (`await fs.readFile(...)` etc.) is identical either way.
+
 `quickjs-emscripten`, asyncify **release** variant (exact variant package pinned in Phase 1 Task 1 after the tri-environment spike). Per `exec()`:
 
 - Fresh runtime + context. **Memory limit 64 MB** (`runtime.setMemoryLimit`), **stack limit** at the library default.
@@ -132,7 +134,7 @@ Everything above this interface (tool, prompt, gating, manager) is engine-agnost
 - Console capture via injected `console` object; output buffer enforces the 64 KB cap incrementally (a `console.log` loop can't OOM the worker).
 - Context/runtime disposed after every call (v1; persistent-context mode is a Phase 3 flag on the manager, not an engine change).
 
-Asyncify constraint (load-bearing): **one suspended execution per WASM instance.** The engine therefore serializes; concurrency exists only across workers. This is a hard reason the manager is worker-per-agent — see decision record.
+~~Asyncify constraint (load-bearing): **one suspended execution per WASM instance.** The engine therefore serializes; concurrency exists only across workers. This is a hard reason the manager is worker-per-agent — see decision record.~~ No longer applies post-correction (the sync variant has no such constraint) — the manager still serializes per worker and is still worker-per-agent, but now by choice (isolation, kill-ability) rather than hard requirement. See decision record.
 
 ### 2.3 The engine worker
 

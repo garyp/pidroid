@@ -65,6 +65,8 @@ Both Playwright and the Android vitest global setup set these flags. Production 
 
 **Worker test-seam channel is intentionally NOT Pi RPC.** OPFS writes from test code route through the worker via a marker-tagged envelope (`__pidroidWorkerTest: true`) — not via Pi RPC commands. Pollution of the typed protocol with test-only commands was explicitly rejected. See [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastructure.md#worker-test-seam-channel) for the pattern and when to use it.
 
+**quickjs-emscripten's asyncify variant breaks on the second sequential host call.** `newAsyncifiedFunction`'s "one suspended execution" model looks fine for a single `await hostFn()`, but a *second* one in the same program crashes with `QuickJS: cannot handle error in suspended function ... Lifetime not alive` and the run never settles — reproduced in plain Node, no browser/worker involved (see `docs/superpowers/decisions/2026-07-14-js-tool-quickjs-wasm.md`'s "Correction" section). `src/agent/js-engine/quickjs-engine.ts` uses the plain **release SYNC** variant instead, with host calls bridged via `ctx.newFunction` + `ctx.newPromise(nativePromise)` (the "async on host, sync in QuickJS" deferred-promise pattern) rather than `newAsyncifiedFunction`. If you're tempted to reach for the asyncify variant for a new host-callable API, don't — this bug affects any guest program that calls out to the host more than once.
+
 ## Android verification is mandatory for worker-side changes
 
 If you modify any of these, you MUST run `npm run test:android:bash` (or full `npm run test:android` if you also touched non-bash Android specs) before reporting DONE:

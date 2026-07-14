@@ -87,8 +87,11 @@ import type { CompactionRegistration } from "./session-compactor";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { BashToolEnv } from "./bash-tool-env";
+import { createJavascriptToolDefinition } from "./js-tool";
+import { JsEngineManager } from "./js-engine/manager";
+import { createFsHostApi } from "./js-engine/host-api";
 import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "./wasi-ext-syscalls-impl";
-import { spawnChildWorker } from "./worker-tauri-proxy";
+import { spawnChildWorker, spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { ToolPool } from "./tool-pool";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
@@ -298,6 +301,29 @@ async function init(): Promise<void> {
   const toolPool = new ToolPool();
   const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);
 
+  // javascript tool (Phase 1): one JsEngineManager for the worker, backed by
+  // the same fs_bridge Tauri commands (and Rust-side enforce_approval gating)
+  // as the coding tools above. spawnJsEngineWorker/terminateJsEngineWorker are
+  // the nested-worker-ban workaround (Android WebView 148) — same shape as
+  // ToolPool's spawnToolWorker, plus a real hard-kill for the watchdog.
+  const jsEngineManager = new JsEngineManager({
+    spawn: async () => {
+      const { port, workerId } = await spawnJsEngineWorker();
+      port.start();
+      return {
+        postMessage: (m) => port.postMessage(m),
+        get onmessage() {
+          return port.onmessage as ((ev: { data: unknown }) => void) | null;
+        },
+        set onmessage(handler) {
+          port.onmessage = handler as (ev: MessageEvent) => void;
+        },
+        terminate: () => terminateJsEngineWorker(workerId),
+      };
+    },
+    host: createFsHostApi(invoke),
+  });
+
   // Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.
   // noTools: "builtin" disables pi's built-in tools; these definitions replace them.
   const rawToolDefs: ToolDefinition<any, any>[] = [
@@ -308,6 +334,7 @@ async function init(): Promise<void> {
     createFindToolDefinition(VIRTUAL_CWD, { operations: adapter.findOps }),
     createLsToolDefinition(VIRTUAL_CWD, { operations: adapter.lsOps }),
     createBashToolDefinition(VIRTUAL_CWD, { operations: adapter.bashOps }),
+    createJavascriptToolDefinition(VIRTUAL_CWD, { manager: jsEngineManager }),
   ];
 
   const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map((tool) =>
