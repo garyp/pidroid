@@ -151,6 +151,25 @@ export function makeSendJsToolScript(
   const sentinel = ${JSON.stringify(sentinel)};
   const decisionLabel = ${JSON.stringify(decision)};
 
+  // Gate: wait for the test seam AND isWorkerReady() (session_switched
+  // received, extensions — including the permission-gate system extension —
+  // registered) before sending the prompt. Same convention as
+  // a2ui-phase2.spec.ts's waitForTestSeam: sending the sentinel before the
+  // permission-gate extension has finished registering its tool-call hook
+  // means the javascript tool runs ungated and no ApprovalSheet ever
+  // appears — the exact failure this gate exists to prevent (found via a
+  // real CI Android run: all 5 tests here failed with "ApprovalSheet did
+  // not appear" while every other spec in the suite passed).
+  {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const seamWired = typeof window.__pidroidTest?.serviceMode === 'boolean';
+      const workerReady = seamWired && window.__pidroidTest.isWorkerReady() === true;
+      if (workerReady) break;
+      await sleep(300);
+    }
+  }
+
   // sendPrompt is stubbed to reject until PiRpcClient is wired — same retry
   // pattern as makeSendBashScript.
   {
