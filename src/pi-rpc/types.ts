@@ -19,7 +19,12 @@
  * - Direct import: ThinkingLevel, ImageContent (as ImageContentWire), CompactionResult (as CompactionResultWire)
  * - Map (explicit mapper is sole producer): WireSessionStats (toWireSessionStats in pi-rpc-server.ts)
  * - PiDroid-defined: SlashCommandInfo (source union extended with "builtin"), ModelInfo (projection),
- *   all wire envelope types, all extension UI param types
+ *   JavascriptToolResultDetails (js-tool.ts is sole producer), all wire envelope types,
+ *   all extension UI param types
+ *
+ * tool_execution_start/update/end mirror upstream AgentSessionEvents; their payload
+ * fields (result/partialResult) are typed `unknown` at the wire boundary and narrowed
+ * by consumers (e.g. ChatView.extractJsToolDetails).
  */
 
 import type { A2uiWireMessage, A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
@@ -219,17 +224,6 @@ export interface JavascriptToolResultDetails {
 }
 
 /**
- * Minimal shape of a streaming tool partial forwarded on tool_execution_update.
- * `content` is the LLM-facing text blocks; `details` is the tool-specific
- * structured payload (e.g. JavascriptToolResultDetails). Both are optional so
- * the wire type stays tolerant of tools that stream only one of them.
- */
-export interface ToolExecutionPartial {
-  content?: unknown[];
-  details?: unknown;
-}
-
-/**
  * PiRpcResponse — extended with optional result field for commands that
  * return data (e.g., list_sessions, get_session_stats, get_messages).
  */
@@ -251,13 +245,15 @@ export type PiRpcEvent =
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; runId?: string }
   // Streaming partial result while a tool is still executing (mirrors upstream
   // AgentEvent "tool_execution_update"). The `javascript` tool uses this to
-  // surface console output live for long-running programs; partialResult
-  // carries the same { content, details } shape as the final tool result.
+  // surface console output live for long-running programs; partialResult is
+  // the AgentToolResult the tool passed to onUpdate ({ content, details }).
+  // Typed `unknown` for symmetry with tool_execution_end's `result?: unknown`
+  // and upstream's `any` — the UI extracts the shape it needs defensively.
   | {
       type: "tool_execution_update";
       toolCallId: string;
       toolName: string;
-      partialResult: ToolExecutionPartial;
+      partialResult: unknown;
     }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; result?: unknown }
   | {
