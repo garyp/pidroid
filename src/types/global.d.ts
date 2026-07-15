@@ -60,15 +60,6 @@ declare global {
       /** Fire a synthetic `extension_error` event on the active PiRpcClient. */
       fireExtensionError: (source: string, message: string) => void;
       /**
-       * Run a bash command through the Pi RPC bash command.
-       * Only available after the PiRpcClient is wired up in App.tsx.
-       * Returns stdout (combined with stderr), exitCode, and runId.
-       */
-      sendBash: (
-        command: string,
-        opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
-      ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>;
-      /**
        * Store an LLM provider API key via pi-coding-agent's AuthStorage.
        * This is the slot ModelRegistry reads from — use this, NOT setCredential,
        * for API keys that should enable inference (set_model, hasConfiguredAuth).

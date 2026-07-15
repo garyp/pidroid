@@ -149,8 +149,8 @@ export function App() {
         // can lose the race against this effect, in which case the
         // `window.__pidroidTest` guards below silently skip wiring the
         // worker-routed helpers and every seam method stays a rejecting stub
-        // (observed as "sendBash still stubbed after 15s" in the Android bash
-        // spec, nightly run #63). Importing the module again is a no-op once
+        // (observed as "<helper> still stubbed after 15s" in the Android
+        // specs, nightly run #63). Importing the module again is a no-op once
         // it is loaded; awaiting it makes window.__pidroidTest deterministic
         // before either wiring path runs. Dead-code-eliminated in production
         // builds, same as the main.tsx import.
@@ -232,7 +232,6 @@ export function App() {
             window.__pidroidTest.fireExtensionError = (source: string, message: string) => {
               rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
             };
-            window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
             // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
             window.__pidroidTest.setProviderApiKey = (provider, key) =>
@@ -363,7 +362,7 @@ export function App() {
           };
         }
       });
-      // Expose client event dispatcher and bash helper for E2E tests.
+      // Expose client event dispatcher and test helpers for E2E tests.
       if (import.meta.env.PIDROID_TEST_SEAM === "1" && window.__pidroidTest) {
         window.__pidroidTest.fireCredentialPersistFailed = (message: string) => {
           rpcClient._dispatchEventForTesting({ type: "credential_persist_failed", message });
@@ -371,7 +370,6 @@ export function App() {
         window.__pidroidTest.fireExtensionError = (source: string, message: string) => {
           rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
         };
-        window.__pidroidTest.sendBash = (command, opts) => rpcClient.sendBash(command, opts);
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
         // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
         window.__pidroidTest.setProviderApiKey = (provider, key) =>

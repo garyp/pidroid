@@ -8,11 +8,8 @@ import type {
   GrepOperations,
   FindOperations,
   LsOperations,
-  BashOperations,
 } from "@earendil-works/pi-coding-agent";
 import { minimatch } from "minimatch";
-import type { BashToolEnv } from "./bash-tool-env";
-import type { ToolPool } from "./tool-pool";
 
 // Virtual working directory. pi-coding-agent resolves relative paths to
 // absolute before calling Operations; we pass the absolute path through
@@ -90,18 +87,10 @@ export async function walkFsTree(invokeFn: typeof invoke, opts: WalkFsTreeOption
 // ---------------------------------------------------------------------------
 // Adapter — exposes per-tool Operations interfaces required by
 // pi-coding-agent's createCodingTools (readOps, editOps, writeOps, grepOps,
-// lsOps, findOps, bashOps), all backed by Tauri fs_bridge IPC commands.
+// lsOps, findOps), all backed by Tauri fs_bridge IPC commands.
 // ---------------------------------------------------------------------------
 
 export class ExecutionEnvAdapter {
-  private readonly bashToolEnv: BashToolEnv;
-  private readonly toolPool: ToolPool;
-
-  constructor(bashToolEnv: BashToolEnv, toolPool: ToolPool) {
-    this.bashToolEnv = bashToolEnv;
-    this.toolPool = toolPool;
-  }
-
   readonly readOps: ReadOperations = {
     readFile: async (absolutePath) => {
       const content: string = await invoke("fs_read_file", { path: tauriPath(absolutePath) });
@@ -164,86 +153,5 @@ export class ExecutionEnvAdapter {
     exists: (absolutePath) => invoke("fs_exists", { path: tauriPath(absolutePath) }),
     glob: (pattern, cwd, options) =>
       walkFsTree(invoke, { cwd, pattern, limit: options.limit, ignore: options.ignore }),
-  };
-
-  // Phase 3b: bash routes through ToolPool → WASM via JSPI.
-  //
-  // All commands are routed through wash.wasm via `wash -c <command>`. JS must
-  // not reimplement shell parsing; wash is the shell. coreutils.wasm remains
-  // bundled so that when wash gains subprocess-spawning support (Phase 3c) it
-  // can dispatch to coreutils itself without a new build.
-  //
-  // exec signature from @earendil-works/pi-coding-agent/dist/core/tools/bash.d.ts:
-  //   exec(command, cwd, { onData, signal?, timeout?, env? }) → Promise<{ exitCode }>
-  readonly bashOps: BashOperations = {
-    exec: async (command, cwd, options) => {
-      if (this.bashToolEnv.degraded) {
-        throw new Error(
-          "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
-        );
-      }
-      // Lazily compile WASM modules on first bash use. Idempotent: subsequent
-      // calls resolve immediately. The degraded check above short-circuits
-      // before this, so init never runs when JSPI is unavailable.
-      await this.bashToolEnv.ensureInitialized();
-      const washModule = this.bashToolEnv.getModule("wash.wasm");
-      if (!washModule) {
-        throw new Error(
-          "bash unavailable: wash.wasm not bundled (see scripts/wasm/README.md)",
-        );
-      }
-
-      // Start with a sensible default PATH so wash can locate coreutils binaries.
-      // The coreutils-root preopen provides /bin and /usr/bin entries in the WASI
-      // shim's fd table; wash needs PATH to know which directories to search.
-      // Caller-supplied env takes precedence via the merge below.
-      const envRecord: Record<string, string> = {
-        PATH: "/usr/bin:/bin:/usr/local/bin",
-      };
-      if (options.env) {
-        for (const [k, v] of Object.entries(options.env)) {
-          if (v !== undefined) envRecord[k] = v;
-        }
-      }
-
-      // Collect available child modules for subprocess spawning (T5).
-      // Only pass modules that were successfully loaded — getModule returns
-      // undefined for modules that failed to load at boot.
-      // wash.wasm is included so that `sh /tmp/script.sh` works: the spawn
-      // handler resolves "sh"/"bash" to wash.wasm (see coreutils-dispatch.ts).
-      const childModules: Record<string, WebAssembly.Module> = {};
-      for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm", "wash.wasm"]) {
-        const mod = this.bashToolEnv.getModule(name);
-        if (mod !== undefined) childModules[name] = mod;
-      }
-
-      const { runId, result } = await this.toolPool.run({
-        module: washModule,
-        args: ["wash", "-c", command],
-        env: envRecord,
-        stdin: new Uint8Array(),
-        cwd: cwd ?? "/",
-        preopens: { "/tmp": "memfs", "/": "tauri" },
-        childModules,
-      });
-
-      // Wire abort signal so the UI/agent can cancel a running command.
-      options.signal?.addEventListener("abort", () => {
-        this.toolPool.abort(runId);
-      }, { once: true });
-
-      const final = await result;
-
-      // Feed combined stdout+stderr to onData so pi-coding-agent can stream
-      // output to the UI. We emit one chunk for each of stdout and stderr.
-      if (final.stdout.byteLength > 0) {
-        options.onData(Buffer.from(final.stdout) as Buffer);
-      }
-      if (final.stderr.byteLength > 0) {
-        options.onData(Buffer.from(final.stderr) as Buffer);
-      }
-
-      return { exitCode: final.exitCode };
-    },
   };
 }

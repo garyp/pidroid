@@ -6,7 +6,6 @@
  * assistant-stream → footer-stats journey.
  *
  * Implementation notes vs plan (Task 7 exit notes):
- *   - Bash is unavailable in E2E (WASM not bundled in mock). No bash assertions.
  *   - Footer context% (`[data-testid="ctx-pct"]`) only renders once
  *     `get_session_stats` returns non-null from the worker. The mock LLM does
  *     return stats after a turn, but the timing is non-deterministic; the test

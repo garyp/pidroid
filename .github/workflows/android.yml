@@ -54,10 +54,6 @@ jobs:
           key: cargo-android-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: cargo-android-${{ runner.os }}-
 
-      - uses: ./.github/actions/fetch-wasm
-
-      - uses: ./.github/actions/build-wasm-utils
-
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:

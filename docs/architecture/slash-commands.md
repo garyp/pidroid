@@ -33,7 +33,6 @@ The decision rubric is in the spec doc linked above.
 | `/help` | Lists known commands. | Slash | `routeSlashCommand` returns `show_message` with a list built from `get_commands` (`slash-command-router.ts:55`). |
 | `/clear` (alias of `/new`) | Starts a fresh session. | Slash | `routeSlashCommand` returns `new_session` → worker `new_session` RPC (`slash-command-router.ts:66`). |
 | `/new` | `handleClearCommand()`: clears agent context and starts a new session. | UI | "New session" action in `SessionsView`. Same `new_session` RPC. |
-| `/bash <cmd>` | (PiDroid-specific) | Slash | `routeSlashCommand` returns `run_bash` → `bash` RPC (`slash-command-router.ts:70`). Not present in pi's TUI. |
 | `/skill:<name> [args]` | (PiDroid-specific) | Slash | `routeSlashCommand` returns `run_skill`; `ChatView` fetches `get_skill_content`, expands template via `expandSkillTemplate`, sends as prompt (`slash-command-router.ts:77`). Pi exposes skills differently in its TUI; this prefix form is PiDroid's. |
 | `/settings` | Opens settings overlay. | UI | Navigation to `SettingsView.tsx`. |
 | `/scoped-models` | Per-project model overrides UI. | Not implemented | `SettingsManager` plumbing exists (global/project scopes are primed during worker boot at `src/agent/worker.ts:246-247`). Deferred — see spec §3.2. |

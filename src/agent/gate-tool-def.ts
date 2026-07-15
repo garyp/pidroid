@@ -20,11 +20,8 @@ export function gateToolDef<TParams extends object, TDetails>(
 ): ToolDefinition<any, TDetails> {
   // Derived from permission-gate.ts's GATED_TOOLS (single source of truth for
   // "which tools require approval") rather than a separately hand-maintained
-  // list. "bash" is intentionally excluded here even though it's in
-  // GATED_TOOLS — that's pre-existing (undocumented) behavior this does not
-  // touch, per the "no bash degradation" non-goal; bash is gated via the
-  // registered permission-gate extension instead, not this wrapper.
-  if (!GATED_TOOLS.has(tool.name) || tool.name === "bash") return tool;
+  // list.
+  if (!GATED_TOOLS.has(tool.name)) return tool;
   const original = tool.execute;
   return {
     ...tool,

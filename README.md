@@ -12,7 +12,7 @@ Built with [Tauri 2.x](https://tauri.app/) (Rust + system WebView), [React 19](h
 - **Chat with a Pi-compatible coding agent** with any of: Anthropic, OpenAI, Google (Gemini), Mistral, Groq, OpenRouter, DeepSeek.
 - **OAuth sign-in for Google** — generic provider registry under the hood, so adding more is small work.
 - **Local file system access** — sandboxed under the app's private storage. The agent's `read`, `write`, `edit`, `grep`, `find`, `ls` tools all run via Rust-backed bridges with path-traversal protection.
-- **Bash tool** — runs `wash` (WASI shell) with the GNU-equivalent coreutils, findutils, diffutils, and ripgrep bundled as WASM. No native binaries. Uses [JSPI](https://chromestatus.com/feature/5736810680598528) for synchronous WASI calls — requires WebView with Chromium ≥ 137.
+- **JavaScript tool** — runs LLM-authored programs in a sandboxed QuickJS engine with `fs.*` filesystem access, for computation, structured-data work, and multi-file batch edits.
 - **Multi-session support** — fork, clone, switch, and rename sessions. Persistent across app restarts via OPFS-backed JSONL files.
 - **Background sessions on Android** — `AgentService` foreground service hosts the agent worker so it survives the app being backgrounded. Requires the `SYSTEM_ALERT_WINDOW` permission (see Known limitations).
 - **Stronghold-encrypted credential storage** for API keys and OAuth tokens. Vault is unlocked by an app-process key derived from a salt at `<app_data>/.vault-salt`.
@@ -34,7 +34,6 @@ This is a focused project for users who actively want it. Several things are int
 - **Default extensions: most ship, one removed.** `todo`, `web-fetch`, `mobile-defaults`, `session-share`, `undo-redo`, and `permission-gate` are included. `web-search` was removed — it had no credential storage path (agent had to pass an API key explicitly).
 - **ExtensionUIHost: 2 of 15 methods implemented.** Extensions that call `confirm`, `select`, `notify`, `setTitle`, `setEditorText`, etc. will silently fail to display anything. Tracked in the audit doc.
 - **Persistent notification while a session is running.** Android requires foreground services to display one; we can't hide it.
-- **WebView ≥ Chromium 137 required for the bash tool** (JSPI). Most current Android devices have it; older devices won't get bash but everything else still works.
 
 ## Prerequisites
 
@@ -73,7 +72,7 @@ Deeper: [`docs/architecture/`](docs/architecture/) (foreground service, OAuth fl
 - ✅ Phase 1: Tauri scaffold + Pi RPC + mock LLM + React chat UI + Android target
 - ✅ Phase 2 / 2.5: Real LLM providers, pi-coding-agent tools via Operations adapters, Tauri Rust bridges
 - ✅ Phase 3a: Stronghold credentials, approval_policy enforcement, llm_request streaming proxy, permission-gate extension
-- ✅ Phase 3b / 3c: Bash tool via JSPI; WASM coreutils / findutils / diffutils / ripgrep
+- ✅ Phase 3b / 3c: Bash tool via JSPI; WASM coreutils / findutils / diffutils / ripgrep — *retired; superseded by the sandboxed JavaScript tool (see the Phase 2 JS-tool plan)*
 - ✅ Phase 4a: Sessions + OPFS persistence
 - ⚠️ Phase 5: Extensions + slash commands + sessions tree — partial. Slash commands and session tree shipped; full extension UI host method set, default extensions beyond permission-gate, and rich message renderers are gaps (see the audit doc).
 - ✅ Phase 6: Android polish — foreground service, deep-link, Google OAuth, perf, CI emulator with WebView sideload

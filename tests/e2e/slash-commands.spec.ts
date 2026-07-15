@@ -63,21 +63,21 @@ test.describe("slash command dropdown", () => {
     // Type "/" in the textarea to trigger the dropdown.
     await page.getByPlaceholder(/Type a message/).fill("/");
 
-    // Dropdown appears showing at least /bash, /help, /clear (plus any extension commands).
+    // Dropdown appears showing at least /help, /clear (plus any extension commands).
     await expect(page.locator(".slash-dropdown")).toBeVisible();
-    expect(await page.locator(".slash-dropdown-item").count()).toBeGreaterThanOrEqual(3);
+    expect(await page.locator(".slash-dropdown-item").count()).toBeGreaterThanOrEqual(2);
   });
 
-  test("typing /b filters to /bash only", async ({ page }) => {
+  test("typing /cl filters to /clear only", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
-    await page.getByPlaceholder(/Type a message/).fill("/b");
+    await page.getByPlaceholder(/Type a message/).fill("/cl");
 
     await expect(page.locator(".slash-dropdown")).toBeVisible();
     await expect(page.locator(".slash-dropdown-item")).toHaveCount(1);
     await expect(page.locator(".slash-dropdown-name").first()).toHaveText(
-      "/bash",
+      "/clear",
     );
   });
 
@@ -88,7 +88,7 @@ test.describe("slash command dropdown", () => {
     await waitForWorkerBoot(page);
 
     const textarea = page.getByPlaceholder(/Type a message/);
-    await textarea.fill("/b");
+    await textarea.fill("/cl");
 
     // Wait for dropdown to appear.
     await expect(page.locator(".slash-dropdown")).toBeVisible();
@@ -96,9 +96,9 @@ test.describe("slash command dropdown", () => {
     // Press Enter to select.
     await textarea.press("Enter");
 
-    // Dropdown should be gone and value should be "/bash ".
+    // Dropdown should be gone and value should be "/clear ".
     await expect(page.locator(".slash-dropdown")).toHaveCount(0);
-    await expect(textarea).toHaveValue("/bash ");
+    await expect(textarea).toHaveValue("/clear ");
   });
 
   test("pressing Tab selects the highlighted command", async ({ page }) => {
@@ -144,7 +144,7 @@ test.describe("slash command dropdown", () => {
     await waitForWorkerBoot(page);
 
     const textarea = page.getByPlaceholder(/Type a message/);
-    await textarea.fill("/bash ");
+    await textarea.fill("/help ");
 
     await expect(page.locator(".slash-dropdown")).toHaveCount(0);
   });

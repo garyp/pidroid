@@ -126,7 +126,7 @@ pub fn run() {
             }
 
             // Build the mount registry. Plan A registers only the root sandbox mount.
-            // Plan B adds /home/user/.pi (OpfsDriver), /tmp (MemFsDriver), etc.
+            // Plan B adds /home/user/.pi (OpfsDriver), etc.
             let mut registry = crate::mount::MountRegistry::new();
             let app_handle = app.handle();
             registry.register("/", std::sync::Arc::new(crate::mount::SandboxDriver::new(app_handle)))
@@ -141,11 +141,6 @@ pub fn run() {
             registry.register_js(
                 "/home/user/.pi",
                 "opfs",
-                crate::mount::Capabilities::READ_WRITE,
-            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
-            registry.register_js(
-                "/tmp",
-                "memfs",
                 crate::mount::Capabilities::READ_WRITE,
             ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();

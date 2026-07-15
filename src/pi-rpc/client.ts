@@ -57,12 +57,6 @@ export class PiRpcClient {
    * Cleared on attach() so a reconnected worker starts with a fresh buffer.
    */
   private _extensionErrorBuffer: Array<Extract<PiRpcEvent, { type: "extension_error" }>> = [];
-  /**
-   * Latest `bash_capabilities` event, cached for replay to late subscribers.
-   * Single-shot — the worker emits exactly one per boot; only the last matters.
-   * Cleared on attach() like the other boot-time caches.
-   */
-  private _lastBashCapabilities: Extract<PiRpcEvent, { type: "bash_capabilities" }> | null = null;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -87,7 +81,6 @@ export class PiRpcClient {
     this._lastSessionName = undefined;
     // Reset boot-time event caches — the new worker hasn't emitted them yet.
     this._extensionErrorBuffer = [];
-    this._lastBashCapabilities = null;
     // TODO(reconnect): in-flight `this.pending` entries from the old worker
     // will never be resolved — the new worker has a fresh session and won't
     // reply with those IDs. When reconnect becomes a real feature, decide
@@ -325,25 +318,6 @@ export class PiRpcClient {
   // Phase 3b typed helpers — Bash tool
   // ---------------------------------------------------------------------------
 
-  /** Run a bash command through the ToolPool. Resolves with stdout/stderr/exitCode. */
-  sendBash(
-    command: string,
-    opts?: { cwd?: string; env?: Record<string, string>; stdin?: string },
-  ): Promise<{ stdout: string; stderr: string; exitCode: number | null; runId: string }> {
-    return this.sendWithResult<{ stdout: string; stderr: string; exitCode: number | null; runId: string }>({
-      type: "bash",
-      command,
-      ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}),
-      ...(opts?.env !== undefined ? { env: opts.env } : {}),
-      ...(opts?.stdin !== undefined ? { stdin: opts.stdin } : {}),
-    } as Omit<import("./types").PiRpcCommand, "id">);
-  }
-
-  /** Abort an in-flight bash run by runId. */
-  sendAbortBash(runId: string): Promise<void> {
-    return this.send({ type: "abort_bash", runId } as Omit<import("./types").PiRpcCommand, "id">);
-  }
-
   /**
    * File-name search for the composer's `@filename` autocomplete. Resolves with
    * sandbox-relative paths whose basename contains `query`. Backed by the
@@ -424,25 +398,6 @@ export class PiRpcClient {
       if (ev.type === "extension_error") handler(ev.source, ev.message);
     });
   }
-
-  /** Subscribe to bash capabilities notification from the worker. Emitted at
-   *  boot (degraded flag only; loaded/failed empty) and again after the first
-   *  bash command triggers lazy WASM init. Replays the cached event immediately
-   *  if it was received before this subscribe call. */
-  onBashCapabilities(
-    handler: (caps: { degraded: boolean; loaded: string[]; failed: Array<{ name: string; reason: string }> }) => void,
-  ): () => void {
-    const notify = (ev: Extract<PiRpcEvent, { type: "bash_capabilities" }>) =>
-      handler({ degraded: ev.degraded, loaded: ev.loaded, failed: ev.failed });
-    // Replay cached event if available.
-    if (this._lastBashCapabilities) {
-      notify(this._lastBashCapabilities);
-    }
-    return this.subscribe((ev) => {
-      if (ev.type === "bash_capabilities") notify(ev as Extract<PiRpcEvent, { type: "bash_capabilities" }>);
-    });
-  }
-
 
   // ---------------------------------------------------------------------------
   // A2UI surface actions
@@ -607,10 +562,6 @@ export class PiRpcClient {
       if (this._extensionErrorBuffer.length > EXTENSION_ERROR_BUFFER_LIMIT) {
         this._extensionErrorBuffer.shift();
       }
-    }
-    // Cache latest bash_capabilities for late-subscriber replay (single-shot).
-    if (event.type === "bash_capabilities") {
-      this._lastBashCapabilities = event as Extract<PiRpcEvent, { type: "bash_capabilities" }>;
     }
     if (event.type === "extension_ui_request" && this.uiHandler) {
       const handler = this.uiHandler;

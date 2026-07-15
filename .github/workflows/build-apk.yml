@@ -44,10 +44,6 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - uses: ./.github/actions/fetch-wasm
-
-      - uses: ./.github/actions/build-wasm-utils
-
       - name: Determine version (for tagged releases)
         id: ver
         if: startsWith(github.ref, 'refs/tags/v')

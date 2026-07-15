@@ -26,27 +26,6 @@ export function parseAtFileTrigger(text: string): AtFileTriggerResult {
   return { triggered: false };
 }
 
-// ── Bash prefix detection ──────────────────────────────────────────────────────
-
-export type BashPrefixResult =
-  | { kind: "bash"; command: string }
-  | { kind: "bash-hidden"; command: string }
-  | { kind: "none" };
-
-/**
- * Pure function: detect `!cmd` (visible bash) vs `!!cmd` (hidden bash) vs plain text.
- * `!!` is checked first so it doesn't accidentally match the `!` branch.
- */
-export function parseBashPrefix(text: string): BashPrefixResult {
-  if (text.startsWith("!!") && text.slice(2).trim()) {
-    return { kind: "bash-hidden", command: text.slice(2).trim() };
-  }
-  if (text.startsWith("!") && text.slice(1).trim()) {
-    return { kind: "bash", command: text.slice(1).trim() };
-  }
-  return { kind: "none" };
-}
-
 // ── EditorApi — exposed to Phase 9 setEditorComponent ─────────────────────────
 
 export interface EditorApi {
@@ -58,10 +37,6 @@ export interface EditorApi {
 
 export interface EditorProps {
   onSend: (text: string) => void | Promise<void>;
-  /** Called when the user submits a `!cmd` or `!!cmd` prefix.  `hidden` is
-   *  true for `!!` (bash-hidden) — ChatView decides whether to push a visible
-   *  entry or silently discard. */
-  onBashSend?: (command: string, hidden: boolean) => void | Promise<void>;
   disabled: boolean;
   /** Available slash commands; undefined means not yet loaded. */
   slashCommands?: SlashCommand[];
@@ -79,7 +54,7 @@ export interface EditorProps {
   onImagePaste?: (dataUrl: string) => void;
 }
 
-export function Editor({ onSend, onBashSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady, atFileResults = [], onAtFileSearch, onImagePaste }: EditorProps) {
+export function Editor({ onSend, disabled, slashCommands = [], thinkingLevel, editorText: _editorText, onEditorReady, atFileResults = [], onAtFileSearch, onImagePaste }: EditorProps) {
   const [value, setValue] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [atFileHighlightedIndex, setAtFileHighlightedIndex] = useState(0);
@@ -226,16 +201,6 @@ export function Editor({ onSend, onBashSend, disabled, slashCommands = [], think
     setDropdownDismissed(false);
     lastDismissedFilter.current = "";
     setPastedImage(null);
-
-    if (text) {
-      const prefix = parseBashPrefix(text);
-      if (prefix.kind !== "none") {
-        // Bash prefix — route to onBashSend instead of onSend so no user message
-        // bubble is pushed by the caller for the raw `!cmd` text.
-        void onBashSend?.(prefix.command, prefix.kind === "bash-hidden");
-        return;
-      }
-    }
 
     void onSend(text);
   };

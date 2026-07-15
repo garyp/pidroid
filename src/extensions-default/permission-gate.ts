@@ -8,15 +8,14 @@ export interface PermissionGateContext {
   sessionAllowed: Set<string>;
 }
 
-// Phase 3b adds "bash" — every agent-initiated shell command requires
-// explicit user approval before the ToolPool dispatches it.
-// javascript-tool-phase-1 adds "javascript" — same reasoning: arbitrary,
-// LLM-authored code execution against the project sandbox.
+// "javascript" (javascript-tool-phase-1) is gated for the same reason as
+// "write"/"edit": arbitrary, LLM-authored code execution against the project
+// sandbox requires explicit user approval.
 //
 // Exported so gate-tool-def.ts's wrap condition derives from this set
 // instead of keeping its own separate tool-name list — a future addition
 // here now only needs one edit instead of two kept in sync by hand.
-export const GATED_TOOLS = new Set(["write", "edit", "bash", "javascript"]);
+export const GATED_TOOLS = new Set(["write", "edit", "javascript"]);
 
 // javascript tool calls have no path/file_path/command — the only
 // meaningful thing to show the user before they approve is the code itself.

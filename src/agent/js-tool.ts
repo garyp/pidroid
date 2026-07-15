@@ -41,12 +41,12 @@ export function createJavascriptToolDefinition(
       "ECMAScript built-ins (JSON, Math, RegExp, Promise, etc.), `console.{log,warn,error}`, and " +
       "`fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}` (all awaitable; paths are POSIX-" +
       "absolute or relative to the project root). Not available: fetch, WebAssembly, Node built-ins, " +
-      "timers, or bash — that absence is the sandbox. Runaway or over-budget code is terminated; " +
+      "or timers — that absence is the sandbox. Runaway or over-budget code is terminated; " +
       "the result's `error` field explains why (timeout, memory limit, or abort).",
     promptSnippet:
       "Execute JavaScript programs (computation, JSON/text transforms, batch file edits) with fs.* filesystem access.",
     promptGuidelines: [
-      "Prefer the javascript tool over bash for computation, structured-data work, and multi-file " +
+      "Use the javascript tool for computation, structured-data work, and multi-file " +
         "batch edits; prefer grep/find/ls for exploration.",
       "End javascript programs with `return <value>;` to produce a completion value — a bare trailing expression is not captured.",
     ],
@@ -59,7 +59,7 @@ export function createJavascriptToolDefinition(
       if (result.error !== undefined) {
         // Thrown (not returned with isError set inline) so the agent loop's
         // standard catch path marks the tool result isError:true — the same
-        // mechanism bash and gateToolDef rely on (there is no other way to
+        // mechanism gateToolDef relies on (there is no other way to
         // flag a tool result as an error from inside execute()).
         throw new Error(result.error);
       }

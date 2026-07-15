@@ -21,7 +21,6 @@ function makeCommands(...specs: Array<{ name: string; source?: SlashCommandInfo[
 }
 
 const BUILTIN_COMMANDS = makeCommands(
-  { name: "/bash", description: "Run a bash command" },
   { name: "/help", description: "Show available commands" },
   { name: "/clear", description: "Clear the chat history" },
 );
@@ -51,7 +50,6 @@ describe("routeSlashCommand — /help", () => {
     const action = routeSlashCommand("/help", BUILTIN_COMMANDS);
     expect(action.type).toBe("show_message");
     if (action.type !== "show_message") return;
-    expect(action.text).toContain("/bash");
     expect(action.text).toContain("/help");
     expect(action.text).toContain("/clear");
     expect(action.isError).toBeFalsy();
@@ -68,7 +66,7 @@ describe("routeSlashCommand — /help", () => {
     const action = routeSlashCommand("/help", BUILTIN_COMMANDS);
     expect(action.type).toBe("show_message");
     if (action.type !== "show_message") return;
-    expect(action.text).toContain("Run a bash command");
+    expect(action.text).toContain("Show available commands");
   });
 });
 
@@ -80,41 +78,6 @@ describe("routeSlashCommand — /clear", () => {
   it("returns new_session (starts a fresh agent session, not just display-clear)", () => {
     const action = routeSlashCommand("/clear", BUILTIN_COMMANDS);
     expect(action.type).toBe("new_session");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// routeSlashCommand — /bash
-// ---------------------------------------------------------------------------
-
-describe("routeSlashCommand — /bash", () => {
-  it("returns run_bash with the command args", () => {
-    const action = routeSlashCommand("/bash echo hello", BUILTIN_COMMANDS);
-    expect(action.type).toBe("run_bash");
-    if (action.type !== "run_bash") return;
-    expect(action.command).toBe("echo hello");
-  });
-
-  it("returns error show_message when /bash has no args", () => {
-    const action = routeSlashCommand("/bash", BUILTIN_COMMANDS);
-    expect(action.type).toBe("show_message");
-    if (action.type !== "show_message") return;
-    expect(action.isError).toBe(true);
-    expect(action.text).toContain("Usage: /bash");
-  });
-
-  it("returns error when args is only whitespace", () => {
-    const action = routeSlashCommand("/bash   ", BUILTIN_COMMANDS);
-    expect(action.type).toBe("show_message");
-    if (action.type !== "show_message") return;
-    expect(action.isError).toBe(true);
-  });
-
-  it("preserves multi-word bash commands", () => {
-    const action = routeSlashCommand("/bash ls -la /tmp", BUILTIN_COMMANDS);
-    expect(action.type).toBe("run_bash");
-    if (action.type !== "run_bash") return;
-    expect(action.command).toBe("ls -la /tmp");
   });
 });
 
@@ -159,7 +122,7 @@ describe("routeSlashCommand — /skill:", () => {
 
 describe("routeSlashCommand — extension and unknown commands", () => {
   const withExtension = makeCommands(
-    { name: "/bash", source: "builtin" },
+    { name: "/help", source: "builtin" },
     { name: "/my-ext-cmd", source: "extension" },
   );
 

@@ -22,8 +22,6 @@ export type SlashCommandAction =
    * event fires after the new session is created.
    */
   | { type: "new_session" }
-  /** Run a bash command; show result as assistant message. */
-  | { type: "run_bash"; command: string }
   /** Fetch skill content then sendPrompt with expanded text. */
   | { type: "run_skill"; skillName: string; argsText: string; originalText: string }
   /** Pass through to sendPrompt unchanged. */
@@ -65,13 +63,6 @@ export function routeSlashCommand(
 
   if (commandToken === "/clear") {
     return { type: "new_session" };
-  }
-
-  if (commandToken === "/bash") {
-    if (!argsText.trim()) {
-      return { type: "show_message", text: "Usage: /bash <command>", isError: true };
-    }
-    return { type: "run_bash", command: argsText };
   }
 
   if (commandToken.startsWith("/skill:")) {
