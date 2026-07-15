@@ -141,9 +141,11 @@
 .hljs-section {
   color: var(--syntax-function);
 }
+/* Object/JSON keys, CSS/markup attributes — NOT member accesses
+ * (`hljs-property`, e.g. the `.length` in `input.length`), which stay
+ * --code-fg so method/property chains don't read as attribute-red. */
 .hljs-attr,
 .hljs-attribute,
-.hljs-property,
 .hljs-selector-attr,
 .hljs-selector-class,
 .hljs-selector-id {
