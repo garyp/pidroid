@@ -94,7 +94,7 @@ describe("permission-gate extension", () => {
     expect(title).not.toContain("(no target)");
   });
 
-  it("truncates a very long javascript program in the approval prompt", async () => {
+  it("passes the full javascript program through to the approval prompt without truncation", async () => {
     const ui = { confirm: vi.fn().mockResolvedValue("once") };
     const code = "x".repeat(2000);
     await permissionGate(
@@ -102,7 +102,7 @@ describe("permission-gate extension", () => {
       { ui, sessionAllowed: new Set() } as any,
     );
     const [title] = ui.confirm.mock.calls[0] as [string, unknown];
-    expect(title.length).toBeLessThan(code.length);
-    expect(title).toContain("truncated");
+    expect(title).toContain(code);
+    expect(title).not.toContain("truncated");
   });
 });

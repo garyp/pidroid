@@ -1,5 +1,5 @@
-import { useState } from "react";
 import type React from "react";
+import { TruncatedText } from "../TruncatedText";
 
 const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
   pending: "var(--tool-pending)",
@@ -12,37 +12,6 @@ const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
 const DISPLAY_NAME: Record<string, string> = {
   bash: "shell",
 };
-
-const TRUNCATE_LINES = 20;
-
-function TruncatedText({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const lines = text.split("\n");
-  const truncated = !expanded && lines.length > TRUNCATE_LINES;
-  const visible = truncated ? lines.slice(0, TRUNCATE_LINES).join("\n") : text;
-  return (
-    <>
-      <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{visible}</pre>
-      {truncated && (
-        <button
-          onClick={() => setExpanded(true)}
-          style={{
-            background: "none",
-            border: "none",
-            color: "var(--fg)",
-            fontFamily: "monospace",
-            fontSize: "inherit",
-            cursor: "pointer",
-            padding: "2px 0",
-            opacity: 0.6,
-          }}
-        >
-          ▼ show {lines.length - TRUNCATE_LINES} more lines
-        </button>
-      )}
-    </>
-  );
-}
 
 function renderToolInput(toolName: string, input: string): React.ReactNode {
   if (!input) return null;
