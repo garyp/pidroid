@@ -55,6 +55,13 @@ test.describe("javascript tool", () => {
     await expect(toolCall).toBeVisible({ timeout: 15_000 });
     await expect(toolCall).toContainText("input.toUpperCase()");
     await expect(toolCall).not.toContainText("code:");
+
+    // The code preview is syntax-highlighted via highlight.js: keyword tokens
+    // (const/await/return) render as hljs-* spans, not plain monospace text.
+    await expect(toolCall.locator(".tool-input code.hljs").first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(toolCall.locator(".tool-input .hljs-keyword").first()).toBeVisible();
     await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
 
     // SC1's falsifier: assert the file content on disk (via the test seam),
@@ -63,6 +70,37 @@ test.describe("javascript tool", () => {
       window.__TAURI_INTERNALS__!.invoke("fs_read_file", { path: "/work/output.txt" }),
     );
     expect(written).toBe("HELLO WORLD");
+  });
+
+  test("renders stdout, stderr, and the return value as distinct sections", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const code = [
+      "console.log('to stdout');",
+      "console.error('to stderr');",
+      "return { ok: true };",
+    ].join(" ");
+
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("button", { name: "Allow once" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    const toolCall = page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first();
+    await expect(toolCall).toBeVisible({ timeout: 15_000 });
+
+    // Each channel lands in its own section — not a single concatenated blob.
+    await expect(toolCall.locator(".tool-stdout")).toContainText("to stdout", { timeout: 15_000 });
+    await expect(toolCall.locator(".tool-stderr")).toContainText("to stderr");
+    await expect(toolCall.locator(".tool-returnvalue")).toContainText("ok");
+    // stdout must not have swallowed stderr and vice versa.
+    await expect(toolCall.locator(".tool-stdout")).not.toContainText("to stderr");
+    await expect(toolCall.locator(".tool-stderr")).not.toContainText("to stdout");
   });
 
   test("denying the permission gate blocks the run (isError tool result, no file written)", async ({

@@ -12,6 +12,16 @@ describe("AssistantMessage", () => {
     expect(screen.getByText(/bold/i)).toBeDefined();
   });
 
+  it("syntax-highlights fenced code blocks (survives the DOMPurify pass)", () => {
+    const { container } = render(
+      <AssistantMessage text={"```js\nreturn 42;\n```"} complete={true} isError={false} />,
+    );
+    // highlight.js token spans reach the DOM through DOMPurify.
+    expect(container.querySelector("code.hljs")).not.toBeNull();
+    expect(container.querySelector(".hljs-keyword")?.textContent).toBe("return");
+    expect(container.querySelector(".hljs-number")?.textContent).toBe("42");
+  });
+
   it("adds error styling when isError", () => {
     const { container } = render(
       <AssistantMessage text="something failed" complete={true} isError={true} />,

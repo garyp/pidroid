@@ -18,7 +18,7 @@ export type ChatEntry =
   | { id: string; kind: "user"; text: string }
   | { id: string; kind: "assistant"; text: string; complete: boolean; isError?: boolean }
   | { id: string; kind: "thinking"; text: string; complete: boolean; level: number; collapsed: boolean }
-  | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string }
+  | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string; stdout?: string; stderr?: string; returnValue?: string; streaming?: boolean }
   | { id: string; kind: "diff"; before: string; after: string; path?: string }
   | { id: string; kind: "compaction_summary"; summary: string; tokensBefore: number }
   | { id: string; kind: "branch_summary"; branchName: string; summary: string }
@@ -106,6 +106,10 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
           onToggle={() => onToggleToolCall?.(entry.id)}
           renderCall={entry.renderCall}
           renderResult={entry.renderResult}
+          stdout={entry.stdout}
+          stderr={entry.stderr}
+          returnValue={entry.returnValue}
+          streaming={entry.streaming}
         />
       );
     case "diff":

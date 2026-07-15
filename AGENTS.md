@@ -28,7 +28,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npm test` — vitest, `tests/**/*.test.ts`, node env (default suite; keep green)
 - `npx vitest run tests/<name>.test.ts` — single file
 - `npx vitest -t "<pattern>"` — single test by name
-- `npm run test:e2e` — Playwright (real React + mocked Tauri IPC)
+- `npm run test:e2e` — Playwright (real React + mocked Tauri IPC). In the Claude Code remote sandbox, Playwright's own `playwright install` is blocked and the pre-installed Chromium (`/opt/pw-browsers/chromium`, an older build) doesn't match the pinned `@playwright/test`, so runs fail with `Executable doesn't exist … chrome-headless-shell`. Point the config at the pre-installed binary via `PIDROID_PW_CHROMIUM_PATH=/opt/pw-browsers/chromium-1194/chrome-linux/chrome npm run test:e2e` (adjust the `chromium-<n>` dir to whatever is under `/opt/pw-browsers/`). The var is read by `playwright.config.ts`; leave it unset in CI/normal dev.
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)

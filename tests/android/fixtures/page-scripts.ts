@@ -86,9 +86,12 @@ export const POLL_FOR_SESSIONS_RESULT = `
  * the same mechanism the browser E2E javascript-tool.spec.ts uses via
  * Playwright), wait for the permission-gate ApprovalSheet, decide it, then
  * poll the tool-call block (`.msg-tool-call` — see ToolCallBlock.tsx) until
- * its `.tool-status` leaves "pending", and return `{ status, output }`
- * (output is `.tool-output`'s text once expanded, or `null` if the block
- * never settled in time).
+ * its `.tool-status` leaves "pending", and return
+ * `{ status, output, stdout, stderr, returnValue }`. `output` is the whole
+ * `.tool-output` container's text once expanded (or `null` if the block never
+ * settled); `stdout`/`stderr`/`returnValue` are the javascript tool's distinct
+ * sub-sections (`.tool-stdout`/`.tool-stderr`/`.tool-returnvalue`), each `null`
+ * when absent (e.g. the error path renders only flat text in `.tool-output`).
  *
  * `decision` matches ApprovalSheet's buttons: "Allow once" | "Always for
  * this session" | "Deny".
@@ -193,7 +196,7 @@ export function makeSendJsToolScript(
       await sleep(250);
     }
   }
-  if (!block) return JSON.stringify({ status: null, output: null });
+  if (!block) return JSON.stringify({ status: null, output: null, stdout: null, stderr: null, returnValue: null });
 
   // Expand the block (if collapsed) so .tool-output is in the DOM, then read it.
   const toggle = block.querySelector('button');
@@ -201,8 +204,20 @@ export function makeSendJsToolScript(
     toggle.click();
     await sleep(100);
   }
+  // Sub-sections drop their "stdout"/"stderr"/"return value" label (first
+  // child div) so the caller gets just the channel's text.
+  const sectionText = (sel) => {
+    const el = block.querySelector(sel);
+    if (!el) return null;
+    const label = el.querySelector('div');
+    if (label) label.remove();
+    return el.textContent ?? null;
+  };
   const output = block.querySelector('.tool-output')?.textContent ?? null;
-  return JSON.stringify({ status, output });
+  const stdout = sectionText('.tool-stdout');
+  const stderr = sectionText('.tool-stderr');
+  const returnValue = sectionText('.tool-returnvalue');
+  return JSON.stringify({ status, output, stdout, stderr, returnValue });
 })()
 `.trim();
 }

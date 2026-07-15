@@ -113,6 +113,9 @@ async function invokeWrite(cdpPort: number, path: string, content: string): Prom
 interface JsToolRunResult {
   status: "ok" | "error" | null;
   output: string | null;
+  stdout: string | null;
+  stderr: string | null;
+  returnValue: string | null;
 }
 
 describe("javascript tool (Android)", () => {
@@ -151,7 +154,9 @@ describe("javascript tool (Android)", () => {
       console.log("[javascript.spec] SC1 result:", JSON.stringify(result));
 
       expect(result.status).toBe("ok");
-      expect(result.output ?? "").toContain("transformed 11 bytes");
+      // stdout, stderr, and the return value are surfaced as distinct sections.
+      expect(result.stdout ?? "").toContain("transformed 11 bytes");
+      expect(result.returnValue ?? "").toContain("HELLO WORLD");
 
       const written = await invokeRead(cdpPort, "/work/output.txt");
       expect(written).toBe("HELLO WORLD");
@@ -194,7 +199,7 @@ describe("javascript tool (Android)", () => {
       const recovery = JSON.parse(rawRecovery) as JsToolRunResult;
       console.log("[javascript.spec] SC2 recovery result:", JSON.stringify(recovery));
       expect(recovery.status).toBe("ok");
-      expect(recovery.output ?? "").toContain("42");
+      expect(recovery.returnValue ?? "").toContain("42");
     },
     240_000,
   );
@@ -259,10 +264,10 @@ describe("javascript tool (Android)", () => {
       console.log("[javascript.spec] SC5 sandbox result:", JSON.stringify(result));
 
       expect(result.status).toBe("ok");
-      // .tool-output renders the JSON-stringified string, itself
+      // The return-value section renders the JSON-stringified string, itself
       // JSON-stringified again by our completion-value serialization —
       // parse through both layers.
-      const probe = JSON.parse(JSON.parse(result.output ?? "null")) as Record<string, string>;
+      const probe = JSON.parse(JSON.parse(result.returnValue ?? "null")) as Record<string, string>;
       expect(probe).toEqual({
         fetch: "undefined",
         WebAssembly: "undefined",
@@ -299,7 +304,38 @@ describe("javascript tool (Android)", () => {
       console.log("[javascript.spec] SC5 dangerous-path result:", JSON.stringify(result));
 
       expect(result.status).toBe("ok");
-      expect(result.output ?? "").toMatch(/NeedsApproval/);
+      // The guest caught the NeedsApproval error and returned it as a string,
+      // so it lands in the return-value section.
+      expect(result.returnValue ?? "").toMatch(/NeedsApproval/);
+    },
+    240_000,
+  );
+
+  // ── Streaming ────────────────────────────────────────────────────────────
+  it(
+    "streams console output to distinct stdout/stderr sections",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = [
+        "console.log('hello from stdout');",
+        "console.error('hello from stderr');",
+        "return 'done';",
+      ].join(" ");
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] streaming result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+      expect(result.stdout ?? "").toContain("hello from stdout");
+      expect(result.stderr ?? "").toContain("hello from stderr");
+      expect(result.returnValue ?? "").toContain("done");
+      // The channels stay separate — stdout must not carry stderr's text.
+      expect(result.stdout ?? "").not.toContain("hello from stderr");
     },
     240_000,
   );

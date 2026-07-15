@@ -3,12 +3,13 @@ import {
   parseJsEngineWireMessage,
   type JsRunMessage,
   type JsResultMessage,
+  type JsStreamMessage,
   type JsHostCallMessage,
   type JsHostResultMessage,
   type JsAbortMessage,
 } from "../src/agent/js-engine/types";
 
-// SC8 — the four engine-worker protocol messages (js_run/js_result/
+// SC8 — the engine-worker protocol messages (js_run/js_result/js_stream/
 // js_host_call/js_host_result) plus js_abort must have shape tests: a
 // round-trip through structuredClone (proves the shape is transferable over
 // a real MessagePort, not just JSON-serializable) and rejection of unknown
@@ -22,13 +23,19 @@ describe("js-engine wire protocol", () => {
   });
 
   it("round-trips js_result (success) through structuredClone and the parser", () => {
-    const msg: JsResultMessage = { kind: "js_result", id: 2, output: "hello\n" };
+    const msg: JsResultMessage = { kind: "js_result", id: 2, stdout: "hello\n", stderr: "", returnValue: "42" };
     const cloned = structuredClone(msg);
     expect(parseJsEngineWireMessage(cloned)).toEqual(msg);
   });
 
   it("round-trips js_result (error) through structuredClone and the parser", () => {
-    const msg: JsResultMessage = { kind: "js_result", id: 3, output: "", error: "boom" };
+    const msg: JsResultMessage = { kind: "js_result", id: 3, stdout: "", stderr: "boom\n", error: "boom" };
+    const cloned = structuredClone(msg);
+    expect(parseJsEngineWireMessage(cloned)).toEqual(msg);
+  });
+
+  it("round-trips js_stream (incremental output) through structuredClone and the parser", () => {
+    const msg: JsStreamMessage = { kind: "js_stream", id: 4, stdout: "progress...\n", stderr: "" };
     const cloned = structuredClone(msg);
     expect(parseJsEngineWireMessage(cloned)).toEqual(msg);
   });

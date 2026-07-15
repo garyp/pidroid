@@ -50,6 +50,19 @@
   --code-bg: #1a1a2e;
   --code-fg: #abb2bf;
 
+  /* Syntax highlighting — highlight.js token colours (see src/ui/syntax/).
+   * Mapped to .hljs-* classes below the :root block. */
+  --syntax-keyword: #c678dd;
+  --syntax-literal: #d19a66;
+  --syntax-builtin: #e5c07b;
+  --syntax-string: #98c379;
+  --syntax-number: #d19a66;
+  --syntax-comment: #7f848e;
+  --syntax-regex: #56b6c2;
+  --syntax-function: #61afef;
+  --syntax-attr: #e06c75;
+  --syntax-punctuation: #abb2bf;
+
   /* Error (toast / alert background + foreground) */
   --error-bg: #2a1a1a;
   --error-fg: #e06c75;
@@ -79,6 +92,99 @@
   /* Scrollbar */
   --scrollbar-thumb: #2a2a2a;
   --scrollbar-track: transparent;
+}
+
+/* highlight.js token → theme colour mapping. Covers the scopes emitted by the
+ * grammars registered in src/ui/syntax/highlight.ts (js/ts, python, bash, json,
+ * yaml, css, xml/html, markdown, diff, sql, rust, go, java, c/c++). When a new
+ * grammar is registered there, add any scopes it introduces here alongside it —
+ * don't pre-map scopes no registered grammar produces (dead rules that drift).
+ * Colours follow the Atom One Dark scheme the palette is based on, with two
+ * deliberate departures: regexp is cyan (not string-green) and literals are
+ * orange (not cyan). Unmapped scopes inherit --code-fg. */
+.hljs {
+  color: var(--code-fg);
+  background: transparent;
+}
+/* purple — keywords, control flow */
+.hljs-keyword,
+.hljs-doctag,
+.hljs-formula,
+.hljs-variable.language_ {
+  color: var(--syntax-keyword);
+}
+/* red — tags, names, section headings, removed diff lines */
+.hljs-name,
+.hljs-tag,
+.hljs-selector-tag,
+.hljs-section,
+.hljs-deletion {
+  color: var(--syntax-attr);
+}
+/* orange — literals */
+.hljs-literal {
+  color: var(--syntax-literal);
+}
+/* yellow — built-ins, class/type names */
+.hljs-built_in,
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title {
+  color: var(--syntax-builtin);
+}
+/* green — strings & string-like, added diff lines, markdown code spans */
+.hljs-string,
+.hljs-addition,
+.hljs-code,
+.hljs-meta .hljs-string {
+  color: var(--syntax-string);
+}
+/* cyan — regexes */
+.hljs-regexp {
+  color: var(--syntax-regex);
+}
+/* orange — numbers, keys, variables, CSS selector fragments.
+ * NOT member accesses (`hljs-property`, e.g. the `.length` in `input.length`),
+ * which stay --code-fg so property chains don't read as key-coloured. */
+.hljs-number,
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-selector-class,
+.hljs-selector-attr,
+.hljs-selector-pseudo {
+  color: var(--syntax-number);
+}
+/* gray, italic — comments and metadata */
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+/* blue — titles/functions, symbols, list bullets, links */
+.hljs-title,
+.hljs-title.function_,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link,
+.hljs-selector-id {
+  color: var(--syntax-function);
+}
+.hljs-link {
+  text-decoration: underline;
+}
+.hljs-operator,
+.hljs-punctuation {
+  color: var(--syntax-punctuation);
+}
+/* markdown inline emphasis */
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: bold;
 }
 
 /* Scrollbar styling (webkit-only; invisible on non-webkit) */

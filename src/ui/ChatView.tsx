@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import { PiRpcClient } from "../pi-rpc/client";
-import type { FooterEntry, ImageContentWire, PiRpcEvent, WireSessionStats, SlashCommandInfo, ThinkingLevel } from "../pi-rpc/types";
+import type { FooterEntry, ImageContentWire, PiRpcEvent, WireSessionStats, SlashCommandInfo, ThinkingLevel, JavascriptToolResultDetails } from "../pi-rpc/types";
 import { routeSlashCommand, expandSkillTemplate } from "./slash-command-router";
 import { MessageList, type ChatEntry } from "./MessageList";
 import { Editor } from "./Editor";
@@ -776,16 +776,70 @@ function handleEvent(
       }
       return;
     }
+    case "tool_execution_update": {
+      // Streaming partial output (javascript tool console logs). Update the
+      // matching tool_call entry's structured output channels and keep it
+      // expanded so the user watches output land live. Ignored if the entry
+      // isn't known yet (e.g. an update racing ahead of toolcall_end).
+      const updateEntryId = toolCallIdToEntryId.current.get(event.toolCallId);
+      if (updateEntryId === undefined) return;
+      const partial = event.partialResult as { details?: unknown } | undefined;
+      const details = extractJsToolDetails(partial?.details);
+      if (details === undefined) return;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id === updateEntryId && m.kind === "tool_call") {
+            return {
+              ...m,
+              stdout: details.stdout,
+              stderr: details.stderr,
+              streaming: true,
+              collapsed: false,
+            };
+          }
+          return m;
+        }),
+      );
+      return;
+    }
     case "tool_execution_end": {
       // Set status and output on the matching tool_call entry.
       const execEndEntryId = toolCallIdToEntryId.current.get(event.toolCallId);
       if (execEndEntryId === undefined) return;
       const newStatus = event.isError ? ("error" as const) : ("ok" as const);
       const outputText = extractToolResultText(event.result);
+      // The javascript tool attaches structured stdout/stderr/return-value
+      // details to its successful result — render those distinctly. On the
+      // error path the tool throws (no details), and the thrown message
+      // already folds in any captured stdout/stderr, so we clear the streamed
+      // structured fields and fall back to that flat error text — otherwise
+      // leftover streamed stdout would hide the error line.
+      const details = extractJsToolDetails(
+        (event.result as { details?: unknown } | undefined)?.details,
+      );
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id === execEndEntryId && m.kind === "tool_call") {
-            return { ...m, status: newStatus, ...(outputText !== undefined ? { output: outputText } : {}) };
+            if (details !== undefined) {
+              return {
+                ...m,
+                status: newStatus,
+                streaming: false,
+                stdout: details.stdout,
+                stderr: details.stderr,
+                returnValue: details.returnValue,
+                ...(outputText !== undefined ? { output: outputText } : {}),
+              };
+            }
+            return {
+              ...m,
+              status: newStatus,
+              streaming: false,
+              stdout: undefined,
+              stderr: undefined,
+              returnValue: undefined,
+              ...(outputText !== undefined ? { output: outputText } : {}),
+            };
           }
           return m;
         }),
@@ -873,6 +927,24 @@ function handleEvent(
  * Extract plain text from a tool execution result's content array.
  * Tool results follow the Anthropic content-block format: [{type:"text",text:"..."}].
  */
+/**
+ * Pull the javascript tool's structured output channels (stdout/stderr/return
+ * value) out of a tool result or streaming partial's `details`. Returns
+ * undefined when the payload isn't a JS-tool details object, so the caller can
+ * fall back to flat-text rendering for other tools and the error path.
+ */
+function extractJsToolDetails(details: unknown): JavascriptToolResultDetails | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const d = details as Record<string, unknown>;
+  if (typeof d["stdout"] !== "string" || typeof d["stderr"] !== "string") return undefined;
+  return {
+    stdout: d["stdout"],
+    stderr: d["stderr"],
+    returnValue: typeof d["returnValue"] === "string" ? d["returnValue"] : undefined,
+    streaming: d["streaming"] === true,
+  };
+}
+
 function extractToolResultText(result: unknown): string | undefined {
   if (!result || typeof result !== "object") return undefined;
   const r = result as { content?: unknown };
