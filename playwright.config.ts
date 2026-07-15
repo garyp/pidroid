@@ -11,6 +11,17 @@ const PORT = Number(process.env.PIDROID_E2E_PORT ?? 5180);
 // credential scrubbing). Runs on the next port so both servers can coexist.
 const LEAK_PORT = PORT + 1;
 
+// Optional Chromium override. Normal dev + CI leave this unset and Playwright
+// uses the browser it downloaded via `playwright install` (matched to the
+// pinned @playwright/test version). Constrained sandboxes that ship a
+// pre-installed Chromium whose build number predates the pinned version can
+// point at it here instead of failing with "Executable doesn't exist" — set
+// PIDROID_PW_CHROMIUM_PATH to the chrome binary. Empty → default behaviour.
+const CHROMIUM_EXECUTABLE = process.env.PIDROID_PW_CHROMIUM_PATH || undefined;
+const launchOptions = CHROMIUM_EXECUTABLE
+  ? { executablePath: CHROMIUM_EXECUTABLE }
+  : undefined;
+
 export default defineConfig({
   testDir: "./tests/e2e",
   // Pin to .spec.ts only — `tsc -b` may emit gitignored .js artifacts next
@@ -30,7 +41,7 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"] },
+      use: { ...devices["Desktop Chrome"], launchOptions },
       // Exclude the assistant-scrub spec — it uses the leak-key server.
       testIgnore: /assistant-scrub\.spec\.ts/,
     },
@@ -39,6 +50,7 @@ export default defineConfig({
       use: {
         ...devices["Desktop Chrome"],
         baseURL: `http://localhost:${LEAK_PORT}`,
+        launchOptions,
       },
       // Only the assistant-scrub spec targets this project.
       testMatch: /assistant-scrub\.spec\.ts/,
