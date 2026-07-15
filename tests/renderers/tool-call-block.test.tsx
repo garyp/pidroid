@@ -42,8 +42,92 @@ describe("ToolCallBlock", () => {
     const { container } = render(
       <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
     );
-    expect(screen.getByText(/return 1 \+ 1;/)).toBeDefined();
+    // Code is syntax-highlighted (split across token spans), so assert on the
+    // reconstructed textContent rather than a single-element text match.
+    expect(container.querySelector(".tool-input")?.textContent).toContain("return 1 + 1;");
     expect(container.querySelector(".tool-input")?.textContent).not.toContain("code:");
+  });
+
+  it("javascript tool syntax-highlights the code (highlight.js token spans)", () => {
+    const input = JSON.stringify({ code: "return 1 + 1;" });
+    const { container } = render(
+      <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    // highlight.js emits hljs-* classed spans inside a `code.hljs` block.
+    expect(container.querySelector(".tool-input code.hljs")).not.toBeNull();
+    expect(container.querySelector(".tool-input .hljs-keyword")?.textContent).toBe("return");
+    expect(container.querySelector(".tool-input .hljs-number")?.textContent).toBe("1");
+  });
+
+  it("write tool highlights content by the file's type", () => {
+    const input = JSON.stringify({ path: "/src/app.py", content: "def f():\n    return 1" });
+    const { container } = render(
+      <ToolCallBlock toolName="write" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    // Python content → hljs spans, and the path is still shown.
+    expect(container.querySelector(".tool-input code.hljs")).not.toBeNull();
+    expect(container.querySelector(".tool-input .hljs-keyword")?.textContent).toBe("def");
+    expect(container.querySelector(".tool-input")?.textContent).toContain("/src/app.py");
+  });
+
+  it("write tool leaves content plain for an unknown file type", () => {
+    const input = JSON.stringify({ path: "/notes.xyz", content: "just text" });
+    const { container } = render(
+      <ToolCallBlock toolName="write" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(container.querySelector(".tool-input code.hljs")).toBeNull();
+    expect(container.querySelector(".tool-input")?.textContent).toContain("just text");
+  });
+
+  it("write tool accepts the file_path key too", () => {
+    const input = JSON.stringify({ file_path: "/src/main.go", content: "package main" });
+    const { container } = render(
+      <ToolCallBlock toolName="write" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(container.querySelector(".tool-input .hljs-keyword")?.textContent).toBe("package");
+  });
+
+  it("read tool highlights its output by the read path's file type", () => {
+    const input = JSON.stringify({ path: "/src/main.rs" });
+    const { container } = render(
+      <ToolCallBlock
+        toolName="read"
+        input={input}
+        output={"fn main() {}"}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(container.querySelector(".tool-output code.hljs")).not.toBeNull();
+    expect(container.querySelector(".tool-output .hljs-keyword")?.textContent).toBe("fn");
+  });
+
+  it("read tool leaves output plain when the input has no path or isn't JSON", () => {
+    const { container: noPath } = render(
+      <ToolCallBlock
+        toolName="read"
+        input={JSON.stringify({ limit: 10 })}
+        output={"fn main() {}"}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(noPath.querySelector(".tool-output code.hljs")).toBeNull();
+    expect(noPath.querySelector(".tool-output")?.textContent).toContain("fn main() {}");
+
+    const { container: notJson } = render(
+      <ToolCallBlock
+        toolName="read"
+        input={"not json at all"}
+        output={"fn main() {}"}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(notJson.querySelector(".tool-output code.hljs")).toBeNull();
   });
 
   it("javascript tool shows the timeout when set", () => {

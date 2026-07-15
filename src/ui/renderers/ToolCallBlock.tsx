@@ -1,5 +1,6 @@
 import type React from "react";
 import { TruncatedText } from "../TruncatedText";
+import { getLanguageForPath } from "../syntax/highlight";
 
 const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
   pending: "var(--tool-pending)",
@@ -12,6 +13,19 @@ const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
 const DISPLAY_NAME: Record<string, string> = {
   bash: "shell",
 };
+
+/** The file path from a tool input JSON (`path` or `file_path`), if present. */
+function filePathFromInput(input: string): string | null {
+  if (!input) return null;
+  try {
+    const parsed = JSON.parse(input) as Record<string, unknown>;
+    if (typeof parsed["path"] === "string") return parsed["path"];
+    if (typeof parsed["file_path"] === "string") return parsed["file_path"];
+  } catch {
+    // not JSON — no path
+  }
+  return null;
+}
 
 function renderToolInput(toolName: string, input: string): React.ReactNode {
   if (!input) return null;
@@ -40,12 +54,14 @@ function renderToolInput(toolName: string, input: string): React.ReactNode {
           ? parsed["file_path"]
           : null;
     const content = typeof parsed["content"] === "string" ? parsed["content"] : null;
+    // Highlight the written content by the file's type (undefined → plain).
+    const language = path ? getLanguageForPath(path) : undefined;
     return (
       <div>
         {path && (
           <div style={{ opacity: 0.75, marginBottom: content ? "4px" : 0 }}>→ {path}</div>
         )}
-        {content && <TruncatedText text={content} />}
+        {content && <TruncatedText text={content} language={language} />}
       </div>
     );
   }
@@ -55,7 +71,7 @@ function renderToolInput(toolName: string, input: string): React.ReactNode {
     const timeout = typeof parsed["timeout"] === "number" ? parsed["timeout"] : null;
     return (
       <div>
-        <TruncatedText text={code} />
+        <TruncatedText text={code} language="javascript" />
         {timeout !== null && (
           <div style={{ opacity: 0.6, marginTop: "4px" }}>timeout: {timeout}ms</div>
         )}
@@ -96,6 +112,11 @@ export function ToolCallBlock({
   const colour = STATUS_COLOUR[status];
   const contentId = "toolcall-body-" + toolName + "-" + status;
   const displayName = DISPLAY_NAME[toolName] ?? toolName;
+  // The `read` tool's output is raw file content — highlight it by the read
+  // path's file type (undefined → plain). Other tools' output is arbitrary
+  // text with no reliable language, so it stays plain.
+  const readPath = toolName === "read" ? filePathFromInput(input) : null;
+  const outputLanguage = readPath ? getLanguageForPath(readPath) : undefined;
 
   return (
     <div
@@ -150,7 +171,7 @@ export function ToolCallBlock({
               {renderResult !== undefined ? (
                 renderResult
               ) : output !== undefined ? (
-                <TruncatedText text={output} />
+                <TruncatedText text={output} language={outputLanguage} />
               ) : null}
             </div>
           )}

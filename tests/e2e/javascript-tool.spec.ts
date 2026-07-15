@@ -55,6 +55,13 @@ test.describe("javascript tool", () => {
     await expect(toolCall).toBeVisible({ timeout: 15_000 });
     await expect(toolCall).toContainText("input.toUpperCase()");
     await expect(toolCall).not.toContainText("code:");
+
+    // The code preview is syntax-highlighted via highlight.js: keyword tokens
+    // (const/await/return) render as hljs-* spans, not plain monospace text.
+    await expect(toolCall.locator(".tool-input code.hljs").first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(toolCall.locator(".tool-input .hljs-keyword").first()).toBeVisible();
     await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
 
     // SC1's falsifier: assert the file content on disk (via the test seam),
