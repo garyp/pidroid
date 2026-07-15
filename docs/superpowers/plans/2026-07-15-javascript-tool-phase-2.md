@@ -1,6 +1,10 @@
-# JavaScript Tool — Phase 2 Implementation Plan (Evaluation & Bash-Retirement Decision)
+# JavaScript Tool — Phase 2 Implementation Plan (Bash Retirement)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+> **SCOPE UPDATE (user directive, 2026-07-15).** The evaluation (Part A) is **skipped by decision** — the maintainer judged the Phase 1 JS tool a success ("worked well") and directed proceeding straight to retirement. **Part A is descoped**; this plan's active work is **Part B — bash/WASI retirement**, executed unconditionally (no gate). Two directives also amend the decision table below: **remove the COOP/COEP headers** (not "keep/defer"), and **remove the WASM fetch/build pipeline**. The `@file`/`!cmd`/`/bash` resolutions stand.
+>
+> **Upstream `@file` finding (informs Task B3).** Upstream Pi's TUI file-completion shells out to the native `fd` binary (`interactive-mode.js` `ensureTool("fd")` → `CombinedAutocompleteProvider(commands, cwd, fdPath)` in `@earendil-works/pi-tui`) — a subprocess, not direct fs calls. PiDroid stubs `pi-tui` entirely and has no native `fd`, so it mirrored that "run a file-finder subprocess" pattern with `sendBash("find …")`. The `find_files` RPC replacement (Task B3, **done** — commit `2924f06`) is strictly cleaner than both: a direct `fs_bridge` glob walk, no shell, no subprocess, matching how PiDroid's own find/grep/ls already work.
 
 **Goal:** Decide, on evidence, whether the `javascript` tool can replace `bash` — and if it can, retire the WASI/bash subsystem. Phase 2 is **evaluation-first**: ship a tool-profile switch, run a fixed task set on a real device under a `bash-only` profile and a `javascript-only` profile, judge on completion rate / tool-call count / failure modes, and record the outcome in the decision record. The ~12,000-LOC WASI deletion (**Part B**) is fully specified here but **gated** on the evaluation crossing an explicit bar — it is not executed until the gate in Task A6 passes.
 
@@ -14,7 +18,7 @@
 |---|---|---|
 | `@filename` composer autocomplete (today: `client.sendBash("find …")`) | Re-back with a new lightweight `find_files` Pi RPC command over the surviving worker-side glob/find walk | Preserves the feature with zero bash dependency; the walk is kept anyway (js-engine `fs.glob` uses it). See Task B3. |
 | `!cmd` / `!!cmd` composer prefixes + `/bash` slash command + `bash_exec` renderer + Diagnostics bash panel | Remove all | They exist solely to run bash; nothing to run once it's gone. Re-pointing `!` at JS would silently change `!`'s shell semantics. See Task B4. |
-| COOP/COEP + JSPI headers (`vite.config.ts`), `wasm-unsafe-eval` CSP | **Keep** COOP/COEP and CSP; only reword bash-specific comments | `wasm-unsafe-eval` is needed by QuickJS too; COOP/COEP touches SharedArrayBuffer/secure-context and is out of scope for a tool-retirement change. Deferred to a separate deliberate pass. See Task B7. |
+| COOP/COEP + JSPI headers (`vite.config.ts`), `wasm-unsafe-eval` CSP | **Remove** COOP/COEP (user directive); **keep** `wasm-unsafe-eval` CSP | JSPI was bash's only consumer (QuickJS uses the plain sync variant — no JSPI); with bash gone the COOP/COEP headers have no consumer. `wasm-unsafe-eval` stays — QuickJS needs it. Removal must be Android-verified (SharedArrayBuffer/secure-context surface). See Task B7. |
 | `docs/superpowers/plans/*` historical bash/WASI plans | **Leave untouched** (append-only log); edit only living docs (README, AGENTS.md, `docs/architecture/slash-commands.md`) | These are a historical record, not current documentation. See Task B8. |
 | WASM fetch/build pipeline + `@bjorn3/browser_wasi_shim` dep | Remove | QuickJS ships via npm; nothing else consumes the `/wasm/*` bundle or the shim. See Task B6. |
 
@@ -52,7 +56,9 @@ Phase 2 has **two** done-states. **A-done** (the evaluation ran and a decision i
 
 ---
 
-## Part A — Evaluation
+## Part A — Evaluation — **SKIPPED (user directive 2026-07-15)**
+
+> Not executed. The maintainer directed proceeding straight to retirement. The tasks below are retained for the record (and in case a retrospective A/B is ever wanted) but are **not** part of this plan's active work. SC-A1..A6 are void.
 
 ### Task A1 — Tool-profile switch (buildable + unit-testable now)
 
@@ -106,9 +112,11 @@ Apply this **pre-registered** rule to the SC-A4 aggregates (registering it *befo
 
 ---
 
-## Part B — Bash / WASI retirement (GATED on Task A6 = "retire")
+## Part B — Bash / WASI retirement (ACTIVE — no gate)
 
-> Do **not** start Part B until Task A6 records "retire". If it records "keep both", Part B is skipped and Phase 2 is complete at A-done. The inventory below is pre-computed (two full-repo sweeps) so that, if the gate passes, execution is mechanical.
+> The gate is void (Part A skipped by directive). Part B executes unconditionally. The inventory below is pre-computed (two full-repo sweeps) so execution is mechanical.
+>
+> **Execution model (subagent-driven).** The removal is one atomic change — TypeScript will not compile until *every* bash reference is gone, so tasks B1/B2/B4/B5 cannot be independently green. They are implemented as a single removal unit by an implementer subagent to a green `tsc`/`npm test`/`build`, then checked by an independent verifier subagent against the SC-B* grep gates. B3 is already done (commit `2924f06`). Android verification (SC-B8) is **blocked in the current environment** (no emulator) and must run in a device session.
 
 ### Task B1 — Delete WASI-only whole files
 
@@ -126,11 +134,12 @@ Apply this **pre-registered** rule to the SC-A4 aggregates (registering it *befo
 
 **Layers:** 1, 3. **Android mandatory** (worker-tauri-host/proxy + `src/agent/**`).
 
-### Task B3 — `@file` autocomplete → `find_files` RPC (feature preservation)
+### Task B3 — `@file` autocomplete → `find_files` RPC (feature preservation) — **DONE (commit `2924f06`)**
 
-- [ ] Add a `find_files` Pi RPC command: `{type:"find_files"; query:string; maxResults?:number}` → `{files:string[]}`, handled in `pi-rpc-server.ts` by the surviving glob/find walk (same walk `findOps`/`fs.glob` use), with the existing `safeQuery` sanitization moved server-side. Add `client.findFiles(query)` to `src/pi-rpc/client.ts`. Add types to `src/pi-rpc/types.ts` + a wire-shape test (per the repo's wire-shape bug-shape policy).
-- [ ] Repoint `src/ui/ChatView.tsx` `onAtFileSearch` from `client.sendBash("find …")` to `client.findFiles(query)`.
-- [ ] `tests/pi-rpc-find-files.test.ts` (wire shape + handler over a mocked walk); Playwright `@`-autocomplete assertion (SC-B3).
+- [x] Added a `find_files` Pi RPC command: `{type:"find_files"; query:string; maxResults?:number}` → `{files:string[]}`, handled in `pi-rpc-server.ts` by `walkFsTree` (the same walk `findOps`/`fs.glob` use), with the `safeQuery` sanitization moved server-side. Added `client.findFiles(query, maxResults?)` to `src/pi-rpc/client.ts`. Added the command to `src/pi-rpc/types.ts`.
+- [x] Repointed `src/ui/ChatView.tsx` `onAtFileSearch` from `client.sendBash("find …")` to `client.findFiles(query, 20)`.
+- [x] `tests/pi-rpc-find-files.test.ts` (wire round-trip through `PiRpcClient` + handler over a mocked `fs_readdir` tree: basename match, `maxResults`, sanitization, nested match) — 4 tests green.
+- [ ] Playwright `@`-autocomplete assertion (SC-B3) — pending, land in B8's E2E pass.
 
 **Layers:** 1, 2.
 
@@ -149,10 +158,11 @@ Apply this **pre-registered** rule to the SC-A4 aggregates (registering it *befo
 
 **Layers:** 1.
 
-### Task B6 — Remove the WASM fetch/build pipeline
+### Task B6 — Remove the WASM fetch/build pipeline + COOP/COEP headers
 
 - [ ] Delete `scripts/fetch-wasm-bundle.mjs`, `scripts/build-wasm-utils.sh`, `scripts/wasm/bundle.lock.json`, `scripts/wasm/README.md`, and any committed `public/wasm/*.wasm` bash modules. Remove `wasm:fetch`/`wasm:build-utils`/`wasm:prepare` from `package.json` and their invocations in `prebuild`/`preandroid:*`/`prebuild:apk`/`pretest:e2e`/`prerust:ci`/`pretest:android:build`. Remove `@bjorn3/browser_wasi_shim` from `dependencies`. Remove the `test:android:bash` script.
-- [ ] Confirm QuickJS's `.wasm` does **not** rely on `public/wasm/` or this pipeline (Phase 1 ships it via `@jitl/quickjs-wasmfile-release-sync/wasm?url` through Vite's asset pipeline — verify nothing regressed). Leave `vite.config.ts`'s generic `dist/wasm/`→Android copy as harmless dead code or trim it (low priority).
+- [ ] Confirm QuickJS's `.wasm` does **not** rely on `public/wasm/` or this pipeline (Phase 1 ships it via `@jitl/quickjs-wasmfile-release-sync/wasm?url` through Vite's asset pipeline — verify nothing regressed). Trim the now-dead `vite.config.ts` `dist/wasm/`→Android copy step.
+- [ ] **Remove the COOP/COEP headers (user directive).** JSPI was bash's only consumer; QuickJS uses the plain sync variant (grep of `src/agent/js-engine/` finds zero JSPI refs). Remove the `Cross-Origin-Opener-Policy`/`Cross-Origin-Embedder-Policy` `server.headers` (and their JSPI-justifying comments) from `vite.config.ts`. **Keep** the `wasm-unsafe-eval` CSP in `tauri.conf.json` — QuickJS needs it. This is a secure-context/SharedArrayBuffer-adjacent change and **must be Android-verified** (SC-B8) before it's called done — a red Android WebView here would be exactly the "green unit / red Android" trap.
 
 **Layers:** 1, 3 (Android build must still produce a working APK).
 
