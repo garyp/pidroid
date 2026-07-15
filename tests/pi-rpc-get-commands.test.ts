@@ -133,7 +133,7 @@ function makeResourceLoader(skills: ReturnType<typeof makeSkill>[], throwOnGetSk
 // ---------------------------------------------------------------------------
 
 describe("get_commands RPC handler", () => {
-  it("returns the three built-in commands when no resourceLoader is supplied", async () => {
+  it("returns the built-in commands when no resourceLoader is supplied", async () => {
     const { port1, port2 } = createInMemoryChannel();
     const session = makeFakeSession();
     const runtime = makeFakeRuntime(session);
@@ -142,7 +142,6 @@ describe("get_commands RPC handler", () => {
 
     const commands = await client.sendGetCommands();
     const names = commands.map((c) => c.name);
-    expect(names).toContain("/bash");
     expect(names).toContain("/help");
     expect(names).toContain("/clear");
     for (const cmd of commands) {

@@ -17,9 +17,4 @@ describe("LayerDispatchPolicy", () => {
     expect(p.allows("js:memfs")).toBe(true);
     expect(p.allows("js:opfs")).toBe(false);
   });
-
-  it("layer-3 v1 policy excludes js:opfs", () => {
-    const p = LayerDispatchPolicy.layer3V1();
-    expect(p.allows("js:opfs")).toBe(false);
-  });
 });

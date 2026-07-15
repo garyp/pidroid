@@ -208,10 +208,10 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
       const raw = await client.getMessages<unknown[]>();
       const incoming = messagesFromHistory(raw);
       // Use a functional setter so we can inspect current state atomically.
-      // Guard: if the incoming history is empty but the UI already has messages
-      // (e.g. a bash_exec result just arrived), keep the existing messages.
-      // This prevents a stale fetchHistory call (common in React StrictMode's
-      // double-invoke of effects) from wiping a bash result that was just added.
+      // Guard: if the incoming history is empty but the UI already has messages,
+      // keep the existing messages. This prevents a stale fetchHistory call
+      // (common in React StrictMode's double-invoke of effects) from wiping
+      // messages that were just added.
       // Session-switch hydration is safe because handleEvent(session_switched)
       // already called setMessages([]) synchronously before this resolves.
       setMessages((prev) => (incoming.length === 0 && prev.length > 0 ? prev : incoming));
@@ -345,41 +345,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
           }
           return;
 
-        case "run_bash": {
-          const bashId = `bash-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          try {
-            const result = await client.sendBash(action.command);
-            const outputParts: string[] = [];
-            if (result.stdout) outputParts.push(result.stdout);
-            if (result.stderr) outputParts.push(result.stderr);
-            const output = outputParts.join("\n") || "(no output)";
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: bashId,
-                kind: "bash_exec" as const,
-                command: action.command,
-                output,
-                exitCode: result.exitCode ?? undefined,
-                streaming: false,
-              },
-            ]);
-          } catch (err) {
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: bashId,
-                kind: "bash_exec" as const,
-                command: action.command,
-                output: `/bash error: ${String(err)}`,
-                exitCode: -1,
-                streaming: false,
-              },
-            ]);
-          }
-          return;
-        }
-
         case "run_skill": {
           try {
             const skillContent = await client.getSkillContent(action.skillName);
@@ -468,73 +433,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     [client, slashCommandInfos, appendAssistantMessage],
   );
 
-  /**
-   * Handle `!cmd` (visible bash) and `!!cmd` (hidden bash) from the Editor.
-   *
-   * Visible bash (!cmd): push a bash_exec ChatEntry and fill in output on
-   * completion — same display path as /bash slash-command.
-   *
-   * Hidden bash (!!cmd): silently run the bash command without pushing any
-   * entry to the chat. The agent's LLM context is unaffected either way because
-   * bash_exec entries are UI-only (not sent as conversation history).
-   * Console.log provides debug visibility for hidden runs.
-   * TODO: A future task may want to show hidden bash with a distinct visual
-   * style (e.g. collapsed/dimmed entry) rather than suppressing it entirely.
-   */
-  const onBashSend = useCallback(
-    async (command: string, hidden: boolean) => {
-      if (hidden) {
-        // Option (a): silent execution — don't push any entry.
-        console.log("[pidroid] !!cmd (hidden bash):", command);
-        try {
-          const result = await client.sendBash(command);
-          console.log("[pidroid] !!cmd result:", result);
-        } catch (err) {
-          console.error("[pidroid] !!cmd error:", err);
-        }
-        return;
-      }
-
-      // Visible bash — push a streaming entry, then update on completion.
-      const bashId = `bash-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: bashId,
-          kind: "bash_exec" as const,
-          command,
-          output: "",
-          streaming: true,
-        },
-      ]);
-      try {
-        const result = await client.sendBash(command);
-        const outputParts: string[] = [];
-        if (result.stdout) outputParts.push(result.stdout);
-        if (result.stderr) outputParts.push(result.stderr);
-        const output = outputParts.join("\n") || "(no output)";
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id === bashId && m.kind === "bash_exec") {
-              return { ...m, output, exitCode: result.exitCode ?? undefined, streaming: false };
-            }
-            return m;
-          }),
-        );
-      } catch (err) {
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id === bashId && m.kind === "bash_exec") {
-              return { ...m, output: `!cmd error: ${String(err)}`, exitCode: -1, streaming: false };
-            }
-            return m;
-          }),
-        );
-      }
-    },
-    [client],
-  );
-
   // ── Image paste ─────────────────────────────────────────────────────────────
 
   /** Holds the last data URL pasted by the user; consumed and cleared on send. */
@@ -552,13 +450,11 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   const onAtFileSearch = useCallback((query: string) => {
     if (atFileDebounce.current) clearTimeout(atFileDebounce.current);
     atFileDebounce.current = setTimeout(async () => {
-      // Strip any character that's not safe for a find -name glob argument to
-      // prevent glob injection or shell metacharacter issues in the bash WASM env.
-      const safeQuery = query.replace(/[^a-zA-Z0-9._/-]/g, "");
+      // Backed by the find_files RPC (fs_bridge glob walk) — the handler
+      // sanitizes the query and matches basenames. No shell/subprocess.
       try {
-        const result = await client.sendBash(`find . -name "*${safeQuery}*" -maxdepth 5`);
-        const lines = result.stdout.split("\n").filter(Boolean).slice(0, 20);
-        setAtFileResults(lines);
+        const { files } = await client.findFiles(query, 20);
+        setAtFileResults(files);
       } catch {
         setAtFileResults([]);
       }
@@ -642,7 +538,6 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
 
       <Editor
         onSend={onSend}
-        onBashSend={onBashSend}
         disabled={isStreaming}
         slashCommands={slashCommands}
         thinkingLevel={thinkingLevel}

@@ -20,9 +20,8 @@ import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
+import { walkFsTree } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
-import type { ToolPool } from "./tool-pool";
-import type { BashToolEnv } from "./bash-tool-env";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
@@ -91,10 +90,6 @@ export interface PiRpcServerOptions {
   /** Async hook called before SessionManager creates a new session file.
    *  Used to pre-prime OPFS sync handles for the about-to-be-written path. */
   primeOpfsFile?: (parts: string[]) => Promise<void>;
-  /** ToolPool instance for servicing `bash` and `abort_bash` commands. */
-  toolPool?: ToolPool;
-  /** BashToolEnv for module lookup when servicing `bash` commands. */
-  bashToolEnv?: BashToolEnv;
   /** ResourceLoader for enumerating skills and extension commands in `get_commands`. */
   resourceLoader?: ResourceLoader;
   /**
@@ -189,9 +184,6 @@ export function createPiRpcServer(
   const { port, runtime, cwd = runtime.cwd } = options;
 
   const pendingUI = new Map<string, PendingUIRequest>();
-  // Map from bash command.id → { runId, pool } so abort_bash can cancel an
-  // in-flight bash execution via ToolPool.abort().
-  const pendingBashAborts = new Map<string, { runId: string; pool: ToolPool }>();
   // Cache for get_skill_content: skill name → parsed SkillContentResult.
   // Invalidated on session_switched events (different sessions may have different
   // resource loaders / skill files installed).
@@ -1096,97 +1088,33 @@ export function createPiRpcServer(
         return ackResult(result);
       }
 
-      // ── Phase 3b: Bash tool via WASM ToolPool ─────────────────────────────
-      case "bash": {
-        if (!options.toolPool || !options.bashToolEnv) {
-          sendResponse(port, {
-            type: "response",
-            id: command.id,
-            success: false,
-            error: "bash: toolPool and bashToolEnv must be configured on RPC server",
-          });
-          return;
-        }
-        if (options.bashToolEnv.degraded) {
-          sendResponse(port, {
-            type: "response",
-            id: command.id,
-            success: false,
-            error: "bash unavailable: JSPI not supported in this WebView (Chromium 137+ required)",
-          });
-          return;
-        }
-        // Lazily compile WASM modules on first bash use (idempotent).
-        await options.bashToolEnv.ensureInitialized();
-        const washModule = options.bashToolEnv.getModule("wash.wasm");
-        if (!washModule) {
-          sendResponse(port, {
-            type: "response",
-            id: command.id,
-            success: false,
-            error: "bash unavailable: wash.wasm not bundled (see scripts/wasm/README.md)",
-          });
-          return;
-        }
-
-        // Default PATH so wash can locate coreutils binaries; caller env overrides.
-        const envRecord: Record<string, string> = {
-          PATH: "/usr/bin:/bin:/usr/local/bin",
-        };
-        if (command.env) {
-          for (const [k, v] of Object.entries(command.env)) {
-            if (v !== undefined) envRecord[k] = v;
-          }
-        }
-
-        // Collect available child modules for subprocess spawning (T5).
-        const childModules: Record<string, WebAssembly.Module> = {};
-        for (const name of ["coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"]) {
-          const mod = options.bashToolEnv.getModule(name);
-          if (mod !== undefined) childModules[name] = mod;
-        }
-
-        const { runId, result: runResult } = await options.toolPool.run({
-          module: washModule,
-          args: ["wash", "-c", command.command],
-          env: envRecord,
-          stdin: command.stdin ? new TextEncoder().encode(command.stdin) : new Uint8Array(),
-          cwd: command.cwd ?? "/",
-          preopens: { "/tmp": "memfs", "/": "tauri" },
-          childModules,
-        });
-
-        // Stash the runId so abort_bash can cancel by command id.
-        const pendingAbortRunId = runId;
-        pendingBashAborts.set(command.id, { runId: pendingAbortRunId, pool: options.toolPool });
-
-        let final: Awaited<typeof runResult>;
+      // File-name search for the composer's `@filename` autocomplete. Walks the
+      // sandbox via fs_bridge (same walk find/grep/ls use) and matches the query
+      // against basenames — no shell, no subprocess. Replaces the old
+      // `find . -name "*q*"`-over-bash implementation.
+      case "find_files": {
+        // Sanitize to a safe glob fragment: strip anything that isn't a normal
+        // path char so the query can't inject minimatch metacharacters ([]{}*?).
+        const safeQuery = command.query.replace(/[^a-zA-Z0-9._/-]/g, "");
+        const limit = command.maxResults ?? 20;
+        if (safeQuery.length === 0) return ackResult({ files: [] });
         try {
-          final = await runResult;
-        } finally {
-          pendingBashAborts.delete(command.id);
+          const matches = await walkFsTree(invoke, {
+            cwd,
+            pattern: `*${safeQuery}*`,
+            limit,
+          });
+          // Return paths relative to the sandbox root (strip the leading "/")
+          // for a clean insertion into the composer, e.g. "src/app.ts".
+          return ackResult({ files: matches.map((p) => p.replace(/^\//, "")) });
+        } catch {
+          return ackResult({ files: [] });
         }
-
-        const dec = new TextDecoder();
-        return ackResult({
-          runId: command.id,
-          stdout: dec.decode(final.stdout),
-          stderr: dec.decode(final.stderr),
-          exitCode: final.exitCode,
-        });
-      }
-
-      case "abort_bash": {
-        // command.runId is the original bash command's id (as returned in ackResult).
-        const pending = pendingBashAborts.get(command.runId);
-        if (pending) pending.pool.abort(pending.runId);
-        return ack();
       }
 
       case "get_commands": {
         // Built-in commands provided directly by this application.
         const builtins: SlashCommandInfo[] = [
-          { name: "/bash", description: "Run a bash command", source: "builtin" },
           { name: "/help", description: "Show available commands", source: "builtin" },
           { name: "/clear", description: "Clear the chat history", source: "builtin" },
         ];

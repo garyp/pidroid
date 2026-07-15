@@ -22,8 +22,6 @@ jobs:
       - name: Install npm deps
         run: npm ci
 
-      - uses: ./.github/actions/fetch-wasm
-
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 

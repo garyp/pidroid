@@ -4,7 +4,6 @@ import { UserMessage } from "./renderers/UserMessage";
 import { AssistantMessage } from "./renderers/AssistantMessage";
 import { ThinkingBlock } from "./renderers/ThinkingBlock";
 import { ToolCallBlock } from "./renderers/ToolCallBlock";
-import { BashExecutionBlock } from "./renderers/BashExecutionBlock";
 import { DiffBlock } from "./renderers/DiffBlock";
 import { CompactionSummaryCard, BranchSummaryCard } from "./renderers/SummaryCards";
 import { SkillInvocationMessage } from "./renderers/SkillInvocationMessage";
@@ -12,7 +11,7 @@ import { CustomMessage } from "./renderers/CustomMessage";
 import { InlineImage } from "./renderers/InlineImage";
 
 // ---------------------------------------------------------------------------
-// ChatEntry discriminated union — all 11 entry kinds from design spec §5.1
+// ChatEntry discriminated union — entry kinds from design spec §5.1
 // ---------------------------------------------------------------------------
 
 export type ChatEntry =
@@ -20,7 +19,6 @@ export type ChatEntry =
   | { id: string; kind: "assistant"; text: string; complete: boolean; isError?: boolean }
   | { id: string; kind: "thinking"; text: string; complete: boolean; level: number; collapsed: boolean }
   | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string; stdout?: string; stderr?: string; returnValue?: string; streaming?: boolean }
-  | { id: string; kind: "bash_exec"; command: string; output: string; exitCode?: number; streaming: boolean }
   | { id: string; kind: "diff"; before: string; after: string; path?: string }
   | { id: string; kind: "compaction_summary"; summary: string; tokensBefore: number }
   | { id: string; kind: "branch_summary"; branchName: string; summary: string }
@@ -111,15 +109,6 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
           stdout={entry.stdout}
           stderr={entry.stderr}
           returnValue={entry.returnValue}
-          streaming={entry.streaming}
-        />
-      );
-    case "bash_exec":
-      return (
-        <BashExecutionBlock
-          command={entry.command}
-          output={entry.output}
-          exitCode={entry.exitCode}
           streaming={entry.streaming}
         />
       );

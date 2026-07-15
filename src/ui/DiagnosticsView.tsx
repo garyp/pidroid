@@ -198,8 +198,8 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
   // These results reflect OPFS availability in the *main* WebView, not the
   // agent's actual storage — a "pass" here does NOT guarantee the agent's
   // OPFS is healthy. The worker's OPFS is exercised by the agent's own
-  // boot path (BashToolEnv, SessionManager) and validated via the Android
-  // test suite, not here.
+  // boot path (SessionManager) and validated via the Android test suite,
+  // not here.
 
   // Probe 11: OPFS API exists (main WebView)
   results.push({
@@ -282,12 +282,6 @@ interface ExtensionErrorEntry {
   time: number;
 }
 
-interface BashCapabilitiesState {
-  degraded: boolean;
-  loaded: string[];
-  failed: Array<{ name: string; reason: string }>;
-}
-
 interface DiagnosticsViewProps {
   client?: PiRpcClient;
 }
@@ -297,7 +291,6 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>([]);
   const [expandedErrors, setExpandedErrors] = useState<Set<number>>(new Set());
-  const [bashCaps, setBashCaps] = useState<BashCapabilitiesState | null>(null);
 
   useEffect(() => {
     runDiagnostics()
@@ -313,13 +306,6 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
     if (!client) return;
     return client.onExtensionError((source, message) => {
       setExtensionErrors((prev) => [...prev, { source, message, time: Date.now() }]);
-    });
-  }, [client]);
-
-  useEffect(() => {
-    if (!client) return;
-    return client.onBashCapabilities((caps) => {
-      setBashCaps(caps);
     });
   }, [client]);
 
@@ -340,36 +326,6 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
 
   return (
     <div className="diagnostics">
-      {bashCaps !== null && (
-        <section className="diag-section">
-          <h2>Bash Capabilities</h2>
-          <div className="diag-list">
-            <div className={`diag-row diag-${bashCaps.degraded ? "fail" : "pass"}`}>
-              <div className="diag-name">JSPI / bash engine</div>
-              <div className="diag-status">{bashCaps.degraded ? "DEGRADED" : "OK"}</div>
-              <div className="diag-detail">
-                {bashCaps.degraded
-                  ? "JSPI unavailable — bash tool disabled"
-                  : `${bashCaps.loaded.length} module(s) loaded`}
-              </div>
-            </div>
-            {bashCaps.loaded.map((name) => (
-              <div key={name} className="diag-row diag-pass">
-                <div className="diag-name">{name}</div>
-                <div className="diag-status">OK</div>
-                <div className="diag-detail">loaded</div>
-              </div>
-            ))}
-            {bashCaps.failed.map(({ name, reason }) => (
-              <div key={name} className="diag-row diag-fail">
-                <div className="diag-name">{name}</div>
-                <div className="diag-status">FAIL</div>
-                <div className="diag-detail">{reason}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
       {extensionErrors.length > 0 && (
         <section className="diag-section diag-section-errors">
           <h2>Resource Loading</h2>

@@ -30,7 +30,6 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npx vitest -t "<pattern>"` — single test by name
 - `npm run test:e2e` — Playwright (real React + mocked Tauri IPC). In the Claude Code remote sandbox, Playwright's own `playwright install` is blocked and the pre-installed Chromium (`/opt/pw-browsers/chromium`, an older build) doesn't match the pinned `@playwright/test`, so runs fail with `Executable doesn't exist … chrome-headless-shell`. Point the config at the pre-installed binary via `PIDROID_PW_CHROMIUM_PATH=/opt/pw-browsers/chromium-1194/chrome-linux/chrome npm run test:e2e` (adjust the `chromium-<n>` dir to whatever is under `/opt/pw-browsers/`). The var is read by `playwright.config.ts`; leave it unset in CI/normal dev.
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
-- `npm run test:android:bash` — fast subset (~90 s); just the bash spec
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
 - `npm run android:dev` / `android:build` — Android. `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset. Pre-scripts fetch WASM and rsync `src-tauri/android/` → `src-tauri/gen/android/`.
@@ -55,7 +54,7 @@ Both Playwright and the Android vitest global setup set these flags. Production 
 
 **`llm_set_active_provider` runs on the main thread.** Workers have no Tauri IPC for one-shot setup; the main `App` component invokes it after boot. The worker mirrors it via `setLlmActiveProvider("anthropic")` for OAuth bearer-token lookup only.
 
-**Android WebView nested workers fail.** WebView 148 rejects any worker spawned from inside a worker. Tool workers are spawned from the main thread via the `__tauri` proxy and the port is transferred into the agent worker. See `src/agent/tool-pool.ts` + `src/lib/worker-tauri-host.ts`.
+**Android WebView nested workers fail.** WebView 148 rejects any worker spawned from inside a worker. The JavaScript tool's engine worker is spawned from the main thread via the `__tauri` proxy (`spawn_js_engine_worker`) and the port is transferred into the agent worker. See `spawnJsEngineWorker` in `src/agent/worker-tauri-proxy.ts` + `src/lib/worker-tauri-host.ts`.
 
 **OPFS sync-handle priming.** `src/stubs/node-fs.ts` is OPFS-backed. Sync writes only work if a sync handle for the path is in the pool. Contract: `await initOPFSStub()` once at worker boot, then `await primeSyncHandle(pathParts)` **before** SessionManager creates a new file. Forgetting this throws "OPFS handle not primed."
 
@@ -69,16 +68,15 @@ Both Playwright and the Android vitest global setup set these flags. Production 
 
 ## Android verification is mandatory for worker-side changes
 
-If you modify any of these, you MUST run `npm run test:android:bash` (or full `npm run test:android` if you also touched non-bash Android specs) before reporting DONE:
+If you modify any of these, you MUST run `npm run test:android` (or a targeted subset such as `tests/android/javascript.spec.ts`) before reporting DONE:
 
-- `src/agent/**` (agent worker, tool pool, WASI shim, bash tool env, fs syscall impls)
-- `src/tool-worker/**`
+- `src/agent/**` (agent worker, JS engine manager/worker, fs syscall impls)
 - `src-tauri/src/**` (Rust commands, asset serving, fs_bridge)
 - `src/lib/worker-tauri-host.ts` / `src/agent/worker-tauri-proxy.ts`
 
-Unit tests are NOT sufficient — JSPI, WASM instantiation, MessagePort transfers, and the real Tauri-IPC plumbing only fully exercise on a real Android WebView. A green unit suite paired with a red Android suite has happened multiple times in this project.
+Unit tests are NOT sufficient — WASM instantiation, MessagePort transfers, and the real Tauri-IPC plumbing only fully exercise on a real Android WebView. A green unit suite paired with a red Android suite has happened multiple times in this project.
 
-**Time budget:** `test:android:bash` ~90 s (incremental APK build + install + bash spec only). `test:android` ~5 min (full suite). Both fit in any agent budget.
+**Time budget:** a targeted subset (e.g. `tests/android/javascript.spec.ts`, incremental APK build + install + one spec) runs fast; `test:android` ~5 min (full suite). Both fit in any agent budget.
 
 **Emulator missing?** `$HOME/Android/Sdk/platform-tools/adb devices` to check; if empty, start one via `emulator -list-avds` + `emulator -avd <name> -no-snapshot-load &` + `adb wait-for-device`. If you genuinely can't, REPORT BLOCKED — do not silently skip verification.
 
@@ -90,7 +88,7 @@ Three-layer policy in [`docs/dev/test-infrastructure.md`](docs/dev/test-infrastr
 
 1. **Unit tests (vitest, Node env)** — required for every new function/module with non-trivial behavior.
 2. **Playwright E2E** — required for any user-visible UI feature.
-3. **Android emulator** — required for any feature that depends on platform-specific behavior (CSP, JSPI, WASI, MessagePort, real Tauri IPC, Android fs semantics).
+3. **Android emulator** — required for any feature that depends on platform-specific behavior (CSP, WASM instantiation, MessagePort, real Tauri IPC, Android fs semantics).
 4. **Journey tests** (`tests/e2e/*-journey.spec.ts`) — required when a task involves navigating between two or more tabs, a setting in one tab affecting another tab's behaviour, or state that must survive a component unmount/remount. Write the journey spec before implementing the feature; it is the acceptance criterion. See `docs/dev/test-infrastructure.md` § "Journey Tests".
 
 When in doubt about #3: if a bug like "extension load works in unit tests but fails on Android because CSP blocks indirect eval" would slip past, you needed an Android test.

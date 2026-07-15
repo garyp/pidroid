@@ -153,38 +153,3 @@ describe("PiRpcClient — extension_error subscription", () => {
     expect(received).toEqual([{ source: "/seam/ext.js", message: "injected" }]);
   });
 });
-
-describe("PiRpcClient — bash_capabilities subscription", () => {
-  it("onBashCapabilities fires when a bash_capabilities event arrives", () => {
-    const { port, deliver } = makeFakePort();
-    const client = new PiRpcClient(port);
-    const received: Array<{ degraded: boolean; loaded: string[]; failed: Array<{ name: string; reason: string }> }> = [];
-    const unsub = client.onBashCapabilities((caps) => {
-      received.push(caps);
-    });
-    deliver({
-      type: "bash_capabilities",
-      degraded: false,
-      loaded: ["wash.wasm"],
-      failed: [{ name: "findutils.wasm", reason: "not bundled" }],
-    } as any);
-    expect(received).toEqual([{
-      degraded: false,
-      loaded: ["wash.wasm"],
-      failed: [{ name: "findutils.wasm", reason: "not bundled" }],
-    }]);
-    unsub();
-    deliver({ type: "bash_capabilities", degraded: true, loaded: [], failed: [] } as any);
-    expect(received).toHaveLength(1);
-  });
-
-  it("onBashCapabilities does not fire for other event types", () => {
-    const { port, deliver } = makeFakePort();
-    const client = new PiRpcClient(port);
-    const received: unknown[] = [];
-    client.onBashCapabilities((caps) => received.push(caps));
-    deliver({ type: "credential_persist_failed", message: "nope" } as any);
-    deliver({ type: "agent_start" });
-    expect(received).toHaveLength(0);
-  });
-});

@@ -3,7 +3,7 @@
 
 /**
  * Page-script expression that is true once App.tsx has finished wiring the
- * worker-routed test-seam helpers (sendPrompt, sendBash, sendSetModel,
+ * worker-routed test-seam helpers (sendPrompt, sendSetModel,
  * writeOPFS, getCommands, ...).
  *
  * Do NOT gate on `typeof window.__pidroidTest.<method> === 'function'`:
@@ -17,48 +17,6 @@
  */
 export const SEAM_WIRED_EXPR =
   "typeof window.__pidroidTest?.serviceMode === 'boolean'";
-
-/**
- * Run a bash command via Pi RPC through window.__pidroidTest.sendBash and
- * return JSON-serialised result: { stdout, stderr, exitCode, runId }.
- *
- * The test seam pre-installs sendBash as a stub that REJECTS with
- * "called before PiRpcClient was ready" until App.tsx swaps in the real
- * worker-routed implementation, so a `typeof === 'function'` poll passes
- * immediately and does not actually wait (nightly run #62 failed exactly
- * this way). Instead, call sendBash and retry on that specific rejection
- * until the real implementation is wired. Works in both in-process and
- * service-transport modes (unlike polling isWorkerReady, which only the
- * in-process path sets).
- *
- * Accepts a JSON-serialised { command, cwd? } object injected as the first
- * argument via template interpolation at the call site.
- */
-export function makeSendBashScript(command: string, cwd?: string): string {
-  const optsJson = JSON.stringify({ cwd });
-  return `
-(async () => {
-  const deadline = Date.now() + 15000;
-  const opts = ${optsJson};
-  let lastErr;
-  while (Date.now() < deadline) {
-    if (typeof window.__pidroidTest?.sendBash !== 'function') {
-      await new Promise(r => setTimeout(r, 100));
-      continue;
-    }
-    try {
-      const result = await window.__pidroidTest.sendBash(${JSON.stringify(command)}, opts.cwd ? { cwd: opts.cwd } : undefined);
-      return JSON.stringify(result);
-    } catch (err) {
-      if (!String(err).includes('before PiRpcClient was ready')) throw err;
-      lastErr = err;
-      await new Promise(r => setTimeout(r, 200));
-    }
-  }
-  throw new Error('sendBash still stubbed after 15s: ' + String(lastErr));
-})()
-`.trim();
-}
 
 /**
  * In-process WASM re-compile probe. Compiles the same module URL N times in a

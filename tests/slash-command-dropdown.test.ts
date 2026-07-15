@@ -12,9 +12,9 @@ import type { SlashCommand } from "../src/ui/SlashCommandDropdown";
 // ---------------------------------------------------------------------------
 
 const COMMANDS: SlashCommand[] = [
-  { name: "/bash", description: "Run a bash command" },
   { name: "/help", description: "Show available commands" },
   { name: "/clear", description: "Clear the chat history" },
+  { name: "/share", description: "Share the current session" },
 ];
 
 /** Derive the slash filter from an editor value. */
@@ -50,8 +50,8 @@ function moveHighlight(
 describe("deriveSlashFilter", () => {
   it("returns the value when it starts with /", () => {
     expect(deriveSlashFilter("/")).toBe("/");
-    expect(deriveSlashFilter("/b")).toBe("/b");
-    expect(deriveSlashFilter("/bash")).toBe("/bash");
+    expect(deriveSlashFilter("/h")).toBe("/h");
+    expect(deriveSlashFilter("/help")).toBe("/help");
   });
 
   it("returns empty when value does not start with /", () => {
@@ -60,8 +60,8 @@ describe("deriveSlashFilter", () => {
   });
 
   it("returns empty when value starts with / but contains whitespace (args mode)", () => {
-    expect(deriveSlashFilter("/bash ")).toBe("");
-    expect(deriveSlashFilter("/bash arg")).toBe("");
+    expect(deriveSlashFilter("/help ")).toBe("");
+    expect(deriveSlashFilter("/help arg")).toBe("");
   });
 });
 
@@ -75,13 +75,13 @@ describe("filterCommands", () => {
   });
 
   it("filters to matching prefix", () => {
-    expect(filterCommands(COMMANDS, "/b")).toEqual([COMMANDS[0]]);
-    expect(filterCommands(COMMANDS, "/h")).toEqual([COMMANDS[1]]);
-    expect(filterCommands(COMMANDS, "/c")).toEqual([COMMANDS[2]]);
+    expect(filterCommands(COMMANDS, "/h")).toEqual([COMMANDS[0]]);
+    expect(filterCommands(COMMANDS, "/c")).toEqual([COMMANDS[1]]);
+    expect(filterCommands(COMMANDS, "/s")).toEqual([COMMANDS[2]]);
   });
 
   it("returns exact match", () => {
-    expect(filterCommands(COMMANDS, "/bash")).toEqual([COMMANDS[0]]);
+    expect(filterCommands(COMMANDS, "/help")).toEqual([COMMANDS[0]]);
   });
 
   it("returns empty for no matches", () => {
@@ -129,9 +129,9 @@ describe("moveHighlight", () => {
 
 describe("selection value", () => {
   it("appends a space after the selected command name", () => {
-    const selected = "/bash";
+    const selected = "/help";
     const newValue = selected + " ";
-    expect(newValue).toBe("/bash ");
+    expect(newValue).toBe("/help ");
     // After the space the filter would be empty → dropdown hidden.
     expect(deriveSlashFilter(newValue)).toBe("");
   });
@@ -143,8 +143,8 @@ describe("selection value", () => {
 
 describe("SlashCommand optional description", () => {
   it("accepts a command with description present", () => {
-    const cmd: SlashCommand = { name: "/bash", description: "Run a bash command" };
-    expect(cmd.description).toBe("Run a bash command");
+    const cmd: SlashCommand = { name: "/help", description: "Show available commands" };
+    expect(cmd.description).toBe("Show available commands");
   });
 
   it("accepts a command without description (optional field)", () => {

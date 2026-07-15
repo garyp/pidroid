@@ -120,11 +120,10 @@ export type PiRpcCommand =
   // `activeProviderId` in llm-fetch.ts so OAuth token injection is used for
   // all subsequent inference calls without requiring a manual Settings change.
   | { id: string; type: "set_active_provider"; providerId: string }
-  // Phase 3b: Bash tool via WASM ToolPool
-  // Run a bash command through the ToolPool; resolves with stdout/stderr/exitCode.
-  | { id: string; type: "bash"; command: string; cwd?: string; env?: Record<string, string>; stdin?: string }
-  // Abort an in-flight bash run identified by runId (returned in the ack).
-  | { id: string; type: "abort_bash"; runId: string }
+  // File-name search for the composer's `@filename` autocomplete. Backed by the
+  // fs_bridge glob walk (the same walk find/grep/ls use) — no shell/subprocess.
+  // `query` is a bare filename fragment; the handler matches it against basenames.
+  | { id: string; type: "find_files"; query: string; maxResults?: number }
   // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
@@ -330,17 +329,6 @@ export type PiRpcEvent =
       content: string | unknown[];
       display: boolean;
       details: unknown;
-    }
-  // Emitted twice: once at worker boot (degraded flag only; loaded/failed are
-  // empty because WASM modules are compiled lazily), and again after the first
-  // bash command triggers ensureInitialized(), carrying the full per-binary
-  // load results. Surfaces degraded shell hints without requiring the user to
-  // try a command first.
-  | {
-      type: "bash_capabilities";
-      degraded: boolean;
-      loaded: string[];
-      failed: Array<{ name: string; reason: string }>;
     }
   // Emitted near the end of worker init() with a phase-by-phase breakdown of
   // how long each boot step took. All times are milliseconds.

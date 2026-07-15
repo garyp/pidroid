@@ -1,7 +1,7 @@
 /**
  * Phase 5 / T4: E2E tests for slash command execution.
  *
- * Covers /help, /clear, /bash, unknown command error handling, and Gap 4
+ * Covers /help, /clear, unknown command error handling, and Gap 4
  * (/skill:<name> with args expands the template and submits to the agent).
  *
  * Work-area note (arch-review-fixes branch): The /clear test asserts new-session
@@ -32,7 +32,6 @@ test.describe("slash command execution", () => {
     const assistantMessages = page.locator(".msg-assistant");
     await expect(assistantMessages.last()).toBeVisible({ timeout: 5_000 });
     const text = await assistantMessages.last().textContent();
-    expect(text).toContain("/bash");
     expect(text).toContain("/help");
     expect(text).toContain("/clear");
 
@@ -72,32 +71,6 @@ test.describe("slash command execution", () => {
     // covered by the unit-level router test.)
   });
 
-  test("/bash echo outputs result as assistant message", async ({ page }) => {
-    await page.goto("/");
-    await waitForWorkerBoot(page);
-
-    const textarea = page.getByPlaceholder(/Type a message/);
-    await textarea.fill("/bash echo hello-from-bash");
-    await page.getByRole("button", { name: "Send" }).click();
-
-    // The bash result should appear as a bash execution block (msg-bash).
-    // The mock bash environment may not have echo, so we accept either a result
-    // or the bash-unavailable error message — both mean dispatch worked.
-    const bashBlocks = page.locator(".msg-bash");
-    await expect(bashBlocks.last()).toBeVisible({ timeout: 10_000 });
-    const text = await bashBlocks.last().textContent();
-    // Accept either successful output or the bash-unavailable error.
-    expect(
-      text?.includes("hello-from-bash") ||
-      text?.includes("bash unavailable") ||
-      text?.includes("exit") ||
-      text?.includes("/bash error"),
-    ).toBe(true);
-
-    // Streaming cursor should be gone after bash completes.
-    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 10_000 });
-  });
-
   test("unknown slash command shows error message", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
@@ -127,22 +100,6 @@ test.describe("slash command execution", () => {
     await expect(page.getByText(/Hello! You said: ping from slash test/)).toBeVisible({
       timeout: 10_000,
     });
-  });
-
-  test("/bash with no args shows usage error", async ({ page }) => {
-    await page.goto("/");
-    await waitForWorkerBoot(page);
-
-    const textarea = page.getByPlaceholder(/Type a message/);
-    await textarea.fill("/bash");
-    await page.getByRole("button", { name: "Send" }).click();
-
-    const assistantMessages = page.locator(".msg-assistant");
-    await expect(assistantMessages.last()).toBeVisible({ timeout: 5_000 });
-    const text = await assistantMessages.last().textContent();
-    expect(text).toContain("Usage: /bash");
-
-    await expect(page.locator(".streaming-cursor")).toHaveCount(0, { timeout: 5_000 });
   });
 });
 

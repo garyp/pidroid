@@ -7,8 +7,10 @@
  *   - "Allow for session": add domain to allowlist; skip prompts for remainder of session
  *   - "Deny": return error result
  *
- * Executes via pi.exec("curl", ["-s", "-L", "--max-time", "15", url]) which
- * routes through ExecutionEnvAdapter's bash path (CSP-safe; all network via Rust).
+ * Executes via pi.exec("curl", ["-s", "-L", "--max-time", "15", url]).
+ * (Note: with the bash/WASI subsystem retired, pi.exec no longer has a shell
+ * backend behind it — the underlying execution path is out of scope here and
+ * tracked separately.)
  *
  * Security:
  *   - URL scheme validated (https/http only); non-http schemes rejected before exec

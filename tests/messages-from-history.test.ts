@@ -128,12 +128,12 @@ describe("messagesFromHistory", () => {
     const entries = messagesFromHistory([
       {
         role: "assistant",
-        content: [{ type: "toolCall", id: "toolu_2", name: "bash", arguments: { command: "ls" } }],
+        content: [{ type: "toolCall", id: "toolu_2", name: "read", arguments: { path: "README.md" } }],
       },
       {
         role: "toolResult",
         toolCallId: "toolu_2",
-        toolName: "bash",
+        toolName: "read",
         content: [{ type: "text", text: "file.txt\ndir/" }],
         isError: false,
       },
@@ -145,12 +145,12 @@ describe("messagesFromHistory", () => {
     const entries = messagesFromHistory([
       {
         role: "assistant",
-        content: [{ type: "toolCall", id: "toolu_3", name: "bash", arguments: {} }],
+        content: [{ type: "toolCall", id: "toolu_3", name: "read", arguments: {} }],
       },
       {
         role: "toolResult",
         toolCallId: "toolu_3",
-        toolName: "bash",
+        toolName: "read",
         content: [{ type: "text", text: "command not found" }],
         isError: true,
       },
@@ -241,13 +241,13 @@ describe("messagesFromHistory", () => {
         content: [
           { type: "thinking", thinking: "I'll run ls." },
           { type: "text", text: "Let me check." },
-          { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } },
+          { type: "toolCall", id: "tc1", name: "read", arguments: { path: "README.md" } },
         ],
       },
       {
         role: "toolResult",
         toolCallId: "tc1",
-        toolName: "bash",
+        toolName: "read",
         content: [{ type: "text", text: "README.md\nsrc/" }],
         isError: false,
       },
@@ -269,7 +269,7 @@ describe("messagesFromHistory", () => {
     expect(entries[0]).toMatchObject({ kind: "user" });
     expect(entries[1]).toMatchObject({ kind: "thinking" });
     expect(entries[2]).toMatchObject({ kind: "assistant", text: "Let me check." });
-    expect(entries[3]).toMatchObject({ kind: "tool_call", toolName: "bash", status: "ok", output: "README.md\nsrc/" });
+    expect(entries[3]).toMatchObject({ kind: "tool_call", toolName: "read", status: "ok", output: "README.md\nsrc/" });
     expect(entries[4]).toMatchObject({ kind: "assistant", text: "Found 2 items." });
     expect(entries[5]).toMatchObject({ kind: "custom", type: "checklist" });
   });

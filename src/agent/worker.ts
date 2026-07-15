@@ -16,11 +16,6 @@ import "./worker-tauri-proxy";
 // streams chunks back via Tauri Channel. CSP is now connect-src 'self'
 // (same-origin allowed; external origins still blocked by policy).
 import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
-// Capture the WebView's native fetch BEFORE the llm-fetch polyfill overwrites
-// globalThis.fetch. BashToolEnv's compileStreaming loader uses this to fetch
-// same-origin WASM static assets (/wasm/<name>); routing those through the LLM
-// proxy polyfill would fail the URL allowlist.
-const nativeFetch = (globalThis as { fetch: typeof fetch }).fetch.bind(globalThis);
 (globalThis as any).fetch = llmFetch;
 // Initialize the OAuth token injector with the default provider so that
 // ensureFreshToken() can look up the correct Stronghold key from worker boot.
@@ -66,7 +61,6 @@ import {
   createGrepToolDefinition,
   createFindToolDefinition,
   createLsToolDefinition,
-  createBashToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -86,19 +80,15 @@ import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import type { CompactionRegistration } from "./session-compactor";
 import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
-import { BashToolEnv } from "./bash-tool-env";
 import { createJavascriptToolDefinition } from "./js-tool";
 import { JsEngineManager } from "./js-engine/manager";
 import { createFsHostApi } from "./js-engine/host-api";
-import { registerModuleAccessor, registerSpawnChildWorker, registerInvokeFn } from "./wasi-ext-syscalls-impl";
-import { spawnChildWorker, spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
-import { ToolPool } from "./tool-pool";
+import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
 import { OpfsDriver } from "./fs-drivers/opfs";
-import { MemFsDriver } from "./fs-drivers/memfs";
 import {
   PATH_MODELS_JSON,
   PATH_SETTINGS_GLOBAL,
@@ -175,15 +165,6 @@ function pathParts(path: string): string[] {
   return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
-/**
- * MemFsDriver singleton — placeholder export for future WASI MemFS routing.
- * The driver's `states` map is never populated by the current preopens-based
- * WASI dispatch (WASI MemFS state lives in `fdTable.memfsRoot` in the
- * tool-worker context). Kept as a reference for if/when WASI MemFS is routed
- * through the driver directly rather than via the fd table's memfsRoot.
- */
-export let memfsDriverInstance: MemFsDriver | null = null;
-
 async function init(): Promise<void> {
   const bootStart = t();
 
@@ -206,9 +187,6 @@ async function init(): Promise<void> {
   }
   const jsDrivers = new JsDriverRegistry();
   jsDrivers.registerSync("opfs", new OpfsDriver(opfsMountEntry.prefix));
-  const memfsDriver = new MemFsDriver();
-  memfsDriverInstance = memfsDriver;
-  jsDrivers.registerAsync("memfs", memfsDriver);
   jsDrivers.freeze();
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
@@ -274,38 +252,13 @@ async function init(): Promise<void> {
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
-  // Phase 3b: Instantiate BashToolEnv and ToolPool. BashToolEnv runs only the
-  // synchronous JSPI probe at construction; WASM modules are compiled lazily on
-  // the first bash command (see ensureInitialized()). The loader streams each
-  // module as a same-origin static asset (/wasm/<name>) through compileStreaming
-  // to overlap fetch with compilation. (V8's persistent code cache does NOT
-  // survive Android process restart here — see the BashToolEnv header comment.)
-  const bashToolEnv = new BashToolEnv(
-    ["wash.wasm", "coreutils.wasm", "findutils.wasm", "diffutils.wasm", "ripgrep.wasm"],
-    (name) => WebAssembly.compileStreaming(nativeFetch(`/wasm/${name}`)),
-  );
-  // Register the module accessor so the spawn handler can retrieve compiled
-  // modules by name when building the "run" message for the child worker.
-  registerModuleAccessor((name) => bashToolEnv.getModule(name));
-
-  // Register the port-based spawn function so wasi_ext_spawn can ask the main
-  // thread to instantiate a fresh Worker for each child subprocess. The child
-  // runs in isolation — a WASM trap or long-running loop in the child cannot
-  // block or crash the parent tool worker.
-  registerSpawnChildWorker(spawnChildWorker);
-
-  // Register the Tauri invoke function so spawnViaPort can flush dirty
-  // redirect-target work-file fds after a child exits (buffered-redirect fix).
-  registerInvokeFn(invoke);
-
-  const toolPool = new ToolPool();
-  const adapter = new ExecutionEnvAdapter(bashToolEnv, toolPool);
+  const adapter = new ExecutionEnvAdapter();
 
   // javascript tool (Phase 1): one JsEngineManager for the worker, backed by
   // the same fs_bridge Tauri commands (and Rust-side enforce_approval gating)
   // as the coding tools above. spawnJsEngineWorker/terminateJsEngineWorker are
-  // the nested-worker-ban workaround (Android WebView 148) — same shape as
-  // ToolPool's spawnToolWorker, plus a real hard-kill for the watchdog.
+  // the nested-worker-ban workaround (Android WebView 148), plus a real
+  // hard-kill for the watchdog.
   const jsEngineManager = new JsEngineManager({
     spawn: async () => {
       const { port, workerId } = await spawnJsEngineWorker();
@@ -333,7 +286,6 @@ async function init(): Promise<void> {
     createGrepToolDefinition(VIRTUAL_CWD, { operations: adapter.grepOps }),
     createFindToolDefinition(VIRTUAL_CWD, { operations: adapter.findOps }),
     createLsToolDefinition(VIRTUAL_CWD, { operations: adapter.lsOps }),
-    createBashToolDefinition(VIRTUAL_CWD, { operations: adapter.bashOps }),
     createJavascriptToolDefinition(VIRTUAL_CWD, { manager: jsEngineManager }),
   ];
 
@@ -497,23 +449,12 @@ async function init(): Promise<void> {
     primeOpfsFile: async (parts) => {
       await primeSyncHandle(parts);
     },
-    toolPool,
-    bashToolEnv,
     resourceLoader,
     authStorage,
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
   });
   const rpcServerMs = t() - t0RpcServer;
-
-  // Emit a second bash_capabilities once lazy init completes (on the first bash
-  // command), carrying the full per-module loaded/failed lists. The boot-time
-  // event below carries only the degraded flag with empty lists. The handler is
-  // registered here (after the server exists) and before any bash command can
-  // arrive, so it is always set before it fires.
-  bashToolEnv.setReadyHandler((caps) => {
-    server!.emit({ type: "bash_capabilities", ...caps });
-  });
 
   const totalMs = t() - bootStart;
 
@@ -522,15 +463,6 @@ async function init(): Promise<void> {
   for (const err of pendingExtensionErrors) {
     server.emit({ type: "extension_error", ...err });
   }
-
-  // Emit bash capabilities so the UI can show a degraded-shell hint without
-  // waiting for the user to invoke a missing binary (e.g. findutils.wasm not
-  // bundled). Emitted after extension errors so the client sees a consistent
-  // boot sequence: extension_error* then bash_capabilities.
-  server.emit({
-    type: "bash_capabilities",
-    ...bashToolEnv.getCapabilities(),
-  });
 
   // Emit the boot phase breakdown so the perf baseline script (and any test
   // that calls getPerfTimings()) can see exactly where time was spent.

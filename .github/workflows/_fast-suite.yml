@@ -92,8 +92,6 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: ./.github/actions/fetch-wasm
-
       - name: Rust check + tests
         run: npm run rust:ci
         env:

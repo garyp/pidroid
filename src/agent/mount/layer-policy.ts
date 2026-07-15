@@ -25,13 +25,6 @@ export class LayerDispatchPolicy {
     ]);
   }
 
-  /** v1 layer-3 (WASI / bash subshell) policy. Same OPFS exclusion as layer 2. */
-  static layer3V1(): LayerDispatchPolicy {
-    return LayerDispatchPolicy.fromList("wasi", [
-      "sandbox", "bundled_resources", "js:memfs",
-    ]);
-  }
-
   allows(driverKind: string): boolean {
     return this.allowedKinds.has(driverKind);
   }

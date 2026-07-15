@@ -144,8 +144,7 @@ export class JsEngineWorkerEntry {
 
 // Only wire up the real worker message handler when running inside a Worker.
 // Importing this module in Node/vitest for unit-testing JsEngineWorkerEntry
-// directly (with a fake port) skips this side-effectful assignment — same
-// pattern as src/tool-worker/entry.ts.
+// directly (with a fake port) skips this side-effectful assignment.
 if (typeof self !== "undefined") {
   const port: PortLike = self as unknown as PortLike;
   const worker = new JsEngineWorkerEntry(port);
