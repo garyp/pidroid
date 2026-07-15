@@ -120,6 +120,10 @@ export type PiRpcCommand =
   | { id: string; type: "bash"; command: string; cwd?: string; env?: Record<string, string>; stdin?: string }
   // Abort an in-flight bash run identified by runId (returned in the ack).
   | { id: string; type: "abort_bash"; runId: string }
+  // File-name search for the composer's `@filename` autocomplete. Backed by the
+  // fs_bridge glob walk (the same walk find/grep/ls use) — no shell/subprocess.
+  // `query` is a bare filename fragment; the handler matches it against basenames.
+  | { id: string; type: "find_files"; query: string; maxResults?: number }
   // Returns the list of slash commands available in the UI (built-ins + skills + extension commands).
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).

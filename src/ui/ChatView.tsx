@@ -552,13 +552,11 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   const onAtFileSearch = useCallback((query: string) => {
     if (atFileDebounce.current) clearTimeout(atFileDebounce.current);
     atFileDebounce.current = setTimeout(async () => {
-      // Strip any character that's not safe for a find -name glob argument to
-      // prevent glob injection or shell metacharacter issues in the bash WASM env.
-      const safeQuery = query.replace(/[^a-zA-Z0-9._/-]/g, "");
+      // Backed by the find_files RPC (fs_bridge glob walk) — the handler
+      // sanitizes the query and matches basenames. No shell/subprocess.
       try {
-        const result = await client.sendBash(`find . -name "*${safeQuery}*" -maxdepth 5`);
-        const lines = result.stdout.split("\n").filter(Boolean).slice(0, 20);
-        setAtFileResults(lines);
+        const { files } = await client.findFiles(query, 20);
+        setAtFileResults(files);
       } catch {
         setAtFileResults([]);
       }

@@ -344,6 +344,19 @@ export class PiRpcClient {
     return this.send({ type: "abort_bash", runId } as Omit<import("./types").PiRpcCommand, "id">);
   }
 
+  /**
+   * File-name search for the composer's `@filename` autocomplete. Resolves with
+   * sandbox-relative paths whose basename contains `query`. Backed by the
+   * fs_bridge glob walk (no shell/subprocess).
+   */
+  findFiles(query: string, maxResults?: number): Promise<{ files: string[] }> {
+    return this.sendWithResult<{ files: string[] }>({
+      type: "find_files",
+      query,
+      ...(maxResults !== undefined ? { maxResults } : {}),
+    } as Omit<import("./types").PiRpcCommand, "id">);
+  }
+
   /** Get the list of available slash commands (built-ins + skills + extension commands). */
   sendGetCommands(): Promise<SlashCommandInfo[]> {
     return this.sendWithResult<SlashCommandInfo[]>({

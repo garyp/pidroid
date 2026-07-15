@@ -20,6 +20,7 @@ import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
 import { stripFrontmatter } from "./frontmatter";
+import { walkFsTree } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ToolPool } from "./tool-pool";
 import type { BashToolEnv } from "./bash-tool-env";
@@ -1170,6 +1171,30 @@ export function createPiRpcServer(
         const pending = pendingBashAborts.get(command.runId);
         if (pending) pending.pool.abort(pending.runId);
         return ack();
+      }
+
+      // File-name search for the composer's `@filename` autocomplete. Walks the
+      // sandbox via fs_bridge (same walk find/grep/ls use) and matches the query
+      // against basenames — no shell, no subprocess. Replaces the old
+      // `find . -name "*q*"`-over-bash implementation.
+      case "find_files": {
+        // Sanitize to a safe glob fragment: strip anything that isn't a normal
+        // path char so the query can't inject minimatch metacharacters ([]{}*?).
+        const safeQuery = command.query.replace(/[^a-zA-Z0-9._/-]/g, "");
+        const limit = command.maxResults ?? 20;
+        if (safeQuery.length === 0) return ackResult({ files: [] });
+        try {
+          const matches = await walkFsTree(invoke, {
+            cwd,
+            pattern: `*${safeQuery}*`,
+            limit,
+          });
+          // Return paths relative to the sandbox root (strip the leading "/")
+          // for a clean insertion into the composer, e.g. "src/app.ts".
+          return ackResult({ files: matches.map((p) => p.replace(/^\//, "")) });
+        } catch {
+          return ackResult({ files: [] });
+        }
       }
 
       case "get_commands": {
