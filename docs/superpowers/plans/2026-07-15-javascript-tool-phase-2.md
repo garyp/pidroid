@@ -208,4 +208,26 @@ If the gate records blocked categories (e.g. network, git), those are the Phase 
 
 ## Completion Summary
 
-_To be appended when Phase 2 reaches A-done (and, if the gate passes, B-done)._
+**Status: B-done except Android (SC-B8), which is BLOCKED in this environment (no emulator).** Part A (evaluation) was skipped by directive. The bash tool + WASI subsystem are fully removed; every layer that can run without a device is green.
+
+**Executed via subagent-driven development** (the superpowers plugin's skills are declared in `.claude/settings.json` but not installed in this web sandbox, so the process was run manually with the Agent tool): one implementer subagent for the atomic worker/UI/RPC/build removal, a second for the E2E/CI/lockfile tail, and an independent verifier subagent that returned GO after re-running the gates and auditing the high-risk surgical edits. A full `code-review` pass over the diff found no introduced defects.
+
+### What shipped
+- **Deletions (~12k LOC):** all `wasi-*`, `tool-pool*`, `tool-worker/*`, `coreutils-dispatch`, `bash-tool-env`, `fs-drivers/memfs`, `BashExecutionBlock`, their unit + Android specs, the WASM fetch/build pipeline (`scripts/fetch-wasm-bundle.mjs`, `build-wasm-utils.sh`, `scripts/wasm/*`), and the two dead CI composite actions. Final diff: **84 files, +105 / −14,092**.
+- **Surgical edits:** `ExecutionEnvAdapter` (dropped `bashOps`, kept the six fs ops + `walkFsTree`); worker boot (dropped `BashToolEnv`/`ToolPool`/`nativeFetch`/`MemFsDriver`); `pi-rpc-server`/`client`/`types` (dropped `bash`/`abort_bash`/`bash_capabilities`, kept `find_files`); `worker-tauri-host`/`proxy` (dropped the tool-worker spawn/relay, kept `spawn_js_engine_worker` intact); UI (`/bash`, `!cmd`/`!!cmd`, `bash_exec` renderer, Diagnostics bash panel); the `/tmp` memfs mount (JS driver **and** Rust `lib.rs` registration); COOP/COEP headers; `@bjorn3/browser_wasi_shim` dep. `wasm-unsafe-eval` CSP kept.
+- **`@file` autocomplete preserved** via the `find_files` RPC (commit `2924f06`) — a direct `fs_bridge` glob walk, replacing the old `find`-over-bash and cleaner than upstream Pi's `fd`-subprocess approach.
+- **Living docs** updated (README, AGENTS.md, slash-commands.md, js-tool.ts); historical plans left intact.
+
+### Gate results (this environment)
+- `npx tsc --noEmit` → 0 · `npm test` → **120 files / 1043 tests pass** · `npm run build` → ✓ (QuickJS `emscripten-module-*.wasm` still emitted) · `cargo check` → 0 · all bash-symbol grep gates empty.
+
+### Divergences / notes
+1. **COOP/COEP headers removed** (plan originally deferred them; maintainer directed removal). JSPI was bash's only consumer. This is a secure-context/SharedArrayBuffer surface — **the strongest reason SC-B8 (Android) must run before merge.**
+2. **Three extra test files deleted** beyond the inventory: `tests/worker-tauri-host.test.ts` + `tests/worker-tauri-proxy.test.ts` covered *only* the removed `spawn_tool_worker`/`spawn_child_worker` paths; `tests/helpers/fake-message-port.ts` was an orphaned ToolPool helper with no importers.
+3. **`layer-policy.ts` `layer2V1()` `js:memfs` entry kept** (verifier flagged it as cosmetic dead code). Overridden: it's a test-only fixture (`tests/layer-dispatcher.test.ts`) exercising generic layer-2→js-driver dispatch, and it's the only js kind layer-2 allows (opfs is excluded by design). Removing it would delete real dispatcher coverage with no replacement; it's inert in production (no memfs driver registered) and is shared mount infra, not bash code.
+4. **`web-fetch.ts` `pi.exec("curl")` is a pre-existing dead path** (`child_process` is stubbed to throw; nothing ever wired `pi.exec` to bash). The old comment claiming it "routes through the bash path" was wrong; reworded honestly. Not a regression from this change; fixing network exec is Phase 3.
+5. **`cargo check` needed system libs** (`libgtk-3-dev`/`libwebkit2gtk-4.1-dev`/`libsoup-3.0-dev`) installed in-sandbox — an environment quirk, not a code change.
+
+### Remaining (BLOCKED — device session required)
+- [ ] **SC-B8 Android:** `npm run test:android` (full suite, incl. `javascript.spec.ts`) on a real emulator. Mandatory per AGENTS.md for `src/agent/**` + `worker-tauri-host`/`proxy` + Rust changes, and doubly so for the COOP/COEP removal. Must be run before this branch merges.
+- [ ] **SC-B3 Playwright:** re-run the E2E suite (browser) incl. a `@file` autocomplete assertion. Not run here (pinned Chromium mismatch, same as Phase 1).
