@@ -24,7 +24,11 @@ export interface MountSnapshot {
 }
 
 export interface FsCallContext {
-  /** Present iff the call originated from a WASI process. Dispatcher-owned. */
+  /**
+   * Dispatcher-owned per-call context. Originally set for WASI subprocess
+   * calls; the WASI/bash subsystem is retired, so this is currently always
+   * undefined. Kept as it is threaded through the driver interface.
+   */
   processId?: number;
 }
 

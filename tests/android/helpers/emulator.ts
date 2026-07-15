@@ -435,8 +435,9 @@ export async function screenshot(toPath: string): Promise<void> {
  * logcat poll (see commit 15ce873 for the original race this guards against).
  *
  * IMPORTANT: if you change the log line in src/agent/worker.ts:417, update
- * this constant too — otherwise all three callers in bash.spec.ts and
- * foreground-service.spec.ts will silently time out.
+ * this constant too — otherwise every android spec that waits on this marker
+ * (javascript.spec.ts, foreground-service.spec.ts, the a2ui specs, ...) will
+ * silently time out.
  */
 export const AGENT_WORKER_BOOT_MARKER =
   "[pidroid] agent worker started (Phase 4a";

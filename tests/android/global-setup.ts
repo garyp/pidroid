@@ -91,7 +91,7 @@ export async function setup(): Promise<void> {
   //    CI, the just-installed WebView 148) in the background on first use; on
   //    a cold CI runner that I/O storm can keep the WebView's devtools socket
   //    from appearing for many minutes, burning per-test budgets one timeout
-  //    at a time (nightly runs #66/#69 lost ~28 min of bash.spec to this
+  //    at a time (nightly runs #66/#69 lost ~28 min of the suite to this
   //    before the emulator stabilised). Boot the app once with a generous
   //    budget OUTSIDE any test's timeout, then force-stop. On a warm machine
   //    the socket appears in a couple of seconds, so local runs barely notice.

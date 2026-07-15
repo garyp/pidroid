@@ -1,7 +1,7 @@
 // E2E: the `javascript` tool, driven via the mock LLM's MOCK_TOOL_USE
 // sentinel (same mechanism as the todo/web-fetch journey specs). Covers
 // SC1 (transform round-trip, asserted on-disk via the test seam) and the
-// permission-gate prompt (javascript is gated like write/edit/bash).
+// permission-gate prompt (javascript is gated like write/edit).
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
 const EDITOR_PLACEHOLDER = /Type a message/;
@@ -40,7 +40,7 @@ test.describe("javascript tool", () => {
     await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
     await page.keyboard.press("Enter");
 
-    // Permission gate — javascript is in GATED_TOOLS like write/edit/bash.
+    // Permission gate — javascript is in GATED_TOOLS like write/edit.
     // The dialog must show the actual code being approved, not "(no target)".
     const sheet = page.locator('[role="dialog"]');
     await expect(sheet).toBeVisible({ timeout: 15_000 });

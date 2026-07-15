@@ -9,7 +9,7 @@ const notAvailable = (name: string): ((...args: unknown[]) => never) =>
 const noop = () => undefined;
 
 // Components — these are used as base classes (`class Foo extends Container`)
-// inside pi-coding-agent's bash renderer and others, so they must be actual
+// inside pi-coding-agent's tool renderers and others, so they must be actual
 // classes with usable prototypes, not arrow-function noops.
 class _StubComponent {
   constructor(..._args: unknown[]) {}

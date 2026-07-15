@@ -13,9 +13,8 @@
  *   1. Cold launch → reactRenderStart  (proxy for app-visible / first-paint-approaching)
  *   2. Cold launch → firstPaint        (rAF after React's first commit)
  *   3. Cold launch → workerReady       (first session_switched event ≈ agent boot complete)
- *   4. bash `echo hello` round-trip    (sendBash end-to-end)
- *   5. 100-message scroll dropped frames (PerformanceObserver longtask budget)
- *   6. 1000-message scroll dropped frames
+ *   4. 100-message scroll dropped frames (PerformanceObserver longtask budget)
+ *   5. 1000-message scroll dropped frames
  *
  * All timings are in milliseconds. Output goes to stdout as a markdown table,
  * which the caller pastes into docs/performance/baseline-2026-05.md.
@@ -278,10 +277,10 @@ async function ensureViteRunning(): Promise<void> {
 function makeScrollBenchScript(messageCount: number): string {
   return `
 (async () => {
-  // Wait for __pidroidTest.sendBash to be available (proxy for app being fully ready).
+  // Wait for the worker to be fully booted (proxy for app being ready).
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
-    if (typeof window.__pidroidTest?.sendBash === 'function') break;
+    if (window.__pidroidTest?.isWorkerReady?.() === true) break;
     await new Promise(r => setTimeout(r, 200));
   }
 
@@ -365,8 +364,6 @@ interface BenchmarkResult {
   firstPaintMs: number | null;
   workerReadyMs: number | null;
   workerBootBreakdown: WorkerBootBreakdown | null;
-  bashEchoMs: number | null;
-  bashEchoExitCode: number | null | "error";
   scroll100Longtasks: number | null;
   scroll1000Longtasks: number | null;
   longtaskSupported: boolean;
@@ -434,35 +431,6 @@ async function coldBootAndMeasure(): Promise<{
   };
 }
 
-async function measureBashEcho(cdpPort: number): Promise<{ ms: number | null; exitCode: number | null | "error" }> {
-  const script = `
-(async () => {
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    if (typeof window.__pidroidTest?.sendBash === 'function') break;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  if (typeof window.__pidroidTest?.sendBash !== 'function') {
-    throw new Error('sendBash not available');
-  }
-  const t0 = performance.now();
-  const result = await window.__pidroidTest.sendBash('echo hello');
-  const elapsed = performance.now() - t0;
-  return JSON.stringify({ elapsed, exitCode: result.exitCode, stdout: result.stdout });
-})()
-`.trim();
-
-  try {
-    const raw = (await cdpEval(cdpPort, script, 30_000)) as string;
-    const r = JSON.parse(raw) as { elapsed: number; exitCode: number | null; stdout: string };
-    console.log("[perf] bash echo hello:", JSON.stringify(r));
-    return { ms: Math.round(r.elapsed), exitCode: r.exitCode };
-  } catch (e) {
-    console.error("[perf] bash echo hello failed:", e);
-    return { ms: null, exitCode: "error" };
-  }
-}
-
 async function measureScroll(cdpPort: number, messageCount: number): Promise<{ longtasks: number | null; supported: boolean }> {
   try {
     const raw = (await cdpEval(cdpPort, makeScrollBenchScript(messageCount), 30_000)) as string;
@@ -508,7 +476,6 @@ async function main(): Promise<void> {
     label: "CDP port (post-boot)",
   });
 
-  const bash = await measureBashEcho(cdpPort);
   const scroll100 = await measureScroll(cdpPort, 100);
   const scroll1000 = await measureScroll(cdpPort, 1000);
 
@@ -523,8 +490,6 @@ async function main(): Promise<void> {
     firstPaintMs: boot.firstPaintMs != null ? Math.round(boot.firstPaintMs) : null,
     workerReadyMs: boot.workerReadyMs != null ? Math.round(boot.workerReadyMs) : null,
     workerBootBreakdown: boot.workerBootBreakdown,
-    bashEchoMs: bash.ms,
-    bashEchoExitCode: bash.exitCode,
     scroll100Longtasks: scroll100.longtasks,
     scroll1000Longtasks: scroll1000.longtasks,
     longtaskSupported: scroll100.supported,
@@ -552,8 +517,6 @@ function printMarkdownTable(r: BenchmarkResult): void {
   console.log(`| Cold launch → reactRenderStart | ${r.reactRenderStartMs != null ? r.reactRenderStartMs + " ms" : "N/A"} | — |`);
   console.log(`| Cold launch → firstPaint | ${r.firstPaintMs != null ? r.firstPaintMs + " ms" : "N/A"} | < 1500 ms |`);
   console.log(`| Cold launch → workerReady | ${r.workerReadyMs != null ? r.workerReadyMs + " ms" : "N/A"} | < 3000 ms |`);
-  console.log(`| bash echo hello (mock LLM) | ${r.bashEchoMs != null ? r.bashEchoMs + " ms" : "N/A"} | < 300 ms |`);
-  console.log(`| bash echo hello exit code | ${na(r.bashEchoExitCode)} | 0 |`);
   console.log(`| 100-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll100Longtasks) : "N/A — no longtask API"} | 0 |`);
   console.log(`| 1000-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll1000Longtasks) : "N/A — no longtask API"} | 0 |`);
 

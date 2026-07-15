@@ -8,7 +8,7 @@ How PiDroid's test suite is structured and why it has three layers. Read this be
 
 ## The Three-Layer Policy
 
-Every user-visible feature ships with three test layers. Unit tests alone are insufficient: this project has a documented track record of bugs that pass the full unit suite but fail on Android because of WebView CSP, JSPI, WASM instantiation, or Android filesystem behaviour.
+Every user-visible feature ships with three test layers. Unit tests alone are insufficient: this project has a documented track record of bugs that pass the full unit suite but fail on Android because of WebView CSP, WASM instantiation, or Android filesystem behaviour.
 
 | Layer | Runner | When required | Lives in |
 |---|---|---|---|
@@ -16,7 +16,7 @@ Every user-visible feature ships with three test layers. Unit tests alone are in
 | Playwright E2E | Playwright + Chromium | Any user-visible UI | `tests/e2e/*.spec.ts` |
 | Android emulator | vitest + CDP | Any platform-specific behaviour | `tests/android/*.spec.ts` |
 
-**When in doubt about the Android layer:** ask "could the WebView's CSP, sandbox, or platform quirks affect this code?" If yes, add an Android spec. Examples of things that slip past green unit suites: extensions blocked by CSP's restriction on `new Function`, WASM execution via JSPI, symlink-based path escapes on bionic libc, MessagePort transfers across worker boundaries.
+**When in doubt about the Android layer:** ask "could the WebView's CSP, sandbox, or platform quirks affect this code?" If yes, add an Android spec. Examples of things that slip past green unit suites: extensions blocked by CSP's restriction on `new Function`, QuickJS WASM instantiation on the real WebView, symlink-based path escapes on bionic libc, MessagePort transfers across worker boundaries.
 
 ---
 
@@ -111,7 +111,7 @@ it("session messages persist across app force-stop", async () => {
 
 ### When in doubt: add an Android integration test
 
-The bash-spec harness is well-trodden; the session-resume and settings-resume tests model on it. The Android suite's `fileParallelism: false` makes force-stop / boot cycles safe to drive directly from the spec.
+The device-boot harness (`bootApp()` + logcat boot-marker wait) is well-trodden; the session-resume and settings-resume tests model on it. The Android suite's `fileParallelism: false` makes force-stop / boot cycles safe to drive directly from the spec.
 
 ---
 
@@ -212,7 +212,7 @@ A *journey test* is a Playwright E2E spec that simulates a complete user workflo
 
 ## Android Emulator Tests (`tests/android/*.spec.ts`)
 
-The Android suite runs against a real APK on a real (or CI-emulated) Android device. This layer exercises what can't be unit-tested: JSPI, WASM instantiation on real WebView, MessagePort transfers, Tauri IPC over the real Rust/JNI path, Android filesystem semantics.
+The Android suite runs against a real APK on a real (or CI-emulated) Android device. This layer exercises what can't be unit-tested: WASM instantiation on the real WebView, MessagePort transfers, Tauri IPC over the real Rust/JNI path, Android filesystem semantics.
 
 ### Global Setup
 
@@ -254,15 +254,13 @@ This channel exists only when `PIDROID_TEST_SEAM=1`.
 
 The constant is typed explicitly and used in multiple spec files so a rename of the log line in `worker.ts` surfaces as a compile-time failure here rather than silently breaking all logcat polls. If you change the log line in `worker.ts`, update this constant too.
 
-### Bash Spec JSPI Verification
+### Device boot harness (`bootApp()`)
 
-`tests/android/bash.spec.ts` verifies that `wash.wasm` loads successfully (JSPI available) and that bash commands execute end-to-end on the real WebView. Each test calls `bootApp()` which:
+Specs that need a fully-booted app (e.g. `tests/android/javascript.spec.ts`) call a local `bootApp()` which:
 1. Force-stops the app and clears data.
-2. Denies `SYSTEM_ALERT_WINDOW` (forces in-process worker path; the service relay doesn't yet handle bash end-to-end).
+2. Denies `SYSTEM_ALERT_WINDOW` (forces the in-process worker path; the service relay doesn't yet handle all Pi RPC commands end-to-end).
 3. Starts the app and waits for the CDP port.
-4. Waits up to 90 s for `AGENT_WORKER_BOOT_MARKER` in logcat (the 90 s budget accounts for the 15 s service-mode timeout App.tsx waits before falling back to in-process worker).
-
-The `(diagnostic)` test (Test 11) is skipped by default and enabled by `PIDROID_BASH_DIAGNOSTIC=1`. It collects all WASI `NOTSUP` syscalls from logcat — useful for identifying which syscalls remain unimplemented after a WASI work session.
+4. Waits up to 90 s for `AGENT_WORKER_BOOT_MARKER` in logcat (the 90 s budget accounts for the 15 s service-mode timeout App.tsx waits before falling back to the in-process worker).
 
 ### Pre-Existing Failure Modes
 

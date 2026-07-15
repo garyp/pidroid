@@ -315,7 +315,7 @@ export class PiRpcClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Phase 3b typed helpers — Bash tool
+  // File-name search (composer `@filename` autocomplete)
   // ---------------------------------------------------------------------------
 
   /**

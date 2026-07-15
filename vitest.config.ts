@@ -1,14 +1,9 @@
 import { defineConfig, mergeConfig } from "vitest/config";
 import viteConfig from "./vite.config";
 
-// `--experimental-wasm-jspi` exposes WebAssembly.Suspending / .promising in
-// V8. Chromium 137+ ships it unconditionally; Node 22+ gates it behind the
-// flag. Enabling it lets wasi-fs-tauri.test.ts run a real JSPI round-trip
-// instead of structurally faking the Suspending constructor.
-//
-// Worker threads reject --experimental-wasm-jspi as an unsafe execArgv
-// (ERR_WORKER_INVALID_EXEC_ARGV), so we use the forks pool. Forks are
-// child processes that pick the flag up at startup without restrictions.
+// Run each test file in its own child process (the `forks` pool) so process-
+// level state — the node:fs → OPFS stub, module singletons — stays isolated
+// between files.
 export default mergeConfig(
   viteConfig,
   defineConfig({
@@ -18,9 +13,6 @@ export default mergeConfig(
       setupFiles: ["tests/setup-default-mount.ts"],
       globals: false,
       pool: "forks",
-      poolOptions: {
-        forks: { execArgv: ["--experimental-wasm-jspi"] },
-      },
     },
   }),
 );

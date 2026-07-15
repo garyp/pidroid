@@ -92,7 +92,7 @@ Before making any outbound request, `llm_request` resolves the active provider (
 ## CSP: `connect-src 'self'`
 
 Tauri's CSP configuration for PiDroid sets `connect-src 'self'`. This means:
-- Same-origin fetches (e.g. bundled `/wasm/*.wasm` static assets) are allowed.
+- Same-origin fetches (e.g. the bundled QuickJS `/assets/*.wasm` static asset) are allowed.
 - `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource` to any external origin are blocked from the renderer.
 - All network-requiring operations (LLM requests, OAuth token exchange, resource loading) go through typed Tauri commands with Rust-side validation.
 

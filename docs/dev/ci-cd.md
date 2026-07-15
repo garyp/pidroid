@@ -27,13 +27,13 @@ The suite is split into two parallel jobs so wall-clock time is bounded by the s
 | Job | Steps | Timeout |
 |---|---|---|
 | `js` | checkout → npm ci → typecheck → unit tests | 15 min |
-| `rust` | checkout → npm ci → Tauri Linux deps → Rust setup → WASM fetch → cargo check + test | 20 min |
+| `rust` | checkout → npm ci → Tauri Linux deps → Rust setup → sccache → cargo check + test | 20 min |
 
-Each job runs independently on a fresh `ubuntu-latest` runner. The WASM bundle is cached by `bundle.lock.json` hash and fetched by the `rust` job. The `js` job skips WASM fetch entirely — unit tests inline WASM bytes as literals or mock the `invoke` function; no test reads from `public/wasm/` at runtime. The Rust target cache (`src-tauri/target`) is only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
+Each job runs independently on a fresh `ubuntu-latest` runner. Neither job fetches any WASM bundle — the only WASM PiDroid ships is the QuickJS module pulled from npm (`@jitl/quickjs-wasmfile-release-sync`), emitted into the Vite bundle at build time; unit tests inline WASM bytes as literals or mock the `invoke` function. The Rust build cache (sccache plus the Cargo registry cache) lives only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
 
 Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `android.yml`.
 
-**Why the `rust` job needs Node/npm.** `npm run rust:ci`'s `pre*` hook calls `npm run wasm:fetch`, which downloads the WASM bundle into `public/wasm/`. The production WASM modules are plain static assets served from `public/wasm/` (via Vite) — they are not Tauri resources and are not loaded by `cargo test`. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory.
+**Why the `rust` job needs Node/npm.** `cargo check` and `cargo test` are invoked through the `npm run rust:ci` script, so the job needs npm on PATH. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory, so there is nothing to fetch for CI.
 
 **Why Tauri Linux deps only in `rust`.** The `libwebkit2gtk-4.1-dev` family is required by `cargo check` of the desktop Rust target (wry pulls them in via pkg-config). The `js` and `e2e` jobs never invoke cargo, so they skip the ~90 s apt install.
 
@@ -53,7 +53,7 @@ Runs daily at 04:00 UTC and on manual trigger. Runs the full `npm run test:andro
 
 To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
-**WebView APK approach.** The AOSP emulator image ships an old system WebView. JSPI requires Chromium 137+. The fix: bundle a Google-signed WebView 148 APK in the repo via git-lfs at `ci/webview/com.google.android.webview_148.0.7778.120-x86_64.apk`, verify its SHA-256 at runtime, push it into the emulator, and install it with `pm install -r -d`.
+**WebView APK approach.** The AOSP emulator image ships an old system WebView. PiDroid needs a current Chromium WebView for the features it relies on (OPFS sync access handles, WASM instantiation, and current CSP semantics). The fix: bundle a Google-signed WebView 148 APK in the repo via git-lfs at `ci/webview/com.google.android.webview_148.0.7778.120-x86_64.apk`, verify its SHA-256 at runtime, push it into the emulator, and install it with `pm install -r -d`.
 
 **Why APKMirror, not Google's official source.** Google Play doesn't provide direct APK download URLs. APKMirror hosts Google-signed APKs (binary-identical to Play releases) with stable download URLs. The APK was downloaded manually once and committed. To bump the WebView version, see the procedure in `ci/webview/README.md`.
 
