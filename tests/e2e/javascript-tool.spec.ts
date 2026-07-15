@@ -72,6 +72,37 @@ test.describe("javascript tool", () => {
     expect(written).toBe("HELLO WORLD");
   });
 
+  test("renders stdout, stderr, and the return value as distinct sections", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const code = [
+      "console.log('to stdout');",
+      "console.error('to stderr');",
+      "return { ok: true };",
+    ].join(" ");
+
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("button", { name: "Allow once" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    const toolCall = page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first();
+    await expect(toolCall).toBeVisible({ timeout: 15_000 });
+
+    // Each channel lands in its own section — not a single concatenated blob.
+    await expect(toolCall.locator(".tool-stdout")).toContainText("to stdout", { timeout: 15_000 });
+    await expect(toolCall.locator(".tool-stderr")).toContainText("to stderr");
+    await expect(toolCall.locator(".tool-returnvalue")).toContainText("ok");
+    // stdout must not have swallowed stderr and vice versa.
+    await expect(toolCall.locator(".tool-stdout")).not.toContainText("to stderr");
+    await expect(toolCall.locator(".tool-stderr")).not.toContainText("to stdout");
+  });
+
   test("denying the permission gate blocks the run (isError tool result, no file written)", async ({
     page,
   }) => {

@@ -19,7 +19,12 @@
  * - Direct import: ThinkingLevel, ImageContent (as ImageContentWire), CompactionResult (as CompactionResultWire)
  * - Map (explicit mapper is sole producer): WireSessionStats (toWireSessionStats in pi-rpc-server.ts)
  * - PiDroid-defined: SlashCommandInfo (source union extended with "builtin"), ModelInfo (projection),
- *   all wire envelope types, all extension UI param types
+ *   JavascriptToolResultDetails (js-tool.ts is sole producer), all wire envelope types,
+ *   all extension UI param types
+ *
+ * tool_execution_start/update/end mirror upstream AgentSessionEvents; their payload
+ * fields (result/partialResult) are typed `unknown` at the wire boundary and narrowed
+ * by consumers (e.g. ChatView.extractJsToolDetails).
  */
 
 import type { A2uiWireMessage, A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
@@ -203,6 +208,22 @@ export interface CurrentSettingsResult {
 }
 
 /**
+ * Structured details attached to a `javascript` tool result (both the final
+ * result and streaming `tool_execution_update` partials). Keeps the program's
+ * three output channels separate so the UI can render them distinctly: stdout
+ * (console.log), stderr (console.warn/error), and the JSON-serialized `return`
+ * value. Produced by src/agent/js-tool.ts.
+ */
+export interface JavascriptToolResultDetails {
+  stdout: string;
+  stderr: string;
+  /** JSON-serialized completion value, or undefined if the program returned nothing. */
+  returnValue?: string;
+  /** True on streaming partials while the run is still in flight; absent/false on the final result. */
+  streaming?: boolean;
+}
+
+/**
  * PiRpcResponse — extended with optional result field for commands that
  * return data (e.g., list_sessions, get_session_stats, get_messages).
  */
@@ -222,6 +243,18 @@ export type PiRpcEvent =
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; runId?: string }
+  // Streaming partial result while a tool is still executing (mirrors upstream
+  // AgentEvent "tool_execution_update"). The `javascript` tool uses this to
+  // surface console output live for long-running programs; partialResult is
+  // the AgentToolResult the tool passed to onUpdate ({ content, details }).
+  // Typed `unknown` for symmetry with tool_execution_end's `result?: unknown`
+  // and upstream's `any` — the UI extracts the shape it needs defensively.
+  | {
+      type: "tool_execution_update";
+      toolCallId: string;
+      toolName: string;
+      partialResult: unknown;
+    }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; result?: unknown }
   | {
       type: "extension_ui_request";

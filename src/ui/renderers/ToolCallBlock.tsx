@@ -97,6 +97,71 @@ interface ToolCallBlockProps {
   renderCall?: string;
   /** Extension-provided label replacing raw output. */
   renderResult?: string;
+  /**
+   * Structured output channels for the `javascript` tool (and any future tool
+   * that separates them). When any of stdout/stderr/returnValue is set, the
+   * output area renders them as distinct sections instead of the flat `output`
+   * string. Populated incrementally from tool_execution_update while streaming.
+   */
+  stdout?: string;
+  stderr?: string;
+  returnValue?: string;
+  /** True while the tool is still producing output (drives the live "…" indicator). */
+  streaming?: boolean;
+}
+
+/** A single labeled output channel (stdout/stderr/return value), collapsed when long. */
+function OutputSection({
+  className,
+  label,
+  text,
+  labelColour,
+}: {
+  className: string;
+  label: string;
+  text: string;
+  labelColour?: string;
+}) {
+  return (
+    <div className={className} style={{ marginTop: "4px" }}>
+      <div style={{ opacity: 0.6, fontSize: "0.85em", color: labelColour }}>{label}</div>
+      <TruncatedText text={text} />
+    </div>
+  );
+}
+
+/**
+ * Render the javascript tool's three output channels distinctly. Returns null
+ * when none are present so the caller can fall back to the flat `output`
+ * rendering used by every other tool.
+ */
+function renderStructuredOutput(props: {
+  stdout?: string;
+  stderr?: string;
+  returnValue?: string;
+}): React.ReactNode {
+  const hasStdout = props.stdout !== undefined && props.stdout.length > 0;
+  const hasStderr = props.stderr !== undefined && props.stderr.length > 0;
+  const hasReturn = props.returnValue !== undefined;
+  if (!hasStdout && !hasStderr && !hasReturn) return null;
+  return (
+    <>
+      {hasStdout && (
+        <OutputSection className="tool-stdout" label="stdout" text={props.stdout!} />
+      )}
+      {hasStderr && (
+        <OutputSection
+          className="tool-stderr"
+          label="stderr"
+          text={props.stderr!}
+          labelColour="var(--tool-error, var(--error))"
+        />
+      )}
+      {hasReturn && (
+        <OutputSection className="tool-returnvalue" label="return value" text={props.returnValue!} />
+      )}
+    </>
+  );
 }
 
 export function ToolCallBlock({
@@ -108,6 +173,10 @@ export function ToolCallBlock({
   onToggle,
   renderCall,
   renderResult,
+  stdout,
+  stderr,
+  returnValue,
+  streaming,
 }: ToolCallBlockProps) {
   const colour = STATUS_COLOUR[status];
   const contentId = "toolcall-body-" + toolName + "-" + status;
@@ -117,6 +186,7 @@ export function ToolCallBlock({
   // text with no reliable language, so it stays plain.
   const readPath = toolName === "read" ? filePathFromInput(input) : null;
   const outputLanguage = readPath ? getLanguageForPath(readPath) : undefined;
+  const structuredOutput = renderStructuredOutput({ stdout, stderr, returnValue });
 
   return (
     <div
@@ -149,6 +219,15 @@ export function ToolCallBlock({
         >
           {status}
         </span>
+        {streaming && (
+          <span
+            className="tool-streaming"
+            aria-label="streaming output"
+            style={{ color: "var(--info, var(--tool-pending))", fontSize: "0.8em" }}
+          >
+            …
+          </span>
+        )}
       </button>
       {!collapsed && (
         <div
@@ -163,13 +242,18 @@ export function ToolCallBlock({
           <div className="tool-input">
             {renderCall !== undefined ? renderCall : renderToolInput(toolName, input)}
           </div>
-          {(output !== undefined || renderResult !== undefined) && (
+          {(output !== undefined || renderResult !== undefined || structuredOutput !== null) && (
             <div
               className="tool-output"
               style={{ marginTop: "4px", borderTop: "1px solid var(--border)", paddingTop: "4px" }}
             >
               {renderResult !== undefined ? (
                 renderResult
+              ) : structuredOutput !== null ? (
+                // stdout/stderr/return value rendered as distinct sections
+                // (javascript tool). Falls through to `output` for every other
+                // tool and for the error path (which carries only flat text).
+                structuredOutput
               ) : output !== undefined ? (
                 <TruncatedText text={output} language={outputLanguage} />
               ) : null}
