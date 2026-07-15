@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { render, cleanup } from "@testing-library/react";
 import { HighlightedCode } from "../../src/ui/syntax/HighlightedCode";
-import { highlightToHtml } from "../../src/ui/syntax/highlight";
+import { highlightToHtml, getLanguageForPath } from "../../src/ui/syntax/highlight";
 
 afterEach(cleanup);
 
@@ -64,5 +64,39 @@ describe("highlightToHtml — fallback path", () => {
     // alias resolution: "js" → javascript, "py" → python
     expect(highlightToHtml("const x = 1;", "js")).toContain('class="hljs-keyword"');
     expect(highlightToHtml("def f(): pass", "py")).toContain('class="hljs-keyword"');
+  });
+
+  it("covers highlight.js common-bundle languages beyond the original set", () => {
+    // ruby / php / csharp / go come from the common bundle, not the earlier
+    // hand-picked list — proves we ship the full common set.
+    expect(highlightToHtml("def f; end", "ruby")).toContain('class="hljs-keyword"');
+    expect(highlightToHtml("<?php echo 1; ?>", "php")).toContain("hljs-");
+    expect(highlightToHtml("using System;", "csharp")).toContain('class="hljs-keyword"');
+    expect(highlightToHtml("package main", "go")).toContain('class="hljs-keyword"');
+  });
+});
+
+describe("getLanguageForPath", () => {
+  it("maps common extensions to languages", () => {
+    expect(getLanguageForPath("src/app.ts")).toBe("typescript");
+    expect(getLanguageForPath("/a/b/main.py")).toBe("python");
+    expect(getLanguageForPath("Foo.java")).toBe("java");
+    expect(getLanguageForPath("styles.scss")).toBe("scss");
+    expect(getLanguageForPath("index.html")).toBe("xml");
+    expect(getLanguageForPath("data.yml")).toBe("yaml");
+    expect(getLanguageForPath("C:\\proj\\lib.rs")).toBe("rust");
+  });
+
+  it("recognizes extensionless / compound filenames", () => {
+    expect(getLanguageForPath("Dockerfile")).toBe("dockerfile");
+    expect(getLanguageForPath("path/to/Makefile")).toBe("makefile");
+    expect(getLanguageForPath("CMakeLists.txt")).toBe("cmake");
+  });
+
+  it("returns undefined for unknown or missing extensions and dotfiles", () => {
+    expect(getLanguageForPath("notes.xyz")).toBeUndefined();
+    expect(getLanguageForPath("README")).toBeUndefined();
+    expect(getLanguageForPath(".bashrc")).toBeUndefined();
+    expect(getLanguageForPath("")).toBeUndefined();
   });
 });

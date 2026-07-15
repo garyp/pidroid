@@ -8,13 +8,13 @@
 // 'unsafe-inline' scripts, so sanitize-before-innerHTML is mandatory. See
 // AssistantMessage.
 
-import { marked, type Tokens } from "marked";
+import { Marked, type Tokens } from "marked";
 import { highlightToHtml } from "./highlight";
 
-// Configure the module-level `marked` singleton exactly once, at import. Any
-// caller that renders markdown must go through `renderMarkdown` (not `marked`
-// directly) so this setup is guaranteed to have run first.
-marked.use({
+// A private Marked instance rather than the shared `marked` singleton, so our
+// code-block renderer is scoped to this module and can't leak into (or be
+// stacked on by) any other marked usage.
+const marked = new Marked({
   renderer: {
     // Fenced/indented code blocks. `lang` is the raw info string
     // (e.g. "ts", "js title=foo", or ""); take its first token as the

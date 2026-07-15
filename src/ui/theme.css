@@ -172,6 +172,9 @@
 .hljs-selector-id {
   color: var(--syntax-function);
 }
+.hljs-link {
+  text-decoration: underline;
+}
 .hljs-operator,
 .hljs-punctuation {
   color: var(--syntax-punctuation);
@@ -182,9 +185,6 @@
 }
 .hljs-strong {
   font-weight: bold;
-}
-.hljs-link {
-  text-decoration: underline;
 }
 
 /* Scrollbar styling (webkit-only; invisible on non-webkit) */

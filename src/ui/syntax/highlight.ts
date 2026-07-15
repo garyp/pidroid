@@ -6,66 +6,27 @@
 // <span>s with no `eval`, which we sanitize with DOMPurify before inserting
 // (see HighlightedCode).
 //
-// We import from `highlight.js/lib/core` and register a curated *common* set,
-// not the full ~190-language auto-detect build (~900 KB). Markdown fenced code
-// blocks can name any language, but we can't predict which — so the answer is
-// coverage, not completeness: register the languages an AI coding agent
-// realistically emits, and let anything else fall back to escaped plain text
-// (uncoloured but still safe). Registering all 190 would bloat the WebView
-// bundle for scripts nobody pastes. Add a grammar to LANGUAGES when it starts
-// showing up unhighlighted; that also widens HighlightLanguage automatically.
+// We import highlight.js's *common* bundle — the ~36-language set its own
+// distribution ships by default (js/ts, python, ruby, php, go, rust, java,
+// c/c++/c#, bash/shell, sql, json/yaml/ini, xml/html, css/scss/less, markdown,
+// diff, and more) — rather than the full ~190-language build (~900 KB) that
+// upstream Pi pulls in via `highlight.js/lib/index`. Markdown fences and file
+// contents can name any language and we can't predict which, so the goal is
+// coverage, not completeness: the common set colours what an AI coding agent
+// realistically produces, and anything else falls back to escaped plain text
+// (uncoloured but still safe). Importing `lib/common` (vs. hand-listing
+// grammars) means our set tracks highlight.js's own curation across upgrades.
 
-import hljs from "highlight.js/lib/core";
-import bash from "highlight.js/lib/languages/bash";
-import c from "highlight.js/lib/languages/c";
-import cpp from "highlight.js/lib/languages/cpp";
-import css from "highlight.js/lib/languages/css";
-import diff from "highlight.js/lib/languages/diff";
-import go from "highlight.js/lib/languages/go";
-import java from "highlight.js/lib/languages/java";
-import javascript from "highlight.js/lib/languages/javascript";
-import json from "highlight.js/lib/languages/json";
-import markdown from "highlight.js/lib/languages/markdown";
-import python from "highlight.js/lib/languages/python";
-import rust from "highlight.js/lib/languages/rust";
-import sql from "highlight.js/lib/languages/sql";
-import typescript from "highlight.js/lib/languages/typescript";
-import xml from "highlight.js/lib/languages/xml";
-import yaml from "highlight.js/lib/languages/yaml";
-
-// Canonical names → grammar. Each grammar also self-registers its aliases
-// (e.g. javascript → js/jsx, bash → sh, xml → html, python → py), so those
-// fence labels resolve too. Keep the keys alphabetical.
-const LANGUAGES = {
-  bash,
-  c,
-  cpp,
-  css,
-  diff,
-  go,
-  java,
-  javascript,
-  json,
-  markdown,
-  python,
-  rust,
-  sql,
-  typescript,
-  xml,
-  yaml,
-} as const;
-
-for (const name of Object.keys(LANGUAGES) as Array<keyof typeof LANGUAGES>) {
-  hljs.registerLanguage(name, LANGUAGES[name]);
-}
+import hljs from "highlight.js/lib/common";
 
 /**
- * The registered ("known-good") canonical language names. Use this to type
- * callers that should only ask for a grammar we ship (e.g. component props). It
- * is a hint, not a gate: {@link highlightToHtml} itself accepts any string so it
- * can back marked's fenced-code hook, whose `lang` is arbitrary user input.
+ * A highlight.js language name. Kept as a semantic alias rather than a narrow
+ * union: languages now come from arbitrary sources — markdown fence labels and
+ * file-extension detection — and {@link highlightToHtml} validates the name at
+ * runtime (unknown → escaped plain text), so a compile-time union would buy
+ * little and drift from what `lib/common` actually registers.
  */
-export type HighlightLanguage = keyof typeof LANGUAGES;
+export type HighlightLanguage = string;
 
 const AMP = /&/g;
 const LT = /</g;
@@ -81,11 +42,10 @@ function escapeHtml(text: string): string {
  * escapes the code text, but we DOMPurify anyway to keep the app's
  * sanitize-before-innerHTML invariant).
  *
- * `language` is a plain string (not {@link HighlightLanguage}) on purpose:
- * callers like marked's fenced-code hook pass an arbitrary, user-controlled
- * `lang`. Any language we haven't registered — and any internal highlight.js
- * error — falls back to plain escaped text. Never throws, never emits raw
- * unescaped input.
+ * `language` is an arbitrary string — marked fence labels and file-extension
+ * detection both feed in user-controlled values. Any language we haven't
+ * registered, and any internal highlight.js error, falls back to plain escaped
+ * text. Never throws, never emits raw unescaped input.
  */
 export function highlightToHtml(code: string, language: string): string {
   if (!hljs.getLanguage(language)) return escapeHtml(code);
@@ -94,4 +54,67 @@ export function highlightToHtml(code: string, language: string): string {
   } catch {
     return escapeHtml(code);
   }
+}
+
+// File basename / extension → highlight.js language. Adapted from
+// pi-coding-agent's getLanguageFromPath. Some names here (fish, powershell,
+// toml, elixir, …) aren't in the common bundle; highlightToHtml degrades those
+// to escaped plain text, and they'd colour automatically if the grammar is ever
+// registered — so the map can stay broad without risk.
+const EXT_TO_LANGUAGE: Record<string, string> = {
+  ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
+  py: "python", pyi: "python",
+  rb: "ruby",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin", kts: "kotlin",
+  swift: "swift",
+  c: "c", h: "c",
+  cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", hh: "cpp",
+  cs: "csharp",
+  php: "php",
+  sh: "bash", bash: "bash", zsh: "bash",
+  ps1: "powershell",
+  sql: "sql",
+  html: "xml", htm: "xml", xhtml: "xml", xml: "xml", svg: "xml", vue: "xml",
+  css: "css", scss: "scss", sass: "scss", less: "less",
+  json: "json", jsonc: "json",
+  yaml: "yaml", yml: "yaml",
+  toml: "ini", ini: "ini", cfg: "ini", conf: "ini",
+  md: "markdown", markdown: "markdown",
+  pl: "perl", pm: "perl",
+  r: "r",
+  lua: "lua",
+  graphql: "graphql", gql: "graphql",
+  diff: "diff", patch: "diff",
+  m: "objectivec", mm: "objectivec",
+  wasm: "wasm", wat: "wasm",
+  scala: "scala",
+  ex: "elixir", exs: "elixir",
+  hs: "haskell",
+};
+
+// Special-cased extensionless / compound filenames.
+const FILENAME_TO_LANGUAGE: Record<string, string> = {
+  dockerfile: "dockerfile",
+  makefile: "makefile",
+  "cmakelists.txt": "cmake",
+};
+
+/**
+ * Best-effort language for a file path, from its name/extension — for
+ * highlighting file contents (write/edit previews, read output). Returns
+ * undefined when unknown; callers should then render plain (no highlighting).
+ * A returned name may still be one the common bundle can't colour, in which
+ * case highlightToHtml falls back to escaped plain text.
+ */
+export function getLanguageForPath(path: string): string | undefined {
+  const base = (path.split(/[\\/]/).pop() ?? "").toLowerCase();
+  if (!base) return undefined;
+  if (base in FILENAME_TO_LANGUAGE) return FILENAME_TO_LANGUAGE[base];
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return undefined; // no extension, or dotfile like ".bashrc"
+  return EXT_TO_LANGUAGE[base.slice(dot + 1)];
 }

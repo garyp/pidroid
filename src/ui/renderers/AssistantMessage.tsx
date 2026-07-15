@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import DOMPurify from "dompurify";
 import { renderMarkdown } from "../syntax/markdown";
 
@@ -9,11 +10,12 @@ interface AssistantMessageProps {
 
 export function AssistantMessage({ text, complete, isError }: AssistantMessageProps) {
   // renderMarkdown parses synchronously (no async extensions) and highlights
-  // fenced code blocks. Re-parses on every render so the component works
-  // correctly as `text` grows during streaming.
+  // fenced code blocks. Memoized on `text` so streaming — which re-renders on
+  // every appended chunk — recomputes the parse + highlight.js pass only when
+  // the text actually changes, not on unrelated parent re-renders.
   // LLM output is untrusted (prompt-injectable) and our CSP allows
   // 'unsafe-inline' scripts, so we MUST sanitize before innerHTML.
-  const html = DOMPurify.sanitize(renderMarkdown(text));
+  const html = useMemo(() => DOMPurify.sanitize(renderMarkdown(text)), [text]);
 
   return (
     <div

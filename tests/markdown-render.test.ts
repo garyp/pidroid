@@ -44,4 +44,16 @@ describe("renderMarkdown — fenced code highlighting", () => {
     expect(renderMarkdown("**bold**")).toContain("<strong>bold</strong>");
     expect(renderMarkdown("# Title")).toContain("<h1>Title</h1>");
   });
+
+  it("handles a partial fence mid-stream without throwing (unterminated block)", () => {
+    // As a message streams in, the text can end inside an open code fence.
+    // marked treats the unterminated fence as a code block to end-of-input;
+    // it must highlight what's there so far and never throw.
+    let html = "";
+    expect(() => {
+      html = renderMarkdown("Here:\n```js\nconst x = 1;\nconst y =");
+    }).not.toThrow();
+    expect(html).toContain('<pre><code class="hljs">');
+    expect(html).toContain("const"); // partial code survives
+  });
 });
