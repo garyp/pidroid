@@ -446,6 +446,17 @@ export function createPiRpcServer(
         });
         break;
 
+      case "tool_execution_update":
+        sendEvent(port, {
+          type: "tool_execution_update",
+          toolCallId: (event as any).toolCallId,
+          toolName: (event as any).toolName,
+          // partialResult is the AgentToolResult the tool passed to onUpdate —
+          // forwarded verbatim ({ content, details }) for the UI to render.
+          partialResult: (event as any).partialResult,
+        });
+        break;
+
       case "tool_execution_end":
         sendEvent(port, {
           type: "tool_execution_end",

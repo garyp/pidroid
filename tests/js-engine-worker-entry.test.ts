@@ -16,7 +16,44 @@ describe("JsEngineWorkerEntry", () => {
     const entry = new JsEngineWorkerEntry(port);
     entry.handleMessage({ kind: "js_run", id: 1, code: "return 1 + 1;", timeout: 5000 });
     await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
-    expect(sent[0]).toEqual({ kind: "js_result", id: 1, output: "2", error: undefined });
+    expect(sent[0]).toEqual({
+      kind: "js_result",
+      id: 1,
+      stdout: "",
+      stderr: "",
+      returnValue: "2",
+      error: undefined,
+    });
+  });
+
+  it("streams console output as js_stream before the final js_result", async () => {
+    const { port, sent } = makeFakePort();
+    const entry = new JsEngineWorkerEntry(port);
+    entry.handleMessage({
+      kind: "js_run",
+      id: 30,
+      code: `console.log("hi"); console.error("uhoh"); return 5;`,
+      timeout: 5000,
+    });
+    await vi.waitFor(() => expect(sent.some((m) => (m as { kind?: string }).kind === "js_result")).toBe(true));
+
+    const streams = sent.filter((m) => (m as { kind?: string }).kind === "js_stream") as Array<{
+      stdout: string;
+      stderr: string;
+    }>;
+    expect(streams.length).toBeGreaterThan(0);
+    expect(streams.map((s) => s.stdout).join("")).toBe("hi\n");
+    expect(streams.map((s) => s.stderr).join("")).toBe("uhoh\n");
+
+    const result = sent.find((m) => (m as { kind?: string }).kind === "js_result");
+    expect(result).toEqual({
+      kind: "js_result",
+      id: 30,
+      stdout: "hi\n",
+      stderr: "uhoh\n",
+      returnValue: "5",
+      error: undefined,
+    });
   });
 
   it("relays a host call over the port and resolves on js_host_result", async () => {
@@ -37,8 +74,15 @@ describe("JsEngineWorkerEntry", () => {
 
     entry.handleMessage({ kind: "js_host_result", id: hostCall.id, value: "hello from host" });
 
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1));
-    expect(sent[1]).toEqual({ kind: "js_result", id: 2, output: JSON.stringify("hello from host"), error: undefined });
+    await vi.waitFor(() => expect(sent.some((m) => (m as { kind?: string }).kind === "js_result")).toBe(true));
+    expect(sent.find((m) => (m as { kind?: string }).kind === "js_result")).toEqual({
+      kind: "js_result",
+      id: 2,
+      stdout: "",
+      stderr: "",
+      returnValue: JSON.stringify("hello from host"),
+      error: undefined,
+    });
   });
 
   it("propagates a js_host_result error into the guest", async () => {
@@ -62,11 +106,13 @@ describe("JsEngineWorkerEntry", () => {
     const hostCall = sent[0] as { id: number };
     entry.handleMessage({ kind: "js_host_result", id: hostCall.id, error: "NeedsApproval: write to /extensions" });
 
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1));
-    expect(sent[1]).toEqual({
+    await vi.waitFor(() => expect(sent.some((m) => (m as { kind?: string }).kind === "js_result")).toBe(true));
+    expect(sent.find((m) => (m as { kind?: string }).kind === "js_result")).toEqual({
       kind: "js_result",
       id: 3,
-      output: JSON.stringify("caught: NeedsApproval: write to /extensions"),
+      stdout: "",
+      stderr: "",
+      returnValue: JSON.stringify("caught: NeedsApproval: write to /extensions"),
       error: undefined,
     });
   });
@@ -87,7 +133,13 @@ describe("JsEngineWorkerEntry", () => {
       expect(sent.some((m) => (m as { id?: number }).id === 11)).toBe(true),
     );
     const busyResult = sent.find((m) => (m as { id?: number }).id === 11);
-    expect(busyResult).toEqual({ kind: "js_result", id: 11, output: "", error: "engine worker busy with another run" });
+    expect(busyResult).toEqual({
+      kind: "js_result",
+      id: 11,
+      stdout: "",
+      stderr: "",
+      error: "engine worker busy with another run",
+    });
 
     // Unblock run 10 so it doesn't leak into the next test.
     const hostCall = sent[0] as { id: number };

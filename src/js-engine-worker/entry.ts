@@ -8,8 +8,9 @@
 // execution per WASM instance (spec §2.2).
 //
 // Wire protocol (src/agent/js-engine/types.ts): receives js_run/js_abort,
-// replies js_result; fulfills JsHostApi by relaying js_host_call over the
-// same port and awaiting js_host_result (the agent worker services these via
+// streams incremental console output as js_stream, replies js_result on
+// completion; fulfills JsHostApi by relaying js_host_call over the same port
+// and awaiting js_host_result (the agent worker services these via
 // createFsHostApi(invoke) — see src/agent/worker.ts).
 import { QuickJsEngine } from "../agent/js-engine/quickjs-engine";
 import {
@@ -61,8 +62,9 @@ export class JsEngineWorkerEntry {
         else pending.resolve(msg.value);
         return;
       }
-      // js_result / js_host_call are outbound-only from this worker's side.
+      // js_result / js_stream / js_host_call are outbound-only from this worker.
       case "js_result":
+      case "js_stream":
       case "js_host_call":
         return;
     }
@@ -70,21 +72,44 @@ export class JsEngineWorkerEntry {
 
   private handleRun(id: number, code: string, timeout: number): void {
     if (this.inFlight) {
-      this.postResult({ kind: "js_result", id, output: "", error: "engine worker busy with another run" });
+      this.postResult({
+        kind: "js_result",
+        id,
+        stdout: "",
+        stderr: "",
+        error: "engine worker busy with another run",
+      });
       return;
     }
     const controller = new AbortController();
     this.inFlight = { id, controller };
     this.engine
-      .exec(code, { host: this.createRelayHostApi(), timeout, signal: controller.signal })
+      .exec(code, {
+        host: this.createRelayHostApi(),
+        timeout,
+        signal: controller.signal,
+        // Relay incremental console output to the agent worker for the live UI.
+        // id-correlated so the manager can match it to the pending run.
+        onOutput: (delta) => {
+          this.port.postMessage({ kind: "js_stream", id, stdout: delta.stdout, stderr: delta.stderr });
+        },
+      })
       .then((result) => {
-        this.postResult({ kind: "js_result", id, output: result.output, error: result.error });
+        this.postResult({
+          kind: "js_result",
+          id,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          returnValue: result.returnValue,
+          error: result.error,
+        });
       })
       .catch((err: unknown) => {
         this.postResult({
           kind: "js_result",
           id,
-          output: "",
+          stdout: "",
+          stderr: "",
           error: err instanceof Error ? err.message : String(err),
         });
       })

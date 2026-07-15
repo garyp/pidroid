@@ -203,6 +203,33 @@ export interface CurrentSettingsResult {
 }
 
 /**
+ * Structured details attached to a `javascript` tool result (both the final
+ * result and streaming `tool_execution_update` partials). Keeps the program's
+ * three output channels separate so the UI can render them distinctly: stdout
+ * (console.log), stderr (console.warn/error), and the JSON-serialized `return`
+ * value. Produced by src/agent/js-tool.ts.
+ */
+export interface JavascriptToolResultDetails {
+  stdout: string;
+  stderr: string;
+  /** JSON-serialized completion value, or undefined if the program returned nothing. */
+  returnValue?: string;
+  /** True on streaming partials while the run is still in flight; absent/false on the final result. */
+  streaming?: boolean;
+}
+
+/**
+ * Minimal shape of a streaming tool partial forwarded on tool_execution_update.
+ * `content` is the LLM-facing text blocks; `details` is the tool-specific
+ * structured payload (e.g. JavascriptToolResultDetails). Both are optional so
+ * the wire type stays tolerant of tools that stream only one of them.
+ */
+export interface ToolExecutionPartial {
+  content?: unknown[];
+  details?: unknown;
+}
+
+/**
  * PiRpcResponse — extended with optional result field for commands that
  * return data (e.g., list_sessions, get_session_stats, get_messages).
  */
@@ -222,6 +249,16 @@ export type PiRpcEvent =
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; runId?: string }
+  // Streaming partial result while a tool is still executing (mirrors upstream
+  // AgentEvent "tool_execution_update"). The `javascript` tool uses this to
+  // surface console output live for long-running programs; partialResult
+  // carries the same { content, details } shape as the final tool result.
+  | {
+      type: "tool_execution_update";
+      toolCallId: string;
+      toolName: string;
+      partialResult: ToolExecutionPartial;
+    }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; result?: unknown }
   | {
       type: "extension_ui_request";

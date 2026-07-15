@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { QuickJsEngine } from "../src/agent/js-engine/quickjs-engine";
-import type { JsHostApi } from "../src/agent/js-engine/types";
+import type { JsHostApi, JsOutputDelta } from "../src/agent/js-engine/types";
 
 // Runs the real QuickJS engine (same bytes as production) — no mocking of
 // quickjs-emscripten. This is deliberately layer-1-testable with production
@@ -33,44 +33,90 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
   };
 }
 
-function run(engine: QuickJsEngine, code: string, opts: Partial<{ timeout: number; signal: AbortSignal; host: JsHostApi }> = {}) {
+function run(
+  engine: QuickJsEngine,
+  code: string,
+  opts: Partial<{ timeout: number; signal: AbortSignal; host: JsHostApi; onOutput: (d: JsOutputDelta) => void }> = {},
+) {
   return engine.exec(code, {
     host: opts.host ?? makeHost(),
     timeout: opts.timeout ?? 5000,
     signal: opts.signal ?? new AbortController().signal,
+    onOutput: opts.onOutput,
   });
 }
 
 describe("QuickJsEngine", () => {
-  it("happy path: completion value via explicit return", async () => {
+  it("happy path: completion value via explicit return (distinct from stdout/stderr)", async () => {
     const engine = new QuickJsEngine();
     const result = await run(engine, "return 1 + 1;");
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe("2");
+    expect(result.returnValue).toBe("2");
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
   });
 
-  it("console ordering: log/warn/error interleave in call order", async () => {
+  it("console.log goes to stdout; console.warn/error go to stderr, each in call order", async () => {
     const engine = new QuickJsEngine();
     const result = await run(
       engine,
       `console.log("a"); console.warn("b"); console.error("c"); console.log("d");`,
     );
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe("a\nb\nc\nd\n");
+    expect(result.stdout).toBe("a\nd\n");
+    expect(result.stderr).toBe("b\nc\n");
+    expect(result.returnValue).toBeUndefined();
   });
 
-  it("console output followed by a completion value", async () => {
+  it("console.info/debug also route to stdout", async () => {
     const engine = new QuickJsEngine();
-    const result = await run(engine, `console.log("hello"); return 42;`);
+    const result = await run(engine, `console.info("i"); console.debug("d"); console.log("l");`);
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe("hello\n\n42");
+    expect(result.stdout).toBe("i\nd\nl\n");
+    expect(result.stderr).toBe("");
   });
 
-  it("no completion value and no console output -> empty string, no error", async () => {
+  it("stdout, stderr, and the return value are reported separately", async () => {
+    const engine = new QuickJsEngine();
+    const result = await run(engine, `console.log("hello"); console.error("oops"); return 42;`);
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toBe("hello\n");
+    expect(result.stderr).toBe("oops\n");
+    expect(result.returnValue).toBe("42");
+  });
+
+  it("no completion value and no console output -> empty streams, no error", async () => {
     const engine = new QuickJsEngine();
     const result = await run(engine, `const x = 1;`);
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe("");
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+    expect(result.returnValue).toBeUndefined();
+  });
+
+  it("streams console output via onOutput; accumulated deltas match the final stdout/stderr", async () => {
+    const engine = new QuickJsEngine();
+    const deltas: JsOutputDelta[] = [];
+    const result = await run(engine, `console.log("one"); console.error("bad"); console.log("two"); return 7;`, {
+      onOutput: (d) => deltas.push(d),
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toBe("one\ntwo\n");
+    expect(result.stderr).toBe("bad\n");
+    expect(result.returnValue).toBe("7");
+    // onOutput must have fired at least once, and the deltas must reconstruct
+    // the full captured output exactly (a delta stream, no gaps or dupes).
+    expect(deltas.length).toBeGreaterThan(0);
+    expect(deltas.map((d) => d.stdout).join("")).toBe("one\ntwo\n");
+    expect(deltas.map((d) => d.stderr).join("")).toBe("bad\n");
+  });
+
+  it("does not stream (no throw) when onOutput is omitted", async () => {
+    const engine = new QuickJsEngine();
+    const result = await run(engine, `console.log("x"); return 1;`);
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toBe("x\n");
+    expect(result.returnValue).toBe("1");
   });
 
   it("host function round-trip: fs.readFile", async () => {
@@ -78,7 +124,7 @@ describe("QuickJsEngine", () => {
     const host = makeHost({ readFile: async (path) => `contents of ${path}` });
     const result = await run(engine, `return await fs.readFile("/work/foo.txt");`, { host });
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe(JSON.stringify("contents of /work/foo.txt"));
+    expect(result.returnValue).toBe(JSON.stringify("contents of /work/foo.txt"));
   });
 
   it("host function round-trip: fs.readDir returns structured entries", async () => {
@@ -95,7 +141,7 @@ describe("QuickJsEngine", () => {
       { host },
     );
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe(JSON.stringify("a.txt,sub"));
+    expect(result.returnValue).toBe(JSON.stringify("a.txt,sub"));
   });
 
   it("host error propagates into a guest try/catch with the message intact", async () => {
@@ -118,7 +164,7 @@ describe("QuickJsEngine", () => {
       { host },
     );
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe(JSON.stringify("caught: NeedsApproval: write to /extensions/evil.js"));
+    expect(result.returnValue).toBe(JSON.stringify("caught: NeedsApproval: write to /extensions/evil.js"));
   });
 
   it("uncaught guest throw surfaces as an error with message and stack", async () => {
@@ -126,6 +172,13 @@ describe("QuickJsEngine", () => {
     const result = await run(engine, `function boom() { throw new Error("kaboom"); }\nboom();`);
     expect(result.error).toBeDefined();
     expect(result.error).toContain("kaboom");
+  });
+
+  it("captured stdout is preserved on an uncaught throw", async () => {
+    const engine = new QuickJsEngine();
+    const result = await run(engine, `console.log("before boom"); throw new Error("kaboom");`);
+    expect(result.error).toContain("kaboom");
+    expect(result.stdout).toBe("before boom\n");
   });
 
   it("uncaught non-Error throw still surfaces an error", async () => {
@@ -170,7 +223,7 @@ describe("QuickJsEngine", () => {
     expect(result.error).toMatch(/memory/i);
   }, 25_000);
 
-  it("output cap: a console.log loop is truncated, not OOM'd", async () => {
+  it("output cap: a console.log loop is truncated in stdout, not OOM'd", async () => {
     const engine = new QuickJsEngine();
     const result = await run(
       engine,
@@ -178,25 +231,41 @@ describe("QuickJsEngine", () => {
       { timeout: 20_000 },
     );
     expect(result.error).toBeUndefined();
-    expect(result.output).toContain("[output truncated at 64KB]");
+    expect(result.stdout).toContain("[output truncated at 64KB]");
     // Bounded well above the 64KB cap but far below the ~8MB the loop would
     // otherwise have produced — proves incremental enforcement, not a
     // post-hoc slice of an unbounded buffer.
-    expect(result.output.length).toBeLessThan(70 * 1024);
+    expect(result.stdout.length).toBeLessThan(70 * 1024);
+  }, 25_000);
+
+  it("stdout and stderr are capped independently", async () => {
+    const engine = new QuickJsEngine();
+    const result = await run(
+      engine,
+      `
+      for (let i = 0; i < 200000; i++) { console.log("x".repeat(40)); }
+      console.error("stderr still has room");
+      `,
+      { timeout: 20_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.stdout).toContain("[output truncated at 64KB]");
+    // A full stdout must not have swallowed stderr's budget.
+    expect(result.stderr).toContain("stderr still has room");
   }, 25_000);
 
   it("non-serializable completion value falls back to String()", async () => {
     const engine = new QuickJsEngine();
     const result = await run(engine, `return function boop() {};`);
     expect(result.error).toBeUndefined();
-    expect(result.output).toContain("function");
+    expect(result.returnValue).toContain("function");
   });
 
   it("BigInt completion value falls back to String() (JSON.stringify throws on BigInt)", async () => {
     const engine = new QuickJsEngine();
     const result = await run(engine, `return 10n;`);
     expect(result.error).toBeUndefined();
-    expect(result.output).toBe("10");
+    expect(result.returnValue).toBe("10");
   });
 
   it("capability sandbox: no fetch, no WebAssembly, no navigator, no OPFS", async () => {
@@ -214,7 +283,7 @@ describe("QuickJsEngine", () => {
       `,
     );
     expect(result.error).toBeUndefined();
-    const parsed = JSON.parse(JSON.parse(result.output));
+    const parsed = JSON.parse(JSON.parse(result.returnValue!));
     expect(parsed).toEqual({
       fetch: "undefined",
       WebAssembly: "undefined",
@@ -230,6 +299,6 @@ describe("QuickJsEngine", () => {
     expect(first.error).toBeUndefined();
     const second = await run(engine, `return typeof globalThis.leaked;`);
     expect(second.error).toBeUndefined();
-    expect(second.output).toBe(JSON.stringify("undefined"));
+    expect(second.returnValue).toBe(JSON.stringify("undefined"));
   });
 });

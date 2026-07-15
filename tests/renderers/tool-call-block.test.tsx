@@ -137,4 +137,84 @@ describe("ToolCallBlock", () => {
     );
     expect(screen.getByText(/timeout: 5000ms/)).toBeDefined();
   });
+
+  it("renders stdout, stderr, and return value as distinct sections", () => {
+    const { container } = render(
+      <ToolCallBlock
+        toolName="javascript"
+        input={JSON.stringify({ code: "…" })}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+        stdout="line out"
+        stderr="line err"
+        returnValue="42"
+      />,
+    );
+    const stdout = container.querySelector(".tool-stdout");
+    const stderr = container.querySelector(".tool-stderr");
+    const ret = container.querySelector(".tool-returnvalue");
+    expect(stdout?.textContent).toContain("line out");
+    expect(stderr?.textContent).toContain("line err");
+    expect(ret?.textContent).toContain("42");
+    // All three still live inside the .tool-output container.
+    const out = container.querySelector(".tool-output");
+    expect(out?.textContent).toContain("line out");
+    expect(out?.textContent).toContain("line err");
+    expect(out?.textContent).toContain("42");
+  });
+
+  it("omits empty stdout/stderr sections but always shows a present return value", () => {
+    const { container } = render(
+      <ToolCallBlock
+        toolName="javascript"
+        input={JSON.stringify({ code: "…" })}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+        stdout=""
+        stderr=""
+        returnValue="7"
+      />,
+    );
+    expect(container.querySelector(".tool-stdout")).toBeNull();
+    expect(container.querySelector(".tool-stderr")).toBeNull();
+    expect(container.querySelector(".tool-returnvalue")?.textContent).toContain("7");
+  });
+
+  it("shows the streaming indicator while streaming and hides it otherwise", () => {
+    const { container, rerender } = render(
+      <ToolCallBlock
+        toolName="javascript"
+        input={JSON.stringify({ code: "…" })}
+        status="pending"
+        collapsed={false}
+        onToggle={() => {}}
+        stdout="partial"
+        streaming
+      />,
+    );
+    expect(container.querySelector(".tool-streaming")).not.toBeNull();
+
+    rerender(
+      <ToolCallBlock
+        toolName="javascript"
+        input={JSON.stringify({ code: "…" })}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+        stdout="partial"
+        streaming={false}
+      />,
+    );
+    expect(container.querySelector(".tool-streaming")).toBeNull();
+  });
+
+  it("falls back to flat output (no structured sections) for non-javascript tools", () => {
+    const { container } = render(
+      <ToolCallBlock toolName="bash" input="ls" output="file.txt" status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(container.querySelector(".tool-stdout")).toBeNull();
+    expect(container.querySelector(".tool-output")?.textContent).toContain("file.txt");
+  });
 });

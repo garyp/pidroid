@@ -51,13 +51,13 @@ describe("JsEngineManager", () => {
 
     const p1 = manager.run("agent-1", "return 1;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(1));
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, output: "1" });
-    await expect(p1).resolves.toEqual({ output: "1", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "1" });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: "1", error: undefined });
 
     const p2 = manager.run("agent-1", "return 2;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers[0].sent.length).toBeGreaterThan(1));
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[1] as { id: number }).id, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[1] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
 
     expect(spawn).toHaveBeenCalledTimes(1);
   });
@@ -76,10 +76,10 @@ describe("JsEngineManager", () => {
     const p2 = manager.run("agent-2", "return 2;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(2));
 
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, output: "1" });
-    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, output: "2" });
-    await expect(p1).resolves.toEqual({ output: "1", error: undefined });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "1" });
+    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: "1", error: undefined });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
     expect(spawn).toHaveBeenCalledTimes(2);
   });
 
@@ -106,16 +106,16 @@ describe("JsEngineManager", () => {
     expect(workers.length).toBe(2);
 
     // Free agent-1's slot by letting its run complete and idle-teardown fire.
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, output: "1" });
-    await expect(p1).resolves.toEqual({ output: "1", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "1" });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: "1", error: undefined });
 
     // Idle teardown (40ms) releases the semaphore permit agent-3 is waiting on.
     await vi.waitFor(() => expect(workers.length).toBe(3), { timeout: 2000 });
-    workers[2].emit({ kind: "js_result", id: (workers[2].sent[0] as { id: number }).id, output: "3" });
-    await expect(p3).resolves.toEqual({ output: "3", error: undefined });
+    workers[2].emit({ kind: "js_result", id: (workers[2].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "3" });
+    await expect(p3).resolves.toEqual({ stdout: "", stderr: "", returnValue: "3", error: undefined });
 
-    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
   });
 
   it("SC2: watchdog fires on a silent worker — terminate + next run respawns", async () => {
@@ -137,8 +137,8 @@ describe("JsEngineManager", () => {
     // Next run for the same agentKey respawns a fresh worker.
     const p2 = manager.run("agent-1", "return 2;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(2));
-    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
   });
 
   it("SC3: abort settles a run whose host call never resolves", async () => {
@@ -192,8 +192,8 @@ describe("JsEngineManager", () => {
     // Next run respawns since the crashed agent entry was dropped.
     const p2 = manager.run("agent-1", "return 2;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(2));
-    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
   });
 
   it("idle teardown terminates an unused worker and a later run respawns", async () => {
@@ -207,15 +207,15 @@ describe("JsEngineManager", () => {
 
     const p1 = manager.run("agent-1", "return 1;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(1));
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, output: "1" });
-    await expect(p1).resolves.toEqual({ output: "1", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "1" });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: "1", error: undefined });
 
     await vi.waitFor(() => expect(workers[0].terminate).toHaveBeenCalledOnce(), { timeout: 2000 });
 
     const p2 = manager.run("agent-1", "return 2;", { timeout: 1000, signal: new AbortController().signal });
     await vi.waitFor(() => expect(workers.length).toBe(2));
-    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[1].emit({ kind: "js_result", id: (workers[1].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
   });
 
   it("fulfills a js_host_call via the injected JsHostApi and posts js_host_result", async () => {
@@ -245,8 +245,74 @@ describe("JsEngineManager", () => {
     };
     expect(hostResult).toEqual({ kind: "js_host_result", id: 42, value: "contents:/a" });
 
-    workers[0].emit({ kind: "js_result", id: runId, output: JSON.stringify("contents:/a") });
-    await expect(p1).resolves.toEqual({ output: JSON.stringify("contents:/a"), error: undefined });
+    workers[0].emit({ kind: "js_result", id: runId, stdout: "", stderr: "", returnValue: JSON.stringify("contents:/a") });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: JSON.stringify("contents:/a"), error: undefined });
+  });
+
+  it("accumulates js_stream deltas and hands the caller full snapshots via onOutput", async () => {
+    const workers: FakeWorker[] = [];
+    const spawn = vi.fn().mockImplementation(async () => {
+      const w = makeFakeWorker();
+      workers.push(w);
+      return w;
+    });
+    const manager = new JsEngineManager({ spawn, host: makeHost(), limits: fastLimits() });
+
+    const snapshots: Array<{ stdout: string; stderr: string }> = [];
+    const p1 = manager.run("agent-1", "…", {
+      timeout: 5000,
+      signal: new AbortController().signal,
+      onOutput: (s) => snapshots.push(s),
+    });
+    await vi.waitFor(() => expect(workers.length).toBe(1));
+    const runId = (workers[0].sent[0] as { id: number }).id;
+
+    workers[0].emit({ kind: "js_stream", id: runId, stdout: "one\n", stderr: "" });
+    workers[0].emit({ kind: "js_stream", id: runId, stdout: "two\n", stderr: "err\n" });
+    workers[0].emit({
+      kind: "js_result",
+      id: runId,
+      stdout: "one\ntwo\n",
+      stderr: "err\n",
+      returnValue: "3",
+    });
+
+    await expect(p1).resolves.toEqual({
+      stdout: "one\ntwo\n",
+      stderr: "err\n",
+      returnValue: "3",
+      error: undefined,
+    });
+    // Each snapshot is the FULL running total, not the raw delta.
+    expect(snapshots).toEqual([
+      { stdout: "one\n", stderr: "" },
+      { stdout: "one\ntwo\n", stderr: "err\n" },
+    ]);
+  });
+
+  it("preserves output streamed before the watchdog kills a run", async () => {
+    const workers: FakeWorker[] = [];
+    const spawn = vi.fn().mockImplementation(async () => {
+      const w = makeFakeWorker();
+      workers.push(w);
+      return w;
+    });
+    const manager = new JsEngineManager({ spawn, host: makeHost(), limits: fastLimits() });
+
+    const p1 = manager.run("agent-1", "console.log('progress'); while(true){}", {
+      timeout: 50,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(workers.length).toBe(1));
+    const runId = (workers[0].sent[0] as { id: number }).id;
+
+    // The engine streamed some output, then wedged (never posts js_result).
+    workers[0].emit({ kind: "js_stream", id: runId, stdout: "progress\n", stderr: "" });
+
+    const result = await p1;
+    expect(result.error).toBeDefined();
+    // The streamed progress survives the kill instead of being discarded.
+    expect(result.stdout).toBe("progress\n");
   });
 
   it("notes in-flight host calls in the settled error when the watchdog kills a run mid-dispatch", async () => {
@@ -304,14 +370,14 @@ describe("JsEngineManager", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(workers[0].sent.filter((m) => (m as { kind?: string }).kind === "js_run").length).toBe(1);
 
-    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, output: "1" });
-    await expect(p1).resolves.toEqual({ output: "1", error: undefined });
+    workers[0].emit({ kind: "js_result", id: (workers[0].sent[0] as { id: number }).id, stdout: "", stderr: "", returnValue: "1" });
+    await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: "1", error: undefined });
 
     await vi.waitFor(() =>
       expect(workers[0].sent.filter((m) => (m as { kind?: string }).kind === "js_run").length).toBe(2),
     );
     const secondRunId = (workers[0].sent[1] as { id: number }).id;
-    workers[0].emit({ kind: "js_result", id: secondRunId, output: "2" });
-    await expect(p2).resolves.toEqual({ output: "2", error: undefined });
+    workers[0].emit({ kind: "js_result", id: secondRunId, stdout: "", stderr: "", returnValue: "2" });
+    await expect(p2).resolves.toEqual({ stdout: "", stderr: "", returnValue: "2", error: undefined });
   });
 });

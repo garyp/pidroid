@@ -39,6 +39,12 @@ export interface JsEngineManagerOptions {
   }>;
 }
 
+/** Live output snapshot handed to a run's onOutput hook (full accumulated text). */
+export interface JsOutputSnapshot {
+  stdout: string;
+  stderr: string;
+}
+
 interface PendingRun {
   id: number;
   resolve: (result: JsExecResult) => void;
@@ -46,6 +52,11 @@ interface PendingRun {
   abortTerminateTimer?: ReturnType<typeof setTimeout>;
   onAbort?: () => void;
   signal: AbortSignal;
+  /** Optional live-output hook, called with the full accumulated snapshot on each js_stream. */
+  onOutput?: (snapshot: JsOutputSnapshot) => void;
+  /** Accumulated stdout/stderr from js_stream deltas — also used to preserve output if the run is killed. */
+  stdoutAccum: string;
+  stderrAccum: string;
 }
 
 interface AgentEntry {
@@ -122,7 +133,7 @@ export class JsEngineManager {
   async run(
     agentKey: string,
     code: string,
-    opts: { timeout: number; signal: AbortSignal },
+    opts: { timeout: number; signal: AbortSignal; onOutput?: (snapshot: JsOutputSnapshot) => void },
   ): Promise<JsExecResult> {
     const entry = await this.getOrCreateEntry(agentKey);
     // Serialize per agent: chain onto the previous run's completion so two
@@ -182,10 +193,12 @@ export class JsEngineManager {
     ) {
       const error = String((data as { error?: unknown }).error ?? "engine worker crashed");
       const inFlight = entry.inFlightHostCalls.size;
+      const pending = entry.pending;
       this.dropAgent(agentKey, entry);
-      if (entry.pending) {
-        this.settleRun(entry.pending, {
-          output: "",
+      if (pending) {
+        this.settleRun(pending, {
+          stdout: pending.stdoutAccum,
+          stderr: pending.stderrAccum,
           error: `engine worker crashed: ${error}${this.inFlightSuffix(inFlight)}`,
         });
       }
@@ -198,9 +211,26 @@ export class JsEngineManager {
     switch (msg.kind) {
       case "js_result": {
         if (!entry.pending || entry.pending.id !== msg.id) return;
-        this.settleRun(entry.pending, { output: msg.output, error: msg.error });
+        this.settleRun(entry.pending, {
+          stdout: msg.stdout,
+          stderr: msg.stderr,
+          returnValue: msg.returnValue,
+          error: msg.error,
+        });
         entry.pending = undefined;
         this.scheduleIdleTeardown(agentKey, entry);
+        return;
+      }
+      case "js_stream": {
+        if (!entry.pending || entry.pending.id !== msg.id) return;
+        entry.pending.stdoutAccum += msg.stdout;
+        entry.pending.stderrAccum += msg.stderr;
+        // Hand the caller the full accumulated snapshot (not the delta) so it
+        // can render live output without tracking its own running total.
+        entry.pending.onOutput?.({
+          stdout: entry.pending.stdoutAccum,
+          stderr: entry.pending.stderrAccum,
+        });
         return;
       }
       case "js_host_call": {
@@ -250,7 +280,7 @@ export class JsEngineManager {
     agentKey: string,
     entry: AgentEntry,
     code: string,
-    opts: { timeout: number; signal: AbortSignal },
+    opts: { timeout: number; signal: AbortSignal; onOutput?: (snapshot: JsOutputSnapshot) => void },
   ): Promise<JsExecResult> {
     this.clearIdleTimer(entry);
     const id = runIdCounter++;
@@ -260,7 +290,15 @@ export class JsEngineManager {
         this.killWedgedWorker(agentKey, entry, "execution exceeded the timeout and the engine did not respond");
       }, opts.timeout + this.watchdogGraceMs);
 
-      const pending: PendingRun = { id, resolve, watchdogTimer, signal: opts.signal };
+      const pending: PendingRun = {
+        id,
+        resolve,
+        watchdogTimer,
+        signal: opts.signal,
+        onOutput: opts.onOutput,
+        stdoutAccum: "",
+        stderrAccum: "",
+      };
 
       if (opts.signal.aborted) {
         this.beginAbort(agentKey, entry, pending);
@@ -288,7 +326,13 @@ export class JsEngineManager {
     const pending = entry.pending;
     const inFlight = entry.inFlightHostCalls.size;
     this.dropAgent(agentKey, entry);
-    this.settleRun(pending, { output: "", error: `${error}${this.inFlightSuffix(inFlight)}` });
+    // Preserve any output the run streamed before it wedged — a long task that
+    // printed progress then timed out shouldn't lose that context.
+    this.settleRun(pending, {
+      stdout: pending.stdoutAccum,
+      stderr: pending.stderrAccum,
+      error: `${error}${this.inFlightSuffix(inFlight)}`,
+    });
   }
 
   private settleRun(pending: PendingRun, result: JsExecResult): void {

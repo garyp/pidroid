@@ -18,8 +18,15 @@ export const WATCHDOG_GRACE_MS = 5_000;
 export const ABORT_TERMINATE_FALLBACK_MS = 2_000;
 /** Per-context engine memory limit, in bytes. */
 export const ENGINE_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
-/** Cap on captured console + completion-value output, in bytes (UTF-16 code units). */
+/** Cap on captured output PER STREAM (stdout, stderr), in bytes (UTF-16 code units). */
 export const OUTPUT_CAP_BYTES = 64 * 1024;
+/**
+ * Minimum wall-clock gap between streamed output flushes, in ms. Console output
+ * from a tight guest loop can fire thousands of times a second; the engine
+ * batches appends and posts at most one `js_stream` message per interval so the
+ * live UI updates smoothly without flooding the cross-thread channel.
+ */
+export const STREAM_FLUSH_INTERVAL_MS = 100;
 /** Global cap on concurrently-live engine workers (across all agents). */
 export const MAX_ENGINE_WORKERS = 2;
 /** Idle teardown: terminate an agent's engine worker after this long unused. */
@@ -33,8 +40,28 @@ export const IDLE_TEARDOWN_MS = 5 * 60_000;
 // ---------------------------------------------------------------------------
 
 export interface JsExecResult {
-  output: string;
+  /** Everything written to `console.log` (Unix stdout), in call order. */
+  stdout: string;
+  /** Everything written to `console.warn`/`console.error` (Unix stderr), in call order. */
+  stderr: string;
+  /**
+   * JSON-serialized completion value produced by the program's `return <value>;`,
+   * or undefined if the program returned nothing. Kept distinct from stdout and
+   * stderr so callers can present the three independently.
+   */
+  returnValue?: string;
   error?: string;
+}
+
+/**
+ * An incremental slice of console output emitted while a program runs, so the
+ * caller can render live output for long-running tasks. `stdout` and `stderr`
+ * each hold only the text appended since the previous delta (a delta, not a
+ * snapshot); either may be empty.
+ */
+export interface JsOutputDelta {
+  stdout: string;
+  stderr: string;
 }
 
 export interface JsDirEntry {
@@ -64,6 +91,13 @@ export interface JsExecOptions {
   /** VM deadline in ms, already clamped to [0, MAX_TIMEOUT_MS] by the caller. */
   timeout: number;
   signal: AbortSignal;
+  /**
+   * Optional streaming hook. Called with incremental console output (throttled
+   * to STREAM_FLUSH_INTERVAL_MS) while the program runs, so long-running tasks
+   * can surface output live instead of only at completion. Never called after
+   * exec() resolves.
+   */
+  onOutput?: (delta: JsOutputDelta) => void;
 }
 
 export interface JsEngine {
@@ -71,10 +105,11 @@ export interface JsEngine {
 }
 
 // ---------------------------------------------------------------------------
-// Engine-worker wire protocol — four message shapes plus js_abort, total.
-// Spawned via a dedicated engine worker (src/js-engine-worker/entry.ts);
-// js_host_call/js_host_result relay fs.* calls back to the agent worker,
-// which fulfills them via a JsHostApi backed by Tauri's fs_bridge.
+// Engine-worker wire protocol. Spawned via a dedicated engine worker
+// (src/js-engine-worker/entry.ts); js_host_call/js_host_result relay fs.*
+// calls back to the agent worker, which fulfills them via a JsHostApi backed
+// by Tauri's fs_bridge. js_stream carries incremental console output for the
+// live UI; js_result carries the final authoritative output.
 // ---------------------------------------------------------------------------
 
 /** engine worker <- agent worker: run a program with a VM deadline. */
@@ -89,8 +124,26 @@ export interface JsRunMessage {
 export interface JsResultMessage {
   kind: "js_result";
   id: number;
-  output: string;
+  /** Full captured stdout (may include the truncation marker). */
+  stdout: string;
+  /** Full captured stderr (may include the truncation marker). */
+  stderr: string;
+  /** JSON-serialized completion value, or undefined if the program returned nothing. */
+  returnValue?: string;
   error?: string;
+}
+
+/**
+ * engine worker -> agent worker: incremental console output while a run is
+ * in flight. `stdout`/`stderr` are deltas (text appended since the previous
+ * stream/result message), not snapshots — the agent worker accumulates them.
+ * Best-effort and id-correlated; the authoritative full output is on js_result.
+ */
+export interface JsStreamMessage {
+  kind: "js_stream";
+  id: number;
+  stdout: string;
+  stderr: string;
 }
 
 /** engine worker -> agent worker: fulfill a JsHostApi call. */
@@ -118,6 +171,7 @@ export interface JsAbortMessage {
 export type JsEngineWireMessage =
   | JsRunMessage
   | JsResultMessage
+  | JsStreamMessage
   | JsHostCallMessage
   | JsHostResultMessage
   | JsAbortMessage;
@@ -125,6 +179,7 @@ export type JsEngineWireMessage =
 const WIRE_KINDS = new Set<JsEngineWireMessage["kind"]>([
   "js_run",
   "js_result",
+  "js_stream",
   "js_host_call",
   "js_host_result",
   "js_abort",
