@@ -249,6 +249,12 @@ declare global {
        */
       invokeWrite: (path: string, content: string) => Promise<void>;
       /**
+       * Register a renderer that throws and fire a `custom_entry_appended`
+       * event to trigger it, exercising the error boundary. Only available
+       * when PIDROID_TEST_SEAM=1.
+       */
+      triggerRenderCrash: () => void;
+      /**
        * Return all buffered A2UI wire messages across every known surface.
        * Used by Phase 2 E2E tests to assert op-type invariants (e.g. SC2: only
        * updateDataModel ops after the initial updateComponents push) without

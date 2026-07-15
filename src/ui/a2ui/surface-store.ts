@@ -17,6 +17,19 @@ export class SurfaceStore {
   attach(client: Pick<PiRpcClient, "subscribe">): void {
     this.unsubscribe?.();
     this.unsubscribe = client.subscribe((event: PiRpcEvent) => {
+      if (event.type === "surface_reset") {
+        // Notify per-surface subscribers before clearing so any mounted
+        // useSyncExternalStore can observe the version drop to 0.
+        for (const [, state] of this.surfaces) {
+          state.version = 0;
+          state.messages.length = 0;
+          state.deleted = false;
+          state.deletedMsg = undefined;
+          for (const l of state.listeners) l();
+        }
+        this.surfaces.clear();
+        return;
+      }
       if (event.type !== "surface_op") return;
       const state = this.ensure(event.surfaceId);
       // Intercept deleteSurface for in-chat surfaces (surface- prefix):

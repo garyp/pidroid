@@ -667,6 +667,11 @@ export function createPiRpcServer(
     syncRenderers();
     surfaceRuntime.reset();
     slotRuntime.reset();
+    // Clear the main-thread SurfaceStore before re-emitting surface_op events.
+    // Without this, re-materialized events duplicate what the store already holds,
+    // causing MessageProcessor to throw "Surface already exists" when
+    // A2uiSurfaceContainer remounts after a session switch.
+    sendEvent(port, { type: "surface_reset" });
     const rawEntries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
     const entries = compactHistory(rawEntries, compactionRegistrations);
     const lite: CustomMessageLite[] = [];

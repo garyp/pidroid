@@ -28,6 +28,53 @@
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
+/**
+ * Journey: Checklist renders correctly after switching away and back to the
+ * session, guarding against a regression where re-materializing surface
+ * history after a session rebind could crash or blank the content area.
+ */
+test("checklist is visible after switching away from and back to the session", async ({ page }) => {
+  await page.goto("/");
+  await waitForWorkerBoot(page);
+
+  const editor = page.getByPlaceholder(/Type a message/);
+
+  // Wait for /checklist command so the extension is loaded.
+  await editor.fill("/");
+  await expect(
+    page.locator(".slash-dropdown-name").filter({ hasText: /^\/checklist$/ }),
+  ).toBeVisible({ timeout: 8_000 });
+  await editor.fill("");
+
+  // Create a checklist in session 1.
+  await editor.fill("/checklist apples, bananas");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+
+  const applesCheckbox = page.getByLabel("apples");
+  await expect(applesCheckbox).toBeVisible({ timeout: 10_000 });
+
+  // Switch to a new session (session 2) via the Sessions tab.
+  await page.getByRole("button", { name: "Sessions", exact: true }).click();
+  await page.getByRole("button", { name: /New session/ }).click();
+  await expect(page.locator("button.tab.active")).toHaveText("Chat");
+  await expect(page.locator(".msg-user")).toHaveCount(0);
+
+  // Switch back to session 1. Session 2 (empty, no messages) may not appear in
+  // the list since it hasn't been persisted to OPFS yet — just wait for session 1's
+  // inactive row to become visible and click it.
+  await page.getByRole("button", { name: "Sessions", exact: true }).click();
+  await expect(page.locator(".session-row[data-active='false']")).toBeVisible({ timeout: 5_000 });
+  await page.locator(".session-row[data-active='false']").first()
+    .locator(".session-row-label").click();
+  await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
+
+  // The checklist must be visible — not crashed with an error boundary fallback.
+  const applesCheckboxAfterSwitch = page.getByLabel("apples");
+  await expect(applesCheckboxAfterSwitch).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".error-boundary-fallback")).not.toBeVisible();
+});
+
 test("checklist toggle state survives a session reload", async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto("/");
