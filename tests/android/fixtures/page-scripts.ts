@@ -120,3 +120,189 @@ export const POLL_FOR_SESSIONS_RESULT = `
   throw new Error('listSessions did not resolve');
 })()
 `.trim();
+
+/**
+ * Drive a `javascript` tool call end-to-end through the real agent loop:
+ * submit a MOCK_TOOL_USE sentinel prompt through the real Chat editor (same
+ * DOM-keystroke mechanism as a2ui-phase2.spec.ts's SUBMIT_SLASH_COMMAND, and
+ * the same mechanism the browser E2E javascript-tool.spec.ts uses via
+ * Playwright), wait for the permission-gate ApprovalSheet, decide it, then
+ * poll the tool-call block (`.msg-tool-call` — see ToolCallBlock.tsx) until
+ * its `.tool-status` leaves "pending", and return `{ status, output }`
+ * (output is `.tool-output`'s text once expanded, or `null` if the block
+ * never settled in time).
+ *
+ * `decision` matches ApprovalSheet's buttons: "Allow once" | "Always for
+ * this session" | "Deny".
+ *
+ * Submits through the real editor (matching the browser E2E javascript-tool
+ * spec's approach) rather than window.__pidroidTest.sendPrompt() — not
+ * because sendPrompt is broken (it isn't: confirmed by a throwaway
+ * experiment that sendPrompt + a credential set shows the exact same
+ * ApprovalSheet with no editor interaction at all, and session-resume.spec.ts
+ * uses it successfully) but because it's a more representative test: real
+ * users always go through the editor, and this exercises that whole path
+ * (keystroke → React state → Pi RPC) rather than skipping straight to the
+ * RPC layer. An earlier debugging pass mistakenly attributed a "thinking
+ * forever" hang to sendPrompt itself — the actual cause was a missing
+ * provider credential (see bootApp() below), unrelated to which submission
+ * path is used.
+ */
+export function makeSendJsToolScript(
+  code: string,
+  opts: { timeout?: number; decision?: "Allow once" | "Always for this session" | "Deny" } = {},
+): string {
+  const sentinel = `[MOCK_TOOL_USE:javascript:${JSON.stringify({ code, timeout: opts.timeout })}]`;
+  const decision = opts.decision ?? "Allow once";
+  return `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const sentinel = ${JSON.stringify(sentinel)};
+  const decisionLabel = ${JSON.stringify(decision)};
+
+  // Locate the chat composer textarea by its placeholder (prefix match) —
+  // same lookup as a2ui-phase2.spec.ts's FIND_EDITOR_SNIPPET.
+  const editor = await (async () => {
+    const findDeadline = Date.now() + 15000;
+    while (Date.now() < findDeadline) {
+      const found = [...document.querySelectorAll('textarea')]
+        .find(t => (t.placeholder || '').startsWith('Type a message'));
+      if (found) return found;
+      await sleep(200);
+    }
+    throw new Error('chat editor (textarea[placeholder^="Type a message"]) not found after 15s');
+  })();
+
+  // Submit through the real editor: set value via React's native setter,
+  // dispatch input, then Enter — same as SUBMIT_SLASH_COMMAND.
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLTextAreaElement.prototype, 'value'
+  )?.set;
+  if (!setter) throw new Error('HTMLTextAreaElement value setter unavailable');
+  setter.call(editor, sentinel);
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  await sleep(100);
+  editor.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true,
+  }));
+
+  // Wait for the permission-gate ApprovalSheet and decide it.
+  {
+    const deadline = Date.now() + 30000;
+    let sheet;
+    while (Date.now() < deadline) {
+      sheet = document.querySelector('[role="dialog"].approval-sheet');
+      if (sheet) break;
+      await sleep(100);
+    }
+    if (!sheet) {
+      // Diagnostic-rich failure: did the tool run ungated already? What
+      // dialogs/roles exist? Surfaces enough to root-cause without another
+      // blind CI round-trip.
+      const toolBlocks = [...document.querySelectorAll('.msg-tool-call')].map(b => ({
+        name: b.querySelector('.tool-name')?.textContent || null,
+        status: b.querySelector('.tool-status')?.textContent || null,
+      }));
+      const dialogs = [...document.querySelectorAll('[role]')].map(el => ({
+        role: el.getAttribute('role'),
+        className: el.className,
+      }));
+      throw new Error(
+        'permission-gate ApprovalSheet did not appear. toolBlocks=' + JSON.stringify(toolBlocks) +
+        ' dialogs=' + JSON.stringify(dialogs) +
+        ' bodyText=' + JSON.stringify((document.body.innerText || '').slice(0, 500)),
+      );
+    }
+    const button = [...sheet.querySelectorAll('button')]
+      .find(b => b.textContent.trim() === decisionLabel);
+    if (!button) throw new Error('ApprovalSheet button not found: ' + decisionLabel);
+    button.click();
+  }
+
+  // Poll the javascript tool-call block until it leaves "pending".
+  let status = null;
+  let block = null;
+  {
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      const blocks = [...document.querySelectorAll('.msg-tool-call')]
+        .filter(b => (b.querySelector('.tool-name')?.textContent || '').includes('javascript'));
+      block = blocks[blocks.length - 1];
+      if (block) {
+        status = block.querySelector('.tool-status')?.textContent || null;
+        if (status && status !== 'pending') break;
+      }
+      await sleep(250);
+    }
+  }
+  if (!block) return JSON.stringify({ status: null, output: null });
+
+  // Expand the block (if collapsed) so .tool-output is in the DOM, then read it.
+  const toggle = block.querySelector('button');
+  if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+    toggle.click();
+    await sleep(100);
+  }
+  const output = block.querySelector('.tool-output')?.textContent ?? null;
+  return JSON.stringify({ status, output });
+})()
+`.trim();
+}
+
+/**
+ * Start a fresh chat session by clicking the Sessions tab, then "+ New
+ * session" (SessionsView.tsx), then waiting for navigation back to Chat
+ * (the editor textarea reappearing).
+ *
+ * Required between two makeSendJsToolScript() calls in the same test: the
+ * mock LLM's MOCK_TOOL_USE sentinel is single-use *per conversation* — once
+ * any tool_result exists anywhere in the message history, later sentinels
+ * are echoed instead of triggering a new tool_use (see
+ * src/stubs/llm-fetch-mock.ts's hasToolResult check). A second sentinel in
+ * the *same* session therefore never re-triggers the javascript tool. The
+ * underlying JsEngineManager instance (keyed by cwd, not session id) is
+ * unaffected by starting a new session — it's the same worker/manager the
+ * agent worker already owns — so this still proves respawn "on the same
+ * agent" per SC2's intent, just via a fresh conversation.
+ */
+export const START_NEW_SESSION_SCRIPT = `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const findByText = (tag, text) =>
+    [...document.querySelectorAll(tag)].find(el => el.textContent.trim() === text);
+
+  const sessionsTab = await (async () => {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const btn = findByText('button', 'Sessions');
+      if (btn) return btn;
+      await sleep(100);
+    }
+    throw new Error('Sessions tab button not found');
+  })();
+  sessionsTab.click();
+  await sleep(300);
+
+  const newSessionButton = await (async () => {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const btn = [...document.querySelectorAll('button')]
+        .find(b => b.textContent.includes('New session'));
+      if (btn) return btn;
+      await sleep(100);
+    }
+    throw new Error('"+ New session" button not found');
+  })();
+  newSessionButton.click();
+
+  // Wait for navigation back to Chat (editor textarea reappears).
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const editor = [...document.querySelectorAll('textarea')]
+      .find(t => (t.placeholder || '').startsWith('Type a message'));
+    if (editor) return 'new-session-ready';
+    await sleep(100);
+  }
+  throw new Error('did not navigate back to Chat after starting a new session');
+})()
+`.trim();

@@ -81,6 +81,19 @@ function renderToolInput(toolName: string, input: string): React.ReactNode {
     );
   }
 
+  if (toolName === "javascript") {
+    const code = typeof parsed["code"] === "string" ? parsed["code"] : input;
+    const timeout = typeof parsed["timeout"] === "number" ? parsed["timeout"] : null;
+    return (
+      <div>
+        <TruncatedText text={code} />
+        {timeout !== null && (
+          <div style={{ opacity: 0.6, marginTop: "4px" }}>timeout: {timeout}ms</div>
+        )}
+      </div>
+    );
+  }
+
   // All other tools: key: value pairs, truncated if long.
   const pairs = Object.entries(parsed)
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v, null, 2)}`)

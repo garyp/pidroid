@@ -74,6 +74,16 @@ describe("gateToolDef", () => {
     expect(result).toEqual({ content: [{ type: "text", text: "wrote file" }], details: null });
   });
 
+  it("wraps javascript tool calls identically to write/edit", async () => {
+    mockPermissionGate.mockResolvedValue({ block: true, reason: "denied javascript" });
+    const jsTool = { name: "javascript", label: "javascript", description: "", parameters: {}, execute: vi.fn() } as any;
+    const gated = gateToolDef(jsTool, makeCtx());
+    await expect(
+      gated.execute("call-5", { code: "return 1;" }, undefined, undefined, {} as any),
+    ).rejects.toThrow("denied javascript");
+    expect(jsTool.execute).not.toHaveBeenCalled();
+  });
+
   it("wraps edit tools identically", async () => {
     mockPermissionGate.mockResolvedValue({ block: true, reason: "denied edit" });
     const editTool = { name: "edit", label: "Edit", description: "", parameters: {}, execute: vi.fn() } as any;

@@ -63,4 +63,46 @@ describe("permission-gate extension", () => {
     );
     expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
   });
+
+  it("prompts the user for javascript tool calls (javascript-tool-phase-1)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    const result = await permissionGate(
+      { toolName: "javascript", input: { code: "return 1;" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(ui.confirm).toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+
+  it("blocks javascript when the user denies (javascript-tool-phase-1)", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("deny") };
+    const result = await permissionGate(
+      { toolName: "javascript", input: { code: "fs.writeFile('/etc/passwd', 'x')" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    expect(result).toEqual({ block: true, reason: expect.stringContaining("denied") });
+  });
+
+  it("shows the code being executed in the javascript approval prompt", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    await permissionGate(
+      { toolName: "javascript", input: { code: "await fs.writeFile('/etc/passwd', 'x');" } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
+    expect(title).toContain("await fs.writeFile('/etc/passwd', 'x');");
+    expect(title).not.toContain("(no target)");
+  });
+
+  it("truncates a very long javascript program in the approval prompt", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    const code = "x".repeat(2000);
+    await permissionGate(
+      { toolName: "javascript", input: { code } },
+      { ui, sessionAllowed: new Set() } as any,
+    );
+    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
+    expect(title.length).toBeLessThan(code.length);
+    expect(title).toContain("truncated");
+  });
 });

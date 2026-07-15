@@ -16,6 +16,7 @@
 //     { __tauri: true, kind: "convert_file_src", path, protocol }   (sync-ish, returns via response)
 //     { __tauri: true, kind: "spawn_tool_worker", id }   (Android nested-worker workaround)
 //     { __tauri: true, kind: "spawn_child_worker", id, moduleName }  (child subprocess worker)
+//     { __tauri: true, kind: "spawn_js_engine_worker", id }  (javascript tool's engine worker)
 //   main → worker:
 //     { __tauri: true, kind: "invoke_response", id, ok, value, error }
 //     { __tauri: true, kind: "callback", workerCallbackId, args }
@@ -23,6 +24,8 @@
 //     { __tauri: true, kind: "tool_worker_crashed", spawnId, error }  (startup failure fast-path)
 //     { __tauri: true, kind: "spawn_child_worker_response", id, port } (transfers MessagePort)
 //     { __tauri: true, kind: "child_worker_crashed", spawnId, error }  (child startup failure)
+//     { __tauri: true, kind: "spawn_js_engine_worker_response", id, port } (transfers MessagePort)
+//     { __tauri: true, kind: "js_engine_worker_crashed", spawnId, error }  (startup failure fast-path)
 //
 // Channel objects serialize as `__CHANNEL__:${id}` where id comes from
 // `transformCallback`. We hand out worker-local ids and let the host map
@@ -53,6 +56,11 @@ const pendingSpawns = new Map<number, PendingSpawn>();
 // collide with the primary tool-worker spawn id space.
 let childSpawnIdCounter = 1;
 const pendingChildSpawns = new Map<number, PendingSpawn>();
+
+// Separate pending map for JS engine worker spawn requests (js-tool.ts /
+// JsEngineManager) — its own id space, same shape as tool-worker spawning.
+let jsEngineSpawnIdCounter = 1;
+const pendingJsEngineSpawns = new Map<number, PendingSpawn>();
 
 // Tag for messages the proxy emits and consumes. Pi RPC messages have no
 // `__tauri` field, so this is a clean discriminator.
@@ -143,6 +151,31 @@ port.addEventListener("message", (e: MessageEvent) => {
       if (pending) {
         pendingChildSpawns.delete(spawnId);
         pending.reject(new Error(String(data.error ?? "child worker failed to load")));
+      }
+      return;
+    }
+    case "spawn_js_engine_worker_response": {
+      const id = data.id as number;
+      const pending = pendingJsEngineSpawns.get(id);
+      if (!pending) return;
+      pendingJsEngineSpawns.delete(id);
+      if (data.error) {
+        pending.reject(new Error(String(data.error)));
+      } else {
+        pending.resolve(data.port as MessagePort);
+      }
+      return;
+    }
+    case "js_engine_worker_crashed": {
+      // Mirrors tool_worker_crashed: the main thread's worker.onerror fired
+      // during module evaluation, before entry.ts could wire up its own
+      // message handler. Reject the pending spawn immediately so
+      // JsEngineManager fails fast instead of waiting out the watchdog.
+      const spawnId = data.spawnId as number;
+      const pending = pendingJsEngineSpawns.get(spawnId);
+      if (pending) {
+        pendingJsEngineSpawns.delete(spawnId);
+        pending.reject(new Error(String(data.error ?? "js engine worker failed to load")));
       }
       return;
     }
@@ -268,6 +301,38 @@ export function spawnChildWorker(moduleName: string): Promise<MessagePort> {
     pendingChildSpawns.set(id, { resolve, reject });
     postProxy({ kind: "spawn_child_worker", id, moduleName });
   });
+}
+
+/**
+ * Ask the main thread to spawn a JS engine worker (src/js-engine-worker/entry.ts)
+ * and return a MessagePort connected to it, plus a workerId for later
+ * termination. Same nested-worker workaround as spawnToolWorker — used by
+ * JsEngineManager, one call per lazily-spawned per-agent engine worker (not
+ * per tool run).
+ *
+ * A crash during module evaluation rejects this promise via
+ * js_engine_worker_crashed. A crash *after* the port is handed off (mid-run,
+ * or idle) is delivered as a `{ type: "crashed" }` message directly on the
+ * returned port — JsEngineManager's port.onmessage handles that case, not
+ * this file (this proxy's onmessage only sees `__tauri`-tagged messages).
+ */
+export function spawnJsEngineWorker(): Promise<{ port: MessagePort; workerId: number }> {
+  const id = jsEngineSpawnIdCounter++;
+  return new Promise<{ port: MessagePort; workerId: number }>((resolve, reject) => {
+    pendingJsEngineSpawns.set(id, { resolve: (port) => resolve({ port, workerId: id }), reject });
+    postProxy({ kind: "spawn_js_engine_worker", id });
+  });
+}
+
+/**
+ * Hard-kill a previously-spawned JS engine worker by the workerId returned
+ * from spawnJsEngineWorker(). Fire-and-forget — no response is expected.
+ * Used by JsEngineManager's watchdog and abort-terminate-fallback (spec §2.4);
+ * closing the port alone (as ToolPool does for tool workers) is not a real
+ * kill, and a wedged asyncify instance needs a guaranteed one.
+ */
+export function terminateJsEngineWorker(workerId: number): void {
+  postProxy({ kind: "terminate_js_engine_worker", workerId });
 }
 
 export {};

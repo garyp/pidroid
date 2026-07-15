@@ -1,0 +1,328 @@
+// JsEngineManager — worker-per-agent ownership with a global cap. Spec
+// §2.4: lazy spawn per agentKey, idle teardown, a semaphore bounding total
+// live workers, a per-run watchdog (timeout + grace) as the guaranteed kill
+// for a wedged engine, abort (message + short terminate fallback), and
+// defensive per-worker serialization (asyncify permits one suspended
+// execution per WASM instance).
+//
+// `run()` never rejects: infra failures (watchdog timeout, worker crash) are
+// reported the same way a guest-level error is — as a JsExecResult with
+// `error` set — so callers (js-tool.ts) have one uniform contract.
+import {
+  IDLE_TEARDOWN_MS,
+  MAX_ENGINE_WORKERS,
+  WATCHDOG_GRACE_MS,
+  ABORT_TERMINATE_FALLBACK_MS,
+  parseJsEngineWireMessage,
+  type JsExecResult,
+  type JsHostApi,
+} from "./types";
+
+/** What the manager needs from a spawned engine worker — a port plus a hard kill. */
+export interface JsEngineWorkerHandle {
+  postMessage(message: unknown): void;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  terminate(): void;
+}
+
+export type SpawnEngineWorker = () => Promise<JsEngineWorkerHandle>;
+
+export interface JsEngineManagerOptions {
+  spawn: SpawnEngineWorker;
+  host: JsHostApi;
+  /** Test-only overrides; production uses the constants from ./types. */
+  limits?: Partial<{
+    maxWorkers: number;
+    watchdogGraceMs: number;
+    abortTerminateFallbackMs: number;
+    idleTeardownMs: number;
+  }>;
+}
+
+interface PendingRun {
+  id: number;
+  resolve: (result: JsExecResult) => void;
+  watchdogTimer: ReturnType<typeof setTimeout>;
+  abortTerminateTimer?: ReturnType<typeof setTimeout>;
+  onAbort?: () => void;
+  signal: AbortSignal;
+}
+
+interface AgentEntry {
+  handle: JsEngineWorkerHandle;
+  pending: PendingRun | undefined;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Defensive per-worker serialization: chains overlapping run() calls for the same agentKey. */
+  chain: Promise<void>;
+  /**
+   * Host-call dispatches (e.g. an fs write) that have been sent to `this.host`
+   * but haven't resolved yet. A kill (watchdog/abort/crash) settles the run
+   * immediately without waiting for these — the underlying host call (a real
+   * Tauri invoke) can't be cancelled and keeps running regardless. Tracked so
+   * the settled error can say so, instead of silently implying nothing
+   * happened while a write is still landing.
+   */
+  inFlightHostCalls: Set<Promise<unknown>>;
+}
+
+class Semaphore {
+  private available: number;
+  private readonly queue: Array<() => void> = [];
+
+  constructor(size: number) {
+    this.available = size;
+  }
+
+  acquire(): Promise<void> {
+    if (this.available > 0) {
+      this.available--;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => this.queue.push(resolve));
+  }
+
+  release(): void {
+    const next = this.queue.shift();
+    if (next) {
+      next();
+    } else {
+      this.available++;
+    }
+  }
+}
+
+let runIdCounter = 1;
+
+export class JsEngineManager {
+  private readonly spawn: SpawnEngineWorker;
+  private readonly host: JsHostApi;
+  private readonly maxWorkers: number;
+  private readonly watchdogGraceMs: number;
+  private readonly abortTerminateFallbackMs: number;
+  private readonly idleTeardownMs: number;
+
+  private readonly agents = new Map<string, AgentEntry>();
+  // In-flight spawns, keyed by agentKey — makes getOrCreateEntry atomic so two
+  // overlapping run() calls for the same *new* agentKey share one spawn
+  // instead of racing (both seeing `agents.get(agentKey)` as undefined and
+  // each spawning their own worker).
+  private readonly creating = new Map<string, Promise<AgentEntry>>();
+  private readonly semaphore: Semaphore;
+
+  constructor(opts: JsEngineManagerOptions) {
+    this.spawn = opts.spawn;
+    this.host = opts.host;
+    this.maxWorkers = opts.limits?.maxWorkers ?? MAX_ENGINE_WORKERS;
+    this.watchdogGraceMs = opts.limits?.watchdogGraceMs ?? WATCHDOG_GRACE_MS;
+    this.abortTerminateFallbackMs = opts.limits?.abortTerminateFallbackMs ?? ABORT_TERMINATE_FALLBACK_MS;
+    this.idleTeardownMs = opts.limits?.idleTeardownMs ?? IDLE_TEARDOWN_MS;
+    this.semaphore = new Semaphore(this.maxWorkers);
+  }
+
+  async run(
+    agentKey: string,
+    code: string,
+    opts: { timeout: number; signal: AbortSignal },
+  ): Promise<JsExecResult> {
+    const entry = await this.getOrCreateEntry(agentKey);
+    // Serialize per agent: chain onto the previous run's completion so two
+    // overlapping calls for the same agentKey never race on `entry.pending`.
+    const runAfterPrevious = entry.chain.then(() => this.runOnEntry(agentKey, entry, code, opts));
+    entry.chain = runAfterPrevious.then(
+      () => undefined,
+      () => undefined,
+    );
+    return runAfterPrevious;
+  }
+
+  private getOrCreateEntry(agentKey: string): Promise<AgentEntry> {
+    const existing = this.agents.get(agentKey);
+    if (existing) {
+      this.clearIdleTimer(existing);
+      return Promise.resolve(existing);
+    }
+    const inFlight = this.creating.get(agentKey);
+    if (inFlight) return inFlight;
+
+    const createPromise = (async (): Promise<AgentEntry> => {
+      await this.semaphore.acquire();
+      let handle: JsEngineWorkerHandle;
+      try {
+        handle = await this.spawn();
+      } catch (err) {
+        this.semaphore.release();
+        this.creating.delete(agentKey);
+        throw err;
+      }
+      const entry: AgentEntry = {
+        handle,
+        pending: undefined,
+        idleTimer: undefined,
+        chain: Promise.resolve(),
+        inFlightHostCalls: new Set(),
+      };
+      handle.onmessage = (ev) => this.handlePortMessage(agentKey, entry, ev.data);
+      this.agents.set(agentKey, entry);
+      this.creating.delete(agentKey);
+      return entry;
+    })();
+    this.creating.set(agentKey, createPromise);
+    return createPromise;
+  }
+
+  private handlePortMessage(agentKey: string, entry: AgentEntry, data: unknown): void {
+    // Untagged { type: "crashed" } — the worker-tauri-host late-crash relay
+    // (see worker-tauri-host.ts's spawn_js_engine_worker case). Not part of
+    // the js-engine wire protocol (SC8's four messages + abort), so
+    // parseJsEngineWireMessage correctly ignores it — check it first.
+    if (
+      typeof data === "object" &&
+      data !== null &&
+      (data as { type?: unknown }).type === "crashed"
+    ) {
+      const error = String((data as { error?: unknown }).error ?? "engine worker crashed");
+      const inFlight = entry.inFlightHostCalls.size;
+      this.dropAgent(agentKey, entry);
+      if (entry.pending) {
+        this.settleRun(entry.pending, {
+          output: "",
+          error: `engine worker crashed: ${error}${this.inFlightSuffix(inFlight)}`,
+        });
+      }
+      return;
+    }
+
+    const msg = parseJsEngineWireMessage(data);
+    if (!msg) return;
+
+    switch (msg.kind) {
+      case "js_result": {
+        if (!entry.pending || entry.pending.id !== msg.id) return;
+        this.settleRun(entry.pending, { output: msg.output, error: msg.error });
+        entry.pending = undefined;
+        this.scheduleIdleTeardown(agentKey, entry);
+        return;
+      }
+      case "js_host_call": {
+        this.fulfillHostCall(entry, msg.id, msg.method, msg.args);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private fulfillHostCall(entry: AgentEntry, id: number, method: string, args: unknown[]): void {
+    const dispatch = async (): Promise<{ value?: unknown; error?: string }> => {
+      try {
+        const fn = this.host[method as keyof JsHostApi] as
+          | ((...a: unknown[]) => Promise<unknown>)
+          | undefined;
+        if (!fn) return { error: `unknown host method: ${method}` };
+        const value = await fn(...args);
+        return { value };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    };
+    // Tracked in entry.inFlightHostCalls so a kill that lands before this
+    // settles can say so in the reported error, rather than silently
+    // implying the host call (e.g. a write) never took effect.
+    const call: Promise<void> = dispatch().then((result) => {
+      try {
+        entry.handle.postMessage({ kind: "js_host_result", id, ...result });
+      } catch {
+        // Worker may already be terminated (run was killed/aborted while
+        // this call was in flight) — the underlying host call already ran
+        // to completion regardless; nothing to deliver the result to.
+      }
+    });
+    entry.inFlightHostCalls.add(call);
+    void call.finally(() => entry.inFlightHostCalls.delete(call));
+  }
+
+  private inFlightSuffix(count: number): string {
+    if (count === 0) return "";
+    return ` (${count} host call${count === 1 ? "" : "s"} were still in flight and may still take effect)`;
+  }
+
+  private runOnEntry(
+    agentKey: string,
+    entry: AgentEntry,
+    code: string,
+    opts: { timeout: number; signal: AbortSignal },
+  ): Promise<JsExecResult> {
+    this.clearIdleTimer(entry);
+    const id = runIdCounter++;
+
+    return new Promise<JsExecResult>((resolve) => {
+      const watchdogTimer = setTimeout(() => {
+        this.killWedgedWorker(agentKey, entry, "execution exceeded the timeout and the engine did not respond");
+      }, opts.timeout + this.watchdogGraceMs);
+
+      const pending: PendingRun = { id, resolve, watchdogTimer, signal: opts.signal };
+
+      if (opts.signal.aborted) {
+        this.beginAbort(agentKey, entry, pending);
+      } else {
+        const onAbort = (): void => this.beginAbort(agentKey, entry, pending);
+        pending.onAbort = onAbort;
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      entry.pending = pending;
+      entry.handle.postMessage({ kind: "js_run", id, code, timeout: opts.timeout });
+    });
+  }
+
+  private beginAbort(agentKey: string, entry: AgentEntry, pending: PendingRun): void {
+    if (entry.pending !== pending) return; // already settled
+    entry.handle.postMessage({ kind: "js_abort", id: pending.id });
+    pending.abortTerminateTimer ??= setTimeout(() => {
+      this.killWedgedWorker(agentKey, entry, "execution aborted");
+    }, this.abortTerminateFallbackMs);
+  }
+
+  private killWedgedWorker(agentKey: string, entry: AgentEntry, error: string): void {
+    if (!entry.pending) return; // already settled naturally
+    const pending = entry.pending;
+    const inFlight = entry.inFlightHostCalls.size;
+    this.dropAgent(agentKey, entry);
+    this.settleRun(pending, { output: "", error: `${error}${this.inFlightSuffix(inFlight)}` });
+  }
+
+  private settleRun(pending: PendingRun, result: JsExecResult): void {
+    clearTimeout(pending.watchdogTimer);
+    if (pending.abortTerminateTimer) clearTimeout(pending.abortTerminateTimer);
+    if (pending.onAbort) pending.signal.removeEventListener("abort", pending.onAbort);
+    pending.resolve(result);
+  }
+
+  /** Hard-kill and forget this agent's worker; releases its semaphore permit. Isolated to this agentKey only. */
+  private dropAgent(agentKey: string, entry: AgentEntry): void {
+    if (this.agents.get(agentKey) !== entry) return; // already dropped/replaced
+    this.agents.delete(agentKey);
+    this.clearIdleTimer(entry);
+    entry.handle.onmessage = null;
+    try {
+      entry.handle.terminate();
+    } catch {
+      // Best-effort — the worker may already be gone.
+    }
+    this.semaphore.release();
+  }
+
+  private scheduleIdleTeardown(agentKey: string, entry: AgentEntry): void {
+    this.clearIdleTimer(entry);
+    entry.idleTimer = setTimeout(() => {
+      this.dropAgent(agentKey, entry);
+    }, this.idleTeardownMs);
+  }
+
+  private clearIdleTimer(entry: AgentEntry): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+  }
+}
