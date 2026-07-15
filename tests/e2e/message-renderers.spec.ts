@@ -65,6 +65,24 @@ test.describe("message renderers", () => {
     // No tool blocks present with mock LLM — that is expected and passes.
   });
 
+  test("assistant markdown highlights fenced code blocks", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // MOCK_THINKING emits its second field as the assistant reply verbatim, so
+    // we can push a real fenced code block through marked + highlight.js in the
+    // live renderer. The fence must start at a line boundary.
+    const reply = "```js\nconst x = 1;\n```";
+    await page.getByPlaceholder(/Type a message/).fill(`[MOCK_THINKING:reasoning:${reply}]`);
+    await page.getByRole("button", { name: "Send" }).click();
+
+    const assistant = page.locator(".msg-assistant").first();
+    await expect(assistant).toBeVisible({ timeout: 10_000 });
+    // highlight.js token spans render (and their CSS resolves) in a real browser.
+    await expect(assistant.locator("code.hljs")).toBeVisible({ timeout: 10_000 });
+    await expect(assistant.locator(".hljs-keyword").first()).toBeVisible();
+  });
+
   test("thinking block appears before assistant response text in DOM order", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);

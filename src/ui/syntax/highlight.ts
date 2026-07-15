@@ -1,29 +1,71 @@
 // Shared syntax-highlighting entry point, backed by highlight.js.
 //
 // Why highlight.js: it's the same library the upstream Pi coding agent uses
-// (for its TUI + HTML export), it covers the languages we'll want beyond
-// JavaScript (markdown, bash, json, diff, …), and it's CSP-safe here — it
-// produces an HTML string of `hljs-*` <span>s with no `eval`, which we sanitize
-// with DOMPurify before inserting (see HighlightedCode).
+// (for its TUI + HTML export), it covers the languages we want beyond
+// JavaScript, and it's CSP-safe here — it produces an HTML string of `hljs-*`
+// <span>s with no `eval`, which we sanitize with DOMPurify before inserting
+// (see HighlightedCode).
 //
-// We import from `highlight.js/lib/core` and register languages explicitly so
-// only the grammars we actually use are bundled, rather than the ~900 KB
-// auto-detect build. Add a language here (and to `HighlightLanguage`) when a
-// renderer needs it — e.g. registering `markdown` for fenced code blocks.
+// We import from `highlight.js/lib/core` and register a curated *common* set,
+// not the full ~190-language auto-detect build (~900 KB). Markdown fenced code
+// blocks can name any language, but we can't predict which — so the answer is
+// coverage, not completeness: register the languages an AI coding agent
+// realistically emits, and let anything else fall back to escaped plain text
+// (uncoloured but still safe). Registering all 190 would bloat the WebView
+// bundle for scripts nobody pastes. Add a grammar to LANGUAGES when it starts
+// showing up unhighlighted; that also widens HighlightLanguage automatically.
 
 import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import css from "highlight.js/lib/languages/css";
+import diff from "highlight.js/lib/languages/diff";
+import go from "highlight.js/lib/languages/go";
+import java from "highlight.js/lib/languages/java";
 import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import markdown from "highlight.js/lib/languages/markdown";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import sql from "highlight.js/lib/languages/sql";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
 
-hljs.registerLanguage("javascript", javascript);
+// Canonical names → grammar. Each grammar also self-registers its aliases
+// (e.g. javascript → js/jsx, bash → sh, xml → html, python → py), so those
+// fence labels resolve too. Keep the keys alphabetical.
+const LANGUAGES = {
+  bash,
+  c,
+  cpp,
+  css,
+  diff,
+  go,
+  java,
+  javascript,
+  json,
+  markdown,
+  python,
+  rust,
+  sql,
+  typescript,
+  xml,
+  yaml,
+} as const;
 
-/** Languages registered above and safe to pass to {@link highlightToHtml}. */
+for (const name of Object.keys(LANGUAGES) as Array<keyof typeof LANGUAGES>) {
+  hljs.registerLanguage(name, LANGUAGES[name]);
+}
+
 /**
- * Languages registered above — the "known-good" set. Use this to type callers
- * that should only ask for a grammar we ship (e.g. component props). It is a
- * hint, not a gate: {@link highlightToHtml} itself accepts any string so it can
- * back marked's fenced-code hook, whose `lang` is arbitrary user input.
+ * The registered ("known-good") canonical language names. Use this to type
+ * callers that should only ask for a grammar we ship (e.g. component props). It
+ * is a hint, not a gate: {@link highlightToHtml} itself accepts any string so it
+ * can back marked's fenced-code hook, whose `lang` is arbitrary user input.
  */
-export type HighlightLanguage = "javascript";
+export type HighlightLanguage = keyof typeof LANGUAGES;
 
 const AMP = /&/g;
 const LT = /</g;

@@ -57,4 +57,12 @@ describe("highlightToHtml — fallback path", () => {
     expect(html).toContain('class="hljs-keyword"');
     expect(html).not.toContain("<script>");
   });
+
+  it("highlights other registered languages and their aliases", () => {
+    expect(highlightToHtml("def f(): pass", "python")).toContain('class="hljs-keyword"');
+    expect(highlightToHtml("SELECT 1;", "sql")).toContain('class="hljs-keyword"');
+    // alias resolution: "js" → javascript, "py" → python
+    expect(highlightToHtml("const x = 1;", "js")).toContain('class="hljs-keyword"');
+    expect(highlightToHtml("def f(): pass", "py")).toContain('class="hljs-keyword"');
+  });
 });
