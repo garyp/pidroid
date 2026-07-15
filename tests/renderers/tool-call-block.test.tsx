@@ -48,14 +48,15 @@ describe("ToolCallBlock", () => {
     expect(container.querySelector(".tool-input")?.textContent).not.toContain("code:");
   });
 
-  it("javascript tool syntax-highlights the code (keyword + number spans)", () => {
+  it("javascript tool syntax-highlights the code (highlight.js token spans)", () => {
     const input = JSON.stringify({ code: "return 1 + 1;" });
     const { container } = render(
       <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
     );
-    const keyword = container.querySelector(".tool-input .syntax-keyword");
-    expect(keyword?.textContent).toBe("return");
-    expect(container.querySelector(".tool-input .syntax-number")?.textContent).toBe("1");
+    // highlight.js emits hljs-* classed spans inside a `code.hljs` block.
+    expect(container.querySelector(".tool-input code.hljs")).not.toBeNull();
+    expect(container.querySelector(".tool-input .hljs-keyword")?.textContent).toBe("return");
+    expect(container.querySelector(".tool-input .hljs-number")?.textContent).toBe("1");
   });
 
   it("javascript tool shows the timeout when set", () => {

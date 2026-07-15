@@ -21,7 +21,7 @@ export function TruncatedText({ text, language }: { text: string; language?: "ja
   return (
     <>
       <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-        {language === "javascript" ? <HighlightedCode code={visible} /> : visible}
+        {language ? <HighlightedCode code={visible} language={language} /> : visible}
       </pre>
       {truncated && (
         <button

@@ -50,13 +50,17 @@
   --code-bg: #1a1a2e;
   --code-fg: #abb2bf;
 
-  /* Syntax highlighting (javascript tool code preview) */
+  /* Syntax highlighting — highlight.js token colours (see src/ui/syntax/).
+   * Mapped to .hljs-* classes below the :root block. */
   --syntax-keyword: #c678dd;
+  --syntax-literal: #d19a66;
+  --syntax-builtin: #e5c07b;
   --syntax-string: #98c379;
   --syntax-number: #d19a66;
   --syntax-comment: #7f848e;
   --syntax-regex: #56b6c2;
   --syntax-function: #61afef;
+  --syntax-attr: #e06c75;
   --syntax-punctuation: #abb2bf;
 
   /* Error (toast / alert background + foreground) */
@@ -88,6 +92,72 @@
   /* Scrollbar */
   --scrollbar-thumb: #2a2a2a;
   --scrollbar-track: transparent;
+}
+
+/* highlight.js token → theme colour mapping. Covers the JavaScript scopes we
+ * emit today plus common scopes for languages we'll register next (markdown,
+ * json, bash, diff), so those "just work" when added. Unmapped scopes inherit
+ * --code-fg. */
+.hljs {
+  color: var(--code-fg);
+  background: transparent;
+}
+.hljs-keyword,
+.hljs-variable.language_,
+.hljs-selector-tag,
+.hljs-name {
+  color: var(--syntax-keyword);
+}
+.hljs-literal {
+  color: var(--syntax-literal);
+}
+.hljs-built_in,
+.hljs-type {
+  color: var(--syntax-builtin);
+}
+.hljs-string,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link,
+.hljs-addition {
+  color: var(--syntax-string);
+}
+.hljs-number {
+  color: var(--syntax-number);
+}
+.hljs-regexp {
+  color: var(--syntax-regex);
+}
+.hljs-comment,
+.hljs-quote,
+.hljs-meta,
+.hljs-deletion {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_,
+.hljs-section {
+  color: var(--syntax-function);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--syntax-attr);
+}
+.hljs-operator,
+.hljs-punctuation {
+  color: var(--syntax-punctuation);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: bold;
 }
 
 /* Scrollbar styling (webkit-only; invisible on non-webkit) */
