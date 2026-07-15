@@ -10,6 +10,22 @@
 
 ---
 
+## Completion summary (2026-06-06)
+
+All 11 tasks were executed. CI green. Divergences from spec:
+
+**Task 2 — compaction wired and activated.** `registerCompactableType` is callable on `piUIContext` in `pi-rpc-server.ts` and the algorithm + unit tests are complete. Initially `sample-checklist.ts` did not register "checklist" as a compactable type, leaving `compactionRegistrations` empty at runtime — that gap was closed in follow-up commits `ca5c670`, `5c5d45e`, and `e1687b7`, which register "checklist" from `sample-checklist.ts` and wire `registerCompactableType` through `ExtensionHostDeps`.
+
+**Task 7 — `deletedMsg` field added beyond spec.** The plan's `SurfaceState` spec had `deleted: boolean` only. The implementation added `deletedMsg: A2uiWireMessage | undefined` to preserve the `deleteSurface` op in `getAllMessages()` (used by the SC7 test seam) without forwarding it into `MessageProcessor` (which crashes on `deleteSurface`). Required for correctness; the plan didn't anticipate this MessageProcessor constraint.
+
+**Task 8 — extra CSS specificity rule.** The plan's CSS didn't account for the mobile media query (`display: none`) hiding `.slot-panel.slot-sidebar` inside the drawer. An override rule was added: `.sidebar-drawer .slot-panel.slot-sidebar { display: block; width: auto; border-left: none; }`.
+
+**Task 10 — concrete outcome.** Decision: Option B (data-model binding + autoCommit round-trip only; no native date-picker interaction). A concrete SC6 test was added to `tests/e2e/a2ui-phase3.spec.ts`. The plan's document template was a skeleton; the actual doc is fully resolved.
+
+**Task 11 — different decision than plan's example.** The plan's scaffold suggested Option B (perceptual diff with threshold). Analysis chose **Option C** (no snapshots; rely on DOM assertions): `ubuntu-latest` is a floating image and the maintenance cost of pixel baselines outweighs the value for inline-style components. No gallery fixture or visual spec were created (only needed for Options A/B). Decision doc is at `docs/superpowers/decisions/2026-06-05-screenshot-regression-strategy.md` (date reflects actual write date).
+
+---
+
 ## File map
 
 | File | Action | Responsible for |

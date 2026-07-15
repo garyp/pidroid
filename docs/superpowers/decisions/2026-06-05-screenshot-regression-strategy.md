@@ -30,11 +30,10 @@ catalog is stable.
    with the version pinned to `@playwright/test` in `package.json`. Chromium
    rendering is therefore consistent *within a given Playwright version*, but
    will shift on any Playwright upgrade.
-3. **Fonts**: The app loads Material Symbols from Google Fonts CDN. CSP in E2E
-   tests (`PIDROID_E2E=1`) may block this CDN request, which causes font
-   subsetting differences between CI and local. Existing icon tests (`SC5` in
-   `a2ui-phase2.spec.ts`) already account for this by asserting element presence
-   and bounding-box dimensions rather than ligature rendering.
+3. **Fonts**: Material Symbols is bundled locally (`public/fonts/material-symbols-outlined.{css,woff2}`),
+   loaded via `./fonts/material-symbols-outlined.css` in `index.html`. No CDN
+   request is made, so CSP and network conditions do not affect font rendering
+   consistency between CI and local.
 4. **No Docker image**: There is no fixed Docker image being pulled for E2E runs.
    `actions/setup-node` and `npx playwright install` fetch versioned artifacts,
    but the OS-level font stack (anti-aliasing, hinting, system fonts) is whatever
