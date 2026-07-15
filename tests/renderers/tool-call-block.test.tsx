@@ -42,8 +42,20 @@ describe("ToolCallBlock", () => {
     const { container } = render(
       <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
     );
-    expect(screen.getByText(/return 1 \+ 1;/)).toBeDefined();
+    // Code is syntax-highlighted (split across token spans), so assert on the
+    // reconstructed textContent rather than a single-element text match.
+    expect(container.querySelector(".tool-input")?.textContent).toContain("return 1 + 1;");
     expect(container.querySelector(".tool-input")?.textContent).not.toContain("code:");
+  });
+
+  it("javascript tool syntax-highlights the code (keyword + number spans)", () => {
+    const input = JSON.stringify({ code: "return 1 + 1;" });
+    const { container } = render(
+      <ToolCallBlock toolName="javascript" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    const keyword = container.querySelector(".tool-input .syntax-keyword");
+    expect(keyword?.textContent).toBe("return");
+    expect(container.querySelector(".tool-input .syntax-number")?.textContent).toBe("1");
   });
 
   it("javascript tool shows the timeout when set", () => {

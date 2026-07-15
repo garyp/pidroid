@@ -11,6 +11,8 @@ const REQUIRED_TOKENS = [
   "--ctx-ok", "--ctx-warn", "--ctx-crit",
   "--tool-pending", "--tool-ok", "--tool-error",
   "--code-bg", "--code-fg",
+  "--syntax-keyword", "--syntax-string", "--syntax-number", "--syntax-comment",
+  "--syntax-regex", "--syntax-function", "--syntax-punctuation",
   "--banner-bg", "--banner-fg",
   "--user-bg", "--user-fg",
   "--assistant-bg", "--assistant-fg",

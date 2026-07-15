@@ -55,7 +55,7 @@ function renderToolInput(toolName: string, input: string): React.ReactNode {
     const timeout = typeof parsed["timeout"] === "number" ? parsed["timeout"] : null;
     return (
       <div>
-        <TruncatedText text={code} />
+        <TruncatedText text={code} language="javascript" />
         {timeout !== null && (
           <div style={{ opacity: 0.6, marginTop: "4px" }}>timeout: {timeout}ms</div>
         )}

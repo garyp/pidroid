@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { HighlightedCode } from "./syntax/HighlightedCode";
 
 const TRUNCATE_LINES = 20;
 
@@ -8,15 +9,20 @@ const TRUNCATE_LINES = 20;
  * just not dumped on screen all at once. Shared by ToolCallBlock (chat
  * view) and ApprovalSheet (permission prompts) so both render code/output
  * identically.
+ *
+ * Pass `language="javascript"` to syntax-highlight the (visible) content;
+ * omit it for plain monospace text (the default, unchanged behaviour).
  */
-export function TruncatedText({ text }: { text: string }) {
+export function TruncatedText({ text, language }: { text: string; language?: "javascript" }) {
   const [expanded, setExpanded] = useState(false);
   const lines = text.split("\n");
   const truncated = !expanded && lines.length > TRUNCATE_LINES;
   const visible = truncated ? lines.slice(0, TRUNCATE_LINES).join("\n") : text;
   return (
     <>
-      <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{visible}</pre>
+      <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+        {language === "javascript" ? <HighlightedCode code={visible} /> : visible}
+      </pre>
       {truncated && (
         <button
           onClick={() => setExpanded(true)}
