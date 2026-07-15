@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { render, cleanup } from "@testing-library/react";
 import { HighlightedCode } from "../../src/ui/syntax/HighlightedCode";
-import { highlightToHtml, type HighlightLanguage } from "../../src/ui/syntax/highlight";
+import { highlightToHtml } from "../../src/ui/syntax/highlight";
 
 afterEach(cleanup);
 
@@ -43,18 +43,13 @@ describe("HighlightedCode — security invariant", () => {
 
 describe("highlightToHtml — fallback path", () => {
   it("escapes and passes through code for an unregistered language", () => {
-    const html = highlightToHtml(
-      `<script>alert(1)</script>`,
-      "no-such-lang" as HighlightLanguage,
-    );
+    const html = highlightToHtml(`<script>alert(1)</script>`, "no-such-lang");
     expect(html).toBe("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).not.toContain("<script>");
   });
 
   it("escapes ampersands and angle brackets in the fallback", () => {
-    expect(highlightToHtml("a && b < c > d", "bogus" as HighlightLanguage)).toBe(
-      "a &amp;&amp; b &lt; c &gt; d",
-    );
+    expect(highlightToHtml("a && b < c > d", "bogus")).toBe("a &amp;&amp; b &lt; c &gt; d");
   });
 
   it("highlights a registered language into hljs spans", () => {

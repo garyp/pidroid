@@ -17,6 +17,12 @@ import javascript from "highlight.js/lib/languages/javascript";
 hljs.registerLanguage("javascript", javascript);
 
 /** Languages registered above and safe to pass to {@link highlightToHtml}. */
+/**
+ * Languages registered above — the "known-good" set. Use this to type callers
+ * that should only ask for a grammar we ship (e.g. component props). It is a
+ * hint, not a gate: {@link highlightToHtml} itself accepts any string so it can
+ * back marked's fenced-code hook, whose `lang` is arbitrary user input.
+ */
 export type HighlightLanguage = "javascript";
 
 const AMP = /&/g;
@@ -31,11 +37,15 @@ function escapeHtml(text: string): string {
  * Highlight `code` as `language`, returning an HTML string of `hljs-*` spans.
  * The result still needs sanitizing before it touches the DOM (highlight.js
  * escapes the code text, but we DOMPurify anyway to keep the app's
- * sanitize-before-innerHTML invariant). Unregistered languages and any internal
- * highlight.js error fall back to plain escaped text — never a throw, never raw
+ * sanitize-before-innerHTML invariant).
+ *
+ * `language` is a plain string (not {@link HighlightLanguage}) on purpose:
+ * callers like marked's fenced-code hook pass an arbitrary, user-controlled
+ * `lang`. Any language we haven't registered — and any internal highlight.js
+ * error — falls back to plain escaped text. Never throws, never emits raw
  * unescaped input.
  */
-export function highlightToHtml(code: string, language: HighlightLanguage): string {
+export function highlightToHtml(code: string, language: string): string {
   if (!hljs.getLanguage(language)) return escapeHtml(code);
   try {
     return hljs.highlight(code, { language, ignoreIllegals: true }).value;

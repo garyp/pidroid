@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { HighlightedCode } from "./syntax/HighlightedCode";
+import type { HighlightLanguage } from "./syntax/highlight";
 
 const TRUNCATE_LINES = 20;
 
@@ -13,7 +14,7 @@ const TRUNCATE_LINES = 20;
  * Pass `language="javascript"` to syntax-highlight the (visible) content;
  * omit it for plain monospace text (the default, unchanged behaviour).
  */
-export function TruncatedText({ text, language }: { text: string; language?: "javascript" }) {
+export function TruncatedText({ text, language }: { text: string; language?: HighlightLanguage }) {
   const [expanded, setExpanded] = useState(false);
   const lines = text.split("\n");
   const truncated = !expanded && lines.length > TRUNCATE_LINES;
