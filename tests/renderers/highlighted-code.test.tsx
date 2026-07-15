@@ -52,6 +52,14 @@ describe("highlightToHtml — fallback path", () => {
     expect(highlightToHtml("a && b < c > d", "bogus")).toBe("a &amp;&amp; b &lt; c &gt; d");
   });
 
+  it("never throws on a non-string language (honours its contract)", () => {
+    // A caller could hand us a non-string (e.g. a bad map lookup). getLanguage
+    // does language.toLowerCase() internally, so this must be caught.
+    const bad = ((): string => Object as unknown as string)();
+    expect(() => highlightToHtml("code", bad)).not.toThrow();
+    expect(highlightToHtml("<b>", bad)).toBe("&lt;b&gt;");
+  });
+
   it("highlights a registered language into hljs spans", () => {
     const html = highlightToHtml("return 1;", "javascript");
     expect(html).toContain('class="hljs-keyword"');
@@ -98,5 +106,17 @@ describe("getLanguageForPath", () => {
     expect(getLanguageForPath("README")).toBeUndefined();
     expect(getLanguageForPath(".bashrc")).toBeUndefined();
     expect(getLanguageForPath("")).toBeUndefined();
+  });
+
+  it("never leaks Object.prototype members for names like constructor/__proto__", () => {
+    // Plain-object map lookups would inherit these; the result must be a real
+    // string or undefined, never a function/object (which would crash the
+    // downstream highlighter).
+    for (const p of ["constructor", "__proto__", "toString", "foo.constructor", "x.__proto__"]) {
+      const lang = getLanguageForPath(p);
+      expect(lang === undefined || typeof lang === "string").toBe(true);
+    }
+    expect(getLanguageForPath("constructor")).toBeUndefined();
+    expect(getLanguageForPath("x.__proto__")).toBeUndefined();
   });
 });

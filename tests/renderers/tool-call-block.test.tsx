@@ -79,6 +79,14 @@ describe("ToolCallBlock", () => {
     expect(container.querySelector(".tool-input")?.textContent).toContain("just text");
   });
 
+  it("write tool accepts the file_path key too", () => {
+    const input = JSON.stringify({ file_path: "/src/main.go", content: "package main" });
+    const { container } = render(
+      <ToolCallBlock toolName="write" input={input} status="ok" collapsed={false} onToggle={() => {}} />,
+    );
+    expect(container.querySelector(".tool-input .hljs-keyword")?.textContent).toBe("package");
+  });
+
   it("read tool highlights its output by the read path's file type", () => {
     const input = JSON.stringify({ path: "/src/main.rs" });
     const { container } = render(
@@ -93,6 +101,33 @@ describe("ToolCallBlock", () => {
     );
     expect(container.querySelector(".tool-output code.hljs")).not.toBeNull();
     expect(container.querySelector(".tool-output .hljs-keyword")?.textContent).toBe("fn");
+  });
+
+  it("read tool leaves output plain when the input has no path or isn't JSON", () => {
+    const { container: noPath } = render(
+      <ToolCallBlock
+        toolName="read"
+        input={JSON.stringify({ limit: 10 })}
+        output={"fn main() {}"}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(noPath.querySelector(".tool-output code.hljs")).toBeNull();
+    expect(noPath.querySelector(".tool-output")?.textContent).toContain("fn main() {}");
+
+    const { container: notJson } = render(
+      <ToolCallBlock
+        toolName="read"
+        input={"not json at all"}
+        output={"fn main() {}"}
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+      />,
+    );
+    expect(notJson.querySelector(".tool-output code.hljs")).toBeNull();
   });
 
   it("javascript tool shows the timeout when set", () => {

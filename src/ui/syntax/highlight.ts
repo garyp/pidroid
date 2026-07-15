@@ -48,8 +48,11 @@ function escapeHtml(text: string): string {
  * text. Never throws, never emits raw unescaped input.
  */
 export function highlightToHtml(code: string, language: string): string {
-  if (!hljs.getLanguage(language)) return escapeHtml(code);
   try {
+    // getLanguage is inside the try so the "never throws" contract holds even
+    // if a caller passes a non-string language (it does `language.toLowerCase()`
+    // internally, which would otherwise throw).
+    if (!hljs.getLanguage(language)) return escapeHtml(code);
     return hljs.highlight(code, { language, ignoreIllegals: true }).value;
   } catch {
     return escapeHtml(code);
@@ -113,8 +116,13 @@ const FILENAME_TO_LANGUAGE: Record<string, string> = {
 export function getLanguageForPath(path: string): string | undefined {
   const base = (path.split(/[\\/]/).pop() ?? "").toLowerCase();
   if (!base) return undefined;
-  if (base in FILENAME_TO_LANGUAGE) return FILENAME_TO_LANGUAGE[base];
+  // Object.hasOwn (not `in` / bare bracket access): the maps are plain object
+  // literals, so an inherited key like "constructor" or "__proto__" — reachable
+  // from a tool's file path — would otherwise return a Object.prototype member
+  // (a function/object), not undefined.
+  if (Object.hasOwn(FILENAME_TO_LANGUAGE, base)) return FILENAME_TO_LANGUAGE[base];
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return undefined; // no extension, or dotfile like ".bashrc"
-  return EXT_TO_LANGUAGE[base.slice(dot + 1)];
+  const ext = base.slice(dot + 1);
+  return Object.hasOwn(EXT_TO_LANGUAGE, ext) ? EXT_TO_LANGUAGE[ext] : undefined;
 }
