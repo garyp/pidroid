@@ -2,7 +2,7 @@
 import type { Capabilities, DirEntry, FileStats, FsCallContext } from "./types";
 
 /**
- * Async JS driver — serves layer 2 (read-tool) and layer 3 (WASI).
+ * Async JS driver — serves layer 2 (the read tool).
  */
 export interface JsFsDriver {
   readonly kind: string;

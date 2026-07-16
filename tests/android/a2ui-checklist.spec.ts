@@ -18,7 +18,7 @@
  * @a2ui/web_core, structured-clone issues with A2uiWireMessage crossing the
  * MessagePort, or worker-tauri-host not forwarding surface_op events). Unit
  * tests and Playwright are not sufficient — only the real Android WebView
- * exercises JSPI, the Wry-proxy MessagePort, and the Chrome-flavour CSP.
+ * exercises the Wry-proxy MessagePort and the Chrome-flavour CSP.
  *
  * Lifecycle: force-stop + clear data per run (same as all other Android specs).
  * SYSTEM_ALERT_WINDOW is denied so App.tsx falls back to the in-process worker,

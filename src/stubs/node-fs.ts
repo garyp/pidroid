@@ -27,7 +27,7 @@ import { OpfsDriver, type StatResult } from "../agent/fs-drivers/opfs";
 
 // Layer-1 v1 policy: only js:opfs is allowed.  Anything else (sandbox,
 // bundled_resources, js:memfs, etc.) is denied here — callers should use the
-// agent's read tool (layer 2) or WASI (layer 3) for those mounts.
+// agent's read tool (layer 2) for those mounts.
 const LAYER1_POLICY = LayerDispatchPolicy.fromList("opfs-stub", ["js:opfs"]);
 
 // Re-export the boot helpers from their new home.  These are NOT

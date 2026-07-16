@@ -8,12 +8,6 @@ const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
   error: "var(--tool-error)",
 };
 
-// "bash" is the internal tool name defined upstream by pi-coding-agent.
-// We surface it as "shell" since the WASM shell (wash) doesn't support full bash syntax.
-const DISPLAY_NAME: Record<string, string> = {
-  bash: "shell",
-};
-
 /** The file path from a tool input JSON (`path` or `file_path`), if present. */
 function filePathFromInput(input: string): string | null {
   if (!input) return null;
@@ -34,16 +28,6 @@ function renderToolInput(toolName: string, input: string): React.ReactNode {
     parsed = JSON.parse(input) as Record<string, unknown>;
   } catch {
     return <TruncatedText text={input} />;
-  }
-
-  if (toolName === "bash") {
-    const command = typeof parsed["command"] === "string" ? parsed["command"] : input;
-    return (
-      <span>
-        <span style={{ color: "var(--ok)" }}>$ </span>
-        {command}
-      </span>
-    );
   }
 
   if (toolName === "write" || toolName === "edit") {
@@ -180,7 +164,7 @@ export function ToolCallBlock({
 }: ToolCallBlockProps) {
   const colour = STATUS_COLOUR[status];
   const contentId = "toolcall-body-" + toolName + "-" + status;
-  const displayName = DISPLAY_NAME[toolName] ?? toolName;
+  const displayName = toolName;
   // The `read` tool's output is raw file content — highlight it by the read
   // path's file type (undefined → plain). Other tools' output is arbitrary
   // text with no reliable language, so it stays plain.

@@ -13,7 +13,7 @@ describe("ToolCallBlock", () => {
 
   it("pending status shows info colour", () => {
     const { container } = render(
-      <ToolCallBlock toolName="bash" input="ls" status="pending" collapsed={false} onToggle={() => {}} />
+      <ToolCallBlock toolName="find_files" input="ls" status="pending" collapsed={false} onToggle={() => {}} />
     );
     expect(container.querySelector(".tool-status")?.getAttribute("style"))
       .toContain("var(--tool-pending)");
@@ -21,7 +21,7 @@ describe("ToolCallBlock", () => {
 
   it("ok status shows ok colour", () => {
     const { container } = render(
-      <ToolCallBlock toolName="bash" input="ls" output="file.txt" status="ok" collapsed={false} onToggle={() => {}} />
+      <ToolCallBlock toolName="find_files" input="ls" output="file.txt" status="ok" collapsed={false} onToggle={() => {}} />
     );
     expect(container.querySelector(".tool-status")?.getAttribute("style"))
       .toContain("var(--tool-ok)");
@@ -212,7 +212,7 @@ describe("ToolCallBlock", () => {
 
   it("falls back to flat output (no structured sections) for non-javascript tools", () => {
     const { container } = render(
-      <ToolCallBlock toolName="bash" input="ls" output="file.txt" status="ok" collapsed={false} onToggle={() => {}} />,
+      <ToolCallBlock toolName="find_files" input="ls" output="file.txt" status="ok" collapsed={false} onToggle={() => {}} />,
     );
     expect(container.querySelector(".tool-stdout")).toBeNull();
     expect(container.querySelector(".tool-output")?.textContent).toContain("file.txt");

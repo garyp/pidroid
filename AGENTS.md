@@ -32,7 +32,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
-- `npm run android:dev` / `android:build` — Android. `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset. Pre-scripts fetch WASM and rsync `src-tauri/android/` → `src-tauri/gen/android/`.
+- `npm run android:dev` / `android:build` — Android. `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset. Pre-scripts rsync `src-tauri/android/` → `src-tauri/gen/android/`.
 - `npm run build` — `tsc --noEmit && vite build` (type-checks only; no `.js` files emitted)
 - `cargo test` / `cargo check` — from `src-tauri/`
 

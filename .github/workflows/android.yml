@@ -45,7 +45,7 @@ jobs:
       - name: Set up Rust + Android 64-bit target (emulator)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-linux-android,wasm32-wasip1
+          targets: x86_64-linux-android
 
       - name: Cache cargo
         uses: actions/cache@v5
@@ -108,7 +108,7 @@ jobs:
           # Force background dexopt of the freshly installed WebView (345 MB)
           # to finish NOW, synchronously, instead of letting it storm I/O
           # underneath the first test boots — runs #66/#69/#70 lost the first
-          # 3-7 bash tests to multi-minute CDP-socket stalls that cleared once
+          # 3-7 specs to multi-minute CDP-socket stalls that cleared once
           # the system settled.
           echo "=== pm bg-dexopt-job (force dexopt before tests) ==="
           adb shell pm bg-dexopt-job || true

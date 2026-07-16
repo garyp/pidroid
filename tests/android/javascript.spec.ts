@@ -40,9 +40,11 @@ async function adb(...args: string[]): Promise<string> {
   return stdout;
 }
 
-// Mirrors bash.spec.ts's bootApp() — see that file for the detailed
-// rationale of each step (SYSTEM_ALERT_WINDOW denial forces the in-process
-// worker path; the boot-marker wait; the post-boot CDP re-forward).
+// Boot the app into a known-ready state. Each step matters: SYSTEM_ALERT_WINDOW
+// denial forces the in-process worker path (the service relay doesn't yet
+// handle all Pi RPC commands end-to-end); the boot-marker wait blocks until the
+// agent worker has finished booting; the post-boot CDP re-forward reacquires the
+// devtools socket, which WebView can briefly drop right after boot.
 async function bootApp(): Promise<number> {
   await forceStopApp();
   await clearAppData();

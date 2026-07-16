@@ -14,7 +14,7 @@
  * Phase 4 adds onError subscriptions and validation logic inside the agent worker
  * (src/agent/widgets/surface-runtime.ts). Per AGENTS.md, any change to
  * src/agent/** mandates Android emulator verification — unit tests and Playwright
- * are not sufficient because JSPI, structured-clone across the Wry MessagePort,
+ * are not sufficient because structured-clone across the Wry MessagePort
  * and Chrome-flavour CSP may reject code paths that pass in Node/JSDOM.
  *
  * Lifecycle: force-stop + clear data per test run (same pattern as Phase 3).
@@ -459,7 +459,7 @@ describe("a2ui Phase 4 validation (Android)", () => {
   // input must remain visible.
   //
   // This verifies that the VALIDATION_FAILED path in surface-runtime.ts works
-  // through the real Wry MessagePort bridge on Android (JSPI + Chrome CSP).
+  // through the real Wry MessagePort bridge on Android (Chrome CSP).
   it(
     "empty name blocks submit on Android — no deleteSurface op (SC2, Android)",
     async () => {

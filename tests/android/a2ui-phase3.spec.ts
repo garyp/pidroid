@@ -14,8 +14,8 @@
  * structured-clone issues with A2uiWireMessage crossing the worker<->main
  * MessagePort via the Wry proxy, or autoCommit/action ops being dropped because
  * worker-tauri-host didn't forward surface_action messages). Unit tests and
- * Playwright are not sufficient — only the real Android WebView exercises JSPI,
- * the Wry-proxy MessagePort, and Chrome-flavour CSP.
+ * Playwright are not sufficient — only the real Android WebView exercises
+ * the Wry-proxy MessagePort and Chrome-flavour CSP.
  *
  * Lifecycle: force-stop + clear data per run (same pattern as a2ui-phase2.spec.ts).
  * SYSTEM_ALERT_WINDOW is denied so App.tsx falls back to the in-process worker,

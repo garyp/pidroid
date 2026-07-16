@@ -99,76 +99,7 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     detail: `vendor=${navigator.vendor ?? "(none)"} platform=${(navigator as any).platform ?? "(unknown)"}`,
   });
 
-  // Probe 3: crossOriginIsolated
-  results.push({
-    name: "crossOriginIsolated",
-    status: (globalThis as any).crossOriginIsolated ? "pass" : "fail",
-    detail: `globalThis.crossOriginIsolated === ${(globalThis as any).crossOriginIsolated}`,
-  });
-
-  // Probe 4: SharedArrayBuffer constructor
-  results.push({
-    name: "SharedArrayBuffer constructor",
-    status: typeof SharedArrayBuffer === "function" ? "pass" : "fail",
-    detail: `typeof SharedArrayBuffer === ${typeof SharedArrayBuffer}`,
-  });
-
-  // Probe 5: Allocate a SharedArrayBuffer
-  try {
-    const sab = new SharedArrayBuffer(8);
-    results.push({
-      name: "Allocate SharedArrayBuffer(8)",
-      status: "pass",
-      detail: `byteLength=${sab.byteLength}`,
-    });
-  } catch (err) {
-    results.push({
-      name: "Allocate SharedArrayBuffer(8)",
-      status: "fail",
-      detail: `threw: ${String(err)}`,
-    });
-  }
-
-  // Probe 6: Atomics object
-  results.push({
-    name: "Atomics object",
-    status: typeof Atomics === "object" && Atomics !== null ? "pass" : "fail",
-    detail: `typeof Atomics === ${typeof Atomics}`,
-  });
-
-  // Probe 7: Atomics.wait (requires SAB)
-  try {
-    const sab = new SharedArrayBuffer(8);
-    const view = new Int32Array(sab);
-    const result = Atomics.wait(view, 0, 1, 0);
-    results.push({
-      name: "Atomics.wait(view, 0, 1, 0)",
-      status: "pass",
-      detail: `returned "${result}"`,
-    });
-  } catch (err) {
-    results.push({
-      name: "Atomics.wait(view, 0, 1, 0)",
-      status: "fail",
-      detail: `threw: ${String(err)}`,
-    });
-  }
-
-  // Probe 8: WebAssembly.promising (JSPI v3, May 2024+ spec)
-  results.push({
-    name: "WebAssembly.promising (JSPI v3)",
-    status: typeof (WebAssembly as any).promising === "function" ? "pass" : "fail",
-    detail: `typeof WebAssembly.promising === ${typeof (WebAssembly as any).promising}`,
-  });
-
-  // Probe 9: WebAssembly.Suspender (earlier JSPI spec)
-  results.push({
-    name: "WebAssembly.Suspender (older JSPI)",
-    status: typeof (WebAssembly as any).Suspender === "function" ? "pass" : "fail",
-    detail: `typeof WebAssembly.Suspender === ${typeof (WebAssembly as any).Suspender}`,
-  });
-
-  // Probe 10: WebAssembly.compile a minimal module
+  // Probe 3: WebAssembly.compile a minimal module
   const wasmBytes = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
     0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
@@ -192,7 +123,7 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     });
   }
 
-  // Probes 11–14 run in the main WebView origin (http://tauri.localhost/).
+  // Probes 4–7 run in the main WebView origin (http://tauri.localhost/).
   // On Android in service mode the agent worker lives in a different origin
   // (https://appassets.androidplatform.net/) with its own OPFS storage.
   // These results reflect OPFS availability in the *main* WebView, not the
@@ -201,14 +132,14 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
   // boot path (SessionManager) and validated via the Android test suite,
   // not here.
 
-  // Probe 11: OPFS API exists (main WebView)
+  // Probe 4: OPFS API exists (main WebView)
   results.push({
     name: "navigator.storage.getDirectory (main WebView)",
     status: typeof navigator.storage?.getDirectory === "function" ? "pass" : "fail",
     detail: `typeof === ${typeof navigator.storage?.getDirectory}`,
   });
 
-  // Probe 12: Get OPFS root (main WebView)
+  // Probe 5: Get OPFS root (main WebView)
   try {
     const root = await navigator.storage.getDirectory();
     results.push({
@@ -224,7 +155,7 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     });
   }
 
-  // Probe 13: createSyncAccessHandle method exists on FileHandle prototype (main WebView)
+  // Probe 6: createSyncAccessHandle method exists on FileHandle prototype (main WebView)
   try {
     const root = await navigator.storage.getDirectory();
     const fh = await root.getFileHandle("__diag_probe", { create: true });
@@ -243,7 +174,7 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     });
   }
 
-  // Probe 14: createSyncAccessHandle actually works in a Worker spawned from
+  // Probe 7: createSyncAccessHandle actually works in a Worker spawned from
   // the main WebView (definitive test for THIS WebView's OPFS — not the
   // agent's, which runs in a separate WebView/origin on Android service mode).
   const workerResult = await probeOpfsInWorker();
@@ -253,7 +184,7 @@ export async function runDiagnostics(): Promise<ProbeResult[]> {
     detail: workerResult.detail,
   });
 
-  // Probe 15: Viewport
+  // Probe 8: Viewport
   results.push({
     name: "Viewport",
     status: "info",

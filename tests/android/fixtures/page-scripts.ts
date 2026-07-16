@@ -19,36 +19,6 @@ export const SEAM_WIRED_EXPR =
   "typeof window.__pidroidTest?.serviceMode === 'boolean'";
 
 /**
- * In-process WASM re-compile probe. Compiles the same module URL N times in a
- * row within a single WebView process (no app restart) and reports each
- * compile's wall-clock ms plus whether the underlying fetch was served from the
- * HTTP cache (via the Response's `headers`/timing is not exposed, so we only
- * time compile). If V8's in-memory code cache (and/or the HTTP cache) is
- * working for this serving path, run 2+ should be markedly faster than run 1.
- *
- * Runs in the main WebView's V8 isolate (the CDP "page" target), which is a
- * different isolate from the agent worker but shares the same process HTTP
- * cache and exercises the identical compileStreaming(fetch("/wasm/<name>"))
- * path. A no-speedup result here means the response is fundamentally not
- * cacheable on this WebView — so no persistent (cross-restart) cache is
- * possible either, regardless of headers.
- */
-export function makeWasmRecompileProbe(name: string, runs = 3): string {
-  return `
-(async () => {
-  const url = ${JSON.stringify(`/wasm/${name}`)};
-  const times = [];
-  for (let i = 0; i < ${runs}; i++) {
-    const t0 = performance.now();
-    await WebAssembly.compileStreaming(fetch(url));
-    times.push(Number((performance.now() - t0).toFixed(1)));
-  }
-  return JSON.stringify({ url, times });
-})()
-`.trim();
-}
-
-/**
  * Clicks the Sessions tab and waits for the Pi RPC list_sessions response to
  * settle, then resolves with "no-sessions" or "has-sessions". Used by
  * boot.spec.ts to verify the Pi RPC round-trip without eval-inside-worker.
