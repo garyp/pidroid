@@ -142,6 +142,12 @@ describe("createJavascriptToolDefinition", () => {
     expect(opts.onOutput).toBeUndefined();
   });
 
+  it("advertises fetch and no longer says fetch is unavailable", () => {
+    const def = createJavascriptToolDefinition("/", { manager: {} as never });
+    expect(def.description).toMatch(/fetch\(/);
+    expect(def.description).not.toMatch(/Not available:[^.]*fetch/);
+  });
+
   it("SC9: neither js-tool.ts nor the manager/types modules mention quickjs", () => {
     const files = {
       "js-tool.ts": jsToolSource,
