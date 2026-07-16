@@ -58,6 +58,7 @@ import {
   type JsEngine,
   type JsExecOptions,
   type JsExecResult,
+  type JsFetchRequest,
   type JsHostApi,
   type JsHostMethod,
   type JsOutputDelta,
@@ -198,6 +199,8 @@ async function invokeHostMethod(
       return host.mkdir(args[0] as string);
     case "glob":
       return host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined);
+    case "fetch":
+      return host.fetch(args[0] as JsFetchRequest);
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);

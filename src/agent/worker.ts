@@ -274,7 +274,14 @@ async function init(): Promise<void> {
         terminate: () => terminateJsEngineWorker(workerId),
       };
     },
-    host: createFsHostApi(invoke),
+    host: {
+      ...createFsHostApi(invoke),
+      // TODO(js-engine fetch): real net_fetch wiring lands when a
+      // createNetHostApi(invoke) is composed in here alongside createFsHostApi.
+      fetch: async () => {
+        throw new Error("fetch host method not yet implemented");
+      },
+    },
   });
 
   // Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.

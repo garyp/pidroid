@@ -20,7 +20,7 @@ function resolvePath(path: string): string {
   return posixResolve(VIRTUAL_CWD, path);
 }
 
-export function createFsHostApi(invoke: InvokeFn): JsHostApi {
+export function createFsHostApi(invoke: InvokeFn): Omit<JsHostApi, "fetch"> {
   return {
     readFile: (path) => invoke<string>("fs_read_file", { path: resolvePath(path) }),
 

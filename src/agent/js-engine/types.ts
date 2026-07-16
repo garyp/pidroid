@@ -73,6 +73,25 @@ export interface JsStatResult {
   isDir: boolean;
 }
 
+/** Request payload for the `net_fetch` host method (matches Rust NetFetchRequest). */
+export interface JsFetchRequest {
+  url: string;
+  method?: string;
+  headers: Array<[string, string]>;
+  bodyText?: string;
+  bodyBase64?: string;
+}
+
+/** Response payload from `net_fetch` (matches Rust NetFetchResponse). */
+export interface JsFetchResponse {
+  status: number;
+  statusText: string;
+  url: string;
+  headers: Array<[string, string]>;
+  bodyBase64: string;
+  truncated: boolean;
+}
+
 export interface JsHostApi {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
@@ -81,6 +100,7 @@ export interface JsHostApi {
   exists(path: string): Promise<boolean>;
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
+  fetch(req: JsFetchRequest): Promise<JsFetchResponse>;
 }
 
 /** Method names on JsHostApi — also the wire-level discriminator for js_host_call. */

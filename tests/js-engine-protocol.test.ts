@@ -7,6 +7,8 @@ import {
   type JsHostCallMessage,
   type JsHostResultMessage,
   type JsAbortMessage,
+  type JsHostApi,
+  type JsFetchResponse,
 } from "../src/agent/js-engine/types";
 
 // SC8 — the engine-worker protocol messages (js_run/js_result/js_stream/
@@ -76,5 +78,23 @@ describe("js-engine wire protocol", () => {
     expect(parseJsEngineWireMessage(42)).toBeUndefined();
     expect(parseJsEngineWireMessage({})).toBeUndefined();
     expect(parseJsEngineWireMessage({ id: 1 })).toBeUndefined();
+  });
+});
+
+describe("JsHostApi fetch shape", () => {
+  it("dispatches a fetch host call with a single request arg", async () => {
+    const calls: Array<{ method: string; args: unknown[] }> = [];
+    const host: Pick<JsHostApi, "fetch"> = {
+      fetch: async (req) => {
+        calls.push({ method: "fetch", args: [req] });
+        return {
+          status: 200, statusText: "OK", url: req.url,
+          headers: [["content-type", "text/plain"]], bodyBase64: "aGk=", truncated: false,
+        } satisfies JsFetchResponse;
+      },
+    };
+    const res = await host.fetch({ url: "https://x.test/", headers: [] });
+    expect(res.status).toBe(200);
+    expect(calls[0]!.args[0]).toMatchObject({ url: "https://x.test/" });
   });
 });
