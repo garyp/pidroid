@@ -45,7 +45,7 @@ export interface EditorProps {
   /** Controlled value override from extensions (Phase 9 `setEditorText`). */
   editorText?: string;
   /** Called once on mount with an API object; Phase 9 `setEditorComponent` hook. */
-  onEditorReady?: (api: EditorApi) => void;
+  onEditorReady?: (api: EditorApi | null) => void;
   /** File paths to show in the `@filename` autocomplete dropdown. */
   atFileResults?: string[];
   /** Called when the `@query` changes so the parent can fetch matches. */
@@ -206,11 +206,14 @@ export function Editor({ onSend, disabled, slashCommands = [], thinkingLevel, ed
   };
 
   // Expose EditorApi to parent once on mount (Phase 9 setEditorComponent hook).
+  // Clear it on unmount so a parent-held ref can't call into a dead instance
+  // (e.g. after an ErrorBoundary unmounts this component on a render crash).
   useEffect(() => {
     if (onEditorReady) {
       onEditorReady({ setText: setValue, clearText: () => setValue("") });
     }
-    // Intentionally empty dep array — fire once on mount only.
+    return () => onEditorReady?.(null);
+    // Intentionally empty dep array — fire once on mount/unmount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
