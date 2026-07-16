@@ -12,7 +12,11 @@
 //                            legacy auth migration and stays mostly empty
 //   read_resource          — returns the bundled models.json text
 //   llm_set_active_provider — no-op
-//   approval_*             — auto-approve everything in tests
+//   net_fetch               — per-origin approval gate + canned response,
+//                             mirrors src-tauri/src/net_fetch.rs exactly
+//   approval_grant           — records the grant so a retried net_fetch for
+//                             that origin succeeds; approval_request/
+//                             approval_revoke are no-ops (unused by src/)
 //   platform_info          — { platform: "test" }
 //
 // Channel-based streaming (llm_request) is NOT routed here — the worker
@@ -37,6 +41,24 @@ export const tauriMockInitScript = `
   // \`Uint8Array.from(v)\` decode works.
   const strongholdStore = new Map(); // key: client||recordKey → number[]
   const fsFiles = new Map(); // path → string
+
+  // ── net_fetch / platform-approval state ─────────────────────────────
+  // Mirrors Rust's ApprovalStore for the "network_fetch" scope: a set of
+  // origins the user has already granted, and pending token → origin for
+  // approvals not yet resolved. Scoped to this IIFE's closure, so it resets
+  // naturally on every navigation (this script re-runs on every page.goto,
+  // including the fixture's clean about:blank hop between tests).
+  const grantedFetchOrigins = new Set();
+  const pendingFetchApprovals = new Map(); // token -> origin
+  let nextApprovalTokenId = 1;
+
+  function fetchOriginOf(url) {
+    try {
+      return new URL(String(url)).origin;
+    } catch {
+      return String(url);
+    }
+  }
 
   // Pre-seed an Anthropic API key so the agent worker boots into a
   // credentials-available state. The StrongholdAuthStorage adapter stores
@@ -178,8 +200,42 @@ export const tauriMockInitScript = `
         // Used by export_session_jsonl — accept and record the path.
         fsFiles.set(args.path, args.contentBase64 ?? "");
         return null;
+      case "net_fetch": {
+        // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then
+        // a canned response. Throws the exact "NeedsApproval:<token>:
+        // network_fetch:<origin>" wire format so withApproval's
+        // parseNeedsApproval (src/lib/needs-approval.ts) matches unmodified.
+        const req = (args && args.req) || {};
+        const origin = fetchOriginOf(req.url);
+        if (!grantedFetchOrigins.has(origin)) {
+          const token = "e2e-fetch-token-" + nextApprovalTokenId++;
+          pendingFetchApprovals.set(token, origin);
+          throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
+        }
+        const bodyText = "mock fetch body from " + origin;
+        return {
+          status: 200,
+          statusText: "OK",
+          url: String(req.url),
+          headers: [["content-type", "text/plain"]],
+          bodyBase64: btoa(bodyText),
+          truncated: false,
+        };
+      }
       case "approval_request":
-      case "approval_grant":
+        return null;
+      case "approval_grant": {
+        // Mirrors Rust's ApprovalStore::grant: resolve the pending token to
+        // its origin and record the grant so a retried net_fetch succeeds.
+        // "once" is also recorded here (the mock has no separate short-lived
+        // scope) — no journey in this suite depends on "once" NOT persisting.
+        const origin = pendingFetchApprovals.get(args.token);
+        if (origin !== undefined) {
+          pendingFetchApprovals.delete(args.token);
+          grantedFetchOrigins.add(origin);
+        }
+        return null;
+      }
       case "approval_revoke":
         return null;
       case "list_mounts":
