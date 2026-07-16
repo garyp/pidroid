@@ -5,7 +5,8 @@ use tauri::State;
 
 use crate::approval_policy::{ApprovalScope, ApprovalStore};
 
-/// Max response body buffered before truncation (sandbox limit, not spec).
+/// Max response body buffered before truncation (sandbox cap; the WHATWG spec
+/// imposes no such limit).
 const NET_FETCH_BODY_CAP_BYTES: usize = 10 * 1024 * 1024;
 /// WHATWG fetch redirect limit.
 const MAX_REDIRECTS: usize = 20;
@@ -183,5 +184,39 @@ mod tests {
             body_base64: Some("YQ==".into()),
         };
         assert!(resolve_body(&req).unwrap_err().contains("mutually exclusive"));
+    }
+
+    #[test]
+    fn request_deserializes_camel_case_wire_fields() {
+        let req: NetFetchRequest = serde_json::from_str(
+            r#"{"url":"https://x.test/","method":"POST","headers":[],"bodyText":"a"}"#,
+        )
+        .unwrap();
+        assert_eq!(req.body_text, Some("a".to_string()));
+        assert_eq!(req.body_base64, None);
+
+        let req: NetFetchRequest = serde_json::from_str(
+            r#"{"url":"https://x.test/","method":"POST","headers":[],"bodyBase64":"YQ=="}"#,
+        )
+        .unwrap();
+        assert_eq!(req.body_base64, Some("YQ==".to_string()));
+        assert_eq!(req.body_text, None);
+    }
+
+    #[test]
+    fn response_serializes_camel_case_wire_fields() {
+        let resp = NetFetchResponse {
+            status: 200,
+            status_text: "OK".into(),
+            url: "https://x.test/".into(),
+            headers: vec![],
+            body_base64: "YQ==".into(),
+            truncated: false,
+        };
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(json.contains("\"statusText\""));
+        assert!(json.contains("\"bodyBase64\""));
+        assert!(!json.contains("\"status_text\""));
+        assert!(!json.contains("\"body_base64\""));
     }
 }
