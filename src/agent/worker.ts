@@ -75,7 +75,7 @@ import type {
   AgentSessionServices,
 } from "@earendil-works/pi-coding-agent";
 import { invoke } from "@tauri-apps/api/core";
-import { createPiRpcServer, notifyCredentialPersistFailed } from "./pi-rpc-server";
+import { createPiRpcServer, notifyCredentialPersistFailed, withApproval } from "./pi-rpc-server";
 import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import type { CompactionRegistration } from "./session-compactor";
 import { gateToolDef } from "./gate-tool-def";
@@ -83,6 +83,7 @@ import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { createJavascriptToolDefinition } from "./js-tool";
 import { JsEngineManager } from "./js-engine/manager";
 import { createFsHostApi } from "./js-engine/host-api";
+import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
@@ -276,11 +277,12 @@ async function init(): Promise<void> {
     },
     host: {
       ...createFsHostApi(invoke),
-      // TODO(js-engine fetch): real net_fetch wiring lands when a
-      // createNetHostApi(invoke) is composed in here alongside createFsHostApi.
-      fetch: async () => {
-        throw new Error("fetch host method not yet implemented");
-      },
+      ...createNetHostApi({
+        invoke,
+        requestUI: (method, params) =>
+          server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
+        withApproval,
+      }),
     },
   });
 
