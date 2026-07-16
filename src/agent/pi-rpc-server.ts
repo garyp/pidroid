@@ -667,6 +667,11 @@ export function createPiRpcServer(
     syncRenderers();
     surfaceRuntime.reset();
     slotRuntime.reset();
+    // Clear the main-thread SurfaceStore before re-emitting surface_op events.
+    // Without this, re-materialized events duplicate what the store already holds,
+    // causing MessageProcessor to throw "Surface already exists" when
+    // A2uiSurfaceContainer remounts after a session switch.
+    sendEvent(port, { type: "surface_reset" });
     const rawEntries = (session.sessionManager as unknown as { getEntries?: () => unknown[] }).getEntries?.() ?? [];
     const entries = compactHistory(rawEntries, compactionRegistrations);
     const lite: CustomMessageLite[] = [];
@@ -712,15 +717,20 @@ export function createPiRpcServer(
     // Invalidate skill content cache — the new session may have different
     // skill files (e.g., different extension set or resource root).
     skillContentCache.clear();
-    // Rebuild surfaces from the new session's history so that any display:true
-    // custom messages that were persisted before the switch are re-materialized.
-    materializeFromHistory(newSession);
+    // Send session_switched before re-materializing surfaces (matching the
+    // boot-time order below), so the client tears down the old session's
+    // messages/surfaces first — otherwise the old session's still-rendered
+    // surfaces would briefly read against the new session's freshly-reset
+    // SurfaceStore before session_switched clears them.
     sendEvent(port, {
       type: "session_switched",
       sessionPath: currentSession.sessionFile,
       sessionId: currentSession.sessionId ?? "(unknown)",
       cwd,
     });
+    // Rebuild surfaces from the new session's history so that any display:true
+    // custom messages that were persisted before the switch are re-materialized.
+    materializeFromHistory(newSession);
   });
 
   async function handleCommand(command: PiRpcCommand): Promise<void> {

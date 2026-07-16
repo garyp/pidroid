@@ -228,6 +228,12 @@ window.__pidroidTest = {
   invokeWrite: async (path: string, content: string): Promise<void> => {
     await invoke("fs_write_file", { path, content });
   },
+  // triggerRenderCrash is replaced by App.tsx with a worker-routed version
+  // once PiRpcClient is ready. Before that there is no renderer registry or
+  // RPC client to drive, so it's a no-op.
+  triggerRenderCrash: () => {
+    console.warn("[test-seam] triggerRenderCrash called before client was ready");
+  },
   // flushOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready. Before that it is a no-op: no worker has run, so
   // there are no buffered writes to drain.

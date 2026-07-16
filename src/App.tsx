@@ -13,8 +13,10 @@ import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
+import { registerMessageRenderer } from "./ui/message-renderer-registry";
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
 import { attachSurfaceStore, surfaceStore } from "./ui/a2ui/surface-store";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { attachSlotSurfaceStore, slotSurfaceStore } from "./ui/a2ui/slot-surface-store";
 import { OverlayPanel } from "./ui/renderers/SlotPanel";
 import { handleOAuthCallback } from "./oauth";
@@ -294,6 +296,17 @@ export function App() {
             window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
             // getMessages — retrieve messages from the current session via Pi RPC.
             window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+            window.__pidroidTest.triggerRenderCrash = () => {
+              registerMessageRenderer("test-crash-renderer", () => {
+                throw new Error("[test-seam] intentional render crash for error boundary test");
+              });
+              rpcClient._dispatchEventForTesting({
+                type: "custom_entry_appended",
+                entryId: `crash-test-${Date.now()}`,
+                customType: "test-crash-renderer",
+                data: null,
+              });
+            };
             // getSessionId — returns the sessionId from the most recent
             // session_switched event. Tracked via subscription below.
             let _serviceSessionId: string | null = null;
@@ -429,6 +442,17 @@ export function App() {
         window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
         // getMessages — retrieve messages from the current session via Pi RPC.
         window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+        window.__pidroidTest.triggerRenderCrash = () => {
+          registerMessageRenderer("test-crash-renderer", () => {
+            throw new Error("[test-seam] intentional render crash for error boundary test");
+          });
+          rpcClient._dispatchEventForTesting({
+            type: "custom_entry_appended",
+            entryId: `crash-test-${Date.now()}`,
+            customType: "test-crash-renderer",
+            data: null,
+          });
+        };
         // getSessionId — returns the sessionId from the most recent
         // session_switched event. Tracked via a persistent subscription.
         let _inProcSessionId: string | null = null;
@@ -571,7 +595,9 @@ export function App() {
   return (
     <ThemeProvider>
       <div className="app">
-        <CredentialFailureBanner client={client} />
+        <ErrorBoundary>
+          <CredentialFailureBanner client={client} />
+        </ErrorBoundary>
         {overlayPermissionDenied && (
           <div style={{ padding: "8px 16px", background: "#2a1a0e", color: "#ffb347", display: "flex", alignItems: "center", gap: "12px", fontSize: "13px", flexShrink: 0 }}>
             <span style={{ flex: 1 }}>Background agent disabled — grant overlay permission for background persistence.</span>
@@ -609,33 +635,39 @@ export function App() {
             Diagnostics
           </button>
         </nav>
-        {tab === "chat" ? (
-          <ChatView
+        <ErrorBoundary key={tab}>
+          {tab === "chat" ? (
+            <ChatView
+              client={client}
+              extensionTitle={extensionTitle}
+              extensionWorkingMessage={extensionWorkingMessage}
+              extensionFooterEntries={extensionFooterEntries}
+              widgetsAbove={widgetsAbove}
+              widgetsBelow={widgetsBelow}
+              onEditorReady={(api) => { editorApiRef.current = api; }}
+            />
+          ) : tab === "sessions" ? (
+            <SessionsView client={client} onSwitched={() => setTab("chat")} />
+          ) : tab === "settings" ? (
+            <SettingsView client={client} />
+          ) : (
+            <DiagnosticsView client={client} />
+          )}
+        </ErrorBoundary>
+        <ErrorBoundary>
+          <ExtensionUIHost
             client={client}
-            extensionTitle={extensionTitle}
-            extensionWorkingMessage={extensionWorkingMessage}
-            extensionFooterEntries={extensionFooterEntries}
-            widgetsAbove={widgetsAbove}
-            widgetsBelow={widgetsBelow}
-            onEditorReady={(api) => { editorApiRef.current = api; }}
+            onSetTitle={setExtensionTitle}
+            onSetWorkingMessage={setExtensionWorkingMessage}
+            onSetStatus={onSetStatus}
+            onSetFooter={onSetFooter}
+            onSetWidget={onSetWidget}
+            onSetEditorText={onSetEditorText}
           />
-        ) : tab === "sessions" ? (
-          <SessionsView client={client} onSwitched={() => setTab("chat")} />
-        ) : tab === "settings" ? (
-          <SettingsView client={client} />
-        ) : (
-          <DiagnosticsView client={client} />
-        )}
-        <ExtensionUIHost
-          client={client}
-          onSetTitle={setExtensionTitle}
-          onSetWorkingMessage={setExtensionWorkingMessage}
-          onSetStatus={onSetStatus}
-          onSetFooter={onSetFooter}
-          onSetWidget={onSetWidget}
-          onSetEditorText={onSetEditorText}
-        />
-        <OverlayPanel />
+        </ErrorBoundary>
+        <ErrorBoundary>
+          <OverlayPanel />
+        </ErrorBoundary>
       </div>
     </ThemeProvider>
   );

@@ -14,6 +14,7 @@ export type { ProgressWidgetInit } from "./progress-widget";
 export { reconstructFromHistory } from "./reconstruct";
 export { reconstructItems } from "./checklist/reconstruct";
 export type { ChecklistItem } from "./checklist/reconstruct";
+export { reconstructForm } from "./form/reconstruct";
 
 // ─── Core types ──────────────────────────────────────────────────────────────
 export type { Widget, CustomMessageLite, MessageRendererFactory } from "./widget";

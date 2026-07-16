@@ -133,8 +133,9 @@ interface ChatViewProps {
   widgetsAbove?: Widget[];
   /** Extension-contributed widgets rendered below the Editor. Lifted to App.tsx by Phase 9 Task 7. */
   widgetsBelow?: Widget[];
-  /** Called once when the Editor mounts with its API handle. Wired by Phase 9 Task 7. */
-  onEditorReady?: (api: EditorApi) => void;
+  /** Called once when the Editor mounts with its API handle, and again with
+   *  null when it unmounts. Wired by Phase 9 Task 7. */
+  onEditorReady?: (api: EditorApi | null) => void;
 }
 
 export function ChatView({ client, extensionTitle, extensionWorkingMessage, extensionFooterEntries, widgetsAbove = [], widgetsBelow = [], onEditorReady }: ChatViewProps) {

@@ -315,6 +315,12 @@ export type PiRpcEvent =
       surfaceId: string;
       message: A2uiWireMessage;
     }
+  // Emitted by the worker immediately before re-materializing surfaces from
+  // history (i.e. before each materializeAll call). Tells the main-thread
+  // SurfaceStore to discard all accumulated surface_op messages so that the
+  // re-materialized events do not duplicate the store and cause MessageProcessor
+  // to throw "Surface already exists" when A2uiSurfaceContainer remounts.
+  | { type: "surface_reset" }
   // Emitted when an extension injects a custom message into LLM context via
   // appendCustomMessageEntry() (e.g. ctx.ui.sendMessage() or
   // BeforeAgentStartEventResult.message).  The entry is already persisted to

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { FormWidget } from "../src/agent/widgets/form-widget";
 import { Surface } from "../src/agent/widgets/surface";
 import type { A2uiWireMessage, A2uiActionMessage } from "../src/ui/a2ui/protocol";
@@ -134,6 +134,43 @@ describe("FormWidget", () => {
         context: {},
       }),
     ).not.toThrow();
+  });
+
+  it("render() with initialData seeds the data model from it instead of the built-in defaults", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T", initialData: { "/name": "Alice", "/weight": 75 } });
+    w.render(surface);
+    const paths = ops
+      .filter((m) => m.updateDataModel !== undefined)
+      .map((m) => [m.updateDataModel?.path, m.updateDataModel?.value]);
+    expect(paths).toContainEqual(["/name", "Alice"]);
+    expect(paths).toContainEqual(["/weight", 75]);
+    // Keys not present in initialData still fall back to the built-in default.
+    expect(paths).toContainEqual(["/active", false]);
+  });
+
+  it("render() with submitted:true immediately deletes the surface (no live/resubmittable window)", () => {
+    const { surface, ops } = makeSurface();
+    const onSubmit = vi.fn();
+    const w = new FormWidget({
+      title: "T",
+      initialData: { "/name": "Bob" },
+      submitted: true,
+      onSubmit,
+    });
+    w.render(surface);
+    const deleted = ops.some((m) => m.deleteSurface !== undefined);
+    expect(deleted).toBe(true);
+    // Reconstruction is not a new submission — onSubmit must not fire.
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("render() without submitted does not delete the surface", () => {
+    const { surface, ops } = makeSurface();
+    const w = new FormWidget({ title: "T" });
+    w.render(surface);
+    const deleted = ops.some((m) => m.deleteSurface !== undefined);
+    expect(deleted).toBe(false);
   });
 });
 
