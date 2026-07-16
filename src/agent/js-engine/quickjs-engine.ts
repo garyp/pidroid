@@ -51,6 +51,7 @@ import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 // see the Task 1 findings for why this one import works in all three
 // environments with no further Vite config.
 import wasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
+import { FETCH_GUEST_SOURCE } from "./fetch-guest";
 import {
   ENGINE_MEMORY_LIMIT_BYTES,
   OUTPUT_CAP_BYTES,
@@ -447,5 +448,13 @@ export class QuickJsEngine implements JsEngine {
       throw new Error(`js-engine internal setup failed: ${formatGuestError(dumped)}`);
     }
     setup.value.dispose();
+
+    const fetchSetup = ctx.evalCode(FETCH_GUEST_SOURCE, "fetch-setup.js");
+    if (fetchSetup.error) {
+      const dumped = ctx.dump(fetchSetup.error);
+      fetchSetup.error.dispose();
+      throw new Error(`js-engine fetch setup failed: ${formatGuestError(dumped)}`);
+    }
+    fetchSetup.value.dispose();
   }
 }
