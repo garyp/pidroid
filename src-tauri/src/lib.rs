@@ -4,6 +4,7 @@ mod external_url;
 mod fs_bridge;
 mod llm_request;
 mod mount;
+mod net_fetch;
 mod oauth_window;
 mod platform_info;
 mod service_ipc;
@@ -84,6 +85,8 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
+            // net_fetch — javascript tool network access (per-origin approval)
+            net_fetch::net_fetch,
             // deep_link
             deep_link::get_current_deep_link,
             // external_url
