@@ -59,13 +59,18 @@ describe("guest fetch", () => {
     expect(JSON.parse(r.returnValue!)).toEqual({ combined: "1, 2", threw: true });
   });
 
-  it("rejects a non-http scheme with a TypeError", async () => {
+  it("rejects a non-http scheme with a TypeError, via the guest scheme gate (not the host)", async () => {
     const host = mockHost(() => { throw new Error("should not reach host"); });
     const engine = new QuickJsEngine();
     const r = await engine.exec(`
       try { await fetch("file:///etc/passwd"); return "no throw"; }
-      catch (e) { return e.name + ":" + (e.message.includes("scheme") || e.message.includes("URL")); }
+      catch (e) { return e.name + ":" + e.message; }
     `, { host, timeout: 5000, signal: signal() });
     expect(r.returnValue).toContain("TypeError");
+    // Proves the GUEST scheme gate fired, not a host-side throw wrapped to
+    // TypeError: the mock host's fetch throws "should not reach host", so if
+    // the guest gate were removed this assertion would fail.
+    expect(r.returnValue).toMatch(/only http and https|scheme/i);
+    expect(r.returnValue).not.toContain("should not reach host");
   });
 });

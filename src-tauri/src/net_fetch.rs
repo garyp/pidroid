@@ -104,6 +104,13 @@ pub async fn net_fetch(
                     .map_err(|e| format!("invalid redirect target: {e}"))?;
                 // NOTE (2B limitation): method/body are re-sent unchanged; 301/302/303
                 // POST->GET rewriting is deferred to 2C's redirect-mode handling.
+                // NOTE (2B limitation): a new-origin NeedsApproval rejects the whole
+                // command and withApproval replays it from scratch, so a non-idempotent
+                // request (e.g. POST) to an already-approved origin that then redirects
+                // to a not-yet-approved origin gets re-sent to the already-approved
+                // origin on every replay attempt. Each origin is still individually
+                // gated -- this is a correctness footgun, not a security hole.
+                // Side-effect-safe redirect handling is deferred to 2C.
                 continue;
             }
         }

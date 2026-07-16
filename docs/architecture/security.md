@@ -101,6 +101,8 @@ The `javascript` tool's guest-side `fetch()` / `Headers` / `Request` / `Response
 
 `net_fetch` is the *only* egress path available to guest code: see the CSP section below — `connect-src 'self'` blocks any direct `fetch`/XHR/WebSocket from the WebView, and the Tauri command channel (which CSP does not govern) always calls `ApprovalStore.check` before the first request and before following any redirect.
 
+**Known limitation: no SSRF / private-range filtering.** `net_fetch` does not block loopback (`http://127.0.0.1`), link-local/cloud-metadata (`http://169.254.169.254`), or other RFC-1918 targets — any origin the user approves is dialed, full stop. The only guard is that the approval sheet renders the literal origin for the user to read before granting, consistent with this document's "user approves origins" threat model; it is not a network-topology check.
+
 ---
 
 ## CSP: `connect-src 'self'`

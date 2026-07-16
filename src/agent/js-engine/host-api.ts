@@ -1,4 +1,4 @@
-// fs host API — createFsHostApi(invoke): JsHostApi, backed by the same
+// fs host API — createFsHostApi(invoke): Omit<JsHostApi, "fetch">, backed by the same
 // fs_bridge Tauri commands (and therefore the same Rust-side
 // enforce_approval gating) as ExecutionEnvAdapter's readOps/writeOps/etc.
 // Path handling mirrors ExecutionEnvAdapter: paths are resolved against

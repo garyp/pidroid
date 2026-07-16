@@ -77,7 +77,7 @@ export function createJavascriptToolDefinition(
       "your program with `return <value>;` to produce a completion value. Available: ECMAScript " +
       "built-ins, `console.{log,warn,error}`, `fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}`, " +
       "and `fetch(url, {method, headers, body})` returning a Response (`.ok/.status/.headers/.text()/" +
-      "`.json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
+      ".json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
       "the user for per-origin permission. Response bodies are buffered (10MB cap) — no streaming, no " +
       "WebSocket. Not available: WebAssembly, Node built-ins, timers, or bash — that absence is the " +
       "sandbox. Runaway or over-budget code is terminated; the `error` field explains why.",
