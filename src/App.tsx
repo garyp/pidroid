@@ -595,7 +595,9 @@ export function App() {
   return (
     <ThemeProvider>
       <div className="app">
-        <CredentialFailureBanner client={client} />
+        <ErrorBoundary>
+          <CredentialFailureBanner client={client} />
+        </ErrorBoundary>
         {overlayPermissionDenied && (
           <div style={{ padding: "8px 16px", background: "#2a1a0e", color: "#ffb347", display: "flex", alignItems: "center", gap: "12px", fontSize: "13px", flexShrink: 0 }}>
             <span style={{ flex: 1 }}>Background agent disabled — grant overlay permission for background persistence.</span>
@@ -652,16 +654,20 @@ export function App() {
             <DiagnosticsView client={client} />
           )}
         </ErrorBoundary>
-        <ExtensionUIHost
-          client={client}
-          onSetTitle={setExtensionTitle}
-          onSetWorkingMessage={setExtensionWorkingMessage}
-          onSetStatus={onSetStatus}
-          onSetFooter={onSetFooter}
-          onSetWidget={onSetWidget}
-          onSetEditorText={onSetEditorText}
-        />
-        <OverlayPanel />
+        <ErrorBoundary>
+          <ExtensionUIHost
+            client={client}
+            onSetTitle={setExtensionTitle}
+            onSetWorkingMessage={setExtensionWorkingMessage}
+            onSetStatus={onSetStatus}
+            onSetFooter={onSetFooter}
+            onSetWidget={onSetWidget}
+            onSetEditorText={onSetEditorText}
+          />
+        </ErrorBoundary>
+        <ErrorBoundary>
+          <OverlayPanel />
+        </ErrorBoundary>
       </div>
     </ThemeProvider>
   );

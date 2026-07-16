@@ -6,6 +6,14 @@ import { Card, Column, Row, Text, CheckBox, TextField, ChoicePicker, DateTimeInp
 export interface FormWidgetInit {
   title: string;
   onSubmit?: (data: Record<string, unknown>) => void;
+  /** Field values to seed instead of the built-in defaults (e.g. reconstructed
+   *  from a prior submission's persisted snapshot). Missing keys fall back to
+   *  the built-in defaults. */
+  initialData?: Record<string, unknown>;
+  /** True when `initialData` reflects a submission from a prior session bind.
+   *  Renders read-only (soft-deleted) immediately instead of re-triggering
+   *  onSubmit or allowing a second submission of the same form. */
+  submitted?: boolean;
 }
 
 export class FormWidget implements Widget {
@@ -55,9 +63,24 @@ export class FormWidget implements Widget {
 
     surface.create(
       tree,
-      { "/name": "", "/active": false, "/priority": ["low"], "/date": "", "/weight": 50 },
+      {
+        "/name": "",
+        "/active": false,
+        "/priority": ["low"],
+        "/date": "",
+        "/weight": 50,
+        ...this.init.initialData,
+      },
       { autoCommit: true },
     );
+
+    if (this.init.submitted) {
+      // Re-materializing a previously-submitted form: reflect the shielded,
+      // read-only end state directly instead of leaving a live, resubmittable
+      // form on screen. Deliberately bypasses onSubmit — this isn't a new
+      // submission, just restoring the prior one's outcome.
+      this.surface.delete();
+    }
   }
 
   onAction(action: A2uiActionMessage): void {
