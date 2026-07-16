@@ -66,13 +66,53 @@ export const FETCH_GUEST_SOURCE = String.raw`
     return out;
   }
 
-  // --- Headers (case-insensitive, combine on append) ---
+  // Headers iteration must expose an object whose prototype chain is exactly
+  // "custom proto" -> %IteratorPrototype% (one level), matching what a
+  // native iterable<> IDL binding produces (WPT headers-basic.any.js's
+  // checkIteratorProperties asserts this precisely). A generator function's
+  // returned object has an extra "per-function GeneratorPrototype" hop in
+  // between, which fails that check -- so iteration is hand-rolled below
+  // instead of using a generator function. %IteratorPrototype% itself has no
+  // public name in the guest; obtained the same way the WPT test derives it,
+  // once, from any built-in array iterator.
+  const ITERATOR_PROTOTYPE = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+  const HEADERS_ITERATOR_PROTOTYPE = Object.create(ITERATOR_PROTOTYPE);
+  Object.defineProperty(HEADERS_ITERATOR_PROTOTYPE, "next", {
+    value: function next() {
+      const sorted = this._headers._sortedEntries();
+      if (this._index >= sorted.length) return { value: undefined, done: true };
+      const [k, v] = sorted[this._index++];
+      const value = this._kind === "key" ? k : this._kind === "value" ? v : [k, v];
+      return { value, done: false };
+    },
+    writable: true, enumerable: true, configurable: true,
+  });
+  function makeHeadersIterator(headers, kind) {
+    const it = Object.create(HEADERS_ITERATOR_PROTOTYPE);
+    it._headers = headers; it._kind = kind; it._index = 0;
+    return it;
+  }
+
+  // --- Headers (case-insensitive, combine on append, sorted-by-name iteration) ---
   class Headers {
     constructor(init) {
       this._m = new Map(); // lowercased name -> combined value
-      if (init instanceof Headers) for (const [k, v] of init) this.append(k, v);
-      else if (Array.isArray(init)) for (const [k, v] of init) this.append(k, v);
-      else if (init && typeof init === "object") for (const k of Object.keys(init)) this.append(k, init[k]);
+      if (init === undefined) return;
+      if (init !== null && typeof init === "object" && typeof init[Symbol.iterator] === "function") {
+        for (const pair of init) {
+          const [k, v] = pair;
+          this.append(k, v);
+        }
+        return;
+      }
+      if (init !== null && typeof init === "object") {
+        for (const k of Object.keys(init)) this.append(k, init[k]);
+        return;
+      }
+      // Matches the WebIDL (sequence<sequence<ByteString>> or
+      // record<ByteString, ByteString>) union conversion: neither
+      // alternative accepts a non-object (or null), so it throws.
+      throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(sequence<sequence<ByteString>> or record<ByteString, ByteString>)'");
     }
     append(name, value) {
       const k = String(name).toLowerCase(), v = String(value);
@@ -82,25 +122,51 @@ export const FETCH_GUEST_SOURCE = String.raw`
     get(name) { const v = this._m.get(String(name).toLowerCase()); return v === undefined ? null : v; }
     has(name) { return this._m.has(String(name).toLowerCase()); }
     delete(name) { this._m.delete(String(name).toLowerCase()); }
-    forEach(cb, thisArg) { for (const [k, v] of this._m) cb.call(thisArg, v, k, this); }
-    *entries() { for (const e of this._m) yield e; }
-    *keys() { for (const k of this._m.keys()) yield k; }
-    *values() { for (const v of this._m.values()) yield v; }
-    [Symbol.iterator]() { return this._m[Symbol.iterator](); }
+    forEach(cb, thisArg) { for (const [k, v] of this._sortedEntries()) cb.call(thisArg, v, k, this); }
+    // Freshly recomputed on every call (not cached) -- the WPT
+    // mutation-during-iteration tests rely on each iterator step observing
+    // the *current* sorted header list, so append/delete calls made from
+    // inside a for...of loop over this Headers are visible to later steps.
+    _sortedEntries() {
+      return Array.from(this._m.entries()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    }
+    entries() { return makeHeadersIterator(this, "entry"); }
+    keys() { return makeHeadersIterator(this, "key"); }
+    values() { return makeHeadersIterator(this, "value"); }
+    [Symbol.iterator]() { return makeHeadersIterator(this, "entry"); }
   }
 
   const KNOWN = new Set(["GET","HEAD","POST","PUT","DELETE","PATCH","OPTIONS","CONNECT","TRACE"]);
   function normMethod(m) { const u = String(m || "GET").toUpperCase(); return KNOWN.has(u) ? u : String(m); }
 
-  // --- Body mixin: single-use over a byte buffer ---
-  function installBody(obj, bytes) {
-    obj._bytes = bytes; obj._used = false;
+  function bodyInitToBytes(bodyInit) {
+    if (bodyInit instanceof Uint8Array) return bodyInit;
+    if (bodyInit instanceof ArrayBuffer) return new Uint8Array(bodyInit);
+    if (ArrayBuffer.isView(bodyInit)) return new Uint8Array(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength);
+    return utf8Encode(String(bodyInit));
+  }
+
+  // --- Body mixin ---
+  // Distinguishes "no body" (bodyInit null/undefined -- e.g. new
+  // Response(undefined)) from "empty body" (bodyInit is "", an empty
+  // ArrayBuffer, etc). Per spec these behave differently: a null body has no
+  // underlying stream to lock, so reading it never disturbs anything and
+  // bodyUsed stays false forever and can be read repeatedly; an empty (but
+  // present) body has a real, single-use stream -- bodyUsed flips to true on
+  // first read and a second read throws. (WPT response-consume-empty.any.js
+  // exercises exactly this distinction between checkResponseWithNoBody and
+  // checkResponseWithEmptyBody.)
+  function installBody(obj, bodyInit) {
+    const hasBody = bodyInit !== null && bodyInit !== undefined;
+    obj._bytes = hasBody ? bodyInitToBytes(bodyInit) : new Uint8Array(0);
+    obj._used = false;
     const consume = () => {
+      if (!hasBody) return obj._bytes;
       if (obj._used) throw new TypeError("body already used");
       obj._used = true;
       return obj._bytes;
     };
-    Object.defineProperty(obj, "bodyUsed", { get() { return obj._used; } });
+    Object.defineProperty(obj, "bodyUsed", { get() { return hasBody && obj._used; } });
     obj.arrayBuffer = async () => { const b = consume(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
     obj.text = async () => utf8Decode(consume());
     obj.json = async () => JSON.parse(utf8Decode(consume()));
@@ -110,10 +176,18 @@ export const FETCH_GUEST_SOURCE = String.raw`
     constructor(input, init) {
       init = init || {};
       const url = input instanceof Request ? input.url : String(input);
-      this.url = url;
-      this.method = normMethod(init.method || (input instanceof Request ? input.method : "GET"));
-      this.headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+      const method = normMethod(init.method || (input instanceof Request ? input.method : "GET"));
+      const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+      // url/method/headers are readonly IDL attributes: assigning to them
+      // (e.g. request.headers = ...) must silently no-op, not replace the
+      // value (WPT request-structure.any.js's isReadOnly checks this).
+      // Plain instance properties are writable by default, so these are
+      // defined explicitly without a writable flag (defaults to false).
+      Object.defineProperty(this, "url", { value: url, enumerable: true, configurable: true });
+      Object.defineProperty(this, "method", { value: method, enumerable: true, configurable: true });
+      Object.defineProperty(this, "headers", { value: headers, enumerable: true, configurable: true });
       this._bodyInit = init.body !== undefined ? init.body : (input instanceof Request ? input._bodyInit : undefined);
+      installBody(this, this._bodyInit);
     }
     clone() { return new Request(this.url, { method: this.method, headers: this.headers, body: this._bodyInit }); }
   }
@@ -128,12 +202,7 @@ export const FETCH_GUEST_SOURCE = String.raw`
       this.url = init.url || "";
       this.redirected = !!init.redirected;
       this.type = init.type || "default";
-      let bytes;
-      if (body == null) bytes = new Uint8Array(0);
-      else if (body instanceof Uint8Array) bytes = body;
-      else if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
-      else bytes = utf8Encode(String(body));
-      installBody(this, bytes);
+      installBody(this, body === undefined ? null : body);
     }
     static json(data, init) {
       const r = new Response(JSON.stringify(data), init);
