@@ -39,7 +39,7 @@ describe("LayerDispatcher (layer 2)", () => {
     const d = new LayerDispatcher(SNAPSHOT, LayerDispatchPolicy.layer2V1(), reg, fakeInvoke as any);
     const content = await d.readFile("/tmp/foo");
     expect(new TextDecoder().decode(content)).toBe("memfs content");
-    expect(drv.readFile).toHaveBeenCalledWith("foo", { processId: undefined });
+    expect(drv.readFile).toHaveBeenCalledWith("foo", {});
     expect(fakeInvoke).not.toHaveBeenCalled();
   });
 

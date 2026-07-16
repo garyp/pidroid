@@ -18,70 +18,70 @@ export class LayerDispatcher {
     private invokeFn: typeof TauriInvoke,
   ) {}
 
-  async readFile(path: string, processId?: number): Promise<Uint8Array> {
+  async readFile(path: string): Promise<Uint8Array> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.readFile(rel, { processId });
+      return drv.readFile(rel, {});
     }
     const result = await this.invokeFn<string>("fs_read_file", { path });
     return new TextEncoder().encode(result);
   }
 
-  async exists(path: string, processId?: number): Promise<boolean> {
+  async exists(path: string): Promise<boolean> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.exists(rel, { processId });
+      return drv.exists(rel, {});
     }
     return this.invokeFn<boolean>("fs_exists", { path });
   }
 
-  async stat(path: string, processId?: number): Promise<FileStats> {
+  async stat(path: string): Promise<FileStats> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.stat(rel, { processId });
+      return drv.stat(rel, {});
     }
     const raw = await this.invokeFn<{ is_dir: boolean }>("fs_stat", { path });
     return { is_file: !raw.is_dir, is_dir: raw.is_dir, size: 0, modified_ms: null };
   }
 
-  async readdir(path: string, processId?: number): Promise<DirEntry[]> {
+  async readdir(path: string): Promise<DirEntry[]> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.readdir(rel, { processId });
+      return drv.readdir(rel, {});
     }
     return this.invokeFn<DirEntry[]>("fs_readdir", { path });
   }
 
-  async writeFile(path: string, content: Uint8Array, processId?: number): Promise<void> {
+  async writeFile(path: string, content: Uint8Array): Promise<void> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.writeFile(rel, content, { processId });
+      return drv.writeFile(rel, content, {});
     }
     await this.invokeFn("fs_write_file", { path, content: new TextDecoder().decode(content) });
   }
 
-  async mkdir(path: string, processId?: number): Promise<void> {
+  async mkdir(path: string): Promise<void> {
     const { entry, rel } = matchMount(path, this.snapshot);
     const kind = kindString(entry);
     this.checkPolicy(kind, entry.prefix);
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
-      return drv.mkdir(rel, { processId });
+      return drv.mkdir(rel, {});
     }
     await this.invokeFn("fs_mkdir", { path });
   }

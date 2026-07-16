@@ -23,14 +23,13 @@ export interface MountSnapshot {
   child_mounts: Record<string, Array<[string, string]>>;  // parent → [(segment, kind)]
 }
 
-export interface FsCallContext {
-  /**
-   * Dispatcher-owned per-call context. Originally set for WASI subprocess
-   * calls; the WASI/bash subsystem is retired, so this is currently always
-   * undefined. Kept as it is threaded through the driver interface.
-   */
-  processId?: number;
-}
+/**
+ * Dispatcher-owned per-call context threaded through every driver method.
+ * Currently empty — the WASI subprocess field it once carried was retired with
+ * the bash/WASI subsystem. Kept as the extension point for future per-call
+ * metadata so the driver interface doesn't have to change to add one.
+ */
+export type FsCallContext = Record<string, never>;
 
 export interface DirEntry {
   name: string;

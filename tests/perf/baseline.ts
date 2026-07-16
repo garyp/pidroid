@@ -13,8 +13,9 @@
  *   1. Cold launch → reactRenderStart  (proxy for app-visible / first-paint-approaching)
  *   2. Cold launch → firstPaint        (rAF after React's first commit)
  *   3. Cold launch → workerReady       (first session_switched event ≈ agent boot complete)
- *   4. 100-message scroll dropped frames (PerformanceObserver longtask budget)
- *   5. 1000-message scroll dropped frames
+ *   4. javascript `return 'hello world'` round-trip (first call; includes QuickJS cold-start)
+ *   5. 100-message scroll dropped frames (PerformanceObserver longtask budget)
+ *   6. 1000-message scroll dropped frames
  *
  * All timings are in milliseconds. Output goes to stdout as a markdown table,
  * which the caller pastes into docs/performance/baseline-2026-05.md.
@@ -364,6 +365,8 @@ interface BenchmarkResult {
   firstPaintMs: number | null;
   workerReadyMs: number | null;
   workerBootBreakdown: WorkerBootBreakdown | null;
+  jsToolMs: number | null;
+  jsToolStatus: string | null;
   scroll100Longtasks: number | null;
   scroll1000Longtasks: number | null;
   longtaskSupported: boolean;
@@ -431,6 +434,109 @@ async function coldBootAndMeasure(): Promise<{
   };
 }
 
+async function measureJsTool(cdpPort: number): Promise<{ ms: number | null; status: string | null }> {
+  // The agent loop needs a provider credential to dispatch a prompt, even with
+  // the mock LLM (it checks hasConfiguredAuth first). Mirror the Android
+  // javascript spec: wait for the test seam to wire up, then seed a fake key.
+  try {
+    await cdpEval(
+      cdpPort,
+      `(async () => {
+        const deadline = Date.now() + 30000;
+        while (Date.now() < deadline) {
+          if (typeof window.__pidroidTest?.serviceMode === 'boolean') break;
+          await new Promise(r => setTimeout(r, 200));
+        }
+        if (typeof window.__pidroidTest?.setProviderApiKey !== 'function') {
+          throw new Error('setProviderApiKey seam not available');
+        }
+        await window.__pidroidTest.setProviderApiKey('anthropic', 'sk-test-perf-' + Date.now());
+        return 'seeded';
+      })()`,
+      35_000,
+    );
+  } catch (e) {
+    console.error("[perf] js tool credential setup failed:", e);
+    return { ms: null, status: "error" };
+  }
+
+  // Drive a javascript tool call end-to-end via the mock LLM's MOCK_TOOL_USE
+  // sentinel: submit through the real editor, auto-approve the permission gate,
+  // and time until the tool-call block leaves "pending". This first call also
+  // pays the QuickJS WASM cold-start, which is the point of the measurement.
+  const sentinel = `[MOCK_TOOL_USE:javascript:${JSON.stringify({ code: "return 'hello world';" })}]`;
+  const script = `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const sentinel = ${JSON.stringify(sentinel)};
+
+  const editor = await (async () => {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const found = [...document.querySelectorAll('textarea')]
+        .find(t => (t.placeholder || '').startsWith('Type a message'));
+      if (found) return found;
+      await sleep(200);
+    }
+    throw new Error('chat editor not found');
+  })();
+
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+  if (!setter) throw new Error('HTMLTextAreaElement value setter unavailable');
+  setter.call(editor, sentinel);
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  await sleep(100);
+
+  const t0 = performance.now();
+  editor.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true,
+  }));
+
+  // Auto-approve the permission gate.
+  {
+    const deadline = Date.now() + 30000;
+    let sheet;
+    while (Date.now() < deadline) {
+      sheet = document.querySelector('[role="dialog"].approval-sheet');
+      if (sheet) break;
+      await sleep(50);
+    }
+    if (!sheet) throw new Error('permission-gate ApprovalSheet did not appear');
+    const button = [...sheet.querySelectorAll('button')]
+      .find(b => b.textContent.trim() === 'Allow once');
+    if (!button) throw new Error('"Allow once" button not found');
+    button.click();
+  }
+
+  // Poll the javascript tool-call block until it leaves "pending".
+  let status = null;
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const blocks = [...document.querySelectorAll('.msg-tool-call')]
+      .filter(b => (b.querySelector('.tool-name')?.textContent || '').includes('javascript'));
+    const block = blocks[blocks.length - 1];
+    if (block) {
+      status = block.querySelector('.tool-status')?.textContent || null;
+      if (status && status !== 'pending') break;
+    }
+    await sleep(50);
+  }
+  const elapsed = performance.now() - t0;
+  return JSON.stringify({ elapsed, status });
+})()
+`.trim();
+
+  try {
+    const raw = (await cdpEval(cdpPort, script, 90_000)) as string;
+    const r = JSON.parse(raw) as { elapsed: number; status: string | null };
+    console.log("[perf] js tool round-trip:", JSON.stringify(r));
+    return { ms: Math.round(r.elapsed), status: r.status };
+  } catch (e) {
+    console.error("[perf] js tool round-trip failed:", e);
+    return { ms: null, status: "error" };
+  }
+}
+
 async function measureScroll(cdpPort: number, messageCount: number): Promise<{ longtasks: number | null; supported: boolean }> {
   try {
     const raw = (await cdpEval(cdpPort, makeScrollBenchScript(messageCount), 30_000)) as string;
@@ -476,6 +582,7 @@ async function main(): Promise<void> {
     label: "CDP port (post-boot)",
   });
 
+  const jsTool = await measureJsTool(cdpPort);
   const scroll100 = await measureScroll(cdpPort, 100);
   const scroll1000 = await measureScroll(cdpPort, 1000);
 
@@ -490,6 +597,8 @@ async function main(): Promise<void> {
     firstPaintMs: boot.firstPaintMs != null ? Math.round(boot.firstPaintMs) : null,
     workerReadyMs: boot.workerReadyMs != null ? Math.round(boot.workerReadyMs) : null,
     workerBootBreakdown: boot.workerBootBreakdown,
+    jsToolMs: jsTool.ms,
+    jsToolStatus: jsTool.status,
     scroll100Longtasks: scroll100.longtasks,
     scroll1000Longtasks: scroll1000.longtasks,
     longtaskSupported: scroll100.supported,
@@ -517,6 +626,8 @@ function printMarkdownTable(r: BenchmarkResult): void {
   console.log(`| Cold launch → reactRenderStart | ${r.reactRenderStartMs != null ? r.reactRenderStartMs + " ms" : "N/A"} | — |`);
   console.log(`| Cold launch → firstPaint | ${r.firstPaintMs != null ? r.firstPaintMs + " ms" : "N/A"} | < 1500 ms |`);
   console.log(`| Cold launch → workerReady | ${r.workerReadyMs != null ? r.workerReadyMs + " ms" : "N/A"} | < 3000 ms |`);
+  console.log(`| javascript tool round-trip (mock LLM, first call) | ${r.jsToolMs != null ? r.jsToolMs + " ms" : "N/A"} | — |`);
+  console.log(`| javascript tool status | ${na(r.jsToolStatus)} | ok |`);
   console.log(`| 100-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll100Longtasks) : "N/A — no longtask API"} | 0 |`);
   console.log(`| 1000-msg scroll longtasks | ${r.longtaskSupported ? na(r.scroll1000Longtasks) : "N/A — no longtask API"} | 0 |`);
 
