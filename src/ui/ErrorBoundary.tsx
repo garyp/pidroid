@@ -26,7 +26,11 @@ export class ErrorBoundary extends Component<Props, State> {
   override render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="error-boundary-fallback" style={{ padding: "16px", color: "var(--error, #c00)" }}>
+        <div
+          role="alert"
+          className="error-boundary-fallback"
+          style={{ padding: "16px", background: "var(--error-bg)", color: "var(--error-fg)" }}
+        >
           <strong>Something went wrong.</strong>
           <p style={{ marginTop: "8px", fontSize: "0.85em", opacity: 0.8 }}>
             {this.state.error?.message ?? "An unexpected error occurred."}
