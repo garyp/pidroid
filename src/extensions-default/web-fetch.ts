@@ -1,149 +1,109 @@
 /**
- * web-fetch — web_fetch tool with per-domain confirmation.
+ * web-fetch — web_fetch tool, backed by the Rust `net_fetch` command.
  *
- * Per-session in-memory domain allowlist. On first access to any domain:
- * prompts via ctx.ui.select with three choices:
- *   - "Allow once": proceed without persisting to allowlist
- *   - "Allow for session": add domain to allowlist; skip prompts for remainder of session
- *   - "Deny": return error result
+ * The transport and enforcement both live in Rust now: an injected `netFetch`
+ * capability calls the `net_fetch` Tauri command through `withApproval`, so
+ * every request is gated per-origin by the same `ApprovalStore` that gates the
+ * `javascript` tool's `fetch()` and filesystem writes. This extension no
+ * longer shells out to curl (the bash/WASI subsystem is retired) and no longer
+ * runs its own scheme check or domain allowlist — Rust owns all of that:
+ *   - non-`http(s)` schemes and unparseable URLs are rejected in `net_fetch`
+ *     (surface here as an error result),
+ *   - the approval prompt is the per-origin platform-approval sheet
+ *     (`Once` / `Session` / `Project`), keyed by WHATWG origin,
+ *   - redirects are followed with a per-origin re-check.
  *
- * Executes via pi.exec("curl", ["-s", "-L", "--max-time", "15", url]).
- * (Note: with the bash/WASI subsystem retired, pi.exec no longer has a shell
- * backend behind it — the underlying execution path is out of scope here and
- * tracked separately.)
- *
- * Security:
- *   - URL scheme validated (https/http only); non-http schemes rejected before exec
- *   - url passed as a separate argv element to pi.exec — no shell concatenation
- *   - Output trimmed to 32 KB to limit context bloat
+ * The tool issues a GET (its contract is a single `url` param) and returns the
+ * response body (UTF-8 decoded, trimmed to 32 KB) prefixed with a short
+ * metadata header — status, final URL, content-type — so the agent can see the
+ * outcome, not just the body.
  *
  * API contract (verified against dist/core/extensions/types.d.ts):
  *   - pi.registerTool({ name, execute(toolCallId, params, signal, onUpdate, ctx) })
- *   - pi.exec(command, args, opts?) → Promise<ExecResult { stdout, stderr, code, killed }>
- *   - ctx.ui.select(title, options) → Promise<string | undefined>
  *   - execute returns Promise<AgentToolResult<T>>: { content: [{type:"text", text}], details }
  */
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { JsFetchRequest, JsFetchResponse } from "../agent/js-engine/types";
 
+/** Body trim applied to the returned text so a large page doesn't bloat context. */
 const MAX_BYTES = 32 * 1024;
-
-const SELECT_ALLOW_ONCE = "Allow once";
-const SELECT_ALLOW_SESSION = "Allow for session";
-const SELECT_DENY = "Deny";
 
 interface WebFetchParams {
   url: string;
 }
 
-export function webFetchFactory(pi: ExtensionAPI): void {
-  // In-memory per-session domain allowlist. Persists across calls within a
-  // single worker lifecycle; resets when the worker (extension) reloads.
-  const sessionAllowlist = new Set<string>();
+export interface WebFetchDeps {
+  /** Issues a request through the Rust `net_fetch` command (approval-gated). */
+  netFetch: (req: JsFetchRequest) => Promise<JsFetchResponse>;
+}
 
-  pi.registerTool({
-    name: "web_fetch",
-    label: "Fetch Web Page",
-    description: "Fetch the content of a URL. Requires user approval for unfamiliar domains.",
-    parameters: {
-      type: "object" as const,
-      properties: {
-        url: {
-          type: "string" as const,
-          description: "The URL to fetch (must be http or https)",
+/** Decode a base64 body (net_fetch carries bodies as base64) to UTF-8 text. */
+function decodeBody(bodyBase64: string): string {
+  const binary = atob(bodyBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  return headers.find(([k]) => k.toLowerCase() === lower)?.[1];
+}
+
+export function webFetchFactory(deps: WebFetchDeps) {
+  return (pi: ExtensionAPI): void => {
+    pi.registerTool({
+      name: "web_fetch",
+      label: "Fetch Web Page",
+      description:
+        "Fetch the content of a URL (HTTP GET). Requires per-origin user approval. Returns the " +
+        "page body (UTF-8, trimmed to 32 KB) prefixed with the HTTP status, final URL, and content-type.",
+      parameters: {
+        type: "object" as const,
+        properties: {
+          url: {
+            type: "string" as const,
+            description: "The URL to fetch (must be http or https)",
+          },
         },
+        required: ["url"],
       },
-      required: ["url"],
-    },
-    async execute(
-      _toolCallId: string,
-      params: WebFetchParams,
-      _signal: AbortSignal | undefined,
-      _onUpdate: unknown,
-      ctx: ExtensionContext,
-    ): Promise<AgentToolResult<null>> {
-      const { url } = params;
+      async execute(
+        _toolCallId: string,
+        params: WebFetchParams,
+      ): Promise<AgentToolResult<null>> {
+        const { url } = params;
 
-      // Validate URL scheme before any domain extraction or exec.
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        return {
-          content: [{ type: "text", text: "Invalid URL: could not parse the provided URL." }],
-          details: null,
-        };
-      }
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Refused: only http/https URLs are allowed (got ${parsed.protocol}).`,
-            },
-          ],
-          details: null,
-        };
-      }
-
-      const domain = parsed.hostname;
-
-      if (!sessionAllowlist.has(domain)) {
-        const choice = await ctx.ui.select(
-          `Allow web fetch from ${domain}?`,
-          [SELECT_ALLOW_ONCE, SELECT_ALLOW_SESSION, SELECT_DENY],
-        );
-        // Treat undefined (dialog dismissed) the same as Deny.
-        if (!choice || choice === SELECT_DENY) {
+        let res: JsFetchResponse;
+        try {
+          res = await deps.netFetch({ url, method: "GET", headers: [] });
+        } catch (err) {
+          // Transport failure, a bad scheme/URL rejected by Rust, or a denied
+          // approval (withApproval exhausts its retry budget → throws).
           return {
-            content: [
-              {
-                type: "text",
-                text: `Error: User denied web fetch for ${domain}.`,
-              },
-            ],
+            content: [{ type: "text", text: `Error fetching ${url}: ${String(err)}` }],
             details: null,
           };
         }
-        if (choice === SELECT_ALLOW_SESSION) {
-          sessionAllowlist.add(domain);
-        }
-        // SELECT_ALLOW_ONCE — proceed without persisting to allowlist
-      }
 
-      let stdout: string;
-      try {
-        const result = await pi.exec("curl", ["-s", "-L", "--max-time", "15", url]);
-        stdout = result.stdout;
-        if (result.code !== 0 && stdout.length === 0) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Error fetching ${url}: curl exited with code ${result.code}. ${result.stderr}`.trim(),
-              },
-            ],
-            details: null,
-          };
+        let body = decodeBody(res.bodyBase64);
+        if (body.length > MAX_BYTES) {
+          body = body.slice(0, MAX_BYTES) + "\n\n[Response trimmed at 32 KB]";
         }
-      } catch (err) {
+
+        const contentType = headerValue(res.headers, "content-type");
+        const headerLines = [`web_fetch ${res.status} ${res.statusText} — ${res.url}`];
+        if (contentType) headerLines.push(`content-type: ${contentType}`);
+        if (res.truncated) headerLines.push("[body truncated at the 10 MB sandbox cap]");
+
         return {
-          content: [{ type: "text", text: `Error fetching ${url}: ${String(err)}` }],
+          content: [{ type: "text", text: `${headerLines.join("\n")}\n\n${body}` }],
           details: null,
         };
-      }
-
-      let text = stdout;
-      if (text.length > MAX_BYTES) {
-        text = text.slice(0, MAX_BYTES) + "\n\n[Response trimmed at 32 KB]";
-      }
-
-      return {
-        content: [{ type: "text", text }],
-        details: null,
-      };
-    },
-  } as never);
+      },
+    } as never);
+  };
 }
 
 export default webFetchFactory;

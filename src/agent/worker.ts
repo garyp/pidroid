@@ -255,6 +255,20 @@ async function init(): Promise<void> {
 
   const adapter = new ExecutionEnvAdapter();
 
+  // The approval-gated network host (Rust `net_fetch` wrapped in withApproval).
+  // Built once and shared by two surfaces: the `javascript` tool's guest
+  // `fetch()` (composed into the JsEngineManager host below) and the `web_fetch`
+  // extension (injected at registration further down) — so both route through
+  // the same per-origin ApprovalStore gate. `requestUI` reads `server!` lazily
+  // because the server is assigned after boot; both callers only invoke it at
+  // agent-tool-call time (post-boot), mirroring the `ui.confirm` pattern.
+  const netHostApi = createNetHostApi({
+    invoke,
+    requestUI: (method, params) =>
+      server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
+    withApproval,
+  });
+
   // javascript tool (Phase 1): one JsEngineManager for the worker, backed by
   // the same fs_bridge Tauri commands (and Rust-side enforce_approval gating)
   // as the coding tools above. spawnJsEngineWorker/terminateJsEngineWorker are
@@ -277,12 +291,7 @@ async function init(): Promise<void> {
     },
     host: {
       ...createFsHostApi(invoke),
-      ...createNetHostApi({
-        invoke,
-        requestUI: (method, params) =>
-          server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
-        withApproval,
-      }),
+      ...netHostApi,
     },
   });
 
@@ -347,7 +356,7 @@ async function init(): Promise<void> {
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
-    { name: "web-fetch", factory: webFetchFactory as never },
+    { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetch }) as never },
     { name: "session-share", factory: sessionShareFactory as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
