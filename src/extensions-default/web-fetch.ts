@@ -38,12 +38,66 @@ export interface WebFetchDeps {
   netFetch: (req: JsFetchRequest) => Promise<JsFetchResponse>;
 }
 
-/** Decode a base64 body (net_fetch carries bodies as base64) to UTF-8 text. */
-function decodeBody(bodyBase64: string): string {
+/**
+ * Structured metadata for the UI/logs. Per pi's `AgentToolResult` contract only
+ * `content` reaches the model — `details` is "for logs or UI rendering" — so
+ * this mirrors the agent-facing text header rather than replacing it.
+ */
+export interface WebFetchDetails {
+  status: number;
+  statusText: string;
+  /** Final URL after any redirects. */
+  url: string;
+  contentType: string | null;
+  /** The Rust 10 MB body cap was hit. */
+  truncated: boolean;
+  /** Raw response body size in bytes (before the 32 KB text trim). */
+  bodyBytes: number;
+  /** Whether the body was valid UTF-8 and returned as text. */
+  isText: boolean;
+}
+
+interface DecodedBody {
+  /** Decoded text (empty when `isText` is false). */
+  text: string;
+  /** The body was trimmed to the 32 KB text budget. */
+  trimmed: boolean;
+  /** The (possibly-trimmed) body decoded as valid UTF-8. */
+  isText: boolean;
+  /** Raw body size in bytes. */
+  bytes: number;
+}
+
+/**
+ * Decode a base64 body to UTF-8 text, trimming to MAX_BYTES *bytes* (not UTF-16
+ * code units) at a UTF-8 character boundary. Returns `isText: false` when the
+ * shown slice is not valid UTF-8 (binary or non-UTF-8 charset) so the caller
+ * can report metadata instead of handing the agent replacement-char mojibake —
+ * a text tool has no sensible way to render binary.
+ */
+function decodeBody(bodyBase64: string): DecodedBody {
   const binary = atob(bodyBase64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  const raw = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) raw[i] = binary.charCodeAt(i);
+
+  let slice = raw;
+  let trimmed = false;
+  if (raw.length > MAX_BYTES) {
+    // Back off to a UTF-8 character boundary: a continuation byte has its top
+    // two bits set to 10, so shrink the cut until the first excluded byte is a
+    // lead/ASCII byte and the slice ends on a complete character.
+    let end = MAX_BYTES;
+    while (end > 0 && (raw[end]! & 0xc0) === 0x80) end--;
+    slice = raw.subarray(0, end);
+    trimmed = true;
+  }
+
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(slice);
+    return { text, trimmed, isText: true, bytes: raw.length };
+  } catch {
+    return { text: "", trimmed, isText: false, bytes: raw.length };
+  }
 }
 
 function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
@@ -72,7 +126,7 @@ export function webFetchFactory(deps: WebFetchDeps) {
       async execute(
         _toolCallId: string,
         params: WebFetchParams,
-      ): Promise<AgentToolResult<null>> {
+      ): Promise<AgentToolResult<WebFetchDetails | null>> {
         const { url } = params;
 
         let res: JsFetchResponse;
@@ -87,19 +141,32 @@ export function webFetchFactory(deps: WebFetchDeps) {
           };
         }
 
-        let body = decodeBody(res.bodyBase64);
-        if (body.length > MAX_BYTES) {
-          body = body.slice(0, MAX_BYTES) + "\n\n[Response trimmed at 32 KB]";
-        }
+        const decoded = decodeBody(res.bodyBase64);
+        const contentType = headerValue(res.headers, "content-type") ?? null;
 
-        const contentType = headerValue(res.headers, "content-type");
         const headerLines = [`web_fetch ${res.status} ${res.statusText} — ${res.url}`];
         if (contentType) headerLines.push(`content-type: ${contentType}`);
         if (res.truncated) headerLines.push("[body truncated at the 10 MB sandbox cap]");
 
+        const bodySection = decoded.isText
+          ? decoded.text + (decoded.trimmed ? "\n\n[Response trimmed at 32 KB]" : "")
+          : `[body is not UTF-8 text — ${decoded.bytes} byte(s)` +
+            (contentType ? `, content-type ${contentType}` : "") +
+            "; not shown]";
+
+        const details: WebFetchDetails = {
+          status: res.status,
+          statusText: res.statusText,
+          url: res.url,
+          contentType,
+          truncated: res.truncated,
+          bodyBytes: decoded.bytes,
+          isText: decoded.isText,
+        };
+
         return {
-          content: [{ type: "text", text: `${headerLines.join("\n")}\n\n${body}` }],
-          details: null,
+          content: [{ type: "text", text: `${headerLines.join("\n")}\n\n${bodySection}` }],
+          details,
         };
       },
     } as never);

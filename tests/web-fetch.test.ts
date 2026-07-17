@@ -11,9 +11,10 @@ import type { JsFetchRequest, JsFetchResponse } from "../src/agent/js-engine/typ
 type ExecuteFn = (
   toolCallId: string,
   params: unknown,
-) => Promise<AgentToolResult<null>>;
+) => Promise<AgentToolResult<unknown>>;
 
 const b64 = (s: string) => Buffer.from(s, "utf-8").toString("base64");
+const b64bytes = (arr: number[]) => Buffer.from(arr).toString("base64");
 
 function makeRes(over: Partial<JsFetchResponse> = {}): JsFetchResponse {
   return {
@@ -38,13 +39,23 @@ function build(netFetch: (req: JsFetchRequest) => Promise<JsFetchResponse>) {
   return { pi, tools };
 }
 
-async function call(tools: Record<string, ExecuteFn>, url: string): Promise<AgentToolResult<null>> {
+async function call(tools: Record<string, ExecuteFn>, url: string): Promise<AgentToolResult<unknown>> {
   return tools["web_fetch"]!("call-1", { url });
 }
 
-function resultText(result: AgentToolResult<null>): string {
+function resultText(result: AgentToolResult<unknown>): string {
   const item = result.content[0]!;
   return (item as { type: string; text: string }).text;
+}
+
+interface WebFetchDetailsShape {
+  status: number;
+  statusText: string;
+  url: string;
+  contentType: string | null;
+  truncated: boolean;
+  bodyBytes: number;
+  isText: boolean;
 }
 
 describe("web-fetch extension (net_fetch-backed)", () => {
@@ -122,5 +133,71 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     const r = await call(tools, "https://blocked.example/");
     expect(resultText(r)).toMatch(/error/i);
     expect(resultText(r)).toContain("blocked.example");
+  });
+
+  it("trims by encoded byte size, not UTF-16 length (multibyte body under 32k chars but over 32k bytes)", async () => {
+    // 20 000 '€' = 20 000 UTF-16 code units (< 32768) but 60 000 UTF-8 bytes
+    // (> 32768). The old length-based check would NOT trim; the byte-based one must.
+    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/");
+    expect(resultText(r)).toContain("[Response trimmed at 32 KB]");
+    // The shown body must be well under the original 20 000 chars (32 KB of
+    // 3-byte chars ≈ 10 922 chars).
+    expect(resultText(r).length).toBeLessThan(20_000);
+  });
+
+  it("does not split a multibyte character at the 32 KB boundary", async () => {
+    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/");
+    // No U+FFFD replacement char — the boundary backed off to a clean char edge.
+    expect(resultText(r)).not.toContain("�");
+  });
+
+  it("does not hand the agent mojibake for a non-UTF-8 / binary body", async () => {
+    // 0xFF 0xFE 0xFF is not valid UTF-8.
+    const netFetch = vi.fn().mockResolvedValue(
+      makeRes({ bodyBase64: b64bytes([0xff, 0xfe, 0xff]), headers: [["content-type", "image/png"]] }),
+    );
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/logo.png");
+    expect(resultText(r)).not.toContain("�"); // no replacement-char soup
+    expect(resultText(r)).toMatch(/not.*utf-8|binary|not shown/i);
+    expect(resultText(r)).toContain("3 byte"); // reports the payload size
+    expect(resultText(r)).toContain("image/png");
+  });
+
+  it("populates structured details for the UI/logs (not the model channel)", async () => {
+    const netFetch = vi.fn().mockResolvedValue(
+      makeRes({ status: 201, statusText: "Created", url: "https://cdn.example.com/x", headers: [["content-type", "text/plain"]], bodyBase64: b64("hi") }),
+    );
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/start");
+    const d = r.details as WebFetchDetailsShape;
+    expect(d).toMatchObject({
+      status: 201,
+      statusText: "Created",
+      url: "https://cdn.example.com/x",
+      contentType: "text/plain",
+      truncated: false,
+      bodyBytes: 2,
+      isText: true,
+    });
+  });
+
+  it("marks details.isText false for a binary body", async () => {
+    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64bytes([0xff, 0xfe, 0xff]) }));
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/logo.png");
+    expect((r.details as WebFetchDetailsShape).isText).toBe(false);
+    expect((r.details as WebFetchDetailsShape).bodyBytes).toBe(3);
+  });
+
+  it("leaves details null on an error result", async () => {
+    const netFetch = vi.fn().mockRejectedValue(new Error("boom"));
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://blocked.example/");
+    expect(r.details).toBeNull();
   });
 });
