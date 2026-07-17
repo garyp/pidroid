@@ -55,6 +55,8 @@ export interface WebFetchDetails {
   bodyBytes: number;
   /** Whether the body was valid UTF-8 and returned as text. */
   isText: boolean;
+  /** Whether the shown text was trimmed to the 32 KB budget. */
+  bodyTrimmed: boolean;
 }
 
 interface DecodedBody {
@@ -85,9 +87,18 @@ function decodeBody(bodyBase64: string): DecodedBody {
   if (raw.length > MAX_BYTES) {
     // Back off to a UTF-8 character boundary: a continuation byte has its top
     // two bits set to 10, so shrink the cut until the first excluded byte is a
-    // lead/ASCII byte and the slice ends on a complete character.
+    // lead/ASCII byte and the slice ends on a complete character. A valid UTF-8
+    // character is at most 4 bytes (1 lead + up to 3 continuation), so the
+    // backoff is capped at 3 steps — more continuation bytes than that means the
+    // data isn't valid UTF-8, and we let the fatal decoder reject the dangling
+    // sequence rather than backing off toward an empty slice (which would
+    // otherwise decode as valid empty text and be mis-reported as isText:true).
     let end = MAX_BYTES;
-    while (end > 0 && (raw[end]! & 0xc0) === 0x80) end--;
+    let steps = 0;
+    while (end > 0 && steps < 3 && (raw[end]! & 0xc0) === 0x80) {
+      end--;
+      steps++;
+    }
     slice = raw.subarray(0, end);
     trimmed = true;
   }
@@ -112,7 +123,8 @@ export function webFetchFactory(deps: WebFetchDeps) {
       label: "Fetch Web Page",
       description:
         "Fetch the content of a URL (HTTP GET). Requires per-origin user approval. Returns the " +
-        "page body (UTF-8, trimmed to 32 KB) prefixed with the HTTP status, final URL, and content-type.",
+        "page body (UTF-8, trimmed to 32 KB) prefixed with the HTTP status, final URL, and content-type. " +
+        "Non-UTF-8/binary bodies are reported as unavailable, not returned.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -148,9 +160,10 @@ export function webFetchFactory(deps: WebFetchDeps) {
         if (contentType) headerLines.push(`content-type: ${contentType}`);
         if (res.truncated) headerLines.push("[body truncated at the 10 MB sandbox cap]");
 
+        const byteLabel = `${decoded.bytes} byte${decoded.bytes === 1 ? "" : "s"}`;
         const bodySection = decoded.isText
           ? decoded.text + (decoded.trimmed ? "\n\n[Response trimmed at 32 KB]" : "")
-          : `[body is not UTF-8 text — ${decoded.bytes} byte(s)` +
+          : `[body is not UTF-8 text — ${byteLabel}` +
             (contentType ? `, content-type ${contentType}` : "") +
             "; not shown]";
 
@@ -162,6 +175,7 @@ export function webFetchFactory(deps: WebFetchDeps) {
           truncated: res.truncated,
           bodyBytes: decoded.bytes,
           isText: decoded.isText,
+          bodyTrimmed: decoded.trimmed,
         };
 
         return {

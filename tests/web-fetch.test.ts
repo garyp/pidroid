@@ -56,6 +56,7 @@ interface WebFetchDetailsShape {
   truncated: boolean;
   bodyBytes: number;
   isText: boolean;
+  bodyTrimmed: boolean;
 }
 
 describe("web-fetch extension (net_fetch-backed)", () => {
@@ -145,13 +146,36 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     // The shown body must be well under the original 20 000 chars (32 KB of
     // 3-byte chars ≈ 10 922 chars).
     expect(resultText(r).length).toBeLessThan(20_000);
+    // details mirrors the 32 KB text-trim signal for the UI/logs.
+    expect((r.details as WebFetchDetailsShape).bodyTrimmed).toBe(true);
   });
 
   it("does not split a multibyte character at the 32 KB boundary", async () => {
     const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
-    // No U+FFFD replacement char — the boundary backed off to a clean char edge.
+    // Positive evidence the boundary-safe trim ran: real '€' chars are shown and
+    // the body decoded as text — a naive cut at MAX_BYTES would split the last
+    // '€', the fatal decoder would reject it, and this would fall to the binary
+    // "not shown" branch (no '€', isText:false). No U+FFFD replacement char.
+    expect(resultText(r)).toContain("€");
+    expect(resultText(r)).not.toContain("�");
+    expect((r.details as WebFetchDetailsShape).isText).toBe(true);
+  });
+
+  it("treats a long run of continuation bytes as binary (bounded backoff)", async () => {
+    // 40 000 bytes of 0xA0 (a bare continuation byte, never valid UTF-8). An
+    // unbounded boundary backoff would strip all the way to an empty slice and
+    // mis-report it as valid (empty) text; the backoff must be capped so the
+    // fatal decoder rejects it.
+    const netFetch = vi.fn().mockResolvedValue(
+      makeRes({ bodyBase64: b64bytes(new Array(40_000).fill(0xa0)) }),
+    );
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/blob");
+    expect((r.details as WebFetchDetailsShape).isText).toBe(false);
+    expect((r.details as WebFetchDetailsShape).bodyBytes).toBe(40_000);
+    expect(resultText(r)).toMatch(/not.*utf-8|not shown/i);
     expect(resultText(r)).not.toContain("�");
   });
 
@@ -183,6 +207,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
       truncated: false,
       bodyBytes: 2,
       isText: true,
+      bodyTrimmed: false,
     });
   });
 
