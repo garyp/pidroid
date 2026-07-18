@@ -36,14 +36,19 @@ The guest→Rust path has five hops. Most are already binary-capable; one is a r
 
 ## 3. Guest API (what the agent sees)
 
-**`fs` — add binary, keep text as convenience:**
-- `fs.readBytes(path): Promise<Uint8Array>` — raw bytes, no UTF-8 requirement.
-- `fs.writeBytes(path, bytes: Uint8Array | ArrayBuffer): Promise<void>`.
-- `fs.readFile`/`fs.writeFile` stay (text ergonomics) but are re-expressed on the byte path: `readFile = utf8Decode(readBytes)` (preserving today's "valid UTF-8 or error" contract), `writeFile = writeBytes(utf8Encode(str))`. One code path, two surfaces — mirrors Node's `readFile(path)` vs `readFile(path, "utf8")`.
+The guest `fs` is redesigned to mirror Node's **`fs/promises`** (async — every call crosses the async host bridge, so there are no sync `*Sync` variants and no callback form). **No backwards-compat with the current text-only API is kept.** Mirroring Node is low-effort here *and net-simplifying*, because the encoding option folds the text/binary split into one method instead of two:
 
-**`fetch` — unchanged surface, real bytes underneath:**
-- `Response.arrayBuffer()` / `.text()` / `.json()` keep their signatures. The body arrives as actual bytes over the bridge; `arrayBuffer()` returns them directly (no base64 decode), `text()` = `utf8Decode(bytes)`.
-- Request bodies (`Uint8Array`/`ArrayBuffer`/string) cross as bytes, not base64.
+- `fs.readFile(path, options?)` — `options` is an encoding string or `{ encoding }`. **No encoding → `Uint8Array`**; **`"utf8"`/`"utf-8"` → `string`** (decoded guest-side). This one method is the whole text-vs-binary story — no separate `readBytes`.
+- `fs.writeFile(path, data, options?)` — `data` is `string | Uint8Array | ArrayBuffer`. A string is UTF-8-encoded guest-side; bytes are written as-is. No separate `writeBytes`.
+- `fs.readdir(path, options?)` — `string[]`, or Dirent-like `{ name, isDirectory(), isFile() }` with `{ withFileTypes: true }`. (Renamed from `readDir` to match Node.)
+- `fs.stat(path)` — a `Stats`-like object with `isDirectory()`, `isFile()`, and `size`.
+- `fs.mkdir(path, options?)` — honors `{ recursive: true }`.
+- `fs.exists(path) → boolean` — pragmatic convenience kept (Node proper uses `access()`/`existsSync`; `exists` is what tool authors reach for and is unambiguous in an async API).
+- `fs.glob(pattern, cwd?) → string[]` — unchanged; aligns with Node 22's `fs.glob`.
+
+`fetch` is unchanged at the surface (`Response.arrayBuffer()/.text()/.json()`); only the transport under it changes — the body arrives as real bytes, so `arrayBuffer()` returns them directly and `text()` = `utf8Decode(bytes)`. Request bodies cross as bytes, not base64.
+
+**Deliberate, low-cost deviations from Node:** binary reads yield `Uint8Array`, not `Buffer` (QuickJS has no `Buffer`); async-only (`fs/promises` shape); text decode/encode is guest-side (§ 4.4 picks the invalid-UTF-8 policy).
 
 ## 4. Transport design
 
@@ -51,7 +56,7 @@ The guest→Rust path has five hops. Most are already binary-capable; one is a r
 Replace the "one JSON string in, one JSON string out" contract with a typed envelope. The guest-visible host call carries a small **metadata JSON** plus zero or more **binary payloads**:
 
 - Guest→host: `__pidroid_host_call(method, metaJson, ...buffers)` where `buffers` are QuickJS `ArrayBuffer` handles read host-side via `ctx.getArrayBuffer`.
-- Host→guest: resolve the deferred promise to a QuickJS **object** `{ meta, body? }` where `meta` is the parsed JSON result and `body` (optional) is a `ctx.newArrayBuffer(bytes)`. Existing JSON-only methods (`stat`, `exists`, `readDir`, …) simply return `{ meta }` with no `body` — backward-compatible shape.
+- Host→guest: resolve the deferred promise to a QuickJS **object** `{ meta, body? }` where `meta` is the parsed JSON result and `body` (optional) is a `ctx.newArrayBuffer(bytes)`. Existing JSON-only methods (`stat`, `exists`, `readdir`, …) simply return `{ meta }` with no `body` — backward-compatible shape.
 
 Over hop 2, `js_host_call.args` / `js_host_result.value` already accept `unknown`; pass `{ meta, buffers }` structures with real `Uint8Array`s (consider `transfer` for the large fetch/file buffers). Remove the `JSON.stringify`/`JSON.parse` currently in the relay glue for these methods.
 
@@ -59,25 +64,34 @@ Over hop 2, `js_host_call.args` / `js_host_result.value` already accept `unknown
 `serializeArgs` (`worker-tauri-proxy.ts`) and `rewriteChannelMarkers` (`worker-tauri-host.ts`) must rewrite `__CHANNEL__:<id>` string markers **without** a JSON round-trip. Replace with a structured walk that: recurses plain objects/arrays, rewrites marker strings, and returns `ArrayBuffer`/typed-array/`Blob` values **by reference** (unchanged). Collect transferable buffers and pass them in `postMessage`'s transfer list for zero-copy. This hop is Android-only and must be verified on a device (see § 6).
 
 ### 4.3 Tauri boundary (hops 4–5)
-- **Bytes out, no metadata (`fs.readBytes`):** command returns `tauri::ipc::Response::new(bytes)`; JS `invoke` resolves to an `ArrayBuffer`.
+- **Bytes out, no metadata (`fs_read_bytes`):** command returns `tauri::ipc::Response::new(bytes)`; JS `invoke` resolves to an `ArrayBuffer`.
 - **Bytes out, with metadata (`fetch`):** mirror `llm_request` — a `Channel` emitting a `Headers { status, headers }` event then one or more `Body`/`Chunk { data: Vec<u8> }` events. This carries status/headers as JSON and the body as raw bytes in one call, **and doubles as the Phase 2C streaming foundation** (see § 7). A non-streaming first cut can emit a single `Chunk` with the whole buffered body.
-- **Bytes in (`fs.writeBytes`, fetch request body):** pass the payload as a raw `invoke(cmd, uint8array)` body and carry small metadata (path, method, headers) via `tauri::ipc::Request` headers (Rust reads `request.body()` + `request.headers()`). *Open item:* confirm the ergonomics of combining a raw body with named metadata in one invoke; the fallback is a tiny JSON arg for metadata plus a `Channel`/second raw arg for bytes. Validate early — this is the least-exercised Tauri path here.
+- **Bytes in (`fs_write_bytes`, fetch request body):** pass the payload as a raw `invoke(cmd, uint8array)` body and carry small metadata (path, method, headers) via `tauri::ipc::Request` headers (Rust reads `request.body()` + `request.headers()`). *Open item:* confirm the ergonomics of combining a raw body with named metadata in one invoke; the fallback is a tiny JSON arg for metadata plus a `Channel`/second raw arg for bytes. Validate early — this is the least-exercised Tauri path here.
 
-### 4.4 Rust (hop 5)
-- `fs_bridge`: add `fs_read_bytes` (returns `Vec<u8>` via `ipc::Response`) and `fs_write_bytes` (raw body in). Re-express `fs_read_file`/`fs_write_file` on top, or keep them and add the byte pair. Preserve all sandbox path validation and approval gating unchanged (enforcement stays in Rust).
-- `net_fetch`: return the body as raw bytes (Channel/`ipc::Response`) instead of `body_base64: String`; accept a raw request body. Drop base64 encode/decode. `NetFetchResponse`'s `body_base64`/`truncated` become a bytes payload + a metadata event.
+### 4.4 Rust (hop 5) — bytes only, no text layer
+The Rust fs surface is **byte-only**; *all* text encoding/decoding happens guest-side. There is no reason to have both text and binary commands on the Rust side — a byte store plus guest-side UTF-8 is strictly simpler and removes the current `String::from_utf8` read (which errors on binary) and the `content: String` write:
+- `fs_read_bytes(path) → Vec<u8>` (via `ipc::Response`) — **replaces** `fs_read_file`.
+- `fs_write_bytes(path, <raw body>)` — **replaces** `fs_write_file`.
+- `fs_stat` extended to `{ is_dir, size }`; `fs_mkdir` honors `recursive`; `fs_readdir`/`fs_exists` unchanged (JSON, no body).
+- Sandbox path validation and approval gating unchanged (enforcement stays in Rust).
+
+The guest does the text layer: `readFile(path, "utf8")` = `utf8Decode(fs_read_bytes(...))`; `writeFile(path, str)` = `fs_write_bytes(utf8Encode(str))`.
+
+**Invalid-UTF-8 policy (pick deliberately):** Node's `readFile(…, "utf8")` is *lossy* (U+FFFD replacement) on invalid UTF-8; the current code *errors*. Recommend matching the just-shipped `web_fetch` body decode: **reject** non-UTF-8 for the string form and point the user at the `Uint8Array` form for binary — consistent with "never hand the agent mojibake." Whichever is chosen, it's a guest-side decision now (Rust just moves bytes).
+
+`net_fetch`: return the body as raw bytes (Channel/`ipc::Response`) instead of `body_base64: String`; accept a raw request body. Drop base64 encode/decode. `NetFetchResponse`'s `body_base64` becomes a bytes payload; status/headers/`truncated` become a metadata event.
 
 ## 5. What gets deleted
-- Rust: base64 encode of fetch bodies (`net_fetch.rs:145`) and the `body_base64` request/response fields; base64 decode of request bodies.
-- Guest: `bytesToBase64`/`base64ToBytes` are no longer on the transport path (keep only if a guest-facing `btoa`/`atob`-like need remains; otherwise remove). `utf8Encode`/`utf8Decode` stay (needed for `text()` and the `readFile`/`writeFile` wrappers).
-- The "13 MB string round-tripped twice" per large fetch body.
+- Rust: base64 encode of fetch bodies (`net_fetch.rs:145`) and the `body_base64` fields; base64 decode of request bodies. The **text fs commands** entirely — `fs_read_file`'s `String::from_utf8` and `fs_write_file`'s `content: String` — replaced by the byte pair. Rust no longer knows about text encodings.
+- Guest: `bytesToBase64`/`base64ToBytes` leave the transport path (keep only if a guest-facing `btoa`/`atob` need remains). `utf8Encode`/`utf8Decode` stay — they now do *all* the text work, for both `fetch` `text()` and `fs.readFile/writeFile`'s encoding option.
+- The current text-only `fs` API, and the "13 MB string round-tripped twice" per large fetch body.
 
 ## 6. Testing (Android is mandatory)
 
 | Layer | Coverage |
 |---|---|
 | Rust unit | `fs_read_bytes`/`fs_write_bytes` round-trip arbitrary bytes (incl. non-UTF-8, empty, large); `net_fetch` returns byte body + metadata; path validation + approval unchanged. |
-| vitest (Node) | Guest `fs.readBytes`/`writeBytes` round-trip via a mock host; `fetch` `arrayBuffer()` byte-exact with no base64; the binary-safe `serializeArgs`/`rewriteChannelMarkers` walk preserves `Uint8Array`/`ArrayBuffer` and still rewrites Channel markers (this is the regression guard for hop 3). |
+| vitest (Node) | Guest `fs.readFile`/`writeFile` (binary and `utf8`) round-trip via a mock host; `fetch` `arrayBuffer()` byte-exact with no base64; the binary-safe `serializeArgs`/`rewriteChannelMarkers` walk preserves `Uint8Array`/`ArrayBuffer` and still rewrites Channel markers (this is the regression guard for hop 3). |
 | WPT | Existing fetch conformance stays green (body semantics unchanged at the surface). |
 | Playwright E2E | Guest reads a seeded binary file byte-exact; fetch of a binary asset returns exact bytes; approval flow unchanged. |
 | **Android emulator** | **Required and load-bearing** — hop 3 (the worker-proxy binary marshaling) and the real Tauri raw-IPC path only exist on device. This is precisely the "green in vitest, red on Android" class the policy targets. |
@@ -85,6 +99,11 @@ Over hop 2, `js_host_call.args` / `js_host_result.value` already accept `unknown
 ## 7. Relationship to Phase 2C (streaming)
 
 2C reworks the sync deferred-promise bridge into an event-streamed channel for streaming request/response bodies. The bytes-out design here (§ 4.3, a `Channel` emitting a headers event then body chunks) **is** that channel's non-streaming first step. Recommendation: co-design the fetch bytes-out path with 2C so the `Channel` shape is chosen once — a single buffered `Chunk` now, multiple chunks (true streaming) in 2C — rather than building a base64-free-but-still-buffered transport that 2C then reworks again. `fs` binary can land independently and sooner (it needs no streaming).
+
+### 7.1 Removing the artificial size cap (2C, via chunking)
+Today `net_fetch` caps the buffered body at `NET_FETCH_BODY_CAP_BYTES` (10 MB) and truncates beyond, and an fs read materializes the whole file in one `Vec<u8>`. Those caps exist because a *fully-buffered* transport must bound memory. Once 2C adds **chunked/streaming** read/write — Rust reads/streams in chunks over the Channel; the guest consumes incrementally via a `ReadableStream`/async-iterator with backpressure — memory is bounded by the chunk size, not the file size. So **the fixed byte cap can be removed for the streamed path**: a guest using streaming read/write can process a multi-GB file or response without the whole thing ever being resident.
+
+Caveat — buffered APIs stay memory-bounded, and that's a hard limit, not a policy one: `readFile(path)` (into one `Uint8Array`), `Response.arrayBuffer()`, and any whole-body read still materialize everything in the **QuickJS heap, which has a 64 MB per-context limit** (`ENGINE_MEMORY_LIMIT_BYTES` in `types.ts`). So removing the Rust cap doesn't make buffered reads unbounded — attempting to buffer a >64 MB file simply fails on the VM memory limit regardless. Net design: **drop the fixed 10 MB Rust cap** so streaming isn't artificially limited; **large files/bodies must use the streaming API** (buffering them can't fit the 64 MB VM anyway); and buffered convenience reads stay honest about that ceiling (a clear "too large — use streaming" error beats an opaque OOM). The cap thus becomes a property of *buffered vs streamed*, not a global constant.
 
 ## 8. Risks / open items
 - **Hop 3 is the only novel risk** — get the binary-safe Channel-marker rewrite + transfer right, and test it on a device before anything else.
@@ -97,6 +116,7 @@ Over hop 2, `js_host_call.args` / `js_host_result.value` already accept `unknown
 Sequence once the 2B branch is merged:
 1. Hop-3 binary-safe marshaling + its Node regression test (unblocks everything; Android-verify).
 2. Host-call typed envelope (hops 1–2) with the fs/js-engine suite as guard.
-3. `fs.readBytes`/`writeBytes` + Rust byte commands (independent of 2C).
+3. Byte-only Rust fs commands (`fs_read_bytes`/`fs_write_bytes`, `fs_stat.size`, `mkdir recursive`) + the Node-`fs/promises` guest surface (`readFile`/`writeFile` with encoding option, `readdir`, `stat`, …). Independent of 2C.
 4. Convert `net_fetch` off base64 (co-designed with 2C's Channel).
-5. Delete the base64 transport path; update `security.md` and the 2B/2C specs.
+5. **2C:** chunked/streaming read/write; **drop the fixed `NET_FETCH_BODY_CAP_BYTES` cap** (§ 7.1), gating large files/bodies behind the streaming API with a clear over-64 MB error on the buffered path.
+6. Delete the base64 transport path and the old text-only `fs` API; update `security.md` and the 2B/2C specs.
