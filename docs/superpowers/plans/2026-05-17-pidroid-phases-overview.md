@@ -314,12 +314,6 @@ All security enforcement lives in Rust (`approval_policy`, `fs_bridge` path vali
 
 ---
 
-## JavaScript execution tool (parallel track, own spec)
-
-Added after Phase 10 planning, tracked in its own design spec rather than renumbered into the phases above: [`docs/superpowers/specs/2026-07-14-javascript-tool-design.md`](../specs/2026-07-14-javascript-tool-design.md) (own Phase 1–4 numbering). Phase 1 delivered the QuickJS-in-Worker `javascript` tool alongside `bash`. Of that spec's Phase 3 ("capability growth"), **`fetch` is delivered** as of Phase 2B (plan: `2026-07-15-javascript-fetch-phase-2b.md`) — a non-streaming, WHATWG-aligned `fetch`/`Headers`/`Request`/`Response` guest surface, every request gated per-origin through the Rust `net_fetch` command and the existing `ApprovalStore` (see `docs/architecture/security.md` § Network access). Streaming and the remaining Fetch surface are deferred to Phase 2C (plan: `2026-07-15-javascript-fetch-phase-2c-streaming.md`).
-
----
-
 ## Cross-cutting concerns (not phase-specific)
 
 These should be checked at each phase's done-criteria:
