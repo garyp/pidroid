@@ -51,7 +51,11 @@ import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 // see the Task 1 findings for why this one import works in all three
 // environments with no further Vite config.
 import wasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
-import { FETCH_GUEST_SOURCE } from "./fetch-guest";
+// The guest fetch surface is authored as normal type-checked modules under
+// ./fetch-guest/ and bundled to a single injectable IIFE string by the
+// `?guest` esbuild plugin (see vite.config.ts). QuickJS is a separate VM, so
+// the source must reach it as text — but development stays normal `.ts`.
+import FETCH_GUEST_SOURCE from "./fetch-guest/entry.ts?guest";
 import {
   ENGINE_MEMORY_LIMIT_BYTES,
   OUTPUT_CAP_BYTES,
