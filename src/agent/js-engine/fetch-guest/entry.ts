@@ -4,6 +4,12 @@
 // self-contained IIFE string that quickjs-engine.ts evaluates inside the VM.
 // See docs/superpowers/specs/2026-07-15-javascript-fetch-network-permissions-
 // design.md § 6. Streaming/AbortSignal/Blob/FormData are Phase 2C — absent here.
+//
+// Note: as an ES module, this bundles to a strict-mode IIFE (esbuild prepends
+// "use strict"). The guest surface itself has no sloppy-mode dependencies. The
+// user's program still runs sloppy (quickjs-engine wraps it in its own
+// non-strict `(async () => { … })()`), so readonly-attribute assignments in
+// user code still silently no-op rather than throw.
 import { base64ToBytes } from "./codecs";
 import { Headers } from "./headers";
 import { Request, Response, encodeBody } from "./messages";

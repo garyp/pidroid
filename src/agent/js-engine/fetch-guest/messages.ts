@@ -67,16 +67,23 @@ function installBody(obj: BodyOwner, bodyInit: unknown): void {
 }
 
 export class Request implements BodyOwner {
-  url!: string;
-  method!: string;
-  headers!: Headers;
+  // `declare` (not a real field) for every member created at runtime — via
+  // Object.defineProperty (url/method/headers) or installBody (the body mixin).
+  // A real TS field makes the bundler emit `__publicField(this, …)`, pre-creating
+  // an enumerable/writable slot that then alters the descriptor of the
+  // defineProperty/getter members (see bodyUsed) and changes the object's key
+  // set. `declare` emits nothing, keeping the runtime shape identical to the
+  // original hand-written guest.
+  declare url: string;
+  declare method: string;
+  declare headers: Headers;
   _bodyInit: unknown;
-  _bytes!: Uint8Array;
-  _used!: boolean;
-  bodyUsed!: boolean;
-  arrayBuffer!: () => Promise<ArrayBuffer>;
-  text!: () => Promise<string>;
-  json!: () => Promise<unknown>;
+  declare _bytes: Uint8Array;
+  declare _used: boolean;
+  declare bodyUsed: boolean;
+  declare arrayBuffer: () => Promise<ArrayBuffer>;
+  declare text: () => Promise<string>;
+  declare json: () => Promise<unknown>;
 
   constructor(input: unknown, init?: RequestInitLike) {
     init = init || {};
@@ -109,14 +116,18 @@ export class Response implements BodyOwner {
   url: string;
   redirected: boolean;
   type: string;
+  // `declare` for members not assigned in this constructor (see Request): the
+  // body mixin (installBody) and `truncated` (set lazily by fetch()). Avoids the
+  // bundler pre-creating slots that would make bodyUsed enumerable and put an
+  // own `truncated` key on every Response.
   /** Set by fetch() to signal the Rust 10 MB body cap was hit. */
-  truncated?: boolean;
-  _bytes!: Uint8Array;
-  _used!: boolean;
-  bodyUsed!: boolean;
-  arrayBuffer!: () => Promise<ArrayBuffer>;
-  text!: () => Promise<string>;
-  json!: () => Promise<unknown>;
+  declare truncated?: boolean;
+  declare _bytes: Uint8Array;
+  declare _used: boolean;
+  declare bodyUsed: boolean;
+  declare arrayBuffer: () => Promise<ArrayBuffer>;
+  declare text: () => Promise<string>;
+  declare json: () => Promise<unknown>;
 
   constructor(body?: unknown, init?: ResponseInitLike) {
     init = init || {};

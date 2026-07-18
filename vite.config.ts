@@ -171,10 +171,12 @@ const quickjsGuest: Plugin = {
       platform: "neutral",
       write: false,
       sourcemap: false,
+      metafile: true,
       logLevel: "silent",
     });
-    // Rebuild the bundled string when the source (or a bundled dependency) changes.
-    this.addWatchFile(file);
+    // Rebuild the bundled string when the entry OR any bundled dependency
+    // changes (dev HMR) — metafile.inputs lists every file esbuild pulled in.
+    for (const dep of Object.keys(result.metafile!.inputs)) this.addWatchFile(resolve(dep));
     return `export default ${JSON.stringify(result.outputFiles![0]!.text)};`;
   },
 };

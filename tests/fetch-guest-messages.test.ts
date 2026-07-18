@@ -42,6 +42,19 @@ describe("fetch-guest Response", () => {
     expect(r.headers.get("content-type")).toBe("application/json");
     expect(Response.error().type).toBe("error");
   });
+
+  it("keeps the original object shape: bodyUsed is a non-enumerable getter, truncated is absent until set", () => {
+    const r = new Response("x");
+    // bodyUsed is defined via a getter (like the original), not a plain field —
+    // must be non-enumerable so Object.keys/for-in/spread don't expose it.
+    const desc = Object.getOwnPropertyDescriptor(r, "bodyUsed");
+    expect(desc?.enumerable).toBe(false);
+    expect(typeof desc?.get).toBe("function");
+    // truncated is set lazily by fetch(); a plain Response must not carry it.
+    expect("truncated" in r).toBe(false);
+    expect(Object.keys(r)).not.toContain("bodyUsed");
+    expect(Object.keys(r)).not.toContain("truncated");
+  });
 });
 
 describe("fetch-guest Request", () => {
