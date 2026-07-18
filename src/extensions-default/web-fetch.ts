@@ -26,8 +26,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsFetchRequest, JsFetchResponse } from "../agent/js-engine/types";
 
-/** Body trim applied to the returned text so a large page doesn't bloat context. */
-const MAX_BYTES = 32 * 1024;
+/**
+ * Max characters of body text returned so a large page doesn't bloat context.
+ * A character (context/token) budget, not a wire-byte budget — the base64 IPC
+ * size the model never sees is irrelevant; the decoded string length is.
+ */
+const MAX_CHARS = 32 * 1024;
 
 interface WebFetchParams {
   url: string;
@@ -51,64 +55,55 @@ export interface WebFetchDetails {
   contentType: string | null;
   /** The Rust 10 MB body cap was hit. */
   truncated: boolean;
-  /** Raw response body size in bytes (before the 32 KB text trim). */
+  /** Raw response body size in bytes (before the 32K-character text trim). */
   bodyBytes: number;
   /** Whether the body was valid UTF-8 and returned as text. */
   isText: boolean;
-  /** Whether the shown text was trimmed to the 32 KB budget. */
+  /** Whether the shown text was trimmed to the 32K-character budget. */
   bodyTrimmed: boolean;
 }
 
 interface DecodedBody {
   /** Decoded text (empty when `isText` is false). */
   text: string;
-  /** The body was trimmed to the 32 KB text budget. */
+  /** The text was trimmed to the MAX_CHARS budget. */
   trimmed: boolean;
-  /** The (possibly-trimmed) body decoded as valid UTF-8. */
+  /** The body decoded as valid UTF-8. */
   isText: boolean;
   /** Raw body size in bytes. */
   bytes: number;
 }
 
 /**
- * Decode a base64 body to UTF-8 text, trimming to MAX_BYTES *bytes* (not UTF-16
- * code units) at a UTF-8 character boundary. Returns `isText: false` when the
- * shown slice is not valid UTF-8 (binary or non-UTF-8 charset) so the caller
- * can report metadata instead of handing the agent replacement-char mojibake —
- * a text tool has no sensible way to render binary.
+ * Decode a base64 body to UTF-8 text and trim to MAX_CHARS characters. Returns
+ * `isText: false` when the body is not valid UTF-8 (binary or a non-UTF-8
+ * charset) so the caller reports metadata instead of handing the agent
+ * replacement-char mojibake — a text tool has no sensible way to render binary.
  */
 function decodeBody(bodyBase64: string): DecodedBody {
   const binary = atob(bodyBase64);
   const raw = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) raw[i] = binary.charCodeAt(i);
 
-  let slice = raw;
-  let trimmed = false;
-  if (raw.length > MAX_BYTES) {
-    // Back off to a UTF-8 character boundary: a continuation byte has its top
-    // two bits set to 10, so shrink the cut until the first excluded byte is a
-    // lead/ASCII byte and the slice ends on a complete character. A valid UTF-8
-    // character is at most 4 bytes (1 lead + up to 3 continuation), so the
-    // backoff is capped at 3 steps — more continuation bytes than that means the
-    // data isn't valid UTF-8, and we let the fatal decoder reject the dangling
-    // sequence rather than backing off toward an empty slice (which would
-    // otherwise decode as valid empty text and be mis-reported as isText:true).
-    let end = MAX_BYTES;
-    let steps = 0;
-    while (end > 0 && steps < 3 && (raw[end]! & 0xc0) === 0x80) {
-      end--;
-      steps++;
-    }
-    slice = raw.subarray(0, end);
-    trimmed = true;
+  let text: string;
+  try {
+    // fatal → reject genuinely non-UTF-8 (binary) data. stream: true → a final
+    // multibyte sequence left dangling by the Rust 10 MB body cap is retained
+    // rather than erroring; we never flush, so the partial trailing char is
+    // simply dropped instead of failing the whole (valid) body.
+    text = new TextDecoder("utf-8", { fatal: true }).decode(raw, { stream: true });
+  } catch {
+    return { text: "", trimmed: false, isText: false, bytes: raw.length };
   }
 
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(slice);
-    return { text, trimmed, isText: true, bytes: raw.length };
-  } catch {
-    return { text: "", trimmed, isText: false, bytes: raw.length };
+  let trimmed = false;
+  if (text.length > MAX_CHARS) {
+    text = text.slice(0, MAX_CHARS);
+    // Don't leave a lone high surrogate if the cut fell between a surrogate pair.
+    if (/[\ud800-\udbff]$/.test(text)) text = text.slice(0, -1);
+    trimmed = true;
   }
+  return { text, trimmed, isText: true, bytes: raw.length };
 }
 
 function headerValue(headers: Array<[string, string]>, name: string): string | undefined {
@@ -123,7 +118,7 @@ export function webFetchFactory(deps: WebFetchDeps) {
       label: "Fetch Web Page",
       description:
         "Fetch the content of a URL (HTTP GET). Requires per-origin user approval. Returns the " +
-        "page body (UTF-8, trimmed to 32 KB) prefixed with the HTTP status, final URL, and content-type. " +
+        "page body (UTF-8, trimmed to 32K characters) prefixed with the HTTP status, final URL, and content-type. " +
         "Non-UTF-8/binary bodies are reported as unavailable, not returned.",
       parameters: {
         type: "object" as const,
@@ -162,7 +157,7 @@ export function webFetchFactory(deps: WebFetchDeps) {
 
         const byteLabel = `${decoded.bytes} byte${decoded.bytes === 1 ? "" : "s"}`;
         const bodySection = decoded.isText
-          ? decoded.text + (decoded.trimmed ? "\n\n[Response trimmed at 32 KB]" : "")
+          ? decoded.text + (decoded.trimmed ? "\n\n[Response trimmed at 32K characters]" : "")
           : `[body is not UTF-8 text — ${byteLabel}` +
             (contentType ? `, content-type ${contentType}` : "") +
             "; not shown]";

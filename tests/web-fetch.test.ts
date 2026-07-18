@@ -136,38 +136,36 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     expect(resultText(r)).toContain("blocked.example");
   });
 
-  it("trims by encoded byte size, not UTF-16 length (multibyte body under 32k chars but over 32k bytes)", async () => {
-    // 20 000 '€' = 20 000 UTF-16 code units (< 32768) but 60 000 UTF-8 bytes
-    // (> 32768). The old length-based check would NOT trim; the byte-based one must.
+  it("caps by character count, not bytes: a multibyte body under the cap is returned whole", async () => {
+    // 20 000 '€' = 20 000 characters (< 32768 cap) but 60 000 UTF-8 bytes. The
+    // cap is a context (character) budget, not a wire-byte budget, so this is
+    // returned intact — no trim.
     const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
-    expect(resultText(r)).toContain("[Response trimmed at 32 KB]");
-    // The shown body must be well under the original 20 000 chars (32 KB of
-    // 3-byte chars ≈ 10 922 chars).
-    expect(resultText(r).length).toBeLessThan(20_000);
-    // details mirrors the 32 KB text-trim signal for the UI/logs.
-    expect((r.details as WebFetchDetailsShape).bodyTrimmed).toBe(true);
+    expect(resultText(r)).not.toContain("[Response trimmed");
+    expect((r.details as WebFetchDetailsShape).bodyTrimmed).toBe(false);
+    // All 20 000 '€' present, no corruption.
+    expect((resultText(r).match(/€/g) ?? []).length).toBe(20_000);
+    expect(resultText(r)).not.toContain("�");
   });
 
-  it("does not split a multibyte character at the 32 KB boundary", async () => {
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
+  it("trims a multibyte body that exceeds the character cap, cleanly", async () => {
+    // 40 000 '€' = 40 000 characters (> 32768 cap) → trimmed to the cap. Slicing
+    // on characters never splits a multibyte char, so no replacement char.
+    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(40_000)) }));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
-    // Positive evidence the boundary-safe trim ran: real '€' chars are shown and
-    // the body decoded as text — a naive cut at MAX_BYTES would split the last
-    // '€', the fatal decoder would reject it, and this would fall to the binary
-    // "not shown" branch (no '€', isText:false). No U+FFFD replacement char.
+    expect(resultText(r)).toContain("[Response trimmed");
     expect(resultText(r)).toContain("€");
     expect(resultText(r)).not.toContain("�");
-    expect((r.details as WebFetchDetailsShape).isText).toBe(true);
+    expect((r.details as WebFetchDetailsShape).bodyTrimmed).toBe(true);
+    // Body portion capped near 32768 chars (plus small header + suffix).
+    expect(resultText(r).length).toBeLessThan(33_500);
   });
 
-  it("treats a long run of continuation bytes as binary (bounded backoff)", async () => {
-    // 40 000 bytes of 0xA0 (a bare continuation byte, never valid UTF-8). An
-    // unbounded boundary backoff would strip all the way to an empty slice and
-    // mis-report it as valid (empty) text; the backoff must be capped so the
-    // fatal decoder rejects it.
+  it("reports a non-UTF-8 / binary body as unavailable, not as text", async () => {
+    // 40 000 bytes of 0xA0 (a bare continuation byte) — never valid UTF-8.
     const netFetch = vi.fn().mockResolvedValue(
       makeRes({ bodyBase64: b64bytes(new Array(40_000).fill(0xa0)) }),
     );
@@ -176,6 +174,21 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     expect((r.details as WebFetchDetailsShape).isText).toBe(false);
     expect((r.details as WebFetchDetailsShape).bodyBytes).toBe(40_000);
     expect(resultText(r)).toMatch(/not.*utf-8|not shown/i);
+    expect(resultText(r)).not.toContain("�");
+  });
+
+  it("keeps a valid UTF-8 body whose final char was cut by the Rust 10 MB cap (does not misreport as binary)", async () => {
+    // Valid text followed by the first 2 bytes of a 3-byte '€' (0xE2 0x82) — a
+    // truncated-but-valid prefix, as the Rust byte cap can leave. Streaming
+    // decode tolerates the dangling partial instead of rejecting the whole body.
+    const bytes = [...Buffer.from("hello ", "utf-8"), 0xe2, 0x82];
+    const netFetch = vi.fn().mockResolvedValue(
+      makeRes({ bodyBase64: b64bytes(bytes), truncated: true }),
+    );
+    const { tools } = build(netFetch);
+    const r = await call(tools, "https://example.com/big");
+    expect((r.details as WebFetchDetailsShape).isText).toBe(true);
+    expect(resultText(r)).toContain("hello");
     expect(resultText(r)).not.toContain("�");
   });
 
