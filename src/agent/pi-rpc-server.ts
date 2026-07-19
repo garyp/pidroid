@@ -634,7 +634,7 @@ export function createPiRpcServer(
   } as unknown as ExtensionUIContext;
 
   // Bind the UI context to the initial session's extension runner so that
-  // extension commands (e.g. /undo, /share) have a live ctx.ui.
+  // extension commands (e.g. /undo, /redo) have a live ctx.ui.
   // Guard: bindExtensions may not exist on test mocks or older runtime versions.
   // Errors are non-fatal — we log and continue without UI binding.
   // abortHandler (0.75.4): centralised abort observability hook. Currently

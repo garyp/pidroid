@@ -46,7 +46,6 @@ import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
 import { todoFactory } from "../extensions-default/todo";
 import { webFetchFactory } from "../extensions-default/web-fetch";
-import { sessionShareFactory } from "../extensions-default/session-share";
 import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
@@ -357,7 +356,6 @@ async function init(): Promise<void> {
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
     { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetch }) as never },
-    { name: "session-share", factory: sessionShareFactory as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
     { name: "sample-form", factory: sampleFormFactory as never },

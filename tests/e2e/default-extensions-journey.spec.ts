@@ -21,7 +21,7 @@ const EDITOR_PLACEHOLDER = /Type a message/;
 
 /**
  * Wait until extension commands have been loaded into the slash dropdown.
- * The extension commands (/undo, /redo, /share, etc.) are registered by the
+ * The extension commands (/undo, /redo, etc.) are registered by the
  * worker's extension runner; get_commands must complete after session_switched
  * before they appear. This helper types "/" into the editor and waits for
  * the named command to appear in the dropdown, then clears the editor.
@@ -236,29 +236,10 @@ test.describe("web-fetch", () => {
 });
 
 // ---------------------------------------------------------------------------
-// session-share
-// ---------------------------------------------------------------------------
-
-test.describe("session-share", () => {
-  test("/share invokes share_text and shows Sharing toast", async ({ page }) => {
-    await page.goto("/");
-    await waitForWorkerBoot(page);
-    // Wait for extension commands to load in the dropdown.
-    await waitForExtensionCommand(page, "/share");
-
-    // Invoke /share. The mock Tauri layer stubs share_text to return success
-    // (see tests/e2e/fixtures/tauri-mock.ts). The session worker writes a
-    // session file at boot so getSessionFile() returns a valid path.
-    await submitCommand(page, "/share");
-
-    // The "Sharing session…" info toast should appear.
-    await expect(
-      page.getByText(/Sharing session/i),
-    ).toBeVisible({ timeout: 8_000 });
-  });
-});
-
-// ---------------------------------------------------------------------------
+// session-share (/share) — removed. It duplicated export_session_jsonl (the
+// Export button), which already share-sheets first with a canonical format and
+// a desktop fallback. See docs/superpowers/decisions/2026-07-19-remove-redundant-share-extension.md
+//
 // web-search — removed (half-baked: no credential storage path on ExtensionAPI;
 // agent had to pass apiKey explicitly). No tests.
 // ---------------------------------------------------------------------------
