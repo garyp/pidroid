@@ -1,4 +1,5 @@
 mod approval_policy;
+mod binary_envelope;
 mod deep_link;
 mod external_url;
 mod fs_bridge;
