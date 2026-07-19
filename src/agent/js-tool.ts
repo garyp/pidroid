@@ -73,8 +73,10 @@ export function createJavascriptToolDefinition(
     description:
       "Execute a JavaScript program in a sandboxed environment with filesystem access via the `fs` " +
       "API and network access via a WHATWG-style `fetch`. Use for computation, text/JSON " +
-      "transformation, batch file operations, and HTTP requests. Top-level `await` is supported. End " +
-      "your program with `return <value>;` to produce a completion value. Available: ECMAScript " +
+      "transformation, batch file operations, and HTTP requests. Top-level `await` is supported. The " +
+      "result has three separate channels: `stdout` (`console.log`), `stderr` (`console.warn`/`.error`), " +
+      "and a JSON-serialized return value — end your program with `return <value>;` to produce it (a " +
+      "bare trailing expression is not captured); console output streams as the program runs. Available: ECMAScript " +
       "built-ins, `console.{log,warn,error}`, `fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}`, " +
       "and `fetch(url, {method, headers, body})` returning a Response (`.ok/.status/.headers/.text()/" +
       ".json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
