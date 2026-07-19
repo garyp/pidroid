@@ -103,7 +103,7 @@ pub fn run() {
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
             service_lifecycle::update_agent_notification,
-            // share_text — native Android share sheet for /share command
+            // share_text — native Android share sheet for session export/share
             share_text::share_text,
             // mount
             mount::snapshot::list_mounts,

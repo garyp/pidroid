@@ -3,7 +3,7 @@
 /// ## Why Android share sheet (not a curl endpoint)?
 ///
 /// The curl+endpoint approach required users to configure a custom server
-/// before /share could be used. Android's ACTION_SEND intent opens the
+/// before a session could be shared. Android's ACTION_SEND intent opens the
 /// system chooser — Save to Files, Gmail, Drive, Telegram, Copy, etc. —
 /// without any user setup. The result is the same session JSONL content,
 /// but delivered through the platform's native sharing mechanism.
@@ -12,8 +12,8 @@
 ///
 /// Desktop and iOS don't have a direct equivalent to Android's ACTION_SEND
 /// chooser. The command returns an error on non-Android platforms so the
-/// caller (session-share extension) can surface a "not available" message
-/// rather than silently doing nothing.
+/// caller (the `export_session_jsonl` RPC handler) can fall back to writing
+/// the file under app_data_dir/exports/ rather than silently doing nothing.
 ///
 /// ## Size limit
 ///
