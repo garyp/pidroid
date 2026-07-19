@@ -196,33 +196,42 @@ test.describe("todo", () => {
 // ---------------------------------------------------------------------------
 
 test.describe("web-fetch", () => {
-  test("web_fetch tool shows domain confirm dialog for new domain", async ({ page }) => {
+  test("web_fetch routes through net_fetch's per-origin approval; deny surfaces an error", async ({
+    page,
+  }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 
     // Wait for extensions to load (same proxy as todo-write).
     await waitForExtensionCommand(page, "/redo");
 
-    // Send the sentinel prompt for web_fetch.  The mock LLM emits a tool_use
-    // block; the worker dispatches the real web_fetch tool, which calls
-    // ctx.ui.select("Allow web fetch from example.com?", [...]) before executing
-    // any network request.
+    // Send the sentinel prompt for web_fetch. The mock LLM emits a tool_use
+    // block; the worker dispatches the real web_fetch tool, which now issues a
+    // GET through the Rust `net_fetch` command (via withApproval) instead of
+    // curl. That surfaces the per-origin platform-approval sheet for the
+    // request's WHATWG origin — not the old domain ctx.ui.select dialog.
     const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
     await textarea.fill(
       '[MOCK_TOOL_USE:web_fetch:{"url":"https://example.com/page"}]',
     );
     await page.keyboard.press("Enter");
 
-    // The select sheet appears with the domain in the title.
+    // The net_fetch platform-approval sheet appears, labelled with the origin
+    // and the network-request description from describeAction (Task 6).
     const sheet = page.locator('[role="dialog"]');
     await expect(sheet).toBeVisible({ timeout: 15_000 });
-    await expect(sheet).toContainText("example.com");
+    await expect(sheet).toContainText("network requests");
+    await expect(sheet).toContainText("https://example.com");
 
-    // Click "Deny" — avoids triggering a real curl exec in the E2E environment.
-    await sheet.locator('[role="option"]').filter({ hasText: "Deny" }).click();
-
-    // Sheet should dismiss after the decision is resolved.
+    // Deny → withApproval's requestUI rejects → net_fetch call rejects →
+    // web_fetch returns an error result rather than a page body.
+    await sheet.getByRole("button", { name: "Deny" }).click();
     await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    // The tool result surfaces the fetch failure (no page body was returned).
+    await expect(page.getByText(/Error fetching https:\/\/example\.com/i)).toBeVisible({
+      timeout: 15_000,
+    });
   });
 });
 

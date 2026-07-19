@@ -1,5 +1,6 @@
 import { defineConfig, type AliasOptions, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { build as esbuildBuild } from "esbuild";
 import { resolve } from "path";
 import { copyFileSync, mkdirSync, readdirSync, statSync } from "fs";
 
@@ -144,6 +145,42 @@ const warnMissingOAuthEnvVars: Plugin = {
   },
 };
 
+// `import SRC from "./mod.ts?guest"` — esbuild-bundle `mod` and its imports into
+// a single self-contained IIFE and expose it as a source string. Used to inject
+// the javascript tool's fetch surface into the QuickJS VM: QuickJS is an
+// isolated VM with no access to the host module graph, so the guest entry +
+// its helper modules are flattened here at build time rather than imported
+// inside the VM. Authoring stays normal type-checked/linted/unit-tested `.ts`.
+const quickjsGuest: Plugin = {
+  name: "pidroid-quickjs-guest",
+  enforce: "pre",
+  async resolveId(source, importer) {
+    if (!source.endsWith("?guest")) return null;
+    const clean = source.slice(0, -"?guest".length);
+    const resolved = await this.resolve(clean, importer, { skipSelf: true });
+    return resolved ? `${resolved.id}?guest` : null;
+  },
+  async load(id) {
+    if (!id.endsWith("?guest")) return null;
+    const file = id.slice(0, -"?guest".length);
+    const result = await esbuildBuild({
+      entryPoints: [file],
+      bundle: true,
+      format: "iife",
+      target: "es2020",
+      platform: "neutral",
+      write: false,
+      sourcemap: false,
+      metafile: true,
+      logLevel: "silent",
+    });
+    // Rebuild the bundled string when the entry OR any bundled dependency
+    // changes (dev HMR) — metafile.inputs lists every file esbuild pulled in.
+    for (const dep of Object.keys(result.metafile!.inputs)) this.addWatchFile(resolve(dep));
+    return `export default ${JSON.stringify(result.outputFiles![0]!.text)};`;
+  },
+};
+
 const e2eLlmFetchSwap: Plugin = {
   name: "pidroid-e2e-llm-fetch-swap",
   enforce: "pre",
@@ -226,6 +263,7 @@ const plainAliases: AliasOptions = {
 export default defineConfig({
   plugins: [
     react(),
+    quickjsGuest,
     e2eLlmFetchSwap,
     copyAgentOnlyToAndroidAssets,
     warnMissingOAuthEnvVars,
@@ -269,7 +307,7 @@ export default defineConfig({
   },
   worker: {
     format: "es",
-    plugins: () => [e2eLlmFetchSwap],
+    plugins: () => [quickjsGuest, e2eLlmFetchSwap],
   },
   build: {
     target: "es2022",

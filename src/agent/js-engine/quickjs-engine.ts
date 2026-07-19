@@ -51,6 +51,11 @@ import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 // see the Task 1 findings for why this one import works in all three
 // environments with no further Vite config.
 import wasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
+// The guest fetch surface is authored as normal type-checked modules under
+// ./fetch-guest/ and bundled to a single injectable IIFE string by the
+// `?guest` esbuild plugin (see vite.config.ts). QuickJS is a separate VM, so
+// the source must reach it as text — but development stays normal `.ts`.
+import FETCH_GUEST_SOURCE from "./fetch-guest/entry.ts?guest";
 import {
   ENGINE_MEMORY_LIMIT_BYTES,
   OUTPUT_CAP_BYTES,
@@ -58,6 +63,7 @@ import {
   type JsEngine,
   type JsExecOptions,
   type JsExecResult,
+  type JsFetchRequest,
   type JsHostApi,
   type JsHostMethod,
   type JsOutputDelta,
@@ -198,6 +204,8 @@ async function invokeHostMethod(
       return host.mkdir(args[0] as string);
     case "glob":
       return host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined);
+    case "fetch":
+      return host.fetch(args[0] as JsFetchRequest);
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);
@@ -444,5 +452,13 @@ export class QuickJsEngine implements JsEngine {
       throw new Error(`js-engine internal setup failed: ${formatGuestError(dumped)}`);
     }
     setup.value.dispose();
+
+    const fetchSetup = ctx.evalCode(FETCH_GUEST_SOURCE, "fetch-setup.js");
+    if (fetchSetup.error) {
+      const dumped = ctx.dump(fetchSetup.error);
+      fetchSetup.error.dispose();
+      throw new Error(`js-engine fetch setup failed: ${formatGuestError(dumped)}`);
+    }
+    fetchSetup.value.dispose();
   }
 }

@@ -193,6 +193,157 @@ export function makeSendJsToolScript(
 }
 
 /**
+ * Drive a `javascript` tool call end-to-end through the real agent loop,
+ * INCLUDING a guest fetch() that crosses the net_fetch per-origin approval
+ * gate — i.e. TWO sequential ApprovalSheet dialogs, not one:
+ *   1. The javascript-tool gate ("Approve tool call") — same gate
+ *      makeSendJsToolScript above decides, always "Allow once" here since
+ *      the tool gate itself isn't this driver's subject.
+ *   2. The net_fetch platform-approval gate ("Permission required"),
+ *      surfaced mid-run when the guest's fetch() throws a NeedsApproval
+ *      error (src/agent/pi-rpc-server.ts's withApproval). This sheet only
+ *      appears because the guest program actually calls fetch(); a program
+ *      with no fetch() never triggers it, which is why
+ *      makeSendJsToolScript's single-gate handling is insufficient here.
+ *
+ * Both sheets render via the same <ApprovalSheet role="dialog"
+ * class="approval-sheet"> component (see src/ui/ApprovalSheet.tsx) so they
+ * are distinguished by their title text (#approval-sheet-title), not by
+ * structure — mirrors how tests/e2e/javascript-fetch-journey.spec.ts tells
+ * them apart via containText assertions on the Playwright side.
+ *
+ * `netDecision` matches ApprovalSheet's buttons and applies ONLY to the
+ * second (net_fetch) sheet: "Allow once" | "Always for this session" |
+ * "Deny".
+ */
+export function makeSendJsToolFetchScript(
+  code: string,
+  opts: { timeout?: number; netDecision: "Allow once" | "Always for this session" | "Deny" },
+): string {
+  const sentinel = `[MOCK_TOOL_USE:javascript:${JSON.stringify({ code, timeout: opts.timeout })}]`;
+  const netDecisionLabel = opts.netDecision;
+  return `
+(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const sentinel = ${JSON.stringify(sentinel)};
+  const netDecisionLabel = ${JSON.stringify(netDecisionLabel)};
+
+  // Locate the chat composer textarea by its placeholder (prefix match) —
+  // same lookup as makeSendJsToolScript above.
+  const editor = await (async () => {
+    const findDeadline = Date.now() + 15000;
+    while (Date.now() < findDeadline) {
+      const found = [...document.querySelectorAll('textarea')]
+        .find(t => (t.placeholder || '').startsWith('Type a message'));
+      if (found) return found;
+      await sleep(200);
+    }
+    throw new Error('chat editor (textarea[placeholder^="Type a message"]) not found after 15s');
+  })();
+
+  // Submit through the real editor: set value via React's native setter,
+  // dispatch input, then Enter — same as makeSendJsToolScript above.
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLTextAreaElement.prototype, 'value'
+  )?.set;
+  if (!setter) throw new Error('HTMLTextAreaElement value setter unavailable');
+  setter.call(editor, sentinel);
+  editor.dispatchEvent(new Event('input', { bubbles: true }));
+  await sleep(100);
+  editor.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true,
+  }));
+
+  // Wait for an ApprovalSheet whose title text contains titleSubstr, click
+  // the button matching decisionLabel, then wait for THAT sheet to be
+  // removed from the DOM before returning. The "wait for gone" step matters:
+  // without it, a still-mounted (closing) reference to the FIRST sheet could
+  // be mistaken for the SECOND sheet by a subsequent decideSheet() call,
+  // since both render through the identical [role="dialog"].approval-sheet
+  // selector.
+  async function decideSheet(titleSubstr, decisionLabel, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let sheet;
+    while (Date.now() < deadline) {
+      const candidate = document.querySelector('[role="dialog"].approval-sheet');
+      if (candidate) {
+        const titleText = candidate.querySelector('#approval-sheet-title')?.textContent || '';
+        if (titleText.includes(titleSubstr)) { sheet = candidate; break; }
+      }
+      await sleep(100);
+    }
+    if (!sheet) {
+      const toolBlocks = [...document.querySelectorAll('.msg-tool-call')].map(b => ({
+        name: b.querySelector('.tool-name')?.textContent || null,
+        status: b.querySelector('.tool-status')?.textContent || null,
+      }));
+      const dialogTitles = [...document.querySelectorAll('[role="dialog"]')].map(
+        el => el.querySelector('#approval-sheet-title')?.textContent || null,
+      );
+      throw new Error(
+        'ApprovalSheet titled "' + titleSubstr + '" did not appear. toolBlocks=' + JSON.stringify(toolBlocks) +
+        ' dialogTitles=' + JSON.stringify(dialogTitles) +
+        ' bodyText=' + JSON.stringify((document.body.innerText || '').slice(0, 500)),
+      );
+    }
+    const button = [...sheet.querySelectorAll('button')]
+      .find(b => b.textContent.trim() === decisionLabel);
+    if (!button) throw new Error('ApprovalSheet button not found: ' + decisionLabel + ' (sheet titled "' + titleSubstr + '")');
+    button.click();
+    const goneDeadline = Date.now() + 8000;
+    while (document.body.contains(sheet) && Date.now() < goneDeadline) {
+      await sleep(50);
+    }
+  }
+
+  // Gate 1: the javascript-tool permission gate.
+  await decideSheet('Approve tool call', 'Allow once', 30000);
+
+  // Gate 2: the net_fetch per-origin platform-approval gate — only appears
+  // because the guest program calls fetch().
+  await decideSheet('Permission required', netDecisionLabel, 30000);
+
+  // Poll the javascript tool-call block until it leaves "pending" — same
+  // polling/extraction logic as makeSendJsToolScript above.
+  let status = null;
+  let block = null;
+  {
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+      const blocks = [...document.querySelectorAll('.msg-tool-call')]
+        .filter(b => (b.querySelector('.tool-name')?.textContent || '').includes('javascript'));
+      block = blocks[blocks.length - 1];
+      if (block) {
+        status = block.querySelector('.tool-status')?.textContent || null;
+        if (status && status !== 'pending') break;
+      }
+      await sleep(250);
+    }
+  }
+  if (!block) return JSON.stringify({ status: null, output: null, stdout: null, stderr: null, returnValue: null });
+
+  const toggle = block.querySelector('button');
+  if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+    toggle.click();
+    await sleep(100);
+  }
+  const sectionText = (sel) => {
+    const el = block.querySelector(sel);
+    if (!el) return null;
+    const label = el.querySelector('div');
+    if (label) label.remove();
+    return el.textContent ?? null;
+  };
+  const output = block.querySelector('.tool-output')?.textContent ?? null;
+  const stdout = sectionText('.tool-stdout');
+  const stderr = sectionText('.tool-stderr');
+  const returnValue = sectionText('.tool-returnvalue');
+  return JSON.stringify({ status, output, stdout, stderr, returnValue });
+})()
+`.trim();
+}
+
+/**
  * Start a fresh chat session by clicking the Sessions tab, then "+ New
  * session" (SessionsView.tsx), then waiting for navigation back to Chat
  * (the editor textarea reappearing).

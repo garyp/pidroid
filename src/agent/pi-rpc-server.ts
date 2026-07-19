@@ -1404,6 +1404,7 @@ function describeAction(action: string, target: string): string {
     case "write_settings": return `Allow agent to modify app settings: ${target}`;
     case "write_stronghold": return `Allow agent to access encrypted credentials store: ${target}`;
     case "fs_write": return `Allow agent to write to sensitive path: ${target}`;
+    case "network_fetch": return `Allow agent to make network requests to: ${target}`;
     default: return `Allow agent action ${action} on ${target}`;
   }
 }

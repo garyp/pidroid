@@ -72,16 +72,17 @@ export function createJavascriptToolDefinition(
     label: "javascript",
     description:
       "Execute a JavaScript program in a sandboxed environment with filesystem access via the `fs` " +
-      "API. Use for computation, text/JSON transformation, and batch file operations. Top-level " +
-      "`await` is supported (guest code runs inside an async function). The result reports three " +
-      "channels separately: `stdout` (console.log/info/debug), `stderr` (console.warn/error), and " +
-      "the `return value` — end your program with `return <value>;` to produce one (JSON-serialized). " +
-      "Console output is streamed as it is produced, so long-running programs can log progress. " +
-      "Available: ECMAScript built-ins (JSON, Math, RegExp, Promise, etc.), `console.{log,info,debug," +
-      "warn,error}`, and `fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}` (all awaitable; " +
-      "paths are POSIX-absolute or relative to the project root). Not available: fetch, WebAssembly, " +
-      "Node built-ins, or timers — that absence is the sandbox. Runaway or over-budget code is " +
-      "terminated; the result's `error` field explains why (timeout, memory limit, or abort).",
+      "API and network access via a WHATWG-style `fetch`. Use for computation, text/JSON " +
+      "transformation, batch file operations, and HTTP requests. Top-level `await` is supported. The " +
+      "result has three separate channels: `stdout` (`console.log`), `stderr` (`console.warn`/`.error`), " +
+      "and a JSON-serialized return value — end your program with `return <value>;` to produce it (a " +
+      "bare trailing expression is not captured); console output streams as the program runs. Available: ECMAScript " +
+      "built-ins, `console.{log,warn,error}`, `fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}`, " +
+      "and `fetch(url, {method, headers, body})` returning a Response (`.ok/.status/.headers/.text()/" +
+      ".json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
+      "the user for per-origin permission. Response bodies are buffered (10MB cap) — no streaming, no " +
+      "WebSocket. Not available: WebAssembly, Node built-ins, timers, or bash — that absence is the " +
+      "sandbox. Runaway or over-budget code is terminated; the `error` field explains why.",
     promptSnippet:
       "Execute JavaScript programs (computation, JSON/text transforms, batch file edits) with fs.* filesystem access.",
     promptGuidelines: [

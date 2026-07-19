@@ -245,7 +245,7 @@ describe("javascript tool (Android)", () => {
 
   // ── SC5 ────────────────────────────────────────────────────────────────
   it(
-    "SC5: capability sandbox probes (fetch/WebAssembly/navigator absent)",
+    "SC5: capability sandbox probes (fetch present, WebAssembly/navigator/indexedDB absent)",
     async () => {
       const cdpPort = await bootApp();
 
@@ -271,7 +271,7 @@ describe("javascript tool (Android)", () => {
       // parse through both layers.
       const probe = JSON.parse(JSON.parse(result.returnValue ?? "null")) as Record<string, string>;
       expect(probe).toEqual({
-        fetch: "undefined",
+        fetch: "function",
         WebAssembly: "undefined",
         navigator: "undefined",
         indexedDB: "undefined",

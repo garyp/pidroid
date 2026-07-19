@@ -11,6 +11,14 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     exists: async () => true,
     mkdir: async () => undefined,
     glob: async () => [],
+    fetch: async () => ({
+      status: 200,
+      statusText: "OK",
+      url: "unused",
+      headers: [],
+      bodyBase64: "",
+      truncated: false,
+    }),
     ...overrides,
   };
 }

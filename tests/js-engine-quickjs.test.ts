@@ -29,6 +29,9 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     glob: async () => {
       throw new Error("glob not stubbed");
     },
+    fetch: async () => {
+      throw new Error("fetch not stubbed");
+    },
     ...overrides,
   };
 }
@@ -268,7 +271,7 @@ describe("QuickJsEngine", () => {
     expect(result.returnValue).toBe("10");
   });
 
-  it("capability sandbox: no fetch, no WebAssembly, no navigator, no OPFS", async () => {
+  it("capability sandbox: fetch is present (guest surface, Phase 2B), no WebAssembly, no navigator, no OPFS", async () => {
     const engine = new QuickJsEngine();
     const result = await run(
       engine,
@@ -285,7 +288,11 @@ describe("QuickJsEngine", () => {
     expect(result.error).toBeUndefined();
     const parsed = JSON.parse(JSON.parse(result.returnValue!));
     expect(parsed).toEqual({
-      fetch: "undefined",
+      // fetch is intentionally installed by fetch-guest.ts (see
+      // tests/js-engine-fetch.test.ts for its behavior) — it's the guest
+      // surface this phase adds, not a sandbox leak. Everything else here
+      // remains absent.
+      fetch: "function",
       WebAssembly: "undefined",
       navigator: "undefined",
       indexedDB: "undefined",

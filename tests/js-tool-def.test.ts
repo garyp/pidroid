@@ -142,6 +142,19 @@ describe("createJavascriptToolDefinition", () => {
     expect(opts.onOutput).toBeUndefined();
   });
 
+  it("advertises fetch and no longer says fetch is unavailable", () => {
+    const def = createJavascriptToolDefinition("/", { manager: {} as never });
+    expect(def.description).toMatch(/fetch\(/);
+    expect(def.description).not.toMatch(/Not available:[^.]*fetch/);
+  });
+
+  it("documents the three output channels so the model knows the result shape", () => {
+    const def = createJavascriptToolDefinition("/", { manager: {} as never });
+    expect(def.description).toMatch(/stdout/);
+    expect(def.description).toMatch(/stderr/);
+    expect(def.description).toMatch(/return value|completion value/i);
+  });
+
   it("SC9: neither js-tool.ts nor the manager/types modules mention quickjs", () => {
     const files = {
       "js-tool.ts": jsToolSource,

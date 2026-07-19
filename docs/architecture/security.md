@@ -89,12 +89,28 @@ Before making any outbound request, `llm_request` resolves the active provider (
 
 ---
 
+## Network access: `net_fetch`
+
+The `javascript` tool's guest-side `fetch()` / `Headers` / `Request` / `Response` surface (WHATWG-aligned, delivered in Phase 2B — see `docs/superpowers/specs/2026-07-14-javascript-tool-design.md`) routes every request through the `net_fetch` Tauri command (`src-tauri/src/net_fetch.rs`). As with every other capability in this document, **enforcement is in Rust**; the guest-side scheme check (rejecting non-`http(s)` URLs before the call is made) is UX only and does not run in the trust boundary.
+
+`net_fetch` reuses the exact same `ApprovalStore` (`request → grant → check`, see above) as filesystem writes — same token round-trip, same approval sheet plumbing. The action string is exactly `network_fetch`. The target is the WHATWG origin (`scheme://host[:port]`, with default ports 80/443 omitted — `url.origin().ascii_serialization()`), so a single grant covers every path and method on that origin. The approval sheet label (`describeAction` in `src/agent/pi-rpc-server.ts`) reads `Allow agent to make network requests to: <origin>`. Lifetimes are the same `Once` / `Session` / `Project` set as elsewhere (`Project` currently behaves as `Session`).
+
+**Redirects are handled manually so each new origin is re-checked.** `reqwest`'s automatic redirect following is disabled (`redirect::Policy::none()`); `net_fetch` follows redirects itself in a loop, and for every hop — including the first request — calls `ApprovalStore.check` against that hop's origin before sending it. A redirect therefore cannot silently carry a request to an origin the user never approved. Hop count is capped at `MAX_REDIRECTS = 20`, erroring past that. On the JS side, `withApproval`'s retry loop (budget: 3 attempts) transparently replays the request when a new origin needs approval, so ordinary single-hop or same-origin redirects don't surface extra prompts; a chain that introduces more than 3 new origins in a row exceeds the retry budget — a documented Phase 2B limitation, not a security gap (each hop is still individually gated, it just runs out of retries).
+
+**Response bodies are capped, not streamed.** Phase 2B buffers the full response body and carries it base64-encoded across the Tauri IPC boundary, capped at `NET_FETCH_BODY_CAP_BYTES` (10 MB). Exceeding the cap truncates the body and sets `truncated: true` in the response — a sandbox limit, not WHATWG `fetch` behavior.
+
+`net_fetch` is the *only* egress path available to guest code: see the CSP section below — `connect-src 'self'` blocks any direct `fetch`/XHR/WebSocket from the WebView, and the Tauri command channel (which CSP does not govern) always calls `ApprovalStore.check` before the first request and before following any redirect.
+
+**Known limitation: no SSRF / private-range filtering.** `net_fetch` does not block loopback (`http://127.0.0.1`), link-local/cloud-metadata (`http://169.254.169.254`), or other RFC-1918 targets — any origin the user approves is dialed, full stop. The only guard is that the approval sheet renders the literal origin for the user to read before granting, consistent with this document's "user approves origins" threat model; it is not a network-topology check.
+
+---
+
 ## CSP: `connect-src 'self'`
 
 Tauri's CSP configuration for PiDroid sets `connect-src 'self'`. This means:
 - Same-origin fetches (e.g. the bundled QuickJS `/assets/*.wasm` static asset) are allowed.
 - `fetch()`, `XMLHttpRequest`, `WebSocket`, `EventSource` to any external origin are blocked from the renderer.
-- All network-requiring operations (LLM requests, OAuth token exchange, resource loading) go through typed Tauri commands with Rust-side validation.
+- All network-requiring operations (LLM requests, OAuth token exchange, resource loading, the `javascript` tool's `net_fetch`-backed `fetch()`) go through typed Tauri commands with Rust-side validation.
 
 This is a defence-in-depth measure: even if an extension or the UI is compromised, it cannot reach external servers directly.
 
