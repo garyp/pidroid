@@ -69,6 +69,8 @@ pub fn run() {
             // fs_bridge
             fs_bridge::fs_read_file,
             fs_bridge::fs_write_file,
+            fs_bridge::fs_read_bytes,
+            fs_bridge::fs_write_bytes,
             fs_bridge::fs_mkdir,
             fs_bridge::fs_readdir,
             fs_bridge::fs_stat,

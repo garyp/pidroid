@@ -145,6 +145,66 @@ pub fn fs_write_file(
     }
 }
 
+#[derive(Deserialize, Debug)]
+pub struct WriteBytesMeta {
+    pub path: String,
+}
+
+pub(crate) fn parse_write_bytes_envelope(raw: &[u8]) -> Result<(WriteBytesMeta, &[u8]), String> {
+    let (meta_json, content) = crate::binary_envelope::decode_envelope(raw)?;
+    let meta: WriteBytesMeta =
+        serde_json::from_str(&meta_json).map_err(|e| format!("fs_write_bytes meta: {e}"))?;
+    Ok((meta, content))
+}
+
+/// Byte-only read: returns the file's raw bytes via `ipc::Response` (an
+/// ArrayBuffer on the JS side). Replaces `fs_read_file`'s UTF-8-only read —
+/// all text decoding now happens guest-side (binary-bridge design § 4.4).
+#[tauri::command]
+pub fn fs_read_bytes(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => d
+            .read_file(&rel, &crate::mount::FsCallContext::default())
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| e.to_string()),
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
+}
+
+/// Byte-only write: the raw invoke body is a binary envelope (see
+/// binary_envelope.rs) whose meta carries `{ path }` and whose payload is the
+/// file content. Approval gating is identical to `fs_write_file`.
+#[tauri::command]
+pub fn fs_write_bytes(
+    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
+    store: State<ApprovalStore>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let raw = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("fs_write_bytes expects a raw binary envelope body".into());
+        }
+    };
+    let (meta, content) = parse_write_bytes_envelope(raw)?;
+    enforce_approval(&store, &meta.path)?;
+    let (entry, rel) = registry.match_path(&meta.path).map_err(|e| e.to_string())?;
+    match &entry.driver {
+        crate::mount::DriverHandle::Rust(d) => d
+            .write_file(&rel, content, &crate::mount::FsCallContext::default())
+            .map_err(|e| e.to_string()),
+        crate::mount::DriverHandle::Js { .. } => {
+            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
+        }
+    }
+}
+
 #[tauri::command]
 pub fn fs_mkdir(
     registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
@@ -480,5 +540,21 @@ mod tests {
         assert!(!ALLOWED.contains(&name2));
         let name3 = "models.json";
         assert!(ALLOWED.contains(&name3));
+    }
+
+    // --- fs_write_bytes envelope parsing ---
+
+    #[test]
+    fn write_bytes_meta_parses_path() {
+        let envelope = crate::binary_envelope::encode_envelope(r#"{"path":"/work/x.bin"}"#, &[0, 255]);
+        let (meta, content) = parse_write_bytes_envelope(&envelope).unwrap();
+        assert_eq!(meta.path, "/work/x.bin");
+        assert_eq!(content, &[0, 255]);
+    }
+
+    #[test]
+    fn write_bytes_meta_rejects_missing_path() {
+        let envelope = crate::binary_envelope::encode_envelope(r#"{}"#, &[]);
+        assert!(parse_write_bytes_envelope(&envelope).is_err());
     }
 }
