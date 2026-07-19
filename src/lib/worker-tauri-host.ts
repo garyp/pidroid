@@ -29,6 +29,7 @@ import { invoke, transformCallback } from "@tauri-apps/api/core";
 // The agent worker requests spawning via the __tauri proxy; we create the
 // worker here on the main thread where it always succeeds.
 import jsEngineWorkerUrl from "../js-engine-worker/entry.ts?worker&url";
+import { marshalInvokeArgs } from "./binary-marshal";
 
 interface ProxyMessage {
   __tauri: true;
@@ -79,29 +80,20 @@ export function attachWorkerTauriHost(worker: Worker): () => void {
   });
 
   function rewriteChannelMarkers(value: unknown): unknown {
-    if (typeof value === "string") {
-      const match = /^__CHANNEL__:(\d+)$/.exec(value);
-      if (match) {
-        const workerId = Number(match[1]);
-        const mainId = workerToMainCallbackId.get(workerId);
-        if (mainId === undefined) {
-          console.warn(
-            "[worker-tauri-host] channel marker references unregistered workerCallbackId",
-            workerId,
-          );
-          return value;
-        }
-        return `__CHANNEL__:${mainId}`;
+    return marshalInvokeArgs(value, (s) => {
+      const match = /^__CHANNEL__:(\d+)$/.exec(s);
+      if (!match) return s;
+      const workerId = Number(match[1]);
+      const mainId = workerToMainCallbackId.get(workerId);
+      if (mainId === undefined) {
+        console.warn(
+          "[worker-tauri-host] channel marker references unregistered workerCallbackId",
+          workerId,
+        );
+        return s;
       }
-      return value;
-    }
-    if (Array.isArray(value)) return value.map(rewriteChannelMarkers);
-    if (value && typeof value === "object") {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value)) out[k] = rewriteChannelMarkers(v);
-      return out;
-    }
-    return value;
+      return `__CHANNEL__:${mainId}`;
+    });
   }
 
   async function handle(msg: ProxyMessage): Promise<void> {

@@ -27,6 +27,7 @@
 // `__CHANNEL__:` markers in args from worker ids to host ids.
 
 import "../stubs/process-shim";
+import { marshalInvokeArgs } from "../lib/binary-marshal";
 
 type Pending = {
   resolve: (value: unknown) => void;
@@ -128,16 +129,14 @@ function transformCallback(callback?: (data: unknown) => void, once = false): nu
   return id;
 }
 
-// Walk args and rewrite Channel markers if any. The Channel's
-// SERIALIZE_TO_IPC_FN returns `__CHANNEL__:${id}` strings; JSON.stringify
-// already converts. We perform the rewrite by JSON round-trip with a
-// replacer — Tauri's own serialization does the same internally.
+// Walk args, serializing Channel objects via their toJSON (→ "__CHANNEL__:id"
+// markers) while preserving ArrayBuffer/typed-array values by reference so a
+// raw invoke body or a binary field survives postMessage's structured clone.
+// The worker callback id is the same id the host recognises (registered via
+// register_callback), so no marker rewriting is needed on this side.
 function serializeArgs(args: unknown): unknown {
   if (args == null) return args;
-  // toJSON-aware deep copy. The worker callback id is the same id the host
-  // also recognises (we registered it via register_callback), so no rewriting
-  // is needed — both sides agree on the id space.
-  return JSON.parse(JSON.stringify(args));
+  return marshalInvokeArgs(args);
 }
 
 async function invoke<T>(cmd: string, args?: unknown, options?: unknown): Promise<T> {
