@@ -5,7 +5,7 @@ import type { JsHostApi, JsFetchRequest, JsFetchResponse } from "../src/agent/js
 function mockHost(handler: (req: JsFetchRequest) => JsFetchResponse): JsHostApi {
   const notImpl = () => { throw new Error("not used"); };
   return {
-    readFile: notImpl as never, writeFile: notImpl as never, readDir: notImpl as never,
+    readFile: notImpl as never, writeFile: notImpl as never, readdir: notImpl as never,
     stat: notImpl as never, exists: notImpl as never, mkdir: notImpl as never, glob: notImpl as never,
     fetch: async (req) => handler(req),
   };
@@ -28,6 +28,53 @@ describe("guest fetch", () => {
     `, { host, timeout: 5000, signal: signal() });
     expect(r.error).toBeUndefined();
     expect(JSON.parse(r.returnValue!)).toEqual({ ok: true, status: 200, ct: "application/json", a: 1 });
+  });
+
+  // Mirrors the e2e "grant session on first fetch ... second same-origin
+  // fetch does not re-prompt" journey (tests/e2e/javascript-fetch-journey.spec.ts)
+  // at the engine level, with a real async gap (setTimeout, not a same-tick
+  // Promise.resolve) between each host call's kickoff and resolution — the
+  // second fetch's hostCallHandle invocation happens nested inside the
+  // first's dispose-then-pump handler (quickjs-engine.ts), so a response-
+  // object lifetime bug specific to that nesting needs two real sequential
+  // calls to surface, not one.
+  it("two sequential fetches to the same origin each resolve with their own response", async () => {
+    let calls = 0;
+    const host = mockHost(() => {
+      throw new Error("unused — overridden below");
+    });
+    host.fetch = async (req) => {
+      calls++;
+      const n = calls;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return {
+        status: 200,
+        statusText: "OK",
+        url: req.url,
+        headers: [["content-type", "text/plain"]],
+        bodyBase64: b64(`body ${n} from ${req.url}`),
+        truncated: false,
+      };
+    };
+    const engine = new QuickJsEngine();
+    const r = await engine.exec(
+      `
+      const r1 = await fetch("https://api.example.test/x");
+      const body1 = await r1.text();
+      const r2 = await fetch("https://api.example.test/y");
+      const body2 = await r2.text();
+      return { ok: r1.ok && r2.ok, status1: r1.status, status2: r2.status, body1, body2 };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({
+      ok: true,
+      status1: 200,
+      status2: 200,
+      body1: "body 1 from https://api.example.test/x",
+      body2: "body 2 from https://api.example.test/y",
+    });
   });
 
   it("4xx resolves with ok:false (does not throw)", async () => {

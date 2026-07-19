@@ -67,10 +67,13 @@ export interface JsOutputDelta {
 export interface JsDirEntry {
   name: string;
   isDir: boolean;
+  isFile: boolean;
 }
 
 export interface JsStatResult {
   isDir: boolean;
+  isFile: boolean;
+  size: number;
 }
 
 /** Request payload for the `net_fetch` host method (matches Rust NetFetchRequest). */
@@ -93,14 +96,16 @@ export interface JsFetchResponse {
 }
 
 export interface JsHostApi {
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<void>;
-  readDir(path: string): Promise<JsDirEntry[]>;
+  /** Raw bytes; all text decoding is guest-side (design § 4.4). */
+  readFile(path: string): Promise<Uint8Array>;
+  writeFile(path: string, data: Uint8Array): Promise<void>;
+  readdir(path: string): Promise<JsDirEntry[]>;
   stat(path: string): Promise<JsStatResult>;
   exists(path: string): Promise<boolean>;
+  /** Always recursive — the sandbox driver is create_dir_all. */
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
-  fetch(req: JsFetchRequest): Promise<JsFetchResponse>;
+  fetch(req: JsFetchRequest): Promise<JsFetchResponse>; // becomes binary in Task 5
 }
 
 /** Method names on JsHostApi — also the wire-level discriminator for js_host_call. */

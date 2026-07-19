@@ -34,7 +34,7 @@ function mockHost(): JsHostApi {
   return {
     readFile: notImpl as never,
     writeFile: notImpl as never,
-    readDir: notImpl as never,
+    readdir: notImpl as never,
     stat: notImpl as never,
     exists: notImpl as never,
     mkdir: notImpl as never,

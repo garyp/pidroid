@@ -6,9 +6,16 @@
 // shares findOps's walkFsTree from execution-env-adapter.ts, with a fixed v1
 // result limit and no ignore patterns (this tool's guest contract doesn't
 // expose `ignore` — walkFsTree treats that as "no pruning").
+//
+// readFile/writeFile are byte-only end to end (design § 4.4): fs_read_bytes/
+// fs_write_bytes carry raw bytes over the length-prefixed binary envelope
+// (src/lib/binary-envelope.ts) rather than JSON strings, so a non-UTF-8 file
+// round-trips exactly — all text decode/encode happens guest-side (see
+// ./guest/fs.ts).
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { resolve as posixResolve } from "path-browserify";
 import { VIRTUAL_CWD, walkFsTree } from "../execution-env-adapter";
+import { encodeBinaryEnvelope, invokeResultToBytes } from "../../lib/binary-envelope";
 import type { JsDirEntry, JsHostApi, JsStatResult } from "./types";
 
 type InvokeFn = typeof tauriInvoke;
@@ -22,22 +29,26 @@ function resolvePath(path: string): string {
 
 export function createFsHostApi(invoke: InvokeFn): Omit<JsHostApi, "fetch"> {
   return {
-    readFile: (path) => invoke<string>("fs_read_file", { path: resolvePath(path) }),
+    readFile: async (path) =>
+      invokeResultToBytes(await invoke("fs_read_bytes", { path: resolvePath(path) })),
 
-    writeFile: async (path, content) => {
-      await invoke("fs_write_file", { path: resolvePath(path), content });
+    writeFile: async (path, data) => {
+      await invoke("fs_write_bytes", encodeBinaryEnvelope({ path: resolvePath(path) }, data));
     },
 
-    readDir: async (path) => {
-      const entries = await invoke<Array<{ name: string; is_dir: boolean }>>("fs_readdir", {
-        path: resolvePath(path),
-      });
-      return entries.map((e): JsDirEntry => ({ name: e.name, isDir: e.is_dir }));
+    readdir: async (path) => {
+      const entries = await invoke<Array<{ name: string; is_dir: boolean; is_file: boolean }>>(
+        "fs_readdir",
+        { path: resolvePath(path) },
+      );
+      return entries.map((e): JsDirEntry => ({ name: e.name, isDir: e.is_dir, isFile: e.is_file }));
     },
 
     stat: async (path) => {
-      const raw = await invoke<{ is_dir: boolean }>("fs_stat", { path: resolvePath(path) });
-      return { isDir: raw.is_dir } satisfies JsStatResult;
+      const raw = await invoke<{ is_dir: boolean; is_file: boolean; size: number }>("fs_stat", {
+        path: resolvePath(path),
+      });
+      return { isDir: raw.is_dir, isFile: raw.is_file, size: raw.size } satisfies JsStatResult;
     },
 
     exists: (path) => invoke<boolean>("fs_exists", { path: resolvePath(path) }),

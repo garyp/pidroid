@@ -62,7 +62,7 @@ describe("JsEngineWorkerEntry", () => {
     entry.handleMessage({
       kind: "js_run",
       id: 2,
-      code: `return await fs.readFile("/work/foo.txt");`,
+      code: `return await fs.readFile("/work/foo.txt", "utf8");`,
       timeout: 5000,
     });
 
@@ -72,7 +72,11 @@ describe("JsEngineWorkerEntry", () => {
     expect(hostCall.method).toBe("readFile");
     expect(hostCall.args).toEqual(["/work/foo.txt"]);
 
-    entry.handleMessage({ kind: "js_host_result", id: hostCall.id, value: "hello from host" });
+    entry.handleMessage({
+      kind: "js_host_result",
+      id: hostCall.id,
+      value: new TextEncoder().encode("hello from host"),
+    });
 
     await vi.waitFor(() => expect(sent.some((m) => (m as { kind?: string }).kind === "js_result")).toBe(true));
     expect(sent.find((m) => (m as { kind?: string }).kind === "js_result")).toEqual({
@@ -143,7 +147,7 @@ describe("JsEngineWorkerEntry", () => {
 
     // Unblock run 10 so it doesn't leak into the next test.
     const hostCall = sent[0] as { id: number };
-    entry.handleMessage({ kind: "js_host_result", id: hostCall.id, value: "x" });
+    entry.handleMessage({ kind: "js_host_result", id: hostCall.id, value: new TextEncoder().encode("x") });
     await vi.waitFor(() => expect(sent.some((m) => (m as { id?: number }).id === 10)).toBe(true));
   });
 
@@ -170,7 +174,11 @@ describe("JsEngineWorkerEntry", () => {
     entry.handleMessage({ kind: "js_abort", id: 20 });
 
     const hostCall = sent[0] as { id: number };
-    entry.handleMessage({ kind: "js_host_result", id: hostCall.id, value: "too late" });
+    entry.handleMessage({
+      kind: "js_host_result",
+      id: hostCall.id,
+      value: new TextEncoder().encode("too late"),
+    });
 
     await vi.waitFor(() =>
       expect(sent.some((m) => (m as { id?: number; kind?: string }).id === 20 && (m as { kind?: string }).kind === "js_result")).toBe(true),

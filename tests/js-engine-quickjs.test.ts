@@ -14,8 +14,8 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     writeFile: async () => {
       throw new Error("writeFile not stubbed");
     },
-    readDir: async () => {
-      throw new Error("readDir not stubbed");
+    readdir: async () => {
+      throw new Error("readdir not stubbed");
     },
     stat: async () => {
       throw new Error("stat not stubbed");
@@ -124,27 +124,70 @@ describe("QuickJsEngine", () => {
 
   it("host function round-trip: fs.readFile", async () => {
     const engine = new QuickJsEngine();
-    const host = makeHost({ readFile: async (path) => `contents of ${path}` });
-    const result = await run(engine, `return await fs.readFile("/work/foo.txt");`, { host });
+    const host = makeHost({ readFile: async (path) => new TextEncoder().encode(`contents of ${path}`) });
+    const result = await run(engine, `return await fs.readFile("/work/foo.txt", "utf8");`, { host });
     expect(result.error).toBeUndefined();
     expect(result.returnValue).toBe(JSON.stringify("contents of /work/foo.txt"));
   });
 
-  it("host function round-trip: fs.readDir returns structured entries", async () => {
+  it("host function round-trip: fs.readdir returns structured entries", async () => {
     const engine = new QuickJsEngine();
     const host = makeHost({
-      readDir: async () => [
-        { name: "a.txt", isDir: false },
-        { name: "sub", isDir: true },
+      readdir: async () => [
+        { name: "a.txt", isDir: false, isFile: true },
+        { name: "sub", isDir: true, isFile: false },
       ],
     });
     const result = await run(
       engine,
-      `const entries = await fs.readDir("/work"); return entries.map(e => e.name).join(",");`,
+      `const entries = await fs.readdir("/work"); return entries.join(",");`,
       { host },
     );
     expect(result.error).toBeUndefined();
     expect(result.returnValue).toBe(JSON.stringify("a.txt,sub"));
+  });
+
+  // Regression test for the host-call bridge's response-object lifetime
+  // (quickjs-engine.ts's hostCallHandle): the response object built in the
+  // `.then()` of invokeHostMethod is disposed on `deferred.settled`, right
+  // before pumping the job queue that lets the guest's `await` continuation
+  // read it. A same-shaped single-tick mock (host.fetch/readFile resolving
+  // via a bare `Promise.resolve()`) can't distinguish "reads it fine" from
+  // "got lucky because nothing reused the freed slot yet" — a *real* async
+  // gap (setTimeout, not just a microtask) between each host call's kickoff
+  // and resolution is what an actual cross-worker relay (postMessage, Tauri
+  // IPC) always has. Two sequential calls (not one) matter because the
+  // second call's hostCallHandle invocation happens nested inside the first
+  // call's dispose-then-pump handler (see quickjs-engine.ts's installGlobals
+  // comment) — a lifetime bug specific to that nesting wouldn't show up with
+  // just one call.
+  it("two sequential host calls (real async gap between each) each resolve with their own value", async () => {
+    const engine = new QuickJsEngine();
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const host = makeHost({
+      readFile: async (path) => {
+        await delay(5);
+        return new TextEncoder().encode(`contents of ${path}`);
+      },
+      readdir: async (path) => {
+        await delay(5);
+        return [{ name: `entry-of-${path}`, isDir: false, isFile: true }];
+      },
+    });
+    const result = await run(
+      engine,
+      `
+      const file = await fs.readFile("/work/a.txt", "utf8");
+      const entries = await fs.readdir("/work/b");
+      return { file, entries: entries.join(",") };
+      `,
+      { host },
+    );
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(result.returnValue!)).toEqual({
+      file: "contents of /work/a.txt",
+      entries: "entry-of-/work/b",
+    });
   });
 
   it("host error propagates into a guest try/catch with the message intact", async () => {

@@ -66,6 +66,52 @@ export function utf8Encode(str: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+/**
+ * Strict UTF-8 decode for fs.readFile(path, "utf8"): throws TypeError on any
+ * malformed sequence (continuation errors, overlong forms, surrogates,
+ * > U+10FFFF) instead of producing mojibake — matching web_fetch's
+ * reject-non-UTF-8 policy (binary-bridge design § 4.4). utf8Decode (lossy)
+ * remains for the WHATWG fetch text() surface.
+ */
+export function utf8DecodeStrict(bytes: Uint8Array): string {
+  const fail = (at: number): never => {
+    throw new TypeError(
+      "invalid UTF-8 at byte offset " + at + " — read the file without an encoding to get its raw bytes",
+    );
+  };
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const start = i;
+    const b0 = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      continue;
+    }
+    let cp: number;
+    let need: number;
+    let min: number;
+    if ((b0 & 0xe0) === 0xc0) { cp = b0 & 0x1f; need = 1; min = 0x80; }
+    else if ((b0 & 0xf0) === 0xe0) { cp = b0 & 0x0f; need = 2; min = 0x800; }
+    else if ((b0 & 0xf8) === 0xf0) { cp = b0 & 0x07; need = 3; min = 0x10000; }
+    else return fail(start);
+    if (i + need > bytes.length) return fail(start);
+    for (let k = 0; k < need; k++) {
+      const b = bytes[i++];
+      if ((b & 0xc0) !== 0x80) return fail(start);
+      cp = (cp << 6) | (b & 0x3f);
+    }
+    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return fail(start);
+    if (cp > 0xffff) {
+      const v = cp - 0x10000;
+      out += String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff));
+    } else {
+      out += String.fromCharCode(cp);
+    }
+  }
+  return out;
+}
+
 export function utf8Decode(bytes: Uint8Array): string {
   let out = "",
     i = 0;

@@ -60,6 +60,25 @@ export const tauriMockInitScript = `
     }
   }
 
+  // Inline mirrors of src/lib/binary-envelope.ts (this script cannot import).
+  const te = (s) => new TextEncoder().encode(s);
+  function encodeEnvelopeInline(meta, payload) {
+    const metaBytes = te(JSON.stringify(meta));
+    const out = new Uint8Array(4 + metaBytes.length + payload.length);
+    new DataView(out.buffer).setUint32(0, metaBytes.length, true);
+    out.set(metaBytes, 4);
+    out.set(payload, 4 + metaBytes.length);
+    return out;
+  }
+  function decodeEnvelopeInline(value) {
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+    const metaLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+    const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + metaLen)));
+    return { meta, payload: bytes.subarray(4 + metaLen) };
+  }
+  // fsFiles now stores Uint8Array values; bytesOf tolerates legacy string seeds.
+  const bytesOf = (v) => (typeof v === "string" ? te(v) : v);
+
   // Pre-seed an Anthropic API key so the agent worker boots into a
   // credentials-available state. The StrongholdAuthStorage adapter stores
   // its entire payload at key "credentials/auth-storage/json-blob".
@@ -77,6 +96,10 @@ export const tauriMockInitScript = `
     name: "@earendil-works/pi-coding-agent",
     version: "0.74.0",
   });
+
+  // Shared by the fs_read_file and fs_read_bytes cases (bundled read-only mount).
+  const MOCK_BUNDLED_README =
+    "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
 
   function strongholdHandle(cmd, args) {
     switch (cmd) {
@@ -164,23 +187,47 @@ export const tauriMockInitScript = `
         return "";
       case "fs_read_file": {
         // Bundled read-only mount: serve a stub README for /assets/pi-coding-agent/* paths.
+        // Kept working (decoding against the byte store) until Task 7 removes it.
         const rPath = String(args.path ?? "");
         if (rPath === "/assets/pi-coding-agent/README.md") {
-          return "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
+          return MOCK_BUNDLED_README;
         }
         if (rPath.startsWith("/assets/pi-coding-agent/")) {
           throw new Error("not found");
         }
-        if (fsFiles.has(args.path)) return fsFiles.get(args.path);
-        throw new Error("ENOENT: " + args.path);
+        if (fsFiles.has(rPath)) return new TextDecoder().decode(bytesOf(fsFiles.get(rPath)));
+        throw new Error("ENOENT: " + rPath);
       }
       case "fs_write_file": {
         // Bundled read-only mount: reject writes to /assets/pi-coding-agent/*.
+        // Kept working (encoding into the byte store) until Task 7 removes it.
         const wPath = String(args.path ?? "");
         if (wPath.startsWith("/assets/pi-coding-agent/")) {
           throw new Error("mount is read-only");
         }
-        fsFiles.set(args.path, args.content ?? args.contents ?? "");
+        fsFiles.set(wPath, te(args.content ?? args.contents ?? ""));
+        return null;
+      }
+      case "fs_read_bytes": {
+        // MOCK_BUNDLED_README = the README string currently inlined in the
+        // fs_read_file case — hoisted to a const above so both cases share it
+        // until Task 7 deletes the old one.
+        const rPath = String(args.path ?? "");
+        if (rPath === "/assets/pi-coding-agent/README.md") return te(MOCK_BUNDLED_README).buffer;
+        if (rPath.startsWith("/assets/pi-coding-agent/")) throw new Error("not found");
+        // .slice() (not just .buffer) — a value written via fs_write_bytes is
+        // a subarray view (decodeEnvelopeInline's payload) whose .buffer is
+        // the WHOLE envelope, not just the payload region; .slice() copies
+        // out just the view's own bytes before taking .buffer.
+        if (fsFiles.has(rPath)) return bytesOf(fsFiles.get(rPath)).slice().buffer;
+        throw new Error("ENOENT: " + rPath);
+      }
+      case "fs_write_bytes": {
+        // args IS the raw envelope Uint8Array
+        const { meta, payload } = decodeEnvelopeInline(args);
+        const wPath = String(meta.path ?? "");
+        if (wPath.startsWith("/assets/pi-coding-agent/")) throw new Error("mount is read-only");
+        fsFiles.set(wPath, payload);
         return null;
       }
       case "fs_exists":
@@ -198,7 +245,7 @@ export const tauriMockInitScript = `
         return null;
       case "fs_copy_in":
         // Used by export_session_jsonl — accept and record the path.
-        fsFiles.set(args.path, args.contentBase64 ?? "");
+        fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
       case "net_fetch": {
         // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then

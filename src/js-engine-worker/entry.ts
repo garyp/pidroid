@@ -132,8 +132,8 @@ export class JsEngineWorkerEntry {
     };
     return {
       readFile: (path) => call("readFile", [path]),
-      writeFile: (path, content) => call("writeFile", [path, content]),
-      readDir: (path) => call("readDir", [path]),
+      writeFile: (path, data) => call("writeFile", [path, data]),
+      readdir: (path) => call("readdir", [path]),
       stat: (path) => call("stat", [path]),
       exists: (path) => call("exists", [path]),
       mkdir: (path) => call("mkdir", [path]),

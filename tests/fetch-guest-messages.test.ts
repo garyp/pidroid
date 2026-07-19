@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Request, Response, encodeBody } from "../src/agent/js-engine/fetch-guest/messages";
+import { Request, Response, encodeBody } from "../src/agent/js-engine/guest/messages";
 
 describe("fetch-guest Response", () => {
   it("defaults status to 200 and computes ok", () => {

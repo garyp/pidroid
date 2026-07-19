@@ -29,7 +29,7 @@ test.describe("javascript tool", () => {
     });
 
     const code = [
-      "const input = await fs.readFile('/work/input.txt');",
+      "const input = await fs.readFile('/work/input.txt', 'utf8');",
       "const upper = input.toUpperCase();",
       "await fs.writeFile('/work/output.txt', upper);",
       "console.log('transformed ' + input.length + ' bytes');",
@@ -65,11 +65,17 @@ test.describe("javascript tool", () => {
     await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
 
     // SC1's falsifier: assert the file content on disk (via the test seam),
-    // not just the tool-result text.
-    const written = await page.evaluate(() =>
-      window.__TAURI_INTERNALS__!.invoke("fs_read_file", { path: "/work/output.txt" }),
-    );
-    expect(written).toBe("HELLO WORLD");
+    // not just the tool-result text. Read back via fs_read_bytes (the same
+    // byte-only command fs.writeFile's fs_write_bytes call went through) so
+    // this actually exercises the binary round-trip end to end, not just the
+    // legacy fs_read_file path.
+    const writtenBytes = await page.evaluate(async () => {
+      const buf = (await window.__TAURI_INTERNALS__!.invoke("fs_read_bytes", {
+        path: "/work/output.txt",
+      })) as ArrayBuffer;
+      return Array.from(new Uint8Array(buf));
+    });
+    expect(new TextDecoder().decode(new Uint8Array(writtenBytes))).toBe("HELLO WORLD");
   });
 
   test("renders stdout, stderr, and the return value as distinct sections", async ({ page }) => {
