@@ -281,7 +281,7 @@ describe("get_current_settings — CurrentSettingsResult wire shape", () => {
 
     // The handler must not pass through any other SettingsManager properties.
     const allowedKeys = new Set<string>(
-      ["defaultModel", "defaultProvider", "defaultThinkingLevel", "autoCompaction", "autoRetry", "shareEndpoint"],
+      ["defaultModel", "defaultProvider", "defaultThinkingLevel", "autoCompaction", "autoRetry"],
     );
     for (const key of Object.keys(result)) {
       expect(allowedKeys.has(key), `unexpected field on wire: ${key}`).toBe(true);

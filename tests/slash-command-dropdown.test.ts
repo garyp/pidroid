@@ -14,7 +14,7 @@ import type { SlashCommand } from "../src/ui/SlashCommandDropdown";
 const COMMANDS: SlashCommand[] = [
   { name: "/help", description: "Show available commands" },
   { name: "/clear", description: "Clear the chat history" },
-  { name: "/share", description: "Share the current session" },
+  { name: "/settings", description: "Open settings" },
 ];
 
 /** Derive the slash filter from an editor value. */
