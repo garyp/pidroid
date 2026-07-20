@@ -222,3 +222,30 @@ describe("service __TAURI_INTERNALS__ stub", () => {
     expect(pending.has("existing-call")).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// wrapServiceInvokeArgs
+// ---------------------------------------------------------------------------
+
+import { wrapServiceInvokeArgs } from "../src/agent/service-tauri-internals";
+
+describe("wrapServiceInvokeArgs", () => {
+  it("JSON-stringifies plain args and nullish args", () => {
+    expect(wrapServiceInvokeArgs({ a: 1 })).toBe('{"a":1}');
+    expect(wrapServiceInvokeArgs(undefined)).toBe("{}");
+  });
+
+  it("wraps Uint8Array/ArrayBuffer args as __pidroidRawBase64", () => {
+    const wrapped = JSON.parse(wrapServiceInvokeArgs(new Uint8Array([0, 255, 1])));
+    expect(Object.keys(wrapped)).toEqual(["__pidroidRawBase64"]);
+    expect(atob(wrapped.__pidroidRawBase64).split("").map((c) => c.charCodeAt(0))).toEqual([0, 255, 1]);
+    const wrapped2 = JSON.parse(wrapServiceInvokeArgs(new Uint8Array([7]).buffer));
+    expect(atob(wrapped2.__pidroidRawBase64)).toBe("\x07");
+  });
+
+  it("handles large buffers without call-stack overflow", () => {
+    const big = new Uint8Array(300_000).fill(65);
+    const wrapped = JSON.parse(wrapServiceInvokeArgs(big));
+    expect(atob(wrapped.__pidroidRawBase64).length).toBe(300_000);
+  });
+});

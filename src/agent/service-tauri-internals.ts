@@ -69,6 +69,29 @@ export function parseTauriCommand(cmd: string): { plugin: string; command: strin
 }
 
 /**
+ * Serialize invoke args for the string-only Kotlin bridge. The JNI /
+ * evaluateJavascript transport physically cannot carry binary, so a raw
+ * binary invoke body (Uint8Array/ArrayBuffer — fs_write_bytes, net_fetch)
+ * is base64-wrapped here and unwrapped to InvokeBody::Raw by
+ * payload_to_invoke_body in service_ipc.rs. This is the ONE hop where
+ * base64 legitimately survives the binary-bridge work (see
+ * docs/superpowers/specs/2026-07-18-binary-bridge-fs-fetch-design.md,
+ * implementation notes). Exported for unit tests.
+ */
+export function wrapServiceInvokeArgs(args: unknown): string {
+  if (args instanceof Uint8Array || args instanceof ArrayBuffer) {
+    const bytes = args instanceof Uint8Array ? args : new Uint8Array(args);
+    let bin = "";
+    const CHUNK = 0x8000; // String.fromCharCode arg-count limit safety
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+    }
+    return JSON.stringify({ __pidroidRawBase64: btoa(bin) });
+  }
+  return args != null ? JSON.stringify(args) : "{}";
+}
+
+/**
  * Get the Tauri invoke key injected by AgentService.
  *
  * Returns the key, or throws if it hasn't been injected yet (startup race).
@@ -119,7 +142,7 @@ function invoke<T>(cmd: string, args?: unknown, _options?: InvokeOptions): Promi
 
     // Serialize args, rewriting any Channel objects to their IPC form
     // (__CHANNEL__:id strings). The args are sent as the "payload" field.
-    const argsJson = args != null ? JSON.stringify(args) : "{}";
+    const argsJson = wrapServiceInvokeArgs(args);
 
     // Log for debugging (stripped in release via tree-shaking).
     // TODO: Remove or gate behind a debug flag once 5c is stable.
