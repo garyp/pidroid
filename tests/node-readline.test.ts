@@ -32,6 +32,11 @@ describe("createInterface", () => {
     expect(await collect(rl)).toEqual(["a", "b", "c"]);
   });
 
+  it("preserves a blank line in the middle of content", async () => {
+    const rl = createInterface({ input: marker("a\n\nb"), crlfDelay: Infinity });
+    expect(await collect(rl)).toEqual(["a", "", "b"]);
+  });
+
   it("handles CRLF line endings", async () => {
     const rl = createInterface({ input: marker("a\r\nb\r\nc\r\n"), crlfDelay: Infinity });
     expect(await collect(rl)).toEqual(["a", "b", "c"]);

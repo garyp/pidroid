@@ -339,7 +339,7 @@ export class OpfsDriver implements JsFsDriverSync {
         );
       }
       const key = entry.parts.join("/");
-      deferredWrites.push({ mode: "append", key, parts: entry.parts, data: buf });
+      deferredWrites.push({ mode: "append", key, parts: entry.parts, data: new Uint8Array(buf) });
       entry.pos += buf.byteLength;
       shadowSetFile(entry.parts, entry.pos);
       return buf.byteLength;
