@@ -15,7 +15,7 @@
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { resolve as posixResolve } from "path-browserify";
 import { VIRTUAL_CWD, walkFsTree } from "../execution-env-adapter";
-import { encodeBinaryEnvelope, invokeResultToBytes } from "../../lib/binary-envelope";
+import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
 import type { JsDirEntry, JsHostApi, JsStatResult } from "./types";
 
 type InvokeFn = typeof tauriInvoke;
@@ -33,7 +33,7 @@ export function createFsHostApi(invoke: InvokeFn): Omit<JsHostApi, "fetch"> {
       invokeResultToBytes(await invoke("fs_read_bytes", { path: resolvePath(path) })),
 
     writeFile: async (path, data) => {
-      await invoke("fs_write_bytes", encodeBinaryEnvelope({ path: resolvePath(path) }, data));
+      await invoke("fs_write_bytes", wrapBinaryInvokeBody(encodeBinaryEnvelope({ path: resolvePath(path) }, data)));
     },
 
     readdir: async (path) => {

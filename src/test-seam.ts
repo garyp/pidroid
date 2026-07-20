@@ -18,7 +18,7 @@ import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
 import { buildAuthorizeUrl, consumeInFlightState } from "./oauth/google";
 import { credentialKeysForProvider } from "./oauth/types";
-import { encodeBinaryEnvelope, invokeResultToBytes } from "./lib/binary-envelope";
+import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "./lib/binary-envelope";
 
 // writeOPFS and clearOPFS are initially backed by the main thread's OPFS
 // (http://tauri.localhost/ origin on Android). App.tsx replaces these stubs
@@ -228,7 +228,7 @@ window.__pidroidTest = {
    * Does not require the worker to be ready — routes directly via Tauri IPC.
    */
   invokeWrite: async (path: string, content: string): Promise<void> => {
-    await invoke("fs_write_bytes", encodeBinaryEnvelope({ path }, new TextEncoder().encode(content)));
+    await invoke("fs_write_bytes", wrapBinaryInvokeBody(encodeBinaryEnvelope({ path }, new TextEncoder().encode(content))));
   },
   // triggerRenderCrash is replaced by App.tsx with a worker-routed version
   // once PiRpcClient is ready. Before that there is no renderer registry or

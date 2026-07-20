@@ -31,6 +31,8 @@
 // accessible to arbitrary third-party web content. The security boundary remains
 // in Rust (fs_bridge sandbox, approval_policy, LLM allowlist).
 
+import { wrapBinaryInvokeBody } from "../lib/binary-envelope";
+
 type InvokeOptions = Record<string, unknown> | undefined;
 type PendingCall = {
   resolve: (value: unknown) => void;
@@ -69,24 +71,19 @@ export function parseTauriCommand(cmd: string): { plugin: string; command: strin
 }
 
 /**
- * Serialize invoke args for the string-only Kotlin bridge. The JNI /
- * evaluateJavascript transport physically cannot carry binary, so a raw
- * binary invoke body (Uint8Array/ArrayBuffer — fs_write_bytes, net_fetch)
- * is base64-wrapped here and unwrapped to InvokeBody::Raw by
- * payload_to_invoke_body in service_ipc.rs. This is the ONE hop where
- * base64 legitimately survives the binary-bridge work (see
- * docs/superpowers/specs/2026-07-18-binary-bridge-fs-fetch-design.md,
- * implementation notes). Exported for unit tests.
+ * Serialize invoke args for the string-only Kotlin bridge (JNI /
+ * evaluateJavascript cannot carry binary). Binary-body call sites normally
+ * arrive already wrapped as the `{"__pidroidRawBase64": ...}` marker (see
+ * wrapBinaryInvokeBody in src/lib/binary-envelope.ts — the service WebView is
+ * always Android), which stringifies below like any plain object; the
+ * Uint8Array/ArrayBuffer branch is a safety net for callers that skipped the
+ * wrapper. Either way, Rust's invoke_body_bytes (binary_envelope.rs) is the
+ * single unwrap point. Exported for unit tests.
  */
 export function wrapServiceInvokeArgs(args: unknown): string {
   if (args instanceof Uint8Array || args instanceof ArrayBuffer) {
     const bytes = args instanceof Uint8Array ? args : new Uint8Array(args);
-    let bin = "";
-    const CHUNK = 0x8000; // String.fromCharCode arg-count limit safety
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-    }
-    return JSON.stringify({ __pidroidRawBase64: btoa(bin) });
+    return JSON.stringify(wrapBinaryInvokeBody(bytes, true));
   }
   return args != null ? JSON.stringify(args) : "{}";
 }

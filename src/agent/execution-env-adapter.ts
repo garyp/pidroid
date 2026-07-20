@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Buffer } from "buffer";
 import { relative as posixRelative } from "path-browserify";
-import { encodeBinaryEnvelope, invokeResultToBytes } from "../lib/binary-envelope";
+import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../lib/binary-envelope";
 import type {
   ReadOperations,
   EditOperations,
@@ -111,7 +111,7 @@ export class ExecutionEnvAdapter {
     writeFile: async (absolutePath, content) => {
       await invoke(
         "fs_write_bytes",
-        encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content)),
+        wrapBinaryInvokeBody(encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content))),
       );
     },
     access: async (absolutePath) => {
@@ -124,7 +124,7 @@ export class ExecutionEnvAdapter {
     writeFile: async (absolutePath, content) => {
       await invoke(
         "fs_write_bytes",
-        encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content)),
+        wrapBinaryInvokeBody(encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content))),
       );
     },
     mkdir: async (absolutePath) => {

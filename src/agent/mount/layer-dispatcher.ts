@@ -9,7 +9,7 @@ import { matchMount } from "./path";
 import type { MountSnapshot, DirEntry, FileStats } from "./types";
 import type { LayerDispatchPolicy } from "./layer-policy";
 import type { JsDriverRegistry } from "./js-driver-registry";
-import { encodeBinaryEnvelope, invokeResultToBytes } from "../../lib/binary-envelope";
+import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
 
 export class LayerDispatcher {
   constructor(
@@ -73,7 +73,7 @@ export class LayerDispatcher {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
       return drv.writeFile(rel, content, {});
     }
-    await this.invokeFn("fs_write_bytes", encodeBinaryEnvelope({ path }, content));
+    await this.invokeFn("fs_write_bytes", wrapBinaryInvokeBody(encodeBinaryEnvelope({ path }, content)));
   }
 
   async mkdir(path: string): Promise<void> {

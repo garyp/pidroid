@@ -18,31 +18,39 @@ pub fn encode_envelope(meta_json: &str, payload: &[u8]) -> Vec<u8> {
 /// On desktop (and any platform where Tauri's fetch-based custom-protocol IPC
 /// works) a `Uint8Array` invoke body arrives as `InvokeBody::Raw`. On Android,
 /// Tauri's `ipc-protocol.js` cannot POST a raw body (`shouldInterceptRequest`
-/// exposes no request body), so it falls back to `window.ipc.postMessage` with
-/// `JSON.stringify`, whose replacer turns the `Uint8Array` into a JSON number
-/// array — the body then arrives as `InvokeBody::Json(Array)`. Both forms are
-/// the same logical raw body; accept both, exactly like the official
-/// tauri-plugin-fs does. Anything else is a caller error.
-///
-/// TODO(2C): the Android JSON-array form double-allocates on large uploads
-/// (serde materializes Vec<Value>, then this re-collects Vec<u8>). If that
-/// cost shows up, wrap Android-side requests in the service shim's base64
-/// marker (~1.33x wire size vs ~4x) instead — see design note (e).
+/// exposes no request body) and would stringify a bare `Uint8Array` into a
+/// ~4x-size JSON number array — so our JS wraps binary bodies in a
+/// `{"__pidroidRawBase64": "<b64>"}` marker instead (~1.33x): the main-webview
+/// path via `wrapBinaryInvokeBody` (src/lib/binary-envelope.ts), the
+/// foreground-service path via `wrapServiceInvokeArgs`
+/// (service-tauri-internals.ts). This is the single unwrap point for both.
+/// Anything else — including Tauri's default number-array stringification,
+/// which means a call site bypassed the wrapper — fails fast.
 pub fn invoke_body_bytes(body: &tauri::ipc::InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     match body {
         tauri::ipc::InvokeBody::Raw(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
-        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(values)) => values
-            .iter()
-            .map(|v| {
-                v.as_u64()
-                    .filter(|&n| n <= u8::MAX as u64)
-                    .map(|n| n as u8)
-                    .ok_or_else(|| format!("binary invoke body array contains a non-byte value: {v}"))
-            })
-            .collect::<Result<Vec<u8>, String>>()
-            .map(std::borrow::Cow::Owned),
-        tauri::ipc::InvokeBody::Json(_) => {
-            Err("expected a raw binary invoke body (raw bytes or a JSON byte array)".into())
+        tauri::ipc::InvokeBody::Json(value) => {
+            let marker = if let serde_json::Value::Object(map) = value {
+                if map.len() == 1 {
+                    map.get("__pidroidRawBase64").and_then(|v| v.as_str())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(b64) = marker else {
+                return Err(
+                    "expected a raw binary invoke body (raw bytes, or the __pidroidRawBase64 \
+                     wrapper — send binary via wrapBinaryInvokeBody, not a bare Uint8Array)"
+                        .into(),
+                );
+            };
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|e| format!("invalid __pidroidRawBase64 invoke body: {e}"))
         }
     }
 }
@@ -79,33 +87,43 @@ mod tests {
     }
 
     #[test]
-    fn invoke_body_json_number_array_decodes_to_bytes() {
-        // Tauri's Android IPC cannot carry raw POST bodies (ipc-protocol.js
-        // falls back to window.ipc.postMessage with JSON.stringify, whose
-        // replacer turns a Uint8Array into a number array) — so a raw invoke
-        // body arrives as InvokeBody::Json(Array). Must decode, like the
-        // official tauri fs plugin does.
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 255, 128, 7]));
+    fn invoke_body_base64_marker_decodes_to_bytes() {
+        // Tauri's Android IPC cannot carry raw POST bodies, so the JS side
+        // (wrapBinaryInvokeBody in src/lib/binary-envelope.ts, and the
+        // service bridge's wrapServiceInvokeArgs) wraps binary bodies as
+        // {"__pidroidRawBase64": "<b64>"}. "AP+ABw==" = [0, 255, 128, 7].
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({ "__pidroidRawBase64": "AP+ABw==" }));
         let bytes = invoke_body_bytes(&body).unwrap();
         assert_eq!(bytes.as_ref(), &[0, 255, 128, 7]);
     }
 
     #[test]
-    fn invoke_body_json_empty_array_is_empty_bytes() {
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([]));
+    fn invoke_body_base64_marker_empty_is_empty_bytes() {
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({ "__pidroidRawBase64": "" }));
         assert!(invoke_body_bytes(&body).unwrap().is_empty());
     }
 
     #[test]
-    fn invoke_body_json_object_and_out_of_range_values_are_rejected() {
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({"path": "/x"}));
+    fn invoke_body_invalid_marker_base64_is_rejected() {
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({ "__pidroidRawBase64": "!!!" }));
         assert!(invoke_body_bytes(&body).is_err());
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 256]));
-        assert!(invoke_body_bytes(&body).is_err());
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, -1]));
-        assert!(invoke_body_bytes(&body).is_err());
-        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 1.5]));
-        assert!(invoke_body_bytes(&body).is_err());
+    }
+
+    #[test]
+    fn invoke_body_other_json_forms_are_rejected() {
+        // Plain objects, extra keys beside the marker, non-string marker
+        // values, and bare number arrays (Tauri's default Uint8Array
+        // stringification — our JS must wrap instead) all fail fast.
+        for v in [
+            serde_json::json!({"path": "/x"}),
+            serde_json::json!({"__pidroidRawBase64": "AA==", "extra": 1}),
+            serde_json::json!({"__pidroidRawBase64": 42}),
+            serde_json::json!([0, 255, 128, 7]),
+            serde_json::json!("AP8="),
+        ] {
+            let body = tauri::ipc::InvokeBody::Json(v);
+            assert!(invoke_body_bytes(&body).is_err());
+        }
     }
 
     #[test]

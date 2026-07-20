@@ -514,13 +514,12 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         error: CallbackFn(1),
         // `http://tauri.localhost/` is recognised as a local origin by Wry on Android.
         url: "http://tauri.localhost/".parse().expect("static URL is valid"),
-        body: match payload_to_invoke_body(payload_value) {
-            Ok(b) => b,
-            Err(e) => {
-                deliver_direct_result(&call_id, false, &e);
-                return;
-            }
-        },
+        // Binary bodies arrive as {"__pidroidRawBase64": ...} JSON (wrapped by
+        // wrapServiceInvokeArgs / wrapBinaryInvokeBody on the JS side) and are
+        // unwrapped at the command level by invoke_body_bytes — the same
+        // single unwrap point the Android main-webview path uses. No
+        // pre-dispatch conversion needed here.
+        body: InvokeBody::Json(payload_value),
         headers: Default::default(),
         invoke_key,
     };
@@ -567,25 +566,6 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
             deliver_direct_result(&call_id_for_responder, ok, &json);
         }),
     );
-}
-
-/// Unwrap the service-bridge binary shim: the string-only JNI transport
-/// base64-wraps raw invoke bodies as {"__pidroidRawBase64": "..."} (see
-/// wrapServiceInvokeArgs in service-tauri-internals.ts). Everything else is a
-/// plain JSON payload.
-pub fn payload_to_invoke_body(value: serde_json::Value) -> Result<tauri::ipc::InvokeBody, String> {
-    if let serde_json::Value::Object(map) = &value {
-        if map.len() == 1 {
-            if let Some(serde_json::Value::String(b64)) = map.get("__pidroidRawBase64") {
-                use base64::Engine as _;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| format!("service_ipc: invalid raw-body base64: {e}"))?;
-                return Ok(tauri::ipc::InvokeBody::Raw(bytes));
-            }
-        }
-    }
-    Ok(tauri::ipc::InvokeBody::Json(value))
 }
 
 /// Deliver an IPC result to the service WebView via JNI.
@@ -688,32 +668,6 @@ fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::payload_to_invoke_body;
-    use tauri::ipc::InvokeBody;
-
-    #[test]
-    fn unwraps_raw_base64_marker_to_raw_body() {
-        let v: serde_json::Value = serde_json::json!({ "__pidroidRawBase64": "AP8B" });
-        match payload_to_invoke_body(v).unwrap() {
-            InvokeBody::Raw(bytes) => assert_eq!(bytes, vec![0, 255, 1]),
-            other => panic!("expected Raw, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn passes_plain_json_through() {
-        let v = serde_json::json!({ "path": "/x" });
-        match payload_to_invoke_body(v.clone()).unwrap() {
-            InvokeBody::Json(j) => assert_eq!(j, v),
-            other => panic!("expected Json, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn invalid_base64_is_an_error() {
-        let v = serde_json::json!({ "__pidroidRawBase64": "!!!" });
-        assert!(payload_to_invoke_body(v).is_err());
-    }
-}
+// The __pidroidRawBase64 marker's decode lives in binary_envelope.rs
+// (invoke_body_bytes) — the single unwrap point for both the service path and
+// the Android main-webview path — and is tested there.

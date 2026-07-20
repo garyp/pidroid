@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  wrapBinaryInvokeBody,
   decodeBinaryEnvelope,
   encodeBinaryEnvelope,
   invokeResultToBytes,
@@ -50,5 +51,29 @@ describe("invokeResultToBytes", () => {
   it("rejects anything else with a clear error", () => {
     expect(() => invokeResultToBytes(42)).toThrow(/binary invoke result/);
     expect(() => invokeResultToBytes({ 0: 1 })).toThrow(/binary invoke result/);
+  });
+});
+
+describe("wrapBinaryInvokeBody", () => {
+  it("passes bytes through untouched off Android (raw invoke body)", () => {
+    const bytes = new Uint8Array([0, 255, 1]);
+    expect(wrapBinaryInvokeBody(bytes, false)).toBe(bytes);
+  });
+
+  it("wraps bytes as the __pidroidRawBase64 marker on Android", () => {
+    const wrapped = wrapBinaryInvokeBody(new Uint8Array([0, 255, 128, 7]), true);
+    expect(wrapped).toEqual({ __pidroidRawBase64: "AP+ABw==" });
+  });
+
+  it("handles empty and large buffers (chunked encoding, no arg-limit overflow)", () => {
+    expect(wrapBinaryInvokeBody(new Uint8Array(0), true)).toEqual({ __pidroidRawBase64: "" });
+    const big = new Uint8Array(300_000).fill(65);
+    const wrapped = wrapBinaryInvokeBody(big, true) as { __pidroidRawBase64: string };
+    expect(atob(wrapped.__pidroidRawBase64).length).toBe(300_000);
+  });
+
+  it("defaults the platform check off Android under vitest (node env)", () => {
+    const bytes = new Uint8Array([1]);
+    expect(wrapBinaryInvokeBody(bytes)).toBe(bytes);
   });
 });

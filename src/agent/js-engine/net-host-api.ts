@@ -8,7 +8,7 @@
 // envelope.ts) — meta JSON + a raw body buffer — so no base64 appears
 // anywhere on this path (Task 5 / binary-bridge design § 5).
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { decodeBinaryEnvelope, encodeBinaryEnvelope, invokeResultToBytes } from "../../lib/binary-envelope";
+import { decodeBinaryEnvelope, encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
 import type { RequestPlatformApprovalParams } from "../../pi-rpc/types";
 import type { JsFetchResponseMeta, JsFetchResult, JsHostApi } from "./types";
 
@@ -30,7 +30,7 @@ export function createNetHostApi(opts: CreateNetHostApiOptions): Pick<JsHostApi,
     fetch: (req, body) =>
       opts.withApproval(async (): Promise<JsFetchResult> => {
         const envelope = encodeBinaryEnvelope(req, body ?? new Uint8Array(0));
-        const raw = await opts.invoke("net_fetch", envelope);
+        const raw = await opts.invoke("net_fetch", wrapBinaryInvokeBody(envelope));
         const { meta, payload } = decodeBinaryEnvelope(invokeResultToBytes(raw));
         // payload is a subarray view backed by the whole decoded envelope
         // (meta bytes included); slice() copies just the body so the
