@@ -148,13 +148,10 @@ pub fn fs_write_bytes(
     store: State<ApprovalStore>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    let raw = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err("fs_write_bytes expects a raw binary envelope body".into());
-        }
-    };
-    let (meta, content) = parse_write_bytes_envelope(raw)?;
+    // Raw on desktop; a JSON byte array on Android — see invoke_body_bytes.
+    let raw = crate::binary_envelope::invoke_body_bytes(request.body())
+        .map_err(|e| format!("fs_write_bytes: {e}"))?;
+    let (meta, content) = parse_write_bytes_envelope(&raw)?;
     enforce_approval(&store, &meta.path)?;
     let (entry, rel) = registry.match_path(&meta.path).map_err(|e| e.to_string())?;
     match &entry.driver {

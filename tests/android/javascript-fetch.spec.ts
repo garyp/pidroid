@@ -267,7 +267,11 @@ describe("javascript tool: guest fetch() (Android)", () => {
         `const r = await fetch(${JSON.stringify(`${FETCH_ORIGIN}${ASSET_PATH}`)});`,
         "const buf = await r.arrayBuffer();",
         "const bytes = new Uint8Array(buf);",
-        "return { status: r.status, len: bytes.length, head: Array.from(bytes.slice(0, 16)) };",
+        // head as a joined string, not an array: the harness reads the
+        // RENDERED tool result, and the UI clamps long pretty-printed values
+        // ("▼ show N more lines") — a 16-element array pretty-prints past the
+        // clamp and truncates the text this spec asserts on.
+        "return { status: r.status, len: bytes.length, head: Array.from(bytes.slice(0, 16)).join(',') };",
       ].join(" ");
       const rawResult = (await evaluateInTarget(
         cdpPort,
@@ -286,7 +290,11 @@ describe("javascript tool: guest fetch() (Android)", () => {
       // chain corrupted bytes somewhere, not that an expected value went
       // stale (unlike EXPECTED_ASSET_BODY above, nothing here is read from
       // disk ahead of time).
-      const nodeResp = await fetch(`${FETCH_ORIGIN}${ASSET_PATH}`);
+      // `localhost`, not FETCH_ORIGIN's `127.0.0.1`: the guest URL must be the
+      // device-side loopback that adb reverse forwards, but on the HOST Vite
+      // may be bound to ::1 only (global-setup's own waitForServer also uses
+      // localhost), so 127.0.0.1 can be ECONNREFUSED here.
+      const nodeResp = await fetch(`http://localhost:1420${ASSET_PATH}`);
       expect(nodeResp.status).toBe(200);
       const nodeBytes = new Uint8Array(await nodeResp.arrayBuffer());
 
@@ -297,7 +305,7 @@ describe("javascript tool: guest fetch() (Android)", () => {
       const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
       expect(normalized).toContain('"status":200');
       expect(normalized).toContain(`"len":${nodeBytes.length}`);
-      expect(normalized).toContain(`"head":[${Array.from(nodeBytes.slice(0, 16)).join(",")}]`);
+      expect(normalized).toContain(`"head":"${Array.from(nodeBytes.slice(0, 16)).join(",")}"`);
     },
     240_000,
   );

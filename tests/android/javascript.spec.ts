@@ -140,7 +140,9 @@ describe("javascript tool (Android)", () => {
       await invokeWrite(cdpPort, "/work/input.txt", "hello world");
 
       const code = [
-        "const input = await fs.readFile('/work/input.txt');",
+        // readFile with no encoding returns Uint8Array (binary-bridge fs API);
+        // this spec transforms text, so decode explicitly.
+        "const input = await fs.readFile('/work/input.txt', 'utf8');",
         "const upper = input.toUpperCase();",
         "await fs.writeFile('/work/output.txt', upper);",
         "console.log('transformed ' + input.length + ' bytes');",

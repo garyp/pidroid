@@ -47,13 +47,10 @@ pub async fn net_fetch(
     store: State<'_, ApprovalStore>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
-    let raw = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err("net_fetch expects a raw binary envelope body".into());
-        }
-    };
-    let (meta_json, payload) = crate::binary_envelope::decode_envelope(raw)?;
+    // Raw on desktop; a JSON byte array on Android — see invoke_body_bytes.
+    let raw = crate::binary_envelope::invoke_body_bytes(request.body())
+        .map_err(|e| format!("net_fetch: {e}"))?;
+    let (meta_json, payload) = crate::binary_envelope::decode_envelope(&raw)?;
     let req: NetFetchMeta =
         serde_json::from_str(&meta_json).map_err(|e| format!("net_fetch meta: {e}"))?;
     let body: Option<Vec<u8>> = req.has_body.then(|| payload.to_vec());

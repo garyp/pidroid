@@ -13,6 +13,35 @@ pub fn encode_envelope(meta_json: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Extract the raw bytes of a binary invoke body.
+///
+/// On desktop (and any platform where Tauri's fetch-based custom-protocol IPC
+/// works) a `Uint8Array` invoke body arrives as `InvokeBody::Raw`. On Android,
+/// Tauri's `ipc-protocol.js` cannot POST a raw body (`shouldInterceptRequest`
+/// exposes no request body), so it falls back to `window.ipc.postMessage` with
+/// `JSON.stringify`, whose replacer turns the `Uint8Array` into a JSON number
+/// array — the body then arrives as `InvokeBody::Json(Array)`. Both forms are
+/// the same logical raw body; accept both, exactly like the official
+/// tauri-plugin-fs does. Anything else is a caller error.
+pub fn invoke_body_bytes(body: &tauri::ipc::InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(values)) => values
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .filter(|&n| n <= u8::MAX as u64)
+                    .map(|n| n as u8)
+                    .ok_or_else(|| format!("binary invoke body array contains a non-byte value: {v}"))
+            })
+            .collect::<Result<Vec<u8>, String>>()
+            .map(std::borrow::Cow::Owned),
+        tauri::ipc::InvokeBody::Json(_) => {
+            Err("expected a raw binary invoke body (raw bytes or a JSON byte array)".into())
+        }
+    }
+}
+
 pub fn decode_envelope(bytes: &[u8]) -> Result<(String, &[u8]), String> {
     if bytes.len() < 4 {
         return Err(format!("binary envelope too short: {} bytes", bytes.len()));
@@ -36,6 +65,43 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<(String, &[u8]), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoke_body_raw_passes_through_borrowed() {
+        let body = tauri::ipc::InvokeBody::Raw(vec![0, 255, 1]);
+        let bytes = invoke_body_bytes(&body).unwrap();
+        assert_eq!(bytes.as_ref(), &[0, 255, 1]);
+    }
+
+    #[test]
+    fn invoke_body_json_number_array_decodes_to_bytes() {
+        // Tauri's Android IPC cannot carry raw POST bodies (ipc-protocol.js
+        // falls back to window.ipc.postMessage with JSON.stringify, whose
+        // replacer turns a Uint8Array into a number array) — so a raw invoke
+        // body arrives as InvokeBody::Json(Array). Must decode, like the
+        // official tauri fs plugin does.
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 255, 128, 7]));
+        let bytes = invoke_body_bytes(&body).unwrap();
+        assert_eq!(bytes.as_ref(), &[0, 255, 128, 7]);
+    }
+
+    #[test]
+    fn invoke_body_json_empty_array_is_empty_bytes() {
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([]));
+        assert!(invoke_body_bytes(&body).unwrap().is_empty());
+    }
+
+    #[test]
+    fn invoke_body_json_object_and_out_of_range_values_are_rejected() {
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!({"path": "/x"}));
+        assert!(invoke_body_bytes(&body).is_err());
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 256]));
+        assert!(invoke_body_bytes(&body).is_err());
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, -1]));
+        assert!(invoke_body_bytes(&body).is_err());
+        let body = tauri::ipc::InvokeBody::Json(serde_json::json!([0, 1.5]));
+        assert!(invoke_body_bytes(&body).is_err());
+    }
 
     #[test]
     fn round_trips_meta_and_payload() {
