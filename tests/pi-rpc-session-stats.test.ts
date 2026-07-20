@@ -64,6 +64,7 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
     sessionManager: {
       getLeafId: vi.fn().mockReturnValue("entry-leaf-1"),
       getSessionDir: vi.fn().mockReturnValue("/sessions"),
+      getEntries: vi.fn().mockReturnValue([]),
     },
     subscribe: vi.fn().mockReturnValue(() => {}),
     prompt: vi.fn().mockResolvedValue(undefined),

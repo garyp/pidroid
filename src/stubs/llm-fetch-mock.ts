@@ -141,6 +141,64 @@ function * anthropicThinkingStream(thinkingText: string, replyText: string): Gen
   yield sse("message_stop", { type: "message_stop" });
 }
 
+// SENTINEL-BASED CACHE/REASONING TOKEN SCRIPTING
+// ====================================
+// Prompt format: [MOCK_CACHE:<cacheReadTokens>:<inputTokens>:<reasoningTokens>:<replyText>]
+// Emits usage with cache_read_input_tokens / (a synthetic) input token count
+// and an output_tokens_details.thinking_tokens reasoning breakdown, mirroring
+// the real Anthropic SSE shape parsed by pi-ai's anthropic-messages.js (see
+// its message_start / message_delta usage handling). Used to drive
+// WireSessionStats.cacheReadTokens/inputTokens/reasoningTokens end-to-end for
+// the footer cache-hit readout (Task 8).
+function * anthropicCacheStream(
+  replyText: string,
+  cacheReadTokens: number,
+  inputTokens: number,
+  reasoningTokens: number,
+): Generator<Uint8Array> {
+  const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
+  yield sse("message_start", {
+    type: "message_start",
+    message: {
+      id: messageId,
+      type: "message",
+      role: "assistant",
+      model: "claude-haiku-4-5-mock",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: {
+        input_tokens: inputTokens,
+        output_tokens: 0,
+        cache_read_input_tokens: cacheReadTokens,
+        cache_creation_input_tokens: 0,
+      },
+    },
+  });
+  yield sse("content_block_start", {
+    type: "content_block_start",
+    index: 0,
+    content_block: { type: "text", text: "" },
+  });
+  for (const token of replyText.split(/(\s+)/).filter(Boolean)) {
+    yield sse("content_block_delta", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: token },
+    });
+  }
+  yield sse("content_block_stop", { type: "content_block_stop", index: 0 });
+  yield sse("message_delta", {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn", stop_sequence: null },
+    usage: {
+      output_tokens: replyText.length,
+      output_tokens_details: { thinking_tokens: reasoningTokens },
+    },
+  });
+  yield sse("message_stop", { type: "message_stop" });
+}
+
 function * anthropicStream(replyText: string): Generator<Uint8Array> {
   const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
   yield sse("message_start", {
@@ -292,8 +350,14 @@ export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Re
   // which naturally ends the agentic loop.
   const sentinelMatch = userText.match(/^\[MOCK_TOOL_USE:(\w+):(.+)\]$/s);
   const thinkingMatch = userText.match(/^\[MOCK_THINKING:([^:]+):(.+)\]$/s);
+  const cacheMatch = userText.match(/^\[MOCK_CACHE:(\d+):(\d+):(\d+):(.+)\]$/s);
   let chunks: Uint8Array[];
-  if (thinkingMatch) {
+  if (cacheMatch) {
+    const cacheReadTokens = Number(cacheMatch[1]);
+    const inputTokens = Number(cacheMatch[2]);
+    const reasoningTokens = Number(cacheMatch[3]);
+    chunks = [...anthropicCacheStream(cacheMatch[4]!, cacheReadTokens, inputTokens, reasoningTokens)];
+  } else if (thinkingMatch) {
     chunks = [...anthropicThinkingStream(thinkingMatch[1]!, thinkingMatch[2]!)];
   } else if (sentinelMatch && !hasToolResult(requestBody)) {
     const toolName = sentinelMatch[1]!;

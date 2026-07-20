@@ -11,6 +11,18 @@ function ctxColor(pct: number): string {
   return "var(--ctx-ok)";
 }
 
+/**
+ * Prompt cache-hit rate as a percentage of prompt tokens served from cache:
+ * cacheRead / (cacheRead + input). Returns undefined (hide) when there's no
+ * prompt-token denominator yet (e.g. before the first turn) rather than
+ * showing a misleading 0%.
+ */
+function cacheHitPct(s: { cacheReadTokens: number; inputTokens: number }): number | undefined {
+  const denominator = s.cacheReadTokens + s.inputTokens;
+  if (denominator <= 0) return undefined;
+  return Math.round((100 * s.cacheReadTokens) / denominator);
+}
+
 export function Footer({ stats, footerEntries }: FooterProps) {
   const lineStyle: React.CSSProperties = {
     fontSize: "0.78em",
@@ -24,6 +36,8 @@ export function Footer({ stats, footerEntries }: FooterProps) {
   const sortedEntries = [...footerEntries].sort((a, b) =>
     a.key.localeCompare(b.key),
   );
+
+  const cachePct = stats ? cacheHitPct(stats) : undefined;
 
   return (
     <div
@@ -60,6 +74,12 @@ export function Footer({ stats, footerEntries }: FooterProps) {
               ? `  $${stats.costUsd.toFixed(4)}`
               : ""}
             {`  ${stats.model}  [${stats.thinkingLevel}]`}
+            {cachePct !== undefined && (
+              <span data-testid="cache-hit" title="prompt cache read / reasoning tokens">
+                {`  cache ${cachePct}%`}
+                {stats.reasoningTokens != null ? `  r${stats.reasoningTokens}` : ""}
+              </span>
+            )}
           </div>
 
           {/* Line 3: extension footer entries (optional) */}

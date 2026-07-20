@@ -16,6 +16,9 @@ const baseStats: WireSessionStats = {
   cwd: "/work",
   gitBranch: "main",
   sessionName: "my-session",
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  inputTokens: 0,
 };
 
 describe("Footer", () => {
@@ -87,5 +90,36 @@ describe("Footer", () => {
     // Should still render cwd and session name
     expect(screen.getByText(/\/work/)).toBeDefined();
     expect(screen.getByText(/my-session/)).toBeDefined();
+  });
+
+  it("shows the cache-hit percentage and reasoning tokens when prompt tokens are present", () => {
+    // cacheRead 80, input 20 → 80 / (80 + 20) = 80%
+    const stats = { ...baseStats, cacheReadTokens: 80, inputTokens: 20, reasoningTokens: 5 };
+    const { container } = render(<Footer stats={stats} footerEntries={[]} />);
+    const el = container.querySelector("[data-testid='cache-hit']");
+    expect(el?.textContent).toContain("cache 80%");
+    expect(el?.textContent).toContain("r5");
+  });
+
+  it("omits the reasoning suffix when reasoningTokens is undefined", () => {
+    const stats = { ...baseStats, cacheReadTokens: 80, inputTokens: 20, reasoningTokens: undefined };
+    const { container } = render(<Footer stats={stats} footerEntries={[]} />);
+    const el = container.querySelector("[data-testid='cache-hit']");
+    expect(el?.textContent).toContain("cache 80%");
+    expect(el?.textContent).not.toContain("r");
+  });
+
+  it("hides the cache-hit readout when there are no prompt tokens yet (divide-by-zero guard)", () => {
+    const stats = { ...baseStats, cacheReadTokens: 0, inputTokens: 0 };
+    const { container } = render(<Footer stats={stats} footerEntries={[]} />);
+    expect(container.querySelector("[data-testid='cache-hit']")).toBeNull();
+  });
+
+  it("rounds the cache-hit percentage", () => {
+    // cacheRead 1, input 2 → 1/3 = 33.33...% → rounds to 33%
+    const stats = { ...baseStats, cacheReadTokens: 1, inputTokens: 2 };
+    const { container } = render(<Footer stats={stats} footerEntries={[]} />);
+    const el = container.querySelector("[data-testid='cache-hit']");
+    expect(el?.textContent).toContain("cache 33%");
   });
 });

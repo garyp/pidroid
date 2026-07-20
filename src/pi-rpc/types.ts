@@ -538,6 +538,18 @@ export interface WireSessionStats {
   cwd: string;
   gitBranch?: string;
   sessionName?: string;
+  /** Prompt tokens billed at the cache-read (discounted) rate. */
+  cacheReadTokens: number;
+  /** Prompt tokens billed at the cache-write rate. */
+  cacheWriteTokens: number;
+  /** Prompt tokens billed at full (uncached) input rate. */
+  inputTokens: number;
+  /**
+   * Reasoning/thinking tokens, summed across assistant turns. Undefined when
+   * no assistant message in the session reports a reasoning breakdown
+   * (upstream's Usage.reasoning is itself optional per-provider).
+   */
+  reasoningTokens?: number;
 }
 
 /**

@@ -8,6 +8,7 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
@@ -51,6 +52,38 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /**
+ * Sum reasoning/thinking tokens (Usage.reasoning) across every assistant
+ * message in the session.
+ *
+ * Upstream's own AgentSession.getSessionStats() (pi-coding-agent 0.80.10)
+ * does not track reasoning tokens at all — its `tokens` accumulator only
+ * sums input/output/cacheRead/cacheWrite (see agent-session.js). Reasoning
+ * tokens only exist per-turn on AssistantMessage.usage.reasoning (pi-ai's
+ * Usage type). This walks session entries the same way upstream's own
+ * accumulation does (all entries, not just the active branch) to produce a
+ * real total instead of a hardcoded placeholder.
+ *
+ * Returns undefined when no assistant message reports a reasoning
+ * breakdown, mirroring Usage.reasoning's own "left undefined by providers
+ * that don't expose it" contract.
+ */
+function sumReasoningTokens(entries: SessionEntry[]): number | undefined {
+  let total = 0;
+  let sawReasoning = false;
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message.role !== "assistant") continue;
+    const reasoning = message.usage?.reasoning;
+    if (reasoning != null) {
+      sawReasoning = true;
+      total += reasoning;
+    }
+  }
+  return sawReasoning ? total : undefined;
+}
+
+/**
  * Map an upstream AgentSession's raw stats to the PiDroid wire shape.
  *
  * This is the sole producer of WireSessionStats (Pattern #3 in the type
@@ -58,7 +91,7 @@ function base64ToBytes(b64: string): Uint8Array {
  * handler should ever return raw upstream stats typed as WireSessionStats.
  */
 export function toWireSessionStats(
-  session: Pick<AgentSession, "getSessionStats" | "model" | "thinkingLevel" | "sessionName">,
+  session: Pick<AgentSession, "getSessionStats" | "model" | "thinkingLevel" | "sessionName" | "sessionManager">,
   cwd: string,
 ): WireSessionStats {
   const raw = session.getSessionStats();
@@ -88,6 +121,10 @@ export function toWireSessionStats(
     // PiDroid uses a virtual FS — no git integration
     gitBranch: undefined,
     sessionName: session.sessionName,
+    cacheReadTokens: raw.tokens.cacheRead ?? 0,
+    cacheWriteTokens: raw.tokens.cacheWrite ?? 0,
+    inputTokens: raw.tokens.input ?? 0,
+    reasoningTokens: sumReasoningTokens(session.sessionManager.getEntries()),
   };
 }
 
