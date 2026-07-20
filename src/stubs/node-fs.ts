@@ -143,10 +143,18 @@ export function readFileSync(path: string, options?: ReadFileOptions): Buffer | 
 }
 
 export function writeFileSync(
-  path: string,
+  path: string | number,
   data: string | Uint8Array,
   _options?: WriteFileOptions,
 ): void {
+  // fd overload (Node's fs.writeFileSync(fd, data)): pi-coding-agent's
+  // SessionManager._rewriteFile()/_persist() open the session file with
+  // "w"/"wx" and loop writeFileSync(fd, line) to atomically rewrite it.
+  // Route through the same fd table readSync/closeSync use.
+  if (typeof path === "number") {
+    getOpfsDriver().writeSync(path, data);
+    return;
+  }
   const { driver, rel } = dispatch(path);
   driver.writeFileSyncRaw(rel, data);
 }

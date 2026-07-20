@@ -239,11 +239,30 @@ export class OpfsDriver implements JsFsDriverSync {
     return this.fullPath(rel);
   }
 
-  /** Allocate an fd referencing `rel`; pair with `readSync` / `closeSync`. */
-  openSync(rel: string, _flags: string | number, _mode?: number): number {
+  /**
+   * Allocate an fd referencing `rel`; pair with `readSync` / `writeSync` /
+   * `closeSync`.
+   *
+   * Write-mode flags ("w"/"wx", matching Node's fs open-flag strings) truncate
+   * the file immediately, mirroring Node's O_TRUNC semantics — pi-coding-agent's
+   * SessionManager._rewriteFile()/_persist() open with "w"/"wx" and then loop
+   * `writeFileSync(fd, line)` to atomically rewrite the whole file, relying on
+   * the initial open to have cleared any prior (longer) content. Truncation is
+   * best-effort: if the handle isn't primed yet, the subsequent writeSync call
+   * throws the same "not primed" error readSync does — callers are expected to
+   * primeSyncHandle() before using this fd, same contract as reads.
+   */
+  openSync(rel: string, flags: string | number, _mode?: number): number {
     const parts = this.pathParts(rel);
     const fd = fdCounter.next++;
     fdTable.set(fd, { parts, pos: 0 });
+    if (typeof flags === "string" && flags.includes("w")) {
+      const handle = getCachedSyncHandle(parts);
+      if (handle) {
+        handle.truncate(0);
+        handle.flush();
+      }
+    }
     return fd;
   }
 
@@ -272,6 +291,31 @@ export class OpfsDriver implements JsFsDriverSync {
     (buffer as Uint8Array).set(tmp.subarray(0, bytesRead), offset);
     if (position === null) entry.pos = readAt + bytesRead;
     return bytesRead;
+  }
+
+  /**
+   * Write `data` to the fd's current position and advance it, mirroring
+   * Node's `fs.writeFileSync(fd, data)` / `fs.writeSync(fd, data)` overload.
+   * Required by pi-coding-agent 0.80.10's SessionManager._rewriteFile()/
+   * _persist(), which open a session file with "w"/"wx" and loop
+   * `writeFileSync(fd, line)` per entry to atomically rewrite the file —
+   * upstream 0.75.4 did not exercise this fd-based write path.
+   */
+  writeSync(fd: number, data: Uint8Array | string): number {
+    const entry = fdTable.get(fd);
+    if (!entry) throw new Error(`writeSync: invalid fd ${fd}`);
+    const handle = getCachedSyncHandle(entry.parts);
+    if (!handle) {
+      throw new Error(
+        `writeSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`,
+      );
+    }
+    const buf = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const written = handle.write(buf, { at: entry.pos });
+    entry.pos += written;
+    handle.flush();
+    shadowSetFile(entry.parts, entry.pos);
+    return written;
   }
 
   /** Release the fd allocated by openSync. */
