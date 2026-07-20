@@ -296,6 +296,28 @@ export function App() {
             window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
             // getMessages — retrieve messages from the current session via Pi RPC.
             window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+            // fireCompactionEnd — simulate a compaction_end wire event (Task 9). A real
+            // manual compaction needs a conversation exceeding the ~20k-token
+            // keepRecentTokens default (pi-coding-agent's DEFAULT_COMPACTION_SETTINGS),
+            // which is impractical to build via the mock-LLM path in a Playwright test.
+            // This drives the same client dispatch path as the other synthetic-event
+            // seams (fireExtensionError, fireCredentialPersistFailed) so the real
+            // ChatView event handler + CompactionSummaryCard render for real.
+            window.__pidroidTest.fireCompactionEnd = (fields) => {
+              rpcClient._dispatchEventForTesting({
+                type: "compaction_end",
+                reason: fields.reason,
+                aborted: false,
+                willRetry: fields.willRetry ?? false,
+                estimatedTokensAfter: fields.estimatedTokensAfter,
+                result: {
+                  summary: fields.summary ?? "Older messages compacted.",
+                  firstKeptEntryId: "test-entry",
+                  tokensBefore: fields.tokensBefore,
+                  estimatedTokensAfter: fields.estimatedTokensAfter,
+                },
+              });
+            };
             window.__pidroidTest.triggerRenderCrash = () => {
               registerMessageRenderer("test-crash-renderer", () => {
                 throw new Error("[test-seam] intentional render crash for error boundary test");
@@ -442,6 +464,24 @@ export function App() {
         window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
         // getMessages — retrieve messages from the current session via Pi RPC.
         window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+        // fireCompactionEnd — simulate a compaction_end wire event (Task 9). See the
+        // matching comment in the service-mode branch above for why a real manual
+        // compaction isn't practical to drive from a Playwright test.
+        window.__pidroidTest.fireCompactionEnd = (fields) => {
+          rpcClient._dispatchEventForTesting({
+            type: "compaction_end",
+            reason: fields.reason,
+            aborted: false,
+            willRetry: fields.willRetry ?? false,
+            estimatedTokensAfter: fields.estimatedTokensAfter,
+            result: {
+              summary: fields.summary ?? "Older messages compacted.",
+              firstKeptEntryId: "test-entry",
+              tokensBefore: fields.tokensBefore,
+              estimatedTokensAfter: fields.estimatedTokensAfter,
+            },
+          });
+        };
         window.__pidroidTest.triggerRenderCrash = () => {
           registerMessageRenderer("test-crash-renderer", () => {
             throw new Error("[test-seam] intentional render crash for error boundary test");

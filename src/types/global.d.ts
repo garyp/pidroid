@@ -234,6 +234,26 @@ declare global {
        */
       getMessages: () => Promise<unknown[]>;
       /**
+       * Simulate a `compaction_end` Pi RPC event via the client's
+       * `_dispatchEventForTesting` path (same mechanism as
+       * fireExtensionError/fireCredentialPersistFailed). Used by
+       * compaction-notice.spec.ts: driving a *real* manual compaction needs a
+       * conversation exceeding pi-coding-agent's ~20k-token
+       * DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, which is impractical to
+       * build via the mock-LLM path in a Playwright test, so this exercises
+       * the real ChatView event handler + CompactionSummaryCard render
+       * without needing a real compaction to occur.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireCompactionEnd: (fields: {
+        reason: "manual" | "threshold" | "overflow";
+        tokensBefore: number;
+        estimatedTokensAfter?: number;
+        willRetry?: boolean;
+        summary?: string;
+      }) => void;
+      /**
        * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
        * string. Used by E2E tests to verify mount registry reads (e.g. bundled
        * /assets/pi-coding-agent resources). Available as soon as the page loads.

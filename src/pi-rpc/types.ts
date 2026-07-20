@@ -274,7 +274,10 @@ export type PiRpcEvent =
   | { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
   // Mirrors AgentSessionEvent "compaction_start" (reason: "manual"|"threshold"|"overflow")
   | { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
-  // Mirrors AgentSessionEvent "compaction_end"
+  // Mirrors AgentSessionEvent "compaction_end". estimatedTokensAfter is
+  // hoisted to the top level (mirroring reason/willRetry) as a convenience —
+  // it also lives on result.estimatedTokensAfter (CompactionResultWire, from
+  // pi-coding-agent 0.79.8+) since result is the raw upstream CompactionResult.
   | {
       type: "compaction_end";
       reason: "manual" | "threshold" | "overflow";
@@ -282,6 +285,7 @@ export type PiRpcEvent =
       willRetry: boolean;
       errorMessage?: string;
       result?: CompactionResultWire;
+      estimatedTokensAfter?: number;
     }
   // RPC-layer addition: extension error forwarded from the agent worker
   | { type: "extension_error"; source: string; message: string }

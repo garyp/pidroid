@@ -876,6 +876,9 @@ function handleEvent(
       // different UX roles: banner = "in progress", card = "what was compacted".
       // compaction_end carries result?.summary and result?.tokensBefore when
       // the pi-coding-agent provides them; fall back to safe defaults otherwise.
+      // estimatedTokensAfter/reason/willRetry surface the post-compaction
+      // context estimate and the cause (manual /compact vs threshold
+      // auto-compaction vs overflow-retry) — see task-9-brief.md.
       setMessages((prev) => [
         ...prev,
         {
@@ -883,6 +886,9 @@ function handleEvent(
           kind: "compaction_summary" as const,
           summary: event.result?.summary ?? "Older messages compacted.",
           tokensBefore: event.result?.tokensBefore ?? 0,
+          estimatedTokensAfter: event.estimatedTokensAfter,
+          reason: event.reason,
+          willRetry: event.willRetry,
         },
       ]);
       return;

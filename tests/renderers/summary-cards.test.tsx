@@ -12,6 +12,61 @@ describe("CompactionSummaryCard", () => {
     expect(screen.getByText(/Context compacted/)).toBeDefined();
     expect(screen.getByText(/5000/)).toBeDefined();
   });
+
+  it("shows the context: X → Y estimate when estimatedTokensAfter is present", () => {
+    render(
+      <CompactionSummaryCard
+        summary="Context compacted."
+        tokensBefore={5000}
+        estimatedTokensAfter={1200}
+        reason="threshold"
+      />,
+    );
+    expect(screen.getByText(/context: 5000 → 1200/)).toBeDefined();
+  });
+
+  it("labels a manual /compact as (manual)", () => {
+    render(
+      <CompactionSummaryCard summary="Context compacted." tokensBefore={5000} reason="manual" />,
+    );
+    expect(screen.getByText(/\(manual\)/)).toBeDefined();
+  });
+
+  it("labels a threshold auto-compaction as (auto)", () => {
+    render(
+      <CompactionSummaryCard summary="Context compacted." tokensBefore={5000} reason="threshold" />,
+    );
+    expect(screen.getByText(/\(auto\)/)).toBeDefined();
+  });
+
+  it("labels an overflow compaction that will retry as (overflow, retrying)", () => {
+    render(
+      <CompactionSummaryCard
+        summary="Context compacted."
+        tokensBefore={5000}
+        reason="overflow"
+        willRetry={true}
+      />,
+    );
+    expect(screen.getByText(/\(overflow, retrying\)/)).toBeDefined();
+  });
+
+  it("labels an overflow compaction with no retry as (overflow)", () => {
+    render(
+      <CompactionSummaryCard
+        summary="Context compacted."
+        tokensBefore={5000}
+        reason="overflow"
+        willRetry={false}
+      />,
+    );
+    expect(screen.getByText(/\(overflow\)/)).toBeDefined();
+  });
+
+  it("omits the reason label when reason is not provided", () => {
+    render(<CompactionSummaryCard summary="Context compacted." tokensBefore={5000} />);
+    expect(screen.queryByText(/\(manual\)|\(auto\)|\(overflow/)).toBeNull();
+  });
 });
 
 describe("BranchSummaryCard", () => {

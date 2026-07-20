@@ -290,6 +290,52 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(end.result?.summary).toBe("done");
   });
 
+  it("propagates estimatedTokensAfter, reason, and willRetry on compaction_end (Task 9)", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    let sessionSubscriber: ((event: unknown) => void) | undefined;
+    session.subscribe = vi.fn((cb) => {
+      sessionSubscriber = cb;
+      return () => {};
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    // Fixture shaped exactly like the real upstream AgentSessionEvent
+    // (agent-session.d.ts "compaction_end" + CompactionResult from
+    // core/compaction/compaction.d.ts): reason/willRetry are top-level on
+    // the event, estimatedTokensAfter lives on the nested CompactionResult.
+    sessionSubscriber!({ type: "compaction_start", reason: "overflow" });
+    sessionSubscriber!({
+      type: "compaction_end",
+      reason: "overflow",
+      aborted: false,
+      willRetry: true,
+      result: {
+        summary: "Summarized the earlier turns.",
+        firstKeptEntryId: "entry-42",
+        tokensBefore: 5000,
+        estimatedTokensAfter: 1200,
+      },
+    });
+
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const start = events.find((e) => e.type === "compaction_start") as any;
+    expect(start.reason).toBe("overflow");
+
+    const end = events.find((e) => e.type === "compaction_end") as any;
+    expect(end).toBeDefined();
+    expect(end.reason).toBe("overflow");
+    expect(end.willRetry).toBe(true);
+    expect(end.estimatedTokensAfter).toBe(1200);
+    expect(end.result?.estimatedTokensAfter).toBe(1200);
+  });
+
   it("forwards extension_error events when the runner emits them", async () => {
     const { port1, port2 } = createInMemoryChannel();
 

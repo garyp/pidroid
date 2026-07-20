@@ -20,7 +20,15 @@ export type ChatEntry =
   | { id: string; kind: "thinking"; text: string; complete: boolean; level: number; collapsed: boolean }
   | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string; stdout?: string; stderr?: string; returnValue?: string; streaming?: boolean }
   | { id: string; kind: "diff"; before: string; after: string; path?: string }
-  | { id: string; kind: "compaction_summary"; summary: string; tokensBefore: number }
+  | {
+      id: string;
+      kind: "compaction_summary";
+      summary: string;
+      tokensBefore: number;
+      estimatedTokensAfter?: number;
+      reason?: "manual" | "threshold" | "overflow";
+      willRetry?: boolean;
+    }
   | { id: string; kind: "branch_summary"; branchName: string; summary: string }
   | { id: string; kind: "skill_invocation"; skillName: string; argsText?: string }
   | { id: string; kind: "custom"; type: string; data: unknown }
@@ -115,7 +123,15 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
     case "diff":
       return <DiffBlock before={entry.before} after={entry.after} path={entry.path} />;
     case "compaction_summary":
-      return <CompactionSummaryCard summary={entry.summary} tokensBefore={entry.tokensBefore} />;
+      return (
+        <CompactionSummaryCard
+          summary={entry.summary}
+          tokensBefore={entry.tokensBefore}
+          estimatedTokensAfter={entry.estimatedTokensAfter}
+          reason={entry.reason}
+          willRetry={entry.willRetry}
+        />
+      );
     case "branch_summary":
       return <BranchSummaryCard branchName={entry.branchName} summary={entry.summary} />;
     case "skill_invocation":

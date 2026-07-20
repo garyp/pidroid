@@ -539,6 +539,9 @@ export function createPiRpcServer(
           willRetry: event.willRetry,
           errorMessage: event.errorMessage,
           result: event.result as any,
+          // Hoisted from result.estimatedTokensAfter (pi-coding-agent 0.79.8+)
+          // so the UI doesn't have to reach through an optional result.
+          estimatedTokensAfter: event.result?.estimatedTokensAfter,
         });
         break;
 
