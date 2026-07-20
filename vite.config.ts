@@ -192,6 +192,55 @@ const e2eLlmFetchSwap: Plugin = {
   },
 };
 
+// PIDROID_TEST_FIXTURES=1 — serves synthetic HTTP fixture endpoints from the
+// dev server ONLY (`apply: "serve"`, so `vite build`/the shipped app never
+// registers this plugin — it cannot bloat the production bundle or APK
+// assets). Used by tests/android/javascript-fetch.spec.ts's on-device
+// streaming/abort/redirect coverage, which needs a REAL loopback HTTP
+// endpoint (the guest's fetch() drives the genuine Rust reqwest client via
+// net_fetch_open/read/abort — there is no Tauri-IPC mock on Android). Off by
+// default; only tests/android/global-setup.ts's spawn sets it. Playwright's
+// E2E suite doesn't need this — its tauri-mock.ts intercepts net_fetch_open/
+// read/abort entirely in-memory, so it synthesizes streaming/abort scenarios
+// itself rather than touching a real HTTP endpoint.
+const PIDROID_TEST_FIXTURES = process.env.PIDROID_TEST_FIXTURES === "1";
+
+// Deterministic ~1 MB body: comfortably forces multiple net_fetch_read
+// round-trips (src-tauri/src/net_fetch.rs's STREAM_READ_COALESCE_BYTES =
+// 256 KB per read) while staying under the 1 MB per-stream read-ahead cap
+// (STREAM_READAHEAD_CAP_BYTES), so the producer never backpressures during
+// the test. A multiplicative-hash byte pattern (not literal zeros/a repeating
+// small period) so a byte-reordering or truncation bug in the streaming path
+// can't hide behind an all-same-value body.
+const TEST_FIXTURE_LARGE_ASSET_SIZE = 1_000_000;
+function makeTestFixtureLargeAsset(): Buffer {
+  const buf = Buffer.alloc(TEST_FIXTURE_LARGE_ASSET_SIZE);
+  for (let i = 0; i < buf.length; i++) buf[i] = (i * 2654435761) & 0xff;
+  return buf;
+}
+
+const testFixtureServer: Plugin = {
+  name: "pidroid-test-fixture-server",
+  apply: "serve",
+  configureServer(server) {
+    if (!PIDROID_TEST_FIXTURES) return;
+    // Generated once per dev-server lifetime, not per request.
+    const largeAsset = makeTestFixtureLargeAsset();
+    server.middlewares.use("/test-fixtures/large-asset", (_req, res) => {
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Length", String(largeAsset.length));
+      res.end(largeAsset);
+    });
+    // Same-origin redirect target, for the redirect follow/manual coverage
+    // WPT couldn't reach (no live cross-origin server in that harness).
+    server.middlewares.use("/test-fixtures/redirect", (_req, res) => {
+      res.statusCode = 302;
+      res.setHeader("Location", "/vite.svg");
+      res.end();
+    });
+  },
+};
+
 // Map of plain alias entries. Vite's alias plugin matches these against the
 // import specifier (before resolution), so they only fire for string imports
 // like `import x from "node:fs"`. Relative imports like `./llm-fetch` are
@@ -265,6 +314,7 @@ export default defineConfig({
     react(),
     quickjsGuest,
     e2eLlmFetchSwap,
+    testFixtureServer,
     copyAgentOnlyToAndroidAssets,
     warnMissingOAuthEnvVars,
   ],

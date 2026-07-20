@@ -74,6 +74,25 @@ const ASSET_PATH = "/vite.svg";
 // with what the dev server returns.
 const EXPECTED_ASSET_BODY = readFileSync(resolve(__dirname, "../../public/vite.svg"), "utf-8");
 
+// vite.config.ts's dev-server-only /test-fixtures/* endpoints (registered
+// only when PIDROID_TEST_FIXTURES=1 — global-setup.ts sets it for this whole
+// suite): a deterministic ~1MB body that forces multiple net_fetch_read
+// round-trips through the REAL Rust streaming path (STREAM_READ_COALESCE_BYTES
+// = 256KB per call), and a same-origin redirect. Unlike /vite.svg, this body
+// isn't read from a public/ file — it's synthesized by the dev server itself
+// — so tests below cross-check it via a live Node-side fetch of the same URL
+// (localhost, not 127.0.0.1 — see the arrayBuffer spec's comment on this
+// below) rather than hardcoding an expected value.
+const LARGE_ASSET_PATH = "/test-fixtures/large-asset";
+const REDIRECT_PATH = "/test-fixtures/redirect";
+
+/** Simple deterministic rolling checksum — cheap to compute on both sides of the bridge without transferring the whole ~1MB body through the rendered DOM. */
+function checksumBytes(bytes: Uint8Array): number {
+  let checksum = 0;
+  for (let i = 0; i < bytes.length; i++) checksum = (checksum * 31 + bytes[i]!) >>> 0;
+  return checksum;
+}
+
 // Mirrors javascript.spec.ts's bootApp() — see that file for the detailed
 // rationale of each step (SYSTEM_ALERT_WINDOW denial forces the in-process
 // worker path; the boot-marker wait; the post-boot CDP re-forward; the fake
@@ -144,6 +163,100 @@ function makeFetchGuestCode(url: string, expectedBody: string): string {
     `const r = await fetch(${JSON.stringify(url)});`,
     "const body = await r.text();",
     "return { status: r.status, ok: r.ok, bodyMatches: body === EXPECTED, bodyLength: body.length };",
+  ].join(" ");
+}
+
+/**
+ * Guest program that reads a response body INCREMENTALLY via
+ * `res.body.getReader()` (streams.ts's pull-based GuestReadableStream, not the
+ * buffered `.text()`/`.arrayBuffer()` accessors) and reassembles it exactly.
+ * Returns a checksum + length + head/tail bytes rather than the full body —
+ * for a ~1MB asset the full byte array would both be enormous to serialize
+ * and get clamped by the tool-output UI's "show N more lines" truncation (see
+ * the arrayBuffer spec's own comment on this above).
+ */
+function makeStreamedReadGuestCode(url: string): string {
+  return [
+    `const r = await fetch(${JSON.stringify(url)});`,
+    "const reader = r.body.getReader();",
+    "const chunks = [];",
+    "let readCount = 0;",
+    "for (;;) {",
+    "  const { value, done } = await reader.read();",
+    "  if (done) break;",
+    "  readCount++;",
+    "  chunks.push(value);",
+    "}",
+    "let total = 0; for (const c of chunks) total += c.length;",
+    "const bytes = new Uint8Array(total);",
+    "let off = 0; for (const c of chunks) { bytes.set(c, off); off += c.length; }",
+    "let checksum = 0; for (let i = 0; i < bytes.length; i++) { checksum = (checksum * 31 + bytes[i]) >>> 0; }",
+    "return {",
+    "  status: r.status,",
+    "  readCount,",
+    "  length: bytes.length,",
+    "  checksum,",
+    "  head: Array.from(bytes.slice(0, 8)).join(','),",
+    "  tail: Array.from(bytes.slice(-8)).join(','),",
+    "};",
+  ].join(" ");
+}
+
+/**
+ * Guest program that opens a stream, reads exactly one (necessarily partial —
+ * asserted by the caller comparing firstChunkLength against the full asset
+ * size) chunk, then aborts mid-stream via AbortController — exercising the
+ * exact "abort while more data remains" path streams.ts's fetchStream()
+ * wires (the abort listener calls hostCall("fetchAbort") then errors the
+ * guest stream, rejecting the NEXT read with the signal's AbortError). A
+ * fresh fetch to freshUrl afterward proves the abort didn't leave the real
+ * Rust StreamRegistry (or the underlying connection) in a stuck state.
+ */
+function makeAbortMidStreamGuestCode(url: string, freshUrl: string, expectedFreshBody: string): string {
+  return [
+    `const EXPECTED_FRESH = ${JSON.stringify(expectedFreshBody)};`,
+    "const controller = new AbortController();",
+    `const r = await fetch(${JSON.stringify(url)}, { signal: controller.signal });`,
+    "const reader = r.body.getReader();",
+    "const first = await reader.read();",
+    "controller.abort();",
+    "let errName;",
+    "try { await reader.read(); errName = 'did not throw'; } catch (e) { errName = e.name; }",
+    `const r2 = await fetch(${JSON.stringify(freshUrl)});`,
+    "const body2 = await r2.text();",
+    "return {",
+    "  firstChunkLength: first.value ? first.value.length : -1,",
+    "  firstDone: first.done,",
+    "  errName,",
+    "  status2: r2.status,",
+    "  body2Matches: body2 === EXPECTED_FRESH,",
+    "};",
+  ].join(" ");
+}
+
+/**
+ * Guest program exercising both redirect modes against the SAME origin (one
+ * approval covers both fetches): "follow" reaches the target 200 response;
+ * "manual" yields the WHATWG opaque-redirect filtered response (status 0,
+ * type "opaqueredirect") without following. Mirrors the Rust-level unit tests
+ * in src-tauri/src/net_fetch.rs (redirect_manual_yields_opaque_without_following
+ * / follow_302_rewrites_post_to_get_and_drops_body) but through the real
+ * on-device guest -> engine-worker -> agent-worker -> proxy -> Rust path WPT
+ * couldn't reach (no live cross-origin server in that harness).
+ */
+function makeRedirectGuestCode(redirectUrl: string): string {
+  return [
+    `const rf = await fetch(${JSON.stringify(redirectUrl)}, { redirect: 'follow' });`,
+    "const bodyf = await rf.text();",
+    `const rm = await fetch(${JSON.stringify(redirectUrl)}, { redirect: 'manual' });`,
+    "return {",
+    "  followStatus: rf.status,",
+    "  followRedirected: rf.redirected,",
+    "  followUrlEndsWithViteSvg: rf.url.endsWith('/vite.svg'),",
+    "  followBodyLength: bodyf.length,",
+    "  manualStatus: rm.status,",
+    "  manualType: rm.type,",
+    "};",
   ].join(" ");
 }
 
@@ -306,6 +419,152 @@ describe("javascript tool: guest fetch() (Android)", () => {
       expect(normalized).toContain('"status":200');
       expect(normalized).toContain(`"len":${nodeBytes.length}`);
       expect(normalized).toContain(`"head":"${Array.from(nodeBytes.slice(0, 16)).join(",")}"`);
+    },
+    240_000,
+  );
+
+  // ── Phase 2C streaming / abort (Task 8, mandatory on-device gate) ─────────
+  // The specs below hit the REAL net_fetch_open/net_fetch_read/net_fetch_abort
+  // Rust commands (src-tauri/src/net_fetch.rs) through the full
+  // guest -> engine-worker -> agent-worker -> worker-tauri-proxy -> Rust path —
+  // no Tauri IPC is mocked on Android, unlike tests/e2e/javascript-fetch-
+  // journey.spec.ts's tauri-mock.
+
+  it(
+    "streams a ~1MB asset incrementally via getReader(), reassembling byte-exact against a live Node fetch across multiple net_fetch_read round-trips",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = makeStreamedReadGuestCode(`${FETCH_ORIGIN}${LARGE_ASSET_PATH}`);
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolFetchScript(code, { netDecision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript-fetch.spec] streamed-read result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+
+      // The large-asset body is synthesized by the dev server itself (not
+      // read from a public/ file — see LARGE_ASSET_PATH's comment above), so
+      // cross-check against a live Node-side fetch of the SAME URL rather
+      // than hardcoding an expected checksum. `localhost`, not
+      // FETCH_ORIGIN's `127.0.0.1` — same host-binding reasoning as the
+      // arrayBuffer spec above.
+      const nodeResp = await fetch(`http://localhost:1420${LARGE_ASSET_PATH}`);
+      expect(nodeResp.status).toBe(200);
+      const nodeBytes = new Uint8Array(await nodeResp.arrayBuffer());
+      const expectedChecksum = checksumBytes(nodeBytes);
+
+      const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
+      expect(normalized).toContain('"status":200');
+      expect(normalized).toContain(`"length":${nodeBytes.length}`);
+      expect(normalized).toContain(`"checksum":${expectedChecksum}`);
+      expect(normalized).toContain(`"head":"${Array.from(nodeBytes.slice(0, 8)).join(",")}"`);
+      expect(normalized).toContain(`"tail":"${Array.from(nodeBytes.slice(-8)).join(",")}"`);
+
+      // The core streaming property under test: this genuinely round-tripped
+      // net_fetch_read more than once (256KB-coalesced reads over a ~1MB
+      // body), not one buffered slice — proving the guest's
+      // res.body.getReader() pull loop, not a one-shot buffered fetch, drove
+      // this reassembly.
+      const readCountMatch = /"readCount":\s*(\d+)/.exec(result.returnValue ?? "");
+      expect(readCountMatch).not.toBeNull();
+      expect(Number(readCountMatch![1])).toBeGreaterThan(1);
+    },
+    240_000,
+  );
+
+  it(
+    "aborts mid-stream: the pending read rejects with AbortError, and a fresh fetch to the same origin still succeeds",
+    async () => {
+      const cdpPort = await bootApp();
+
+      // Abort after exactly one read of the ~1MB asset — the caller (this
+      // test) verifies firstChunkLength is strictly less than the full asset
+      // size below, proving the abort genuinely happened with data still
+      // remaining (not coincidentally at EOF). The "fresh fetch" leg reuses
+      // the small /vite.svg asset on the SAME origin so a stuck stream
+      // registry entry or connection from the aborted stream would surface
+      // as a hang or a wrong body here.
+      const code = makeAbortMidStreamGuestCode(
+        `${FETCH_ORIGIN}${LARGE_ASSET_PATH}`,
+        `${FETCH_ORIGIN}${ASSET_PATH}`,
+        EXPECTED_ASSET_BODY,
+      );
+      // "Always for this session", NOT "Allow once": this guest program makes
+      // TWO separate net_fetch_open calls to the SAME origin (the aborted
+      // large-asset fetch, then the fresh /vite.svg fetch). A "once" grant is
+      // consumed by the FIRST check() (approval_policy.rs's granted_once —
+      // "consumed on first match") and would be gone by the second fetch,
+      // surfacing a SECOND, unhandled approval sheet that this harness's
+      // single decideSheet() call never dismisses — hanging the test instead
+      // of failing it cleanly. Same reasoning as the existing "grants the
+      // net_fetch approval for the session" spec above.
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolFetchScript(code, { netDecision: "Always for this session" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript-fetch.spec] abort-mid-stream result:", JSON.stringify(result));
+
+      // If net_fetch_abort had NOT promptly unblocked/torn down the aborted
+      // stream on the Rust side (the Task-4 250ms-drain concern —
+      // quickjs-engine.ts's exec() gives any still-in-flight host call only
+      // a ~250ms grace period before ctx.dispose() regardless), this whole
+      // tool call would hang until the 90s poll deadline in
+      // makeSendJsToolFetchScript instead of completing — so reaching this
+      // assertion at all is itself part of what's being verified.
+      expect(result.status).toBe("ok");
+
+      const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
+      expect(normalized).toContain('"firstDone":false');
+      expect(normalized).toContain('"errName":"AbortError"');
+      expect(normalized).toContain('"status2":200');
+      expect(normalized).toContain('"body2Matches":true');
+
+      const firstChunkLengthMatch = /"firstChunkLength":\s*(\d+)/.exec(result.returnValue ?? "");
+      expect(firstChunkLengthMatch).not.toBeNull();
+      const firstChunkLength = Number(firstChunkLengthMatch![1]);
+      expect(firstChunkLength).toBeGreaterThan(0);
+      // Strictly less than the full ~1MB asset — proves this was a genuinely
+      // partial read (mid-stream), not the whole body arriving in one slice.
+      expect(firstChunkLength).toBeLessThan(1_000_000);
+    },
+    240_000,
+  );
+
+  it(
+    "redirect follow reaches the target; redirect manual yields an opaque-redirect response, without heavy fixture infra",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = makeRedirectGuestCode(`${FETCH_ORIGIN}${REDIRECT_PATH}`);
+      // "Always for this session", NOT "Allow once": a same-origin redirect
+      // hop is a SECOND store.check() within the SAME fetch_with_approval
+      // loop (net_fetch.rs), and this guest program also issues a SEPARATE
+      // second fetch() (redirect: "manual") to the same origin afterward. A
+      // "once" grant is consumed by the very first check() and would be gone
+      // by the second — same hang risk as the abort-mid-stream spec above.
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolFetchScript(code, { netDecision: "Always for this session" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript-fetch.spec] redirect result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+
+      const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
+      expect(normalized).toContain('"followStatus":200');
+      expect(normalized).toContain('"followRedirected":true');
+      expect(normalized).toContain('"followUrlEndsWithViteSvg":true');
+      expect(normalized).toContain(`"followBodyLength":${EXPECTED_ASSET_BODY.length}`);
+      expect(normalized).toContain('"manualStatus":0');
+      expect(normalized).toContain('"manualType":"opaqueredirect"');
     },
     240_000,
   );
