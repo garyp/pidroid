@@ -4,7 +4,9 @@
 // buffered accessors (arrayBuffer/text/json) drain it to completion. Unit-tested
 // in Node (tests/fetch-guest-messages.test.ts, tests/js-engine-streams.test.ts)
 // and bundled for QuickJS via ?guest.
+import { Blob } from "./blob";
 import { utf8Decode, utf8Encode } from "./codecs";
+import { FormData, formDataContentType, formDataToBytes } from "./formdata";
 import { Headers, normMethod } from "./headers";
 import { bufferedStream, GuestReadableStream } from "./streams";
 
@@ -34,11 +36,13 @@ interface ResponseInitLike {
 
 /** Members installed on a Request/Response by installBody(). */
 interface BodyOwner {
+  headers: Headers;
   body: GuestReadableStream | null;
   bodyUsed: boolean;
   arrayBuffer: () => Promise<ArrayBuffer>;
   text: () => Promise<string>;
   json: () => Promise<unknown>;
+  blob: () => Promise<Blob>;
 }
 
 export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
@@ -46,7 +50,20 @@ export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
   if (bodyInit instanceof ArrayBuffer) return new Uint8Array(bodyInit);
   if (ArrayBuffer.isView(bodyInit))
     return new Uint8Array(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength);
+  if (bodyInit instanceof FormData) return formDataToBytes(bodyInit);
+  if (bodyInit instanceof Blob) return bodyInit._bytes;
   return utf8Encode(String(bodyInit));
+}
+
+// WHATWG "extract a body"'s implicit Content-Type, applied by Request/Response
+// construction (see `installBody` callers below) ONLY when the caller didn't
+// already set one explicitly. Plain bytes (Uint8Array/ArrayBuffer/view) get no
+// default per spec — only these three body kinds carry an implicit type.
+function extractContentType(bodyInit: unknown): string | null {
+  if (bodyInit instanceof FormData) return formDataContentType(bodyInit);
+  if (bodyInit instanceof Blob) return bodyInit.type || null;
+  if (typeof bodyInit === "string") return "text/plain;charset=UTF-8";
+  return null;
 }
 
 /**
@@ -130,6 +147,10 @@ function installBody(obj: BodyOwner, stream: GuestReadableStream | null): void {
   };
   obj.text = async () => utf8Decode(await consume());
   obj.json = async () => JSON.parse(utf8Decode(await consume()));
+  // Drains like the other buffered accessors (same cap, same single-use
+  // semantics via consume()); the Blob's type comes from the owner's own
+  // Content-Type header (empty string if absent), per spec.
+  obj.blob = async () => new Blob([await consume()], { type: obj.headers.get("content-type") || "" });
 }
 
 export class Request implements BodyOwner {
@@ -149,6 +170,7 @@ export class Request implements BodyOwner {
   declare arrayBuffer: () => Promise<ArrayBuffer>;
   declare text: () => Promise<string>;
   declare json: () => Promise<unknown>;
+  declare blob: () => Promise<Blob>;
 
   constructor(input: unknown, init?: RequestInitLike) {
     init = init || {};
@@ -166,6 +188,12 @@ export class Request implements BodyOwner {
     Object.defineProperty(this, "method", { value: method, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "headers", { value: headers, enumerable: true, configurable: true, writable: false });
     this._bodyInit = init.body !== undefined ? init.body : fromReq ? input._bodyInit : undefined;
+    // Implicit Content-Type from the body (FormData/Blob/string), only if the
+    // caller didn't already set one — see extractContentType.
+    if (this._bodyInit !== undefined && this._bodyInit !== null && !headers.has("content-type")) {
+      const ct = extractContentType(this._bodyInit);
+      if (ct !== null) headers.set("content-type", ct);
+    }
     installBody(this, toBodyStream(this._bodyInit));
   }
   clone(): Request {
@@ -190,6 +218,7 @@ export class Response implements BodyOwner {
   declare arrayBuffer: () => Promise<ArrayBuffer>;
   declare text: () => Promise<string>;
   declare json: () => Promise<unknown>;
+  declare blob: () => Promise<Blob>;
 
   constructor(body?: unknown, init?: ResponseInitLike) {
     init = init || {};
@@ -200,12 +229,25 @@ export class Response implements BodyOwner {
     this.url = init.url || "";
     this.redirected = !!init.redirected;
     this.type = init.type || "default";
+    // Implicit Content-Type from the body (FormData/Blob/string), only if the
+    // caller didn't already set one — see extractContentType. Response.json()
+    // below pre-seeds its own headers with application/json so this defaulting
+    // is a no-op for it (has("content-type") is already true by then).
+    if (body !== undefined && body !== null && !this.headers.has("content-type")) {
+      const ct = extractContentType(body);
+      if (ct !== null) this.headers.set("content-type", ct);
+    }
     installBody(this, toBodyStream(body));
   }
   static json(data: unknown, init?: ResponseInitLike): Response {
-    const r = new Response(JSON.stringify(data), init);
-    if (!r.headers.has("content-type")) r.headers.set("content-type", "application/json");
-    return r;
+    // Built up front (rather than patched after construction) so it's already
+    // present by the time the Response constructor runs its own Content-Type
+    // defaulting above — otherwise a plain string body would default to
+    // text/plain;charset=UTF-8 first and "already has content-type" would
+    // block the application/json override.
+    const initHeaders = new Headers((init && init.headers) || undefined);
+    if (!initHeaders.has("content-type")) initHeaders.set("content-type", "application/json");
+    return new Response(JSON.stringify(data), { ...(init || {}), headers: initHeaders });
   }
   static error(): Response {
     const r = new Response(null, { status: 0 });

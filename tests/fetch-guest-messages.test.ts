@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { Blob } from "../src/agent/js-engine/guest/blob";
+import { FormData, formDataContentType, formDataToBytes } from "../src/agent/js-engine/guest/formdata";
 import { Request, Response, bodyInitToBytes } from "../src/agent/js-engine/guest/messages";
 
 describe("fetch-guest Response", () => {
@@ -107,5 +109,120 @@ describe("fetch-guest bodyInitToBytes", () => {
     expect(Array.from(bodyInitToBytes(urlSearchParamsLike))).toEqual(
       Array.from(new TextEncoder().encode("a=1&b=2")),
     );
+  });
+
+  it("returns a Blob's own bytes", () => {
+    const blob = new Blob(["hello"]);
+    expect(Array.from(bodyInitToBytes(blob))).toEqual(Array.from(new TextEncoder().encode("hello")));
+  });
+
+  it("serializes a FormData to multipart bytes matching formDataToBytes directly", () => {
+    const fd = new FormData();
+    fd.append("a", "1");
+    expect(Array.from(bodyInitToBytes(fd))).toEqual(Array.from(formDataToBytes(fd)));
+  });
+});
+
+describe("fetch-guest Content-Type defaulting (extract-a-body)", () => {
+  it("a string Request/Response body defaults to text/plain;charset=UTF-8 when unset", () => {
+    expect(new Request("https://x.test/", { method: "POST", body: "hi" }).headers.get("content-type")).toBe(
+      "text/plain;charset=UTF-8",
+    );
+    expect(new Response("hi").headers.get("content-type")).toBe("text/plain;charset=UTF-8");
+  });
+
+  it("an explicit Content-Type header is not overridden", () => {
+    const r = new Request("https://x.test/", {
+      method: "POST",
+      body: "hi",
+      headers: { "content-type": "text/custom" },
+    });
+    expect(r.headers.get("content-type")).toBe("text/custom");
+  });
+
+  it("no Content-Type is added for a byte body (Uint8Array/ArrayBuffer)", () => {
+    expect(new Request("https://x.test/", { body: new Uint8Array([1]) }).headers.has("content-type")).toBe(false);
+    expect(new Response(new Uint8Array([1])).headers.has("content-type")).toBe(false);
+  });
+
+  it("no Content-Type is added when there's no body at all", () => {
+    expect(new Request("https://x.test/").headers.has("content-type")).toBe(false);
+    expect(new Response().headers.has("content-type")).toBe(false);
+  });
+
+  it("a Blob body's own .type becomes the Content-Type", () => {
+    const blob = new Blob(["x"], { type: "image/png" });
+    expect(new Request("https://x.test/", { method: "POST", body: blob }).headers.get("content-type")).toBe(
+      "image/png",
+    );
+    expect(new Response(blob).headers.get("content-type")).toBe("image/png");
+  });
+
+  it("a Blob body with no .type adds no Content-Type", () => {
+    expect(new Request("https://x.test/", { body: new Blob(["x"]) }).headers.has("content-type")).toBe(false);
+  });
+
+  it("a FormData body's Content-Type is multipart/form-data with a boundary, matching the actual serialized body", () => {
+    const fd = new FormData();
+    fd.append("a", "1");
+    const req = new Request("https://x.test/", { method: "POST", body: fd });
+    const ct = req.headers.get("content-type")!;
+    expect(ct).toMatch(/^multipart\/form-data; boundary=/);
+    const boundary = /boundary=(\S+)/.exec(ct)![1];
+    // The SAME boundary must appear in the request's own materialized body
+    // bytes — this is the guarantee that motivates memoizing the boundary on
+    // the FormData instance (see formdata.ts's _boundary field).
+    const bytes = bodyInitToBytes(req._bodyInit);
+    expect(new TextDecoder().decode(bytes)).toContain("--" + boundary + "\r\n");
+    expect(formDataContentType(fd)).toBe(ct); // re-asking the FormData agrees too
+  });
+
+  it("Response.json still sets application/json (not overridden by string-body defaulting)", () => {
+    const r = Response.json({ ok: true });
+    expect(r.headers.get("content-type")).toBe("application/json");
+  });
+
+  it("Response.json respects an explicit Content-Type from init", () => {
+    const r = Response.json({ ok: true }, { headers: { "content-type": "application/vnd.custom+json" } });
+    expect(r.headers.get("content-type")).toBe("application/vnd.custom+json");
+  });
+});
+
+describe("fetch-guest Body.blob()", () => {
+  it("Response.blob() returns a Blob with the response's Content-Type, correct size/text/arrayBuffer", async () => {
+    const r = new Response("hello", { headers: { "content-type": "text/plain" } });
+    const blob = await r.blob();
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.type).toBe("text/plain");
+    expect(blob.size).toBe(5);
+    expect(await blob.text()).toBe("hello");
+    expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual(
+      Array.from(new TextEncoder().encode("hello")),
+    );
+  });
+
+  it("Response.blob() defaults to an empty type when no Content-Type is present", async () => {
+    const r = new Response(new Uint8Array([1, 2, 3]));
+    const blob = await r.blob();
+    expect(blob.type).toBe("");
+    expect(blob.size).toBe(3);
+  });
+
+  it("blob() participates in the single-use bodyUsed contract", async () => {
+    const r = new Response("x");
+    await r.blob();
+    expect(r.bodyUsed).toBe(true);
+    await expect(r.blob()).rejects.toThrow(TypeError);
+  });
+
+  it("Request.blob() also works (shared Body mixin)", async () => {
+    const req = new Request("https://x.test/", {
+      method: "POST",
+      body: "hi",
+      headers: { "content-type": "text/plain" },
+    });
+    const blob = await req.blob();
+    expect(blob.type).toBe("text/plain");
+    expect(await blob.text()).toBe("hi");
   });
 });

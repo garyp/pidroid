@@ -7,8 +7,9 @@
 // design.md § 6. Phase 2C streaming lives here now: fetch() opens a pull-based
 // stream (fetchOpen -> fetchRead/fetchAbort) and hands the response a real guest
 // ReadableStream as its body. Task 4 adds AbortSignal cancellation of that
-// network leg (see fetch() below); Blob/FormData/redirect-modes are still
-// later phases — absent here.
+// network leg (see fetch() below); Task 5 adds Blob/File/FormData bodies
+// (guest/blob.ts, guest/formdata.ts) — redirect-modes are still a later
+// phase, absent here.
 //
 // Note: as an ES module, this bundles to a strict-mode IIFE (esbuild prepends
 // "use strict"). The guest surface itself has no sloppy-mode dependencies. The
@@ -16,6 +17,8 @@
 // non-strict `(async () => { … })()`), so readonly-attribute assignments in
 // user code still silently no-op rather than throw.
 import { AbortController, AbortSignal } from "./abort";
+import { Blob, File } from "./blob";
+import { FormData } from "./formdata";
 import { fs } from "./fs";
 import { Headers } from "./headers";
 import { hostCall, toTightArrayBuffer } from "./host-call";
@@ -118,5 +121,8 @@ g.Response = Response;
 g.ReadableStream = GuestReadableStream;
 g.AbortController = AbortController;
 g.AbortSignal = AbortSignal;
+g.Blob = Blob;
+g.File = File;
+g.FormData = FormData;
 g.fetch = fetch;
 g.fs = fs;

@@ -170,6 +170,98 @@ describe("guest fetch", () => {
   });
 });
 
+describe("guest fetch Blob/FormData bodies (Task 5)", () => {
+  it("a Blob body sends the blob's own Content-Type and exact bytes", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    let sentHeaders: Array<[string, string]> = [];
+    const host = streamingHost((req) => {
+      sentHeaders = req.headers;
+      return textOpen("ok");
+    }, spy);
+    const r = await new QuickJsEngine().exec(
+      `
+      const blob = new Blob(["hello"], { type: "text/x-custom" });
+      const res = await fetch("https://x.test/up", { method: "POST", body: blob });
+      return await res.text();
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"ok"');
+    expect(spy.bodies).toEqual([{ hasBody: true, bytes: Array.from(new TextEncoder().encode("hello")) }]);
+    expect(sentHeaders).toContainEqual(["content-type", "text/x-custom"]);
+  });
+
+  it("a FormData body sends multipart/form-data with a boundary and the expected parts", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    let sentHeaders: Array<[string, string]> = [];
+    const host = streamingHost((req) => {
+      sentHeaders = req.headers;
+      return textOpen("ok");
+    }, spy);
+    const r = await new QuickJsEngine().exec(
+      `
+      const fd = new FormData();
+      fd.append("name", "Ada");
+      fd.append("upload", new File(["file bytes"], "hi.txt", { type: "text/plain" }));
+      const res = await fetch("https://x.test/up", { method: "POST", body: fd });
+      return await res.text();
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"ok"');
+    const ctHeader = sentHeaders.find(([k]) => k === "content-type");
+    expect(ctHeader).toBeDefined();
+    expect(ctHeader![1]).toMatch(/^multipart\/form-data; boundary=/);
+    const boundary = /boundary=(\S+)/.exec(ctHeader![1])![1];
+
+    expect(spy.bodies.length).toBe(1);
+    const sentText = new TextDecoder().decode(new Uint8Array(spy.bodies[0].bytes));
+    expect(sentText).toBe(
+      "--" +
+        boundary +
+        "\r\n" +
+        'Content-Disposition: form-data; name="name"\r\n\r\n' +
+        "Ada\r\n" +
+        "--" +
+        boundary +
+        "\r\n" +
+        'Content-Disposition: form-data; name="upload"; filename="hi.txt"\r\n' +
+        "Content-Type: text/plain\r\n" +
+        "\r\n" +
+        "file bytes\r\n" +
+        "--" +
+        boundary +
+        "--\r\n",
+    );
+  });
+
+  it("response.blob() returns a Blob with correct type/size/arrayBuffer/text", async () => {
+    const host = streamingHost(() => textOpen("hello blob", { headers: [["Content-Type", "text/plain"]] }));
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/");
+      const blob = await res.blob();
+      return {
+        type: blob.type,
+        size: blob.size,
+        text: await blob.text(),
+        bytes: Array.from(new Uint8Array(await blob.arrayBuffer())),
+      };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({
+      type: "text/plain",
+      size: 10,
+      text: "hello blob",
+      bytes: Array.from(new TextEncoder().encode("hello blob")),
+    });
+  });
+});
+
 describe("guest fetch streaming body", () => {
   it("res.body yields the streamed slices in order via for-await", async () => {
     const host = streamingHost(() => ({
