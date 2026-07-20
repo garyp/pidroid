@@ -145,7 +145,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
   // (isStreaming): true once the agent, including any queued follow-ups, has
   // drained. Reflected on the root element as data-agent-settled for tests;
   // isStreaming still drives the WorkingIndicator/Stop-button UI.
-  const [isSettled, setIsSettled] = useState(true);
+  const [isSettled, setIsSettled] = useState(() => client.isSettled);
   // Maps toolCallId → ChatEntry.id for tool_call entries once toolcall_end arrives.
   // Used to correlate tool_execution_start/end (which reference toolCallId) with
   // the streaming-built tool_call entry (which was created by toolcall_start using
