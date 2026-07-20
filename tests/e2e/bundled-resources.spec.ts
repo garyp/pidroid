@@ -1,9 +1,9 @@
 // tests/e2e/bundled-resources.spec.ts
 //
 // Verify that:
-//   1. fs_read_file dispatches /assets/pi-coding-agent/README.md through the
+//   1. fs_read_bytes dispatches /assets/pi-coding-agent/README.md through the
 //      BundledResourcesDriver (read-only mount) and returns non-empty content.
-//   2. fs_write_file returns "mount is read-only" for /assets/pi-coding-agent/* paths.
+//   2. fs_write_bytes returns "mount is read-only" for /assets/pi-coding-agent/* paths.
 //
 // These tests call Tauri commands directly via the test seam (invokeRead /
 // invokeWrite) so they do NOT need the agent worker to be booted. This keeps

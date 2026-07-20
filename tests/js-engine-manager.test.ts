@@ -4,20 +4,16 @@ import type { JsHostApi } from "../src/agent/js-engine/types";
 
 function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
   return {
-    readFile: async () => "unused",
+    readFile: async () => new Uint8Array(),
     writeFile: async () => undefined,
-    readDir: async () => [],
-    stat: async () => ({ isDir: false }),
+    readdir: async () => [],
+    stat: async () => ({ isDir: false, isFile: false, size: 0 }),
     exists: async () => true,
     mkdir: async () => undefined,
     glob: async () => [],
     fetch: async () => ({
-      status: 200,
-      statusText: "OK",
-      url: "unused",
-      headers: [],
-      bodyBase64: "",
-      truncated: false,
+      meta: { status: 200, statusText: "OK", url: "unused", headers: [], truncated: false },
+      body: new Uint8Array(),
     }),
     ...overrides,
   };
@@ -233,7 +229,7 @@ describe("JsEngineManager", () => {
       workers.push(w);
       return w;
     });
-    const host = makeHost({ readFile: async (path) => `contents:${path}` });
+    const host = makeHost({ readFile: async (path) => new TextEncoder().encode(`contents:${path}`) });
     const manager = new JsEngineManager({ spawn, host, limits: fastLimits() });
 
     const p1 = manager.run("agent-1", "return await fs.readFile('/a');", {
@@ -251,7 +247,11 @@ describe("JsEngineManager", () => {
       id: number;
       value?: unknown;
     };
-    expect(hostResult).toEqual({ kind: "js_host_result", id: 42, value: "contents:/a" });
+    expect(hostResult).toEqual({
+      kind: "js_host_result",
+      id: 42,
+      value: new TextEncoder().encode("contents:/a"),
+    });
 
     workers[0].emit({ kind: "js_result", id: runId, stdout: "", stderr: "", returnValue: JSON.stringify("contents:/a") });
     await expect(p1).resolves.toEqual({ stdout: "", stderr: "", returnValue: JSON.stringify("contents:/a"), error: undefined });

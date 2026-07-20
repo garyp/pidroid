@@ -51,11 +51,11 @@ import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 // see the Task 1 findings for why this one import works in all three
 // environments with no further Vite config.
 import wasmUrl from "@jitl/quickjs-wasmfile-release-sync/wasm?url";
-// The guest fetch surface is authored as normal type-checked modules under
-// ./fetch-guest/ and bundled to a single injectable IIFE string by the
+// The guest surface (fs + fetch) is authored as normal type-checked modules
+// under ./guest/ and bundled to a single injectable IIFE string by the
 // `?guest` esbuild plugin (see vite.config.ts). QuickJS is a separate VM, so
 // the source must reach it as text — but development stays normal `.ts`.
-import FETCH_GUEST_SOURCE from "./fetch-guest/entry.ts?guest";
+import FETCH_GUEST_SOURCE from "./guest/entry.ts?guest";
 import {
   ENGINE_MEMORY_LIMIT_BYTES,
   OUTPUT_CAP_BYTES,
@@ -63,7 +63,7 @@ import {
   type JsEngine,
   type JsExecOptions,
   type JsExecResult,
-  type JsFetchRequest,
+  type JsFetchRequestMeta,
   type JsHostApi,
   type JsHostMethod,
   type JsOutputDelta,
@@ -184,28 +184,40 @@ class ConsoleCapture {
   }
 }
 
+/** What a host call hands back to the VM: JSON-able meta and/or one binary body. */
+interface HostCallOutcome {
+  meta?: unknown;
+  body?: Uint8Array;
+}
+
 async function invokeHostMethod(
   host: JsHostApi,
   method: JsHostMethod,
   args: unknown[],
-): Promise<unknown> {
+  buffers: Uint8Array[],
+): Promise<HostCallOutcome> {
   switch (method) {
     case "readFile":
-      return host.readFile(args[0] as string);
-    case "writeFile":
-      return host.writeFile(args[0] as string, args[1] as string);
-    case "readDir":
-      return host.readDir(args[0] as string);
+      return { body: await host.readFile(args[0] as string) };
+    case "writeFile": {
+      const data = buffers[0];
+      if (!data) throw new Error("writeFile host call is missing its data buffer");
+      await host.writeFile(args[0] as string, data);
+      return {};
+    }
+    case "readdir":
+      return { meta: await host.readdir(args[0] as string) };
     case "stat":
-      return host.stat(args[0] as string);
+      return { meta: await host.stat(args[0] as string) };
     case "exists":
-      return host.exists(args[0] as string);
+      return { meta: await host.exists(args[0] as string) };
     case "mkdir":
-      return host.mkdir(args[0] as string);
+      await host.mkdir(args[0] as string);
+      return {};
     case "glob":
-      return host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined);
+      return { meta: await host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined) };
     case "fetch":
-      return host.fetch(args[0] as JsFetchRequest);
+      return host.fetch(args[0] as JsFetchRequestMeta, buffers[0]);
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);
@@ -394,20 +406,78 @@ export class QuickJsEngine implements JsEngine {
     // `await` continuation actually runs — done once per settlement here,
     // not just once at the very end, so multiple sequential host calls in
     // one program each get their continuation run in turn.
-    const hostCallHandle = ctx.newFunction(HOST_CALL_FN_NAME, (methodHandle, argsHandle) => {
+    // Host-call bridge v2: (method, argsJson, ...ArrayBuffers) in; a
+    // { metaJson, body?: ArrayBuffer } object out. Buffers are copied out of
+    // the VM before the arg handles die (getArrayBuffer returns a view into
+    // the WASM heap that is only valid while its Lifetime is alive), and the
+    // result body is copied back in via newArrayBuffer — the one unavoidable
+    // memcpy per direction (design § 8).
+    const hostCallHandle = ctx.newFunction(HOST_CALL_FN_NAME, (...handles) => {
+      const [methodHandle, argsHandle, ...bufferHandles] = handles;
       const method = ctx.getString(methodHandle) as JsHostMethod;
       let args: unknown[] = [];
       try {
         args = JSON.parse(ctx.getString(argsHandle)) as unknown[];
       } catch {
-        // Malformed args JSON can't happen from our own guest-side glue;
-        // leave args empty rather than throw from inside arg-parsing.
+        // Malformed args JSON can't happen from our own guest-side glue.
       }
-      const resultPromise: Promise<QuickJSHandle> = invokeHostMethod(host, method, args).then((value) =>
-        ctx.newString(JSON.stringify(value === undefined ? null : value)),
+      const buffers = bufferHandles.map((h) => {
+        const lifetime = ctx.getArrayBuffer(h);
+        try {
+          return lifetime.value.slice(); // copy out of the WASM heap
+        } finally {
+          lifetime.dispose();
+        }
+      });
+      // The object built here is handed to ctx.newPromise's internal resolve
+      // call, which BORROWS it (mirrors ctx.setProp/ctx.callFunction — no
+      // implicit ownership transfer) rather than consuming it, unlike a
+      // newFunction's own synchronous return value (which the library's
+      // callback trampoline dup+disposes for us). So it must be disposed
+      // ourselves once the promise has settled, or it leaks a QuickJS object
+      // (caught by the runtime's own list_empty(&rt->gc_obj_list) assertion
+      // at ctx.dispose() — unlike the old string-only reply, which never hit
+      // this because bare JS strings aren't gc_obj_list objects).
+      //
+      // Order matters here: pump BEFORE dispose, not after. executePendingJobs()
+      // is what actually runs the guest's `await` continuation reading this
+      // object's props (resolving the promise via callFunction only marks it
+      // fulfilled and enqueues the reaction job — it doesn't run it). Disposing
+      // first was relying on QuickJS's Promise resolution having already taken
+      // its own internal reference to the value before the reaction job runs;
+      // that may hold for this build, but there's no contract in this library's
+      // API guaranteeing it, and getting it wrong is a use-after-free the guest
+      // would only hit intermittently (depending on whatever reused the freed
+      // WASM heap slot first) — exactly the kind of bug that survives a fast,
+      // low-allocation test run and only shows up under different timing/heap
+      // pressure. Pumping first means the object is read while still definitely
+      // alive under our own reference, and is still disposed before this
+      // `.then()` returns, so the leak fix is unaffected.
+      let responseHandle: QuickJSHandle | undefined;
+      const resultPromise: Promise<QuickJSHandle> = invokeHostMethod(host, method, args, buffers).then(
+        ({ meta, body }) => {
+          const obj = ctx.newObject();
+          const metaStr = ctx.newString(JSON.stringify(meta === undefined ? null : meta));
+          ctx.setProp(obj, "metaJson", metaStr);
+          metaStr.dispose();
+          if (body) {
+            const tight =
+              body.byteOffset === 0 && body.byteLength === body.buffer.byteLength
+                ? body.buffer
+                : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+            const bodyHandle = ctx.newArrayBuffer(tight);
+            ctx.setProp(obj, "body", bodyHandle);
+            bodyHandle.dispose();
+          }
+          responseHandle = obj;
+          return obj;
+        },
       );
       const deferred = ctx.newPromise(resultPromise);
-      deferred.settled.then(() => ctx.runtime.executePendingJobs());
+      deferred.settled.then(() => {
+        ctx.runtime.executePendingJobs();
+        responseHandle?.dispose();
+      });
       return deferred.handle;
     });
     ctx.setProp(ctx.global, HOST_CALL_FN_NAME, hostCallHandle);
@@ -433,15 +503,6 @@ export class QuickJsEngine implements JsEngine {
         debug: (...a) => ${CONSOLE_OUT_FN_NAME}(...a),
         warn: (...a) => ${CONSOLE_ERR_FN_NAME}(...a),
         error: (...a) => ${CONSOLE_ERR_FN_NAME}(...a),
-      };
-      globalThis.fs = {
-        readFile: async (path) => JSON.parse(await ${HOST_CALL_FN_NAME}("readFile", JSON.stringify([path]))),
-        writeFile: async (path, content) => JSON.parse(await ${HOST_CALL_FN_NAME}("writeFile", JSON.stringify([path, content]))),
-        readDir: async (path) => JSON.parse(await ${HOST_CALL_FN_NAME}("readDir", JSON.stringify([path]))),
-        stat: async (path) => JSON.parse(await ${HOST_CALL_FN_NAME}("stat", JSON.stringify([path]))),
-        exists: async (path) => JSON.parse(await ${HOST_CALL_FN_NAME}("exists", JSON.stringify([path]))),
-        mkdir: async (path) => JSON.parse(await ${HOST_CALL_FN_NAME}("mkdir", JSON.stringify([path]))),
-        glob: async (pattern, cwd) => JSON.parse(await ${HOST_CALL_FN_NAME}("glob", JSON.stringify([pattern, cwd ?? null]))),
       };
       `,
       "setup.js",

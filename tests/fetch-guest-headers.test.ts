@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Headers, normMethod } from "../src/agent/js-engine/fetch-guest/headers";
+import { Headers, normMethod } from "../src/agent/js-engine/guest/headers";
 
 describe("fetch-guest Headers", () => {
   it("is case-insensitive for get/has/set/delete", () => {

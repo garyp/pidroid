@@ -8,7 +8,7 @@ import {
   type JsHostResultMessage,
   type JsAbortMessage,
   type JsHostApi,
-  type JsFetchResponse,
+  type JsFetchResult,
 } from "../src/agent/js-engine/types";
 
 // SC8 — the engine-worker protocol messages (js_run/js_result/js_stream/
@@ -88,13 +88,13 @@ describe("JsHostApi fetch shape", () => {
       fetch: async (req) => {
         calls.push({ method: "fetch", args: [req] });
         return {
-          status: 200, statusText: "OK", url: req.url,
-          headers: [["content-type", "text/plain"]], bodyBase64: "aGk=", truncated: false,
-        } satisfies JsFetchResponse;
+          meta: { status: 200, statusText: "OK", url: req.url, headers: [["content-type", "text/plain"]], truncated: false },
+          body: new TextEncoder().encode("hi"),
+        } satisfies JsFetchResult;
       },
     };
-    const res = await host.fetch({ url: "https://x.test/", headers: [] });
-    expect(res.status).toBe(200);
+    const res = await host.fetch({ url: "https://x.test/", headers: [], hasBody: false });
+    expect(res.meta.status).toBe(200);
     expect(calls[0]!.args[0]).toMatchObject({ url: "https://x.test/" });
   });
 });

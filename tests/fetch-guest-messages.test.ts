@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Request, Response, encodeBody } from "../src/agent/js-engine/fetch-guest/messages";
+import { Request, Response, bodyInitToBytes } from "../src/agent/js-engine/guest/messages";
 
 describe("fetch-guest Response", () => {
   it("defaults status to 200 and computes ok", () => {
@@ -85,12 +85,27 @@ describe("fetch-guest Request", () => {
   });
 });
 
-describe("fetch-guest encodeBody", () => {
-  it("maps string -> bodyText, binary -> bodyBase64, nullish -> {}", () => {
-    expect(encodeBody(undefined)).toEqual({});
-    expect(encodeBody(null)).toEqual({});
-    expect(encodeBody("hello")).toEqual({ bodyText: "hello" });
-    expect(encodeBody(new Uint8Array([0x68, 0x69]))).toEqual({ bodyBase64: "aGk=" });
-    expect(encodeBody(new Uint8Array([0x68, 0x69]).buffer)).toEqual({ bodyBase64: "aGk=" });
+describe("fetch-guest bodyInitToBytes", () => {
+  it("encodes a string as its UTF-8 bytes", () => {
+    expect(Array.from(bodyInitToBytes("hi"))).toEqual([0x68, 0x69]);
+    expect(Array.from(bodyInitToBytes("café"))).toEqual(Array.from(new TextEncoder().encode("café")));
+  });
+
+  it("passes an ArrayBuffer through as bytes", () => {
+    const buf = new Uint8Array([0, 255, 128, 1]).buffer;
+    expect(Array.from(bodyInitToBytes(buf))).toEqual([0, 255, 128, 1]);
+  });
+
+  it("passes a typed-array view through as its own bytes (respecting offset/length)", () => {
+    const backing = new Uint8Array([9, 9, 1, 2, 3, 9]);
+    const view = new Uint8Array(backing.buffer, 2, 3);
+    expect(Array.from(bodyInitToBytes(view))).toEqual([1, 2, 3]);
+  });
+
+  it("stringifies anything else (e.g. URLSearchParams-like) before UTF-8 encoding", () => {
+    const urlSearchParamsLike = { toString: () => "a=1&b=2" };
+    expect(Array.from(bodyInitToBytes(urlSearchParamsLike))).toEqual(
+      Array.from(new TextEncoder().encode("a=1&b=2")),
+    );
   });
 });

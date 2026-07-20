@@ -5,6 +5,7 @@ import { LayerDispatchPolicy } from "../src/agent/mount/layer-policy";
 import { JsDriverRegistry } from "../src/agent/mount/js-driver-registry";
 import type { MountSnapshot } from "../src/agent/mount/types";
 import type { JsFsDriver } from "../src/agent/mount/js-driver";
+import { decodeBinaryEnvelope } from "../src/lib/binary-envelope";
 
 const SNAPSHOT: MountSnapshot = {
   version: 1,
@@ -45,11 +46,24 @@ describe("LayerDispatcher (layer 2)", () => {
 
   it("dispatches to Rust via invoke for sandbox path", async () => {
     const reg = new JsDriverRegistry();
-    const invokeMock = vi.fn().mockResolvedValue("rust content");
+    const invokeMock = vi.fn().mockResolvedValue(new TextEncoder().encode("rust content").buffer);
     const d = new LayerDispatcher(SNAPSHOT, LayerDispatchPolicy.layer2V1(), reg, invokeMock as any);
     const content = await d.readFile("/etc/passwd");
     expect(new TextDecoder().decode(content)).toBe("rust content");
-    expect(invokeMock).toHaveBeenCalledWith("fs_read_file", { path: "/etc/passwd" });
+    expect(invokeMock).toHaveBeenCalledWith("fs_read_bytes", { path: "/etc/passwd" });
+  });
+
+  it("dispatches writeFile to Rust via invoke with a binary envelope for sandbox path", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi.fn().mockResolvedValue(undefined);
+    const d = new LayerDispatcher(SNAPSHOT, LayerDispatchPolicy.layer2V1(), reg, invokeMock as any);
+    await d.writeFile("/etc/passwd", new TextEncoder().encode("new content"));
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    const [cmd, envelope] = invokeMock.mock.calls[0] as [string, Uint8Array];
+    expect(cmd).toBe("fs_write_bytes");
+    const { meta, payload } = decodeBinaryEnvelope(envelope);
+    expect(meta).toEqual({ path: "/etc/passwd" });
+    expect(new TextDecoder().decode(payload)).toBe("new content");
   });
 
   it("denies policy-excluded js:opfs paths", async () => {

@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import { ExecutionEnvAdapter } from "../src/agent/execution-env-adapter";
+import { decodeBinaryEnvelope } from "../src/lib/binary-envelope";
 
 const mockInvoke = invoke as ReturnType<typeof vi.fn>;
 
@@ -18,10 +19,10 @@ describe("ExecutionEnvAdapter Operations", () => {
   });
 
   describe("readOps.readFile", () => {
-    it("calls fs_read_file with the absolute path unchanged", async () => {
-      mockInvoke.mockResolvedValue("hello world");
+    it("calls fs_read_bytes with the absolute path unchanged", async () => {
+      mockInvoke.mockResolvedValue(new TextEncoder().encode("hello world").buffer);
       const buf = await adapter.readOps.readFile("/src/foo.ts");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_read_file", { path: "/src/foo.ts" });
+      expect(mockInvoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/src/foo.ts" });
       expect(buf.toString()).toBe("hello world");
     });
   });
@@ -39,13 +40,37 @@ describe("ExecutionEnvAdapter Operations", () => {
   });
 
   describe("writeOps.writeFile", () => {
-    it("calls fs_write_file", async () => {
+    it("calls fs_write_bytes with an envelope carrying path + content bytes", async () => {
       mockInvoke.mockResolvedValue(undefined);
       await adapter.writeOps.writeFile("/out/bar.ts", "content");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_write_file", {
-        path: "/out/bar.ts",
-        content: "content",
-      });
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      const [cmd, envelope] = mockInvoke.mock.calls[0] as [string, Uint8Array];
+      expect(cmd).toBe("fs_write_bytes");
+      const { meta, payload } = decodeBinaryEnvelope(envelope);
+      expect(meta).toEqual({ path: "/out/bar.ts" });
+      expect(new TextDecoder().decode(payload)).toBe("content");
+    });
+  });
+
+  describe("editOps.readFile", () => {
+    it("mirrors readOps.readFile: calls fs_read_bytes with the absolute path", async () => {
+      mockInvoke.mockResolvedValue(new TextEncoder().encode("edit content").buffer);
+      const buf = await adapter.editOps.readFile("/src/foo.ts");
+      expect(mockInvoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/src/foo.ts" });
+      expect(buf.toString()).toBe("edit content");
+    });
+  });
+
+  describe("editOps.writeFile", () => {
+    it("calls fs_write_bytes with an envelope carrying path + content bytes", async () => {
+      mockInvoke.mockResolvedValue(undefined);
+      await adapter.editOps.writeFile("/out/bar.ts", "edited");
+      expect(mockInvoke).toHaveBeenCalledTimes(1);
+      const [cmd, envelope] = mockInvoke.mock.calls[0] as [string, Uint8Array];
+      expect(cmd).toBe("fs_write_bytes");
+      const { meta, payload } = decodeBinaryEnvelope(envelope);
+      expect(meta).toEqual({ path: "/out/bar.ts" });
+      expect(new TextDecoder().decode(payload)).toBe("edited");
     });
   });
 
@@ -71,7 +96,7 @@ describe("ExecutionEnvAdapter Operations", () => {
 
   describe("grepOps.readFile", () => {
     it("returns file content as string", async () => {
-      mockInvoke.mockResolvedValue("line1\nline2");
+      mockInvoke.mockResolvedValue(new TextEncoder().encode("line1\nline2").buffer);
       const result = await adapter.grepOps.readFile("/src/foo.ts");
       expect(result).toBe("line1\nline2");
     });

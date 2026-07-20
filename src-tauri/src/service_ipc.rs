@@ -47,7 +47,7 @@
 // same ACL that the main app WebView uses.
 //
 // Dispatched via the main webview's on_message (plugin "" = app commands):
-//   fs_read_file, fs_write_file, fs_mkdir, fs_readdir, fs_stat,
+//   fs_read_bytes, fs_write_bytes, fs_mkdir, fs_readdir, fs_stat,
 //   fs_remove, fs_exists, fs_realpath, fs_copy_in, read_resource,
 //   llm_request, llm_set_active_provider,
 //   approval_request, approval_grant, approval_revoke,
@@ -380,7 +380,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_pollAgentSendMessages(
 /// - `call_id`      — opaque string matching the JS-side pending call (UUID from
 ///                    `service-tauri-internals.ts`).
 /// - `cmd`          — full Tauri command string:
-///                    `"fs_read_file"` or `"plugin:stronghold|initialize"`.
+///                    `"fs_read_bytes"` or `"plugin:stronghold|initialize"`.
 /// - `payload_json` — JSON-encoded argument object for the command (the `args`
 ///                    parameter from `invoke(cmd, args)`).
 ///
@@ -514,6 +514,11 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         error: CallbackFn(1),
         // `http://tauri.localhost/` is recognised as a local origin by Wry on Android.
         url: "http://tauri.localhost/".parse().expect("static URL is valid"),
+        // Binary bodies arrive as {"__pidroidRawBase64": ...} JSON (wrapped by
+        // wrapServiceInvokeArgs / wrapBinaryInvokeBody on the JS side) and are
+        // unwrapped at the command level by invoke_body_bytes — the same
+        // single unwrap point the Android main-webview path uses. No
+        // pre-dispatch conversion needed here.
         body: InvokeBody::Json(payload_value),
         headers: Default::default(),
         invoke_key,
@@ -662,3 +667,7 @@ fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
         );
     }
 }
+
+// The __pidroidRawBase64 marker's decode lives in binary_envelope.rs
+// (invoke_body_bytes) — the single unwrap point for both the service path and
+// the Android main-webview path — and is tested there.

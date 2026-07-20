@@ -10,7 +10,7 @@
 //
 // The tauri-mock's net_fetch handler mirrors src-tauri/src/net_fetch.rs: it
 // throws "NeedsApproval:<token>:network_fetch:<origin>" until approval_grant
-// records a grant for that origin, then returns a canned NetFetchResponse.
+// records a grant for that origin, then returns a canned response envelope.
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
 const EDITOR_PLACEHOLDER = /Type a message/;

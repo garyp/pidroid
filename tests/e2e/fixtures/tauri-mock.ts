@@ -60,6 +60,25 @@ export const tauriMockInitScript = `
     }
   }
 
+  // Inline mirrors of src/lib/binary-envelope.ts (this script cannot import).
+  const te = (s) => new TextEncoder().encode(s);
+  function encodeEnvelopeInline(meta, payload) {
+    const metaBytes = te(JSON.stringify(meta));
+    const out = new Uint8Array(4 + metaBytes.length + payload.length);
+    new DataView(out.buffer).setUint32(0, metaBytes.length, true);
+    out.set(metaBytes, 4);
+    out.set(payload, 4 + metaBytes.length);
+    return out;
+  }
+  function decodeEnvelopeInline(value) {
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+    const metaLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+    const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + metaLen)));
+    return { meta, payload: bytes.subarray(4 + metaLen) };
+  }
+  // fsFiles now stores Uint8Array values; bytesOf tolerates legacy string seeds.
+  const bytesOf = (v) => (typeof v === "string" ? te(v) : v);
+
   // Pre-seed an Anthropic API key so the agent worker boots into a
   // credentials-available state. The StrongholdAuthStorage adapter stores
   // its entire payload at key "credentials/auth-storage/json-blob".
@@ -77,6 +96,10 @@ export const tauriMockInitScript = `
     name: "@earendil-works/pi-coding-agent",
     version: "0.74.0",
   });
+
+  // Bundled read-only mount README served by the fs_read_bytes case.
+  const MOCK_BUNDLED_README =
+    "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
 
   function strongholdHandle(cmd, args) {
     switch (cmd) {
@@ -162,25 +185,24 @@ export const tauriMockInitScript = `
       case "read_resource":
         if (args.name === "models.json") return MOCK_MODELS_JSON;
         return "";
-      case "fs_read_file": {
+      case "fs_read_bytes": {
         // Bundled read-only mount: serve a stub README for /assets/pi-coding-agent/* paths.
         const rPath = String(args.path ?? "");
-        if (rPath === "/assets/pi-coding-agent/README.md") {
-          return "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
-        }
-        if (rPath.startsWith("/assets/pi-coding-agent/")) {
-          throw new Error("not found");
-        }
-        if (fsFiles.has(args.path)) return fsFiles.get(args.path);
-        throw new Error("ENOENT: " + args.path);
+        if (rPath === "/assets/pi-coding-agent/README.md") return te(MOCK_BUNDLED_README).buffer;
+        if (rPath.startsWith("/assets/pi-coding-agent/")) throw new Error("not found");
+        // .slice() (not just .buffer) — a value written via fs_write_bytes is
+        // a subarray view (decodeEnvelopeInline's payload) whose .buffer is
+        // the WHOLE envelope, not just the payload region; .slice() copies
+        // out just the view's own bytes before taking .buffer.
+        if (fsFiles.has(rPath)) return bytesOf(fsFiles.get(rPath)).slice().buffer;
+        throw new Error("ENOENT: " + rPath);
       }
-      case "fs_write_file": {
-        // Bundled read-only mount: reject writes to /assets/pi-coding-agent/*.
-        const wPath = String(args.path ?? "");
-        if (wPath.startsWith("/assets/pi-coding-agent/")) {
-          throw new Error("mount is read-only");
-        }
-        fsFiles.set(args.path, args.content ?? args.contents ?? "");
+      case "fs_write_bytes": {
+        // args IS the raw envelope Uint8Array
+        const { meta, payload } = decodeEnvelopeInline(args);
+        const wPath = String(meta.path ?? "");
+        if (wPath.startsWith("/assets/pi-coding-agent/")) throw new Error("mount is read-only");
+        fsFiles.set(wPath, payload);
         return null;
       }
       case "fs_exists":
@@ -198,29 +220,33 @@ export const tauriMockInitScript = `
         return null;
       case "fs_copy_in":
         // Used by export_session_jsonl — accept and record the path.
-        fsFiles.set(args.path, args.contentBase64 ?? "");
+        fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
       case "net_fetch": {
         // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then
-        // a canned response. Throws the exact "NeedsApproval:<token>:
-        // network_fetch:<origin>" wire format so withApproval's
-        // parseNeedsApproval (src/lib/needs-approval.ts) matches unmodified.
-        const req = (args && args.req) || {};
+        // a canned response — now over the binary envelope, not base64.
+        // Throws the exact "NeedsApproval:<token>:network_fetch:<origin>"
+        // wire format so withApproval's parseNeedsApproval
+        // (src/lib/needs-approval.ts) matches unmodified. args IS the raw
+        // envelope Uint8Array (mirrors fs_write_bytes above).
+        const { meta: req } = decodeEnvelopeInline(args);
         const origin = fetchOriginOf(req.url);
         if (!grantedFetchOrigins.has(origin)) {
           const token = "e2e-fetch-token-" + nextApprovalTokenId++;
           pendingFetchApprovals.set(token, origin);
           throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
         }
+        if (String(req.url).endsWith("/binary.bin")) {
+          return encodeEnvelopeInline(
+            { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "application/octet-stream"]], truncated: false },
+            new Uint8Array([0, 255, 128, 1, 254, 0, 7]),
+          ).buffer;
+        }
         const bodyText = "mock fetch body from " + origin;
-        return {
-          status: 200,
-          statusText: "OK",
-          url: String(req.url),
-          headers: [["content-type", "text/plain"]],
-          bodyBase64: btoa(bodyText),
-          truncated: false,
-        };
+        return encodeEnvelopeInline(
+          { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
+          te(bodyText),
+        ).buffer;
       }
       case "approval_request":
         return null;

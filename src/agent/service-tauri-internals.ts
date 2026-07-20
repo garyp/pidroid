@@ -31,6 +31,8 @@
 // accessible to arbitrary third-party web content. The security boundary remains
 // in Rust (fs_bridge sandbox, approval_policy, LLM allowlist).
 
+import { wrapBinaryInvokeBody } from "../lib/binary-envelope";
+
 type InvokeOptions = Record<string, unknown> | undefined;
 type PendingCall = {
   resolve: (value: unknown) => void;
@@ -50,7 +52,7 @@ const registeredCallbacks = new Map<number, CallbackFn>();
  *
  * Examples:
  *   "plugin:stronghold|load"  → { plugin: "stronghold", command: "load" }
- *   "fs_read_file"            → { plugin: "", command: "fs_read_file" }
+ *   "fs_read_bytes"           → { plugin: "", command: "fs_read_bytes" }
  *
  * This is the same parsing Tauri does internally in Webview::on_message.
  * The parsed values are NOT sent over the wire — the full original cmd string
@@ -66,6 +68,24 @@ export function parseTauriCommand(cmd: string): { plugin: string; command: strin
     return { plugin: rest, command: "" };
   }
   return { plugin: "", command: cmd };
+}
+
+/**
+ * Serialize invoke args for the string-only Kotlin bridge (JNI /
+ * evaluateJavascript cannot carry binary). Binary-body call sites normally
+ * arrive already wrapped as the `{"__pidroidRawBase64": ...}` marker (see
+ * wrapBinaryInvokeBody in src/lib/binary-envelope.ts — the service WebView is
+ * always Android), which stringifies below like any plain object; the
+ * Uint8Array/ArrayBuffer branch is a safety net for callers that skipped the
+ * wrapper. Either way, Rust's invoke_body_bytes (binary_envelope.rs) is the
+ * single unwrap point. Exported for unit tests.
+ */
+export function wrapServiceInvokeArgs(args: unknown): string {
+  if (args instanceof Uint8Array || args instanceof ArrayBuffer) {
+    const bytes = args instanceof Uint8Array ? args : new Uint8Array(args);
+    return JSON.stringify(wrapBinaryInvokeBody(bytes, true));
+  }
+  return args != null ? JSON.stringify(args) : "{}";
 }
 
 /**
@@ -119,7 +139,7 @@ function invoke<T>(cmd: string, args?: unknown, _options?: InvokeOptions): Promi
 
     // Serialize args, rewriting any Channel objects to their IPC form
     // (__CHANNEL__:id strings). The args are sent as the "payload" field.
-    const argsJson = args != null ? JSON.stringify(args) : "{}";
+    const argsJson = wrapServiceInvokeArgs(args);
 
     // Log for debugging (stripped in release via tree-shaking).
     // TODO: Remove or gate behind a debug flag once 5c is stable.

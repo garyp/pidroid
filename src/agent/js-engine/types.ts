@@ -67,40 +67,53 @@ export interface JsOutputDelta {
 export interface JsDirEntry {
   name: string;
   isDir: boolean;
+  isFile: boolean;
 }
 
 export interface JsStatResult {
   isDir: boolean;
+  isFile: boolean;
+  size: number;
 }
 
-/** Request payload for the `net_fetch` host method (matches Rust NetFetchRequest). */
-export interface JsFetchRequest {
+/**
+ * Metadata half of the `fetch` host call (matches Rust NetFetchMeta) — body
+ * bytes travel separately, never inline as base64 (design § 5).
+ */
+export interface JsFetchRequestMeta {
   url: string;
   method?: string;
   headers: Array<[string, string]>;
-  bodyText?: string;
-  bodyBase64?: string;
+  /** True when a request body buffer accompanies the call. */
+  hasBody: boolean;
 }
 
-/** Response payload from `net_fetch` (matches Rust NetFetchResponse). */
-export interface JsFetchResponse {
+/** Response metadata from `net_fetch` (matches Rust NetFetchResponseMeta). */
+export interface JsFetchResponseMeta {
   status: number;
   statusText: string;
   url: string;
   headers: Array<[string, string]>;
-  bodyBase64: string;
   truncated: boolean;
 }
 
+/** Full `fetch` host-call result: metadata plus the response body bytes. */
+export interface JsFetchResult {
+  meta: JsFetchResponseMeta;
+  body: Uint8Array;
+}
+
 export interface JsHostApi {
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<void>;
-  readDir(path: string): Promise<JsDirEntry[]>;
+  /** Raw bytes; all text decoding is guest-side (design § 4.4). */
+  readFile(path: string): Promise<Uint8Array>;
+  writeFile(path: string, data: Uint8Array): Promise<void>;
+  readdir(path: string): Promise<JsDirEntry[]>;
   stat(path: string): Promise<JsStatResult>;
   exists(path: string): Promise<boolean>;
+  /** Always recursive — the sandbox driver is create_dir_all. */
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
-  fetch(req: JsFetchRequest): Promise<JsFetchResponse>;
+  fetch(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchResult>;
 }
 
 /** Method names on JsHostApi — also the wire-level discriminator for js_host_call. */

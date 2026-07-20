@@ -24,11 +24,11 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { JsFetchRequest, JsFetchResponse } from "../agent/js-engine/types";
+import type { JsFetchRequestMeta, JsFetchResult } from "../agent/js-engine/types";
 
 /**
  * Max characters of body text returned so a large page doesn't bloat context.
- * A character (context/token) budget, not a wire-byte budget — the base64 IPC
+ * A character (context/token) budget, not a wire-byte budget — the raw IPC
  * size the model never sees is irrelevant; the decoded string length is.
  */
 const MAX_CHARS = 32 * 1024;
@@ -39,7 +39,7 @@ interface WebFetchParams {
 
 export interface WebFetchDeps {
   /** Issues a request through the Rust `net_fetch` command (approval-gated). */
-  netFetch: (req: JsFetchRequest) => Promise<JsFetchResponse>;
+  netFetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>;
 }
 
 /**
@@ -75,16 +75,13 @@ interface DecodedBody {
 }
 
 /**
- * Decode a base64 body to UTF-8 text and trim to MAX_CHARS characters. Returns
- * `isText: false` when the body is not valid UTF-8 (binary or a non-UTF-8
- * charset) so the caller reports metadata instead of handing the agent
- * replacement-char mojibake — a text tool has no sensible way to render binary.
+ * Decode the raw response body to UTF-8 text and trim to MAX_CHARS characters.
+ * Returns `isText: false` when the body is not valid UTF-8 (binary or a
+ * non-UTF-8 charset) so the caller reports metadata instead of handing the
+ * agent replacement-char mojibake — a text tool has no sensible way to render
+ * binary.
  */
-function decodeBody(bodyBase64: string): DecodedBody {
-  const binary = atob(bodyBase64);
-  const raw = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) raw[i] = binary.charCodeAt(i);
-
+function decodeBody(raw: Uint8Array): DecodedBody {
   let text: string;
   try {
     // fatal → reject genuinely non-UTF-8 (binary) data. stream: true → a final
@@ -136,9 +133,9 @@ export function webFetchFactory(deps: WebFetchDeps) {
       ): Promise<AgentToolResult<WebFetchDetails | null>> {
         const { url } = params;
 
-        let res: JsFetchResponse;
+        let res: JsFetchResult;
         try {
-          res = await deps.netFetch({ url, method: "GET", headers: [] });
+          res = await deps.netFetch({ url, method: "GET", headers: [], hasBody: false });
         } catch (err) {
           // Transport failure, a bad scheme/URL rejected by Rust, or a denied
           // approval (withApproval exhausts its retry budget → throws).
@@ -148,12 +145,13 @@ export function webFetchFactory(deps: WebFetchDeps) {
           };
         }
 
-        const decoded = decodeBody(res.bodyBase64);
-        const contentType = headerValue(res.headers, "content-type") ?? null;
+        const { meta } = res;
+        const decoded = decodeBody(res.body);
+        const contentType = headerValue(meta.headers, "content-type") ?? null;
 
-        const headerLines = [`web_fetch ${res.status} ${res.statusText} — ${res.url}`];
+        const headerLines = [`web_fetch ${meta.status} ${meta.statusText} — ${meta.url}`];
         if (contentType) headerLines.push(`content-type: ${contentType}`);
-        if (res.truncated) headerLines.push("[body truncated at the 10 MB sandbox cap]");
+        if (meta.truncated) headerLines.push("[body truncated at the 10 MB sandbox cap]");
 
         const byteLabel = `${decoded.bytes} byte${decoded.bytes === 1 ? "" : "s"}`;
         const bodySection = decoded.isText
@@ -163,11 +161,11 @@ export function webFetchFactory(deps: WebFetchDeps) {
             "; not shown]";
 
         const details: WebFetchDetails = {
-          status: res.status,
-          statusText: res.statusText,
-          url: res.url,
+          status: meta.status,
+          statusText: meta.statusText,
+          url: meta.url,
           contentType,
-          truncated: res.truncated,
+          truncated: meta.truncated,
           bodyBytes: decoded.bytes,
           isText: decoded.isText,
           bodyTrimmed: decoded.trimmed,

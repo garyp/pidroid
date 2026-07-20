@@ -77,7 +77,10 @@ export function createJavascriptToolDefinition(
       "result has three separate channels: `stdout` (`console.log`), `stderr` (`console.warn`/`.error`), " +
       "and a JSON-serialized return value — end your program with `return <value>;` to produce it (a " +
       "bare trailing expression is not captured); console output streams as the program runs. Available: ECMAScript " +
-      "built-ins, `console.{log,warn,error}`, `fs.{readFile,writeFile,readDir,stat,exists,mkdir,glob}`, " +
+      "built-ins, `console.{log,warn,error}`, " +
+      "`fs.{readFile,writeFile,readdir,stat,exists,mkdir,glob}` (Node fs/promises-style: `readFile(p)` " +
+      "→ Uint8Array, `readFile(p, \"utf8\")` → string, `writeFile` accepts string/Uint8Array/ArrayBuffer, " +
+      "`readdir(p, {withFileTypes})`, `stat` → `{size, isFile(), isDirectory()}`), " +
       "and `fetch(url, {method, headers, body})` returning a Response (`.ok/.status/.headers/.text()/" +
       ".json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
       "the user for per-origin permission. Response bodies are buffered (10MB cap) — no streaming, no " +

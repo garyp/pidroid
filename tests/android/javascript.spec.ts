@@ -140,10 +140,12 @@ describe("javascript tool (Android)", () => {
       await invokeWrite(cdpPort, "/work/input.txt", "hello world");
 
       const code = [
-        "const input = await fs.readFile('/work/input.txt');",
+        // readFile with no encoding returns Uint8Array (binary-bridge fs API);
+        // this spec transforms text, so decode explicitly.
+        "const input = await fs.readFile('/work/input.txt', 'utf8');",
         "const upper = input.toUpperCase();",
         "await fs.writeFile('/work/output.txt', upper);",
-        "console.log('transformed ' + input.length + ' bytes');",
+        "console.log('transformed ' + input.length + ' chars');",
         "return upper;",
       ].join(" ");
 
@@ -157,7 +159,7 @@ describe("javascript tool (Android)", () => {
 
       expect(result.status).toBe("ok");
       // stdout, stderr, and the return value are surfaced as distinct sections.
-      expect(result.stdout ?? "").toContain("transformed 11 bytes");
+      expect(result.stdout ?? "").toContain("transformed 11 chars");
       expect(result.returnValue ?? "").toContain("HELLO WORLD");
 
       const written = await invokeRead(cdpPort, "/work/output.txt");
@@ -338,6 +340,47 @@ describe("javascript tool (Android)", () => {
       expect(result.returnValue ?? "").toContain("done");
       // The channels stay separate — stdout must not carry stderr's text.
       expect(result.stdout ?? "").not.toContain("hello from stderr");
+    },
+    240_000,
+  );
+
+  // ── Binary fs round-trip (Task 10) ──────────────────────────────────────
+  // Hop 3 / the raw Tauri IPC body transport only truly exercises on a real
+  // device (design § 6) — this mirrors the browser E2E "binary fs round-trip"
+  // spec (tests/e2e/javascript-tool.spec.ts) but drives the real Rust-side
+  // fs_bridge, not the Playwright tauri-mock.
+  it(
+    "binary fs round-trip: writeFile/readFile preserve raw bytes and UTF-8 text exactly",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = [
+        "const src = new Uint8Array([0, 255, 254, 128, 1, 0, 7, 66]);",
+        "await fs.writeFile('/work/android-bin.dat', src);",
+        "const back = await fs.readFile('/work/android-bin.dat');",
+        "const text = 'héllo ✓';",
+        "await fs.writeFile('/work/android-txt.txt', text);",
+        "const textBack = await fs.readFile('/work/android-txt.txt', 'utf8');",
+        "return { bytes: Array.from(back), textOk: textBack === text };",
+      ].join(" ");
+
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolScript(code, { decision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript.spec] binary fs round-trip result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+      // The return value is JSON.stringify(value, null, 2) (see
+      // serializeCompletionValue in quickjs-engine.ts) — pretty-printed, so
+      // array elements land on their own line. Strip whitespace before
+      // matching so the byte-array and boolean checks are formatting-agnostic,
+      // same trick SC5 above uses via double-JSON.parse for its own shape.
+      const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
+      expect(normalized).toContain("[0,255,254,128,1,0,7,66]");
+      expect(normalized).toContain('"textOk":true');
     },
     240_000,
   );

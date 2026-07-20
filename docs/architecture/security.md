@@ -38,7 +38,9 @@ The bionic libc quirk (ENOTDIR on `canonicalize` for file-path final components)
 | `.stronghold/**`, `.vault-salt` | `write_stronghold` |
 | `exports/**` | `write_export` |
 
-Write commands (`fs_write_file`, `fs_mkdir`, `fs_remove`) call `enforce_approval` before proceeding. Read commands have no approval requirement.
+Write commands (`fs_write_bytes`, `fs_mkdir`, `fs_remove`) call `enforce_approval` before proceeding. Read commands have no approval requirement.
+
+`fs_read_bytes`/`fs_write_bytes` are byte-only — the text-only `fs_read_file`/`fs_write_file` commands were deleted in the [binary bridge](../superpowers/specs/2026-07-18-binary-bridge-fs-fetch-design.md) work; all text encoding/decoding now happens guest-side. Bytes cross the Tauri boundary as a raw `tauri::ipc::Response`/invoke body (`fs_read_bytes`) or a length-prefixed envelope (`fs_write_bytes`, meta `{path}` + payload — see `src/lib/binary-envelope.ts` / `src-tauri/src/binary_envelope.rs`), never JSON-embedded. Sandbox path validation and approval gating are unchanged by this — both still run in Rust, on the same commands, before any bytes are read or written.
 
 ---
 
@@ -97,7 +99,7 @@ The `javascript` tool's guest-side `fetch()` / `Headers` / `Request` / `Response
 
 **Redirects are handled manually so each new origin is re-checked.** `reqwest`'s automatic redirect following is disabled (`redirect::Policy::none()`); `net_fetch` follows redirects itself in a loop, and for every hop — including the first request — calls `ApprovalStore.check` against that hop's origin before sending it. A redirect therefore cannot silently carry a request to an origin the user never approved. Hop count is capped at `MAX_REDIRECTS = 20`, erroring past that. On the JS side, `withApproval`'s retry loop (budget: 3 attempts) transparently replays the request when a new origin needs approval, so ordinary single-hop or same-origin redirects don't surface extra prompts; a chain that introduces more than 3 new origins in a row exceeds the retry budget — a documented Phase 2B limitation, not a security gap (each hop is still individually gated, it just runs out of retries).
 
-**Response bodies are capped, not streamed.** Phase 2B buffers the full response body and carries it base64-encoded across the Tauri IPC boundary, capped at `NET_FETCH_BODY_CAP_BYTES` (10 MB). Exceeding the cap truncates the body and sets `truncated: true` in the response — a sandbox limit, not WHATWG `fetch` behavior.
+**Response bodies are capped, not streamed.** The full response body is buffered and carried as raw bytes across the Tauri IPC boundary — a length-prefixed envelope (meta `{status, statusText, url, headers, truncated}` + payload, see the [binary bridge design](../superpowers/specs/2026-07-18-binary-bridge-fs-fetch-design.md)) returned via `tauri::ipc::Response`, not base64 inside JSON. The buffer is capped at `NET_FETCH_BODY_CAP_BYTES` (10 MB); exceeding it truncates the body and sets `truncated: true` in the response metadata — a sandbox limit, not WHATWG `fetch` behavior. Removing this cap is gated on Phase 2C's streaming rework (chunked transport bounds memory by chunk size instead of a fixed byte count).
 
 `net_fetch` is the *only* egress path available to guest code: see the CSP section below — `connect-src 'self'` blocks any direct `fetch`/XHR/WebSocket from the WebView, and the Tauri command channel (which CSP does not govern) always calls `ApprovalStore.check` before the first request and before following any redirect.
 

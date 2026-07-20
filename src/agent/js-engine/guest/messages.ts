@@ -1,7 +1,7 @@
 // Guest-side WHATWG Request/Response + the single-use Body mixin. Moved verbatim
 // from the original injected source; types added. Unit-tested in Node
 // (tests/fetch-guest-messages.test.ts) and bundled for QuickJS via ?guest.
-import { bytesToBase64, utf8Decode, utf8Encode } from "./codecs";
+import { utf8Decode, utf8Encode } from "./codecs";
 import { Headers, normMethod } from "./headers";
 
 interface RequestInitLike {
@@ -28,7 +28,7 @@ interface BodyOwner {
   json: () => Promise<unknown>;
 }
 
-function bodyInitToBytes(bodyInit: unknown): Uint8Array {
+export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
   if (bodyInit instanceof Uint8Array) return bodyInit;
   if (bodyInit instanceof ArrayBuffer) return new Uint8Array(bodyInit);
   if (ArrayBuffer.isView(bodyInit))
@@ -150,18 +150,4 @@ export class Response implements BodyOwner {
     r.type = "error";
     return r;
   }
-}
-
-/** Returns { bodyText } or { bodyBase64 } or {} for the host request. */
-export function encodeBody(bodyInit: unknown): { bodyText?: string; bodyBase64?: string } {
-  if (bodyInit == null) return {};
-  if (typeof bodyInit === "string") return { bodyText: bodyInit };
-  if (bodyInit instanceof ArrayBuffer) return { bodyBase64: bytesToBase64(new Uint8Array(bodyInit)) };
-  if (ArrayBuffer.isView(bodyInit))
-    return {
-      bodyBase64: bytesToBase64(new Uint8Array(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength)),
-    };
-  if (typeof (bodyInit as { toString?: unknown }).toString === "function")
-    return { bodyText: (bodyInit as { toString(): string }).toString() }; // URLSearchParams-like
-  return { bodyText: String(bodyInit) };
 }

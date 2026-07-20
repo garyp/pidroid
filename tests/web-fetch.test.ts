@@ -1,34 +1,37 @@
 import { describe, it, expect, vi } from "vitest";
 import { webFetchFactory } from "../src/extensions-default/web-fetch";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { JsFetchRequest, JsFetchResponse } from "../src/agent/js-engine/types";
+import type { JsFetchRequestMeta, JsFetchResult } from "../src/agent/js-engine/types";
 
 // web_fetch is now backed by the Rust `net_fetch` command (via an injected
 // `netFetch` capability), NOT by pi.exec("curl") + ctx.ui.select. Per-origin
 // approval is enforced inside net_fetch/withApproval, so this extension no
 // longer prompts on its own — it just issues a GET and formats the Response.
+// The response travels as { meta, body: Uint8Array } — no base64 anywhere
+// on this path (Task 5).
 
 type ExecuteFn = (
   toolCallId: string,
   params: unknown,
 ) => Promise<AgentToolResult<unknown>>;
 
-const b64 = (s: string) => Buffer.from(s, "utf-8").toString("base64");
-const b64bytes = (arr: number[]) => Buffer.from(arr).toString("base64");
+const utf8 = (s: string) => new TextEncoder().encode(s);
 
-function makeRes(over: Partial<JsFetchResponse> = {}): JsFetchResponse {
+function makeRes(over: Partial<JsFetchResult["meta"]> = {}, body = utf8("page content")): JsFetchResult {
   return {
-    status: 200,
-    statusText: "OK",
-    url: "https://example.com/",
-    headers: [["content-type", "text/html"]],
-    bodyBase64: b64("page content"),
-    truncated: false,
-    ...over,
+    meta: {
+      status: 200,
+      statusText: "OK",
+      url: "https://example.com/",
+      headers: [["content-type", "text/html"]],
+      truncated: false,
+      ...over,
+    },
+    body,
   };
 }
 
-function build(netFetch: (req: JsFetchRequest) => Promise<JsFetchResponse>) {
+function build(netFetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>) {
   const tools: Record<string, ExecuteFn> = {};
   const pi = {
     registerTool: vi.fn((def: { name: string; execute: ExecuteFn }) => {
@@ -71,11 +74,16 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     const netFetch = vi.fn().mockResolvedValue(makeRes());
     const { tools } = build(netFetch);
     await call(tools, "https://example.com/x");
-    expect(netFetch).toHaveBeenCalledWith({ url: "https://example.com/x", method: "GET", headers: [] });
+    expect(netFetch).toHaveBeenCalledWith({
+      url: "https://example.com/x",
+      method: "GET",
+      headers: [],
+      hasBody: false,
+    });
   });
 
   it("returns the decoded response body", async () => {
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("hello world") }));
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, utf8("hello world")));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
     expect(resultText(r)).toContain("hello world");
@@ -91,7 +99,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
 
   it("surfaces a non-2xx status and its body without throwing", async () => {
     const netFetch = vi.fn().mockResolvedValue(
-      makeRes({ status: 404, statusText: "Not Found", bodyBase64: b64("nope") }),
+      makeRes({ status: 404, statusText: "Not Found" }, utf8("nope")),
     );
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/missing");
@@ -121,7 +129,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
   });
 
   it("trims the body to 32 KB", async () => {
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("x".repeat(40_000)) }));
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, utf8("x".repeat(40_000))));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
     // header is small; body capped at 32768 + a short truncation suffix
@@ -140,7 +148,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     // 20 000 '€' = 20 000 characters (< 32768 cap) but 60 000 UTF-8 bytes. The
     // cap is a context (character) budget, not a wire-byte budget, so this is
     // returned intact — no trim.
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(20_000)) }));
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, utf8("€".repeat(20_000))));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
     expect(resultText(r)).not.toContain("[Response trimmed");
@@ -153,7 +161,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
   it("trims a multibyte body that exceeds the character cap, cleanly", async () => {
     // 40 000 '€' = 40 000 characters (> 32768 cap) → trimmed to the cap. Slicing
     // on characters never splits a multibyte char, so no replacement char.
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64("€".repeat(40_000)) }));
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, utf8("€".repeat(40_000))));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/");
     expect(resultText(r)).toContain("[Response trimmed");
@@ -166,9 +174,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
 
   it("reports a non-UTF-8 / binary body as unavailable, not as text", async () => {
     // 40 000 bytes of 0xA0 (a bare continuation byte) — never valid UTF-8.
-    const netFetch = vi.fn().mockResolvedValue(
-      makeRes({ bodyBase64: b64bytes(new Array(40_000).fill(0xa0)) }),
-    );
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, new Uint8Array(40_000).fill(0xa0)));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/blob");
     expect((r.details as WebFetchDetailsShape).isText).toBe(false);
@@ -181,10 +187,8 @@ describe("web-fetch extension (net_fetch-backed)", () => {
     // Valid text followed by the first 2 bytes of a 3-byte '€' (0xE2 0x82) — a
     // truncated-but-valid prefix, as the Rust byte cap can leave. Streaming
     // decode tolerates the dangling partial instead of rejecting the whole body.
-    const bytes = [...Buffer.from("hello ", "utf-8"), 0xe2, 0x82];
-    const netFetch = vi.fn().mockResolvedValue(
-      makeRes({ bodyBase64: b64bytes(bytes), truncated: true }),
-    );
+    const bytes = new Uint8Array([...utf8("hello "), 0xe2, 0x82]);
+    const netFetch = vi.fn().mockResolvedValue(makeRes({ truncated: true }, bytes));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/big");
     expect((r.details as WebFetchDetailsShape).isText).toBe(true);
@@ -195,7 +199,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
   it("does not hand the agent mojibake for a non-UTF-8 / binary body", async () => {
     // 0xFF 0xFE 0xFF is not valid UTF-8.
     const netFetch = vi.fn().mockResolvedValue(
-      makeRes({ bodyBase64: b64bytes([0xff, 0xfe, 0xff]), headers: [["content-type", "image/png"]] }),
+      makeRes({ headers: [["content-type", "image/png"]] }, new Uint8Array([0xff, 0xfe, 0xff])),
     );
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/logo.png");
@@ -207,7 +211,10 @@ describe("web-fetch extension (net_fetch-backed)", () => {
 
   it("populates structured details for the UI/logs (not the model channel)", async () => {
     const netFetch = vi.fn().mockResolvedValue(
-      makeRes({ status: 201, statusText: "Created", url: "https://cdn.example.com/x", headers: [["content-type", "text/plain"]], bodyBase64: b64("hi") }),
+      makeRes(
+        { status: 201, statusText: "Created", url: "https://cdn.example.com/x", headers: [["content-type", "text/plain"]] },
+        utf8("hi"),
+      ),
     );
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/start");
@@ -225,7 +232,7 @@ describe("web-fetch extension (net_fetch-backed)", () => {
   });
 
   it("marks details.isText false for a binary body", async () => {
-    const netFetch = vi.fn().mockResolvedValue(makeRes({ bodyBase64: b64bytes([0xff, 0xfe, 0xff]) }));
+    const netFetch = vi.fn().mockResolvedValue(makeRes({}, new Uint8Array([0xff, 0xfe, 0xff])));
     const { tools } = build(netFetch);
     const r = await call(tools, "https://example.com/logo.png");
     expect((r.details as WebFetchDetailsShape).isText).toBe(false);

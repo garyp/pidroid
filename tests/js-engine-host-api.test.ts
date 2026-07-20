@@ -1,49 +1,40 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFsHostApi } from "../src/agent/js-engine/host-api";
+import { decodeBinaryEnvelope } from "../src/lib/binary-envelope";
 
 describe("createFsHostApi", () => {
-  it("readFile maps to fs_read_file with a resolved absolute path", async () => {
-    const invoke = vi.fn().mockResolvedValue("file contents");
+  it("readFile maps to fs_read_bytes and returns bytes", async () => {
+    const invoke = vi.fn().mockResolvedValue(new Uint8Array([0, 255]).buffer);
     const host = createFsHostApi(invoke);
-    const result = await host.readFile("work/foo.txt");
-    expect(invoke).toHaveBeenCalledWith("fs_read_file", { path: "/work/foo.txt" });
-    expect(result).toBe("file contents");
+    const result = await host.readFile("work/foo.bin");
+    expect(invoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/work/foo.bin" });
+    expect(Array.from(result)).toEqual([0, 255]);
   });
 
   it("readFile passes through an already-absolute path unchanged", async () => {
-    const invoke = vi.fn().mockResolvedValue("x");
+    const invoke = vi.fn().mockResolvedValue(new Uint8Array([]).buffer);
     const host = createFsHostApi(invoke);
     await host.readFile("/work/foo.txt");
-    expect(invoke).toHaveBeenCalledWith("fs_read_file", { path: "/work/foo.txt" });
+    expect(invoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/work/foo.txt" });
   });
 
-  it("writeFile maps to fs_write_file with path + content", async () => {
+  it("writeFile sends a binary envelope to fs_write_bytes", async () => {
     const invoke = vi.fn().mockResolvedValue(undefined);
     const host = createFsHostApi(invoke);
-    await host.writeFile("work/out.txt", "hello");
-    expect(invoke).toHaveBeenCalledWith("fs_write_file", { path: "/work/out.txt", content: "hello" });
+    await host.writeFile("work/out.bin", new Uint8Array([1, 0, 255]));
+    const [cmd, args] = invoke.mock.calls[0];
+    expect(cmd).toBe("fs_write_bytes");
+    const { meta, payload } = decodeBinaryEnvelope(args as Uint8Array);
+    expect(meta).toEqual({ path: "/work/out.bin" });
+    expect(Array.from(payload)).toEqual([1, 0, 255]);
   });
 
-  it("readDir maps to fs_readdir and converts is_dir -> isDir", async () => {
-    const invoke = vi.fn().mockResolvedValue([
-      { name: "a.txt", is_dir: false },
-      { name: "sub", is_dir: true },
-    ]);
+  it("readdir maps is_dir/is_file; stat maps size", async () => {
+    const invoke = vi.fn().mockResolvedValue([{ name: "a", is_dir: false, is_file: true }]);
     const host = createFsHostApi(invoke);
-    const result = await host.readDir("/work");
-    expect(invoke).toHaveBeenCalledWith("fs_readdir", { path: "/work" });
-    expect(result).toEqual([
-      { name: "a.txt", isDir: false },
-      { name: "sub", isDir: true },
-    ]);
-  });
-
-  it("stat maps to fs_stat and converts is_dir -> isDir", async () => {
-    const invoke = vi.fn().mockResolvedValue({ is_dir: true });
-    const host = createFsHostApi(invoke);
-    const result = await host.stat("/work");
-    expect(invoke).toHaveBeenCalledWith("fs_stat", { path: "/work" });
-    expect(result).toEqual({ isDir: true });
+    expect(await host.readdir("/w")).toEqual([{ name: "a", isDir: false, isFile: true }]);
+    invoke.mockResolvedValue({ is_dir: true, is_file: false, size: 12 });
+    expect(await host.stat("/w")).toEqual({ isDir: true, isFile: false, size: 12 });
   });
 
   it("exists maps to fs_exists", async () => {
@@ -123,7 +114,7 @@ describe("createFsHostApi", () => {
   it("propagates a NeedsApproval error from invoke with the message intact", async () => {
     const invoke = vi.fn().mockRejectedValue(new Error("NeedsApproval: write to /extensions/evil.js"));
     const host = createFsHostApi(invoke);
-    await expect(host.writeFile("/extensions/evil.js", "x")).rejects.toThrow(
+    await expect(host.writeFile("/extensions/evil.js", new Uint8Array([0x78]))).rejects.toThrow(
       "NeedsApproval: write to /extensions/evil.js",
     );
   });
