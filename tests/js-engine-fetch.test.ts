@@ -444,66 +444,12 @@ describe("guest fetch streaming body", () => {
   });
 });
 
-// Run-scoped orphaned-stream cleanup (roll-up review, Important finding): a
-// stream the guest opens but never finishes reading (EOF) or aborts itself must
-// be aborted when the run ends, or its Rust StreamRegistry entry (+ read-ahead
-// task + connection) leaks for the worker's lifetime. QuickJsEngine.exec()'s
-// teardown fetchAborts any still-open stream — covered here by driving the real
-// engine with a host mock that records fetchOpen/read/abort.
-describe("guest fetch orphaned-stream cleanup", () => {
-  it("aborts a stream opened but never read to EOF when the run ends", async () => {
-    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
-    // The response has a body, but the guest reads only res.ok/res.status and
-    // never touches res.body — the exact `if (!res.ok) throw` orphan shape.
-    const host = streamingHost(() => textOpen("unread body bytes"), spy);
-    const r = await new QuickJsEngine().exec(
-      `
-      const res = await fetch("https://x.test/");
-      return { ok: res.ok, status: res.status };
-      `,
-      { host, timeout: 5000, signal: signal() },
-    );
-    expect(r.error).toBeUndefined();
-    expect(JSON.parse(r.returnValue!)).toEqual({ ok: true, status: 200 });
-    // Stream id 1 was opened via fetchOpen but never drained → teardown aborts it.
-    expect(spy.aborts).toEqual([1]);
-    // The body was never consumed, so no fetchRead was ever issued.
-    expect(spy.reads).toBe(0);
-  });
-
-  it("does not redundantly abort a fully-consumed (EOF) stream on teardown", async () => {
-    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
-    const host = streamingHost(() => textOpen("all consumed"), spy);
-    const r = await new QuickJsEngine().exec(
-      `const res = await fetch("https://x.test/"); return await res.text();`,
-      { host, timeout: 5000, signal: signal() },
-    );
-    expect(r.error).toBeUndefined();
-    expect(r.returnValue).toBe('"all consumed"');
-    // res.text() drained the stream to EOF, which removed it from the open set,
-    // so teardown must NOT issue a second, redundant fetchAbort.
-    expect(spy.aborts).toEqual([]);
-  });
-
-  it("aborts each of several orphaned streams opened in one run", async () => {
-    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
-    const host = streamingHost(() => textOpen("body"), spy);
-    const r = await new QuickJsEngine().exec(
-      `
-      const a = await fetch("https://x.test/a");
-      const b = await fetch("https://x.test/b");
-      // Consume b fully (EOF); leave a orphaned.
-      await b.text();
-      return { aOk: a.ok, bOk: b.ok };
-      `,
-      { host, timeout: 5000, signal: signal() },
-    );
-    expect(r.error).toBeUndefined();
-    expect(JSON.parse(r.returnValue!)).toEqual({ aOk: true, bOk: true });
-    // Only the orphaned stream (id 1) is aborted on teardown; id 2 hit EOF.
-    expect(spy.aborts).toEqual([1]);
-  });
-});
+// NOTE: run-scoped orphaned-stream cleanup (a fetch the guest opens but never
+// finishes reading or aborts itself) is no longer QuickJsEngine's job — it moved
+// to JsEngineManager, which owns cleanup for EVERY run terminus (graceful AND a
+// watchdog hard-kill that terminates the engine worker outright, skipping this
+// exec() teardown). Those assertions now live in tests/js-engine-manager.test.ts
+// ("orphaned-stream cleanup"), driving the real manager with a fake spawn/host.
 
 // Guest-level AbortController/AbortSignal (Task 4). Distinct from the `signal`
 // helper used throughout this file (that one is the *host-side* Node
