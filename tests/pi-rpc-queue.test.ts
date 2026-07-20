@@ -204,12 +204,15 @@ describe("pi-rpc-server (queue / retry / model commands)", () => {
     expect(session.cycleThinkingLevel).toHaveBeenCalled();
   });
 
-  it("get_available_models returns model list from modelRegistry.getAvailable()", async () => {
+  it("get_available_models returns model list from options.modelRegistry.getAvailable()", async () => {
     const { port1, port2 } = createInMemoryChannel();
-    session.modelRegistry.getAvailable.mockReturnValue([
-      { id: "claude-opus", provider: "anthropic" },
-    ]);
-    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    // get_available_models reads the shared ModelRegistry passed via server
+    // options (not currentSession.modelRegistry, which no longer exists post
+    // ModelRuntime migration) — global auth in PiDroid makes this equivalent.
+    const modelRegistry = {
+      getAvailable: vi.fn().mockReturnValue([{ id: "claude-opus", provider: "anthropic" }]),
+    };
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", modelRegistry: modelRegistry as any });
     const client = new PiRpcClient(port1 as any);
 
     const models = await client.getAvailableModels<{ id: string }[]>();

@@ -3,8 +3,9 @@ import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
-import type { AuthStorage } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
@@ -93,15 +94,22 @@ export interface PiRpcServerOptions {
   /** ResourceLoader for enumerating skills and extension commands in `get_commands`. */
   resourceLoader?: ResourceLoader;
   /**
-   * AuthStorage instance used for LLM provider API key management.
-   * Must be the same instance passed to ModelRegistry so that keys stored via
-   * `set_provider_api_key` are visible to `ModelRegistry.hasConfiguredAuth()`.
+   * CredentialStore instance used for LLM provider API key management.
+   * Must be the same instance backing `modelRuntime` so that keys stored via
+   * `set_provider_api_key` are visible to `modelRuntime.hasConfiguredAuth()`.
    * Required for: set_provider_api_key, remove_provider_api_key,
    * list_provider_api_keys, get_provider_api_key.
    */
-  authStorage?: AuthStorage;
+  credentialStore?: CredentialStore;
   /**
-   * ModelRegistry instance used for `list_models`.
+   * ModelRuntime instance used to reload provider config after credential
+   * writes and to check per-provider auth status.
+   * Required for: set_provider_api_key, remove_provider_api_key,
+   * list_provider_api_keys.
+   */
+  modelRuntime?: ModelRuntime;
+  /**
+   * ModelRegistry instance used for `list_models` and `get_available_models`.
    * Required for: list_models, list_provider_api_keys (to enumerate providers).
    */
   modelRegistry?: ModelRegistry;
@@ -785,7 +793,7 @@ export function createPiRpcServer(
         // required by the LLM provider dispatch). Falling back to the raw
         // command keeps the call safe when the id is a custom/unknown model.
         const rawModel = command.model as { id: string; provider: string } | undefined;
-        const fullModel = rawModel && currentSession.modelRegistry?.find?.(rawModel.provider, rawModel.id);
+        const fullModel = rawModel && currentSession.modelRuntime?.getModel?.(rawModel.provider, rawModel.id);
         await currentSession.setModel((fullModel ?? rawModel) as any);
         // Keep the worker-side OAuth token injector in sync with the active
         // provider so ensureFreshToken() looks up the correct Stronghold key.
@@ -1064,9 +1072,7 @@ export function createPiRpcServer(
         return ack();
 
       case "get_available_models": {
-        const models =
-          currentSession.modelRegistry?.getAvailable?.() ??
-          [];
+        const models = options.modelRegistry?.getAvailable?.() ?? [];
         return ackResult(models);
       }
 
@@ -1226,7 +1232,7 @@ export function createPiRpcServer(
         return ackResult(result);
       }
 
-      // ── Provider API key management (routes through pi-coding-agent AuthStorage) ─
+      // ── Provider API key management (routes through pi-ai CredentialStore + ModelRuntime) ─
       case "list_models": {
         if (!options.modelRegistry) {
           throw new Error("list_models: modelRegistry not configured on RPC server");
@@ -1244,59 +1250,66 @@ export function createPiRpcServer(
       }
 
       case "set_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("set_provider_api_key: authStorage not configured on RPC server");
+        if (!options.credentialStore || !options.modelRuntime) {
+          throw new Error("set_provider_api_key: credentialStore/modelRuntime not configured");
         }
-        if (!command.provider) {
+        if (typeof command.provider !== "string" || command.provider.length === 0) {
           throw new Error("set_provider_api_key: provider must be a non-empty string");
         }
-        if (!command.key) {
+        if (typeof command.key !== "string" || command.key.length === 0) {
           throw new Error("set_provider_api_key: key must be a non-empty string");
         }
-        options.authStorage.set(command.provider, { type: "api_key", key: command.key });
+        await options.credentialStore.modify(command.provider, async () => ({
+          type: "api_key",
+          key: command.key,
+        }));
+        await options.modelRuntime.reloadConfig();
         return ack();
       }
 
       case "remove_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("remove_provider_api_key: authStorage not configured on RPC server");
+        if (!options.credentialStore || !options.modelRuntime) {
+          throw new Error("remove_provider_api_key: credentialStore/modelRuntime not configured");
         }
         if (!command.provider) {
           throw new Error("remove_provider_api_key: provider must be a non-empty string");
         }
-        options.authStorage.remove(command.provider);
+        await options.credentialStore.delete(command.provider);
+        await options.modelRuntime.reloadConfig();
         return ack();
       }
 
       case "list_provider_api_keys": {
-        if (!options.authStorage) {
-          throw new Error("list_provider_api_keys: authStorage not configured on RPC server");
+        if (!options.credentialStore) {
+          throw new Error("list_provider_api_keys: credentialStore not configured");
         }
-        // Enumerate providers from the model registry (de-duplicated), then check
-        // each one against authStorage.hasAuth(). Falls back to authStorage.list()
-        // when no modelRegistry is present.
-        let providerSet: Set<string>;
-        if (options.modelRegistry) {
-          providerSet = new Set(
+        // Enumerate providers from the model registry (de-duplicated) when
+        // available, then check each one against modelRuntime.hasConfiguredAuth().
+        // Falls back to credentialStore.list() when no modelRegistry/modelRuntime
+        // is present.
+        const result: string[] = [];
+        if (options.modelRegistry && options.modelRuntime) {
+          const runtime = options.modelRuntime;
+          const providerSet = new Set(
             options.modelRegistry.getAll().map((m) =>
               typeof m.provider === "string" ? m.provider : String(m.provider),
             ),
           );
+          for (const provider of providerSet) {
+            if (runtime.hasConfiguredAuth(provider)) result.push(provider);
+          }
         } else {
-          providerSet = new Set(options.authStorage.list());
-        }
-        const result: string[] = [];
-        for (const provider of providerSet) {
-          if (options.authStorage.hasAuth(provider)) result.push(provider);
+          for (const info of await options.credentialStore.list()) result.push(info.providerId);
         }
         return ackResult(result);
       }
 
       case "get_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("get_provider_api_key: authStorage not configured on RPC server");
+        if (!options.credentialStore) {
+          throw new Error("get_provider_api_key: credentialStore not configured");
         }
-        const key = await options.authStorage.getApiKey(command.provider);
+        const cred = await options.credentialStore.read(command.provider);
+        const key = cred?.type === "api_key" ? cred.key : undefined;
         return ackResult(key ?? null);
       }
 

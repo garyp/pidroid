@@ -1,18 +1,18 @@
 /**
- * Unit tests for the new Pi RPC commands that route LLM provider API keys
- * through pi-coding-agent's AuthStorage (the slot ModelRegistry actually reads),
- * and for the list_models command.
+ * Unit tests for list_models and for the Pi RPC server's error-wrapping
+ * behavior (no double "Error: " prefix on the wire), using synchronous and
+ * async command handlers as exercised through the provider-key commands.
  *
- * Commands tested:
- *   - list_models         → modelRegistry.getAll() mapped to ModelInfo wire shape
- *   - set_provider_api_key → authStorage.set(provider, { type: "api_key", key })
- *   - remove_provider_api_key → authStorage.remove(provider)
- *   - list_provider_api_keys → authStorage.hasAuth(provider) for each registered provider
- *   - get_provider_api_key → authStorage.getApiKey(provider)
+ * Provider-key-specific coverage (set/remove/list/get) lives in
+ * tests/pi-rpc-server-auth.test.ts, which routes through the post-migration
+ * CredentialStore + ModelRuntime APIs. This file keeps the list_models
+ * coverage (unaffected by that migration) and the error-wrapping regression
+ * tests, updated to use the same CredentialStore/ModelRuntime fakes.
  *
- * Mocks: authStorage, modelRegistry — no real Stronghold or OPFS required.
+ * Mocks: credentialStore, modelRuntime, modelRegistry — no real Stronghold or
+ * OPFS required.
  */
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
@@ -39,26 +39,41 @@ vi.mock("@tauri-apps/api/core", () => ({
 // Fake builders
 // ---------------------------------------------------------------------------
 
-function makeFakeAuthStorage(initialData: Record<string, string> = {}) {
-  // In-memory key store: provider → api key string
-  const store: Record<string, string> = { ...initialData };
+type Credential = { type: "api_key"; key?: string } | { type: "oauth"; [k: string]: unknown };
+
+/** In-memory stand-in for pi-ai's CredentialStore, matching its async contract. */
+function makeFakeCredentialStore(initial: Record<string, Credential> = {}) {
+  const store = new Map<string, Credential>(Object.entries(initial));
   return {
-    set: vi.fn((provider: string, credential: { type: string; key: string }) => {
-      store[provider] = credential.key;
+    read: vi.fn(async (providerId: string) => store.get(providerId)),
+    list: vi.fn(async () =>
+      Array.from(store.entries()).map(([providerId, cred]) => ({ providerId, type: cred.type })),
+    ),
+    modify: vi.fn(async (providerId: string, fn: (current: Credential | undefined) => Promise<Credential | undefined>) => {
+      const next = await fn(store.get(providerId));
+      if (next === undefined) {
+        store.delete(providerId);
+      } else {
+        store.set(providerId, next);
+      }
+      return next;
     }),
-    remove: vi.fn((provider: string) => {
-      delete store[provider];
+    delete: vi.fn(async (providerId: string) => {
+      store.delete(providerId);
     }),
-    has: vi.fn((provider: string) => provider in store),
-    hasAuth: vi.fn((provider: string) => provider in store),
-    getApiKey: vi.fn(async (provider: string) => store[provider] ?? undefined),
-    list: vi.fn(() => Object.keys(store)),
-    // expose for test assertions
     _store: store,
   };
 }
 
-type FakeAuthStorage = ReturnType<typeof makeFakeAuthStorage>;
+function makeFakeModelRuntime(configuredProviders: string[] = []) {
+  const configured = new Set(configuredProviders);
+  return {
+    reloadConfig: vi.fn().mockResolvedValue(undefined),
+    hasConfiguredAuth: vi.fn((provider: string) => configured.has(provider)),
+    getModel: vi.fn().mockReturnValue(undefined),
+    getAvailable: vi.fn().mockResolvedValue([]),
+  };
+}
 
 function makeFakeModelRegistry(models: Array<{ id: string; provider: string; name: string }> = []) {
   return {
@@ -73,11 +88,11 @@ function makeFakeModelRegistry(models: Array<{ id: string; provider: string; nam
         input: ["text"],
       })),
     ),
-    hasAuth: vi.fn((provider: string) => models.some((m) => m.provider === provider)),
+    getAvailable: vi.fn().mockReturnValue([]),
   };
 }
 
-function makeFakeSession(authStorage?: FakeAuthStorage, modelRegistry?: ReturnType<typeof makeFakeModelRegistry>) {
+function makeFakeSession() {
   return {
     sessionFile: "/sessions/test.jsonl",
     sessionId: "sess-apikey-test",
@@ -106,7 +121,7 @@ function makeFakeSession(authStorage?: FakeAuthStorage, modelRegistry?: ReturnTy
     getSessionStats: vi.fn().mockReturnValue({}),
     exportToJsonl: vi.fn(),
     exportToHtml: vi.fn().mockResolvedValue("/sessions/export.html"),
-    modelRegistry: modelRegistry ?? { getAvailable: vi.fn().mockReturnValue([]) },
+    modelRuntime: { getModel: vi.fn().mockReturnValue(undefined) },
     extensionRunner: { onError: vi.fn().mockReturnValue(() => {}) },
     settingsManager: {
       getDefaultModel: vi.fn().mockReturnValue("claude-opus"),
@@ -115,7 +130,6 @@ function makeFakeSession(authStorage?: FakeAuthStorage, modelRegistry?: ReturnTy
       getCompactionEnabled: vi.fn().mockReturnValue(true),
       getRetryEnabled: vi.fn().mockReturnValue(false),
     },
-    _authStorage: authStorage,
   } as any;
 }
 
@@ -130,21 +144,17 @@ function makeFakeRuntime(session: ReturnType<typeof makeFakeSession>) {
   } as any;
 }
 
-/** Flush microtask queue (in-memory channel delivers via queueMicrotask). */
-const flush = () => new Promise<void>((resolve) => queueMicrotask(resolve));
-
 // ---------------------------------------------------------------------------
 // Tests: list_models
 // ---------------------------------------------------------------------------
 
 describe("list_models", () => {
   it("returns empty array when registry has no models", async () => {
-    const authStorage = makeFakeAuthStorage();
     const modelRegistry = makeFakeModelRegistry([]);
-    const session = makeFakeSession(authStorage, modelRegistry);
+    const session = makeFakeSession();
     const runtime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any, modelRegistry: modelRegistry as any });
+    createPiRpcServer({ port: port2 as any, runtime, modelRegistry: modelRegistry as any });
     const client = new PiRpcClient(port1 as any);
 
     const models = await client.sendListModels();
@@ -152,16 +162,15 @@ describe("list_models", () => {
   });
 
   it("returns all models from the registry with id, provider, displayName fields", async () => {
-    const authStorage = makeFakeAuthStorage();
     const modelRegistry = makeFakeModelRegistry([
       { id: "claude-opus-4-5", provider: "anthropic", name: "Claude Opus 4.5" },
       { id: "gpt-4o", provider: "openai", name: "GPT-4o" },
       { id: "gemini-2.0-flash", provider: "google", name: "Gemini 2.0 Flash" },
     ]);
-    const session = makeFakeSession(authStorage, modelRegistry);
+    const session = makeFakeSession();
     const runtime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any, modelRegistry: modelRegistry as any });
+    createPiRpcServer({ port: port2 as any, runtime, modelRegistry: modelRegistry as any });
     const client = new PiRpcClient(port1 as any);
 
     const models = await client.sendListModels();
@@ -172,16 +181,15 @@ describe("list_models", () => {
   });
 
   it("returns models without displayName field when model has no name", async () => {
-    const authStorage = makeFakeAuthStorage();
     // Registry with a model that has empty name
     const modelRegistry = {
       getAll: vi.fn(() => [{ id: "some-model", provider: "custom", name: "", api: "openai-chat", reasoning: false, input: ["text"] }]),
-      hasAuth: vi.fn().mockReturnValue(false),
+      getAvailable: vi.fn().mockReturnValue([]),
     };
-    const session = makeFakeSession(authStorage, modelRegistry);
+    const session = makeFakeSession();
     const runtime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any, modelRegistry: modelRegistry as any });
+    createPiRpcServer({ port: port2 as any, runtime, modelRegistry: modelRegistry as any });
     const client = new PiRpcClient(port1 as any);
 
     const models = await client.sendListModels();
@@ -201,223 +209,26 @@ describe("list_models", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Tests: set_provider_api_key
-// ---------------------------------------------------------------------------
-
-describe("set_provider_api_key", () => {
-  let authStorage: FakeAuthStorage;
-  let client: PiRpcClient;
-
-  beforeEach(() => {
-    authStorage = makeFakeAuthStorage();
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
-    client = new PiRpcClient(port1 as any);
-  });
-
-  it("stores the key via authStorage.set with type api_key", async () => {
-    await client.sendSetProviderApiKey("anthropic", "sk-ant-test-key");
-
-    expect(authStorage.set).toHaveBeenCalledOnce();
-    expect(authStorage.set).toHaveBeenCalledWith("anthropic", { type: "api_key", key: "sk-ant-test-key" });
-  });
-
-  it("resolves without error on success", async () => {
-    await expect(client.sendSetProviderApiKey("openai", "sk-openai-test")).resolves.toBeUndefined();
-  });
-
-  it("rejects loudly when provider is empty string", async () => {
-    await expect(client.sendSetProviderApiKey("", "some-key")).rejects.toThrow("provider must be a non-empty string");
-  });
-
-  it("rejects loudly when key is empty string", async () => {
-    await expect(client.sendSetProviderApiKey("anthropic", "")).rejects.toThrow("key must be a non-empty string");
-  });
-
-  it("fails loudly when authStorage is not configured", async () => {
-    const session2 = makeFakeSession();
-    const runtime2 = makeFakeRuntime(session2);
-    const { port1: p1, port2: p2 } = createInMemoryChannel();
-    createPiRpcServer({ port: p2 as any, runtime: runtime2 });
-    const client2 = new PiRpcClient(p1 as any);
-
-    await expect(client2.sendSetProviderApiKey("anthropic", "key")).rejects.toThrow("authStorage not configured");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Tests: remove_provider_api_key
-// ---------------------------------------------------------------------------
-
-describe("remove_provider_api_key", () => {
-  let authStorage: FakeAuthStorage;
-  let client: PiRpcClient;
-
-  beforeEach(() => {
-    authStorage = makeFakeAuthStorage({ anthropic: "sk-ant-existing" });
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
-    client = new PiRpcClient(port1 as any);
-  });
-
-  it("calls authStorage.remove with the given provider", async () => {
-    await client.sendRemoveProviderApiKey("anthropic");
-    expect(authStorage.remove).toHaveBeenCalledOnce();
-    expect(authStorage.remove).toHaveBeenCalledWith("anthropic");
-  });
-
-  it("resolves without error on success", async () => {
-    await expect(client.sendRemoveProviderApiKey("anthropic")).resolves.toBeUndefined();
-  });
-
-  it("rejects loudly when provider is empty string", async () => {
-    await expect(client.sendRemoveProviderApiKey("")).rejects.toThrow("provider must be a non-empty string");
-  });
-
-  it("fails loudly when authStorage is not configured", async () => {
-    const session2 = makeFakeSession();
-    const runtime2 = makeFakeRuntime(session2);
-    const { port1: p1, port2: p2 } = createInMemoryChannel();
-    createPiRpcServer({ port: p2 as any, runtime: runtime2 });
-    const client2 = new PiRpcClient(p1 as any);
-
-    await expect(client2.sendRemoveProviderApiKey("anthropic")).rejects.toThrow("authStorage not configured");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Tests: list_provider_api_keys
-// ---------------------------------------------------------------------------
-
-describe("list_provider_api_keys", () => {
-  it("returns empty array when no keys are configured", async () => {
-    const authStorage = makeFakeAuthStorage();
-    const modelRegistry = makeFakeModelRegistry([
-      { id: "claude-opus-4-5", provider: "anthropic", name: "Claude Opus 4.5" },
-      { id: "gpt-4o", provider: "openai", name: "GPT-4o" },
-    ]);
-    const session = makeFakeSession(authStorage, modelRegistry);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any, modelRegistry: modelRegistry as any });
-    const client = new PiRpcClient(port1 as any);
-
-    const providers = await client.sendListProviderApiKeys();
-    expect(providers).toEqual([]);
-  });
-
-  it("returns providers that have keys, de-duplicating across models", async () => {
-    const authStorage = makeFakeAuthStorage({ anthropic: "sk-ant-key", openai: "sk-openai-key" });
-    const modelRegistry = makeFakeModelRegistry([
-      { id: "claude-opus-4-5", provider: "anthropic", name: "Claude Opus 4.5" },
-      { id: "claude-sonnet-4-5", provider: "anthropic", name: "Claude Sonnet 4.5" },
-      { id: "gpt-4o", provider: "openai", name: "GPT-4o" },
-      { id: "gemini-2.0-flash", provider: "google", name: "Gemini 2.0 Flash" },
-    ]);
-    const session = makeFakeSession(authStorage, modelRegistry);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any, modelRegistry: modelRegistry as any });
-    const client = new PiRpcClient(port1 as any);
-
-    const providers = await client.sendListProviderApiKeys();
-    // anthropic + openai should be returned (google has no key)
-    expect(providers).toHaveLength(2);
-    expect(providers).toContain("anthropic");
-    expect(providers).toContain("openai");
-    expect(providers).not.toContain("google");
-  });
-
-  it("fails loudly when neither authStorage nor modelRegistry is configured", async () => {
-    const session = makeFakeSession();
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime });
-    const client = new PiRpcClient(port1 as any);
-
-    await expect(client.sendListProviderApiKeys()).rejects.toThrow("authStorage not configured");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Tests: get_provider_api_key
-// ---------------------------------------------------------------------------
-
-describe("get_provider_api_key", () => {
-  it("returns the stored key for a configured provider", async () => {
-    const authStorage = makeFakeAuthStorage({ anthropic: "sk-ant-my-key" });
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
-    const client = new PiRpcClient(port1 as any);
-
-    const key = await client.sendGetProviderApiKey("anthropic");
-    expect(key).toBe("sk-ant-my-key");
-  });
-
-  it("returns null for a provider with no key", async () => {
-    const authStorage = makeFakeAuthStorage();
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
-    const client = new PiRpcClient(port1 as any);
-
-    const key = await client.sendGetProviderApiKey("openai");
-    expect(key).toBeNull();
-  });
-
-  it("reflects set/remove round-trip correctly", async () => {
-    const authStorage = makeFakeAuthStorage();
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
-    const client = new PiRpcClient(port1 as any);
-
-    // No key initially
-    expect(await client.sendGetProviderApiKey("mistral")).toBeNull();
-
-    // Set the key
-    await client.sendSetProviderApiKey("mistral", "sk-mistral-key");
-    expect(await client.sendGetProviderApiKey("mistral")).toBe("sk-mistral-key");
-
-    // Remove it
-    await client.sendRemoveProviderApiKey("mistral");
-    expect(await client.sendGetProviderApiKey("mistral")).toBeNull();
-  });
-
-  it("fails loudly when authStorage is not configured", async () => {
-    const session = makeFakeSession();
-    const runtime = makeFakeRuntime(session);
-    const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime });
-    const client = new PiRpcClient(port1 as any);
-
-    await expect(client.sendGetProviderApiKey("anthropic")).rejects.toThrow("authStorage not configured");
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Tests: Error wrapping — server layer 1 fix
 // ---------------------------------------------------------------------------
 
 describe("Error wrapping — no double-prefix on wire", () => {
   it("rejects with message 'No API key' (not 'Error: No API key') when server throws", async () => {
-    const authStorage = makeFakeAuthStorage();
-    // Make set() throw a plain Error
-    authStorage.set.mockImplementation(() => {
+    const store = makeFakeCredentialStore();
+    // Make modify() throw a plain Error
+    store.modify.mockImplementation(() => {
       throw new Error("No API key");
     });
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
+    const runtime = makeFakeModelRuntime();
+    const session = makeFakeSession();
+    const rpcRuntime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
+    createPiRpcServer({
+      port: port2 as any,
+      runtime: rpcRuntime,
+      credentialStore: store as any,
+      modelRuntime: runtime as any,
+    });
     const client = new PiRpcClient(port1 as any);
 
     let caughtMessage = "";
@@ -432,14 +243,20 @@ describe("Error wrapping — no double-prefix on wire", () => {
   });
 
   it("rejects with a bare message when the server throws a generic error", async () => {
-    const authStorage = makeFakeAuthStorage();
-    authStorage.remove.mockImplementation(() => {
+    const store = makeFakeCredentialStore({ anthropic: { type: "api_key", key: "sk-ant-existing" } });
+    store.delete.mockImplementation(() => {
       throw new Error("Stronghold write rejected");
     });
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
+    const runtime = makeFakeModelRuntime();
+    const session = makeFakeSession();
+    const rpcRuntime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
+    createPiRpcServer({
+      port: port2 as any,
+      runtime: rpcRuntime,
+      credentialStore: store as any,
+      modelRuntime: runtime as any,
+    });
     const client = new PiRpcClient(port1 as any);
 
     let caughtMessage = "";
@@ -453,15 +270,21 @@ describe("Error wrapping — no double-prefix on wire", () => {
   });
 
   it("rejects with the string directly when the server throws a non-Error value", async () => {
-    const authStorage = makeFakeAuthStorage();
-    authStorage.set.mockImplementation(() => {
+    const store = makeFakeCredentialStore();
+    store.modify.mockImplementation(() => {
       // eslint-disable-next-line @typescript-eslint/only-throw-error
       throw "plain string error";
     });
-    const session = makeFakeSession(authStorage);
-    const runtime = makeFakeRuntime(session);
+    const runtime = makeFakeModelRuntime();
+    const session = makeFakeSession();
+    const rpcRuntime = makeFakeRuntime(session);
     const { port1, port2 } = createInMemoryChannel();
-    createPiRpcServer({ port: port2 as any, runtime, authStorage: authStorage as any });
+    createPiRpcServer({
+      port: port2 as any,
+      runtime: rpcRuntime,
+      credentialStore: store as any,
+      modelRuntime: runtime as any,
+    });
     const client = new PiRpcClient(port1 as any);
 
     let caughtMessage = "";
@@ -493,7 +316,3 @@ describe("Error wrapping — no double-prefix on wire", () => {
     expect(caughtMessage).not.toMatch(/^Error:/);
   });
 });
-
-// Suppress unused import warning — flush is declared but only used to ensure
-// async delivery in tests that need it. Asserting it's a function suffices.
-void flush;
