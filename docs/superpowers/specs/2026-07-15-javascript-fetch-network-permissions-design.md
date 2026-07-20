@@ -1,10 +1,10 @@
 # JavaScript Tool `fetch` + Network Permissions — Design Spec
 
 **Date:** 2026-07-15
-**Status:** Approved design; implementation split across two plans (2B, 2C).
+**Status:** Delivered — both plans shipped (2026-07-20). Phase 3 / 2C network access is fully delivered: streaming `response.body`, `AbortSignal` network cancel, `Blob`/`FormData` bodies, and full `redirect` mode handling are all in `main`. See `docs/architecture/security.md` § "Network access" for the enforcement-level description and [`../decisions/2026-07-20-js-fetch-pull-streaming.md`](../decisions/2026-07-20-js-fetch-pull-streaming.md) for the streaming transport decision.
 **Related plans:**
-- [`../plans/2026-07-15-javascript-fetch-phase-2b.md`](../plans/2026-07-15-javascript-fetch-phase-2b.md) — non-streaming, spec-aligned `fetch` (this ships first).
-- [`../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md`](../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md) — full WHATWG compliance (streaming, `AbortSignal`, `Blob`/`FormData`).
+- [`../plans/2026-07-15-javascript-fetch-phase-2b.md`](../plans/2026-07-15-javascript-fetch-phase-2b.md) — non-streaming, spec-aligned `fetch` (shipped first).
+- [`../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md`](../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md) — full WHATWG compliance (streaming, `AbortSignal`, `Blob`/`FormData`, redirect modes) — shipped.
 
 **Related docs:** [`../../../architecture/security.md`](../../architecture/security.md) (Rust-side enforcement), the JavaScript tool design spec [`2026-07-14-javascript-tool-design.md`](2026-07-14-javascript-tool-design.md) (§ Phasing names this as "Phase 3 — network host API routed through Rust").
 
@@ -92,16 +92,18 @@ No `capabilities/default.json` change: app commands registered via `generate_han
 - Response headers travel as an ordered **list** of pairs (not a map), preserving duplicates such as `Set-Cookie`.
 - Body carried as **base64** so `arrayBuffer()` and binary payloads are byte-exact, not UTF-8-lossy.
 
-**Body encoding contract (2B):**
+**Body encoding contract (2B, historical):**
 - *Response* — Rust always returns `body_base64`. Guest `arrayBuffer()` = base64→bytes; `text()` = UTF-8-decode(bytes); `json()` = `JSON.parse(text())`.
 - *Request* — guest `string` body → sent as UTF-8 text; `URLSearchParams`/`ArrayBuffer`/TypedArray → base64. QuickJS lacks `TextEncoder`/`TextDecoder`/`atob`/`btoa`, so `fetch-guest.ts` ships compact pure-JS UTF-8 and base64 codecs (~40 lines).
 
-**Explicit non-compliance points (documented in the tool and resolved in 2C):**
-- No `response.body` / `request.body` `ReadableStream` (fully buffered).
-- No `AbortSignal` cancellation of the in-flight network leg (the tool-level timeout/abort still terminates the VM).
-- No `Blob`/`FormData` bodies.
-- `redirect`/`mode`/`credentials` init fields accepted but only partly honored (see § 7).
-- `NET_FETCH_BODY_CAP_BYTES` (10 MB) response cap; on exceed, `truncated:true` and the body is clipped. A sandbox limit, not spec behavior.
+> The base64 wire encoding above described 2B. The 2026-07-19 binary-bridge refactor (see [`../decisions/2026-07-19-binary-envelope-not-channel.md`](../decisions/2026-07-19-binary-envelope-not-channel.md)) replaced it with the length-prefixed binary envelope for both buffered `net_fetch` and 2C's streaming commands — no base64, no JSON number arrays. The UTF-8 codecs remain (QuickJS still lacks `TextEncoder`/`TextDecoder`); the base64 codec is gone from the wire path.
+
+**Explicit non-compliance points from 2B — all resolved by 2C (see `docs/architecture/security.md` § "Network access" for the delivered behavior):**
+- ~~No `response.body` / `request.body` `ReadableStream` (fully buffered).~~ **Resolved:** `response.body` is a real, backpressured, pull-driven `ReadableStream` (`net_fetch_open`/`net_fetch_read`/`net_fetch_abort`, `src/agent/js-engine/guest/streams.ts`). Request bodies remain fully materialized to bytes guest-side (streamed *upload* stays out of scope, see § 10).
+- ~~No `AbortSignal` cancellation of the in-flight network leg.~~ **Resolved:** guest `AbortController`/`AbortSignal` (`src/agent/js-engine/guest/abort.ts`) abort the pending `net_fetch_read`/close the stream via `net_fetch_abort`; a pre-aborted signal rejects `fetch()` immediately. `AbortSignal.timeout()` is intentionally NOT implemented — the guest sandbox has no timers.
+- ~~No `Blob`/`FormData` bodies.~~ **Resolved:** guest `Blob`/`File`/`FormData` (`guest/blob.ts`, `guest/formdata.ts`); multipart serialization happens guest-side to bytes before the host ever sees them; `response.formData()` parses both multipart and urlencoded bodies.
+- ~~`redirect`/`mode`/`credentials` init fields accepted but only partly honored.~~ **Resolved for `redirect`:** `follow` (with 301/302/303 POST→GET rewriting + body drop + cross-origin `Authorization`/`Cookie` stripping), `manual` (opaque-redirect response), and `error` are all fully implemented in the shared `fetch_with_approval` helper (§ 7). **`mode`/`credentials` remain documented no-ops** — not a gap, a deliberate decision: `reqwest` has no browser origin/CORS model or cookie jar, so there is nothing for these fields to gate on a native transport (see `docs/architecture/security.md`).
+- `NET_FETCH_BODY_CAP_BYTES` (10 MB) response cap — **relocated, not removed.** Streaming `net_fetch_open`/`read` have no Rust-side total-size cap (only the bounded read-ahead buffer); the 10 MB ceiling now lives guest-side as `BODY_BUFFER_CAP_BYTES` on the buffered accessors (`.text()/.json()/.arrayBuffer()/.blob()`), which **reject** past it rather than truncate. Buffered `net_fetch` (still used by `web_fetch`) keeps its original Rust-side cap-and-truncate behavior unchanged.
 
 ## 7. Redirects (security-relevant)
 
@@ -132,3 +134,10 @@ Layer 4 (journey) is **not** required: the grant is process-lifetime Rust state,
 ## 10. Out of scope for 2B (→ 2C)
 
 Streaming request/response bodies via a chunked host-call channel (reworking the sync deferred-promise bridge into an event-streamed one); `AbortSignal` propagation to the network leg; `Blob`/`FormData` bodies; full `redirect`/`mode`/`credentials` mode semantics; a `settings.json` static allowlist (decision 4, deferrable independently).
+
+**Status (2026-07-20): all of the above except the static allowlist are delivered.** 2C shipped response-body streaming (as a *pull*-based primitive over the existing binary envelope, not a chunked `Channel` — see [`../decisions/2026-07-20-js-fetch-pull-streaming.md`](../decisions/2026-07-20-js-fetch-pull-streaming.md) for why), `AbortSignal` network cancellation, `Blob`/`FormData` bodies, and full `redirect` mode handling (`mode`/`credentials` are handled as documented no-ops, not full semantics — see § 6). The plan for this work is [`../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md`](../plans/2026-07-15-javascript-fetch-phase-2c-streaming.md).
+
+**Still out of scope, deliberately deferred beyond 2C:**
+- **`settings.json` static allowlist** (decision 4) — an independent enhancement (`ApprovalStore.auto_grant` per listed origin), not a compliance item.
+- **Streamed request-body *upload*** (`duplex: "half"`) — request bodies are materialized to bytes guest-side before `net_fetch_open`. Matches the permanent WPT trim for duplex upload; revisit only if a real use case appears.
+- **`llm_request` → pull consolidation** — `llm_request` keeps its own `Channel<LlmStreamEvent>` design (latency-critical SSE over the one Channel-capable hop); a future HTTP-layer refactor could re-express it on the streaming primitive proven here, but that was not done in 2C.
