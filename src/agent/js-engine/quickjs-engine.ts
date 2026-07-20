@@ -400,13 +400,28 @@ export class QuickJsEngine implements JsEngine {
     }
   }
 
-  /** See HOST_CALL_DRAIN_GRACE_MS. */
+  /**
+   * Best-effort drain — see HOST_CALL_DRAIN_GRACE_MS. This runs inside exec()'s
+   * `finally`, immediately before ctx.dispose(), so it MUST NOT reject: a
+   * pending settlement's `pumped` callback (executePendingJobs / responseHandle
+   * dispose) can throw during an error/abort teardown, and if that propagated
+   * here it would both skip ctx.dispose() (context leak) and convert a
+   * successful run into a rejected exec(). Promise.allSettled never rejects, so
+   * ctx.dispose() is always reached and exec()'s real return value is preserved.
+   * The grace timeout is cleared as soon as the race settles so we don't leave a
+   * live ~250ms timer per exec().
+   */
   private async drainPendingHostCalls(pending: Set<Promise<void>>): Promise<void> {
     if (pending.size === 0) return;
-    await Promise.race([
-      Promise.all(pending),
-      new Promise<void>((resolve) => setTimeout(resolve, HOST_CALL_DRAIN_GRACE_MS)),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const grace = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, HOST_CALL_DRAIN_GRACE_MS);
+    });
+    try {
+      await Promise.race([Promise.allSettled(pending), grace]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   private describeError(

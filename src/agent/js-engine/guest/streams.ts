@@ -285,6 +285,18 @@ export function bufferedStream(bytes: Uint8Array): GuestReadableStream {
  * that fires before anything has read from the body is still observed.
  */
 export function fetchStream(streamId: number, signal?: AbortSignal): GuestReadableStream {
+  // Registered listener, removed when this stream reaches a clean end (EOF or
+  // cancel). WHATWG allows one AbortSignal to drive many fetch()es, so a
+  // long-running guest reusing a single controller.signal would otherwise
+  // accumulate one never-removed listener per fetch — remove ours as soon as
+  // this stream is done and can no longer be aborted meaningfully.
+  let abortListener: (() => void) | undefined;
+  const removeAbortListener = (): void => {
+    if (signal && abortListener) {
+      signal.removeEventListener("abort", abortListener);
+      abortListener = undefined;
+    }
+  };
   return new GuestReadableStream({
     start(controller: StreamController): void {
       if (!signal) return;
@@ -296,22 +308,24 @@ export function fetchStream(streamId: number, signal?: AbortSignal): GuestReadab
         dropAndError();
         return;
       }
+      abortListener = dropAndError;
       signal.addEventListener("abort", dropAndError);
-      // No removeEventListener on normal close/cancel: this closure (and the
-      // signal it closes over) is scoped to this one fetch() call and is
-      // dropped once the guest program's exec() completes; a stray abort
-      // firing after the stream already closed/errored is a harmless no-op —
-      // enqueue/close/error on the controller all guard on `_closed`/`_errored`.
+      // A stray abort firing after the stream already closed/errored is a
+      // harmless no-op (enqueue/close/error on the controller all guard on
+      // `_closed`/`_errored`), but we still removeEventListener on the clean
+      // end paths below so a shared signal doesn't leak listeners across fetches.
     },
     async pull(controller: StreamController): Promise<void> {
       const { meta, body } = await hostCall("fetchRead", [streamId, MAX_READ_BYTES]);
       if ((meta as { done: boolean }).done) {
+        removeAbortListener();
         controller.close();
       } else {
         controller.enqueue(new Uint8Array(body ?? new ArrayBuffer(0)));
       }
     },
     async cancel(): Promise<void> {
+      removeAbortListener();
       await hostCall("fetchAbort", [streamId]);
     },
   });
