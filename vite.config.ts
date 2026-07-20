@@ -241,6 +241,28 @@ const testFixtureServer: Plugin = {
   },
 };
 
+// pi-coding-agent's dist/index.js internally does
+// `export { resizeImage } from "./utils/image-resize.js"` — a relative import
+// *within the package*, which resolve.alias's plain-object entries can't
+// intercept (they only match specifiers as authored by our own code; see the
+// e2e-llm-fetch-swap comment above for the same limitation). That file's
+// worker_threads.Worker + `new URL(..., import.meta.url)` construction trips
+// Vite's worker-bundling plugin at build time. Swap it for a local
+// override that skips the worker entirely — see src/stubs/pi-coding-agent-image-resize.ts.
+const piCodingAgentImageResizeSwap: Plugin = {
+  name: "pidroid-pi-coding-agent-image-resize-swap",
+  enforce: "pre",
+  resolveId(source, importer) {
+    // Matches both "./utils/image-resize.js" (from dist/index.js) and
+    // "./image-resize.js" (from other files already inside dist/utils/, e.g.
+    // image-process.js) — but not "./image-resize-core.js" or
+    // "./image-resize-worker.js", which don't end in exactly "image-resize.js".
+    if (!source.endsWith("image-resize.js")) return null;
+    if (!importer || !/@earendil-works[/\\]pi-coding-agent[/\\]dist/.test(importer)) return null;
+    return stub("pi-coding-agent-image-resize");
+  },
+};
+
 // Map of plain alias entries. Vite's alias plugin matches these against the
 // import specifier (before resolution), so they only fire for string imports
 // like `import x from "node:fs"`. Relative imports like `./llm-fetch` are
@@ -263,6 +285,8 @@ const plainAliases: AliasOptions = {
       "readline": stub("node-readline"),
       "node:child_process": stub("node-child-process"),
       "child_process": stub("node-child-process"),
+      "node:worker_threads": stub("node-worker-threads"),
+      "worker_threads": stub("node-worker-threads"),
       "node:module": stub("node-module"),
       "module": stub("node-module"),
       "node:url": stub("node-url"),
@@ -315,6 +339,7 @@ export default defineConfig({
     quickjsGuest,
     e2eLlmFetchSwap,
     testFixtureServer,
+    piCodingAgentImageResizeSwap,
     copyAgentOnlyToAndroidAssets,
     warnMissingOAuthEnvVars,
   ],
@@ -357,7 +382,7 @@ export default defineConfig({
   },
   worker: {
     format: "es",
-    plugins: () => [quickjsGuest, e2eLlmFetchSwap],
+    plugins: () => [quickjsGuest, e2eLlmFetchSwap, piCodingAgentImageResizeSwap],
   },
   build: {
     target: "es2022",

@@ -38,6 +38,18 @@ import type {
   SlashCommandInfo,
 } from "../pi-rpc/types";
 
+// resizeImage (from @earendil-works/pi-coding-agent) takes raw bytes, but the
+// wire format carries images as base64 (ImageContent.data). Decode locally
+// rather than reusing lib/binary-envelope's invokeResultToBytes, which is
+// scoped to Tauri invoke-result normalization (Uint8Array/ArrayBuffer/base64
+// union) and not a clean fit for a plain base64 string here.
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 /**
  * Map an upstream AgentSession's raw stats to the PiDroid wire shape.
  *
@@ -767,7 +779,10 @@ export function createPiRpcServer(
             const { resizeImage } = await import("@earendil-works/pi-coding-agent");
             const resized: import("@earendil-works/pi-ai").ImageContent[] = [];
             for (const img of rawImages) {
-              const result = await resizeImage(img, { maxWidth: 2000, maxHeight: 2000 });
+              const result = await resizeImage(base64ToBytes(img.data), img.mimeType, {
+                maxWidth: 2000,
+                maxHeight: 2000,
+              });
               resized.push(result
                 ? { type: "image", data: result.data, mimeType: result.mimeType }
                 : img, // Photon unavailable — forward original bytes unchanged.

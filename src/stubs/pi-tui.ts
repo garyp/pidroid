@@ -84,6 +84,14 @@ export const imageFallback = (s: string) => s;
 export const truncateToWidth = (s: string) => s;
 export const visibleWidth = (s: string) => s.length;
 export const wrapTextWithAnsi = notAvailable("wrapTextWithAnsi");
+// Column-range slicing (ANSI/wide-char aware in the real pi-tui) — plain
+// passthrough is fine here since these are used only by TUI-only components
+// (e.g. tree-selector.js) that PiDroid never renders.
+export const sliceByColumn = (line: string, _startCol: number, _length: number, _strict?: boolean) => line;
+export const sliceWithWidth = (line: string, _startCol: number, _length: number, _strict?: boolean) => ({
+  text: line,
+  width: line.length,
+});
 
 // Constants
 export const CURSOR_MARKER = "";
@@ -103,5 +111,6 @@ export default {
   encodeKitty, encodeITerm2, renderImage, deleteKittyImage, deleteAllKittyImages,
   allocateImageId, hyperlink, imageFallback,
   truncateToWidth, visibleWidth, wrapTextWithAnsi,
+  sliceByColumn, sliceWithWidth,
   CURSOR_MARKER, isFocusable,
 };
