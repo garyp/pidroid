@@ -82,11 +82,12 @@ test.describe("session persistence journey", () => {
     await expect(page.locator("#auto-retry")).toBeChecked({ timeout: 5_000 });
   });
 
-  // The E2E Tauri mock uses an in-memory Stronghold store that resets on each
-  // page.reload() — it always re-seeds the default key. True cross-reload
-  // API key persistence is covered by the Android emulator test suite
-  // (settings-persistence.spec.ts), which uses the real Stronghold.
-  test.skip("API key saved before reload is still present after reload", async ({ page }) => {
+  // The E2E Tauri mock's Stronghold store is sessionStorage-backed (see
+  // fixtures/tauri-mock.ts), so it genuinely persists across a page.reload()
+  // within a single test's browsing context — this exercises the same
+  // credential-persistence surface as auth-model-restart-journey.spec.ts,
+  // scoped down to just the credential (no model-selection half).
+  test("API key saved before reload is still present after reload", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
 

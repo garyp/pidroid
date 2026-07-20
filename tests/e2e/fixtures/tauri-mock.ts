@@ -65,13 +65,17 @@ export const tauriMockInitScript = `
     try {
       const raw = sessionStorage.getItem(STRONGHOLD_SESSION_KEY);
       if (raw) return new Map(JSON.parse(raw));
-    } catch {}
+    } catch (e) {
+      console.warn("[tauri-mock] loadStrongholdStore: sessionStorage read failed, falling back to empty store", e);
+    }
     return new Map();
   }
   function persistStrongholdStore() {
     try {
       sessionStorage.setItem(STRONGHOLD_SESSION_KEY, JSON.stringify(Array.from(strongholdStore.entries())));
-    } catch {}
+    } catch (e) {
+      console.warn("[tauri-mock] persistStrongholdStore: sessionStorage write failed, store will not persist across reload", e);
+    }
   }
   const strongholdStore = loadStrongholdStore(); // key: client||recordKey → number[]
   const fsFiles = new Map(); // path → string
