@@ -86,7 +86,18 @@ const EXPECTED_ASSET_BODY = readFileSync(resolve(__dirname, "../../public/vite.s
 const LARGE_ASSET_PATH = "/test-fixtures/large-asset";
 const REDIRECT_PATH = "/test-fixtures/redirect";
 
-/** Simple deterministic rolling checksum — cheap to compute on both sides of the bridge without transferring the whole ~1MB body through the rendered DOM. */
+/**
+ * Simple deterministic rolling checksum — cheap to compute on both sides of
+ * the bridge without transferring the whole ~1MB body through the rendered
+ * DOM. This is a CHECKSUM PROXY, not a literal full-array comparison: the
+ * specs below cross-check checksum + length + 8-byte head/tail, which is
+ * strong evidence of byte-exactness (a truncation or reordering that leaves
+ * checksum/length/head/tail all matching is astronomically unlikely for a
+ * ~1MB body) but is not a byte-for-byte diff of the whole array — the
+ * rendered tool-output DOM truncates long values, so a literal full compare
+ * isn't available to these on-device specs the way it is in the Playwright
+ * journey (which asserts the full body directly).
+ */
 function checksumBytes(bytes: Uint8Array): number {
   let checksum = 0;
   for (let i = 0; i < bytes.length; i++) checksum = (checksum * 31 + bytes[i]!) >>> 0;
@@ -207,10 +218,18 @@ function makeStreamedReadGuestCode(url: string): string {
  * asserted by the caller comparing firstChunkLength against the full asset
  * size) chunk, then aborts mid-stream via AbortController — exercising the
  * exact "abort while more data remains" path streams.ts's fetchStream()
- * wires (the abort listener calls hostCall("fetchAbort") then errors the
- * guest stream, rejecting the NEXT read with the signal's AbortError). A
- * fresh fetch to freshUrl afterward proves the abort didn't leave the real
- * Rust StreamRegistry (or the underlying connection) in a stuck state.
+ * wires. IMPORTANT: the guest-side abort path is unconditional and does NOT
+ * by itself prove Rust dropped anything — dropAndError() (streams.ts) fires
+ * `hostCall("fetchAbort", ...)` and swallows its result (`.catch(() => {})`,
+ * never awaited) and then SYNCHRONOUSLY calls `controller.error(...)`, so the
+ * guest observes AbortError regardless of what net_fetch_abort actually did
+ * on the Rust side. What THIS guest program (combined with the caller's
+ * assertions below) verifies is: (1) the guest-side AbortController → signal
+ * → dropAndError → controller.error path surfaces AbortError end-to-end on a
+ * real WebView through the real IPC stack, and (2) the app recovers — a
+ * fresh fetch to freshUrl afterward still succeeds, so nothing on the JS side
+ * got stuck. It does NOT prove the Rust StreamRegistry entry was dropped; see
+ * the caller's comment for where that IS proven.
  */
 function makeAbortMidStreamGuestCode(url: string, freshUrl: string, expectedFreshBody: string): string {
   return [
@@ -477,9 +496,15 @@ describe("javascript tool: guest fetch() (Android)", () => {
   );
 
   it(
-    "aborts mid-stream: the pending read rejects with AbortError, and a fresh fetch to the same origin still succeeds",
+    "aborts mid-stream: the guest-side abort path surfaces AbortError end-to-end and the app recovers " +
+      "(Rust-side registry teardown is proven separately by net_fetch.rs's abort_removes_entry_and_stops_stream unit test; " +
+      "this spec cross-checks it landed via a logcat line from abort_stream)",
     async () => {
       const cdpPort = await bootApp();
+      // Fresh baseline right before driving the abort, so the logcat
+      // assertion below can't accidentally match a line left over from an
+      // earlier test/boot in this same process.
+      await clearLogcat();
 
       // Abort after exactly one read of the ~1MB asset — the caller (this
       // test) verifies firstChunkLength is strictly less than the full asset
@@ -488,6 +513,26 @@ describe("javascript tool: guest fetch() (Android)", () => {
       // the small /vite.svg asset on the SAME origin so a stuck stream
       // registry entry or connection from the aborted stream would surface
       // as a hang or a wrong body here.
+      //
+      // IMPORTANT — what this spec does and does NOT prove: the guest-side
+      // abort path (streams.ts's dropAndError) fires `hostCall("fetchAbort")`
+      // fire-and-forget (never awaited, result swallowed) and then
+      // SYNCHRONOUSLY errors the guest stream with the signal's AbortError —
+      // so `errName === "AbortError"` below is guaranteed by the guest's own
+      // code regardless of whether net_fetch_abort did anything on the Rust
+      // side, and the "fresh fetch still works" check uses a brand-new
+      // stream id, unaffected by a leaked old registry entry. What this spec
+      // DOES prove: (1) the guest AbortController → signal → dropAndError →
+      // controller.error path works end-to-end on a real WebView through the
+      // real IPC stack, (2) the app doesn't get stuck afterward, and (3) —
+      // via the logcat assertion below — that the fetchAbort IPC actually
+      // reached Rust's abort_stream on-device. The DETERMINISTIC proof that
+      // Rust drops the StreamRegistry entry and unblocks the reader (rather
+      // than hanging) is `abort_removes_entry_and_stops_stream` in
+      // src-tauri/src/net_fetch.rs, a unit test that asserts
+      // `registry.get(id).is_none()` post-abort and a bounded EOF on the next
+      // read — that test, not this one, is the source of truth for Rust-side
+      // teardown.
       const code = makeAbortMidStreamGuestCode(
         `${FETCH_ORIGIN}${LARGE_ASSET_PATH}`,
         `${FETCH_ORIGIN}${ASSET_PATH}`,
@@ -510,13 +555,14 @@ describe("javascript tool: guest fetch() (Android)", () => {
       const result = JSON.parse(rawResult) as JsToolRunResult;
       console.log("[javascript-fetch.spec] abort-mid-stream result:", JSON.stringify(result));
 
-      // If net_fetch_abort had NOT promptly unblocked/torn down the aborted
-      // stream on the Rust side (the Task-4 250ms-drain concern —
-      // quickjs-engine.ts's exec() gives any still-in-flight host call only
-      // a ~250ms grace period before ctx.dispose() regardless), this whole
-      // tool call would hang until the 90s poll deadline in
-      // makeSendJsToolFetchScript instead of completing — so reaching this
-      // assertion at all is itself part of what's being verified.
+      // NOTE: reaching this assertion does NOT by itself prove Rust promptly
+      // tore down the aborted stream. dropAndError() (streams.ts) calls
+      // controller.error(signal.reason) SYNCHRONOUSLY in the abort listener,
+      // before hostCall("fetchAbort") resolves — so the second `reader.read()`
+      // rejects immediately off the guest's own errored-stream state, not
+      // because Rust responded. The logcat check below (not this JSON result)
+      // is what confirms the fetchAbort IPC reached net_fetch.rs's
+      // abort_stream on-device.
       expect(result.status).toBe("ok");
 
       const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
@@ -532,6 +578,17 @@ describe("javascript tool: guest fetch() (Android)", () => {
       // Strictly less than the full ~1MB asset — proves this was a genuinely
       // partial read (mid-stream), not the whole body arriving in one slice.
       expect(firstChunkLength).toBeLessThan(1_000_000);
+
+      // Genuine on-device Rust-side signal: net_fetch.rs's abort_stream logs
+      // `[pidroid:net-fetch] aborted stream <id>` (eprintln!, reaches logcat)
+      // when it actually removes a registry entry. This is corroborating
+      // evidence the fetchAbort IPC reached Rust on THIS device/run — the
+      // deterministic proof that Rust drops the entry and unblocks the reader
+      // (bounded, no hang) remains net_fetch.rs's
+      // abort_removes_entry_and_stops_stream unit test, which asserts
+      // registry state directly rather than inferring it from a log line.
+      const log = await dumpLogcat();
+      expect(log).toContain("[pidroid:net-fetch] aborted stream");
     },
     240_000,
   );

@@ -306,6 +306,13 @@ fn abort_stream(registry: &StreamRegistry, id: u64) {
         entry.task.abort();
         // Wake any producer parked on the byte-budget so it observes the drop.
         entry.permits.close();
+        // Observability: confirms the fetchAbort IPC actually reached Rust and
+        // tore down the registry entry (as opposed to the guest-side abort
+        // path in streams.ts's dropAndError, which surfaces AbortError to the
+        // guest unconditionally and fire-and-forgets this call). No log/
+        // tracing crate is wired into this binary; `eprintln!` matches the
+        // existing convention for this kind of line (see service_ipc.rs).
+        eprintln!("[pidroid:net-fetch] aborted stream {id}");
     }
 }
 

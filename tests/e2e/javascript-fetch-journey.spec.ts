@@ -178,7 +178,10 @@ test.describe("javascript tool: fetch approval + response journeys", () => {
     const returnValue = toolCall.locator(".tool-returnvalue");
     await expect(returnValue).toContainText('"readCount": 5', { timeout: 15_000 });
     await expect(returnValue).toContainText('"textLength": 80');
-    await expect(returnValue).toContainText("0123456789012345678901234567890123456789");
+    // Full 80-byte reassembled body (not just a 40-char substring) — strictly
+    // stronger: catches a truncated/misordered reassembly a partial-substring
+    // match could miss.
+    await expect(returnValue).toContainText("0123456789".repeat(8));
 
     // Independent confirmation from the mock's own call log (not just the
     // guest's self-reported readCount): the stream genuinely round-tripped
