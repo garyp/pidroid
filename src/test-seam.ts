@@ -12,7 +12,7 @@
 // NOTE: setCredential/getCredential/removeCredential are OAuth-only helpers
 // (Stronghold slot "credentials/<provider>"). For LLM provider API keys, use
 // setProviderApiKey/getProviderApiKey which route through the Pi RPC command
-// set_provider_api_key → AuthStorage (the slot ModelRegistry reads from).
+// set_provider_api_key → CredentialStore (the slot ModelRuntime reads from).
 import { invoke } from "@tauri-apps/api/core";
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
@@ -61,11 +61,14 @@ window.__pidroidTest = {
   fireAgentSettled: () => {
     console.warn("[test-seam] fireAgentSettled called before client was ready");
   },
+  fireAgentStart: () => {
+    console.warn("[test-seam] fireAgentStart called before client was ready");
+  },
   getCommands: () => {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
   },
-  // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+  // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
   // Stubs overwritten by App.tsx once PiRpcClient is constructed.
   setProviderApiKey: (_provider: string, _key: string) => {
     return Promise.reject(new Error("[test-seam] setProviderApiKey called before PiRpcClient was ready"));

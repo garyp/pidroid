@@ -15,7 +15,7 @@ interface WorkerBootTimings {
   approvalsMs: number;
   /** Time to prime the models.json sync handle + write it to OPFS. */
   modelsJsonMs: number;
-  /** Time spent creating StrongholdAuthStorage. */
+  /** Time spent creating the Stronghold-backed CredentialStore. */
   authStorageMs: number;
   /** Time to prime settings handles + construct OPFSSettingsStorage. */
   settingsMs: number;
@@ -60,14 +60,14 @@ declare global {
       /** Fire a synthetic `extension_error` event on the active PiRpcClient. */
       fireExtensionError: (source: string, message: string) => void;
       /**
-       * Store an LLM provider API key via pi-coding-agent's AuthStorage.
-       * This is the slot ModelRegistry reads from — use this, NOT setCredential,
+       * Store an LLM provider API key via pi-coding-agent's CredentialStore.
+       * This is the slot ModelRuntime reads from — use this, NOT setCredential,
        * for API keys that should enable inference (set_model, hasConfiguredAuth).
        * Only available after the PiRpcClient is wired up in App.tsx.
        */
       setProviderApiKey: (provider: string, key: string) => Promise<void>;
       /**
-       * Retrieve an LLM provider API key from pi-coding-agent's AuthStorage.
+       * Retrieve an LLM provider API key from pi-coding-agent's CredentialStore.
        * Returns null if no key is configured for the given provider.
        * Only available after the PiRpcClient is wired up in App.tsx.
        */
@@ -276,6 +276,15 @@ declare global {
        * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
        */
       fireAgentSettled: () => void;
+      /**
+       * Fire a synthetic `agent_start` event on the active PiRpcClient. Drives
+       * `client.isSettled`/`ChatView`'s `data-agent-settled` to `false`, the
+       * counterpart to `fireAgentSettled` — lets a test prove a real
+       * false → true settled transition without needing a real agent turn.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireAgentStart: () => void;
       /**
        * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
        * string. Used by E2E tests to verify mount registry reads (e.g. bundled

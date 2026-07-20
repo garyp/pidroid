@@ -371,7 +371,7 @@ export class PiRpcClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Provider API key management — routes through pi-coding-agent's AuthStorage
+  // Provider API key management — routes through pi-coding-agent's CredentialStore
   // ---------------------------------------------------------------------------
 
   /** Get the full model catalog from the worker's ModelRegistry. */
@@ -389,23 +389,23 @@ export class PiRpcClient {
     return this.sendWithResult<RefreshModelsResult>({ type: "refresh_models" } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Store an LLM provider API key via pi-coding-agent's AuthStorage. */
+  /** Store an LLM provider API key via pi-coding-agent's CredentialStore. */
   sendSetProviderApiKey(provider: string, key: string): Promise<void> {
     return this.send({ type: "set_provider_api_key", provider, key } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Remove an LLM provider API key from pi-coding-agent's AuthStorage. */
+  /** Remove an LLM provider API key from pi-coding-agent's CredentialStore. */
   sendRemoveProviderApiKey(provider: string): Promise<void> {
     return this.send({ type: "remove_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Return the list of providers that have an API key stored in AuthStorage. */
+  /** Return the list of providers that have an API key stored in CredentialStore. */
   sendListProviderApiKeys(): Promise<string[]> {
     return this.sendWithResult<string[]>({ type: "list_provider_api_keys" } as Omit<PiRpcCommand, "id">);
   }
 
   /**
-   * Retrieve an API key value from AuthStorage for a provider.
+   * Retrieve an API key value from CredentialStore for a provider.
    * Returns `null` if no key is configured (resolves, does not reject).
    */
   sendGetProviderApiKey(provider: string): Promise<string | null> {

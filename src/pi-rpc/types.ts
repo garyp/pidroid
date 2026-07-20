@@ -155,8 +155,8 @@ export type PiRpcCommand =
   | { id: string; type: "get_entries"; since?: string }
   // SessionManager.getTree() → { tree, leafId } — read plumbing, see get_entries note above.
   | { id: string; type: "get_tree" }
-  // Provider API key management — routes through pi-coding-agent's AuthStorage
-  // (the same storage slot that ModelRegistry reads). Do NOT use lib/auth.ts
+  // Provider API key management — routes through pi-coding-agent's CredentialStore
+  // (the same storage slot that ModelRuntime reads). Do NOT use lib/auth.ts
   // setCredential() for LLM API keys — that writes a different Stronghold slot.
   | { id: string; type: "list_models" }
   // Live model-catalog refresh — routes to ModelRuntime.refresh(), which

@@ -235,7 +235,7 @@ export function App() {
               rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
             };
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-            // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+            // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
             window.__pidroidTest.setProviderApiKey = (provider, key) =>
               rpcClient.sendSetProviderApiKey(provider, key);
             window.__pidroidTest.getProviderApiKey = (provider) =>
@@ -331,6 +331,11 @@ export function App() {
             window.__pidroidTest.fireAgentSettled = () => {
               rpcClient._dispatchEventForTesting({ type: "agent_settled" });
             };
+            // fireAgentStart — counterpart to fireAgentSettled; drives the
+            // settled signal to false so a test can prove a real transition.
+            window.__pidroidTest.fireAgentStart = () => {
+              rpcClient._dispatchEventForTesting({ type: "agent_start" });
+            };
             window.__pidroidTest.triggerRenderCrash = () => {
               registerMessageRenderer("test-crash-renderer", () => {
                 throw new Error("[test-seam] intentional render crash for error boundary test");
@@ -419,7 +424,7 @@ export function App() {
           rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
         };
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-        // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+        // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
         window.__pidroidTest.setProviderApiKey = (provider, key) =>
           rpcClient.sendSetProviderApiKey(provider, key);
         window.__pidroidTest.getProviderApiKey = (provider) =>
@@ -505,6 +510,11 @@ export function App() {
         // See the matching comment in the service-mode branch above.
         window.__pidroidTest.fireAgentSettled = () => {
           rpcClient._dispatchEventForTesting({ type: "agent_settled" });
+        };
+        // fireAgentStart — counterpart to fireAgentSettled; see the matching
+        // comment in the service-mode branch above.
+        window.__pidroidTest.fireAgentStart = () => {
+          rpcClient._dispatchEventForTesting({ type: "agent_start" });
         };
         window.__pidroidTest.triggerRenderCrash = () => {
           registerMessageRenderer("test-crash-renderer", () => {

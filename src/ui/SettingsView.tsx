@@ -39,7 +39,7 @@ export function SettingsView({ client }: Props) {
 
   // ── API key inputs (keyed by provider, value = what user typed) ────────────
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
-  /** Providers that have a key stored in AuthStorage (for placeholder hint). */
+  /** Providers that have a key stored in CredentialStore (for placeholder hint). */
   const [providersWithKeys, setProvidersWithKeys] = useState<string[]>([]);
 
   // ── Active model / provider ────────────────────────────────────────────────
@@ -229,7 +229,7 @@ export function SettingsView({ client }: Props) {
   async function handleSave() {
     setStatus("Saving…");
     try {
-      // Save non-empty API key inputs via the correct AuthStorage slot
+      // Save non-empty API key inputs via the correct CredentialStore slot
       for (const [provider, key] of Object.entries(keyInputs)) {
         if (key.trim()) {
           await client.sendSetProviderApiKey(provider, key.trim());

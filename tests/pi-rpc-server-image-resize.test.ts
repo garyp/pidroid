@@ -99,6 +99,7 @@ describe("prompt command: image resize path", () => {
 
     expect(calls).toHaveLength(1);
     expect(calls[0].bytes).toBeInstanceOf(Uint8Array);
+    expect((calls[0].bytes as Uint8Array).byteLength).toBeGreaterThan(0);
     expect(calls[0].mimeType).toBe("image/png");
 
     expect(promptSpy).toHaveBeenCalledWith("describe this image", {

@@ -6,11 +6,11 @@
 // agent_end-driven isStreaming/.streaming-cursor state that chat.spec.ts
 // already covers.
 //
-// The foreground-service teardown gating itself (stopAgentServiceWhenSettled
-// in src/lib/service-transport.ts) is Android-only and not observable here —
-// see tests/pi-rpc-agent-settled.test.ts and tests/service-transport.test.ts
-// for the plumbing/gating unit coverage, and the Task 11 report for the
-// on-device verification deferral to Task 14.
+// This spec covers the agent_settled wire event -> PiRpcClient's
+// isSettled/onSettled signal -> ChatView's data-agent-settled reflection.
+// Gating Android foreground-service teardown on that signal is a separate,
+// currently-deferred piece of work — see docs/superpowers/specs/2026-07-20-pi-0.80-migration.md
+// §5 item 7 for the deferral note — and is intentionally not exercised here.
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
 test.describe("agent_settled — UI idle reflection", () => {
@@ -48,6 +48,14 @@ test.describe("agent_settled — UI idle reflection", () => {
   test("fireAgentSettled test-seam drives the same client.onSettled → UI path", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
+
+    // Drive to NOT-settled first (fireAgentStart, the agent_start counterpart)
+    // so the subsequent fireAgentSettled assertion proves a real false→true
+    // transition rather than a no-op re-assertion of the initial true state.
+    await page.evaluate(() => {
+      window.__pidroidTest!.fireAgentStart();
+    });
+    await expect(page.locator(".chat")).toHaveAttribute("data-agent-settled", "false");
 
     // Synthetic dispatch (same _dispatchEventForTesting seam as
     // fireCompactionEnd/fireExtensionError) exercises the wire-event →

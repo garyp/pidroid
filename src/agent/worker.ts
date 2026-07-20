@@ -30,13 +30,15 @@ setLlmActiveProvider("anthropic");
 // The factory closes over fixed inputs and constructs services for the cwd.
 //
 // createAgentSessionFromServices({ services, sessionManager, model, noTools, customTools, ... })
-// services: { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics }
+// services: { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics } —
+// modelRuntime wraps a CredentialStore internally; there are no separate
+// authStorage/modelRegistry fields on AgentSessionServices.
 //
 // Tools are passed as customTools: ToolDefinition[] with noTools: "builtin".
 // createReadToolDefinition / createWriteToolDefinition / createEditToolDefinition / etc.
 // from @earendil-works/pi-coding-agent return ToolDefinition<> directly.
 //
-// ModelRegistry.inMemory(authStorage) — avoids a read_resource Tauri call for models.json.
+// ModelRuntime.create({ credentials, modelsPath }) — modelsPath avoids a read_resource Tauri call for models.json.
 // SettingsManager.inMemory() — no file I/O.
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
@@ -249,7 +251,7 @@ async function init(): Promise<void> {
   const approvalsMs = t() - t0Approvals;
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
-  // so ModelRegistry.create() can read it synchronously via the OPFS-backed
+  // so ModelRuntime.create() can read it synchronously via the OPFS-backed
   // node:fs stub. Prime the sync handle first so the write finds a pooled
   // handle in place. No Tauri invoke — workers don't get __TAURI_INTERNALS__.
   const t0ModelsJson = t();
