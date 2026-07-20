@@ -43,7 +43,7 @@ test.describe("javascript tool", () => {
       "const input = await fs.readFile('/work/input.txt', 'utf8');",
       "const upper = input.toUpperCase();",
       "await fs.writeFile('/work/output.txt', upper);",
-      "console.log('transformed ' + input.length + ' bytes');",
+      "console.log('transformed ' + input.length + ' chars');",
       "return upper;",
     ].join(" ");
 
@@ -73,7 +73,7 @@ test.describe("javascript tool", () => {
       timeout: 15_000,
     });
     await expect(toolCall.locator(".tool-input .hljs-keyword").first()).toBeVisible();
-    await expect(page.getByText(/transformed 11 bytes/)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/transformed 11 chars/)).toBeVisible({ timeout: 15_000 });
 
     // SC1's falsifier: assert the file content on disk (via the test seam),
     // not just the tool-result text. Read back via fs_read_bytes (the same

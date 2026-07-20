@@ -23,6 +23,11 @@ pub fn encode_envelope(meta_json: &str, payload: &[u8]) -> Vec<u8> {
 /// array — the body then arrives as `InvokeBody::Json(Array)`. Both forms are
 /// the same logical raw body; accept both, exactly like the official
 /// tauri-plugin-fs does. Anything else is a caller error.
+///
+/// TODO(2C): the Android JSON-array form double-allocates on large uploads
+/// (serde materializes Vec<Value>, then this re-collects Vec<u8>). If that
+/// cost shows up, wrap Android-side requests in the service shim's base64
+/// marker (~1.33x wire size vs ~4x) instead — see design note (e).
 pub fn invoke_body_bytes(body: &tauri::ipc::InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     match body {
         tauri::ipc::InvokeBody::Raw(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),

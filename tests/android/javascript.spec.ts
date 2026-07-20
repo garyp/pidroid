@@ -145,7 +145,7 @@ describe("javascript tool (Android)", () => {
         "const input = await fs.readFile('/work/input.txt', 'utf8');",
         "const upper = input.toUpperCase();",
         "await fs.writeFile('/work/output.txt', upper);",
-        "console.log('transformed ' + input.length + ' bytes');",
+        "console.log('transformed ' + input.length + ' chars');",
         "return upper;",
       ].join(" ");
 
@@ -159,7 +159,7 @@ describe("javascript tool (Android)", () => {
 
       expect(result.status).toBe("ok");
       // stdout, stderr, and the return value are surfaced as distinct sections.
-      expect(result.stdout ?? "").toContain("transformed 11 bytes");
+      expect(result.stdout ?? "").toContain("transformed 11 chars");
       expect(result.returnValue ?? "").toContain("HELLO WORLD");
 
       const written = await invokeRead(cdpPort, "/work/output.txt");
