@@ -6,7 +6,7 @@
 // via the ?guest esbuild plugin. See docs/superpowers/plans/2026-05-17-
 // pidroid-phases-overview.md Phase 2C task 5.
 import { concatBytes } from "./bytes";
-import { utf8Encode } from "./codecs";
+import { utf8Decode, utf8Encode } from "./codecs";
 import { Blob, File } from "./blob";
 
 type FormDataValue = string | Blob;
@@ -180,4 +180,115 @@ export function formDataToBytes(fd: FormData): Uint8Array {
   }
   push("--" + boundary + "--\r\n");
   return concatBytes(chunks);
+}
+
+// ---- Parsing (the Body.formData() consume path in messages.ts) ----
+//
+// The WHATWG "parse a body" step for FormData branches on the owner's
+// Content-Type: `application/x-www-form-urlencoded` -> the url-encoded parser,
+// `multipart/form-data` -> the multipart parser, anything else -> throw
+// TypeError. Both parsers here are the guest-subset inverse of the
+// serialization above; they REJECT (throw TypeError) rather than best-effort on
+// malformed input, matching native fetch (e.g. an empty body with a multipart
+// Content-Type has no boundary occurrence and throws).
+
+/** Extract the `boundary` parameter from a multipart/form-data Content-Type (quoted or bare); null if absent. */
+export function boundaryFromContentType(ct: string): string | null {
+  const m = /boundary\s*=\s*("([^"]*)"|([^";,\s]+))/i.exec(ct);
+  if (!m) return null;
+  return m[2] !== undefined ? m[2] : m[3];
+}
+
+// Reverse of escapeMultipartValue's %0D%0A / %22 encoding of a part's
+// name/filename (the only two escapes the serializer emits).
+function unescapeMultipartValue(value: string): string {
+  return value.replace(/%0D%0A/g, "\r\n").replace(/%22/g, '"');
+}
+
+/** First index of `needle` in `haystack` at or after `from`, or -1. */
+function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {
+  const last = haystack.length - needle.length;
+  outer: for (let i = from; i <= last; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+/** Parse `application/x-www-form-urlencoded` bytes into a FormData (empty input -> empty FormData). */
+export function parseUrlencoded(input: string): FormData {
+  const fd = new FormData();
+  const decode = (s: string): string => {
+    try {
+      return decodeURIComponent(s.replace(/\+/g, " "));
+    } catch {
+      // Per the url-encoded parser, an undecodable %-sequence is left as-is
+      // rather than throwing (the whole parse must not fail on one bad byte).
+      return s.replace(/\+/g, " ");
+    }
+  };
+  for (const pair of input.split("&")) {
+    if (pair === "") continue;
+    const eq = pair.indexOf("=");
+    const name = eq < 0 ? pair : pair.slice(0, eq);
+    const value = eq < 0 ? "" : pair.slice(eq + 1);
+    fd.append(decode(name), decode(value));
+  }
+  return fd;
+}
+
+// Parse the Content-Disposition line's name= / filename= parameters for one part.
+function parsePartDisposition(headerText: string): { name: string; filename?: string } {
+  for (const line of headerText.split("\r\n")) {
+    if (!/^content-disposition\s*:/i.test(line)) continue;
+    const nameMatch = /;\s*name="([^"]*)"/i.exec(line);
+    if (!nameMatch) break;
+    const filenameMatch = /;\s*filename="([^"]*)"/i.exec(line);
+    return {
+      name: unescapeMultipartValue(nameMatch[1]),
+      filename: filenameMatch ? unescapeMultipartValue(filenameMatch[1]) : undefined,
+    };
+  }
+  throw new TypeError("Could not parse content as FormData: part missing a Content-Disposition name");
+}
+
+/**
+ * Parse `multipart/form-data` bytes into a FormData. Throws TypeError if the
+ * boundary is never found (e.g. an empty body) or a part is malformed — the
+ * native "parse a body" failure mode WPT (response/request-consume-empty)
+ * asserts for a multipart Content-Type over an absent/empty body.
+ */
+export function parseMultipart(bytes: Uint8Array, boundary: string): FormData {
+  const fd = new FormData();
+  const delim = utf8Encode("--" + boundary);
+  let pos = indexOfBytes(bytes, delim, 0);
+  if (pos < 0) throw new TypeError("Could not parse content as FormData: boundary not found");
+  pos += delim.length;
+  const sep = utf8Encode("\r\n\r\n");
+  for (;;) {
+    // Directly after a delimiter: a closing "--" ends the body; otherwise a
+    // CRLF precedes the next part's headers.
+    if (bytes[pos] === 0x2d && bytes[pos + 1] === 0x2d) break;
+    if (bytes[pos] === 0x0d && bytes[pos + 1] === 0x0a) pos += 2;
+    const next = indexOfBytes(bytes, delim, pos);
+    if (next < 0) throw new TypeError("Could not parse content as FormData: unterminated part");
+    // The CRLF immediately before the next "--boundary" belongs to the
+    // delimiter, not the part body — strip it.
+    let partEnd = next;
+    if (partEnd >= 2 && bytes[partEnd - 2] === 0x0d && bytes[partEnd - 1] === 0x0a) partEnd -= 2;
+    const part = bytes.subarray(pos, partEnd);
+    const headerEnd = indexOfBytes(part, sep, 0);
+    if (headerEnd < 0) throw new TypeError("Could not parse content as FormData: malformed part");
+    const { name, filename } = parsePartDisposition(utf8Decode(part.subarray(0, headerEnd)));
+    const body = part.subarray(headerEnd + sep.length);
+    if (filename !== undefined) {
+      fd.append(name, new File([body], filename), filename);
+    } else {
+      fd.append(name, utf8Decode(body));
+    }
+    pos = next + delim.length;
+  }
+  return fd;
 }

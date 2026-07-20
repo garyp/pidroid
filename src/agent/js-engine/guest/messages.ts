@@ -6,7 +6,14 @@
 // and bundled for QuickJS via ?guest.
 import { Blob } from "./blob";
 import { utf8Decode, utf8Encode } from "./codecs";
-import { FormData, formDataContentType, formDataToBytes } from "./formdata";
+import {
+  boundaryFromContentType,
+  FormData,
+  formDataContentType,
+  formDataToBytes,
+  parseMultipart,
+  parseUrlencoded,
+} from "./formdata";
 import { Headers, normMethod } from "./headers";
 import { bufferedStream, GuestReadableStream } from "./streams";
 
@@ -46,6 +53,7 @@ interface BodyOwner {
   text: () => Promise<string>;
   json: () => Promise<unknown>;
   blob: () => Promise<Blob>;
+  formData: () => Promise<FormData>;
 }
 
 export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
@@ -154,6 +162,26 @@ function installBody(obj: BodyOwner, stream: GuestReadableStream | null): void {
   // semantics via consume()); the Blob's type comes from the owner's own
   // Content-Type header (empty string if absent), per spec.
   obj.blob = async () => new Blob([await consume()], { type: obj.headers.get("content-type") || "" });
+  // WHATWG "parse a body" for FormData: consume first (disturbing the body, so
+  // bodyUsed flips for a present body — a no-body owner drains to empty without
+  // disturbing anything, matching native), then branch on the owner's own
+  // Content-Type. Neither multipart nor urlencoded -> TypeError, per spec.
+  obj.formData = async () => {
+    const bytes = await consume();
+    const ct = obj.headers.get("content-type") || "";
+    const ctLower = ct.toLowerCase();
+    if (ctLower.startsWith("multipart/form-data")) {
+      const boundary = boundaryFromContentType(ct);
+      if (boundary === null) {
+        throw new TypeError("Could not parse content as FormData: multipart boundary missing");
+      }
+      return parseMultipart(bytes, boundary);
+    }
+    if (ctLower.startsWith("application/x-www-form-urlencoded")) {
+      return parseUrlencoded(utf8Decode(bytes));
+    }
+    throw new TypeError("Could not parse content as FormData: unsupported Content-Type " + JSON.stringify(ct));
+  };
 }
 
 export class Request implements BodyOwner {
@@ -181,6 +209,7 @@ export class Request implements BodyOwner {
   declare text: () => Promise<string>;
   declare json: () => Promise<unknown>;
   declare blob: () => Promise<Blob>;
+  declare formData: () => Promise<FormData>;
 
   constructor(input: unknown, init?: RequestInitLike) {
     init = init || {};
@@ -246,6 +275,7 @@ export class Response implements BodyOwner {
   declare text: () => Promise<string>;
   declare json: () => Promise<unknown>;
   declare blob: () => Promise<Blob>;
+  declare formData: () => Promise<FormData>;
 
   constructor(body?: unknown, init?: ResponseInitLike) {
     init = init || {};

@@ -250,3 +250,60 @@ describe("fetch-guest Body.blob()", () => {
     expect(aborted).toBe(true); // the over-cap drain aborts the underlying stream
   });
 });
+
+describe("fetch-guest Body.formData()", () => {
+  it("parses a urlencoded body into a FormData", async () => {
+    const r = new Response("a=1&b=two+words", {
+      headers: [["Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"]],
+    });
+    const fd = await r.formData();
+    expect(fd).toBeInstanceOf(FormData);
+    expect(fd.get("a")).toBe("1");
+    expect(fd.get("b")).toBe("two words");
+    expect(r.bodyUsed).toBe(true);
+  });
+
+  it("parses a multipart body (round-trip through a Request with a FormData body)", async () => {
+    const src = new FormData();
+    src.append("name", "value");
+    const req = new Request("https://x.test/", { method: "POST", body: src });
+    // The Request's own Content-Type header carries the boundary.
+    const parsed = await req.formData();
+    expect(parsed.get("name")).toBe("value");
+  });
+
+  it("no-body owner: urlencoded type -> empty FormData, bodyUsed stays false", async () => {
+    const r = new Response(undefined, {
+      headers: [["Content-Type", "application/x-www-form-urlencoded;charset=UTF-8"]],
+    });
+    const fd = await r.formData();
+    expect(fd).toBeInstanceOf(FormData);
+    expect(Array.from(fd.entries())).toEqual([]);
+    expect(r.bodyUsed).toBe(false);
+  });
+
+  it("no-body owner: multipart type but no body -> TypeError, bodyUsed stays false", async () => {
+    const r = new Response(undefined, {
+      headers: [["Content-Type", 'multipart/form-data; boundary="boundary"']],
+    });
+    await expect(r.formData()).rejects.toThrow(TypeError);
+    expect(r.bodyUsed).toBe(false);
+  });
+
+  it("owner with no/unsupported Content-Type -> TypeError", async () => {
+    await expect(new Response(undefined).formData()).rejects.toThrow(TypeError);
+    await expect(new Response("x", { headers: [["Content-Type", "text/plain"]] }).formData()).rejects.toThrow(
+      TypeError,
+    );
+  });
+
+  it("is exposed on Request too", async () => {
+    const r = new Request("https://x.test/", {
+      method: "POST",
+      body: "a=1",
+      headers: [["Content-Type", "application/x-www-form-urlencoded"]],
+    });
+    expect(typeof r.formData).toBe("function");
+    expect((await r.formData()).get("a")).toBe("1");
+  });
+});

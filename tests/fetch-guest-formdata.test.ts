@@ -1,6 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { Blob, File } from "../src/agent/js-engine/guest/blob";
-import { FormData, formDataContentType, formDataToBytes } from "../src/agent/js-engine/guest/formdata";
+import {
+  boundaryFromContentType,
+  FormData,
+  formDataContentType,
+  formDataToBytes,
+  parseMultipart,
+  parseUrlencoded,
+} from "../src/agent/js-engine/guest/formdata";
+import { utf8Encode } from "../src/agent/js-engine/guest/codecs";
 
 describe("fetch-guest FormData core API", () => {
   it("append() accumulates multiple entries for the same name; get() returns the first", () => {
@@ -200,5 +208,45 @@ describe("fetch-guest FormData multipart serialization", () => {
     expect(m).not.toBeNull();
     expect(m![1]).toBe("evil%0D%0AX-Injected: 1.txt");
     expect(m![1]).not.toMatch(/[\r\n]/);
+  });
+});
+
+describe("fetch-guest FormData parsing (Body.formData() consume path)", () => {
+  it("boundaryFromContentType handles bare and quoted boundaries", () => {
+    expect(boundaryFromContentType("multipart/form-data; boundary=abc")).toBe("abc");
+    expect(boundaryFromContentType('multipart/form-data; boundary="a b;c"')).toBe("a b;c");
+    expect(boundaryFromContentType("multipart/form-data")).toBeNull();
+  });
+
+  it("parseUrlencoded: empty input -> empty FormData", () => {
+    expect(Array.from(parseUrlencoded("").entries())).toEqual([]);
+  });
+
+  it("parseUrlencoded: decodes pairs, '+' as space, and percent escapes", () => {
+    const fd = parseUrlencoded("a=1&b=two+words&c%20d=e%26f&flag");
+    expect(fd.get("a")).toBe("1");
+    expect(fd.get("b")).toBe("two words");
+    expect(fd.get("c d")).toBe("e&f");
+    expect(fd.get("flag")).toBe("");
+  });
+
+  it("parseMultipart: throws TypeError on empty/boundary-less bytes", () => {
+    expect(() => parseMultipart(new Uint8Array(0), "boundary")).toThrow(TypeError);
+    expect(() => parseMultipart(utf8Encode("no boundary here"), "boundary")).toThrow(TypeError);
+  });
+
+  it("parseMultipart: round-trips a FormData serialized by formDataToBytes", async () => {
+    const fd = new FormData();
+    fd.append("name", "value");
+    fd.append("other", "second");
+    fd.append("upload", new File(["file body"], "f.txt"), "f.txt");
+    const boundary = formDataContentType(fd).split("boundary=")[1];
+    const parsed = parseMultipart(formDataToBytes(fd), boundary);
+    expect(parsed.get("name")).toBe("value");
+    expect(parsed.get("other")).toBe("second");
+    const file = parsed.get("upload");
+    expect(file).toBeInstanceOf(File);
+    expect(await (file as File).text()).toBe("file body");
+    expect((file as File).name).toBe("f.txt");
   });
 });

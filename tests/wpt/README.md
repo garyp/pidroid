@@ -3,160 +3,167 @@
 This directory vendors a small, **unmodified-except-for-documented-trims**
 subset of the real [web-platform-tests/wpt](https://github.com/web-platform-tests/wpt)
 `fetch/api` conformance suite, to ground the guest `Headers`/`Request`/
-`Response`/`fetch` classes in `src/agent/js-engine/fetch-guest.ts` (Phase 2B,
-non-streaming) against the same tests browsers certify against.
+`Response`/`fetch` classes (`src/agent/js-engine/guest/*`) against the same
+tests browsers certify against.
 
 Runner: `tests/js-engine-fetch-wpt.test.ts`. It concatenates a minimal
-testharness.js-compatible shim in front of each vendored `.any.js` file and
+testharness.js-compatible shim (plus any files a vendored test pulls in via a
+`// META: script=` directive) in front of each vendored `.any.js` file and
 executes the result through `QuickJsEngine`, asserting the collected failures
 array is empty.
+
+As of Phase 2C the guest implements the full **streaming** body surface
+(`Response.body`/`Request.body` as a `ReadableStream`, `getReader()`), the
+`Blob`/`File`/`FormData` body kinds, `AbortSignal`, and the WHATWG `redirect`
+mode. **The "deferred to Phase 2C" trims are therefore gone** — every trim that
+remains is a *permanent* out-of-scope exclusion (needs a real browser origin
+model, a live server, a service worker, CORS, streaming-upload duplex, BYOB
+readers, or a global the guest deliberately doesn't ship such as
+`URLSearchParams`). Each is called out inline with a `PIDROID TRIM` comment and
+listed below with its spec reason.
 
 ## Pinned source
 
 Commit SHA recorded in `PINNED_COMMIT`:
 
 ```
-496ad2c19813ba0c217b188d7422f1bf302045eb
+753696c188f12591469913adbf8e85ad692359b0
 ```
 
-(`web-platform-tests/wpt`, `master` branch, resolved via `git ls-remote` --
-the GitHub REST API was not reachable from this environment's proxy, but
-`raw.githubusercontent.com/web-platform-tests/wpt/<sha>/...` was.)
-
-All six files below were fetched at this exact SHA; none had moved/renamed
-relative to their paths in the task brief.
+(`web-platform-tests/wpt`, `master` branch, resolved via `git ls-remote`.) All
+files below were fetched at this exact SHA via
+`raw.githubusercontent.com/web-platform-tests/wpt/<sha>/fetch/api/...`; none had
+moved/renamed relative to their upstream paths.
 
 ## Vendored files and what (if anything) was trimmed
 
-Every trim below removes either (a) an assertion that exercises a Phase 2C
-feature (streaming `.body`/`ReadableStream`, `Blob`, `FormData`) that
-`fetch-guest.ts` deliberately does not implement, or (b) a Request
-configuration attribute that is out of scope for a host-mediated,
-single-buffered-response fetch (no browser navigation/CORS semantics, no
-streaming upload). No assertion covering in-scope (2B) behavior was removed
-or weakened. Every trim is called out inline in the vendored file itself with
-a `PIDROID TRIM` comment, in addition to being listed here.
-
 ### `fetch/api/headers/headers-basic.any.js` — no trims
-Vendored verbatim. Exercises `Headers` construction (sequence, record,
-existing-Headers, custom-iterator, invalid-init throwing), `append`/`set`/
-`get`/`has`/`delete`, `keys()`/`values()`/`entries()`/`[Symbol.iterator]()`
-(including the exact %IteratorPrototype% prototype-chain shape and
-mutation-during-iteration semantics), and `forEach`.
-
 ### `fetch/api/headers/headers-combine.any.js` — no trims
-Vendored verbatim. Exercises value-combining on repeated `append()` and
-sorted iteration order for combined entries.
-
 ### `fetch/api/headers/headers-casing.any.js` — no trims
-Vendored verbatim. Exercises case-insensitive name handling across
-`append`/`set`/`get`/`has`/`delete`.
+Vendored verbatim. Exercise `Headers` construction (sequence/record/existing-
+Headers/custom-iterator/invalid-init-throwing), the mutator/accessor methods,
+the sorted + `%IteratorPrototype%`-shaped iterators (including mutation-during-
+iteration semantics), `forEach`, value-combining on repeated `append()`, and
+case-insensitive name handling.
 
-### `fetch/api/response/response-init-001.any.js` — 1 trim
-- Removed the `"body": null` entry from the `defaultValues` default-value
-  table (and thus the generated "Check default value for body attribute"
-  test). `response.body` is the `ReadableStream` body-stream accessor —
-  Phase 2C. Everything else (type/url/ok/status/statusText defaults, status
-  code and status text passthrough, the `[SameObject]` check for
-  `response.headers`) is vendored verbatim.
+### `fetch/api/response/response-init-001.any.js` — no trims (restored)
+Vendored verbatim, including the `"body": null` default-value check — the guest
+now exposes `Response.body` as a nullable `ReadableStream`.
 
-### `fetch/api/response/response-consume-empty.any.js` — trimmed
-- Removed `checkBodyBlob`, `checkBodyFormData`, `checkBodyFormDataError` and
-  every `checkResponseWithNoBody(...)`/`checkResponseWithEmptyBody(...)`
-  invocation that used them (Blob/FormData bodies, Blob-typed empty bodies,
-  `URLSearchParams`-typed empty bodies, and FormData-typed empty bodies —
-  all Phase 2C, and the guest also has no `URLSearchParams`/`Blob`/
-  `FormData` globals to construct these test fixtures with in the first
-  place).
-- Kept: consuming a **null** body (`new Response(undefined, ...)`) as text,
-  arrayBuffer, and the json-parse-error case; consuming an **empty but
-  present** body (`""`, `new ArrayBuffer()`) as text and arrayBuffer, with
-  the `bodyUsed` true/false distinction between the two cases intact in both
-  kept branches.
+### `fetch/api/response/response-init-002.any.js` — not vendored
+Would exercise body/Content-Type defaulting, but depends on `URLSearchParams`
+(no guest global) and `validateStreamFromString` for one stream read; its
+distinctive coverage (streaming reads of Blob/FormData/text bodies) is already
+covered by `response-consume-stream.any.js`. Not vendored to avoid heavy
+per-line trimming for no new coverage.
 
-### `fetch/api/request/request-structure.any.js` — trimmed
-- Removed `"blob"` and `"formData"` from the `methods` list (Blob/FormData
-  are Phase 2C; `fetch-guest.ts`'s Request only implements
-  `arrayBuffer`/`json`/`text` from the Body mixin, plus `clone`).
-- Removed `"destination"`, `"referrer"`, `"referrerPolicy"`, `"mode"`,
-  `"credentials"`, `"cache"`, `"redirect"`, `"integrity"`,
-  `"isReloadNavigation"`, `"isHistoryNavigation"`, `"duplex"` from the
-  `attributes` list (and their corresponding branches in the file's
-  `isReadOnly()` helper). These are browser navigation, CORS-mode, and
-  streaming-upload-duplex concepts that a host-mediated, single-buffered
-  `fetch()` implementation with no browser document/navigation context does
-  not model at all — out of scope for both 2B and 2C, not merely deferred.
-- Kept: `"clone"`/`"arrayBuffer"`/`"json"`/`"text"` method presence;
-  `"method"`/`"url"`/`"headers"`/`"bodyUsed"` attribute presence **and**
-  their read-only-ness (assigning to any of these must silently no-op); the
-  `internalAttributes` ("priority"/"internalpriority"/"blocking") absence
-  check, unchanged since the guest never exposed these either.
+### `fetch/api/response/response-consume-empty.any.js` — 2 lines trimmed
+The Blob/FormData/arrayBuffer **consume** paths (`checkBodyBlob`,
+`checkBodyFormData`, `checkBodyFormDataError` and their `checkResponseWithNoBody`
+invocations) and the empty **Blob**-body cases are restored to upstream. Two
+`checkResponseWithEmptyBody` lines remain trimmed (permanent won't-fix):
+- **URLSearchParams empty body** — the guest ships no `URLSearchParams` global.
+- **FormData empty body** — an empty `FormData` still serializes to a
+  *non-empty* multipart body (its `--boundary--\r\n` epilogue), so reading it
+  back as text is not length 0; the line asserts length 0. Native fetch impls
+  (verified against undici) emit the same non-empty epilogue, so the assertion
+  is unsatisfiable by a spec-correct serializer, not a guest gap.
 
-## Guest bugs found and fixed via this harness
+### `fetch/api/response/response-consume-stream.any.js` — new; byob/URLSearchParams/redirect trimmed
+Reads `Response.body` as a `ReadableStream` for empty-text/empty-blob/blob/text/
+arrayBuffer/FormData bodies, and checks `Response.error().body === null`.
+Trimmed (permanent won't-fix):
+- **`mode:"byob"` reader variants** and the trailing "Reading with offset" test
+  — the guest has only a default (non-BYOB) reader; `getReader()` ignores a
+  `{mode:"byob"}` option, so a byob variant would false-pass with wrong
+  semantics.
+- **URLSearchParams** stream read — no guest global.
+- **`Response.redirect("/")`** — a navigation static the guest doesn't model (a
+  redirect response has a null body regardless).
 
-Running the vendored suite (before any trimming decisions were finalized)
-surfaced four genuine spec-conformance gaps in `fetch-guest.ts`, all fixed
-there (not papered over by trimming):
+### `fetch/api/request/request-structure.any.js` — browser/CORS/duplex attrs trimmed
+The `blob`/`formData` methods and the `redirect` attribute (all Phase-2C-
+implemented) are restored to upstream. Permanently trimmed from the `attributes`
+list (and their `isReadOnly()` branches): `destination`, `referrer`,
+`referrerPolicy`, `mode`, `credentials`, `cache`, `integrity`,
+`isReloadNavigation`, `isHistoryNavigation`, `duplex`. These are browser
+navigation / CORS-mode / streaming-upload-duplex concepts that a host-mediated,
+single-buffered-response `Request` with no browser document/navigation context
+does not model. (Note: `mode`/`credentials` *are* present on the guest Request
+as recorded-but-inert attributes, but they stay trimmed here — they carry
+browser-only enum semantics this test would assert that we don't implement.)
+The `internalAttributes` ("priority"/"internalpriority"/"blocking") absence
+check is unchanged.
 
-1. **`Headers` iteration was insertion-ordered, not sorted-by-name.** The
-   Fetch spec's header list is iterated in sorted-by-lowercased-name order,
-   and `headers-basic.any.js`/`headers-combine.any.js` assert this
-   (including exact mutate-during-iteration semantics: an iterator step
-   re-derives the current sorted list on each `next()` call, so
-   deletes/inserts made from inside a `for...of` are visible to later
-   steps). Fixed by making `Headers.entries()`/`keys()`/`values()`/
-   `[Symbol.iterator]()` return a hand-rolled iterator (not a generator —
-   see point 2) whose `next()` recomputes `_sortedEntries()` fresh each
-   call.
-2. **The iterator object's prototype chain was one level too deep.**
-   `checkIteratorProperties()` in `headers-basic.any.js` asserts a Headers
-   iterator's prototype's prototype is exactly %IteratorPrototype% (the
-   same shared object `[][Symbol.iterator]()`'s prototype's prototype is).
-   A `function*` generator's returned object has an extra
-   per-function-`GeneratorPrototype` hop in between and fails this. Fixed by
-   building the iterator via `Object.create(%IteratorPrototype%)` plus a
-   `next` method defined directly on that shared prototype object.
-3. **`new Headers(null)` / `new Headers(1)` did not throw.** The WebIDL
-   `(sequence<sequence<ByteString>> or record<ByteString, ByteString>)`
-   union conversion throws `TypeError` for any non-object init (including
-   `null`); the old constructor silently no-opped for both. Fixed by making
-   the constructor throw `TypeError` when `init` is neither `undefined` nor
-   an object.
-4. **`Request.url`/`.method`/`.headers` were plain writable properties**,
-   so `request.headers = new Headers(...)` actually replaced them instead of
-   the silent no-op a readonly IDL attribute requires (`request-structure
-   .any.js`'s `isReadOnly()` checks this for `url`/`method`/`headers`).
-   Fixed via `Object.defineProperty(..., { value, enumerable: true,
-   configurable: true })` (no `writable`, defaults to `false`).
-5. **`Request` had no Body mixin at all** — `arrayBuffer`/`json`/`text`/
-   `bodyUsed` were entirely missing (only `Response` called the shared
-   `installBody` helper). Fixed by calling `installBody(this, this
-   ._bodyInit)` in the `Request` constructor.
-6. **`installBody` didn't distinguish "no body" from "empty body".** Per
-   spec, `new Response(undefined, ...)` (no body argument) has no
-   underlying stream at all, so reading it never sets `bodyUsed` and can be
-   read repeatedly; `new Response("", ...)` (an explicit, empty body) has a
-   real single-use stream, so `bodyUsed` flips to `true` on first read and a
-   second read throws. `response-consume-empty.any.js` exercises exactly
-   this distinction (`checkResponseWithNoBody` vs.
-   `checkResponseWithEmptyBody`). Fixed by having `installBody` take the raw
-   body-init value (not pre-converted bytes) and branch on
-   `bodyInit !== null && bodyInit !== undefined`.
+### `fetch/api/request/request-consume-empty.any.js` — new; same 2 trims as response-consume-empty
+The Request-side analog of `response-consume-empty`. Every consume path
+(text/blob/arrayBuffer/json/formData) and the empty Blob-body cases are
+vendored; the URLSearchParams and empty-FormData empty-body lines are trimmed
+for the identical reasons documented above.
 
-None of these six fixes touch Phase 2C surface (streaming, Blob, FormData,
-AbortSignal) — they are all genuine gaps in already-in-scope 2B behavior.
+### `fetch/api/resources/utils.js` — helper (not a test)
+Vendored verbatim; pulled in by `response-consume-stream.any.js`'s
+`// META: script=` directive. Only its `validateStreamFromString` /
+`validateStreamFromPartialString` / `validateBufferFromString` / `stringToArray`
+helpers are used; the `self.TextEncoder` / `step_timeout` / server-fetch helpers
+it also defines are never called by a vendored test.
+
+## Files deliberately NOT vendored
+
+The runner has no live HTTP server, no cross-origin origins, and no service-
+worker/browser environment (its mock host throws on `fetch`). Every `fetch/api`
+file that drives a real network request or browser-only surface is therefore
+out of scope and is **not** vendored:
+
+- **`fetch/api/basic/**`** (`stream-response`, `text-utf8`, `request-upload`,
+  `mode-*`, `scheme-*`, `accept-header`, `response-url.sub`, …) — all call
+  `fetch()` against WPT's Python server resources or exercise CORS/scheme
+  policy. No self-contained subset.
+- **`fetch/api/redirect/**`** (`redirect-method`, `redirect-mode`,
+  `redirect-origin`, `redirect-location`, `redirect-count`, …) — all drive
+  `fetch()` through a live redirecting server (often cross-origin). The guest's
+  redirect-mode + method-rewrite behavior is instead covered by the Rust
+  `net_fetch` unit tests + loopback server (Task 6) and the on-device Android
+  `javascript-fetch` spec.
+- **`response/response-clone`, `response/response-from-stream`,
+  `request/request-disturbed`, `response/response-stream-disturbed-*`** — depend
+  on surface the guest deliberately doesn't model yet: `Response.clone()`,
+  construction-time "stream already disturbed/locked" guards, sourceless
+  `new ReadableStream()`, or `Request(disturbedRequest)` / GET-with-body /
+  forbidden-method construction rejection. These are deeper Body/stream state-
+  machine rules beyond the Task 7 streaming-consume scope; the disturbed-*
+  helpers additionally require a network body source or `TextEncoder`.
+
+## Guest surface exercised / added by this suite
+
+Running the restored suite drove one guest addition:
+
+- **`Body.formData()`** (`src/agent/js-engine/guest/messages.ts` +
+  `formdata.ts`). Consumes the body, then per the WHATWG "parse a body" step
+  branches on the owner's Content-Type: `application/x-www-form-urlencoded` →
+  `parseUrlencoded`, `multipart/form-data` → `parseMultipart` (both new,
+  unit-tested in `tests/fetch-guest-formdata.test.ts`), anything else →
+  `TypeError`. A no-body owner drains to empty without disturbing (so a
+  urlencoded no-body resolves to an empty FormData and `bodyUsed` stays false,
+  while a multipart-typed no-body throws — the exact matrix
+  `response/request-consume-empty` assert, verified against undici).
+
+`bodyUsed` was left as `locked || disturbed`: no vendored/restored WPT asserts
+the native "`getReader()` without a read leaves `bodyUsed === false`"
+distinction (that lives in the not-vendored disturbed-* files), and the buffered
+accessors' single-use guard checks `locked` separately, so narrowing it here
+would only churn prior-task tests for no conformance gain.
 
 ## Harness shim
 
-`tests/js-engine-fetch-wpt.test.ts` defines `HARNESS_SHIM`, a small
-testharness.js-compatible prelude implementing exactly what the vendored
-files (post-trim) use: `test`, `promise_test`, `promise_rejects_js`,
-`assert_equals`, `assert_not_equals`, `assert_true`, `assert_false`,
-`assert_array_equals`, `assert_unreached`, `assert_throws_js`. Failures are
-collected into `globalThis.__wpt_failures` (rather than thrown) so a single
-vendored file's multiple `test()`/`promise_test()` calls all get to run and
-all report, matching testharness.js's own non-aborting behavior. The engine
-run returns `globalThis.__wpt_failures` as its completion value (not a
-pre-stringified JSON string of it) — `QuickJsEngine.exec`'s `returnValue`
-is already the `JSON.stringify` of whatever the guest `return`s, so
-pre-stringifying in the guest would double-encode it.
+`tests/js-engine-fetch-wpt.test.ts` defines `HARNESS_SHIM`, a minimal
+testharness.js-compatible prelude: `test`, `promise_test`, `promise_rejects_js`,
+`assert_equals`/`_not_equals`/`_true`/`_false`/`_array_equals`/`_unreached`/
+`_throws_js`, plus a `self` alias and a minimal utf-8 `TextDecoder` (the guest
+has no global one; `validateStreamFromPartialString` needs it to decode a
+multipart body for a substring check). Failures are collected into
+`globalThis.__wpt_failures` (rather than thrown) so every `test()`/
+`promise_test()` in a file runs and reports, matching testharness.js's own
+non-aborting behavior. The runner also honors `// META: script=<path>`
+directives, loading the referenced helper (resolved relative to the test file)
+ahead of the test body — the same load order upstream uses.
