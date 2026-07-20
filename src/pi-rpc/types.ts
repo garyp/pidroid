@@ -50,6 +50,16 @@ import type { CompactionResult } from "@earendil-works/pi-coding-agent";
  */
 export type CompactionResultWire = CompactionResult;
 
+import type { SessionEntry, SessionTreeNode } from "@earendil-works/pi-coding-agent";
+/**
+ * SessionEntry / SessionTreeNode wire shapes for `get_entries` / `get_tree`.
+ * Direct re-export of @earendil-works/pi-coding-agent's session-manager types
+ * (SessionManager.getEntries() / getTree()) — structurally identical to what
+ * the RPC handlers forward, so composed rather than redeclared per the
+ * type-composition convention. Task 13 (read plumbing only, no branch UI).
+ */
+export type { SessionEntry, SessionTreeNode };
+
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 /**
  * agent_settled wire event (0.80.4) — structurally identical to upstream's
@@ -139,6 +149,12 @@ export type PiRpcCommand =
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
   | { id: string; type: "get_skill_content"; name: string }
+  // SessionManager.getEntries(since?) → { entries, leafId } — read plumbing for a
+  // future branch-UX effort (see docs/superpowers/explorations/2026-07-20-branch-ux-exploration.md).
+  // No branch navigation/UI is built on top of this yet.
+  | { id: string; type: "get_entries"; since?: string }
+  // SessionManager.getTree() → { tree, leafId } — read plumbing, see get_entries note above.
+  | { id: string; type: "get_tree" }
   // Provider API key management — routes through pi-coding-agent's AuthStorage
   // (the same storage slot that ModelRegistry reads). Do NOT use lib/auth.ts
   // setCredential() for LLM API keys — that writes a different Stronghold slot.
@@ -226,6 +242,26 @@ export type SurfaceSlot = "header" | "footer" | "above-chat" | "above-input" | "
 export interface SkillContentResult {
   content: string;
   argumentHint?: string;
+}
+
+/**
+ * Result shape for `get_entries`. Mirrors upstream's own RPC response shape
+ * (SessionManager.getEntries(), optionally sliced to entries after `since`,
+ * plus SessionManager.getLeafId()). Read-only plumbing — no branch UI yet.
+ */
+export interface GetEntriesResult {
+  entries: SessionEntry[];
+  leafId: string | null;
+}
+
+/**
+ * Result shape for `get_tree`. Mirrors upstream's own RPC response shape
+ * (SessionManager.getTree() plus SessionManager.getLeafId()). Read-only
+ * plumbing — no branch UI yet.
+ */
+export interface GetTreeResult {
+  tree: SessionTreeNode[];
+  leafId: string | null;
 }
 
 

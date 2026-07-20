@@ -28,6 +28,8 @@ import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
+  GetEntriesResult,
+  GetTreeResult,
   MessageDelta,
   ModelInfo,
   PiRpcCommand,
@@ -1297,6 +1299,29 @@ export function createPiRpcServer(
         }
         const result: SkillContentResult = { content: stripFrontmatter(raw) };
         skillContentCache.set(command.name, result);
+        return ackResult(result);
+      }
+
+      // ── Read plumbing for a future branch-UX effort (no UI/navigation yet) ──
+      // Mirrors upstream rpc-mode.js's "get_entries"/"get_tree" handlers exactly
+      // (SessionManager.getEntries()/getTree() + getLeafId()).
+      case "get_entries": {
+        const sessionManager = currentSession.sessionManager;
+        let entries = sessionManager.getEntries();
+        if (command.since !== undefined) {
+          const sinceIndex = entries.findIndex((e) => e.id === command.since);
+          if (sinceIndex === -1) {
+            throw new Error(`Entry not found: ${command.since}`);
+          }
+          entries = entries.slice(sinceIndex + 1);
+        }
+        const result: GetEntriesResult = { entries, leafId: sessionManager.getLeafId() };
+        return ackResult(result);
+      }
+
+      case "get_tree": {
+        const sessionManager = currentSession.sessionManager;
+        const result: GetTreeResult = { tree: sessionManager.getTree(), leafId: sessionManager.getLeafId() };
         return ackResult(result);
       }
 

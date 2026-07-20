@@ -18,6 +18,8 @@ After the migration:
 
 That is enough to *render* a tree and *read* any branch. It is **not** enough to *create* or *switch* branches — that needs fork/branch operations.
 
+**Update (Task 13, migration):** the read plumbing predicted above now exists — `get_entries`/`get_tree` RPC commands, `GetEntriesResult`/`GetTreeResult` wire types (`src/pi-rpc/types.ts`), server handlers (`src/agent/pi-rpc-server.ts`), and `PiRpcClient.getEntries()`/`getTree()` (`src/pi-rpc/client.ts`) — still with no UI or branch navigation built on top.
+
 ## 3. Gaps to a real branch UX
 
 ### 3.1 Mutating operations (fork / branch / switch)

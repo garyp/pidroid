@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -239,6 +239,20 @@ export class PiRpcClient {
   /** Delete a session by path */
   deleteSession(sessionPath: string): Promise<void> {
     return this.send({ type: "delete_session", sessionPath } as Omit<PiRpcCommand, "id">);
+  }
+
+  /**
+   * SessionManager.getEntries(since?) — read plumbing for a future branch-UX
+   * effort (see docs/superpowers/explorations/2026-07-20-branch-ux-exploration.md).
+   * No branch navigation/UI is built on top of this yet.
+   */
+  getEntries(since?: string): Promise<GetEntriesResult> {
+    return this.sendWithResult<GetEntriesResult>({ type: "get_entries", since } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** SessionManager.getTree() — read plumbing, see getEntries() note above. */
+  getTree(): Promise<GetTreeResult> {
+    return this.sendWithResult<GetTreeResult>({ type: "get_tree" } as Omit<PiRpcCommand, "id">);
   }
 
   // ---------------------------------------------------------------------------
