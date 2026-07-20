@@ -6,7 +6,8 @@
 // See docs/superpowers/specs/2026-07-15-javascript-fetch-network-permissions-
 // design.md § 6. Phase 2C streaming lives here now: fetch() opens a pull-based
 // stream (fetchOpen -> fetchRead/fetchAbort) and hands the response a real guest
-// ReadableStream as its body. AbortSignal/Blob/FormData/redirect-modes are still
+// ReadableStream as its body. Task 4 adds AbortSignal cancellation of that
+// network leg (see fetch() below); Blob/FormData/redirect-modes are still
 // later phases — absent here.
 //
 // Note: as an ES module, this bundles to a strict-mode IIFE (esbuild prepends
@@ -14,6 +15,7 @@
 // user's program still runs sloppy (quickjs-engine wraps it in its own
 // non-strict `(async () => { … })()`), so readonly-attribute assignments in
 // user code still silently no-op rather than throw.
+import { AbortController, AbortSignal } from "./abort";
 import { fs } from "./fs";
 import { Headers } from "./headers";
 import { hostCall, toTightArrayBuffer } from "./host-call";
@@ -31,7 +33,19 @@ interface HostFetchOpenMeta {
   headers: Array<[string, string]>;
 }
 
+function transportError(e: unknown): TypeError {
+  // Transport/approval failures surface as a fetch TypeError per spec.
+  const message = e && (e as Error).message ? (e as Error).message : String(e);
+  return new TypeError("Failed to fetch: " + message);
+}
+
 async function fetch(input: unknown, init?: unknown): Promise<Response> {
+  const signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+  // Pre-aborted signal: reject immediately, before any network leg opens (no
+  // fetchOpen call at all) — per spec, and per task 4's "no fetchOpen was
+  // issued to the host" requirement.
+  if (signal?.aborted) throw signal.reason;
+
   const req = new Request(input, init as never);
   if (!/^https?:\/\//i.test(req.url)) {
     throw new TypeError(
@@ -44,18 +58,49 @@ async function fetch(input: unknown, init?: unknown): Promise<Response> {
   // bytes) and passed to fetchOpen; streamed upload (duplex) is out of scope.
   const bodyBytes = req._bodyInit == null ? null : bodyInitToBytes(req._bodyInit);
   const hostReq = { url: req.url, method: req.method, headers, hasBody: bodyBytes !== null };
+  const openPromise = bodyBytes !== null
+    ? hostCall("fetchOpen", [hostReq], toTightArrayBuffer(bodyBytes))
+    : hostCall("fetchOpen", [hostReq]);
+
   let meta: HostFetchOpenMeta;
-  try {
-    const result = await (bodyBytes !== null
-      ? hostCall("fetchOpen", [hostReq], toTightArrayBuffer(bodyBytes))
-      : hostCall("fetchOpen", [hostReq]));
-    meta = result.meta as HostFetchOpenMeta;
-  } catch (e) {
-    // Transport/approval failures surface as a fetch TypeError per spec.
-    const message = e && (e as Error).message ? (e as Error).message : String(e);
-    throw new TypeError("Failed to fetch: " + message);
+  if (!signal) {
+    try {
+      meta = (await openPromise).meta as HostFetchOpenMeta;
+    } catch (e) {
+      throw transportError(e);
+    }
+  } else {
+    // Abort during the fetchOpen await: race it against the open call so
+    // fetch() rejects the instant the signal fires, rather than waiting for
+    // the (possibly slow/hanging) open to settle on its own.
+    let onAbort: (() => void) | undefined;
+    const abortRace = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort);
+    });
+    try {
+      const result = await Promise.race([openPromise, abortRace]);
+      meta = result.meta as HostFetchOpenMeta;
+    } catch (e) {
+      if (signal.aborted) {
+        // fetchOpen may still resolve (or already have) after we bailed —
+        // make sure the host-side stream it opened doesn't leak. Small race
+        // (a stray fetchAbort right after open) is acceptable here. Always
+        // reject with the signal's own reason (not whichever of the two
+        // raced promises' rejection we happen to have caught as `e`) so an
+        // aborted fetch() reliably surfaces `e.name === "AbortError"`.
+        openPromise
+          .then((r) => hostCall("fetchAbort", [(r.meta as HostFetchOpenMeta).streamId]))
+          .catch(() => {});
+        throw signal.reason;
+      }
+      throw transportError(e);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
   }
-  const stream = fetchStream(meta.streamId);
+
+  const stream = fetchStream(meta.streamId, signal);
   return new Response(stream, {
     status: meta.status,
     statusText: meta.statusText,
@@ -71,5 +116,7 @@ g.Headers = Headers;
 g.Request = Request;
 g.Response = Response;
 g.ReadableStream = GuestReadableStream;
+g.AbortController = AbortController;
+g.AbortSignal = AbortSignal;
 g.fetch = fetch;
 g.fs = fs;

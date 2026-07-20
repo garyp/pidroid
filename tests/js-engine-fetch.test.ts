@@ -274,3 +274,108 @@ describe("guest fetch streaming body", () => {
     expect(r.returnValue).toContain("connection reset");
   });
 });
+
+// Guest-level AbortController/AbortSignal (Task 4). Distinct from the `signal`
+// helper used throughout this file (that one is the *host-side* Node
+// AbortSignal QuickJsEngine.exec() itself takes for engine-level
+// timeout/cancellation) — these tests exercise the guest's own
+// AbortController/AbortSignal globals (src/agent/js-engine/guest/abort.ts),
+// installed inside the VM and driven entirely from guest script.
+describe("guest fetch AbortSignal", () => {
+  it("aborting after a successful read rejects the next read with AbortError and calls fetchAbort", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost(
+      () => ({ chunks: [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])] }),
+      spy,
+    );
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      const res = await fetch("https://x.test/stream", { signal: controller.signal });
+      const reader = res.body.getReader();
+      const first = await reader.read();
+      controller.abort();
+      let errName = null;
+      try { await reader.read(); }
+      catch (e) { errName = e.name; }
+      return { first: Array.from(first.value), errName };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({ first: [1], errName: "AbortError" });
+    expect(spy.aborts.length).toBe(1);
+  });
+
+  it("aborting before any read is issued still rejects the eventual read (start()-time wiring)", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost(
+      () => ({ chunks: [new Uint8Array([1]), new Uint8Array([2])] }),
+      spy,
+    );
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      const res = await fetch("https://x.test/stream", { signal: controller.signal });
+      // Abort before res.body has been read from at all — the pull-on-demand
+      // model only calls the source's pull() once a read is pending, so this
+      // exercises the stream's start()-time abort wiring, not pull().
+      controller.abort();
+      let errName = null;
+      try { await res.body.getReader().read(); }
+      catch (e) { errName = e.name; }
+      return errName;
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"AbortError"');
+    expect(spy.aborts.length).toBe(1);
+    expect(spy.reads).toBe(0); // aborted before pull() ever ran fetchRead
+  });
+
+  it("a pre-aborted signal rejects fetch() immediately, with no fetchOpen issued to the host", async () => {
+    let opens = 0;
+    const host = streamingHost(() => {
+      opens++;
+      return textOpen("unused");
+    });
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      controller.abort();
+      try {
+        await fetch("https://x.test/", { signal: controller.signal });
+        return "no throw";
+      } catch (e) {
+        return e.name;
+      }
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"AbortError"');
+    expect(opens).toBe(0);
+  });
+
+  it("signal.addEventListener('abort', ...) fires once; a second abort() is a no-op", async () => {
+    const host = streamingHost(() => textOpen("unused"));
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      let fireCount = 0;
+      let lastReason;
+      controller.signal.addEventListener("abort", () => {
+        fireCount++;
+        lastReason = controller.signal.reason;
+      });
+      controller.abort("first");
+      controller.abort("second"); // idempotent: must not re-fire or change the reason
+      return { fireCount, lastReason, aborted: controller.signal.aborted };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({ fireCount: 1, lastReason: "first", aborted: true });
+  });
+});

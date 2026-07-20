@@ -79,6 +79,20 @@ const HOST_CALL_FN_NAME = "__pidroid_host_call";
 const CONSOLE_OUT_FN_NAME = "__pidroid_console_out";
 const CONSOLE_ERR_FN_NAME = "__pidroid_console_err";
 
+// Bounded grace period exec() gives any host call that's still in flight when
+// the guest script's own return value has already settled (see
+// drainPendingHostCalls). Guest code is never required to await a host call's
+// completion before returning — notably AbortController.abort()'s guest-side
+// "tell Rust to drop the stream" cleanup call (guest/streams.ts's fetchStream)
+// is fire-and-forget by design, matching the real AbortController.abort()
+// contract. Without this grace period, ctx.dispose() racing that call's
+// still-pending QuickJS-side promise resolution crashes the WASM runtime
+// (quickjs-emscripten-core's ctx.newError touches a Lifetime that's about to
+// be freed — "Lifetime not alive" / "list_empty(&rt->gc_obj_list)"). Local/
+// in-process cleanup calls like fetchAbort settle near-instantly, so this
+// grace period is a safety net, not a real wait in practice.
+const HOST_CALL_DRAIN_GRACE_MS = 250;
+
 // The `?url`-resolved wasmLocation override is only meaningful (and only
 // resolves to a fetchable URL) in a browser/worker context, where Vite bundles
 // and relocates the chunk. Under plain Node (vitest), the `?url` value is a
@@ -300,6 +314,10 @@ export class QuickJsEngine implements JsEngine {
     const mod = await this.loadModule();
     const ctx = mod.newContext();
     const capture = new ConsoleCapture(opts.onOutput);
+    // Host calls the guest fires without awaiting their completion (see
+    // HOST_CALL_DRAIN_GRACE_MS) — drained with a bounded grace period before
+    // ctx.dispose() in the finally block below.
+    const pendingHostCalls = new Set<Promise<void>>();
 
     // Tracks *why* the interrupt handler fired, so the reported error is
     // actionable (spec §1: distinct messages for timeout vs abort) instead of
@@ -325,7 +343,7 @@ export class QuickJsEngine implements JsEngine {
         return false;
       });
 
-      this.installGlobals(ctx, host, capture);
+      this.installGlobals(ctx, host, capture, pendingHostCalls);
 
       const wrapped = `(async () => {\n${code}\n})()`;
       const evalResult = ctx.evalCode(wrapped, "guest.js", { type: "global" });
@@ -377,8 +395,18 @@ export class QuickJsEngine implements JsEngine {
       return { stdout: capture.stdout(), stderr: capture.stderr(), returnValue };
     } finally {
       signal.removeEventListener("abort", onAbort);
+      await this.drainPendingHostCalls(pendingHostCalls);
       ctx.dispose();
     }
+  }
+
+  /** See HOST_CALL_DRAIN_GRACE_MS. */
+  private async drainPendingHostCalls(pending: Set<Promise<void>>): Promise<void> {
+    if (pending.size === 0) return;
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, HOST_CALL_DRAIN_GRACE_MS)),
+    ]);
   }
 
   private describeError(
@@ -406,7 +434,12 @@ export class QuickJsEngine implements JsEngine {
     return formatGuestError(dumped);
   }
 
-  private installGlobals(ctx: QuickJSContext, host: JsHostApi, capture: ConsoleCapture): void {
+  private installGlobals(
+    ctx: QuickJSContext,
+    host: JsHostApi,
+    capture: ConsoleCapture,
+    pendingHostCalls: Set<Promise<void>>,
+  ): void {
     // Deferred-promise host-call bridge (README "Async on host, sync in
     // QuickJS"): the guest-visible function is a plain sync newFunction that
     // kicks off the real (cross-thread, in production) host call and
@@ -483,10 +516,22 @@ export class QuickJsEngine implements JsEngine {
         },
       );
       const deferred = ctx.newPromise(resultPromise);
-      deferred.settled.then(() => {
+      // Tracked in pendingHostCalls (see HOST_CALL_DRAIN_GRACE_MS): the guest
+      // isn't required to await this call's completion before its own script
+      // returns (e.g. AbortController.abort()'s fire-and-forget fetchAbort
+      // cleanup), so exec() drains any still-pending ones — with a bounded
+      // grace period — before disposing ctx, rather than risking a dispose
+      // racing this settlement's own ctx access (executePendingJobs/dispose
+      // below, and quickjs-emscripten-core's internal ctx.newError on reject).
+      const pumped = deferred.settled.then(() => {
         ctx.runtime.executePendingJobs();
         responseHandle?.dispose();
       });
+      pendingHostCalls.add(pumped);
+      pumped.then(
+        () => pendingHostCalls.delete(pumped),
+        () => pendingHostCalls.delete(pumped),
+      );
       return deferred.handle;
     });
     ctx.setProp(ctx.global, HOST_CALL_FN_NAME, hostCallHandle);

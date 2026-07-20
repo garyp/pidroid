@@ -10,6 +10,7 @@
 // against an empty queue invokes the source's pull() exactly once (guarded
 // against concurrent pulls), and the source enqueues at most one chunk (or
 // closes/errors) per pull.
+import type { AbortSignal } from "./abort";
 import { hostCall } from "./host-call";
 
 /** Coalesce size handed to net_fetch_read; matches the Rust STREAM_READ_COALESCE_BYTES default. */
@@ -24,6 +25,15 @@ export interface StreamController {
 
 /** A pull-only underlying source. `pull` is invoked at most once per outstanding read. */
 export interface UnderlyingSource {
+  /**
+   * Invoked synchronously by the GuestReadableStream constructor, before any
+   * pull — mirrors the spec's `start(controller)` timing. Used by fetchStream
+   * to wire an AbortSignal's "abort" listener immediately, so an abort fires
+   * even if nothing has read from the stream yet (task 4's "abort before any
+   * read" requirement — pull-on-demand alone can't satisfy that, since pull()
+   * is only invoked once a read is pending).
+   */
+  start?(controller: StreamController): void | Promise<void>;
   pull(controller: StreamController): void | Promise<void>;
   cancel?(reason?: unknown): void | Promise<void>;
 }
@@ -120,6 +130,16 @@ export class GuestReadableStream {
         this._flushPending();
       },
     };
+    if (this._source.start) {
+      try {
+        const started = this._source.start(this._controller);
+        if (started && typeof (started as Promise<void>).catch === "function") {
+          (started as Promise<void>).catch((e) => this._controller.error(e));
+        }
+      } catch (e) {
+        this._controller.error(e);
+      }
+    }
   }
 
   get locked(): boolean {
@@ -256,9 +276,33 @@ export function bufferedStream(bytes: Uint8Array): GuestReadableStream {
  * A stream backed by an open Rust net_fetch stream: each pull reads one
  * coalesced slice (net_fetch_read); cancel aborts+discards it (net_fetch_abort).
  * A rejected fetchRead (network/stream error) becomes a stream error.
+ *
+ * `signal`, if given, wires the request's AbortSignal to this stream: firing
+ * (or already-fired) tells Rust to drop the stream (fetchAbort) and errors the
+ * stream with the signal's AbortError reason, so any pending or future read()
+ * rejects with it — not a clean {done:true} close. Registered from `start()`
+ * (see UnderlyingSource.start), which runs at construction time, so an abort
+ * that fires before anything has read from the body is still observed.
  */
-export function fetchStream(streamId: number): GuestReadableStream {
+export function fetchStream(streamId: number, signal?: AbortSignal): GuestReadableStream {
   return new GuestReadableStream({
+    start(controller: StreamController): void {
+      if (!signal) return;
+      const dropAndError = (): void => {
+        void hostCall("fetchAbort", [streamId]).catch(() => {});
+        controller.error(signal.reason);
+      };
+      if (signal.aborted) {
+        dropAndError();
+        return;
+      }
+      signal.addEventListener("abort", dropAndError);
+      // No removeEventListener on normal close/cancel: this closure (and the
+      // signal it closes over) is scoped to this one fetch() call and is
+      // dropped once the guest program's exec() completes; a stray abort
+      // firing after the stream already closed/errored is a harmless no-op —
+      // enqueue/close/error on the controller all guard on `_closed`/`_errored`.
+    },
     async pull(controller: StreamController): Promise<void> {
       const { meta, body } = await hostCall("fetchRead", [streamId, MAX_READ_BYTES]);
       if ((meta as { done: boolean }).done) {
