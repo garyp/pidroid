@@ -34,6 +34,8 @@ export function SettingsView({ client }: Props) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   /** Providers derived from the catalog, sorted alphabetically. */
   const providers = Array.from(new Set(models.map((m) => m.provider))).sort();
+  /** True while a refresh_models round trip (+ list_models re-fetch) is in flight. */
+  const [refreshingModels, setRefreshingModels] = useState(false);
 
   // ── API key inputs (keyed by provider, value = what user typed) ────────────
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
@@ -145,6 +147,35 @@ export function SettingsView({ client }: Props) {
 
   /** The effective model id to use when saving / sending set_model. */
   const effectiveModelId = customModelMode ? customModelText.trim() : activeModelId;
+
+  /**
+   * Trigger a live model-catalog refresh (ModelRuntime.refresh() over Pi RPC),
+   * then re-fetch list_models so any newly-available models appear in the
+   * dropdown. Network refresh only touches providers with a stored credential
+   * and is best-effort per provider — partial failures are summarized in
+   * `result.errors` rather than rejecting, so this never throws for a
+   * provider-level failure; only a transport-level error (e.g. worker gone)
+   * lands in the catch below.
+   */
+  async function handleRefreshModels() {
+    setRefreshingModels(true);
+    setStatus("Refreshing model catalog…");
+    try {
+      const result = await client.sendRefreshModels();
+      const catalog = await client.sendListModels();
+      setModels(catalog);
+      const failedProviders = Object.keys(result.errors);
+      setStatus(
+        failedProviders.length > 0
+          ? `Model catalog refreshed (${failedProviders.join(", ")} failed to refresh).`
+          : "Model catalog refreshed.",
+      );
+    } catch (err) {
+      setStatus(`Failed to refresh model catalog: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRefreshingModels(false);
+    }
+  }
 
   async function handleGoogleSignIn() {
     setGoogleBusy(true);
@@ -302,6 +333,14 @@ export function SettingsView({ client }: Props) {
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
+          <button
+            type="button"
+            data-testid="refresh-models-btn"
+            onClick={() => void handleRefreshModels()}
+            disabled={refreshingModels}
+          >
+            {refreshingModels ? "Refreshing…" : "Refresh models"}
+          </button>
         </div>
         <div className="settings-row">
           <label htmlFor="settings-model">Model</label>

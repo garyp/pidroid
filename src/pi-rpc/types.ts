@@ -143,6 +143,13 @@ export type PiRpcCommand =
   // (the same storage slot that ModelRegistry reads). Do NOT use lib/auth.ts
   // setCredential() for LLM API keys — that writes a different Stronghold slot.
   | { id: string; type: "list_models" }
+  // Live model-catalog refresh — routes to ModelRuntime.refresh(), which
+  // re-checks configured dynamic providers over the network (each provider is
+  // skipped unless it has a stored credential) and folds any new/updated
+  // models into the runtime's snapshot synchronously before this resolves.
+  // Follow with `list_models` to read the refreshed catalog — no separate
+  // ModelRegistry reload is needed (see RefreshModelsResult doc comment).
+  | { id: string; type: "refresh_models" }
   | { id: string; type: "set_provider_api_key"; provider: string; key: string }
   | { id: string; type: "remove_provider_api_key"; provider: string }
   | { id: string; type: "list_provider_api_keys" }
@@ -176,6 +183,25 @@ export interface ModelInfo {
   id: string;
   /** Human-readable display name (e.g. "Claude Opus 4.5"). Absent if the model has no name. */
   displayName?: string;
+}
+
+/**
+ * Result shape for `refresh_models`.
+ *
+ * Mapped (not composed) from upstream `ModelsRefreshResult`
+ * (@earendil-works/pi-ai, re-exported via pi-coding-agent's `ModelRuntime.refresh()`):
+ *   { aborted: boolean; errors: ReadonlyMap<string, Error> }
+ * The wire format can't carry a Map or Error instances (structured-clone
+ * across the worker boundary loses Error subclass identity and Map isn't
+ * JSON-friendly for callers that log/display it), so `errors` is flattened to
+ * a plain `Record<providerId, message>` — the handler in pi-rpc-server.ts is
+ * the sole producer of this mapping.
+ */
+export interface RefreshModelsResult {
+  /** True if the refresh was aborted (always false — no AbortSignal is wired through the RPC command today). */
+  aborted: boolean;
+  /** Per-provider refresh failures, keyed by provider id, value is `error.message`. Empty when every configured provider refreshed cleanly (or none had a stored credential to refresh). */
+  errors: Record<string, string>;
 }
 
 /**

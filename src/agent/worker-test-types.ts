@@ -23,7 +23,15 @@
 export type WorkerTestOp =
   | { op: "writeResource"; parts: string[]; content: string }
   | { op: "clearResources" }
-  | { op: "flushBuffer" };
+  | { op: "flushBuffer" }
+  // Registers a synthetic ModelRuntime provider+model directly (via the real
+  // `ModelRuntime.registerProvider()` API pi-coding-agent exposes to
+  // extensions), WITHOUT going through list_models/refresh_models. Used by
+  // settings-refresh-models.spec.ts to make a "newly-available" model exist
+  // before the UI re-queries list_models, since driving a genuine network
+  // catalog refresh isn't practical under PIDROID_MOCK_LLM (globalThis.fetch
+  // is the Anthropic-SSE mock, not a real network fetch — see AGENTS.md).
+  | { op: "registerTestModelProvider"; providerId: string; modelId: string; modelName: string };
 
 // ---------------------------------------------------------------------------
 // Full wire envelopes

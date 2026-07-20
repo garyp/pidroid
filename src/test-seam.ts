@@ -248,6 +248,14 @@ window.__pidroidTest = {
   flushOPFS: async () => {
     // No-op before worker is ready.
   },
+  // registerTestModelProvider is replaced by App.tsx with a worker-routed
+  // version once PiRpcClient is ready. Before that there is no worker to
+  // register a provider on.
+  registerTestModelProvider: (_providerId: string, _modelId: string, _modelName: string) => {
+    return Promise.reject(
+      new Error("[test-seam] registerTestModelProvider called before PiRpcClient was ready"),
+    );
+  },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).
   clearOPFS: async () => {

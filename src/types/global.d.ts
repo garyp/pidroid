@@ -93,6 +93,18 @@ declare global {
        */
       clearOPFS: () => Promise<void>;
       /**
+       * Register a synthetic model provider directly on the worker's
+       * ModelRuntime via the real `registerProvider()` API (routed through
+       * the worker test-seam channel, not Pi RPC). Used by
+       * settings-refresh-models.spec.ts to make a "newly-available" model
+       * exist before the UI re-queries `list_models`, since driving a
+       * genuine network catalog refresh isn't practical under
+       * PIDROID_MOCK_LLM.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      registerTestModelProvider: (providerId: string, modelId: string, modelName: string) => Promise<void>;
+      /**
        * Flush the worker's deferred OPFS write buffer, ensuring any buffered
        * writes are committed to OPFS files before the worker is killed (e.g.
        * before page.reload()). No-op if the buffer is empty.

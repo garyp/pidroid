@@ -249,6 +249,12 @@ export function App() {
               rpcClient._sendWorkerTestMessage({ op: "flushBuffer" });
             window.__pidroidTest.clearOPFS = () =>
               rpcClient._sendWorkerTestMessage({ op: "clearResources" });
+            // Register a synthetic model provider directly on the worker's
+            // ModelRuntime (Task 12: settings-refresh-models.spec.ts uses this
+            // to make a "newly-available" model exist before the UI re-queries
+            // list_models — see the doc comment on the op in worker-test-types.ts).
+            window.__pidroidTest.registerTestModelProvider = (providerId, modelId, modelName) =>
+              rpcClient._sendWorkerTestMessage({ op: "registerTestModelProvider", providerId, modelId, modelName });
             // Signal service mode so tests can verify the transport.
             window.__pidroidTest.serviceMode = true;
             // Extension UI test-seam helpers (Phase 9 Task 2).
@@ -425,6 +431,12 @@ export function App() {
           rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
         window.__pidroidTest.clearOPFS = () =>
           rpcClient._sendWorkerTestMessage({ op: "clearResources" });
+        // Register a synthetic model provider directly on the worker's
+        // ModelRuntime (Task 12: settings-refresh-models.spec.ts uses this to
+        // make a "newly-available" model exist before the UI re-queries
+        // list_models — see the doc comment on the op in worker-test-types.ts).
+        window.__pidroidTest.registerTestModelProvider = (providerId, modelId, modelName) =>
+          rpcClient._sendWorkerTestMessage({ op: "registerTestModelProvider", providerId, modelId, modelName });
         window.__pidroidTest.serviceMode = false;
         // Extension UI test-seam helpers (Phase 9 Task 2).
         // Captured responses keyed by requestId; reset on each wiring.

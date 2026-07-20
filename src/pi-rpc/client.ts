@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -363,6 +363,16 @@ export class PiRpcClient {
   /** Get the full model catalog from the worker's ModelRegistry. */
   sendListModels(): Promise<ModelInfo[]> {
     return this.sendWithResult<ModelInfo[]>({ type: "list_models" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /**
+   * Trigger a live model-catalog refresh via ModelRuntime.refresh() — re-checks
+   * configured dynamic providers over the network and folds any new/updated
+   * models into the catalog before this resolves. Follow with `sendListModels()`
+   * to read the refreshed catalog.
+   */
+  sendRefreshModels(): Promise<RefreshModelsResult> {
+    return this.sendWithResult<RefreshModelsResult>({ type: "refresh_models" } as Omit<PiRpcCommand, "id">);
   }
 
   /** Store an LLM provider API key via pi-coding-agent's AuthStorage. */

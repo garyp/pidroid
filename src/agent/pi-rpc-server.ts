@@ -33,6 +33,7 @@ import type {
   PiRpcCommand,
   PiRpcEvent,
   PiRpcResponse,
+  RefreshModelsResult,
   RequestPlatformApprovalParams,
   WireSessionStats,
   SkillContentResult,
@@ -1313,6 +1314,26 @@ export function createPiRpcServer(
           if (m.name) info.displayName = m.name;
           return info;
         });
+        return ackResult(result);
+      }
+
+      case "refresh_models": {
+        if (!options.modelRuntime) {
+          throw new Error("refresh_models: modelRuntime not configured on RPC server");
+        }
+        // ModelRuntime.refresh() re-checks configured dynamic providers over
+        // the network (skipping any provider with no stored credential) and
+        // calls its own updateModelSnapshot() before resolving, so getModels()
+        // — and therefore list_models's modelRegistry.getAll() — already
+        // reflects the refresh by the time this returns. No separate
+        // modelRegistry.refresh()/reloadConfig() call is needed (that method
+        // re-reads models.json from disk, a different operation).
+        const refreshResult = await options.modelRuntime.refresh();
+        const errors: Record<string, string> = {};
+        for (const [providerId, err] of refreshResult.errors) {
+          errors[providerId] = err instanceof Error ? err.message : String(err);
+        }
+        const result: RefreshModelsResult = { aborted: refreshResult.aborted, errors };
         return ackResult(result);
       }
 

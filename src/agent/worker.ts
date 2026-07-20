@@ -126,6 +126,12 @@ const sessionAllowed = new Set<string>();
 // is non-null.
 let server: PiRpcServer | undefined;
 
+// Hoisted reference so the PIDROID_TEST_SEAM message handler below (module
+// scope, outside init()) can reach the same ModelRuntime instance the RPC
+// server uses. Assigned once init() creates it (see "const modelRuntime ="
+// below). Only read by the "registerTestModelProvider" test-seam op.
+let testSeamModelRuntime: ModelRuntime | undefined;
+
 const ui = {
   async confirm(title: string, _options: readonly string[]): Promise<"once" | "session" | "deny"> {
     const [head, ...rest] = title.split("\n");
@@ -318,6 +324,9 @@ async function init(): Promise<void> {
     credentials: credentialStore,
     modelsPath: MODELS_JSON_PATH,
   });
+  if (import.meta.env.PIDROID_TEST_SEAM === "1") {
+    testSeamModelRuntime = modelRuntime;
+  }
   const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
@@ -675,6 +684,37 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               await drainWriteBuffer();
               reply();
               break;
+            case "registerTestModelProvider": {
+              const { providerId, modelId, modelName } = msg;
+              if (!testSeamModelRuntime) {
+                replyError("[worker-test] registerTestModelProvider: modelRuntime not ready yet");
+                return;
+              }
+              // Real ModelRuntime.registerProvider() — the same API surface
+              // pi-coding-agent exposes to extensions for dynamic providers.
+              // A static `apiKey` is required (registerProvider throws "no
+              // authentication method configured" otherwise); it's never used
+              // since this test provider is never streamed against.
+              testSeamModelRuntime.registerProvider(providerId, {
+                name: providerId,
+                apiKey: "test-seam-key",
+                baseUrl: "https://e2e-test-provider.invalid",
+                models: [
+                  {
+                    id: modelId,
+                    name: modelName,
+                    api: "anthropic-messages",
+                    reasoning: false,
+                    input: ["text"],
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: 8192,
+                    maxTokens: 4096,
+                  },
+                ],
+              });
+              reply();
+              break;
+            }
             default:
               // TypeScript exhaustiveness: if a new op is added to WorkerTestRequest
               // without a case here, the compiler will error on this line.
