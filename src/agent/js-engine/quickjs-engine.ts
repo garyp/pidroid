@@ -63,7 +63,7 @@ import {
   type JsEngine,
   type JsExecOptions,
   type JsExecResult,
-  type JsFetchRequest,
+  type JsFetchRequestMeta,
   type JsHostApi,
   type JsHostMethod,
   type JsOutputDelta,
@@ -217,7 +217,7 @@ async function invokeHostMethod(
     case "glob":
       return { meta: await host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined) };
     case "fetch":
-      return { meta: await host.fetch(args[0] as JsFetchRequest) };
+      return host.fetch(args[0] as JsFetchRequestMeta, buffers[0]);
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);

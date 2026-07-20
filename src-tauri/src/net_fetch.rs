@@ -1,4 +1,3 @@
-use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -13,26 +12,23 @@ const MAX_REDIRECTS: usize = 20;
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct NetFetchRequest {
+pub struct NetFetchMeta {
     pub url: String,
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
     #[serde(default)]
-    pub body_text: Option<String>,
-    #[serde(default)]
-    pub body_base64: Option<String>,
+    pub has_body: bool,
 }
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct NetFetchResponse {
+pub struct NetFetchResponseMeta {
     pub status: u16,
     pub status_text: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body_base64: String,
     pub truncated: bool,
 }
 
@@ -46,29 +42,25 @@ fn origin_of(url: &url::Url) -> Result<String, String> {
     }
 }
 
-/// Decode the request body from whichever of the mutually-exclusive fields is set.
-fn resolve_body(req: &NetFetchRequest) -> Result<Option<Vec<u8>>, String> {
-    match (&req.body_text, &req.body_base64) {
-        (Some(t), None) => Ok(Some(t.clone().into_bytes())),
-        (None, Some(b)) => Ok(Some(
-            base64::engine::general_purpose::STANDARD
-                .decode(b)
-                .map_err(|e| format!("invalid base64 body: {e}"))?,
-        )),
-        (None, None) => Ok(None),
-        (Some(_), Some(_)) => Err("body_text and body_base64 are mutually exclusive".into()),
-    }
-}
-
 #[tauri::command]
 pub async fn net_fetch(
     store: State<'_, ApprovalStore>,
-    req: NetFetchRequest,
-) -> Result<NetFetchResponse, String> {
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let raw = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes,
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("net_fetch expects a raw binary envelope body".into());
+        }
+    };
+    let (meta_json, payload) = crate::binary_envelope::decode_envelope(raw)?;
+    let req: NetFetchMeta =
+        serde_json::from_str(&meta_json).map_err(|e| format!("net_fetch meta: {e}"))?;
+    let body: Option<Vec<u8>> = req.has_body.then(|| payload.to_vec());
+
     let mut current = url::Url::parse(&req.url).map_err(|e| format!("invalid URL: {e}"))?;
     let method = reqwest::Method::from_bytes(req.method.as_deref().unwrap_or("GET").as_bytes())
         .map_err(|e| format!("invalid method: {e}"))?;
-    let body = resolve_body(&req)?;
 
     // Manual redirect handling so each new origin is approval-checked.
     let client = reqwest::Client::builder()
@@ -137,14 +129,9 @@ pub async fn net_fetch(
             buf.extend_from_slice(&chunk);
         }
 
-        return Ok(NetFetchResponse {
-            status: status.as_u16(),
-            status_text,
-            url: final_url,
-            headers,
-            body_base64: base64::engine::general_purpose::STANDARD.encode(&buf),
-            truncated,
-        });
+        let meta = NetFetchResponseMeta { status: status.as_u16(), status_text, url: final_url, headers, truncated };
+        let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
+        return Ok(tauri::ipc::Response::new(crate::binary_envelope::encode_envelope(&meta_json, &buf)));
     }
 }
 
@@ -182,48 +169,32 @@ mod tests {
     }
 
     #[test]
-    fn request_body_fields_are_mutually_exclusive() {
-        let req = NetFetchRequest {
-            url: "https://x.test/".into(),
-            method: None,
-            headers: vec![],
-            body_text: Some("a".into()),
-            body_base64: Some("YQ==".into()),
-        };
-        assert!(resolve_body(&req).unwrap_err().contains("mutually exclusive"));
+    fn meta_deserializes_camel_case_and_defaults() {
+        let m: NetFetchMeta =
+            serde_json::from_str(r#"{"url":"https://x.test/","method":"POST","headers":[],"hasBody":true}"#).unwrap();
+        assert!(m.has_body);
+        let m: NetFetchMeta = serde_json::from_str(r#"{"url":"https://x.test/"}"#).unwrap();
+        assert!(!m.has_body);
     }
 
     #[test]
-    fn request_deserializes_camel_case_wire_fields() {
-        let req: NetFetchRequest = serde_json::from_str(
-            r#"{"url":"https://x.test/","method":"POST","headers":[],"bodyText":"a"}"#,
-        )
-        .unwrap();
-        assert_eq!(req.body_text, Some("a".to_string()));
-        assert_eq!(req.body_base64, None);
-
-        let req: NetFetchRequest = serde_json::from_str(
-            r#"{"url":"https://x.test/","method":"POST","headers":[],"bodyBase64":"YQ=="}"#,
-        )
-        .unwrap();
-        assert_eq!(req.body_base64, Some("YQ==".to_string()));
-        assert_eq!(req.body_text, None);
-    }
-
-    #[test]
-    fn response_serializes_camel_case_wire_fields() {
-        let resp = NetFetchResponse {
-            status: 200,
-            status_text: "OK".into(),
-            url: "https://x.test/".into(),
-            headers: vec![],
-            body_base64: "YQ==".into(),
-            truncated: false,
+    fn response_meta_serializes_camel_case() {
+        let meta = NetFetchResponseMeta {
+            status: 200, status_text: "OK".into(), url: "https://x.test/".into(),
+            headers: vec![], truncated: false,
         };
-        let json = serde_json::to_string(&resp).unwrap();
+        let json = serde_json::to_string(&meta).unwrap();
         assert!(json.contains("\"statusText\""));
-        assert!(json.contains("\"bodyBase64\""));
-        assert!(!json.contains("\"status_text\""));
-        assert!(!json.contains("\"body_base64\""));
+        assert!(!json.contains("\"body"));
+    }
+
+    #[test]
+    fn request_envelope_round_trip() {
+        let env = crate::binary_envelope::encode_envelope(
+            r#"{"url":"https://x.test/","hasBody":true}"#, &[1, 0, 255]);
+        let (meta_json, payload) = crate::binary_envelope::decode_envelope(&env).unwrap();
+        let meta: NetFetchMeta = serde_json::from_str(&meta_json).unwrap();
+        assert_eq!(meta.url, "https://x.test/");
+        assert_eq!(payload, &[1, 0, 255]);
     }
 }

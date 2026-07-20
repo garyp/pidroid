@@ -249,10 +249,12 @@ export const tauriMockInitScript = `
         return null;
       case "net_fetch": {
         // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then
-        // a canned response. Throws the exact "NeedsApproval:<token>:
-        // network_fetch:<origin>" wire format so withApproval's
-        // parseNeedsApproval (src/lib/needs-approval.ts) matches unmodified.
-        const req = (args && args.req) || {};
+        // a canned response — now over the binary envelope, not base64.
+        // Throws the exact "NeedsApproval:<token>:network_fetch:<origin>"
+        // wire format so withApproval's parseNeedsApproval
+        // (src/lib/needs-approval.ts) matches unmodified. args IS the raw
+        // envelope Uint8Array (mirrors fs_write_bytes above).
+        const { meta: req } = decodeEnvelopeInline(args);
         const origin = fetchOriginOf(req.url);
         if (!grantedFetchOrigins.has(origin)) {
           const token = "e2e-fetch-token-" + nextApprovalTokenId++;
@@ -260,14 +262,10 @@ export const tauriMockInitScript = `
           throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
         }
         const bodyText = "mock fetch body from " + origin;
-        return {
-          status: 200,
-          statusText: "OK",
-          url: String(req.url),
-          headers: [["content-type", "text/plain"]],
-          bodyBase64: btoa(bodyText),
-          truncated: false,
-        };
+        return encodeEnvelopeInline(
+          { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
+          te(bodyText),
+        ).buffer;
       }
       case "approval_request":
         return null;

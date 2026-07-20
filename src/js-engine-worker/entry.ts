@@ -138,7 +138,7 @@ export class JsEngineWorkerEntry {
       exists: (path) => call("exists", [path]),
       mkdir: (path) => call("mkdir", [path]),
       glob: (pattern, cwd) => call("glob", [pattern, cwd]),
-      fetch: (req) => call("fetch", [req]),
+      fetch: (req, body) => call("fetch", [req, body]),
     };
   }
 }
