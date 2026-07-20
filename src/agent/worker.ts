@@ -51,8 +51,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
-import { getModel } from "@earendil-works/pi-ai";
-import type { KnownProvider } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -66,6 +65,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   ModelRegistry,
+  ModelRuntime,
   SettingsManager,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
@@ -84,7 +84,7 @@ import { JsEngineManager } from "./js-engine/manager";
 import { createFsHostApi } from "./js-engine/host-api";
 import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
-import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
+import { createStrongholdCredentialStore } from "./stronghold-auth-storage";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
@@ -107,7 +107,7 @@ import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types"
 
 const workerSelf = self as unknown as RpcPort;
 
-const defaultModel = getModel("anthropic", "claude-haiku-4-5");
+const defaultModel = getBuiltinModel("anthropic", "claude-haiku-4-5");
 
 // Virtual agent dir — services don't actually read it since we provide them
 // all via the services object; this path just satisfies the AgentSessionServices shape.
@@ -191,11 +191,11 @@ async function init(): Promise<void> {
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
 
-  // Start authStorage immediately — it uses Tauri IPC to Stronghold (native
-  // key store), has no OPFS dependency, and is the largest single boot phase.
-  // Awaited below, just before createAgentSessionRuntime needs it.
+  // Start the credential store immediately — it uses Tauri IPC to Stronghold
+  // (native key store), has no OPFS dependency, and is the largest single boot
+  // phase. Awaited below, just before ModelRuntime.create needs it.
   const t0AuthStorage = t();
-  const authStoragePromise = createStrongholdAuthStorage({
+  const credentialStorePromise = createStrongholdCredentialStore({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
       if (server) notifyCredentialPersistFailed(server, err);
@@ -311,8 +311,13 @@ async function init(): Promise<void> {
     gateToolDef(tool, { ui, sessionAllowed }),
   );
 
-  // Await authStorage now — all preceding OPFS phases ran concurrently with it.
-  const authStorage = await authStoragePromise;
+  // Await the credential store now — all preceding OPFS phases ran
+  // concurrently with it — then build the ModelRuntime on top of it.
+  const credentialStore = await credentialStorePromise;
+  const modelRuntime = await ModelRuntime.create({
+    credentials: credentialStore,
+    modelsPath: MODELS_JSON_PATH,
+  });
   const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
@@ -379,9 +384,8 @@ async function init(): Promise<void> {
     const services: AgentSessionServices = {
       cwd,
       agentDir,
-      authStorage,
+      modelRuntime,
       settingsManager: sm,
-      modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
       resourceLoader,
       diagnostics: [],
     };
@@ -391,7 +395,7 @@ async function init(): Promise<void> {
     const savedModelId = sm.getDefaultModel();
     const sessionModel =
       savedProvider && savedModelId
-        ? getModel(savedProvider as KnownProvider, savedModelId as never)
+        ? modelRuntime.getModel(savedProvider, savedModelId)
         : defaultModel;
     const result = await createAgentSessionFromServices({
       services,
@@ -449,11 +453,11 @@ async function init(): Promise<void> {
     message: e.error,
   }));
 
-  // A shared ModelRegistry backed by the same authStorage used by session
+  // A shared ModelRegistry backed by the same modelRuntime used by session
   // factories, so the RPC server can serve list_models and list_provider_api_keys
   // without creating a new registry per call. Sessions create their own instance
   // inside the factory closure; this one is for RPC-level queries only.
-  const sharedModelRegistry = ModelRegistry.create(authStorage, MODELS_JSON_PATH);
+  const sharedModelRegistry = new ModelRegistry(modelRuntime);
 
   // Step 7: Wire the runtime into the Pi RPC server. The server calls
   // applySessionGuards(runtime.session) on construction and on every rebind,
@@ -467,7 +471,8 @@ async function init(): Promise<void> {
       await primeSyncHandle(parts);
     },
     resourceLoader,
-    authStorage,
+    credentialStore,
+    modelRuntime,
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
   });

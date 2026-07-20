@@ -8,8 +8,7 @@
  * test the logic units directly.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { getModel } from "@earendil-works/pi-ai";
-import type { KnownProvider } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 
 // ---------------------------------------------------------------------------
 // Mock pi-coding-agent so SessionManager.create / continueRecent are traceable
@@ -34,7 +33,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 // ---------------------------------------------------------------------------
 
 describe("worker factory — model selection from saved settings", () => {
-  const DEFAULT_FALLBACK = getModel("anthropic", "claude-haiku-4-5");
+  const DEFAULT_FALLBACK = getBuiltinModel("anthropic", "claude-haiku-4-5");
 
   /**
    * Simulate the factory's model-selection logic extracted from worker.ts.
@@ -46,7 +45,7 @@ describe("worker factory — model selection from saved settings", () => {
     savedModelId: string | undefined,
   ) {
     return savedProvider && savedModelId
-      ? getModel(savedProvider as KnownProvider, savedModelId as never)
+      ? getBuiltinModel(savedProvider as never, savedModelId as never)
       : DEFAULT_FALLBACK;
   }
 
