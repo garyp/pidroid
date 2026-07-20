@@ -14,6 +14,10 @@
 //   llm_set_active_provider — no-op
 //   net_fetch               — per-origin approval gate + canned response,
 //                             mirrors src-tauri/src/net_fetch.rs exactly
+//   net_fetch_open/read/abort — streaming counterpart the guest fetch() drives:
+//                             open runs the same per-origin approval gate then
+//                             registers a stream; read drains it in one slice
+//                             then done; abort discards it
 //   approval_grant           — records the grant so a retried net_fetch for
 //                             that origin succeeds; approval_request/
 //                             approval_revoke are no-ops (unused by src/)
@@ -51,6 +55,21 @@ export const tauriMockInitScript = `
   const grantedFetchOrigins = new Set();
   const pendingFetchApprovals = new Map(); // token -> origin
   let nextApprovalTokenId = 1;
+
+  // Pull-based streaming fetch state (net_fetch_open/read/abort). Mirrors the
+  // Rust StreamRegistry: an open stream holds the canned body bytes and a
+  // read offset; net_fetch_read hands them back in one slice, then done.
+  const fetchStreams = new Map(); // streamId -> { bytes: Uint8Array, offset: number }
+  let nextFetchStreamId = 1;
+
+  // The canned response body for a given request URL — shared by the buffered
+  // net_fetch and the streaming net_fetch_open paths so both stay in lockstep.
+  function cannedFetchBody(url) {
+    if (String(url).endsWith("/binary.bin")) {
+      return { headers: [["content-type", "application/octet-stream"]], bytes: new Uint8Array([0, 255, 128, 1, 254, 0, 7]) };
+    }
+    return { headers: [["content-type", "text/plain"]], bytes: te("mock fetch body from " + fetchOriginOf(url)) };
+  }
 
   function fetchOriginOf(url) {
     try {
@@ -247,6 +266,57 @@ export const tauriMockInitScript = `
           { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
           te(bodyText),
         ).buffer;
+      }
+      case "net_fetch_open": {
+        // Streaming counterpart of net_fetch: same per-origin approval gate
+        // (throws the exact NeedsApproval wire format before the FIRST read —
+        // preserving the "approval once per origin, before the first byte"
+        // contract the guest's fetchOpen depends on), then registers a stream
+        // whose bytes net_fetch_read will drain. Response has no payload.
+        const { meta: req } = decodeEnvelopeInline(args);
+        const origin = fetchOriginOf(req.url);
+        if (!grantedFetchOrigins.has(origin)) {
+          const token = "e2e-fetch-token-" + nextApprovalTokenId++;
+          pendingFetchApprovals.set(token, origin);
+          throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
+        }
+        const canned = cannedFetchBody(req.url);
+        const streamId = nextFetchStreamId++;
+        fetchStreams.set(streamId, { bytes: canned.bytes, offset: 0 });
+        return encodeEnvelopeInline(
+          {
+            streamId,
+            status: 200,
+            statusText: "OK",
+            url: String(req.url),
+            redirected: false,
+            responseType: "basic",
+            headers: canned.headers,
+          },
+          new Uint8Array(0),
+        ).buffer;
+      }
+      case "net_fetch_read": {
+        // { streamId, maxBytes } meta, empty body. Hands back the remaining
+        // bytes in one slice, then { done: true } with an empty payload.
+        const { meta: rr } = decodeEnvelopeInline(args);
+        const st = fetchStreams.get(rr.streamId);
+        if (!st) throw new Error("net_fetch_read: unknown stream id " + rr.streamId);
+        if (st.offset >= st.bytes.length) {
+          fetchStreams.delete(rr.streamId);
+          return encodeEnvelopeInline({ done: true }, new Uint8Array(0)).buffer;
+        }
+        const end = rr.maxBytes ? Math.min(st.bytes.length, st.offset + rr.maxBytes) : st.bytes.length;
+        const slice = st.bytes.subarray(st.offset, end);
+        st.offset = end;
+        return encodeEnvelopeInline({ done: false }, slice).buffer;
+      }
+      case "net_fetch_abort": {
+        // Rust returns Result<(), String> (no envelope) — just discard the
+        // stream and return null. Idempotent.
+        const { meta: ab } = decodeEnvelopeInline(args);
+        fetchStreams.delete(ab.streamId);
+        return null;
       }
       case "approval_request":
         return null;

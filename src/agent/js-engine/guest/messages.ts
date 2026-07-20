@@ -1,8 +1,22 @@
-// Guest-side WHATWG Request/Response + the single-use Body mixin. Moved verbatim
-// from the original injected source; types added. Unit-tested in Node
-// (tests/fetch-guest-messages.test.ts) and bundled for QuickJS via ?guest.
+// Guest-side WHATWG Request/Response + the Body mixin, now stream-backed. Every
+// body (whether streamed from fetch() or buffered from `new Response("text")`)
+// is fronted by a guest ReadableStream (streams.ts); `.body` exposes it and the
+// buffered accessors (arrayBuffer/text/json) drain it to completion. Unit-tested
+// in Node (tests/fetch-guest-messages.test.ts, tests/js-engine-streams.test.ts)
+// and bundled for QuickJS via ?guest.
 import { utf8Decode, utf8Encode } from "./codecs";
 import { Headers, normMethod } from "./headers";
+import { bufferedStream, GuestReadableStream } from "./streams";
+
+/**
+ * Hard cap the buffered accessors (arrayBuffer/text/json) enforce on the total
+ * drained body: they REJECT with a TypeError past this, they do not truncate.
+ * A raw `.body` reader is uncapped — it is backpressured, so the guest program
+ * chooses how much to hold in memory. (The Rust streaming path has no total
+ * cap; this is the guest-side ceiling that replaced the old buffered-fetch 10 MB
+ * truncation.)
+ */
+export const BODY_BUFFER_CAP_BYTES = 10 * 1024 * 1024;
 
 interface RequestInitLike {
   method?: unknown;
@@ -20,8 +34,7 @@ interface ResponseInitLike {
 
 /** Members installed on a Request/Response by installBody(). */
 interface BodyOwner {
-  _bytes: Uint8Array;
-  _used: boolean;
+  body: GuestReadableStream | null;
   bodyUsed: boolean;
   arrayBuffer: () => Promise<ArrayBuffer>;
   text: () => Promise<string>;
@@ -36,6 +49,51 @@ export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
   return utf8Encode(String(bodyInit));
 }
 
+/**
+ * Maps a bodyInit to the underlying stream. `null`/`undefined` -> null (the
+ * genuine no-body case). An already-constructed guest ReadableStream (the
+ * fetch() response path) passes straight through. Anything else is materialized
+ * to bytes and wrapped in a single-chunk buffered stream.
+ */
+function toBodyStream(bodyInit: unknown): GuestReadableStream | null {
+  if (bodyInit === null || bodyInit === undefined) return null;
+  if (bodyInit instanceof GuestReadableStream) return bodyInit;
+  return bufferedStream(bodyInitToBytes(bodyInit));
+}
+
+// Drain a stream to EOF, concatenating chunks; reject past `cap` (do not
+// truncate). Deliberately does NOT releaseLock: a body consumed via a buffered
+// accessor is spent, so the stream stays locked and a later `.body.getReader()`
+// (or a second accessor call) throws — the one-consumer guarantee.
+async function drainStream(stream: GuestReadableStream, cap: number): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      const err = new TypeError(
+        "Response body exceeds the " + cap + "-byte buffer limit — read `.body` as a stream instead",
+      );
+      // Abort the underlying network stream rather than draining bytes we're
+      // going to throw away. Fire-and-forget: we throw synchronously below.
+      void reader.cancel(err);
+      throw err;
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
 // Distinguishes "no body" (bodyInit null/undefined — e.g. new
 // Response(undefined)) from "empty body" (bodyInit is "", an empty ArrayBuffer,
 // etc). Per spec these behave differently: a null body has no underlying stream
@@ -43,27 +101,35 @@ export function bodyInitToBytes(bodyInit: unknown): Uint8Array {
 // forever and can be read repeatedly; an empty (but present) body has a real,
 // single-use stream — bodyUsed flips to true on first read and a second read
 // throws. (WPT response-consume-empty.any.js exercises exactly this.)
-function installBody(obj: BodyOwner, bodyInit: unknown): void {
-  const hasBody = bodyInit !== null && bodyInit !== undefined;
-  obj._bytes = hasBody ? bodyInitToBytes(bodyInit) : new Uint8Array(0);
-  obj._used = false;
-  const consume = (): Uint8Array => {
-    if (!hasBody) return obj._bytes;
-    if (obj._used) throw new TypeError("body already used");
-    obj._used = true;
-    return obj._bytes;
+function installBody(obj: BodyOwner, stream: GuestReadableStream | null): void {
+  const consume = async (): Promise<Uint8Array> => {
+    if (stream === null) return new Uint8Array(0);
+    if (stream.locked || stream.disturbed) throw new TypeError("body already used");
+    return drainStream(stream, BODY_BUFFER_CAP_BYTES);
   };
+  // `.body` and `bodyUsed` are non-enumerable own getters (matching the native
+  // prototype-attribute shape closely enough that Object.keys/for-in/spread
+  // don't expose them — see the object-shape note on the classes below).
+  Object.defineProperty(obj, "body", {
+    get() {
+      return stream;
+    },
+    enumerable: false,
+    configurable: true,
+  });
   Object.defineProperty(obj, "bodyUsed", {
     get() {
-      return hasBody && obj._used;
+      return stream !== null && (stream.locked || stream.disturbed);
     },
+    enumerable: false,
+    configurable: true,
   });
   obj.arrayBuffer = async () => {
-    const b = consume();
+    const b = await consume();
     return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
   };
-  obj.text = async () => utf8Decode(consume());
-  obj.json = async () => JSON.parse(utf8Decode(consume()));
+  obj.text = async () => utf8Decode(await consume());
+  obj.json = async () => JSON.parse(utf8Decode(await consume()));
 }
 
 export class Request implements BodyOwner {
@@ -78,8 +144,7 @@ export class Request implements BodyOwner {
   declare method: string;
   declare headers: Headers;
   _bodyInit: unknown;
-  declare _bytes: Uint8Array;
-  declare _used: boolean;
+  declare body: GuestReadableStream | null;
   declare bodyUsed: boolean;
   declare arrayBuffer: () => Promise<ArrayBuffer>;
   declare text: () => Promise<string>;
@@ -101,7 +166,7 @@ export class Request implements BodyOwner {
     Object.defineProperty(this, "method", { value: method, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "headers", { value: headers, enumerable: true, configurable: true, writable: false });
     this._bodyInit = init.body !== undefined ? init.body : fromReq ? input._bodyInit : undefined;
-    installBody(this, this._bodyInit);
+    installBody(this, toBodyStream(this._bodyInit));
   }
   clone(): Request {
     return new Request(this.url, { method: this.method, headers: this.headers, body: this._bodyInit });
@@ -117,13 +182,10 @@ export class Response implements BodyOwner {
   redirected: boolean;
   type: string;
   // `declare` for members not assigned in this constructor (see Request): the
-  // body mixin (installBody) and `truncated` (set lazily by fetch()). Avoids the
-  // bundler pre-creating slots that would make bodyUsed enumerable and put an
-  // own `truncated` key on every Response.
-  /** Set by fetch() to signal the Rust 10 MB body cap was hit. */
-  declare truncated?: boolean;
-  declare _bytes: Uint8Array;
-  declare _used: boolean;
+  // body mixin (installBody) installs `body`/`bodyUsed` as non-enumerable
+  // getters. Avoids the bundler pre-creating slots that would make them
+  // enumerable own properties and alter the object's key set.
+  declare body: GuestReadableStream | null;
   declare bodyUsed: boolean;
   declare arrayBuffer: () => Promise<ArrayBuffer>;
   declare text: () => Promise<string>;
@@ -138,7 +200,7 @@ export class Response implements BodyOwner {
     this.url = init.url || "";
     this.redirected = !!init.redirected;
     this.type = init.type || "default";
-    installBody(this, body === undefined ? null : body);
+    installBody(this, toBodyStream(body));
   }
   static json(data: unknown, init?: ResponseInitLike): Response {
     const r = new Response(JSON.stringify(data), init);

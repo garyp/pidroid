@@ -1,31 +1,72 @@
 import { describe, it, expect } from "vitest";
 import { QuickJsEngine } from "../src/agent/js-engine/quickjs-engine";
-import type { JsHostApi, JsFetchRequestMeta, JsFetchResult } from "../src/agent/js-engine/types";
+import type { JsFetchOpenMeta, JsFetchRequestMeta, JsHostApi } from "../src/agent/js-engine/types";
 
-function mockHost(
-  handler: (req: JsFetchRequestMeta, body?: Uint8Array) => JsFetchResult,
+// A streaming fetch host: fetchOpen registers a stream (its bytes split into
+// coalesced slices), fetchRead pops the next slice, fetchAbort discards it. This
+// mirrors the real net_fetch_open/read/abort pull protocol the guest now drives,
+// replacing the old buffered `fetch` host used before Phase 2C.
+interface OpenResult {
+  chunks: Uint8Array[];
+  meta?: Partial<JsFetchOpenMeta>;
+}
+interface HostSpy {
+  aborts: number[];
+  reads: number;
+  bodies: Array<{ hasBody: boolean; bytes: number[] }>;
+}
+
+function streamingHost(
+  handler: (req: JsFetchRequestMeta, body?: Uint8Array) => OpenResult,
+  spy?: HostSpy,
 ): JsHostApi {
   const notImpl = async (): Promise<never> => {
     throw new Error("not used");
   };
+  const streams = new Map<number, Uint8Array[]>();
+  let nextId = 1;
   return {
     readFile: notImpl, writeFile: notImpl, readdir: notImpl, stat: notImpl,
     exists: notImpl, mkdir: notImpl, glob: notImpl,
-    fetchOpen: notImpl, fetchRead: notImpl, fetchAbort: notImpl,
-    fetch: async (req, body) => handler(req, body),
+    fetch: notImpl,
+    fetchOpen: async (req, body) => {
+      spy?.bodies.push({ hasBody: req.hasBody, bytes: Array.from(body ?? []) });
+      const { chunks, meta } = handler(req, body);
+      const streamId = nextId++;
+      streams.set(streamId, chunks.map((c) => c.slice()));
+      return {
+        streamId, status: 200, statusText: "OK", url: req.url,
+        redirected: false, responseType: "basic", headers: [],
+        ...meta,
+      };
+    },
+    fetchRead: async (streamId) => {
+      if (spy) spy.reads++;
+      const q = streams.get(streamId);
+      if (!q) throw new Error("unknown stream " + streamId);
+      if (q.length === 0) {
+        streams.delete(streamId);
+        return { chunk: new Uint8Array(0), done: true };
+      }
+      return { chunk: q.shift()!, done: false };
+    },
+    fetchAbort: async (streamId) => {
+      spy?.aborts.push(streamId);
+      streams.delete(streamId);
+    },
   };
 }
 
-const textResult = (body: string, over: Partial<JsFetchResult["meta"]> = {}): JsFetchResult => ({
-  meta: { status: 200, statusText: "OK", url: "https://x.test/", headers: [], truncated: false, ...over },
-  body: new TextEncoder().encode(body),
+const textOpen = (body: string, over: Partial<JsFetchOpenMeta> = {}): OpenResult => ({
+  chunks: body.length > 0 ? [new TextEncoder().encode(body)] : [],
+  meta: over,
 });
 
 const signal = () => new AbortController().signal;
 
 describe("guest fetch", () => {
   it("resolves a Response with ok/status/headers/text/json", async () => {
-    const host = mockHost(() => textResult('{"a":1}', { headers: [["Content-Type", "application/json"]] }));
+    const host = streamingHost(() => textOpen('{"a":1}', { headers: [["Content-Type", "application/json"]] }));
     const engine = new QuickJsEngine();
     const r = await engine.exec(`
       const res = await fetch("https://x.test/");
@@ -36,24 +77,22 @@ describe("guest fetch", () => {
     expect(JSON.parse(r.returnValue!)).toEqual({ ok: true, status: 200, ct: "application/json", a: 1 });
   });
 
-  // Mirrors the e2e "grant session on first fetch ... second same-origin
-  // fetch does not re-prompt" journey (tests/e2e/javascript-fetch-journey.spec.ts)
-  // at the engine level, with a real async gap (setTimeout, not a same-tick
-  // Promise.resolve) between each host call's kickoff and resolution — the
-  // second fetch's hostCallHandle invocation happens nested inside the
-  // first's dispose-then-pump handler (quickjs-engine.ts), so a response-
-  // object lifetime bug specific to that nesting needs two real sequential
-  // calls to surface, not one.
+  // Mirrors the e2e "grant session on first fetch ... second same-origin fetch
+  // does not re-prompt" journey at the engine level, with a real async gap so a
+  // response-object lifetime bug specific to the nested dispose-then-pump handler
+  // needs two real sequential calls to surface.
   it("two sequential fetches to the same origin each resolve with their own response", async () => {
     let calls = 0;
-    const host = mockHost(() => {
-      throw new Error("unused — overridden below");
-    });
-    host.fetch = async (req) => {
+    const host = streamingHost((req) => {
       calls++;
-      const n = calls;
+      return textOpen(`body ${calls} from ${req.url}`, { url: req.url });
+    });
+    // Add a real async gap to fetchRead so the two runs interleave through the
+    // job queue rather than resolving same-tick.
+    const inner = host.fetchRead.bind(host);
+    host.fetchRead = async (streamId, maxBytes) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      return textResult(`body ${n} from ${req.url}`, { url: req.url });
+      return inner(streamId, maxBytes);
     };
     const engine = new QuickJsEngine();
     const r = await engine.exec(
@@ -77,7 +116,7 @@ describe("guest fetch", () => {
   });
 
   it("4xx resolves with ok:false (does not throw)", async () => {
-    const host = mockHost(() => textResult("nope", { status: 404, statusText: "Not Found" }));
+    const host = streamingHost(() => textOpen("nope", { status: 404, statusText: "Not Found" }));
     const engine = new QuickJsEngine();
     const r = await engine.exec(`
       const res = await fetch("https://x.test/missing");
@@ -87,7 +126,7 @@ describe("guest fetch", () => {
   });
 
   it("Headers are case-insensitive and second body read throws", async () => {
-    const host = mockHost(() => textResult("hi"));
+    const host = streamingHost(() => textOpen("hi"));
     const engine = new QuickJsEngine();
     const r = await engine.exec(`
       const h = new Headers(); h.append("X-A", "1"); h.append("x-a", "2");
@@ -101,29 +140,23 @@ describe("guest fetch", () => {
   });
 
   it("rejects a non-http scheme with a TypeError, via the guest scheme gate (not the host)", async () => {
-    const host = mockHost(() => { throw new Error("should not reach host"); });
+    const host = streamingHost(() => { throw new Error("should not reach host"); });
     const engine = new QuickJsEngine();
     const r = await engine.exec(`
       try { await fetch("file:///etc/passwd"); return "no throw"; }
       catch (e) { return e.name + ":" + e.message; }
     `, { host, timeout: 5000, signal: signal() });
     expect(r.returnValue).toContain("TypeError");
-    // Proves the GUEST scheme gate fired, not a host-side throw wrapped to
-    // TypeError: the mock host's fetch throws "should not reach host", so if
-    // the guest gate were removed this assertion would fail.
     expect(r.returnValue).toMatch(/only http and https|scheme/i);
     expect(r.returnValue).not.toContain("should not reach host");
   });
 
   it("carries binary bodies byte-exact in both directions — no base64 anywhere", async () => {
-    let seen: { hasBody: boolean; bytes: number[] } | undefined;
-    const host = mockHost((req, body) => {
-      seen = { hasBody: req.hasBody, bytes: Array.from(body ?? []) };
-      return {
-        meta: { status: 200, statusText: "OK", url: req.url, headers: [], truncated: false },
-        body: new Uint8Array([0, 255, 128, 1]),
-      };
-    });
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost(
+      (req) => ({ chunks: [new Uint8Array([0, 255, 128, 1])], meta: { url: req.url } }),
+      spy,
+    );
     const r = await new QuickJsEngine().exec(
       `
       const res = await fetch("https://x.test/up", { method: "POST", body: new Uint8Array([7, 0, 250]) });
@@ -133,6 +166,111 @@ describe("guest fetch", () => {
     );
     expect(r.error).toBeUndefined();
     expect(JSON.parse(r.returnValue!)).toEqual([0, 255, 128, 1]);
-    expect(seen).toEqual({ hasBody: true, bytes: [7, 0, 250] });
+    expect(spy.bodies).toEqual([{ hasBody: true, bytes: [7, 0, 250] }]);
+  });
+});
+
+describe("guest fetch streaming body", () => {
+  it("res.body yields the streamed slices in order via for-await", async () => {
+    const host = streamingHost(() => ({
+      chunks: [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5]), new Uint8Array([6])],
+    }));
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/stream");
+      const out = [];
+      for await (const chunk of res.body) out.push(...chunk);
+      return out;
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("res.body.getReader() reads slices to completion", async () => {
+    const host = streamingHost(() => ({
+      chunks: [new Uint8Array([9, 8]), new Uint8Array([7])],
+    }));
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/stream");
+      const reader = res.body.getReader();
+      const out = [];
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        out.push(...value);
+      }
+      return out;
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual([9, 8, 7]);
+  });
+
+  it("res.text() drains the whole stream (multiple slices concatenated)", async () => {
+    const host = streamingHost(() => ({
+      chunks: [new TextEncoder().encode("multi-"), new TextEncoder().encode("slice-"), new TextEncoder().encode("body")],
+    }));
+    const r = await new QuickJsEngine().exec(
+      `const res = await fetch("https://x.test/"); return await res.text();`,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toBe("multi-slice-body");
+  });
+
+  it("mixing .body (getReader) and .text() throws 'body already used'", async () => {
+    const host = streamingHost(() => textOpen("x"));
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/");
+      res.body.getReader();
+      try { await res.text(); return "no throw"; }
+      catch (e) { return e.name + ":" + e.message; }
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.returnValue).toContain("TypeError");
+    expect(r.returnValue).toMatch(/body already used/);
+  });
+
+  it("res.body.cancel() aborts the underlying stream via fetchAbort", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost(
+      () => ({ chunks: [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])] }),
+      spy,
+    );
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/");
+      const reader = res.body.getReader();
+      await reader.read();
+      await reader.cancel();
+      return "canceled";
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"canceled"');
+    expect(spy.aborts.length).toBe(1);
+  });
+
+  it("a host read rejection surfaces as a stream error the guest can catch", async () => {
+    const host = streamingHost(() => textOpen("start"));
+    host.fetchRead = async () => {
+      throw new Error("connection reset");
+    };
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/");
+      try { await res.text(); return "no throw"; }
+      catch (e) { return String(e.message); }
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.returnValue).toContain("connection reset");
   });
 });

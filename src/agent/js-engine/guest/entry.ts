@@ -4,7 +4,10 @@
 // ./messages, ./fs, ./host-call imports flattened) into the single
 // self-contained IIFE string that quickjs-engine.ts evaluates inside the VM.
 // See docs/superpowers/specs/2026-07-15-javascript-fetch-network-permissions-
-// design.md § 6. Streaming/AbortSignal/Blob/FormData are Phase 2C — absent here.
+// design.md § 6. Phase 2C streaming lives here now: fetch() opens a pull-based
+// stream (fetchOpen -> fetchRead/fetchAbort) and hands the response a real guest
+// ReadableStream as its body. AbortSignal/Blob/FormData/redirect-modes are still
+// later phases — absent here.
 //
 // Note: as an ES module, this bundles to a strict-mode IIFE (esbuild prepends
 // "use strict"). The guest surface itself has no sloppy-mode dependencies. The
@@ -15,13 +18,17 @@ import { fs } from "./fs";
 import { Headers } from "./headers";
 import { hostCall, toTightArrayBuffer } from "./host-call";
 import { Request, Response, bodyInitToBytes } from "./messages";
+import { fetchStream, GuestReadableStream } from "./streams";
 
-interface HostFetchResponseMeta {
+/** Mirror of the Rust NetFetchOpenMeta / TS JsFetchOpenMeta returned by fetchOpen. */
+interface HostFetchOpenMeta {
+  streamId: number;
   status: number;
   statusText: string;
   url: string;
+  redirected: boolean;
+  responseType: string;
   headers: Array<[string, string]>;
-  truncated: boolean;
 }
 
 async function fetch(input: unknown, init?: unknown): Promise<Response> {
@@ -33,36 +40,36 @@ async function fetch(input: unknown, init?: unknown): Promise<Response> {
   }
   const headers: Array<[string, string]> = [];
   for (const [k, v] of req.headers) headers.push([k, v]);
+  // Request bodies are fully materialized guest-side (string/Uint8Array/... ->
+  // bytes) and passed to fetchOpen; streamed upload (duplex) is out of scope.
   const bodyBytes = req._bodyInit == null ? null : bodyInitToBytes(req._bodyInit);
   const hostReq = { url: req.url, method: req.method, headers, hasBody: bodyBytes !== null };
-  let meta: HostFetchResponseMeta;
-  let body: ArrayBuffer | undefined;
+  let meta: HostFetchOpenMeta;
   try {
     const result = await (bodyBytes !== null
-      ? hostCall("fetch", [hostReq], toTightArrayBuffer(bodyBytes))
-      : hostCall("fetch", [hostReq]));
-    meta = result.meta as HostFetchResponseMeta;
-    body = result.body;
+      ? hostCall("fetchOpen", [hostReq], toTightArrayBuffer(bodyBytes))
+      : hostCall("fetchOpen", [hostReq]));
+    meta = result.meta as HostFetchOpenMeta;
   } catch (e) {
     // Transport/approval failures surface as a fetch TypeError per spec.
     const message = e && (e as Error).message ? (e as Error).message : String(e);
     throw new TypeError("Failed to fetch: " + message);
   }
-  const res = new Response(new Uint8Array(body ?? new ArrayBuffer(0)), {
+  const stream = fetchStream(meta.streamId);
+  return new Response(stream, {
     status: meta.status,
     statusText: meta.statusText,
     headers: meta.headers,
     url: meta.url,
-    redirected: meta.url !== req.url,
-    type: "basic",
+    redirected: meta.redirected,
+    type: meta.responseType,
   });
-  res.truncated = meta.truncated;
-  return res;
 }
 
 const g = globalThis as unknown as Record<string, unknown>;
 g.Headers = Headers;
 g.Request = Request;
 g.Response = Response;
+g.ReadableStream = GuestReadableStream;
 g.fetch = fetch;
 g.fs = fs;

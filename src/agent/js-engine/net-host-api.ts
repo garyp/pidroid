@@ -29,9 +29,10 @@ export function createNetHostApi(
   opts: CreateNetHostApiOptions,
 ): Pick<JsHostApi, "fetch" | "fetchOpen" | "fetchRead" | "fetchAbort"> {
   return {
-    // Superseded by fetchOpen/fetchRead/fetchAbort below (Phase 2C pull-based
-    // streaming) — kept only until the guest's fetch() is rewired onto the
-    // streaming path (Task 3), then removed.
+    // The guest fetch() now uses fetchOpen/fetchRead/fetchAbort below (Phase 2C
+    // pull-based streaming), but this buffered one-shot is RETAINED: the
+    // `web_fetch` extension calls netHostApi.fetch directly (worker.ts), so it
+    // is not dead code.
     fetch: (req, body) =>
       opts.withApproval(async (): Promise<JsFetchResult> => {
         const envelope = encodeBinaryEnvelope(req, body ?? new Uint8Array(0));

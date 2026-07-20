@@ -136,9 +136,10 @@ export interface JsHostApi {
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
   /**
-   * Buffered, one-shot fetch. Superseded by fetchOpen/fetchRead/fetchAbort
-   * below (Phase 2C pull-based streaming) — kept only until the guest's
-   * fetch() is rewired onto the streaming path (Task 3), then removed.
+   * Buffered, one-shot fetch. The guest fetch() no longer uses this (it went
+   * to fetchOpen/fetchRead/fetchAbort in Phase 2C), but it is RETAINED: the
+   * `web_fetch` extension calls it directly (worker.ts webFetchFactory), so
+   * this is not dead code.
    */
   fetch(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchResult>;
   /** Opens a streamed fetch: approval-gated (may return a NeedsApproval, like `fetch`). */
