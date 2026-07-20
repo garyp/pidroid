@@ -8,7 +8,7 @@ import {
   type JsHostResultMessage,
   type JsAbortMessage,
   type JsHostApi,
-  type JsFetchResult,
+  type JsFetchOpenMeta,
 } from "../src/agent/js-engine/types";
 
 // SC8 — the engine-worker protocol messages (js_run/js_result/js_stream/
@@ -81,20 +81,20 @@ describe("js-engine wire protocol", () => {
   });
 });
 
-describe("JsHostApi fetch shape", () => {
-  it("dispatches a fetch host call with a single request arg", async () => {
+describe("JsHostApi fetchOpen shape", () => {
+  it("dispatches a fetchOpen host call with a single request arg", async () => {
     const calls: Array<{ method: string; args: unknown[] }> = [];
-    const host: Pick<JsHostApi, "fetch"> = {
-      fetch: async (req) => {
-        calls.push({ method: "fetch", args: [req] });
+    const host: Pick<JsHostApi, "fetchOpen"> = {
+      fetchOpen: async (req) => {
+        calls.push({ method: "fetchOpen", args: [req] });
         return {
-          meta: { status: 200, statusText: "OK", url: req.url, headers: [["content-type", "text/plain"]], truncated: false, responseType: "basic" },
-          body: new TextEncoder().encode("hi"),
-        } satisfies JsFetchResult;
+          streamId: 1, status: 200, statusText: "OK", url: req.url,
+          redirected: false, responseType: "basic", headers: [["content-type", "text/plain"]],
+        } satisfies JsFetchOpenMeta;
       },
     };
-    const res = await host.fetch({ url: "https://x.test/", headers: [], hasBody: false });
-    expect(res.meta.status).toBe(200);
+    const res = await host.fetchOpen({ url: "https://x.test/", headers: [], hasBody: false });
+    expect(res.status).toBe(200);
     expect(calls[0]!.args[0]).toMatchObject({ url: "https://x.test/" });
   });
 });

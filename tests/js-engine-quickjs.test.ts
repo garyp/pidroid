@@ -29,9 +29,6 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     glob: async () => {
       throw new Error("glob not stubbed");
     },
-    fetch: async () => {
-      throw new Error("fetch not stubbed");
-    },
     fetchOpen: async () => {
       throw new Error("fetchOpen not stubbed");
     },

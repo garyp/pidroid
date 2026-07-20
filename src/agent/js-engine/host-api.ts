@@ -29,7 +29,7 @@ function resolvePath(path: string): string {
 
 export function createFsHostApi(
   invoke: InvokeFn,
-): Omit<JsHostApi, "fetch" | "fetchOpen" | "fetchRead" | "fetchAbort"> {
+): Omit<JsHostApi, "fetchOpen" | "fetchRead" | "fetchAbort"> {
   return {
     readFile: async (path) =>
       invokeResultToBytes(await invoke("fs_read_bytes", { path: resolvePath(path) })),

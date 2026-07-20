@@ -11,10 +11,6 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     exists: async () => true,
     mkdir: async () => undefined,
     glob: async () => [],
-    fetch: async () => ({
-      meta: { status: 200, statusText: "OK", url: "unused", headers: [], truncated: false, responseType: "basic" },
-      body: new Uint8Array(),
-    }),
     fetchOpen: async () => ({
       streamId: 1, status: 200, statusText: "OK", url: "unused",
       redirected: false, responseType: "basic", headers: [],

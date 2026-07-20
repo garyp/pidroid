@@ -24,7 +24,7 @@ function streamingHost(chunks: Uint8Array[]): JsHostApi {
   let nextId = 1;
   return {
     readFile: notImpl, writeFile: notImpl, readdir: notImpl, stat: notImpl,
-    exists: notImpl, mkdir: notImpl, glob: notImpl, fetch: notImpl,
+    exists: notImpl, mkdir: notImpl, glob: notImpl,
     fetchOpen: async (req: JsFetchRequestMeta): Promise<JsFetchOpenMeta> => {
       const streamId = nextId++;
       streams.set(streamId, chunks.map((c) => c.slice()));

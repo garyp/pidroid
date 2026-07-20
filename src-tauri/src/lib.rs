@@ -87,9 +87,8 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
-            // net_fetch — javascript tool network access (per-origin approval)
-            net_fetch::net_fetch,
-            // net_fetch streaming (Phase 2C) — pull-based read-ahead
+            // net_fetch streaming — javascript tool network access (per-origin
+            // approval), pull-based read-ahead
             net_fetch::net_fetch_open,
             net_fetch::net_fetch_read,
             net_fetch::net_fetch_abort,

@@ -100,7 +100,10 @@ export interface JsFetchRequestMeta {
   credentials?: string;
 }
 
-/** Response metadata from `net_fetch` (matches Rust NetFetchResponseMeta). */
+/**
+ * Buffered response metadata for `fetchBuffered` (the `web_fetch` drain). Built
+ * guest-side from a `JsFetchOpenMeta` plus the drain's `truncated` flag.
+ */
 export interface JsFetchResponseMeta {
   status: number;
   statusText: string;
@@ -111,7 +114,7 @@ export interface JsFetchResponseMeta {
   responseType: string;
 }
 
-/** Full `fetch` host-call result: metadata plus the response body bytes. */
+/** Full `fetchBuffered` result: metadata plus the buffered response body bytes. */
 export interface JsFetchResult {
   meta: JsFetchResponseMeta;
   body: Uint8Array;
@@ -149,14 +152,7 @@ export interface JsHostApi {
   /** Always recursive — the sandbox driver is create_dir_all. */
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
-  /**
-   * Buffered, one-shot fetch. The guest fetch() no longer uses this (it went
-   * to fetchOpen/fetchRead/fetchAbort in Phase 2C), but it is RETAINED: the
-   * `web_fetch` extension calls it directly (worker.ts webFetchFactory), so
-   * this is not dead code.
-   */
-  fetch(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchResult>;
-  /** Opens a streamed fetch: approval-gated (may return a NeedsApproval, like `fetch`). */
+  /** Opens a streamed fetch: approval-gated (may return a NeedsApproval). */
   fetchOpen(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchOpenMeta>;
   /**
    * Pulls the next coalesced slice from an already-open stream. NOT approval-

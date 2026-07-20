@@ -4,9 +4,6 @@ use tauri::State;
 
 use crate::approval_policy::{ApprovalScope, ApprovalStore};
 
-/// Max response body buffered before truncation (sandbox cap; the WHATWG spec
-/// imposes no such limit).
-const NET_FETCH_BODY_CAP_BYTES: usize = 10 * 1024 * 1024;
 /// WHATWG fetch redirect limit.
 const MAX_REDIRECTS: usize = 20;
 
@@ -41,19 +38,6 @@ pub struct NetFetchMeta {
     pub credentials: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct NetFetchResponseMeta {
-    pub status: u16,
-    pub status_text: String,
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub truncated: bool,
-    /// Filtered-response type: `"basic"` normally, `"opaqueredirect"` when the
-    /// request used `redirect: "manual"` and a redirect was encountered.
-    pub response_type: String,
-}
-
 /// WHATWG origin serialization; rejects non-http(s) schemes (→ guest TypeError).
 fn origin_of(url: &url::Url) -> Result<String, String> {
     match url.scheme() {
@@ -64,57 +48,8 @@ fn origin_of(url: &url::Url) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
-pub async fn net_fetch(
-    store: State<'_, ApprovalStore>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<tauri::ipc::Response, String> {
-    // Raw on desktop; a JSON byte array on Android — see invoke_body_bytes.
-    let raw = crate::binary_envelope::invoke_body_bytes(request.body())
-        .map_err(|e| format!("net_fetch: {e}"))?;
-    let (meta_json, payload) = crate::binary_envelope::decode_envelope(&raw)?;
-    let req: NetFetchMeta =
-        serde_json::from_str(&meta_json).map_err(|e| format!("net_fetch meta: {e}"))?;
-    let body: Option<Vec<u8>> = req.has_body.then(|| payload.to_vec());
-
-    // Shared approval + redirect + request-build; returns the final response.
-    let outcome = fetch_with_approval(&store, &req, body).await?;
-
-    // Buffer the body under the sandbox size cap, marking `truncated` past it.
-    // An opaque-redirect outcome (`redirect: "manual"`) carries no response to
-    // drain, so the body stays empty.
-    let mut buf: Vec<u8> = Vec::new();
-    let mut truncated = false;
-    if let Some(resp) = outcome.resp {
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| e.to_string())?;
-            let remaining = NET_FETCH_BODY_CAP_BYTES - buf.len();
-            if chunk.len() > remaining {
-                buf.extend_from_slice(&chunk[..remaining]);
-                truncated = true;
-                break;
-            }
-            buf.extend_from_slice(&chunk);
-        }
-    }
-
-    let meta = NetFetchResponseMeta {
-        status: outcome.status,
-        status_text: outcome.status_text,
-        url: outcome.final_url,
-        headers: outcome.headers,
-        truncated,
-        response_type: outcome.response_type,
-    };
-    let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
-    Ok(tauri::ipc::Response::new(
-        crate::binary_envelope::encode_envelope(&meta_json, &buf),
-    ))
-}
-
 // -----------------------------------------------------------------------------
-// Phase 2C: pull-based streaming (net_fetch_open / net_fetch_read / net_fetch_abort)
+// Pull-based streaming (net_fetch_open / net_fetch_read / net_fetch_abort)
 // -----------------------------------------------------------------------------
 
 use bytes::Bytes;
@@ -125,9 +60,9 @@ use std::time::Duration;
 
 /// Bound on the in-flight read-ahead bytes buffered in Rust per stream. A slow
 /// guest backpressures the *server* at this ceiling rather than letting Rust
-/// buffer an unbounded download. NOTE: streaming has **no** total-size cap
-/// (unlike buffered `net_fetch`'s `NET_FETCH_BODY_CAP_BYTES`); only the
-/// in-flight read-ahead buffer is bounded.
+/// buffer an unbounded download. NOTE: streaming has **no** total-size cap; only
+/// the in-flight read-ahead buffer is bounded. (The `web_fetch` one-shot drain
+/// applies its own total cap guest-side — WEB_FETCH_BUFFER_CAP_BYTES.)
 const STREAM_READAHEAD_CAP_BYTES: usize = 1024 * 1024;
 /// Default coalescing target for a single `net_fetch_read` when the caller omits
 /// `maxBytes`. Whole chunks are returned, so a single chunk larger than this may
@@ -170,13 +105,13 @@ pub struct NetFetchReadResponseMeta {
 }
 
 /// The final response of the shared approval+redirect loop, plus the response
-/// metadata both the buffered and streaming paths need.
+/// metadata the streaming open path needs.
 #[derive(Debug)]
 struct FetchOutcome {
     /// The final response, body not yet drained. `None` for an opaque-redirect
     /// outcome (`redirect: "manual"` hit a redirect): per the fetch spec an
-    /// opaque-redirect filtered response has NO readable body, so both paths
-    /// yield an empty body rather than reading the redirect response.
+    /// opaque-redirect filtered response has NO readable body, so the stream
+    /// yields an empty body rather than reading the redirect response.
     resp: Option<reqwest::Response>,
     status: u16,
     status_text: String,
@@ -316,8 +251,8 @@ fn abort_stream(registry: &StreamRegistry, id: u64) {
     }
 }
 
-/// Shared request-build + per-origin approval + manual redirect loop used by BOTH
-/// buffered `net_fetch` and streaming `net_fetch_open`. Approval is checked at the
+/// Shared request-build + per-origin approval + manual redirect loop used by
+/// `net_fetch_open`. Approval is checked at the
 /// initial origin and at every redirect hop; a miss returns the verbatim
 /// `NeedsApproval:...` string BEFORE any request body is sent. Returns the final
 /// `reqwest::Response` (body not yet drained) plus its metadata.
@@ -726,18 +661,6 @@ mod tests {
         assert!(m.has_body);
         let m: NetFetchMeta = serde_json::from_str(r#"{"url":"https://x.test/"}"#).unwrap();
         assert!(!m.has_body);
-    }
-
-    #[test]
-    fn response_meta_serializes_camel_case() {
-        let meta = NetFetchResponseMeta {
-            status: 200, status_text: "OK".into(), url: "https://x.test/".into(),
-            headers: vec![], truncated: false, response_type: "basic".into(),
-        };
-        let json = serde_json::to_string(&meta).unwrap();
-        assert!(json.contains("\"statusText\""));
-        assert!(json.contains("\"responseType\":\"basic\""));
-        assert!(!json.contains("\"body"));
     }
 
     #[test]

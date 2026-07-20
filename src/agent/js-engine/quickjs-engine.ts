@@ -231,8 +231,6 @@ async function invokeHostMethod(
       return {};
     case "glob":
       return { meta: await host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined) };
-    case "fetch":
-      return host.fetch(args[0] as JsFetchRequestMeta, buffers[0]);
     case "fetchOpen":
       return { meta: await host.fetchOpen(args[0] as JsFetchRequestMeta, buffers[0]) };
     case "fetchRead": {

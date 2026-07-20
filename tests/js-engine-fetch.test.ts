@@ -28,7 +28,6 @@ function streamingHost(
   return {
     readFile: notImpl, writeFile: notImpl, readdir: notImpl, stat: notImpl,
     exists: notImpl, mkdir: notImpl, glob: notImpl,
-    fetch: notImpl,
     fetchOpen: async (req, body) => {
       spy?.bodies.push({ hasBody: req.hasBody, bytes: Array.from(body ?? []) });
       const { chunks, meta } = handler(req, body);

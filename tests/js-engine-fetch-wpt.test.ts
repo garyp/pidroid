@@ -57,9 +57,6 @@ function mockHost(): JsHostApi {
     // The vendored files under test construct Headers/Request/Response
     // objects and never call fetch() themselves, so the network path is
     // never exercised here -- only the guest classes are under test.
-    fetch: async (): Promise<never> => {
-      throw new Error("not used");
-    },
     fetchOpen: notImpl as never,
     fetchRead: notImpl as never,
     fetchAbort: notImpl as never,

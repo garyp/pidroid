@@ -138,10 +138,6 @@ export class JsEngineWorkerEntry {
       exists: (path) => call("exists", [path]),
       mkdir: (path) => call("mkdir", [path]),
       glob: (pattern, cwd) => call("glob", [pattern, cwd]),
-      // The guest fetch() uses fetchOpen/fetchRead/fetchAbort below now, but
-      // this buffered relay is RETAINED for the `web_fetch` extension, which
-      // calls netHostApi.fetch directly (worker.ts).
-      fetch: (req, body) => call("fetch", [req, body]),
       fetchOpen: (req, body) => call("fetchOpen", [req, body]),
       fetchRead: (streamId, maxBytes) => call("fetchRead", [streamId, maxBytes]),
       fetchAbort: (streamId) => call("fetchAbort", [streamId]),

@@ -12,10 +12,9 @@
 //                            legacy auth migration and stays mostly empty
 //   read_resource          — returns the bundled models.json text
 //   llm_set_active_provider — no-op
-//   net_fetch               — per-origin approval gate + canned response,
-//                             mirrors src-tauri/src/net_fetch.rs exactly
-//   net_fetch_open/read/abort — streaming counterpart the guest fetch() drives:
-//                             open runs the same per-origin approval gate then
+//   net_fetch_open/read/abort — streaming fetch the guest fetch() and the
+//                             web_fetch tool's fetchBuffered drain both drive:
+//                             open runs the per-origin approval gate then
 //                             registers a stream; read drains it in bounded
 //                             chunks (MOCK_STREAM_MAX_CHUNK_BYTES) across
 //                             multiple calls, then done; abort discards it.
@@ -72,8 +71,9 @@ export const tauriMockInitScript = `
   let nextFetchStreamId = 1;
   const MOCK_STREAM_MAX_CHUNK_BYTES = 16;
 
-  // The canned response body for a given request URL — shared by the buffered
-  // net_fetch and the streaming net_fetch_open paths so both stay in lockstep.
+  // The canned response body for a given request URL, served by the streaming
+  // net_fetch_open path (which both the guest fetch() and the web_fetch tool's
+  // fetchBuffered drain go through).
   // reqHeaders/reqBody (present only from net_fetch_open, which decodes the
   // whole envelope) drive the "/echo" path used by the Blob/FormData
   // round-trip journey: it mirrors back whatever was actually sent (bytes +
@@ -276,34 +276,8 @@ export const tauriMockInitScript = `
         // Used by export_session_jsonl — accept and record the path.
         fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
-      case "net_fetch": {
-        // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then
-        // a canned response — now over the binary envelope, not base64.
-        // Throws the exact "NeedsApproval:<token>:network_fetch:<origin>"
-        // wire format so withApproval's parseNeedsApproval
-        // (src/lib/needs-approval.ts) matches unmodified. args IS the raw
-        // envelope Uint8Array (mirrors fs_write_bytes above).
-        const { meta: req } = decodeEnvelopeInline(args);
-        const origin = fetchOriginOf(req.url);
-        if (!grantedFetchOrigins.has(origin)) {
-          const token = "e2e-fetch-token-" + nextApprovalTokenId++;
-          pendingFetchApprovals.set(token, origin);
-          throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
-        }
-        if (String(req.url).endsWith("/binary.bin")) {
-          return encodeEnvelopeInline(
-            { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "application/octet-stream"]], truncated: false },
-            new Uint8Array([0, 255, 128, 1, 254, 0, 7]),
-          ).buffer;
-        }
-        const bodyText = "mock fetch body from " + origin;
-        return encodeEnvelopeInline(
-          { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
-          te(bodyText),
-        ).buffer;
-      }
       case "net_fetch_open": {
-        // Streaming counterpart of net_fetch: same per-origin approval gate
+        // Streaming fetch entry point: per-origin approval gate
         // (throws the exact NeedsApproval wire format before the FIRST read —
         // preserving the "approval once per origin, before the first byte"
         // contract the guest's fetchOpen depends on), then registers a stream
