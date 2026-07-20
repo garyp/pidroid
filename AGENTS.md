@@ -66,6 +66,8 @@ Both Playwright and the Android vitest global setup set these flags. Production 
 
 **quickjs-emscripten's asyncify variant breaks on the second sequential host call.** `newAsyncifiedFunction`'s "one suspended execution" model looks fine for a single `await hostFn()`, but a *second* one in the same program crashes with `QuickJS: cannot handle error in suspended function ... Lifetime not alive` and the run never settles — reproduced in plain Node, no browser/worker involved (see `docs/superpowers/decisions/2026-07-14-js-tool-quickjs-wasm.md`'s "Correction" section). `src/agent/js-engine/quickjs-engine.ts` uses the plain **release SYNC** variant instead, with host calls bridged via `ctx.newFunction` + `ctx.newPromise(nativePromise)` (the "async on host, sync in QuickJS" deferred-promise pattern) rather than `newAsyncifiedFunction`. If you're tempted to reach for the asyncify variant for a new host-callable API, don't — this bug affects any guest program that calls out to the host more than once.
 
+**The foreground-service IPC bridge is string-only.** Binary invoke bodies/results (`fs_read_bytes`, `fs_write_bytes`, `net_fetch`) cross the JNI/`evaluateJavascript` hop base64-wrapped (`wrapServiceInvokeArgs` / `payload_to_invoke_body` / the `InvokeResponseBody::Raw` arm in `service_ipc.rs`); callers normalize with `invokeResultToBytes`. Don't "optimize away" the string checks in `invokeResultToBytes` — they are the service path.
+
 ## Android verification is mandatory for worker-side changes
 
 If you modify any of these, you MUST run `npm run test:android` (or a targeted subset such as `tests/android/javascript.spec.ts`) before reporting DONE:
