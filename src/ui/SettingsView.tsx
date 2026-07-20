@@ -16,6 +16,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "medium",
   "high",
   "xhigh",
+  "max",
 ];
 
 /** Sentinel value for the "Custom…" dropdown option. */
@@ -329,6 +330,7 @@ export function SettingsView({ client }: Props) {
         <div className="settings-row">
           <label>Thinking Level</label>
           <select
+            data-testid="thinking-level"
             value={thinkingLevel}
             onChange={(e) => setThinkingLevel(e.target.value as ThinkingLevel)}
           >
