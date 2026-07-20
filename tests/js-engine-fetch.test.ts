@@ -11,6 +11,7 @@ function mockHost(
   return {
     readFile: notImpl, writeFile: notImpl, readdir: notImpl, stat: notImpl,
     exists: notImpl, mkdir: notImpl, glob: notImpl,
+    fetchOpen: notImpl, fetchRead: notImpl, fetchAbort: notImpl,
     fetch: async (req, body) => handler(req, body),
   };
 }

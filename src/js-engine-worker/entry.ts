@@ -138,7 +138,12 @@ export class JsEngineWorkerEntry {
       exists: (path) => call("exists", [path]),
       mkdir: (path) => call("mkdir", [path]),
       glob: (pattern, cwd) => call("glob", [pattern, cwd]),
+      // Superseded by fetchOpen/fetchRead/fetchAbort below; removed once the
+      // guest fetch() is rewired onto the streaming path (Task 3).
       fetch: (req, body) => call("fetch", [req, body]),
+      fetchOpen: (req, body) => call("fetchOpen", [req, body]),
+      fetchRead: (streamId, maxBytes) => call("fetchRead", [streamId, maxBytes]),
+      fetchAbort: (streamId) => call("fetchAbort", [streamId]),
     };
   }
 }

@@ -9,6 +9,7 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
   return {
     readFile: notImpl, writeFile: notImpl, readdir: notImpl, stat: notImpl,
     exists: notImpl, mkdir: notImpl, glob: notImpl, fetch: notImpl,
+    fetchOpen: notImpl, fetchRead: notImpl, fetchAbort: notImpl,
     ...overrides,
   };
 }

@@ -218,6 +218,15 @@ async function invokeHostMethod(
       return { meta: await host.glob(args[0] as string, (args[1] as string | null | undefined) ?? undefined) };
     case "fetch":
       return host.fetch(args[0] as JsFetchRequestMeta, buffers[0]);
+    case "fetchOpen":
+      return { meta: await host.fetchOpen(args[0] as JsFetchRequestMeta, buffers[0]) };
+    case "fetchRead": {
+      const result = await host.fetchRead(args[0] as number, args[1] as number | undefined);
+      return { meta: { done: result.done }, body: result.chunk };
+    }
+    case "fetchAbort":
+      await host.fetchAbort(args[0] as number);
+      return { meta: {} };
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);

@@ -45,6 +45,9 @@ function mockHost(): JsHostApi {
     fetch: async (): Promise<never> => {
       throw new Error("not used");
     },
+    fetchOpen: notImpl as never,
+    fetchRead: notImpl as never,
+    fetchAbort: notImpl as never,
   };
 }
 

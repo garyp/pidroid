@@ -32,6 +32,15 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     fetch: async () => {
       throw new Error("fetch not stubbed");
     },
+    fetchOpen: async () => {
+      throw new Error("fetchOpen not stubbed");
+    },
+    fetchRead: async () => {
+      throw new Error("fetchRead not stubbed");
+    },
+    fetchAbort: async () => {
+      throw new Error("fetchAbort not stubbed");
+    },
     ...overrides,
   };
 }
@@ -188,6 +197,69 @@ describe("QuickJsEngine", () => {
       file: "contents of /work/a.txt",
       entries: "entry-of-/work/b",
     });
+  });
+
+  // Task 2 (js-engine fetch Phase 2C): fetchOpen/fetchRead/fetchAbort aren't
+  // guest-exposed yet (that's Task 3's guest ReadableStream rewiring) — this
+  // drives invokeHostMethod's dispatch table directly via the raw bridge
+  // function left reachable on globalThis (quickjs-engine.ts's
+  // HOST_CALL_FN_NAME comment), the same mechanism guest/host-call.ts's
+  // `hostCall()` wraps for fs.*/fetch. Confirms the meta/body bridge contract
+  // for all three new methods: fetchOpen -> {meta} only, fetchRead ->
+  // {meta:{done}, body:chunk}, fetchAbort -> {meta:{}} only.
+  it("host function round-trip: fetchOpen/fetchRead/fetchAbort via the raw host-call bridge", async () => {
+    const engine = new QuickJsEngine();
+    let reads = 0;
+    let abortedStreamId: number | undefined;
+    const host = makeHost({
+      fetchOpen: async (req) => ({
+        streamId: 7,
+        status: 200,
+        statusText: "OK",
+        url: req.url,
+        redirected: false,
+        responseType: "basic",
+        headers: [["content-type", "text/plain"]],
+      }),
+      fetchRead: async (streamId) => {
+        expect(streamId).toBe(7);
+        reads++;
+        if (reads === 1) return { chunk: new TextEncoder().encode("hello "), done: false };
+        if (reads === 2) return { chunk: new TextEncoder().encode("world"), done: false };
+        return { chunk: new Uint8Array(0), done: true };
+      },
+      fetchAbort: async (streamId) => {
+        abortedStreamId = streamId;
+      },
+    });
+    const result = await run(
+      engine,
+      `
+      // No TextDecoder in the QuickJS guest global scope (that's only
+      // installed by the fetch guest surface's Response/Body glue, which
+      // fetchOpen/fetchRead don't route through yet — Task 3) — collect raw
+      // bytes and decode outside the VM instead.
+      const openRaw = await __pidroid_host_call("fetchOpen", JSON.stringify([{ url: "https://x.test/", headers: [], hasBody: false }]));
+      const open = JSON.parse(openRaw.metaJson);
+      let bytes = [];
+      while (true) {
+        const readRaw = await __pidroid_host_call("fetchRead", JSON.stringify([open.streamId]));
+        const read = JSON.parse(readRaw.metaJson);
+        if (read.done) break;
+        bytes = bytes.concat(Array.from(new Uint8Array(readRaw.body)));
+      }
+      await __pidroid_host_call("fetchAbort", JSON.stringify([open.streamId]));
+      return { streamId: open.streamId, status: open.status, bytes };
+      `,
+      { host },
+    );
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(result.returnValue!)).toEqual({
+      streamId: 7,
+      status: 200,
+      bytes: Array.from(new TextEncoder().encode("hello world")),
+    });
+    expect(abortedStreamId).toBe(7);
   });
 
   it("host error propagates into a guest try/catch with the message intact", async () => {

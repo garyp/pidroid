@@ -103,6 +103,28 @@ export interface JsFetchResult {
   body: Uint8Array;
 }
 
+/**
+ * Response metadata from `net_fetch_open` (matches Rust NetFetchOpenMeta) —
+ * headers/status are known up front, before any body byte is read; no
+ * payload accompanies this call (Phase 2C streaming addendum to the binary-
+ * bridge design).
+ */
+export interface JsFetchOpenMeta {
+  streamId: number;
+  status: number;
+  statusText: string;
+  url: string;
+  redirected: boolean;
+  responseType: string;
+  headers: Array<[string, string]>;
+}
+
+/** One coalesced slice from `net_fetch_read`: `chunk` is empty and `done` is true at EOF. */
+export interface JsFetchReadResult {
+  chunk: Uint8Array;
+  done: boolean;
+}
+
 export interface JsHostApi {
   /** Raw bytes; all text decoding is guest-side (design § 4.4). */
   readFile(path: string): Promise<Uint8Array>;
@@ -113,7 +135,21 @@ export interface JsHostApi {
   /** Always recursive — the sandbox driver is create_dir_all. */
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
+  /**
+   * Buffered, one-shot fetch. Superseded by fetchOpen/fetchRead/fetchAbort
+   * below (Phase 2C pull-based streaming) — kept only until the guest's
+   * fetch() is rewired onto the streaming path (Task 3), then removed.
+   */
   fetch(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchResult>;
+  /** Opens a streamed fetch: approval-gated (may return a NeedsApproval, like `fetch`). */
+  fetchOpen(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchOpenMeta>;
+  /**
+   * Pulls the next coalesced slice from an already-open stream. NOT approval-
+   * gated — approval already happened at fetchOpen time, once per origin.
+   */
+  fetchRead(streamId: number, maxBytes?: number): Promise<JsFetchReadResult>;
+  /** Aborts and discards a stream. Idempotent; NOT approval-gated. */
+  fetchAbort(streamId: number): Promise<void>;
 }
 
 /** Method names on JsHostApi — also the wire-level discriminator for js_host_call. */
