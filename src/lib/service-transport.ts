@@ -131,6 +131,49 @@ export async function stopAgentService(): Promise<void> {
 }
 
 /**
+ * Minimal shape of `PiRpcClient` needed to gate a stop on the agent_settled
+ * signal (see `src/pi-rpc/client.ts`'s `isSettled`/`onSettled`). Kept
+ * structural rather than importing `PiRpcClient` itself, since this module
+ * only needs this one narrow slice of it.
+ */
+export interface SettledSignal {
+  readonly isSettled: boolean;
+  onSettled(handler: () => void): () => void;
+}
+
+/**
+ * Stop the Android foreground AgentService once the agent is fully settled
+ * (`agent_settled` — idle, including any queued follow-ups drained) rather
+ * than merely at `agent_end`. `agent_settled` is strictly later than
+ * `agent_end` (see docs/architecture/foreground-service.md and
+ * pi-rpc-server.ts's handleSessionEvent), so gating on it avoids tearing the
+ * service down mid-turn or before a queued follow-up starts.
+ *
+ * As of Task 11 (Pi 0.80 migration), nothing in PiDroid calls
+ * `stopAgentService()` automatically — it's only ever invoked explicitly
+ * (there is no current "teardown on idle" trigger to redirect from
+ * `agent_end`; verified via a full grep of `src/`, `src-tauri/`, and the
+ * Kotlin `AgentService`/`MainActivity` sources — see the Task 11 report).
+ * This helper is the safe primitive for whenever such a trigger is added:
+ * it makes the eventual caller correct by construction, without inventing a
+ * new automatic-stop policy/timing decision here (out of scope for this task).
+ *
+ * Does not alter `stopAgentService()`'s own no-op-on-non-Android behavior,
+ * and does not touch the service's start path.
+ */
+export function stopAgentServiceWhenSettled(client: SettledSignal): Promise<void> {
+  if (client.isSettled) {
+    return stopAgentService();
+  }
+  return new Promise((resolve, reject) => {
+    const unsubscribe = client.onSettled(() => {
+      unsubscribe();
+      stopAgentService().then(resolve, reject);
+    });
+  });
+}
+
+/**
  * Update the persistent foreground notification to show the current session name.
  *
  * On Android this refreshes the existing notification in-place (no sound/vibration)

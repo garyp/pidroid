@@ -450,6 +450,18 @@ export function createPiRpcServer(
         break;
       }
 
+      // agent_settled (0.80.4) fires once the agent is FULLY idle — after
+      // agent_end, and after any queued follow-ups/steering messages have
+      // been drained (AgentSession._runAgentPrompt's finally block calls
+      // _emitAgentSettled only once its internal `while (hasQueuedMessages)
+      // continue()` loop exits). It is strictly later than agent_end and is
+      // the correct signal for gating teardown that must not happen mid-turn
+      // or before a queued continuation starts (e.g. the Android
+      // foreground-service stop — see docs/architecture/foreground-service.md).
+      case "agent_settled":
+        sendEvent(port, { type: "agent_settled" });
+        break;
+
       case "message_start": {
         const msg = (event as any).message;
         if (msg?.role === "assistant") {

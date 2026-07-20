@@ -27,6 +27,7 @@ const {
   getAgentServiceStatus,
   startAgentService,
   stopAgentService,
+  stopAgentServiceWhenSettled,
   updateAgentNotification,
 } = await import("../src/lib/service-transport");
 
@@ -177,5 +178,64 @@ describe("lifecycle command wrappers", () => {
       title: "Title",
       text: "New session",
     });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// stopAgentServiceWhenSettled — Task 11 gating helper
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("stopAgentServiceWhenSettled", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (mockInvoke as MockedFunction<typeof mockInvoke>).mockResolvedValue(undefined);
+  });
+
+  it("stops immediately (calls stop_agent_service) when already settled", async () => {
+    const client = { isSettled: true, onSettled: vi.fn() };
+
+    await stopAgentServiceWhenSettled(client);
+
+    expect(mockInvoke).toHaveBeenCalledWith("stop_agent_service");
+    expect(client.onSettled).not.toHaveBeenCalled();
+  });
+
+  it("waits for onSettled before stopping when not yet settled", async () => {
+    let settledHandler: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const client = {
+      isSettled: false,
+      onSettled: vi.fn((handler: () => void) => {
+        settledHandler = handler;
+        return unsubscribe;
+      }),
+    };
+
+    const promise = stopAgentServiceWhenSettled(client);
+
+    // Not settled yet — stop_agent_service must not have been called.
+    await Promise.resolve();
+    expect(mockInvoke).not.toHaveBeenCalledWith("stop_agent_service");
+    expect(client.onSettled).toHaveBeenCalledOnce();
+
+    // Simulate the agent_settled signal arriving.
+    settledHandler!();
+    await promise;
+
+    expect(mockInvoke).toHaveBeenCalledWith("stop_agent_service");
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("does not stop the service before agent_settled fires", async () => {
+    const client = {
+      isSettled: false,
+      onSettled: vi.fn().mockReturnValue(vi.fn()),
+    };
+
+    void stopAgentServiceWhenSettled(client);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 });

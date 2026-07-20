@@ -58,6 +58,9 @@ window.__pidroidTest = {
   fireCompactionEnd: (_fields) => {
     console.warn("[test-seam] fireCompactionEnd called before client was ready");
   },
+  fireAgentSettled: () => {
+    console.warn("[test-seam] fireAgentSettled called before client was ready");
+  },
   getCommands: () => {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));

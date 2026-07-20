@@ -57,6 +57,16 @@ export class PiRpcClient {
    * Cleared on attach() so a reconnected worker starts with a fresh buffer.
    */
   private _extensionErrorBuffer: Array<Extract<PiRpcEvent, { type: "extension_error" }>> = [];
+  /**
+   * Tracks the agent_settled/agent_start signal: true once the agent is
+   * fully idle (agent_settled received, or no turn has started yet), false
+   * from agent_start until the matching agent_settled arrives. Strictly
+   * later than the agent_end-derived `isStreaming` state UI components track
+   * — see AGENTS.md / docs/architecture/foreground-service.md for why this
+   * is the correct signal for gating teardown that must not run mid-turn or
+   * before a queued follow-up starts.
+   */
+  private _isSettled = true;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -378,6 +388,29 @@ export class PiRpcClient {
     return this.sendWithResult<string | null>({ type: "get_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
   }
 
+  /**
+   * Current settled/idle signal — true once the agent is fully idle
+   * (agent_settled received, or no turn has started yet), false from
+   * agent_start until the matching agent_settled arrives. Synchronous
+   * snapshot; prefer `onSettled` to react to the transition.
+   */
+  get isSettled(): boolean {
+    return this._isSettled;
+  }
+
+  /**
+   * Subscribe to `agent_settled` notifications — fires once the agent is
+   * fully idle (strictly after `agent_end`; queued follow-ups/steering
+   * messages have drained). Safe signal for gating work that must not run
+   * mid-turn or before a queued continuation starts, e.g. releasing the
+   * Android foreground-service (see docs/architecture/foreground-service.md).
+   */
+  onSettled(handler: () => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "agent_settled") handler();
+    });
+  }
+
   /** Subscribe to Stronghold persist-failure notifications from the worker. */
   onCredentialPersistFailed(handler: (message: string) => void): () => void {
     return this.subscribe((ev) => {
@@ -554,6 +587,14 @@ export class PiRpcClient {
     // Cache the latest session name so ChatView can hydrate on mount.
     if (event.type === "session_info_changed") {
       this._lastSessionName = event.name;
+    }
+    // Track the settled/idle signal: a new turn starting means we're no
+    // longer settled; agent_settled means the agent (including any queued
+    // follow-ups) is fully idle again.
+    if (event.type === "agent_start") {
+      this._isSettled = false;
+    } else if (event.type === "agent_settled") {
+      this._isSettled = true;
     }
     // Buffer extension_error events for late-subscriber replay. The buffer is
     // bounded to EXTENSION_ERROR_BUFFER_LIMIT events; older entries are dropped.

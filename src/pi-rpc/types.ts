@@ -50,6 +50,17 @@ import type { CompactionResult } from "@earendil-works/pi-coding-agent";
  */
 export type CompactionResultWire = CompactionResult;
 
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+/**
+ * agent_settled wire event (0.80.4) — structurally identical to upstream's
+ * AgentSessionEvent variant of the same name (`{ type: "agent_settled" }`,
+ * no extra fields), so it's composed via Extract rather than redeclared.
+ * Fires once the agent is fully idle: after agent_end, and after any queued
+ * follow-ups/steering messages have drained. See the case in
+ * pi-rpc-server.ts's handleSessionEvent for the exact upstream semantics.
+ */
+export type AgentSettledEventWire = Extract<AgentSessionEvent, { type: "agent_settled" }>;
+
 export type PiRpcCommand =
   // Phase 3a commands (preserved)
   | { id: string; type: "prompt"; message: string; images?: ImageContentWire[] }
@@ -236,6 +247,7 @@ export type PiRpcEvent =
   // Phase 3a events (preserved)
   | { type: "agent_start" }
   | { type: "agent_end"; messageCount: number; willRetry?: boolean }
+  | AgentSettledEventWire
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }

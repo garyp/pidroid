@@ -254,6 +254,17 @@ declare global {
         summary?: string;
       }) => void;
       /**
+       * Fire a synthetic `agent_settled` event on the active PiRpcClient (Task
+       * 11, Pi 0.80.4). Drives the real ChatView `data-agent-settled` reflection
+       * and any `client.onSettled` subscribers through the same
+       * `_dispatchEventForTesting` seam as `fireCompactionEnd` /
+       * `fireExtensionError`, without requiring a real agent turn to fully
+       * settle (including queued-follow-up draining) end to end.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireAgentSettled: () => void;
+      /**
        * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
        * string. Used by E2E tests to verify mount registry reads (e.g. bundled
        * /assets/pi-coding-agent resources). Available as soon as the page loads.

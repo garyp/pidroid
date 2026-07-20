@@ -141,6 +141,11 @@ interface ChatViewProps {
 export function ChatView({ client, extensionTitle, extensionWorkingMessage, extensionFooterEntries, widgetsAbove = [], widgetsBelow = [], onEditorReady }: ChatViewProps) {
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  // Fully-idle signal from agent_settled — strictly later than agent_end
+  // (isStreaming): true once the agent, including any queued follow-ups, has
+  // drained. Reflected on the root element as data-agent-settled for tests;
+  // isStreaming still drives the WorkingIndicator/Stop-button UI.
+  const [isSettled, setIsSettled] = useState(true);
   // Maps toolCallId → ChatEntry.id for tool_call entries once toolcall_end arrives.
   // Used to correlate tool_execution_start/end (which reference toolCallId) with
   // the streaming-built tool_call entry (which was created by toolcall_start using
@@ -284,7 +289,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
 
   useEffect(() => {
     return client.subscribe((event) => {
-      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel, thinkingLevelRef.current, toolCallIdToEntryId);
+      handleEvent(event, setMessages, setIsStreaming, setSessionName, setQueueCount, setIsCompacting, setThinkingLevel, thinkingLevelRef.current, toolCallIdToEntryId, setIsSettled);
       // Refresh commands when the session changes — different sessions may have
       // different extension-contributed commands available.
       if (event.type === "session_switched") {
@@ -470,7 +475,7 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     : [];
 
   return (
-    <div className="chat">
+    <div className="chat" data-agent-settled={isSettled}>
       <Header
         title={extensionTitle ?? sessionName}
         model={model}
@@ -587,10 +592,12 @@ function handleEvent(
   setThinkingLevel: React.Dispatch<React.SetStateAction<ThinkingLevel | undefined>>,
   currentThinkingLevel: ThinkingLevel | undefined,
   toolCallIdToEntryId: React.MutableRefObject<Map<string, string>>,
+  setIsSettled: React.Dispatch<React.SetStateAction<boolean>>,
 ): void {
   switch (event.type) {
     case "agent_start":
       setIsStreaming(true);
+      setIsSettled(false);
       return;
     case "agent_end":
       // If willRetry is true the agent ended this turn but will immediately
@@ -600,6 +607,12 @@ function handleEvent(
       if (!event.willRetry) {
         setIsStreaming(false);
       }
+      // Note: isSettled stays false here — agent_end can be followed by a
+      // queued follow-up/continuation before the agent is truly idle.
+      // agent_settled (below) is the strictly-later "fully idle" signal.
+      return;
+    case "agent_settled":
+      setIsSettled(true);
       return;
     case "message_start":
       if (event.role === "assistant") {

@@ -318,6 +318,13 @@ export function App() {
                 },
               });
             };
+            // fireAgentSettled — simulate the agent_settled wire event (Task 11).
+            // Same synthetic-dispatch seam as fireCompactionEnd; a real "fully
+            // settled including drained follow-ups" round trip isn't practical
+            // to build from a Playwright test the same way manual compaction isn't.
+            window.__pidroidTest.fireAgentSettled = () => {
+              rpcClient._dispatchEventForTesting({ type: "agent_settled" });
+            };
             window.__pidroidTest.triggerRenderCrash = () => {
               registerMessageRenderer("test-crash-renderer", () => {
                 throw new Error("[test-seam] intentional render crash for error boundary test");
@@ -481,6 +488,11 @@ export function App() {
               estimatedTokensAfter: fields.estimatedTokensAfter,
             },
           });
+        };
+        // fireAgentSettled — simulate the agent_settled wire event (Task 11).
+        // See the matching comment in the service-mode branch above.
+        window.__pidroidTest.fireAgentSettled = () => {
+          rpcClient._dispatchEventForTesting({ type: "agent_settled" });
         };
         window.__pidroidTest.triggerRenderCrash = () => {
           registerMessageRenderer("test-crash-renderer", () => {
