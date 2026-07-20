@@ -1,163 +1,123 @@
 /**
- * StrongholdAuthStorageBackend: an AuthStorageBackend that persists the
- * AuthStorage JSON blob to Tauri Stronghold via src/lib/auth.ts.
+ * StrongholdCredentialStore: a pi-ai CredentialStore that persists a flat
+ * Record<providerId, Credential> JSON blob to Tauri Stronghold via src/lib/auth.ts.
  *
- * Design rationale:
+ * The new CredentialStore interface is fully async, so the old synchronous
+ * AuthStorageBackend withLock/withLockAsync dance is gone. We keep an in-memory
+ * map hydrated from Stronghold at construction and await a serialized persist
+ * chain on every mutation.
  *
- * pi-coding-agent's AuthStorage is a concrete class with a private constructor.
- * It cannot be subclassed or directly implemented. Instead, AuthStorage exposes
- * a static factory `AuthStorage.fromStorage(backend: AuthStorageBackend)` that
- * accepts a custom backend.
- *
- * AuthStorageBackend has two methods:
- *   - withLock<T>(fn): T  — synchronous
- *   - withLockAsync<T>(fn): Promise<T>  — asynchronous
- *
- * Both methods receive the current serialised JSON string (or undefined on
- * first use), call fn with it, and persist any returned `next` string.
- *
- * Stronghold operations are async only. To satisfy the synchronous withLock
- * requirement we maintain an in-memory JSON string cache, and additionally
- * fire-and-forget an async Stronghold persist after every mutation. The async
- * path (withLockAsync) also updates the in-memory value and awaits the
- * Stronghold persist.
- *
- * Key used in Stronghold: `auth-storage/json-blob` — a single string slot
- * holding the entire AuthStorage JSON payload. This keeps the contract simple:
- * one read to load, one write to save.
- *
- * Seeding: on construction the caller may provide an initial JSON string (loaded
- * from Stronghold before the backend is created). This avoids a redundant write
- * back to Stronghold for data that was just read from there.
+ * Stronghold key: `auth-storage/json-blob` — unchanged from the 0.75.4
+ * AuthStorage backend, and the flat-map format is byte-compatible, so blobs
+ * written by 0.75.4 load here without transformation.
  */
-
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
-import type { AuthStorageBackend } from "@earendil-works/pi-coding-agent";
-import { AuthStorage } from "@earendil-works/pi-coding-agent";
+import type { CredentialStore, Credential, CredentialInfo } from "@earendil-works/pi-ai";
 
 const STRONGHOLD_KEY = "auth-storage/json-blob";
 
-type LockResult<T> = {
-  result: T;
-  next?: string;
-};
+function isCredential(v: unknown): v is Credential {
+  if (typeof v !== "object" || v === null) return false;
+  const t = (v as { type?: unknown }).type;
+  return t === "api_key" || t === "oauth";
+}
 
-type LockFn<T> = (current: string | undefined) => LockResult<T>;
-type LockFnAsync<T> = (current: string | undefined) => Promise<LockResult<T>>;
-
-/**
- * AuthStorageBackend that keeps an in-memory JSON cache and asynchronously
- * persists mutations to Tauri Stronghold.
- *
- * The `initialJson` constructor argument seeds the in-memory cache with
- * existing Stronghold data without triggering a write-back.
- *
- * All persist calls — both from the synchronous `withLock` path and the async
- * `withLockAsync` path — are serialized through `persistChain` so that
- * back-to-back writes always land in submission order, and the async caller
- * correctly awaits its own write before returning.
- */
-class StrongholdAuthStorageBackend implements AuthStorageBackend {
-  private value: string | undefined;
+export class StrongholdCredentialStore implements CredentialStore {
+  private map: Map<string, Credential>;
   private persistChain: Promise<void> = Promise.resolve();
 
   constructor(
-    initialJson: string | undefined,
+    initial: Record<string, Credential>,
     private readonly onPersistError?: (err: unknown) => void,
   ) {
-    this.value = initialJson;
+    this.map = new Map(Object.entries(initial));
   }
 
-  withLock<T>(fn: LockFn<T>): T {
-    const { result, next } = fn(this.value);
-    if (next !== undefined) {
-      this.value = next;
-      // Fire-and-forget: caller can't await, but the chain ensures ordering.
-      this.schedulePersist(next);
+  async read(providerId: string): Promise<Credential | undefined> {
+    return this.map.get(providerId);
+  }
+
+  async list(): Promise<readonly CredentialInfo[]> {
+    return [...this.map.entries()].map(([providerId, c]) => ({ providerId, type: c.type }));
+  }
+
+  async modify(
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+  ): Promise<Credential | undefined> {
+    const next = await fn(this.map.get(providerId));
+    if (next === undefined) {
+      this.map.delete(providerId);
+    } else {
+      this.map.set(providerId, next);
     }
-    return result;
+    await this.persist();
+    return next;
   }
 
-  async withLockAsync<T>(fn: LockFnAsync<T>): Promise<T> {
-    const { result, next } = await fn(this.value);
-    if (next !== undefined) {
-      this.value = next;
-      // Route through the same chain so sync and async writes are ordered,
-      // and await so the caller knows the write completed (or failed).
-      await this.schedulePersist(next);
-    }
-    return result;
+  async delete(providerId: string): Promise<void> {
+    this.map.delete(providerId);
+    await this.persist();
   }
 
-  /**
-   * Enqueue a Stronghold write onto the serial persist chain and return the
-   * chain promise. Sync callers ignore the return value; async callers await it.
-   *
-   * On failure: logs the error, invokes `onPersistError` if provided, and
-   * swallows the rejection so subsequent writes are not blocked.
-   */
-  private schedulePersist(json: string): Promise<void> {
+  private persist(): Promise<void> {
+    const blob = JSON.stringify(Object.fromEntries(this.map));
     this.persistChain = this.persistChain
-      .then(() => setCredential(STRONGHOLD_KEY, json))
+      .then(() => setCredential(STRONGHOLD_KEY, blob))
       .catch((err: unknown) => {
-        console.error("[StrongholdAuthStorageBackend] failed to persist to Stronghold:", err);
+        console.error("[StrongholdCredentialStore] failed to persist to Stronghold:", err);
         try {
           this.onPersistError?.(err);
-        } catch {}
+        } catch {
+          // onPersistError itself threw; nothing more we can do here.
+        }
       });
     return this.persistChain;
   }
 }
 
 /**
- * Create an AuthStorage instance backed by Tauri Stronghold.
+ * Create a CredentialStore backed by Tauri Stronghold.
  *
  * Loads any previously persisted credentials from Stronghold before returning,
- * so the returned AuthStorage is immediately populated with stored credentials.
+ * so the returned store is immediately populated with stored credentials.
  *
  * @param options.onPersistError - Optional callback invoked when a Stronghold
  *   write fails. Use this to surface a UI toast or prompt the user to restart.
- *   The in-memory cache will report the write as successful, but the disk blob
+ *   The in-memory map will report the write as successful, but the disk blob
  *   has not been updated — informing the user allows them to take action before
  *   the stale-on-disk state causes credential loss on next restart.
  *
  * @throws If Stronghold contains data at the auth-storage key that is not
- *   valid JSON. This prevents silently handing malformed data to AuthStorage,
- *   which would set loadError=true and disable all subsequent writes.
+ *   valid JSON. This prevents silently handing malformed data to the store.
  *   Use `clearStrongholdAuthStorage()` to reset a corrupted vault entry.
- *
- * Usage:
- *   const authStorage = await createStrongholdAuthStorage({
- *     onPersistError: (err) => showToast("Failed to save credentials"),
- *   });
- *   await createAgentSessionFromServices({ authStorage, ... });
  */
-export async function createStrongholdAuthStorage(
-  options?: { onPersistError?: (err: unknown) => void },
-): Promise<AuthStorage> {
-  const existingJson = await getCredential(STRONGHOLD_KEY);
-  if (existingJson != null) {
-    // Validate format before handing to AuthStorage — if malformed, upstream's
-    // reload() will set loadError=true and silently disable all writes.
+export async function createStrongholdCredentialStore(options?: {
+  onPersistError?: (err: unknown) => void;
+}): Promise<StrongholdCredentialStore> {
+  const existing = await getCredential(STRONGHOLD_KEY);
+  let parsed: Record<string, unknown> = {};
+  if (existing != null) {
     try {
-      JSON.parse(existingJson);
+      parsed = JSON.parse(existing) as Record<string, unknown>;
     } catch (err) {
       throw new Error(
-        `Stronghold contains malformed AuthStorage JSON at "${STRONGHOLD_KEY}". ` +
+        `Stronghold contains malformed credential JSON at "${STRONGHOLD_KEY}". ` +
           `Use clearStrongholdAuthStorage() to reset.`,
         { cause: err as Error },
       );
     }
   }
-  const backend = new StrongholdAuthStorageBackend(
-    existingJson ?? undefined,
-    options?.onPersistError,
-  );
-  return AuthStorage.fromStorage(backend);
+  const valid: Record<string, Credential> = {};
+  for (const [provider, cred] of Object.entries(parsed)) {
+    if (isCredential(cred)) valid[provider] = cred;
+    else console.warn(`[StrongholdCredentialStore] dropping invalid credential for "${provider}"`);
+  }
+  return new StrongholdCredentialStore(valid, options?.onPersistError);
 }
 
 /**
- * Remove the entire persisted AuthStorage blob from Stronghold.
+ * Remove the entire persisted credential blob from Stronghold.
  * Useful for testing and credential reset flows.
  */
 export async function clearStrongholdAuthStorage(): Promise<void> {
