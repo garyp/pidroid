@@ -63,6 +63,7 @@ import {
   type JsEngine,
   type JsExecOptions,
   type JsExecResult,
+  type JsFetchOpenMeta,
   type JsFetchRequestMeta,
   type JsHostApi,
   type JsHostMethod,
@@ -248,6 +249,40 @@ async function invokeHostMethod(
   }
 }
 
+/**
+ * Track the set of stream ids the current run has OPEN, so exec()'s teardown can
+ * abort any the guest opened but never finished (EOF) or aborted itself. The
+ * common `const res = await fetch(url); if (!res.ok) throw ...;` (or a program
+ * that reads only `.status`/headers) opens a stream via fetchOpen but never
+ * drains its body — leaking the Rust StreamRegistry entry, its read-ahead task,
+ * and possibly an open reqwest connection for the worker's lifetime (bounded per
+ * stream by STREAM_READAHEAD_CAP_BYTES, but unbounded in aggregate across a
+ * long-lived foreground-service worker). See the roll-up review's orphaned-
+ * stream finding.
+ *
+ * A fetchOpen result adds its streamId; a fetchRead that returns done:true (EOF)
+ * removes it; any fetchAbort removes it. So after a run drains its host calls,
+ * whatever remains is exactly the orphaned set.
+ */
+function trackStreamLifecycle(
+  openStreams: Set<number>,
+  method: JsHostMethod,
+  args: unknown[],
+  meta: unknown,
+): void {
+  if (method === "fetchOpen") {
+    const streamId = (meta as JsFetchOpenMeta | undefined)?.streamId;
+    if (typeof streamId === "number") openStreams.add(streamId);
+  } else if (method === "fetchRead") {
+    const streamId = args[0];
+    const done = (meta as { done?: boolean } | undefined)?.done === true;
+    if (typeof streamId === "number" && done) openStreams.delete(streamId);
+  } else if (method === "fetchAbort") {
+    const streamId = args[0];
+    if (typeof streamId === "number") openStreams.delete(streamId);
+  }
+}
+
 function formatConsoleArg(ctx: QuickJSContext, handle: QuickJSHandle): string {
   const value: unknown = ctx.dump(handle);
   if (typeof value === "string") return value;
@@ -318,6 +353,10 @@ export class QuickJsEngine implements JsEngine {
     // HOST_CALL_DRAIN_GRACE_MS) — drained with a bounded grace period before
     // ctx.dispose() in the finally block below.
     const pendingHostCalls = new Set<Promise<void>>();
+    // Stream ids this run opened but hasn't finished (EOF) or aborted — the
+    // finally block below aborts any still-open ones so they don't leak on the
+    // Rust side. See trackStreamLifecycle and abortOrphanedStreams.
+    const openStreams = new Set<number>();
 
     // Tracks *why* the interrupt handler fired, so the reported error is
     // actionable (spec §1: distinct messages for timeout vs abort) instead of
@@ -343,7 +382,7 @@ export class QuickJsEngine implements JsEngine {
         return false;
       });
 
-      this.installGlobals(ctx, host, capture, pendingHostCalls);
+      this.installGlobals(ctx, host, capture, pendingHostCalls, openStreams);
 
       const wrapped = `(async () => {\n${code}\n})()`;
       const evalResult = ctx.evalCode(wrapped, "guest.js", { type: "global" });
@@ -396,8 +435,39 @@ export class QuickJsEngine implements JsEngine {
     } finally {
       signal.removeEventListener("abort", onAbort);
       await this.drainPendingHostCalls(pendingHostCalls);
+      // Drain first (above) so the guest's own in-flight fetchAbort/EOF reads
+      // have already pruned openStreams; then abort whatever the guest orphaned.
+      this.abortOrphanedStreams(openStreams, host);
       ctx.dispose();
     }
+  }
+
+  /**
+   * Best-effort teardown of any streams the guest opened but never finished
+   * (EOF) or aborted itself — see trackStreamLifecycle. Fire-and-forget: each
+   * `fetchAbort` is a quick host-side registry removal whose result is
+   * irrelevant here; it MUST NOT throw out of exec()'s finally (a synchronous
+   * throw from the host impl is swallowed) nor delay ctx.dispose() (so we don't
+   * await it). The Rust `abort_stream` is idempotent (an unknown id is a no-op),
+   * so a redundant abort racing a just-settled guest abort is harmless.
+   *
+   * Coverage: this reaches the GRACEFUL run-end path — the guest returning,
+   * throwing, a cooperative AbortController abort, and an interrupt-driven
+   * timeout all fall through to exec()'s finally. It does NOT cover a watchdog
+   * HARD-kill (JsEngineManager.killWedgedWorker terminates the engine worker
+   * outright, so this finally never runs): those rare, abnormal-termination
+   * streams stay registered in Rust until the process exits — a documented,
+   * per-stream-bounded (STREAM_READAHEAD_CAP_BYTES) residual.
+   */
+  private abortOrphanedStreams(openStreams: Set<number>, host: JsHostApi): void {
+    for (const streamId of openStreams) {
+      try {
+        void Promise.resolve(host.fetchAbort(streamId)).catch(() => {});
+      } catch {
+        // Synchronous throw from a host impl/mock — swallow; teardown must not throw.
+      }
+    }
+    openStreams.clear();
   }
 
   /**
@@ -454,6 +524,7 @@ export class QuickJsEngine implements JsEngine {
     host: JsHostApi,
     capture: ConsoleCapture,
     pendingHostCalls: Set<Promise<void>>,
+    openStreams: Set<number>,
   ): void {
     // Deferred-promise host-call bridge (README "Async on host, sync in
     // QuickJS"): the guest-visible function is a plain sync newFunction that
@@ -513,6 +584,10 @@ export class QuickJsEngine implements JsEngine {
       let responseHandle: QuickJSHandle | undefined;
       const resultPromise: Promise<QuickJSHandle> = invokeHostMethod(host, method, args, buffers).then(
         ({ meta, body }) => {
+          // Observe fetchOpen/fetchRead(EOF)/fetchAbort so exec()'s teardown can
+          // abort any stream the guest opened but never finished — see
+          // trackStreamLifecycle / abortOrphanedStreams.
+          trackStreamLifecycle(openStreams, method, args, meta);
           const obj = ctx.newObject();
           const metaStr = ctx.newString(JSON.stringify(meta === undefined ? null : meta));
           ctx.setProp(obj, "metaJson", metaStr);

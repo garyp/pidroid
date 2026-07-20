@@ -557,6 +557,46 @@ async fn read_next(
     Ok(ReadChunk { done: false, payload: buf })
 }
 
+/// Whether a `net_fetch_read`/`read_next` error is the idle-timeout error (as
+/// opposed to a terminal stream error). A timeout is retryable — the stream may
+/// still deliver bytes — so the registry entry is KEPT; a terminal stream error
+/// means the stream is dead and its entry should be dropped. Keyed on the
+/// timeout message read_next emits (see `read_next`'s `timeout` arm).
+fn is_read_timeout_error(err: &str) -> bool {
+    err.contains("timed out")
+}
+
+/// Read the next slice for `id`, evicting its registry entry when the stream is
+/// finished: on EOF (`done`) OR on a TERMINAL (non-timeout) stream error. Both
+/// mean the read-ahead task/connection should be dropped now rather than leaked
+/// until an explicit abort or process exit (roll-up review T1). A timeout keeps
+/// the entry so the guest can retry the read.
+async fn read_and_evict_if_done(
+    registry: &StreamRegistry,
+    id: u64,
+    entry: &StreamEntry,
+    max_bytes: usize,
+    idle: Duration,
+) -> Result<ReadChunk, String> {
+    match read_next(entry, max_bytes, idle).await {
+        Ok(chunk) => {
+            if chunk.done {
+                // EOF — drop the entry (its read-ahead task has already ended).
+                registry.remove(id);
+            }
+            Ok(chunk)
+        }
+        Err(e) => {
+            if !is_read_timeout_error(&e) {
+                // Terminal stream error: the stream is dead, so drop its entry
+                // (and its read-ahead task/connection) instead of leaking it.
+                registry.remove(id);
+            }
+            Err(e)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn net_fetch_open(
     store: State<'_, ApprovalStore>,
@@ -619,11 +659,11 @@ pub async fn net_fetch_read(
         .ok_or_else(|| format!("net_fetch_read: unknown stream id {}", req.stream_id))?;
     let max_bytes = req.max_bytes.unwrap_or(STREAM_READ_COALESCE_BYTES).max(1);
 
-    let chunk = read_next(&entry, max_bytes, STREAM_READ_IDLE_TIMEOUT).await?;
-    if chunk.done {
-        // EOF — drop the entry (its read-ahead task has already ended).
-        registry.remove(req.stream_id);
-    }
+    // Evicts the entry on EOF or on a terminal (non-timeout) stream error; a
+    // timeout is retryable and keeps the entry. See read_and_evict_if_done.
+    let chunk =
+        read_and_evict_if_done(&registry, req.stream_id, &entry, max_bytes, STREAM_READ_IDLE_TIMEOUT)
+            .await?;
     let meta = NetFetchReadResponseMeta { done: chunk.done };
     let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(
@@ -791,6 +831,61 @@ mod tests {
 
         // Idempotent: aborting an unknown/already-removed id is a no-op.
         abort_stream(&registry, id);
+    }
+
+    // (c2) A TERMINAL (non-timeout) stream error drops the registry entry (roll-up
+    // review T1): a dead stream must not leak its read-ahead task/connection until
+    // an explicit abort or process exit. Mirrors (c)'s registry-state style.
+    #[tokio::test]
+    async fn terminal_read_error_drops_entry() {
+        let registry = StreamRegistry::default();
+        // A stream that immediately yields a terminal error (no good bytes first).
+        let stream =
+            futures_util::stream::iter(vec![Err::<Bytes, String>("connection reset".to_string())]);
+        let entry = spawn_readahead(stream, STREAM_READAHEAD_CAP_BYTES);
+        let id = registry.insert(entry.clone());
+
+        let err = read_and_evict_if_done(
+            &registry,
+            id,
+            &entry,
+            STREAM_READ_COALESCE_BYTES,
+            STREAM_READ_IDLE_TIMEOUT,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("connection reset"), "got: {err}");
+        assert!(
+            registry.get(id).is_none(),
+            "a terminal stream error must drop the registry entry"
+        );
+    }
+
+    // (c3) A read TIMEOUT (as opposed to a terminal error) is retryable, so the
+    // entry is KEPT — the stalled server may still deliver bytes on a later read.
+    #[tokio::test]
+    async fn read_timeout_keeps_entry_for_retry() {
+        let registry = StreamRegistry::default();
+        let entry = spawn_readahead(
+            futures_util::stream::pending::<Result<Bytes, String>>(),
+            STREAM_READAHEAD_CAP_BYTES,
+        );
+        let id = registry.insert(entry.clone());
+
+        let err = read_and_evict_if_done(
+            &registry,
+            id,
+            &entry,
+            STREAM_READ_COALESCE_BYTES,
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("timed out"), "got: {err}");
+        assert!(
+            registry.get(id).is_some(),
+            "a read timeout is retryable and must keep the registry entry"
+        );
     }
 
     // (d) A producer faster than the consumer does not grow unboundedly: with a
