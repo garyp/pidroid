@@ -5,6 +5,7 @@
 // (tests/fetch-guest-blob.test.ts) and bundled for QuickJS via the ?guest
 // esbuild plugin. See docs/superpowers/plans/2026-05-17-pidroid-phases-
 // overview.md Phase 2C task 5.
+import { concatBytes } from "./bytes";
 import { utf8Decode, utf8Encode } from "./codecs";
 import { bufferedStream, GuestReadableStream } from "./streams";
 
@@ -12,6 +13,12 @@ export interface BlobPropertyBag {
   type?: string;
 }
 
+// Returns a LIVE view for ArrayBuffer/typed-array parts — that's fine here
+// because concatBytes() (below) always allocates a fresh backing array and
+// copies every chunk into it, with no single-chunk shortcut that would leak
+// this live view out as the Blob's own `_bytes`. A Blob must snapshot its
+// bytes at construction (mutating the caller's buffer afterward must not
+// change the Blob) — that guarantee lives in concatBytes, not here.
 function partBytes(part: unknown): Uint8Array {
   if (part instanceof Blob) return part._bytes;
   if (typeof part === "string") return utf8Encode(part);
@@ -22,17 +29,6 @@ function partBytes(part: unknown): Uint8Array {
   // Spec-subset fallback for anything else: stringify, mirroring
   // bodyInitToBytes's own catch-all in messages.ts.
   return utf8Encode(String(part));
-}
-
-function concatBytes(chunks: Uint8Array[], total: number): Uint8Array {
-  if (chunks.length === 1) return chunks[0];
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.length;
-  }
-  return out;
 }
 
 export class Blob {
@@ -47,15 +43,12 @@ export class Blob {
 
   constructor(parts?: Iterable<unknown> | ArrayLike<unknown> | null, options?: BlobPropertyBag) {
     const chunks: Uint8Array[] = [];
-    let total = 0;
     if (parts !== undefined && parts !== null) {
       for (const part of parts as Iterable<unknown>) {
-        const bytes = partBytes(part);
-        chunks.push(bytes);
-        total += bytes.length;
+        chunks.push(partBytes(part));
       }
     }
-    this._bytes = concatBytes(chunks, total);
+    this._bytes = concatBytes(chunks);
     // `type` is a readonly IDL attribute, lowercased per spec. `declare` (not
     // a real class field) + writable:false mirrors Request's url/method/
     // headers pattern in messages.ts: keeps an assignment a silent no-op in

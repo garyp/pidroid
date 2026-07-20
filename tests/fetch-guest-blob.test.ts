@@ -52,6 +52,21 @@ describe("fetch-guest Blob", () => {
     expect(new Blob().size).toBe(0);
     expect(new Blob([]).size).toBe(0);
   });
+
+  it("snapshots bytes at construction (single-part): mutating the source Uint8Array afterward does not change the Blob", async () => {
+    const buf = new Uint8Array([0x61, 0x62, 0x63]); // "abc"
+    const b = new Blob([buf]);
+    buf[0] = 0x7a; // mutate the caller's buffer AFTER construction
+    expect(await b.text()).toBe("abc");
+    expect(Array.from(new Uint8Array(await b.arrayBuffer()))).toEqual([0x61, 0x62, 0x63]);
+  });
+
+  it("snapshots bytes at construction (single-part): mutating the source ArrayBuffer afterward does not change the Blob", async () => {
+    const ab = new Uint8Array([1, 2, 3]).buffer;
+    const b = new Blob([ab]);
+    new Uint8Array(ab)[0] = 99; // mutate the caller's ArrayBuffer AFTER construction
+    expect(Array.from(new Uint8Array(await b.arrayBuffer()))).toEqual([1, 2, 3]);
+  });
 });
 
 describe("fetch-guest File", () => {

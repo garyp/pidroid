@@ -172,4 +172,33 @@ describe("fetch-guest FormData multipart serialization", () => {
     const text = new TextDecoder().decode(formDataToBytes(fd));
     expect(text).toContain('name="weird%22name"');
   });
+
+  it("an empty FormData serializes as just the closing boundary line", () => {
+    const fd = new FormData();
+    const boundary = /boundary=(\S+)/.exec(formDataContentType(fd))![1];
+    const text = new TextDecoder().decode(formDataToBytes(fd));
+    expect(text).toBe("--" + boundary + "--\r\n");
+  });
+
+  it("escapes CR/LF in a field name to %0D%0A so it can't inject a spurious header/boundary line", () => {
+    const fd = new FormData();
+    fd.append("evil\r\nX-Injected: 1", "v");
+    const text = new TextDecoder().decode(formDataToBytes(fd));
+    const m = /name="([^"]*)"/.exec(text);
+    expect(m).not.toBeNull();
+    const escapedName = m![1];
+    expect(escapedName).toBe("evil%0D%0AX-Injected: 1");
+    // No raw CR/LF must have survived into the serialized header line.
+    expect(escapedName).not.toMatch(/[\r\n]/);
+  });
+
+  it("escapes CR/LF in a filename the same way", () => {
+    const fd = new FormData();
+    fd.append("upload", new Blob(["x"]), "evil\r\nX-Injected: 1.txt");
+    const text = new TextDecoder().decode(formDataToBytes(fd));
+    const m = /filename="([^"]*)"/.exec(text);
+    expect(m).not.toBeNull();
+    expect(m![1]).toBe("evil%0D%0AX-Injected: 1.txt");
+    expect(m![1]).not.toMatch(/[\r\n]/);
+  });
 });

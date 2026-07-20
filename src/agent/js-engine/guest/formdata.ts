@@ -5,6 +5,7 @@
 // tested in Node (tests/fetch-guest-formdata.test.ts) and bundled for QuickJS
 // via the ?guest esbuild plugin. See docs/superpowers/plans/2026-05-17-
 // pidroid-phases-overview.md Phase 2C task 5.
+import { concatBytes } from "./bytes";
 import { utf8Encode } from "./codecs";
 import { Blob, File } from "./blob";
 
@@ -21,6 +22,11 @@ function toEntry(name: unknown, value: unknown, filename?: unknown): FormDataEnt
   if (value instanceof Blob) {
     return { name: n, value, filename: filename !== undefined ? String(filename) : undefined };
   }
+  // Spec note (not enforced here): per WebIDL, the 3-arg
+  // append(name, value, filename) overload only exists for a Blob value — a
+  // string value with a filename argument isn't a valid overload and a strict
+  // implementation would throw. This spec-subset just ignores the extra
+  // argument for a string value rather than throwing.
   return { name: n, value: String(value) };
 }
 
@@ -141,18 +147,6 @@ export function formDataContentType(fd: FormData): string {
 // Content-Disposition quoted-string or inject a spurious boundary line.
 function escapeMultipartValue(value: string): string {
   return value.replace(/\r\n|\r|\n/g, "\r\n").replace(/\r\n/g, "%0D%0A").replace(/"/g, "%22");
-}
-
-function concatBytes(chunks: Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const c of chunks) total += c.length;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.length;
-  }
-  return out;
 }
 
 /** Serializes a FormData to multipart/form-data bytes, using its memoized boundary. */

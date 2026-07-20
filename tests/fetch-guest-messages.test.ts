@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { Blob } from "../src/agent/js-engine/guest/blob";
 import { FormData, formDataContentType, formDataToBytes } from "../src/agent/js-engine/guest/formdata";
 import { Request, Response, bodyInitToBytes } from "../src/agent/js-engine/guest/messages";
+import { GuestReadableStream, type StreamController } from "../src/agent/js-engine/guest/streams";
 
 describe("fetch-guest Response", () => {
   it("defaults status to 200 and computes ok", () => {
@@ -224,5 +225,28 @@ describe("fetch-guest Body.blob()", () => {
     const blob = await req.blob();
     expect(blob.type).toBe("text/plain");
     expect(await blob.text()).toBe("hi");
+  });
+
+  it("blob() REJECTS (does not truncate) past the 10 MB buffer cap, mirroring arrayBuffer()/text()", async () => {
+    // Two 6 MB chunks -> 12 MB total, over BODY_BUFFER_CAP_BYTES (see
+    // tests/js-engine-streams.test.ts's equivalent arrayBuffer() cap test).
+    let sent = 0;
+    let aborted = false;
+    const big = new GuestReadableStream({
+      pull(c: StreamController) {
+        if (sent < 2) {
+          sent++;
+          c.enqueue(new Uint8Array(6 * 1024 * 1024));
+        } else {
+          c.close();
+        }
+      },
+      cancel() {
+        aborted = true;
+      },
+    });
+    const res = new Response(big);
+    await expect(res.blob()).rejects.toThrow(/buffer limit/);
+    expect(aborted).toBe(true); // the over-cap drain aborts the underlying stream
   });
 });
