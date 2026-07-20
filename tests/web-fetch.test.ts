@@ -25,6 +25,7 @@ function makeRes(over: Partial<JsFetchResult["meta"]> = {}, body = utf8("page co
       url: "https://example.com/",
       headers: [["content-type", "text/html"]],
       truncated: false,
+      responseType: "basic",
       ...over,
     },
     body,

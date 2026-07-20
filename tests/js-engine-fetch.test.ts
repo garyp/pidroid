@@ -262,6 +262,84 @@ describe("guest fetch Blob/FormData bodies (Task 5)", () => {
   });
 });
 
+// Redirect-mode surface (Task 6): the guest threads init.redirect to the host
+// and reflects the host's responseType/redirected/url on the Response. A
+// manual-mode redirect yields an opaque-redirect response (status 0, type
+// "opaqueredirect", null body).
+describe("guest fetch redirect mode", () => {
+  it("defaults redirect to 'follow' and forwards it to the host", async () => {
+    let seen: string | undefined;
+    const host = streamingHost((req) => {
+      seen = req.redirect;
+      return textOpen("ok");
+    });
+    const r = await new QuickJsEngine().exec(
+      `const res = await fetch("https://x.test/"); return await res.text();`,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(seen).toBe("follow");
+  });
+
+  it("redirect: 'manual' yields an opaqueredirect response: status 0, type, null (unreadable) body", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    let seen: string | undefined;
+    const host = streamingHost((req) => {
+      seen = req.redirect;
+      // The Rust helper returns an opaque-redirect outcome; the mock mirrors it:
+      // no chunks, status 0, type "opaqueredirect".
+      return { chunks: [], meta: { status: 0, statusText: "", url: "", responseType: "opaqueredirect" } };
+    }, spy);
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/redir", { redirect: "manual" });
+      return {
+        type: res.type,
+        status: res.status,
+        redirected: res.redirected,
+        bodyNull: res.body === null,
+        // A null body is not readable; text() resolves to "" per spec.
+        text: await res.text(),
+      };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({
+      type: "opaqueredirect",
+      status: 0,
+      redirected: false,
+      bodyNull: true,
+      text: "",
+    });
+    expect(seen).toBe("manual");
+    // The host's (empty) stream registration is released for an opaque response.
+    expect(spy.aborts.length).toBe(1);
+    // reads stay at 0: an opaque body is never streamed.
+    expect(spy.reads).toBe(0);
+  });
+
+  it("response.type, redirected and url reflect the host's fetchOpen meta", async () => {
+    const host = streamingHost(() =>
+      textOpen("ok", { url: "https://final.test/x", redirected: true, responseType: "basic" }),
+    );
+    const r = await new QuickJsEngine().exec(
+      `
+      const res = await fetch("https://x.test/");
+      return { type: res.type, redirected: res.redirected, url: res.url, text: await res.text() };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({
+      type: "basic",
+      redirected: true,
+      url: "https://final.test/x",
+      text: "ok",
+    });
+  });
+});
+
 describe("guest fetch streaming body", () => {
   it("res.body yields the streamed slices in order via for-await", async () => {
     const host = streamingHost(() => ({

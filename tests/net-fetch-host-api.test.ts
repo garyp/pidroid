@@ -5,7 +5,7 @@ import type { JsFetchOpenMeta, JsFetchResponseMeta } from "../src/agent/js-engin
 
 const OK_META: JsFetchResponseMeta = {
   status: 200, statusText: "OK", url: "https://x.test/",
-  headers: [], truncated: false,
+  headers: [], truncated: false, responseType: "basic",
 };
 const OK_BODY = new TextEncoder().encode("hi");
 const OK_ENVELOPE = encodeBinaryEnvelope(OK_META, OK_BODY).buffer;

@@ -60,7 +60,18 @@ async function fetch(input: unknown, init?: unknown): Promise<Response> {
   // Request bodies are fully materialized guest-side (string/Uint8Array/... ->
   // bytes) and passed to fetchOpen; streamed upload (duplex) is out of scope.
   const bodyBytes = req._bodyInit == null ? null : bodyInitToBytes(req._bodyInit);
-  const hostReq = { url: req.url, method: req.method, headers, hasBody: bodyBytes !== null };
+  // Thread the WHATWG redirect mode to the host (default "follow"). mode/
+  // credentials are forwarded for wire completeness but are no-ops on the
+  // native transport (see net_fetch.rs fetch_with_approval).
+  const hostReq = {
+    url: req.url,
+    method: req.method,
+    headers,
+    hasBody: bodyBytes !== null,
+    redirect: req.redirect,
+    mode: req.mode,
+    credentials: req.credentials,
+  };
   const openPromise = bodyBytes !== null
     ? hostCall("fetchOpen", [hostReq], toTightArrayBuffer(bodyBytes))
     : hostCall("fetchOpen", [hostReq]);
@@ -103,8 +114,13 @@ async function fetch(input: unknown, init?: unknown): Promise<Response> {
     }
   }
 
-  const stream = fetchStream(meta.streamId, signal);
-  return new Response(stream, {
+  // An opaque-redirect response (redirect: "manual" hit a redirect) has NO
+  // readable body per spec: expose a null body and release the host's (empty)
+  // stream registration rather than fronting it with a readable stream.
+  const opaque = meta.responseType === "opaqueredirect";
+  const body = opaque ? null : fetchStream(meta.streamId, signal);
+  if (opaque) hostCall("fetchAbort", [meta.streamId]).catch(() => {});
+  return new Response(body, {
     status: meta.status,
     statusText: meta.statusText,
     headers: meta.headers,

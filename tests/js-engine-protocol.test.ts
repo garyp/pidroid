@@ -88,7 +88,7 @@ describe("JsHostApi fetch shape", () => {
       fetch: async (req) => {
         calls.push({ method: "fetch", args: [req] });
         return {
-          meta: { status: 200, statusText: "OK", url: req.url, headers: [["content-type", "text/plain"]], truncated: false },
+          meta: { status: 200, statusText: "OK", url: req.url, headers: [["content-type", "text/plain"]], truncated: false, responseType: "basic" },
           body: new TextEncoder().encode("hi"),
         } satisfies JsFetchResult;
       },

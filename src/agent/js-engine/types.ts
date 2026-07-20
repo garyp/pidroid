@@ -86,6 +86,18 @@ export interface JsFetchRequestMeta {
   headers: Array<[string, string]>;
   /** True when a request body buffer accompanies the call. */
   hasBody: boolean;
+  /**
+   * WHATWG RequestRedirect: `"follow"` (default) | `"manual"` | `"error"`.
+   * Threaded to Rust's NetFetchMeta.redirect; absent → follow.
+   */
+  redirect?: string;
+  /**
+   * WHATWG RequestMode / RequestCredentials — recorded on the wire for
+   * completeness but no-ops on the native transport (no browser origin model /
+   * cookie jar). See net_fetch.rs `fetch_with_approval`.
+   */
+  mode?: string;
+  credentials?: string;
 }
 
 /** Response metadata from `net_fetch` (matches Rust NetFetchResponseMeta). */
@@ -95,6 +107,8 @@ export interface JsFetchResponseMeta {
   url: string;
   headers: Array<[string, string]>;
   truncated: boolean;
+  /** `"basic"` normally; `"opaqueredirect"` for a manual-mode redirect. */
+  responseType: string;
 }
 
 /** Full `fetch` host-call result: metadata plus the response body bytes. */

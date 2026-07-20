@@ -20,6 +20,25 @@ pub struct NetFetchMeta {
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub has_body: bool,
+    /// WHATWG `RequestRedirect`: `"follow"` (default) | `"manual"` | `"error"`.
+    /// Absent → `"follow"`, so `web_fetch` (which never sets it) keeps following.
+    #[serde(default)]
+    pub redirect: Option<String>,
+    /// WHATWG `RequestMode` (`"cors"` | `"no-cors"` | `"same-origin"` |
+    /// `"navigate"`). RECORDED ONLY (deserialized for wire completeness) — a
+    /// native (non-browser) reqwest transport has no same-origin/CORS concept,
+    /// so this is a deliberate no-op; see the rationale comment in
+    /// `fetch_with_approval`. `#[allow(dead_code)]`: intentionally never read.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub mode: Option<String>,
+    /// WHATWG `RequestCredentials` (`"omit"` | `"same-origin"` | `"include"`).
+    /// RECORDED ONLY — reqwest here has no cookie jar and we never attach
+    /// ambient credentials, so this is a deliberate no-op; see
+    /// `fetch_with_approval`. `#[allow(dead_code)]`: intentionally never read.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub credentials: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -30,6 +49,9 @@ pub struct NetFetchResponseMeta {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub truncated: bool,
+    /// Filtered-response type: `"basic"` normally, `"opaqueredirect"` when the
+    /// request used `redirect: "manual"` and a redirect was encountered.
+    pub response_type: String,
 }
 
 /// WHATWG origin serialization; rejects non-http(s) schemes (→ guest TypeError).
@@ -59,18 +81,22 @@ pub async fn net_fetch(
     let outcome = fetch_with_approval(&store, &req, body).await?;
 
     // Buffer the body under the sandbox size cap, marking `truncated` past it.
+    // An opaque-redirect outcome (`redirect: "manual"`) carries no response to
+    // drain, so the body stays empty.
     let mut buf: Vec<u8> = Vec::new();
     let mut truncated = false;
-    let mut stream = outcome.resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        let remaining = NET_FETCH_BODY_CAP_BYTES - buf.len();
-        if chunk.len() > remaining {
-            buf.extend_from_slice(&chunk[..remaining]);
-            truncated = true;
-            break;
+    if let Some(resp) = outcome.resp {
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            let remaining = NET_FETCH_BODY_CAP_BYTES - buf.len();
+            if chunk.len() > remaining {
+                buf.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+                break;
+            }
+            buf.extend_from_slice(&chunk);
         }
-        buf.extend_from_slice(&chunk);
     }
 
     let meta = NetFetchResponseMeta {
@@ -79,6 +105,7 @@ pub async fn net_fetch(
         url: outcome.final_url,
         headers: outcome.headers,
         truncated,
+        response_type: outcome.response_type,
     };
     let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(
@@ -146,13 +173,78 @@ pub struct NetFetchReadResponseMeta {
 /// metadata both the buffered and streaming paths need.
 #[derive(Debug)]
 struct FetchOutcome {
-    resp: reqwest::Response,
+    /// The final response, body not yet drained. `None` for an opaque-redirect
+    /// outcome (`redirect: "manual"` hit a redirect): per the fetch spec an
+    /// opaque-redirect filtered response has NO readable body, so both paths
+    /// yield an empty body rather than reading the redirect response.
+    resp: Option<reqwest::Response>,
     status: u16,
     status_text: String,
     final_url: String,
     headers: Vec<(String, String)>,
     /// True when at least one redirect hop was followed.
     redirected: bool,
+    /// Filtered-response type: `"basic"` normally, `"opaqueredirect"` for a
+    /// manual-mode redirect.
+    response_type: String,
+}
+
+/// The opaque-redirect filtered response produced by `redirect: "manual"` when a
+/// redirect is encountered: status 0, no headers, no body, `redirected: false`,
+/// empty final URL (the redirect target is deliberately not exposed to the
+/// guest). See <https://fetch.spec.whatwg.org/#concept-filtered-response-opaque-redirect>.
+fn opaque_redirect_outcome() -> FetchOutcome {
+    FetchOutcome {
+        resp: None,
+        status: 0,
+        status_text: String::new(),
+        final_url: String::new(),
+        headers: Vec::new(),
+        redirected: false,
+        response_type: "opaqueredirect".to_string(),
+    }
+}
+
+/// How the next hop of a followed redirect is rewritten, per the fetch spec's
+/// "HTTP-redirect fetch" algorithm. Pure and unit-tested.
+#[derive(Debug, PartialEq)]
+struct RedirectPlan {
+    /// The method for the next request (POST→GET on 301/302/303; 303 also
+    /// rewrites non-HEAD methods; 307/308 preserve the method).
+    method: reqwest::Method,
+    /// When the method was rewritten to GET, the body is dropped and the
+    /// body-describing request headers are stripped.
+    drop_body: bool,
+    /// The hop crosses to a different origin — strip `Authorization`/`Cookie`.
+    cross_origin: bool,
+}
+
+/// Compute the redirect rewrite for a followed hop. `status` is the 3xx code,
+/// `method` the current request method, `cross_origin` whether the redirect
+/// target's origin differs from the current origin.
+fn plan_redirect(status: u16, method: &reqwest::Method, cross_origin: bool) -> RedirectPlan {
+    let mut new_method = method.clone();
+    let mut drop_body = false;
+    // 301/302: only POST is rewritten to GET (other methods, incl. bodies on
+    // e.g. PUT, are preserved). 303: every method except HEAD becomes GET.
+    // 307/308: method AND body are preserved unchanged.
+    if (status == 301 || status == 302) && *method == reqwest::Method::POST {
+        new_method = reqwest::Method::GET;
+        drop_body = true;
+    } else if status == 303 && *method != reqwest::Method::HEAD {
+        new_method = reqwest::Method::GET;
+        drop_body = true;
+    }
+    RedirectPlan {
+        method: new_method,
+        drop_body,
+        cross_origin,
+    }
+}
+
+/// Case-insensitively drop `k` from a header list.
+fn remove_header(headers: &mut Vec<(String, String)>, name: &str) {
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
 }
 
 /// One coalesced slice handed back to the guest by `net_fetch_read`.
@@ -228,8 +320,25 @@ async fn fetch_with_approval(
     body: Option<Vec<u8>>,
 ) -> Result<FetchOutcome, String> {
     let mut current = url::Url::parse(&req.url).map_err(|e| format!("invalid URL: {e}"))?;
-    let method = reqwest::Method::from_bytes(req.method.as_deref().unwrap_or("GET").as_bytes())
+    // Method, body and headers are MUTATED across hops: a followed 301/302/303
+    // redirect rewrites POST→GET, drops the body, and strips body/credential
+    // headers (see plan_redirect + the redirect branch below).
+    let mut method = reqwest::Method::from_bytes(req.method.as_deref().unwrap_or("GET").as_bytes())
         .map_err(|e| format!("invalid method: {e}"))?;
+    let mut body = body;
+    let mut headers = req.headers.clone();
+
+    // WHATWG RequestRedirect. Default `follow`. `mode`/`credentials` are RECORDED
+    // on NetFetchMeta but intentionally NO-OPS on this transport: reqwest is a
+    // native HTTP client with no browser origin model — there is no CORS check to
+    // run (so `mode` cannot change the response into an opaque/cors filtered type;
+    // a normal response stays `"basic"`) and no ambient cookie jar or TLS client
+    // cert to gate (so `credentials` has nothing to withhold or attach). We do not
+    // fake either — e.g. we do NOT drop `Authorization` for `credentials:"omit"`,
+    // because the guest sets that header explicitly and stripping it would be an
+    // invented, undocumented behavior. Cross-origin `Authorization` stripping on a
+    // redirect (below) is a *redirect* security rule, unrelated to `credentials`.
+    let redirect_mode = req.redirect.as_deref().unwrap_or("follow");
 
     // Manual redirect handling so each new origin is approval-checked.
     let client = reqwest::Client::builder()
@@ -245,7 +354,7 @@ async fn fetch_with_approval(
         store.check(&ApprovalScope { action: "network_fetch".into(), target: origin })?;
 
         let mut builder = client.request(method.clone(), current.clone());
-        for (k, v) in &req.headers {
+        for (k, v) in &headers {
             builder = builder.header(k, v);
         }
         if let Some(b) = &body {
@@ -256,23 +365,58 @@ async fn fetch_with_approval(
 
         if status.is_redirection() {
             if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
+                match redirect_mode {
+                    // Do NOT follow: return an opaque-redirect filtered response
+                    // (empty body, status 0). The redirect response body is never
+                    // read (`resp` is dropped here).
+                    "manual" => return Ok(opaque_redirect_outcome()),
+                    // A redirect under redirect mode "error" is a network error →
+                    // the guest's fetch() rejects with a TypeError.
+                    "error" => return Err("redirect encountered under redirect mode 'error'".into()),
+                    // "follow" (and any unknown value, treated as the default):
+                    // apply method rewriting below and continue the loop.
+                    _ => {}
+                }
                 redirects += 1;
                 if redirects > MAX_REDIRECTS {
                     return Err("too many redirects".into());
                 }
                 let loc = loc.to_str().map_err(|_| "invalid Location header".to_string())?;
-                current = current
+                let target = current
                     .join(loc)
                     .map_err(|e| format!("invalid redirect target: {e}"))?;
-                // NOTE (2B limitation): method/body are re-sent unchanged; 301/302/303
-                // POST->GET rewriting is deferred to 2C's redirect-mode handling.
-                // NOTE (2B limitation): a new-origin NeedsApproval rejects the whole
-                // command and withApproval replays it from scratch, so a non-idempotent
-                // request (e.g. POST) to an already-approved origin that then redirects
-                // to a not-yet-approved origin gets re-sent to the already-approved
-                // origin on every replay attempt. Each origin is still individually
-                // gated -- this is a correctness footgun, not a security hole.
-                // Side-effect-safe redirect handling is deferred to 2C.
+
+                // Method rewriting + header hygiene per the fetch spec's
+                // HTTP-redirect fetch: 301/302 POST→GET, 303 →GET (drop body in
+                // both), 307/308 preserve; cross-origin hops strip credentials.
+                let plan = plan_redirect(status.as_u16(), &method, target.origin() != current.origin());
+                method = plan.method;
+                if plan.drop_body {
+                    body = None;
+                    // The body is gone — strip the request headers that describe it.
+                    for h in [
+                        "content-type",
+                        "content-length",
+                        "content-encoding",
+                        "content-language",
+                        "content-location",
+                    ] {
+                        remove_header(&mut headers, h);
+                    }
+                }
+                if plan.cross_origin {
+                    // Fetch-spec security: never forward credentials across origins.
+                    remove_header(&mut headers, "authorization");
+                    remove_header(&mut headers, "cookie");
+                }
+                current = target;
+                // NOTE (pre-existing, orthogonal to method rewriting): a new-origin
+                // NeedsApproval rejects the whole command and `withApproval` replays
+                // it from scratch, so a non-idempotent request (e.g. POST) to an
+                // already-approved origin that then redirects to a not-yet-approved
+                // origin is re-sent to the already-approved origin on every replay.
+                // Each origin is still individually gated — a correctness footgun,
+                // not a security hole. Side-effect-safe replay is still deferred.
                 continue;
             }
         }
@@ -286,12 +430,13 @@ async fn fetch_with_approval(
         let final_url = resp.url().to_string();
 
         return Ok(FetchOutcome {
-            resp,
+            resp: Some(resp),
             status: status.as_u16(),
             status_text,
             final_url,
             headers,
             redirected: redirects > 0,
+            response_type: "basic".to_string(),
         });
     }
 }
@@ -421,8 +566,18 @@ pub async fn net_fetch_open(
     // Approval + redirects run to completion BEFORE any read-ahead / first byte.
     let outcome = fetch_with_approval(&store, &req, body).await?;
 
-    let stream = outcome.resp.bytes_stream().map(|r| r.map_err(|e| e.to_string()));
-    let entry = spawn_readahead(stream, STREAM_READAHEAD_CAP_BYTES);
+    // An opaque-redirect outcome (`redirect: "manual"`) has no body to stream —
+    // register an already-empty stream so the guest's first read yields EOF.
+    let entry = match outcome.resp {
+        Some(resp) => {
+            let stream = resp.bytes_stream().map(|r| r.map_err(|e| e.to_string()));
+            spawn_readahead(stream, STREAM_READAHEAD_CAP_BYTES)
+        }
+        None => spawn_readahead(
+            futures_util::stream::empty::<Result<Bytes, String>>(),
+            STREAM_READAHEAD_CAP_BYTES,
+        ),
+    };
     let stream_id = registry.insert(entry);
 
     let meta = NetFetchOpenMeta {
@@ -431,8 +586,8 @@ pub async fn net_fetch_open(
         status_text: outcome.status_text,
         url: outcome.final_url,
         redirected: outcome.redirected,
-        // Matches the guest's current fixed Response.type; refined in a later 2C task.
-        response_type: "basic".to_string(),
+        // "basic" normally, "opaqueredirect" for a manual-mode redirect.
+        response_type: outcome.response_type,
         headers: outcome.headers,
     };
     let meta_json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
@@ -530,10 +685,11 @@ mod tests {
     fn response_meta_serializes_camel_case() {
         let meta = NetFetchResponseMeta {
             status: 200, status_text: "OK".into(), url: "https://x.test/".into(),
-            headers: vec![], truncated: false,
+            headers: vec![], truncated: false, response_type: "basic".into(),
         };
         let json = serde_json::to_string(&meta).unwrap();
         assert!(json.contains("\"statusText\""));
+        assert!(json.contains("\"responseType\":\"basic\""));
         assert!(!json.contains("\"body"));
     }
 
@@ -571,6 +727,9 @@ mod tests {
             method: None,
             headers: vec![],
             has_body: false,
+            redirect: None,
+            mode: None,
+            credentials: None,
         };
         let err = fetch_with_approval(&store, &meta, None).await.unwrap_err();
         assert!(err.starts_with("NeedsApproval:"), "got: {err}");
@@ -669,5 +828,411 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("timed out"), "got: {err}");
+    }
+
+    // ---- Phase 2C redirect-mode + method rewriting -------------------------
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // -- pure redirect-decision helpers --------------------------------------
+
+    #[test]
+    fn plan_redirect_301_302_only_rewrites_post() {
+        // 301/302 rewrite POST→GET (dropping the body) but preserve other methods.
+        let get = plan_redirect(301, &reqwest::Method::GET, false);
+        assert_eq!(get.method, reqwest::Method::GET);
+        assert!(!get.drop_body);
+
+        let post = plan_redirect(302, &reqwest::Method::POST, false);
+        assert_eq!(post.method, reqwest::Method::GET);
+        assert!(post.drop_body);
+
+        let put = plan_redirect(301, &reqwest::Method::PUT, false);
+        assert_eq!(put.method, reqwest::Method::PUT);
+        assert!(!put.drop_body);
+    }
+
+    #[test]
+    fn plan_redirect_303_rewrites_all_but_head() {
+        let put = plan_redirect(303, &reqwest::Method::PUT, false);
+        assert_eq!(put.method, reqwest::Method::GET);
+        assert!(put.drop_body);
+
+        let head = plan_redirect(303, &reqwest::Method::HEAD, false);
+        assert_eq!(head.method, reqwest::Method::HEAD);
+        assert!(!head.drop_body);
+    }
+
+    #[test]
+    fn plan_redirect_307_308_preserve_method_and_body() {
+        for code in [307u16, 308] {
+            let p = plan_redirect(code, &reqwest::Method::POST, false);
+            assert_eq!(p.method, reqwest::Method::POST, "code {code}");
+            assert!(!p.drop_body, "code {code}");
+        }
+    }
+
+    #[test]
+    fn plan_redirect_flags_cross_origin() {
+        assert!(plan_redirect(302, &reqwest::Method::GET, true).cross_origin);
+        assert!(!plan_redirect(302, &reqwest::Method::GET, false).cross_origin);
+    }
+
+    #[test]
+    fn opaque_redirect_outcome_has_spec_fields() {
+        let o = opaque_redirect_outcome();
+        assert_eq!(o.status, 0);
+        assert_eq!(o.response_type, "opaqueredirect");
+        assert!(o.resp.is_none());
+        assert!(!o.redirected);
+        assert_eq!(o.final_url, "");
+        assert!(o.headers.is_empty());
+    }
+
+    #[test]
+    fn remove_header_is_case_insensitive() {
+        let mut h = vec![
+            ("Content-Type".to_string(), "x".to_string()),
+            ("X-Keep".to_string(), "y".to_string()),
+        ];
+        remove_header(&mut h, "content-type");
+        assert_eq!(h, vec![("X-Keep".to_string(), "y".to_string())]);
+    }
+
+    // -- loopback HTTP/1.1 server for end-to-end redirect tests ---------------
+    //
+    // A tiny one-request-per-connection HTTP/1.1 server (tokio, no extra dep).
+    // `route` maps each request to a response; every request is recorded so a
+    // test can assert on method/body/headers actually sent to each hop.
+
+    #[derive(Clone, Debug)]
+    struct RecordedRequest {
+        method: String,
+        path: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    struct SrvResp {
+        status: u16,
+        reason: &'static str,
+        location: Option<String>,
+        body: Vec<u8>,
+    }
+
+    impl SrvResp {
+        fn redirect(status: u16, reason: &'static str, location: &str) -> Self {
+            SrvResp { status, reason, location: Some(location.to_string()), body: Vec::new() }
+        }
+        fn ok(body: &str) -> Self {
+            SrvResp { status: 200, reason: "OK", location: None, body: body.as_bytes().to_vec() }
+        }
+    }
+
+    fn header_present(headers: &[(String, String)], name: &str) -> bool {
+        headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+
+    async fn read_one_request(sock: &mut tokio::net::TcpStream) -> Option<RecordedRequest> {
+        let mut buf: Vec<u8> = Vec::new();
+        let head_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            let mut tmp = [0u8; 2048];
+            let n = sock.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let mut lines = head.split("\r\n");
+        let mut rl = lines.next()?.split_whitespace();
+        let method = rl.next()?.to_string();
+        let path = rl.next()?.to_string();
+        let mut headers = Vec::new();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let (k, v) = (k.trim().to_string(), v.trim().to_string());
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_length = v.parse().unwrap_or(0);
+                }
+                headers.push((k, v));
+            }
+        }
+        let mut body = buf[head_end + 4..].to_vec();
+        while body.len() < content_length {
+            let mut tmp = [0u8; 2048];
+            let n = sock.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        Some(RecordedRequest { method, path, headers, body })
+    }
+
+    async fn spawn_test_server<F>(route: F) -> (String, Arc<std::sync::Mutex<Vec<RecordedRequest>>>)
+    where
+        F: Fn(&RecordedRequest) -> SrvResp + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let log = Arc::new(std::sync::Mutex::new(Vec::<RecordedRequest>::new()));
+        let log2 = log.clone();
+        let route = Arc::new(route);
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(x) => x,
+                    Err(_) => break,
+                };
+                let log = log2.clone();
+                let route = route.clone();
+                tokio::spawn(async move {
+                    if let Some(req) = read_one_request(&mut sock).await {
+                        let resp = route(&req);
+                        log.lock().unwrap().push(req);
+                        let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason);
+                        if let Some(loc) = &resp.location {
+                            out.push_str(&format!("Location: {loc}\r\n"));
+                        }
+                        out.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
+                        out.push_str("Connection: close\r\n\r\n");
+                        let _ = sock.write_all(out.as_bytes()).await;
+                        let _ = sock.write_all(&resp.body).await;
+                        let _ = sock.flush().await;
+                    }
+                });
+            }
+        });
+        (base, log)
+    }
+
+    fn grant_origin(store: &ApprovalStore, origin: &str) {
+        let scope = ApprovalScope { action: "network_fetch".into(), target: origin.into() };
+        if let Err(e) = store.check(&scope) {
+            let token = e.split(':').nth(1).unwrap().to_string();
+            store.grant(&token, ApprovalLifetime::Session).unwrap();
+        }
+    }
+
+    fn redirect_meta(
+        url: &str,
+        method: &str,
+        redirect: &str,
+        has_body: bool,
+        headers: Vec<(String, String)>,
+    ) -> NetFetchMeta {
+        NetFetchMeta {
+            url: url.into(),
+            method: Some(method.into()),
+            headers,
+            has_body,
+            redirect: Some(redirect.into()),
+            mode: None,
+            credentials: None,
+        }
+    }
+
+    async fn drain(outcome: &mut FetchOutcome) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(resp) = outcome.resp.take() {
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                buf.extend_from_slice(&chunk.unwrap());
+            }
+        }
+        buf
+    }
+
+    // redirect: "manual" — the redirect is NOT followed; an opaque-redirect
+    // response (status 0, type opaqueredirect, no body, redirected:false) is
+    // returned and the redirect target is never requested.
+    #[tokio::test]
+    async fn redirect_manual_yields_opaque_without_following() {
+        let (base, log) = spawn_test_server(|req| {
+            if req.path == "/start" {
+                SrvResp::redirect(302, "Found", "/dest")
+            } else {
+                SrvResp::ok("SHOULD NOT REACH")
+            }
+        })
+        .await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base);
+        let m = redirect_meta(&format!("{base}/start"), "GET", "manual", false, vec![]);
+        let mut outcome = fetch_with_approval(&store, &m, None).await.unwrap();
+        assert_eq!(outcome.status, 0);
+        assert_eq!(outcome.response_type, "opaqueredirect");
+        assert!(outcome.resp.is_none());
+        assert!(!outcome.redirected);
+        assert_eq!(outcome.final_url, "");
+        assert!(drain(&mut outcome).await.is_empty());
+        let paths: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
+        assert_eq!(paths, vec!["/start".to_string()]);
+    }
+
+    // redirect: "error" — a redirect is a network error → Err (guest rejects
+    // with a TypeError).
+    #[tokio::test]
+    async fn redirect_error_mode_is_network_error() {
+        let (base, _log) =
+            spawn_test_server(|_| SrvResp::redirect(302, "Found", "/dest")).await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base);
+        let m = redirect_meta(&format!("{base}/start"), "GET", "error", false, vec![]);
+        let err = fetch_with_approval(&store, &m, None).await.unwrap_err();
+        assert!(err.contains("redirect"), "got: {err}");
+    }
+
+    // follow (default) 302: POST→GET, body dropped, body-describing headers
+    // stripped; same-origin so Authorization is preserved.
+    #[tokio::test]
+    async fn follow_302_rewrites_post_to_get_and_drops_body() {
+        let (base, log) = spawn_test_server(|req| {
+            if req.path == "/start" {
+                SrvResp::redirect(302, "Found", "/dest")
+            } else {
+                SrvResp::ok("done")
+            }
+        })
+        .await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base);
+        let m = redirect_meta(
+            &format!("{base}/start"),
+            "POST",
+            "follow",
+            true,
+            vec![
+                ("content-type".into(), "text/plain".into()),
+                ("authorization".into(), "Bearer keep-me".into()),
+            ],
+        );
+        let mut outcome = fetch_with_approval(&store, &m, Some(b"payload".to_vec()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, 200);
+        assert!(outcome.redirected);
+        assert_eq!(drain(&mut outcome).await, b"done");
+
+        let reqs = log.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].body, b"payload");
+        // Rewritten hop: GET, no body, content-type stripped, auth preserved
+        // (same origin).
+        assert_eq!(reqs[1].method, "GET");
+        assert!(reqs[1].body.is_empty());
+        assert!(!header_present(&reqs[1].headers, "content-type"));
+        assert!(header_present(&reqs[1].headers, "authorization"));
+    }
+
+    // follow 303: every method except HEAD (here PUT) becomes GET, body dropped.
+    #[tokio::test]
+    async fn follow_303_rewrites_put_to_get_and_drops_body() {
+        let (base, log) = spawn_test_server(|req| {
+            if req.path == "/start" {
+                SrvResp::redirect(303, "See Other", "/dest")
+            } else {
+                SrvResp::ok("ok")
+            }
+        })
+        .await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base);
+        let m = redirect_meta(&format!("{base}/start"), "PUT", "follow", true, vec![]);
+        let outcome = fetch_with_approval(&store, &m, Some(b"data".to_vec()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, 200);
+        let reqs = log.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].method, "PUT");
+        assert_eq!(reqs[1].method, "GET");
+        assert!(reqs[1].body.is_empty());
+    }
+
+    // follow 307: method AND body preserved.
+    #[tokio::test]
+    async fn follow_307_preserves_method_and_body() {
+        let (base, log) = spawn_test_server(|req| {
+            if req.path == "/start" {
+                SrvResp::redirect(307, "Temporary Redirect", "/dest")
+            } else {
+                SrvResp::ok("ok")
+            }
+        })
+        .await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base);
+        let m = redirect_meta(&format!("{base}/start"), "POST", "follow", true, vec![]);
+        let outcome = fetch_with_approval(&store, &m, Some(b"keep-body".to_vec()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, 200);
+        let reqs = log.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].body, b"keep-body");
+    }
+
+    // A cross-origin redirect strips Authorization (fetch-spec security rule).
+    #[tokio::test]
+    async fn cross_origin_redirect_strips_authorization() {
+        let (base_b, log_b) = spawn_test_server(|_| SrvResp::ok("dest")).await;
+        let dest = format!("{base_b}/dest");
+        let (base_a, _log_a) = spawn_test_server(move |req| {
+            if req.path == "/start" {
+                SrvResp::redirect(302, "Found", &dest)
+            } else {
+                SrvResp::ok("a")
+            }
+        })
+        .await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base_a);
+        grant_origin(&store, &base_b);
+        let m = redirect_meta(
+            &format!("{base_a}/start"),
+            "GET",
+            "follow",
+            false,
+            vec![("authorization".into(), "Bearer secret".into())],
+        );
+        let outcome = fetch_with_approval(&store, &m, None).await.unwrap();
+        assert_eq!(outcome.status, 200);
+        assert!(outcome.redirected);
+        let reqs_b = log_b.lock().unwrap().clone();
+        assert_eq!(reqs_b.len(), 1);
+        assert!(
+            !header_present(&reqs_b[0].headers, "authorization"),
+            "Authorization must be stripped on a cross-origin redirect"
+        );
+    }
+
+    // follow still per-origin approval-checks EVERY hop: with only origin A
+    // granted, a redirect to origin B returns NeedsApproval for B and B is never
+    // actually requested.
+    #[tokio::test]
+    async fn follow_checks_approval_at_each_hop() {
+        let (base_b, log_b) = spawn_test_server(|_| SrvResp::ok("dest")).await;
+        let dest = format!("{base_b}/dest");
+        let (base_a, _log_a) =
+            spawn_test_server(move |_| SrvResp::redirect(302, "Found", &dest)).await;
+        let store = ApprovalStore::new();
+        grant_origin(&store, &base_a); // only A
+        let m = redirect_meta(&format!("{base_a}/start"), "GET", "follow", false, vec![]);
+        let err = fetch_with_approval(&store, &m, None).await.unwrap_err();
+        assert!(err.starts_with("NeedsApproval:"), "got: {err}");
+        assert!(err.contains(&base_b), "expected approval for origin B, got: {err}");
+        assert!(
+            log_b.lock().unwrap().is_empty(),
+            "origin B must not be requested before approval"
+        );
     }
 }

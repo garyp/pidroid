@@ -24,6 +24,9 @@ interface RequestInitLike {
   method?: unknown;
   headers?: unknown;
   body?: unknown;
+  redirect?: unknown;
+  mode?: unknown;
+  credentials?: unknown;
 }
 interface ResponseInitLike {
   status?: number;
@@ -164,6 +167,13 @@ export class Request implements BodyOwner {
   declare url: string;
   declare method: string;
   declare headers: Headers;
+  // WHATWG RequestRedirect/RequestMode/RequestCredentials, readonly IDL
+  // attributes. `redirect` is threaded to the host (see guest/entry.ts fetch());
+  // `mode`/`credentials` are surfaced for spec fidelity but are no-ops on the
+  // native transport (see net_fetch.rs).
+  declare redirect: string;
+  declare mode: string;
+  declare credentials: string;
   _bodyInit: unknown;
   declare body: GuestReadableStream | null;
   declare bodyUsed: boolean;
@@ -187,6 +197,16 @@ export class Request implements BodyOwner {
     Object.defineProperty(this, "url", { value: url, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "method", { value: method, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "headers", { value: headers, enumerable: true, configurable: true, writable: false });
+    // Readonly IDL attributes, defaulting per the WHATWG Request constructor
+    // (follow / cors / same-origin) or inherited from a Request input.
+    const pick = (v: unknown, inherited: string | undefined, dflt: string): string =>
+      typeof v === "string" && v.length > 0 ? v : inherited ?? dflt;
+    const redirect = pick(init.redirect, fromReq ? input.redirect : undefined, "follow");
+    const mode = pick(init.mode, fromReq ? input.mode : undefined, "cors");
+    const credentials = pick(init.credentials, fromReq ? input.credentials : undefined, "same-origin");
+    Object.defineProperty(this, "redirect", { value: redirect, enumerable: true, configurable: true, writable: false });
+    Object.defineProperty(this, "mode", { value: mode, enumerable: true, configurable: true, writable: false });
+    Object.defineProperty(this, "credentials", { value: credentials, enumerable: true, configurable: true, writable: false });
     this._bodyInit = init.body !== undefined ? init.body : fromReq ? input._bodyInit : undefined;
     // Implicit Content-Type from the body (FormData/Blob/string), only if the
     // caller didn't already set one — see extractContentType.
@@ -197,7 +217,14 @@ export class Request implements BodyOwner {
     installBody(this, toBodyStream(this._bodyInit));
   }
   clone(): Request {
-    return new Request(this.url, { method: this.method, headers: this.headers, body: this._bodyInit });
+    return new Request(this.url, {
+      method: this.method,
+      headers: this.headers,
+      body: this._bodyInit,
+      redirect: this.redirect,
+      mode: this.mode,
+      credentials: this.credentials,
+    });
   }
 }
 
