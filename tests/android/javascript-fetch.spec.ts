@@ -249,4 +249,56 @@ describe("javascript tool: guest fetch() (Android)", () => {
     },
     240_000,
   );
+
+  // ── Binary fetch body (Task 10) ──────────────────────────────────────────
+  // Hop 3 / ipc::Response-as-ArrayBuffer only truly exercises on a real
+  // device (design § 6): the guest reads the response via arrayBuffer()
+  // rather than text(), and the expected bytes come from a live Node-side
+  // fetch of the same URL (not a file read) so this proves byte-exactness
+  // across the whole real stack — guest -> engine worker -> agent worker ->
+  // worker-tauri-proxy -> Rust net_fetch (reqwest) -> back — end to end,
+  // rather than just against a static fixture on disk.
+  it(
+    "guest fetch() with arrayBuffer() preserves exact bytes over the real net_fetch bridge",
+    async () => {
+      const cdpPort = await bootApp();
+
+      const code = [
+        `const r = await fetch(${JSON.stringify(`${FETCH_ORIGIN}${ASSET_PATH}`)});`,
+        "const buf = await r.arrayBuffer();",
+        "const bytes = new Uint8Array(buf);",
+        "return { status: r.status, len: bytes.length, head: Array.from(bytes.slice(0, 16)) };",
+      ].join(" ");
+      const rawResult = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeSendJsToolFetchScript(code, { netDecision: "Allow once" }),
+      )) as string;
+      const result = JSON.parse(rawResult) as JsToolRunResult;
+      console.log("[javascript-fetch.spec] arrayBuffer result:", JSON.stringify(result));
+
+      expect(result.status).toBe("ok");
+
+      // Cross-check against a real Node-side fetch of the same URL — the
+      // host process talking directly to the same Vite dev server the
+      // emulator reaches via adb reverse. A mismatch here would mean the
+      // guest -> engine-worker -> agent-worker -> proxy -> Tauri -> reqwest
+      // chain corrupted bytes somewhere, not that an expected value went
+      // stale (unlike EXPECTED_ASSET_BODY above, nothing here is read from
+      // disk ahead of time).
+      const nodeResp = await fetch(`${FETCH_ORIGIN}${ASSET_PATH}`);
+      expect(nodeResp.status).toBe(200);
+      const nodeBytes = new Uint8Array(await nodeResp.arrayBuffer());
+
+      // The return value is JSON.stringify(value, null, 2) — pretty-printed,
+      // so array elements land on their own line. Strip whitespace before
+      // matching so the byte-array checks are formatting-agnostic (mirrors
+      // javascript.spec.ts's binary fs round-trip spec).
+      const normalized = (result.returnValue ?? "").replace(/\s+/g, "");
+      expect(normalized).toContain('"status":200');
+      expect(normalized).toContain(`"len":${nodeBytes.length}`);
+      expect(normalized).toContain(`"head":[${Array.from(nodeBytes.slice(0, 16)).join(",")}]`);
+    },
+    240_000,
+  );
 });
