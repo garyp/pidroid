@@ -25,6 +25,8 @@ function isCredential(v: unknown): v is Credential {
 export class StrongholdCredentialStore implements CredentialStore {
   private map: Map<string, Credential>;
   private persistChain: Promise<void> = Promise.resolve();
+  /** Per-providerId promise chains serializing modify()/delete() read-modify-write, mirroring pi-ai's InMemoryCredentialStore. */
+  private chains: Map<string, Promise<unknown>> = new Map();
 
   constructor(
     initial: Record<string, Credential>,
@@ -41,23 +43,43 @@ export class StrongholdCredentialStore implements CredentialStore {
     return [...this.map.entries()].map(([providerId, c]) => ({ providerId, type: c.type }));
   }
 
+  /** Serialize a task against the current chain for providerId. */
+  private enqueue<T>(providerId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.chains.get(providerId) ?? Promise.resolve();
+    const next = (async () => {
+      await previous.catch(() => {});
+      return task();
+    })();
+    this.chains.set(
+      providerId,
+      next.catch(() => {}),
+    );
+    return next;
+  }
+
   async modify(
     providerId: string,
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
   ): Promise<Credential | undefined> {
-    const next = await fn(this.map.get(providerId));
-    if (next === undefined) {
-      this.map.delete(providerId);
-    } else {
-      this.map.set(providerId, next);
-    }
-    await this.persist();
-    return next;
+    return this.enqueue(providerId, async () => {
+      const current = this.map.get(providerId);
+      const next = await fn(current);
+      // undefined means "leave the entry unchanged" (e.g. the OAuth-refresh
+      // double-checked-lock path). Only mutate + persist when fn returns a
+      // defined credential; deletion is the job of delete().
+      if (next !== undefined) {
+        this.map.set(providerId, next);
+        await this.persist();
+      }
+      return next ?? current;
+    });
   }
 
   async delete(providerId: string): Promise<void> {
-    this.map.delete(providerId);
-    await this.persist();
+    await this.enqueue(providerId, async () => {
+      this.map.delete(providerId);
+      await this.persist();
+    });
   }
 
   private persist(): Promise<void> {
@@ -98,8 +120,9 @@ export async function createStrongholdCredentialStore(options?: {
   const existing = await getCredential(STRONGHOLD_KEY);
   let parsed: Record<string, unknown> = {};
   if (existing != null) {
+    let candidate: unknown;
     try {
-      parsed = JSON.parse(existing) as Record<string, unknown>;
+      candidate = JSON.parse(existing);
     } catch (err) {
       throw new Error(
         `Stronghold contains malformed credential JSON at "${STRONGHOLD_KEY}". ` +
@@ -107,6 +130,13 @@ export async function createStrongholdCredentialStore(options?: {
         { cause: err as Error },
       );
     }
+    if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) {
+      throw new Error(
+        `Stronghold contains malformed credential JSON at "${STRONGHOLD_KEY}". ` +
+          `Use clearStrongholdAuthStorage() to reset.`,
+      );
+    }
+    parsed = candidate as Record<string, unknown>;
   }
   const valid: Record<string, Credential> = {};
   for (const [provider, cred] of Object.entries(parsed)) {

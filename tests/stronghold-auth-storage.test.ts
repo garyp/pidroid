@@ -13,6 +13,7 @@ vi.mock("../src/lib/auth", () => ({
 }));
 
 import { createStrongholdCredentialStore, clearStrongholdAuthStorage } from "../src/agent/stronghold-auth-storage";
+import type { Credential } from "@earendil-works/pi-ai";
 
 const KEY = "auth-storage/json-blob";
 
@@ -81,4 +82,54 @@ it("clearStrongholdAuthStorage removes the persisted blob", async () => {
   expect(slots.has(KEY)).toBe(true);
   await clearStrongholdAuthStorage();
   expect(slots.has(KEY)).toBe(false);
+});
+
+it("modify() returning undefined leaves the entry unchanged (no-op, not a delete)", async () => {
+  const store = await createStrongholdCredentialStore();
+  await store.modify("anthropic", async () => ({ type: "api_key", key: "sk-test" }));
+
+  const result = await store.modify("anthropic", async () => undefined);
+
+  // Contract: undefined means "leave unchanged" — modify() resolves the
+  // current (unchanged) credential, not undefined.
+  expect(result).toEqual({ type: "api_key", key: "sk-test" });
+  expect(await store.read("anthropic")).toEqual({ type: "api_key", key: "sk-test" });
+  // The persisted blob must not have been corrupted (no delete persisted).
+  expect(JSON.parse(slots.get(KEY)!)).toEqual({ anthropic: { type: "api_key", key: "sk-test" } });
+});
+
+it("serializes concurrent modify() calls per provider (mutual exclusion)", async () => {
+  const store = await createStrongholdCredentialStore();
+  await store.modify("anthropic", async () => ({ type: "api_key", key: "v0" }));
+
+  const observedCurrent: (Credential | undefined)[] = [];
+
+  // Both calls start "concurrently" (before either awaits) to force overlap;
+  // each callback yields a microtask before resolving so a naive
+  // read-modify-write (no locking) would let both read the same stale value.
+  const p1 = store.modify("anthropic", async (current) => {
+    observedCurrent.push(current);
+    await Promise.resolve();
+    return { type: "api_key", key: "v1" };
+  });
+  const p2 = store.modify("anthropic", async (current) => {
+    observedCurrent.push(current);
+    await Promise.resolve();
+    return { type: "api_key", key: "v2" };
+  });
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+
+  // Second call must observe the first call's written value, proving the
+  // read-modify-write pair was serialized rather than interleaved.
+  expect(observedCurrent[0]).toEqual({ type: "api_key", key: "v0" });
+  expect(observedCurrent[1]).toEqual({ type: "api_key", key: "v1" });
+  expect(r1).toEqual({ type: "api_key", key: "v1" });
+  expect(r2).toEqual({ type: "api_key", key: "v2" });
+  expect(await store.read("anthropic")).toEqual({ type: "api_key", key: "v2" });
+});
+
+it("throws the friendly malformed error on a non-object JSON blob (e.g. `null`)", async () => {
+  slots.set(KEY, "null");
+  await expect(createStrongholdCredentialStore()).rejects.toThrow(/malformed/i);
 });
