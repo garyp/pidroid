@@ -32,7 +32,11 @@ export function createNetHostApi(opts: CreateNetHostApiOptions): Pick<JsHostApi,
         const envelope = encodeBinaryEnvelope(req, body ?? new Uint8Array(0));
         const raw = await opts.invoke("net_fetch", envelope);
         const { meta, payload } = decodeBinaryEnvelope(invokeResultToBytes(raw));
-        return { meta: meta as JsFetchResponseMeta, body: payload };
+        // payload is a subarray view backed by the whole decoded envelope
+        // (meta bytes included); slice() copies just the body so the
+        // structured clone across to the engine worker doesn't drag the
+        // entire backing buffer along with it.
+        return { meta: meta as JsFetchResponseMeta, body: payload.slice() };
       }, opts.requestUI),
   };
 }
