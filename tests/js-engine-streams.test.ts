@@ -95,6 +95,48 @@ describe("GuestReadableStream", () => {
     const reader = s.getReader();
     expect((await reader.read()).done).toBe(true);
   });
+
+  it("cancel() after a natural EOF-close does not invoke source.cancel", async () => {
+    let cancelCalls = 0;
+    const s = new GuestReadableStream({
+      pull(c: StreamController) {
+        c.close();
+      },
+      cancel() {
+        cancelCalls++;
+      },
+    });
+    const reader = s.getReader();
+    expect((await reader.read()).done).toBe(true); // natural EOF
+    reader.releaseLock();
+    await s.cancel("too late"); // must be a no-op, not a redundant source.cancel()
+    expect(cancelCalls).toBe(0);
+  });
+
+  it("a second cancel() call does not invoke source.cancel twice", async () => {
+    let cancelCalls = 0;
+    const s = new GuestReadableStream({
+      pull(c: StreamController) {
+        c.enqueue(new Uint8Array([1]));
+      },
+      cancel() {
+        cancelCalls++;
+      },
+    });
+    await s.cancel("first");
+    await s.cancel("second");
+    expect(cancelCalls).toBe(1);
+  });
+
+  it("errors the stream (does not hang) when a source's pull() makes no progress", async () => {
+    const s = new GuestReadableStream({
+      pull() {
+        // Contract violation: resolves without enqueue/close/error.
+      },
+    });
+    const reader = s.getReader();
+    await expect(reader.read()).rejects.toThrow(/pull\(\)/);
+  });
 });
 
 // fetchStream() (the network-backed source) is exercised end-to-end through the
@@ -122,6 +164,21 @@ describe("Response stream-backed Body", () => {
     const res = new Response("data");
     await res.text();
     expect(() => res.body!.getReader()).toThrow(TypeError);
+  });
+
+  it("bodyUsed reflects only disturbed, not merely locked (native semantics)", async () => {
+    // Native fetch: `new Response("x").body.getReader()` with no read leaves
+    // `.bodyUsed` false — locking a reader alone doesn't disturb the body.
+    // Regression for bodyUsed previously reporting `locked || disturbed`.
+    const res = new Response("hello");
+    const reader = res.body!.getReader();
+    expect(res.bodyUsed).toBe(false);
+    // The stricter throw-guard (locked || disturbed) still applies: a second
+    // consumer is refused even though nothing has been read yet.
+    await expect(res.text()).rejects.toThrow(/body already used/);
+    // Actually reading flips bodyUsed to true.
+    await reader.read();
+    expect(res.bodyUsed).toBe(true);
   });
 
   it("a null body exposes .body === null and stays repeatable", async () => {

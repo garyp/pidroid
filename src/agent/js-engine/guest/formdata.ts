@@ -17,6 +17,53 @@ interface FormDataEntry {
   filename?: string;
 }
 
+// entries()/keys()/values() iterator shape, mirroring guest/headers.ts's
+// %IteratorPrototype%-derived approach exactly (see that file's header
+// comment for the WPT rationale: a plain generator's returned object has an
+// extra GeneratorPrototype hop in its prototype chain that a native
+// iterable<> IDL binding does not have — headers-basic.any.js's
+// checkIteratorProperties asserts against precisely that extra hop). No
+// vendored FormData WPT file exercises this in this repo yet, but there's no
+// reason for FormData's iterators to have a different shape than Headers'.
+type FormDataIterKind = "key" | "value" | "entry";
+
+interface FormDataIteratorState {
+  _form: FormData;
+  _kind: FormDataIterKind;
+  _index: number;
+}
+
+const FORMDATA_ITERATOR_PROTOTYPE = Object.create(
+  Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+);
+Object.defineProperty(FORMDATA_ITERATOR_PROTOTYPE, "next", {
+  value: function next(this: FormDataIteratorState): IteratorResult<string | FormDataValue | [string, FormDataValue]> {
+    // Reads `_form._entries` fresh on every call (not a snapshot captured at
+    // iterator-creation time) — same "observe current state" intent as
+    // headers.ts's `_sortedEntries()` recompute.
+    const entries = this._form._entries;
+    if (this._index >= entries.length) return { value: undefined, done: true };
+    const e = entries[this._index++];
+    const value: string | FormDataValue | [string, FormDataValue] =
+      this._kind === "key" ? e.name : this._kind === "value" ? e.value : [e.name, e.value];
+    return { value, done: false };
+  },
+  writable: true,
+  enumerable: true,
+  configurable: true,
+});
+
+function makeFormDataIterator(
+  form: FormData,
+  kind: FormDataIterKind,
+): IterableIterator<string | FormDataValue | [string, FormDataValue]> {
+  const it = Object.create(FORMDATA_ITERATOR_PROTOTYPE) as FormDataIteratorState;
+  it._form = form;
+  it._kind = kind;
+  it._index = 0;
+  return it as unknown as IterableIterator<string | FormDataValue | [string, FormDataValue]>;
+}
+
 function toEntry(name: unknown, value: unknown, filename?: unknown): FormDataEntry {
   const n = String(name);
   if (value instanceof Blob) {
@@ -96,14 +143,14 @@ export class FormData {
     for (const e of this._entries) cb.call(thisArg, e.value, e.name, this);
   }
 
-  *entries(): IterableIterator<[string, FormDataValue]> {
-    for (const e of this._entries) yield [e.name, e.value];
+  entries(): IterableIterator<[string, FormDataValue]> {
+    return makeFormDataIterator(this, "entry") as unknown as IterableIterator<[string, FormDataValue]>;
   }
-  *keys(): IterableIterator<string> {
-    for (const e of this._entries) yield e.name;
+  keys(): IterableIterator<string> {
+    return makeFormDataIterator(this, "key") as unknown as IterableIterator<string>;
   }
-  *values(): IterableIterator<FormDataValue> {
-    for (const e of this._entries) yield e.value;
+  values(): IterableIterator<FormDataValue> {
+    return makeFormDataIterator(this, "value") as unknown as IterableIterator<FormDataValue>;
   }
   [Symbol.iterator](): IterableIterator<[string, FormDataValue]> {
     return this.entries();

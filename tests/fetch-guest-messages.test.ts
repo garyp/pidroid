@@ -86,6 +86,34 @@ describe("fetch-guest Request", () => {
     expect(c.headers.get("x-a")).toBe("1");
     expect(await c.text()).toBe("hi");
   });
+
+  it("signal defaults to null, exposes the AbortSignal passed via init, and is readonly", () => {
+    expect(new Request("https://x.test/").signal).toBeNull();
+
+    const controller = new AbortController();
+    const r = new Request("https://x.test/", { signal: controller.signal });
+    expect(r.signal).toBe(controller.signal);
+    expect(Object.getOwnPropertyDescriptor(r, "signal")?.writable).toBe(false);
+
+    // Readonly IDL attribute: assignment must silently no-op (module scope is
+    // strict, so this module's own `r.signal = x` would throw — matching the
+    // url/method/headers descriptor check above, not an assignment probe).
+  });
+
+  it("clone() propagates signal", () => {
+    const controller = new AbortController();
+    const r = new Request("https://x.test/", { signal: controller.signal });
+    expect(r.clone().signal).toBe(controller.signal);
+  });
+
+  it("a Request built from another Request inherits its signal unless overridden", () => {
+    const controller = new AbortController();
+    const base = new Request("https://x.test/", { signal: controller.signal });
+    expect(new Request(base).signal).toBe(controller.signal);
+
+    const other = new AbortController();
+    expect(new Request(base, { signal: other.signal }).signal).toBe(other.signal);
+  });
 });
 
 describe("fetch-guest bodyInitToBytes", () => {

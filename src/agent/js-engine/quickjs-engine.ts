@@ -238,7 +238,8 @@ async function invokeHostMethod(
     }
     case "fetchAbort":
       await host.fetchAbort(args[0] as number);
-      return { meta: {} };
+      // No payload, same as mkdir/writeFile above — {} (not { meta: {} }).
+      return {};
     default: {
       const exhaustive: never = method;
       throw new Error(`unknown host method: ${String(exhaustive)}`);

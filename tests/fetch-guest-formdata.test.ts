@@ -74,6 +74,26 @@ describe("fetch-guest FormData core API", () => {
     fd.append("file", blob, "hi.txt");
     expect(fd.get("file")).toBe(blob);
   });
+
+  // entries()/keys()/values() iterator prototype shape, mirroring
+  // guest/headers.ts's %IteratorPrototype%-derived approach (see that file's
+  // header comment / the WPT headers-basic.any.js checkIteratorProperties
+  // check it was built to satisfy). A plain generator's returned object has
+  // an extra GeneratorPrototype hop that a native iterable<> IDL binding
+  // does not have.
+  it("entries()/keys()/values() iterators are one hop from %IteratorPrototype%, matching headers.ts's shape", () => {
+    const fd = new FormData();
+    fd.append("a", "1");
+    const iteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+    for (const it of [fd.entries(), fd.keys(), fd.values(), fd[Symbol.iterator]()]) {
+      const proto = Object.getPrototypeOf(it);
+      expect(Object.getPrototypeOf(proto)).toBe(iteratorPrototype);
+      const desc = Object.getOwnPropertyDescriptor(proto, "next");
+      expect(desc?.configurable).toBe(true);
+      expect(desc?.enumerable).toBe(true);
+      expect(desc?.writable).toBe(true);
+    }
+  });
 });
 
 describe("fetch-guest FormData multipart serialization", () => {

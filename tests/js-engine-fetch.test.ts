@@ -554,4 +554,34 @@ describe("guest fetch AbortSignal", () => {
     expect(r.error).toBeUndefined();
     expect(JSON.parse(r.returnValue!)).toEqual({ fireCount: 1, lastReason: "first", aborted: true });
   });
+
+  it("a rejected fetchRead removes the abort listener; a later abort() does not call fetchAbort again", async () => {
+    // Regression for the review-roll-up "abort listener leaks on the stream-
+    // error path" finding: fetchStream's dropAndError listener was removed on
+    // EOF/cancel but not on a mid-stream read error, so a reused AbortSignal
+    // across a fetch that errors out would accumulate a listener and issue a
+    // stray fetchAbort on a later, unrelated abort() call.
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost(() => textOpen("start"), spy);
+    host.fetchRead = async () => {
+      throw new Error("connection reset");
+    };
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      const res = await fetch("https://x.test/", { signal: controller.signal });
+      let errMsg = null;
+      try { await res.text(); } catch (e) { errMsg = e.message; }
+      // The listener registered by fetchStream's start() must already be gone
+      // by now (removed when the read rejected) — this abort() must NOT issue
+      // a second, stray fetchAbort for the already-dead stream.
+      controller.abort();
+      return errMsg;
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toContain("connection reset");
+    expect(spy.aborts.length).toBe(0);
+  });
 });

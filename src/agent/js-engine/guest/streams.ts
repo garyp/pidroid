@@ -11,7 +11,7 @@
 // against concurrent pulls), and the source enqueues at most one chunk (or
 // closes/errors) per pull.
 import type { AbortSignal } from "./abort";
-import { hostCall } from "./host-call";
+import { hostCall, type HostCallResult } from "./host-call";
 
 /** Coalesce size handed to net_fetch_read; matches the Rust STREAM_READ_COALESCE_BYTES default. */
 const MAX_READ_BYTES = 256 * 1024;
@@ -86,6 +86,12 @@ export class GuestReadableStream {
   declare private _pulling: boolean;
   declare private _pending: PendingRead[];
   declare private _controller: StreamController;
+  /**
+   * Bumped by the controller's enqueue/close/error — used by _maybePull to
+   * detect a source's pull() that returned without making any progress (see
+   * that method).
+   */
+  declare private _activitySeq: number;
   declare _closedPromise: Promise<void>;
   declare private _closedResolve: () => void;
   declare private _closedReject: (reason?: unknown) => void;
@@ -100,6 +106,7 @@ export class GuestReadableStream {
     this._disturbedFlag = false;
     this._pulling = false;
     this._pending = [];
+    this._activitySeq = 0;
     this._closedResolve = () => {};
     this._closedReject = () => {};
     this._closedPromise = new Promise<void>((resolve, reject) => {
@@ -113,17 +120,20 @@ export class GuestReadableStream {
     this._controller = {
       enqueue: (chunk: Uint8Array): void => {
         if (this._closed || this._errored) return;
+        this._activitySeq++;
         this._queue.push(chunk);
         this._flushPending();
       },
       close: (): void => {
         if (this._closed || this._errored) return;
+        this._activitySeq++;
         this._closed = true;
         this._closedResolve();
         this._flushPending();
       },
       error: (reason?: unknown): void => {
         if (this._closed || this._errored) return;
+        this._activitySeq++;
         this._errored = true;
         this._storedError = reason;
         this._closedReject(reason);
@@ -212,12 +222,17 @@ export class GuestReadableStream {
   _cancel(reason?: unknown): Promise<void> {
     this._disturbedFlag = true;
     if (this._errored) return Promise.reject(this._storedError);
+    // Already closed (a normal EOF-close, or a second cancel()) — the
+    // underlying source has already run its own teardown (e.g. fetchStream's
+    // pull() calls controller.close() at EOF, removing its abort listener).
+    // Calling _source.cancel() again here would be a redundant (if
+    // idempotent host-side) extra hostCall("fetchAbort"). Short-circuit
+    // before invoking it a second time.
+    if (this._closed) return Promise.resolve();
     this._queue = [];
-    if (!this._closed) {
-      this._closed = true;
-      this._closedResolve();
-      this._flushPending();
-    }
+    this._closed = true;
+    this._closedResolve();
+    this._flushPending();
     const result: void | Promise<void> = this._source.cancel ? this._source.cancel(reason) : undefined;
     return Promise.resolve(result).then(() => undefined);
   }
@@ -240,6 +255,7 @@ export class GuestReadableStream {
     if (this._pulling || this._closed || this._errored) return;
     if (this._pending.length === 0) return; // pull strictly on demand
     this._pulling = true;
+    const seqBeforePull = this._activitySeq;
     Promise.resolve()
       .then(() => this._source.pull(this._controller))
       .then(() => {
@@ -248,6 +264,18 @@ export class GuestReadableStream {
         // The source makes progress every pull (enqueue | close | error), so a
         // still-pending read with an empty queue means more chunks are needed.
         if (this._pending.length > 0 && !this._closed && !this._errored && this._queue.length === 0) {
+          // Guard against a source whose pull() resolved without calling
+          // enqueue/close/error at all (a contract violation — see the file
+          // header's "the source enqueues at most one chunk (or
+          // closes/errors) per pull"). Recursing in that case would
+          // microtask-busy-spin forever waiting for progress that will never
+          // come. Fail fast with a stream error instead.
+          if (this._activitySeq === seqBeforePull) {
+            this._controller.error(
+              new Error("ReadableStream source's pull() resolved without enqueueing, closing, or erroring"),
+            );
+            return;
+          }
           this._maybePull();
         }
       })
@@ -316,7 +344,19 @@ export function fetchStream(streamId: number, signal?: AbortSignal): GuestReadab
       // end paths below so a shared signal doesn't leak listeners across fetches.
     },
     async pull(controller: StreamController): Promise<void> {
-      const { meta, body } = await hostCall("fetchRead", [streamId, MAX_READ_BYTES]);
+      let result: HostCallResult;
+      try {
+        result = await hostCall("fetchRead", [streamId, MAX_READ_BYTES]);
+      } catch (e) {
+        // Terminal stream error (a rejected fetchRead): the stream is about
+        // to error out via _maybePull's .catch(), so it can never be aborted
+        // or cleanly EOF'd again — remove the listener here too, same as the
+        // EOF/cancel paths, so a shared/reused AbortSignal doesn't accumulate
+        // a listener for a fetch that's already dead.
+        removeAbortListener();
+        throw e;
+      }
+      const { meta, body } = result;
       if ((meta as { done: boolean }).done) {
         removeAbortListener();
         controller.close();

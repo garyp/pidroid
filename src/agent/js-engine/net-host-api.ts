@@ -120,7 +120,14 @@ export function createNetHostApi(opts: CreateNetHostApiOptions): NetHostApi {
             chunks.push(chunk);
             total += chunk.length;
           }
-          if (total >= WEB_FETCH_BUFFER_CAP_BYTES) {
+          // Only truncate once the cap is EXCEEDED, not merely reached: a body
+          // of EXACTLY the cap that then EOFs must report truncated:false and
+          // must not abort an already-finished stream. `remaining` clamps to 0
+          // once total===cap, so the next read (maxBytes=0, clamped to 1
+          // server-side) either confirms EOF here (done:true, empty chunk —
+          // clean break below, no truncation) or delivers one more byte,
+          // pushing total past the cap on the next iteration.
+          if (total > WEB_FETCH_BUFFER_CAP_BYTES) {
             truncated = true;
             await rawAbort(open.streamId);
             break;

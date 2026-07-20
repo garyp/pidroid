@@ -4,6 +4,7 @@
 // buffered accessors (arrayBuffer/text/json) drain it to completion. Unit-tested
 // in Node (tests/fetch-guest-messages.test.ts, tests/js-engine-streams.test.ts)
 // and bundled for QuickJS via ?guest.
+import type { AbortSignal } from "./abort";
 import { Blob } from "./blob";
 import { utf8Decode, utf8Encode } from "./codecs";
 import {
@@ -34,6 +35,7 @@ interface RequestInitLike {
   redirect?: unknown;
   mode?: unknown;
   credentials?: unknown;
+  signal?: unknown;
 }
 interface ResponseInitLike {
   status?: number;
@@ -130,6 +132,13 @@ async function drainStream(stream: GuestReadableStream, cap: number): Promise<Ui
 // single-use stream — bodyUsed flips to true on first read and a second read
 // throws. (WPT response-consume-empty.any.js exercises exactly this.)
 function installBody(obj: BodyOwner, stream: GuestReadableStream | null): void {
+  // `consume()`'s throw-guard is intentionally broader than the `bodyUsed`
+  // PROPERTY below: it fires on `locked || disturbed` (a body that's merely
+  // been handed to a reader via `.body.getReader()`, never actually read,
+  // must still refuse a second consumer — the one-consumer guarantee) — but
+  // native `bodyUsed` only reflects `disturbed` (an unread-but-locked stream
+  // reports bodyUsed:false: `new Response("x").body.getReader()` with no read
+  // leaves `.bodyUsed` false). Decoupled on purpose; do not re-merge them.
   const consume = async (): Promise<Uint8Array> => {
     if (stream === null) return new Uint8Array(0);
     if (stream.locked || stream.disturbed) throw new TypeError("body already used");
@@ -147,7 +156,7 @@ function installBody(obj: BodyOwner, stream: GuestReadableStream | null): void {
   });
   Object.defineProperty(obj, "bodyUsed", {
     get() {
-      return stream !== null && (stream.locked || stream.disturbed);
+      return stream !== null && stream.disturbed;
     },
     enumerable: false,
     configurable: true,
@@ -202,6 +211,15 @@ export class Request implements BodyOwner {
   declare redirect: string;
   declare mode: string;
   declare credentials: string;
+  // WHATWG Request.signal: readonly IDL attribute exposing the AbortSignal
+  // passed via RequestInit (or null if none was given / inherited, or
+  // explicitly overridden to null on a `new Request(otherReq, {signal:
+  // null})`). NOT threaded into the network layer via this field — fetch()
+  // in guest/entry.ts still reads `init.signal` directly for its abort-race
+  // wiring, so this accessor exists purely so guest code that reads
+  // `request.signal` (rather than the original init object) observes the
+  // same value the native Request shape would expose.
+  declare signal: AbortSignal | null;
   _bodyInit: unknown;
   declare body: GuestReadableStream | null;
   declare bodyUsed: boolean;
@@ -236,6 +254,11 @@ export class Request implements BodyOwner {
     Object.defineProperty(this, "redirect", { value: redirect, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "mode", { value: mode, enumerable: true, configurable: true, writable: false });
     Object.defineProperty(this, "credentials", { value: credentials, enumerable: true, configurable: true, writable: false });
+    // signal isn't a string, so it doesn't go through `pick()` — an
+    // explicit `init.signal` (including an explicit `null`) always wins;
+    // otherwise inherit from a Request input; otherwise null.
+    const signal = (init.signal !== undefined ? init.signal : fromReq ? input.signal : null) as AbortSignal | null;
+    Object.defineProperty(this, "signal", { value: signal, enumerable: true, configurable: true, writable: false });
     this._bodyInit = init.body !== undefined ? init.body : fromReq ? input._bodyInit : undefined;
     // Implicit Content-Type from the body (FormData/Blob/string), only if the
     // caller didn't already set one — see extractContentType.
@@ -253,6 +276,7 @@ export class Request implements BodyOwner {
       redirect: this.redirect,
       mode: this.mode,
       credentials: this.credentials,
+      signal: this.signal,
     });
   }
 }

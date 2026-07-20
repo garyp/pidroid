@@ -410,6 +410,18 @@ where
                     // flight. Clamp to `cap` so a single oversized chunk can never
                     // deadlock (it is let through one-at-a-time). `.forget()` keeps
                     // the permits held until the consumer releases them.
+                    //
+                    // `as u32`: `tokio::sync::Semaphore::acquire_many` takes a u32
+                    // permit count, while the consumer's mirroring release
+                    // (`read_next`'s `released: usize`, added via `add_permits`,
+                    // which takes usize) accumulates in usize. Both sides clamp
+                    // via `min(chunk.len(), cap)` before the cast, so they stay
+                    // symmetric as long as `cap` (STREAM_READAHEAD_CAP_BYTES, 1 MB
+                    // in production) fits in a u32 — true today by five orders of
+                    // magnitude. A future `cap` raised anywhere near u32::MAX would
+                    // silently truncate the producer's acquire but not the
+                    // consumer's release, desyncing the byte-budget; keep `cap`
+                    // well under u32::MAX or widen this cast if that ever changes.
                     let want = std::cmp::min(chunk.len(), cap) as u32;
                     match producer_permits.acquire_many(want).await {
                         Ok(p) => p.forget(),

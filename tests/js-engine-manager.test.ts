@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { JsEngineManager, type JsEngineWorkerHandle } from "../src/agent/js-engine/manager";
 import type { JsHostApi } from "../src/agent/js-engine/types";
 
+// The default fetchOpen/fetchRead/fetchAbort below are never actually
+// exercised by any test using the base makeHost() — the "orphaned-stream
+// cleanup" tests further down override all three via makeStreamHost()
+// instead. Collapsed to a single not-implemented stub rather than three
+// separate always-unused fixtures with fabricated return payloads.
+function notImplHostStub(): never {
+  throw new Error("makeHost: fetchOpen/fetchRead/fetchAbort stub not implemented — use makeStreamHost()");
+}
+
 function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
   return {
     readFile: async () => new Uint8Array(),
@@ -11,12 +20,9 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     exists: async () => true,
     mkdir: async () => undefined,
     glob: async () => [],
-    fetchOpen: async () => ({
-      streamId: 1, status: 200, statusText: "OK", url: "unused",
-      redirected: false, responseType: "basic", headers: [],
-    }),
-    fetchRead: async () => ({ chunk: new Uint8Array(), done: true }),
-    fetchAbort: async () => undefined,
+    fetchOpen: async () => notImplHostStub(),
+    fetchRead: async () => notImplHostStub(),
+    fetchAbort: async () => notImplHostStub(),
     ...overrides,
   };
 }

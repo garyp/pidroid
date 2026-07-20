@@ -146,6 +146,27 @@ describe("createNetHostApi", () => {
       expect(cmds).not.toContain("net_fetch_abort");
     });
 
+    it("a body of EXACTLY the cap that then EOFs is NOT truncated and does not abort (off-by-one)", async () => {
+      // Single read returns exactly WEB_FETCH_BUFFER_CAP_BYTES bytes AND
+      // reports done:true in the same read — the exact boundary case the old
+      // `total >= cap` check mishandled (it fired before the `done` check
+      // ever ran, aborting a stream that had already reached EOF cleanly).
+      const exact = new Uint8Array(WEB_FETCH_BUFFER_CAP_BYTES).fill(0x41);
+      const invoke = vi.fn(async (cmd: string) => {
+        if (cmd === "net_fetch_open") return openEnvelope();
+        if (cmd === "net_fetch_read") return readEnvelope(exact, true);
+        throw new Error("unexpected command " + cmd);
+      });
+      const withApproval = async <T>(fn: () => Promise<T>) => fn();
+      const host = createNetHostApi({ invoke: invoke as never, requestUI: vi.fn() as never, withApproval });
+      const res = await host.fetchBuffered({ url: "https://x.test/", headers: [], hasBody: false });
+
+      expect(res.meta.truncated).toBe(false);
+      expect(res.body.length).toBe(WEB_FETCH_BUFFER_CAP_BYTES);
+      const cmds = invoke.mock.calls.map((c) => c[0]);
+      expect(cmds).not.toContain("net_fetch_abort");
+    });
+
     it("stops at the cap, aborts the stream, and reports truncated:true (body clamped to the cap)", async () => {
       // One oversized chunk exceeds the cap on the first read.
       const big = new Uint8Array(WEB_FETCH_BUFFER_CAP_BYTES + 100).fill(0x41);

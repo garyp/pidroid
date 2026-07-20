@@ -203,7 +203,8 @@ describe("QuickJsEngine", () => {
   // HOST_CALL_FN_NAME comment), the same mechanism guest/host-call.ts's
   // `hostCall()` wraps for fs.*/fetch. Confirms the meta/body bridge contract
   // for all three new methods: fetchOpen -> {meta} only, fetchRead ->
-  // {meta:{done}, body:chunk}, fetchAbort -> {meta:{}} only.
+  // {meta:{done}, body:chunk}, fetchAbort -> {} (no payload, same as
+  // mkdir/writeFile).
   it("host function round-trip: fetchOpen/fetchRead/fetchAbort via the raw host-call bridge", async () => {
     const engine = new QuickJsEngine();
     let reads = 0;

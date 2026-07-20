@@ -239,6 +239,18 @@ export class JsEngineManager {
         // finished (EOF) or aborted itself. The engine worker survives for
         // reuse here (idle teardown, not dropAgent), so this is the ONLY place
         // a graceful run's orphaned streams get cleaned up.
+        //
+        // NOTE: this does not guarantee EVERY orphaned stream is caught the
+        // instant this run ends. A fire-and-forget fetchOpen/fetchRead/
+        // fetchAbort issued right as the guest script returns can still be
+        // mid-flight past the engine's own bounded host-call drain grace
+        // period (the awaited-call ordering guarantee doesn't extend past
+        // that grace window) — trackStreamLifecycle only updates
+        // openStreamIds once that call actually resolves, which may be after
+        // this js_result was posted. Such a stream is simply not in the set
+        // yet at this terminus; it self-heals at the entry's NEXT terminus
+        // (idle teardown, or the next graceful/abnormal end), not left as a
+        // permanent leak.
         this.abortEntryStreams(entry);
         this.scheduleIdleTeardown(agentKey, entry);
         return;
