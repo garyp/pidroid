@@ -6,7 +6,12 @@
 // end-to-end; only the destination Rust calls are stubbed.
 //
 // What's mocked:
-//   plugin:stronghold|*    — in-memory store, keyed by client name + key
+//   plugin:stronghold|*    — sessionStorage-backed store, keyed by client
+//                            name + key (survives page.reload() within a
+//                            test's own browsing context, like real
+//                            on-device Stronghold survives a worker
+//                            restart; resets between tests since Playwright
+//                            gives each test a fresh context)
 //   fs_*                   — minimal in-memory file map; sessions go through
 //                            OPFS (browser-native), so fs_* is only used by
 //                            legacy auth migration and stays mostly empty
@@ -46,7 +51,29 @@ export const tauriMockInitScript = `
   // Stronghold values are byte arrays (Uint8Array roundtripped through JSON
   // arrays) — match the real plugin's wire shape so getCredential's
   // \`Uint8Array.from(v)\` decode works.
-  const strongholdStore = new Map(); // key: client||recordKey → number[]
+  //
+  // Backed by sessionStorage (not a bare in-memory Map) so a genuine
+  // page.reload() — the E2E stand-in for a worker restart, since Playwright
+  // has no foreground-service re-host seam — actually exercises credential
+  // persistence like the real on-device Stronghold file does, instead of
+  // silently re-seeding. sessionStorage is scoped to this tab's browsing
+  // context, and Playwright's \`page\` fixture gets a fresh context per test,
+  // so cross-test isolation is preserved: only reloads *within* one test see
+  // continuity.
+  const STRONGHOLD_SESSION_KEY = "__pidroidMockStrongholdStore";
+  function loadStrongholdStore() {
+    try {
+      const raw = sessionStorage.getItem(STRONGHOLD_SESSION_KEY);
+      if (raw) return new Map(JSON.parse(raw));
+    } catch {}
+    return new Map();
+  }
+  function persistStrongholdStore() {
+    try {
+      sessionStorage.setItem(STRONGHOLD_SESSION_KEY, JSON.stringify(Array.from(strongholdStore.entries())));
+    } catch {}
+  }
+  const strongholdStore = loadStrongholdStore(); // key: client||recordKey → number[]
   const fsFiles = new Map(); // path → string
 
   // ── net_fetch / platform-approval state ─────────────────────────────
@@ -136,14 +163,19 @@ export const tauriMockInitScript = `
   // Pre-seed an Anthropic API key so the agent worker boots into a
   // credentials-available state. The StrongholdAuthStorage adapter stores
   // its entire payload at key "credentials/auth-storage/json-blob".
-  const encoder = new TextEncoder();
-  const seedJson = JSON.stringify({
-    anthropic: { type: "api_key", key: "sk-test-e2e-anthropic-key" },
-  });
-  strongholdStore.set(
-    "pidroid-vault||credentials/auth-storage/json-blob",
-    Array.from(encoder.encode(seedJson)),
-  );
+  //
+  // Only seed if sessionStorage didn't already carry a store forward from an
+  // earlier reload in this same test (see loadStrongholdStore above) —
+  // otherwise a mid-test page.reload() would stomp a key the test just saved.
+  const SEED_KEY = "pidroid-vault||credentials/auth-storage/json-blob";
+  if (!strongholdStore.has(SEED_KEY)) {
+    const encoder = new TextEncoder();
+    const seedJson = JSON.stringify({
+      anthropic: { type: "api_key", key: "sk-test-e2e-anthropic-key" },
+    });
+    strongholdStore.set(SEED_KEY, Array.from(encoder.encode(seedJson)));
+    persistStrongholdStore();
+  }
 
   // Synthetic models.json text — pi-coding-agent only checks .pi entries.
   const MOCK_MODELS_JSON = JSON.stringify({
@@ -171,6 +203,7 @@ export const tauriMockInitScript = `
         const key = (args.client || "") + "||" + args.key;
         if (args.value == null) strongholdStore.delete(key);
         else strongholdStore.set(key, args.value);
+        persistStrongholdStore();
         return null;
       }
       case "plugin:stronghold|create_client":
@@ -183,6 +216,7 @@ export const tauriMockInitScript = `
       case "plugin:stronghold|remove_store_record": {
         const key = (args.client || "") + "||" + args.key;
         strongholdStore.delete(key);
+        persistStrongholdStore();
         return null;
       }
       case "plugin:stronghold|execute_procedure":
