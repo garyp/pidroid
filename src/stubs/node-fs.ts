@@ -287,6 +287,35 @@ export function closeSync(fd: number): void {
 }
 
 // ---------------------------------------------------------------------------
+// createReadStream — minimal shim, NOT a real Readable stream
+//
+// pi-coding-agent 0.80.10 rewrote SessionManager.buildSessionInfo() (used by
+// SessionManager.list()/listAll() to build the session picker) to parse
+// session JSONL files via `fs.createReadStream(path) + readline.createInterface()`
+// instead of 0.75.4's `fs/promises.readFile() + string.split("\n")`. There is
+// no OPFS-backed streaming primitive here, so this eagerly reads the whole
+// file through the existing readFileSync() path and hands the content to our
+// own readline.createInterface() shim (src/stubs/node-readline.ts), which
+// knows how to consume this exact marker shape. Session files are small
+// JSONL logs, so loading them fully into memory is an acceptable trade-off —
+// this is NOT a general Readable-stream implementation (no .pipe(), no
+// backpressure, no chunked reads, no 'data'/'end' events) and must not be
+// used for anything else.
+// ---------------------------------------------------------------------------
+
+export interface OpfsStaticReadStream {
+  readonly __opfsStaticContent: string;
+}
+
+export function createReadStream(
+  path: string,
+  options?: { encoding?: string },
+): OpfsStaticReadStream {
+  const content = readFileSync(path, { encoding: options?.encoding ?? "utf8" }) as string;
+  return { __opfsStaticContent: content };
+}
+
+// ---------------------------------------------------------------------------
 // Methods NOT backed by OPFS — keep throwing.  Same set as the legacy stub.
 // ---------------------------------------------------------------------------
 
@@ -302,7 +331,6 @@ export const readlinkSync = notAvailable("readlinkSync");
 export const copyFileSync = notAvailable("copyFileSync");
 export const accessSync = notAvailable("accessSync");
 export const createWriteStream = notAvailable("createWriteStream");
-export const createReadStream = notAvailable("createReadStream");
 export const readFile = notAvailable("readFile");
 export const writeFile = notAvailable("writeFile");
 export const mkdir = notAvailable("mkdir");

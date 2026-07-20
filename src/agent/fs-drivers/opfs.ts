@@ -79,7 +79,7 @@ type ReadFileOptions =
 // see the same fd table.  fds are integers >= 100.
 // ---------------------------------------------------------------------------
 
-type FdEntry = { parts: string[]; pos: number };
+type FdEntry = { parts: string[]; pos: number; openedForWrite: boolean };
 const _FD_TABLE_KEY = "__pidroid_opfs_fd_table__";
 const _FD_COUNTER_KEY = "__pidroid_opfs_fd_counter__";
 type GlobalWithFd = typeof globalThis & {
@@ -247,20 +247,38 @@ export class OpfsDriver implements JsFsDriverSync {
    * the file immediately, mirroring Node's O_TRUNC semantics — pi-coding-agent's
    * SessionManager._rewriteFile()/_persist() open with "w"/"wx" and then loop
    * `writeFileSync(fd, line)` to atomically rewrite the whole file, relying on
-   * the initial open to have cleared any prior (longer) content. Truncation is
-   * best-effort: if the handle isn't primed yet, the subsequent writeSync call
-   * throws the same "not primed" error readSync does — callers are expected to
-   * primeSyncHandle() before using this fd, same contract as reads.
+   * the initial open to have cleared any prior (longer) content.
+   *
+   * If the handle isn't primed yet (e.g. createBranchedSession() writing a
+   * brand-new fork target file synchronously, before pi-rpc-server.ts gets a
+   * chance to prime it — see the "clone"/"fork" cases), truncation is
+   * represented as an empty deferred "write" op instead of touching real
+   * storage. writeSync() below appends each subsequent chunk to that same
+   * deferred entry, and drainWriteBuffer() (opfs-state.ts) replays the whole
+   * sequence once the handle is primed. This mirrors the fallback
+   * writeFileSyncRaw()/appendFileSync() already have for the path-based sync
+   * write API — the fd-based pair just never had it.
    */
   openSync(rel: string, flags: string | number, _mode?: number): number {
     const parts = this.pathParts(rel);
     const fd = fdCounter.next++;
-    fdTable.set(fd, { parts, pos: 0 });
-    if (typeof flags === "string" && flags.includes("w")) {
+    const openedForWrite = typeof flags === "string" && flags.includes("w");
+    fdTable.set(fd, { parts, pos: 0, openedForWrite });
+    if (openedForWrite) {
       const handle = getCachedSyncHandle(parts);
       if (handle) {
         handle.truncate(0);
         handle.flush();
+      } else {
+        const key = parts.join("/");
+        const start = deferredWrites.findIndex((op) => op.key === key);
+        if (start !== -1) {
+          let end = start;
+          while (end < deferredWrites.length && deferredWrites[end]!.key === key) end++;
+          deferredWrites.splice(start, end - start);
+        }
+        deferredWrites.push({ mode: "write", key, parts, data: new Uint8Array(0) });
+        shadowSetFile(parts, 0);
       }
     }
     return fd;
@@ -300,17 +318,32 @@ export class OpfsDriver implements JsFsDriverSync {
    * _persist(), which open a session file with "w"/"wx" and loop
    * `writeFileSync(fd, line)` per entry to atomically rewrite the file —
    * upstream 0.75.4 did not exercise this fd-based write path.
+   *
+   * If the handle isn't primed yet and this fd was opened with "w"/"wx",
+   * buffer the chunk as a deferred "append" onto the truncating "write" op
+   * openSync() already queued — see openSync()'s doc comment. A write on an
+   * fd that was NOT opened for write (or on an already-closed fd) still
+   * throws: that combination has no truncate baseline to buffer against and
+   * signals a genuine caller bug, not the fork/clone race this fallback
+   * exists for.
    */
   writeSync(fd: number, data: Uint8Array | string): number {
     const entry = fdTable.get(fd);
     if (!entry) throw new Error(`writeSync: invalid fd ${fd}`);
+    const buf = typeof data === "string" ? new TextEncoder().encode(data) : data;
     const handle = getCachedSyncHandle(entry.parts);
     if (!handle) {
-      throw new Error(
-        `writeSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`,
-      );
+      if (!entry.openedForWrite) {
+        throw new Error(
+          `writeSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`,
+        );
+      }
+      const key = entry.parts.join("/");
+      deferredWrites.push({ mode: "append", key, parts: entry.parts, data: buf });
+      entry.pos += buf.byteLength;
+      shadowSetFile(entry.parts, entry.pos);
+      return buf.byteLength;
     }
-    const buf = typeof data === "string" ? new TextEncoder().encode(data) : data;
     const written = handle.write(buf, { at: entry.pos });
     entry.pos += written;
     handle.flush();
