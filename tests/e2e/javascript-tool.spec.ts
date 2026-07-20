@@ -144,4 +144,82 @@ test.describe("javascript tool", () => {
     );
     expect(exists).toBe(false);
   });
+
+  test("binary fs round-trip: writeFile/readFile preserve non-UTF8 bytes exactly", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Bytes include 0xFF/0xFE and a lone 0x80 continuation byte — not valid
+    // UTF-8 on their own, so this only round-trips if fs.writeFile/readFile
+    // move raw bytes end to end rather than going through a string/base64
+    // encoding step that would corrupt them.
+    const code = [
+      "const src = new Uint8Array([0, 255, 254, 128, 1, 0, 7]);",
+      "await fs.writeFile('/work/blob.bin', src);",
+      "const back = await fs.readFile('/work/blob.bin');",
+      "return { same: back.length === src.length && back.every((b, i) => b === src[i]), len: back.length };",
+    ].join(" ");
+
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole("button", { name: "Allow once" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    const toolCall = page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first();
+    await expect(toolCall).toBeVisible({ timeout: 15_000 });
+    const returnValue = toolCall.locator(".tool-returnvalue");
+    await expect(returnValue).toContainText('"same": true', { timeout: 15_000 });
+    await expect(returnValue).toContainText('"len": 7');
+  });
+
+  test("binary fetch round-trip: guest fetch() arrayBuffer preserves non-UTF8 bytes exactly", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // tauri-mock's net_fetch case serves a fixed byte array with
+    // content-type application/octet-stream for any URL ending in
+    // "/binary.bin" (see tests/e2e/fixtures/tauri-mock.ts). This only
+    // round-trips byte-exact if the net_fetch binary envelope carries the
+    // response body as raw bytes rather than through a lossy text/base64 hop.
+    const code = [
+      "const res = await fetch('https://bin.test/binary.bin');",
+      "return Array.from(new Uint8Array(await res.arrayBuffer()));",
+    ].join(" ");
+
+    const textarea = page.getByPlaceholder(EDITOR_PLACEHOLDER);
+    await textarea.fill(`[MOCK_TOOL_USE:javascript:${JSON.stringify({ code })}]`);
+    await page.keyboard.press("Enter");
+
+    // Gate 1: the javascript-tool permission gate (GATED_TOOLS).
+    const sheet = page.locator('[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 15_000 });
+    await expect(sheet).toContainText("javascript");
+    await sheet.getByRole("button", { name: "Allow once" }).click();
+    await expect(sheet).not.toBeVisible({ timeout: 8_000 });
+
+    // Gate 2: the net_fetch per-origin approval sheet — grant so the guest's
+    // fetch() call proceeds (same journey as javascript-fetch-journey.spec.ts).
+    const netSheet = page.locator('[role="dialog"]');
+    await expect(netSheet).toBeVisible({ timeout: 15_000 });
+    await expect(netSheet).toContainText("Permission required");
+    await expect(netSheet).toContainText("https://bin.test");
+    await netSheet.getByRole("button", { name: "Always for this session" }).click();
+    await expect(netSheet).not.toBeVisible({ timeout: 8_000 });
+
+    const toolCall = page.locator(".msg-tool-call").filter({ hasText: "javascript" }).first();
+    await expect(toolCall).toBeVisible({ timeout: 15_000 });
+    // Pretty-printed JSON array — match digits/brackets, whitespace-insensitive.
+    await expect(toolCall.locator(".tool-returnvalue")).toContainText(
+      /\[\s*0,\s*255,\s*128,\s*1,\s*254,\s*0,\s*7\s*\]/,
+      { timeout: 15_000 },
+    );
+  });
 });

@@ -236,6 +236,12 @@ export const tauriMockInitScript = `
           pendingFetchApprovals.set(token, origin);
           throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
         }
+        if (String(req.url).endsWith("/binary.bin")) {
+          return encodeEnvelopeInline(
+            { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "application/octet-stream"]], truncated: false },
+            new Uint8Array([0, 255, 128, 1, 254, 0, 7]),
+          ).buffer;
+        }
         const bodyText = "mock fetch body from " + origin;
         return encodeEnvelopeInline(
           { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
