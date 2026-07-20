@@ -50,10 +50,14 @@ export async function setup(): Promise<void> {
   // 1. Spawn `vite` directly (not via `npm run dev` which spawns under bash;
   //    we want fine-grained control over the lifetime). PIDROID_MOCK_LLM=1
   //    activates the llm-fetch swap; PIDROID_TEST_SEAM=1 exposes
-  //    window.__pidroidTest for credential helpers.
+  //    window.__pidroidTest for credential helpers. PIDROID_TEST_FIXTURES=1
+  //    registers vite.config.ts's dev-server-only /test-fixtures/* endpoints
+  //    (large deterministic body + same-origin redirect) that
+  //    javascript-fetch.spec.ts's on-device streaming/abort/redirect specs
+  //    fetch through the adb-reverse loopback below.
   viteProc = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], {
     cwd: process.cwd(),
-    env: { ...process.env, PIDROID_MOCK_LLM: "1", PIDROID_TEST_SEAM: "1" },
+    env: { ...process.env, PIDROID_MOCK_LLM: "1", PIDROID_TEST_SEAM: "1", PIDROID_TEST_FIXTURES: "1" },
     stdio: "ignore",
     detached: false,
   });

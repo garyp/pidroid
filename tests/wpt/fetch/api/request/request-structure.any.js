@@ -1,25 +1,28 @@
 // META: global=window,worker
 // META: title=Request structure
 //
-// PIDROID TRIM: "blob"/"formData" removed from `methods` (Blob/FormData are
-// Phase 2C). "destination", "referrer", "referrerPolicy", "mode",
-// "credentials", "cache", "redirect", "integrity", "isReloadNavigation",
-// "isHistoryNavigation", "duplex" removed from `attributes` -- these are
-// browser navigation/CORS/streaming-upload concepts not implemented by the
-// guest's host-mediated, single-buffered-response Request (Phase 2B). Their
-// corresponding branches in isReadOnly() below were removed to match. See
-// tests/wpt/README.md.
+// PIDROID TRIM: "destination", "referrer", "referrerPolicy", "mode",
+// "credentials", "cache", "integrity", "isReloadNavigation",
+// "isHistoryNavigation", "duplex" removed from `attributes` (and their
+// isReadOnly() branches) -- these are browser navigation/CORS/streaming-upload
+// concepts that a host-mediated, single-buffered-response Request does not
+// model; permanently out of scope, not deferred. "blob"/"formData" methods and
+// the "redirect" attribute (all now implemented in Phase 2C) are restored to
+// upstream. See tests/wpt/README.md.
 
 var request = new Request("");
 var methods = ["clone",
                 //Request implements Body
                 "arrayBuffer",
+                "blob",
+                "formData",
                 "json",
                 "text"
               ];
 var attributes = ["method",
                   "url",
                   "headers",
+                  "redirect",
                   //Request implements Body
                   "bodyUsed"
                  ];
@@ -47,6 +50,11 @@ function isReadOnly(request, attributeToCheck) {
       request.headers = new Headers ({"name":"value"});
       assert_false(request.headers.has("name"), "Headers attribute is read only");
       return;
+
+    case "redirect":
+      defaultValue = "follow";
+      newValue = "manual";
+      break;
 
     case "bodyUsed":
       defaultValue = false;

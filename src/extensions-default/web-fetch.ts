@@ -1,13 +1,15 @@
 /**
- * web-fetch — web_fetch tool, backed by the Rust `net_fetch` command.
+ * web-fetch — web_fetch tool, backed by the Rust streaming net_fetch commands.
  *
  * The transport and enforcement both live in Rust now: an injected `netFetch`
- * capability calls the `net_fetch` Tauri command through `withApproval`, so
- * every request is gated per-origin by the same `ApprovalStore` that gates the
- * `javascript` tool's `fetch()` and filesystem writes. This extension no
- * longer shells out to curl (the bash/WASI subsystem is retired) and no longer
- * runs its own scheme check or domain allowlist — Rust owns all of that:
- *   - non-`http(s)` schemes and unparseable URLs are rejected in `net_fetch`
+ * capability (net-host-api's `fetchBuffered`) drains the
+ * `net_fetch_open`/`net_fetch_read`/`net_fetch_abort` streaming path through
+ * `withApproval`, so every request is gated per-origin by the same
+ * `ApprovalStore` that gates the `javascript` tool's `fetch()` and filesystem
+ * writes. This extension no longer shells out to curl (the bash/WASI subsystem
+ * is retired) and no longer runs its own scheme check or domain allowlist —
+ * Rust owns all of that:
+ *   - non-`http(s)` schemes and unparseable URLs are rejected in net_fetch_open
  *     (surface here as an error result),
  *   - the approval prompt is the per-origin platform-approval sheet
  *     (`Once` / `Session` / `Project`), keyed by WHATWG origin,
@@ -38,7 +40,7 @@ interface WebFetchParams {
 }
 
 export interface WebFetchDeps {
-  /** Issues a request through the Rust `net_fetch` command (approval-gated). */
+  /** Issues a request by draining the streaming net_fetch path (approval-gated). */
   netFetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>;
 }
 
@@ -53,7 +55,7 @@ export interface WebFetchDetails {
   /** Final URL after any redirects. */
   url: string;
   contentType: string | null;
-  /** The Rust 10 MB body cap was hit. */
+  /** The 10 MB fetchBuffered drain cap (WEB_FETCH_BUFFER_CAP_BYTES) was hit. */
   truncated: boolean;
   /** Raw response body size in bytes (before the 32K-character text trim). */
   bodyBytes: number;
@@ -85,9 +87,9 @@ function decodeBody(raw: Uint8Array): DecodedBody {
   let text: string;
   try {
     // fatal → reject genuinely non-UTF-8 (binary) data. stream: true → a final
-    // multibyte sequence left dangling by the Rust 10 MB body cap is retained
-    // rather than erroring; we never flush, so the partial trailing char is
-    // simply dropped instead of failing the whole (valid) body.
+    // multibyte sequence left dangling by the 10 MB fetchBuffered drain cap is
+    // retained rather than erroring; we never flush, so the partial trailing
+    // char is simply dropped instead of failing the whole (valid) body.
     text = new TextDecoder("utf-8", { fatal: true }).decode(raw, { stream: true });
   } catch {
     return { text: "", trimmed: false, isText: false, bytes: raw.length };

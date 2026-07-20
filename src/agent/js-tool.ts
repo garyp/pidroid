@@ -81,11 +81,15 @@ export function createJavascriptToolDefinition(
       "`fs.{readFile,writeFile,readdir,stat,exists,mkdir,glob}` (Node fs/promises-style: `readFile(p)` " +
       "→ Uint8Array, `readFile(p, \"utf8\")` → string, `writeFile` accepts string/Uint8Array/ArrayBuffer, " +
       "`readdir(p, {withFileTypes})`, `stat` → `{size, isFile(), isDirectory()}`), " +
-      "and `fetch(url, {method, headers, body})` returning a Response (`.ok/.status/.headers/.text()/" +
-      ".json()/.arrayBuffer()`); `Headers`/`Request`/`Response` are available. Every request prompts " +
-      "the user for per-origin permission. Response bodies are buffered (10MB cap) — no streaming, no " +
-      "WebSocket. Not available: WebAssembly, Node built-ins, timers, or bash — that absence is the " +
-      "sandbox. Runaway or over-budget code is terminated; the `error` field explains why.",
+      "and `fetch(url, {method, headers, body, signal, redirect})` returning a Response (`.ok/.status/" +
+      ".headers/.text()/.json()/.arrayBuffer()/.blob()/.formData()`); `Headers`/`Request`/`Response`/" +
+      "`AbortController`/`AbortSignal`/`Blob`/`File`/`FormData` are available. `response.body` is a real " +
+      "streaming `ReadableStream` (backpressured, no size cap); the buffered accessors (`.text()/.json()/" +
+      ".arrayBuffer()/.blob()`) reject past a 10MB cap instead of truncating. `redirect: \"follow\"|" +
+      "\"manual\"|\"error\"` is fully handled. Every request prompts the user for per-origin permission, " +
+      "re-checked on every redirect hop. Not available: WebSocket, WebAssembly, Node built-ins, timers, " +
+      "or bash — that absence is the sandbox. Runaway or over-budget code is terminated; the `error` " +
+      "field explains why.",
     promptSnippet:
       "Execute JavaScript programs (computation, JSON/text transforms, batch file edits) with fs.* filesystem access.",
     promptGuidelines: [

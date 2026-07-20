@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { JsEngineManager, type JsEngineWorkerHandle } from "../src/agent/js-engine/manager";
 import type { JsHostApi } from "../src/agent/js-engine/types";
 
+// The default fetchOpen/fetchRead/fetchAbort below are never actually
+// exercised by any test using the base makeHost() — the "orphaned-stream
+// cleanup" tests further down override all three via makeStreamHost()
+// instead. Collapsed to a single not-implemented stub rather than three
+// separate always-unused fixtures with fabricated return payloads.
+function notImplHostStub(): never {
+  throw new Error("makeHost: fetchOpen/fetchRead/fetchAbort stub not implemented — use makeStreamHost()");
+}
+
 function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
   return {
     readFile: async () => new Uint8Array(),
@@ -11,10 +20,9 @@ function makeHost(overrides: Partial<JsHostApi> = {}): JsHostApi {
     exists: async () => true,
     mkdir: async () => undefined,
     glob: async () => [],
-    fetch: async () => ({
-      meta: { status: 200, statusText: "OK", url: "unused", headers: [], truncated: false },
-      body: new Uint8Array(),
-    }),
+    fetchOpen: async () => notImplHostStub(),
+    fetchRead: async () => notImplHostStub(),
+    fetchAbort: async () => notImplHostStub(),
     ...overrides,
   };
 }
@@ -359,6 +367,169 @@ describe("JsEngineManager", () => {
     // a terminated worker is caught) even though nothing is listening.
     resolveWrite?.();
     await new Promise((r) => setTimeout(r, 10));
+  });
+
+  // Orphaned-stream cleanup (residual close-out): a stream the guest opens via
+  // fetchOpen but never finishes (EOF) or aborts itself leaks its Rust
+  // StreamRegistry entry + read-ahead task. The MANAGER owns cleanup because it
+  // relays every host call (so it sees fetchOpen/fetchRead(EOF)/fetchAbort per
+  // engine worker) AND it is the only place that observes a hard-kill terminus
+  // (watchdog terminate / crash), which skips the engine-worker's own teardown.
+  // Attribution is per-entry so one worker's death aborts only ITS streams.
+  describe("orphaned-stream cleanup", () => {
+    function makeStreamHost(): { host: JsHostApi; aborts: number[]; opened: number[] } {
+      const aborts: number[] = [];
+      const opened: number[] = [];
+      let nextId = 7;
+      const host = makeHost({
+        fetchOpen: async (req) => {
+          const streamId = nextId++;
+          opened.push(streamId);
+          return {
+            streamId, status: 200, statusText: "OK", url: req.url,
+            redirected: false, responseType: "basic", headers: [],
+          };
+        },
+        fetchRead: async () => ({ chunk: new Uint8Array(), done: true }),
+        fetchAbort: async (id) => { aborts.push(id); },
+      });
+      return { host, aborts, opened };
+    }
+
+    function makeManager(host: JsHostApi) {
+      const workers: FakeWorker[] = [];
+      const spawn = vi.fn().mockImplementation(async () => {
+        const w = makeFakeWorker();
+        workers.push(w);
+        return w;
+      });
+      return { manager: new JsEngineManager({ spawn, host, limits: fastLimits() }), workers };
+    }
+
+    // Drive a host call through the manager and wait for its js_host_result so the
+    // manager has fully dispatched it (and observed its stream-lifecycle effect).
+    async function driveHostCall(worker: FakeWorker, callId: number, method: string, args: unknown[]) {
+      const before = worker.sent.filter((m) => (m as { kind?: string }).kind === "js_host_result").length;
+      worker.emit({ kind: "js_host_call", id: callId, method, args });
+      await vi.waitFor(() =>
+        expect(
+          worker.sent.filter((m) => (m as { kind?: string }).kind === "js_host_result").length,
+        ).toBe(before + 1),
+      );
+    }
+
+    it("(a) aborts a stream the guest opened but never finished when a graceful run ends", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p = manager.run("agent-1", "…", { timeout: 5000, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(1));
+      const runId = (workers[0].sent[0] as { id: number }).id;
+
+      // Guest opens a stream (streamId 7) but reads only res.ok/res.status.
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/", headers: [], hasBody: false }]);
+
+      // Graceful terminus — the manager must abort the orphaned stream.
+      workers[0].emit({ kind: "js_result", id: runId, stdout: "", stderr: "", returnValue: "1" });
+      await p;
+      expect(aborts).toEqual([7]);
+    });
+
+    it("(b) does not re-abort a fully-consumed (EOF) stream when the run ends", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p = manager.run("agent-1", "…", { timeout: 5000, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(1));
+      const runId = (workers[0].sent[0] as { id: number }).id;
+
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/", headers: [], hasBody: false }]);
+      // fetchRead returns done:true (EOF) → the stream leaves the open set.
+      await driveHostCall(workers[0], 2, "fetchRead", [7]);
+
+      workers[0].emit({ kind: "js_result", id: runId, stdout: "", stderr: "", returnValue: "1" });
+      await p;
+      // Nothing orphaned → no redundant fetchAbort.
+      expect(aborts).toEqual([]);
+    });
+
+    it("(c) aborts an open stream when the watchdog hard-kills a wedged worker (the residual)", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p = manager.run("agent-1", "fetch(); while(true){}", { timeout: 50, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(1));
+
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/", headers: [], hasBody: false }]);
+
+      // Worker wedges: never posts js_result. The watchdog (timeout 50 + grace 30)
+      // hard-terminates it — the engine-worker teardown never runs, so ONLY the
+      // manager can abort the orphaned stream.
+      const result = await p;
+      expect(result.error).toBeDefined();
+      expect(workers[0].terminate).toHaveBeenCalledOnce();
+      expect(aborts).toEqual([7]);
+    });
+
+    it("(c') aborts an open stream when the worker crashes", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p = manager.run("agent-1", "…", { timeout: 60_000, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(1));
+
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/", headers: [], hasBody: false }]);
+
+      workers[0].emit({ type: "crashed", error: "wasm trap" });
+      const result = await p;
+      expect(result.error).toContain("crashed");
+      expect(aborts).toEqual([7]);
+    });
+
+    it("attributes streams per-entry: one worker's death does not abort another worker's stream", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p1 = manager.run("agent-1", "…", { timeout: 60_000, signal: new AbortController().signal });
+      const p2 = manager.run("agent-2", "…", { timeout: 60_000, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(2));
+
+      // agent-1 opens stream 7; agent-2 opens stream 8.
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/a", headers: [], hasBody: false }]);
+      await driveHostCall(workers[1], 1, "fetchOpen", [{ url: "https://x.test/b", headers: [], hasBody: false }]);
+
+      // Crash ONLY agent-1's worker — only its stream (7) must be aborted.
+      workers[0].emit({ type: "crashed", error: "boom" });
+      await p1;
+      expect(aborts).toEqual([7]);
+
+      // agent-2 finishes gracefully, leaving stream 8 orphaned → aborted now.
+      const run2Id = (workers[1].sent[0] as { id: number }).id;
+      workers[1].emit({ kind: "js_result", id: run2Id, stdout: "", stderr: "", returnValue: "1" });
+      await p2;
+      expect(aborts).toEqual([7, 8]);
+    });
+
+    it("does not double-abort across two termini for the same entry", async () => {
+      const { host, aborts } = makeStreamHost();
+      const { manager, workers } = makeManager(host);
+
+      const p = manager.run("agent-1", "…", { timeout: 5000, signal: new AbortController().signal });
+      await vi.waitFor(() => expect(workers.length).toBe(1));
+      const runId = (workers[0].sent[0] as { id: number }).id;
+
+      await driveHostCall(workers[0], 1, "fetchOpen", [{ url: "https://x.test/", headers: [], hasBody: false }]);
+
+      // Graceful terminus aborts stream 7 and clears the set.
+      workers[0].emit({ kind: "js_result", id: runId, stdout: "", stderr: "", returnValue: "1" });
+      await p;
+      expect(aborts).toEqual([7]);
+
+      // Idle teardown later drops the worker — the set is already cleared, so no
+      // second abort of stream 7.
+      await vi.waitFor(() => expect(workers[0].terminate).toHaveBeenCalledOnce(), { timeout: 2000 });
+      expect(aborts).toEqual([7]);
+    });
   });
 
   it("serializes overlapping run() calls for the same agentKey (defensive, asyncify constraint)", async () => {

@@ -1,4 +1,4 @@
-// fs host API — createFsHostApi(invoke): Omit<JsHostApi, "fetch">, backed by the same
+// fs host API — createFsHostApi(invoke): the fs.* subset of JsHostApi, backed by the same
 // fs_bridge Tauri commands (and therefore the same Rust-side
 // enforce_approval gating) as ExecutionEnvAdapter's readOps/writeOps/etc.
 // Path handling mirrors ExecutionEnvAdapter: paths are resolved against
@@ -27,7 +27,9 @@ function resolvePath(path: string): string {
   return posixResolve(VIRTUAL_CWD, path);
 }
 
-export function createFsHostApi(invoke: InvokeFn): Omit<JsHostApi, "fetch"> {
+export function createFsHostApi(
+  invoke: InvokeFn,
+): Omit<JsHostApi, "fetchOpen" | "fetchRead" | "fetchAbort"> {
   return {
     readFile: async (path) =>
       invokeResultToBytes(await invoke("fs_read_bytes", { path: resolvePath(path) })),

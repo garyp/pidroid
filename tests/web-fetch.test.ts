@@ -3,12 +3,12 @@ import { webFetchFactory } from "../src/extensions-default/web-fetch";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsFetchRequestMeta, JsFetchResult } from "../src/agent/js-engine/types";
 
-// web_fetch is now backed by the Rust `net_fetch` command (via an injected
-// `netFetch` capability), NOT by pi.exec("curl") + ctx.ui.select. Per-origin
-// approval is enforced inside net_fetch/withApproval, so this extension no
-// longer prompts on its own — it just issues a GET and formats the Response.
-// The response travels as { meta, body: Uint8Array } — no base64 anywhere
-// on this path (Task 5).
+// web_fetch is now backed by net-host-api's `fetchBuffered` (an injected
+// `netFetch` capability that drains the streaming net_fetch commands), NOT by
+// pi.exec("curl") + ctx.ui.select. Per-origin approval is enforced inside
+// fetchBuffered/withApproval (at the open), so this extension no longer prompts
+// on its own — it just issues a GET and formats the Response. The response
+// travels as { meta, body: Uint8Array } — no base64 anywhere on this path.
 
 type ExecuteFn = (
   toolCallId: string,
@@ -25,6 +25,7 @@ function makeRes(over: Partial<JsFetchResult["meta"]> = {}, body = utf8("page co
       url: "https://example.com/",
       headers: [["content-type", "text/html"]],
       truncated: false,
+      responseType: "basic",
       ...over,
     },
     body,

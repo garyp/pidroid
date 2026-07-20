@@ -86,21 +86,60 @@ export interface JsFetchRequestMeta {
   headers: Array<[string, string]>;
   /** True when a request body buffer accompanies the call. */
   hasBody: boolean;
+  /**
+   * WHATWG RequestRedirect: `"follow"` (default) | `"manual"` | `"error"`.
+   * Threaded to Rust's NetFetchMeta.redirect; absent → follow.
+   */
+  redirect?: string;
+  /**
+   * WHATWG RequestMode / RequestCredentials — recorded on the wire for
+   * completeness but no-ops on the native transport (no browser origin model /
+   * cookie jar). See net_fetch.rs `fetch_with_approval`.
+   */
+  mode?: string;
+  credentials?: string;
 }
 
-/** Response metadata from `net_fetch` (matches Rust NetFetchResponseMeta). */
+/**
+ * Buffered response metadata for `fetchBuffered` (the `web_fetch` drain). Built
+ * guest-side from a `JsFetchOpenMeta` plus the drain's `truncated` flag.
+ */
 export interface JsFetchResponseMeta {
   status: number;
   statusText: string;
   url: string;
   headers: Array<[string, string]>;
   truncated: boolean;
+  /** `"basic"` normally; `"opaqueredirect"` for a manual-mode redirect. */
+  responseType: string;
 }
 
-/** Full `fetch` host-call result: metadata plus the response body bytes. */
+/** Full `fetchBuffered` result: metadata plus the buffered response body bytes. */
 export interface JsFetchResult {
   meta: JsFetchResponseMeta;
   body: Uint8Array;
+}
+
+/**
+ * Response metadata from `net_fetch_open` (matches Rust NetFetchOpenMeta) —
+ * headers/status are known up front, before any body byte is read; no
+ * payload accompanies this call (Phase 2C streaming addendum to the binary-
+ * bridge design).
+ */
+export interface JsFetchOpenMeta {
+  streamId: number;
+  status: number;
+  statusText: string;
+  url: string;
+  redirected: boolean;
+  responseType: string;
+  headers: Array<[string, string]>;
+}
+
+/** One coalesced slice from `net_fetch_read`: `chunk` is empty and `done` is true at EOF. */
+export interface JsFetchReadResult {
+  chunk: Uint8Array;
+  done: boolean;
 }
 
 export interface JsHostApi {
@@ -113,7 +152,15 @@ export interface JsHostApi {
   /** Always recursive — the sandbox driver is create_dir_all. */
   mkdir(path: string): Promise<void>;
   glob(pattern: string, cwd?: string): Promise<string[]>;
-  fetch(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchResult>;
+  /** Opens a streamed fetch: approval-gated (may return a NeedsApproval). */
+  fetchOpen(req: JsFetchRequestMeta, body?: Uint8Array): Promise<JsFetchOpenMeta>;
+  /**
+   * Pulls the next coalesced slice from an already-open stream. NOT approval-
+   * gated — approval already happened at fetchOpen time, once per origin.
+   */
+  fetchRead(streamId: number, maxBytes?: number): Promise<JsFetchReadResult>;
+  /** Aborts and discards a stream. Idempotent; NOT approval-gated. */
+  fetchAbort(streamId: number): Promise<void>;
 }
 
 /** Method names on JsHostApi — also the wire-level discriminator for js_host_call. */

@@ -12,8 +12,15 @@
 //                            legacy auth migration and stays mostly empty
 //   read_resource          — returns the bundled models.json text
 //   llm_set_active_provider — no-op
-//   net_fetch               — per-origin approval gate + canned response,
-//                             mirrors src-tauri/src/net_fetch.rs exactly
+//   net_fetch_open/read/abort — streaming fetch the guest fetch() and the
+//                             web_fetch tool's fetchBuffered drain both drive:
+//                             open runs the per-origin approval gate then
+//                             registers a stream; read drains it in bounded
+//                             chunks (MOCK_STREAM_MAX_CHUNK_BYTES) across
+//                             multiple calls, then done; abort discards it.
+//                             A "/echo" URL path mirrors back the request's
+//                             body + Content-Type, for Blob/FormData
+//                             round-trip journeys.
 //   approval_grant           — records the grant so a retried net_fetch for
 //                             that origin succeeds; approval_request/
 //                             approval_revoke are no-ops (unused by src/)
@@ -51,6 +58,53 @@ export const tauriMockInitScript = `
   const grantedFetchOrigins = new Set();
   const pendingFetchApprovals = new Map(); // token -> origin
   let nextApprovalTokenId = 1;
+
+  // Pull-based streaming fetch state (net_fetch_open/read/abort). Mirrors the
+  // Rust StreamRegistry: an open stream holds the canned body bytes and a
+  // read offset; net_fetch_read hands back at most MOCK_STREAM_MAX_CHUNK_BYTES
+  // per call (not the whole remaining body) so a canned body longer than that
+  // genuinely round-trips over MULTIPLE net_fetch_read calls, same as the real
+  // Rust path coalescing chunks up to STREAM_READ_COALESCE_BYTES — this is
+  // what lets the streaming journey below assert "served across multiple
+  // net_fetch_read calls", not a single one-shot slice.
+  const fetchStreams = new Map(); // streamId -> { bytes: Uint8Array, offset: number }
+  let nextFetchStreamId = 1;
+  const MOCK_STREAM_MAX_CHUNK_BYTES = 16;
+
+  // The canned response body for a given request URL, served by the streaming
+  // net_fetch_open path (which both the guest fetch() and the web_fetch tool's
+  // fetchBuffered drain go through).
+  // reqHeaders/reqBody (present only from net_fetch_open, which decodes the
+  // whole envelope) drive the "/echo" path used by the Blob/FormData
+  // round-trip journey: it mirrors back whatever was actually sent (bytes +
+  // Content-Type), so the test can assert on the real serialized multipart
+  // wire shape rather than a hand-asserted canned value.
+  function cannedFetchBody(url, reqHeaders, reqBody) {
+    let pathname = String(url);
+    try {
+      pathname = new URL(String(url)).pathname;
+    } catch {
+      // Keep the raw string if URL parsing fails — same fallback as
+      // fetchOriginOf below.
+    }
+    if (pathname === "/echo") {
+      const ct = (reqHeaders || []).find(([k]) => String(k).toLowerCase() === "content-type");
+      return {
+        headers: ct ? [["content-type", ct[1]]] : [],
+        bytes: reqBody instanceof Uint8Array ? reqBody : new Uint8Array(0),
+      };
+    }
+    if (pathname === "/stream-test") {
+      // 80 deterministic bytes — long enough that MOCK_STREAM_MAX_CHUNK_BYTES
+      // (16) forces 5 net_fetch_read round-trips to drain, and short enough to
+      // assert on directly (not just a length/checksum).
+      return { headers: [["content-type", "text/plain"]], bytes: te("0123456789".repeat(8)) };
+    }
+    if (String(url).endsWith("/binary.bin")) {
+      return { headers: [["content-type", "application/octet-stream"]], bytes: new Uint8Array([0, 255, 128, 1, 254, 0, 7]) };
+    }
+    return { headers: [["content-type", "text/plain"]], bytes: te("mock fetch body from " + fetchOriginOf(url)) };
+  }
 
   function fetchOriginOf(url) {
     try {
@@ -222,31 +276,60 @@ export const tauriMockInitScript = `
         // Used by export_session_jsonl — accept and record the path.
         fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
-      case "net_fetch": {
-        // Mirrors src-tauri/src/net_fetch.rs: per-origin approval gate, then
-        // a canned response — now over the binary envelope, not base64.
-        // Throws the exact "NeedsApproval:<token>:network_fetch:<origin>"
-        // wire format so withApproval's parseNeedsApproval
-        // (src/lib/needs-approval.ts) matches unmodified. args IS the raw
-        // envelope Uint8Array (mirrors fs_write_bytes above).
-        const { meta: req } = decodeEnvelopeInline(args);
+      case "net_fetch_open": {
+        // Streaming fetch entry point: per-origin approval gate
+        // (throws the exact NeedsApproval wire format before the FIRST read —
+        // preserving the "approval once per origin, before the first byte"
+        // contract the guest's fetchOpen depends on), then registers a stream
+        // whose bytes net_fetch_read will drain. Response has no payload.
+        const { meta: req, payload: reqBody } = decodeEnvelopeInline(args);
         const origin = fetchOriginOf(req.url);
         if (!grantedFetchOrigins.has(origin)) {
           const token = "e2e-fetch-token-" + nextApprovalTokenId++;
           pendingFetchApprovals.set(token, origin);
           throw new Error(\`NeedsApproval:\${token}:network_fetch:\${origin}\`);
         }
-        if (String(req.url).endsWith("/binary.bin")) {
-          return encodeEnvelopeInline(
-            { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "application/octet-stream"]], truncated: false },
-            new Uint8Array([0, 255, 128, 1, 254, 0, 7]),
-          ).buffer;
-        }
-        const bodyText = "mock fetch body from " + origin;
+        const canned = cannedFetchBody(req.url, req.headers, reqBody);
+        const streamId = nextFetchStreamId++;
+        fetchStreams.set(streamId, { bytes: canned.bytes, offset: 0 });
         return encodeEnvelopeInline(
-          { status: 200, statusText: "OK", url: String(req.url), headers: [["content-type", "text/plain"]], truncated: false },
-          te(bodyText),
+          {
+            streamId,
+            status: 200,
+            statusText: "OK",
+            url: String(req.url),
+            redirected: false,
+            responseType: "basic",
+            headers: canned.headers,
+          },
+          new Uint8Array(0),
         ).buffer;
+      }
+      case "net_fetch_read": {
+        // { streamId, maxBytes } meta, empty body. Hands back at most
+        // MOCK_STREAM_MAX_CHUNK_BYTES per call (see its declaration above) —
+        // NOT the whole remaining body in one slice — so a canned body longer
+        // than that genuinely requires multiple net_fetch_read round-trips,
+        // then { done: true } with an empty payload once drained.
+        const { meta: rr } = decodeEnvelopeInline(args);
+        const st = fetchStreams.get(rr.streamId);
+        if (!st) throw new Error("net_fetch_read: unknown stream id " + rr.streamId);
+        if (st.offset >= st.bytes.length) {
+          fetchStreams.delete(rr.streamId);
+          return encodeEnvelopeInline({ done: true }, new Uint8Array(0)).buffer;
+        }
+        const wanted = Math.min(rr.maxBytes || MOCK_STREAM_MAX_CHUNK_BYTES, MOCK_STREAM_MAX_CHUNK_BYTES);
+        const end = Math.min(st.bytes.length, st.offset + wanted);
+        const slice = st.bytes.subarray(st.offset, end);
+        st.offset = end;
+        return encodeEnvelopeInline({ done: false }, slice).buffer;
+      }
+      case "net_fetch_abort": {
+        // Rust returns Result<(), String> (no envelope) — just discard the
+        // stream and return null. Idempotent.
+        const { meta: ab } = decodeEnvelopeInline(args);
+        fetchStreams.delete(ab.streamId);
+        return null;
       }
       case "approval_request":
         return null;

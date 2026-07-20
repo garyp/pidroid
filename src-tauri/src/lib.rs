@@ -65,6 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
         .manage(approvals)
         .manage(llm_request::ActiveProvider::default())
+        .manage(net_fetch::StreamRegistry::default())
         .invoke_handler(tauri::generate_handler![
             // fs_bridge
             fs_bridge::fs_read_bytes,
@@ -86,8 +87,11 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
-            // net_fetch — javascript tool network access (per-origin approval)
-            net_fetch::net_fetch,
+            // net_fetch streaming — javascript tool network access (per-origin
+            // approval), pull-based read-ahead
+            net_fetch::net_fetch_open,
+            net_fetch::net_fetch_read,
+            net_fetch::net_fetch_abort,
             // deep_link
             deep_link::get_current_deep_link,
             // external_url

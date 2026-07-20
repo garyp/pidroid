@@ -15,6 +15,8 @@ import {
   ABORT_TERMINATE_FALLBACK_MS,
   parseJsEngineWireMessage,
   type JsExecResult,
+  type JsFetchOpenMeta,
+  type JsFetchReadResult,
   type JsHostApi,
 } from "./types";
 
@@ -74,6 +76,20 @@ interface AgentEntry {
    * happened while a write is still landing.
    */
   inFlightHostCalls: Set<Promise<unknown>>;
+  /**
+   * Stream ids this worker has OPEN — a fetchOpen the guest hasn't finished
+   * (EOF) or aborted itself. The manager relays every host call, so it observes
+   * fetchOpen (adds the returned streamId), fetchRead-at-EOF (removes it), and
+   * fetchAbort (removes it) per worker. On ANY run terminus — graceful
+   * (js_result) or abnormal (crash / watchdog hard-kill / abort-terminate) —
+   * whatever remains here is the orphaned set, aborted so the Rust
+   * StreamRegistry entry + read-ahead task don't leak for the worker's lifetime.
+   * Owned by the manager (not the engine worker) precisely because a hard-kill
+   * terminates the engine worker outright, skipping its own teardown. Per-entry
+   * so one worker's death aborts only ITS streams, never a healthy concurrent
+   * worker's.
+   */
+  openStreamIds: Set<number>;
 }
 
 class Semaphore {
@@ -171,6 +187,7 @@ export class JsEngineManager {
         idleTimer: undefined,
         chain: Promise.resolve(),
         inFlightHostCalls: new Set(),
+        openStreamIds: new Set(),
       };
       handle.onmessage = (ev) => this.handlePortMessage(agentKey, entry, ev.data);
       this.agents.set(agentKey, entry);
@@ -218,6 +235,23 @@ export class JsEngineManager {
           error: msg.error,
         });
         entry.pending = undefined;
+        // Graceful terminus: abort any stream the guest opened but never
+        // finished (EOF) or aborted itself. The engine worker survives for
+        // reuse here (idle teardown, not dropAgent), so this is the ONLY place
+        // a graceful run's orphaned streams get cleaned up.
+        //
+        // NOTE: this does not guarantee EVERY orphaned stream is caught the
+        // instant this run ends. A fire-and-forget fetchOpen/fetchRead/
+        // fetchAbort issued right as the guest script returns can still be
+        // mid-flight past the engine's own bounded host-call drain grace
+        // period (the awaited-call ordering guarantee doesn't extend past
+        // that grace window) — trackStreamLifecycle only updates
+        // openStreamIds once that call actually resolves, which may be after
+        // this js_result was posted. Such a stream is simply not in the set
+        // yet at this terminus; it self-heals at the entry's NEXT terminus
+        // (idle teardown, or the next graceful/abnormal end), not left as a
+        // permanent leak.
+        this.abortEntryStreams(entry);
         this.scheduleIdleTeardown(agentKey, entry);
         return;
       }
@@ -250,6 +284,7 @@ export class JsEngineManager {
           | undefined;
         if (!fn) return { error: `unknown host method: ${method}` };
         const value = await fn(...args);
+        this.trackStreamLifecycle(entry, method, args, value);
         return { value };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
@@ -269,6 +304,51 @@ export class JsEngineManager {
     });
     entry.inFlightHostCalls.add(call);
     void call.finally(() => entry.inFlightHostCalls.delete(call));
+  }
+
+  /**
+   * Observe a just-resolved host call to keep `entry.openStreamIds` current:
+   * fetchOpen success adds its returned streamId; a fetchRead that returns
+   * done:true (EOF) removes it; any fetchAbort removes it. Called after the host
+   * fn resolves but BEFORE the js_host_result is posted back — so the set is
+   * accurate before the guest can proceed to a graceful terminus (js_result).
+   * Robust to unexpected arg/result shapes (only acts on numeric streamIds).
+   */
+  private trackStreamLifecycle(entry: AgentEntry, method: string, args: unknown[], value: unknown): void {
+    if (method === "fetchOpen") {
+      const streamId = (value as JsFetchOpenMeta | undefined)?.streamId;
+      if (typeof streamId === "number") entry.openStreamIds.add(streamId);
+    } else if (method === "fetchRead") {
+      const streamId = args[0];
+      const done = (value as JsFetchReadResult | undefined)?.done === true;
+      if (typeof streamId === "number" && done) entry.openStreamIds.delete(streamId);
+    } else if (method === "fetchAbort") {
+      const streamId = args[0];
+      if (typeof streamId === "number") entry.openStreamIds.delete(streamId);
+    }
+  }
+
+  /**
+   * Best-effort abort of every stream still open for this entry, on ANY run
+   * terminus. Clears the set first, so a later terminus for the same entry
+   * (e.g. idle teardown after a graceful js_result already cleaned up) can't
+   * double-abort. Each fetchAbort is fire-and-forget against `this.host` (the
+   * agent-worker-side API, unaffected by the engine worker being terminated);
+   * Rust `abort_stream` is idempotent, so a redundant abort racing a guest's
+   * own just-issued abort is harmless. MUST NOT throw out of a terminus handler
+   * and MUST NOT block teardown — errors are swallowed and nothing is awaited.
+   */
+  private abortEntryStreams(entry: AgentEntry): void {
+    if (entry.openStreamIds.size === 0) return;
+    const ids = [...entry.openStreamIds];
+    entry.openStreamIds.clear();
+    for (const id of ids) {
+      try {
+        void Promise.resolve(this.host.fetchAbort(id)).catch(() => {});
+      } catch {
+        // Synchronous throw from a host impl/mock — swallow; teardown must not throw.
+      }
+    }
   }
 
   private inFlightSuffix(count: number): string {
@@ -346,6 +426,12 @@ export class JsEngineManager {
   private dropAgent(agentKey: string, entry: AgentEntry): void {
     if (this.agents.get(agentKey) !== entry) return; // already dropped/replaced
     this.agents.delete(agentKey);
+    // Abnormal terminus funnel (crash / watchdog hard-kill / abort-terminate
+    // fallback / idle teardown): the engine worker is being terminated outright,
+    // so its own exec-teardown never runs — abort this entry's orphaned streams
+    // here. (On idle teardown the set is already empty from the graceful
+    // js_result path, so this is a no-op then.)
+    this.abortEntryStreams(entry);
     this.clearIdleTimer(entry);
     entry.handle.onmessage = null;
     try {

@@ -1,14 +1,12 @@
 // META: global=window,worker
 // META: title=Response init: simple cases
 
-// PIDROID TRIM: "body" (the ReadableStream body-stream attribute) removed
-// from defaultValues below -- streaming .body/ReadableStream is Phase 2C,
-// out of scope for the guest fetch surface under test. See tests/wpt/README.md.
 var defaultValues = { "type" : "default",
                       "url" : "",
                       "ok" : true,
                       "status" : 200,
-                      "statusText" : ""
+                      "statusText" : "",
+                      "body" : null
 };
 
 var statusCodes = { "givenValues" : [200, 300, 400, 500, 599],

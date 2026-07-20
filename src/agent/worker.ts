@@ -254,11 +254,12 @@ async function init(): Promise<void> {
 
   const adapter = new ExecutionEnvAdapter();
 
-  // The approval-gated network host (Rust `net_fetch` wrapped in withApproval).
-  // Built once and shared by two surfaces: the `javascript` tool's guest
-  // `fetch()` (composed into the JsEngineManager host below) and the `web_fetch`
-  // extension (injected at registration further down) — so both route through
-  // the same per-origin ApprovalStore gate. `requestUI` reads `server!` lazily
+  // The approval-gated network host (Rust streaming net_fetch commands wrapped
+  // in withApproval). Built once and shared by two surfaces: the `javascript`
+  // tool's guest `fetch()` (composed into the JsEngineManager host below) and
+  // the `web_fetch` extension (injected via `fetchBuffered` at registration
+  // further down) — so both route through the same per-origin ApprovalStore
+  // gate. `requestUI` reads `server!` lazily
   // because the server is assigned after boot; both callers only invoke it at
   // agent-tool-call time (post-boot), mirroring the `ui.confirm` pattern.
   const netHostApi = createNetHostApi({
@@ -355,7 +356,7 @@ async function init(): Promise<void> {
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
-    { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetch }) as never },
+    { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
     { name: "sample-form", factory: sampleFormFactory as never },
