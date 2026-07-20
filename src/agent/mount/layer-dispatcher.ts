@@ -9,6 +9,7 @@ import { matchMount } from "./path";
 import type { MountSnapshot, DirEntry, FileStats } from "./types";
 import type { LayerDispatchPolicy } from "./layer-policy";
 import type { JsDriverRegistry } from "./js-driver-registry";
+import { encodeBinaryEnvelope, invokeResultToBytes } from "../../lib/binary-envelope";
 
 export class LayerDispatcher {
   constructor(
@@ -26,8 +27,8 @@ export class LayerDispatcher {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
       return drv.readFile(rel, {});
     }
-    const result = await this.invokeFn<string>("fs_read_file", { path });
-    return new TextEncoder().encode(result);
+    const result = await this.invokeFn("fs_read_bytes", { path });
+    return invokeResultToBytes(result);
   }
 
   async exists(path: string): Promise<boolean> {
@@ -72,7 +73,7 @@ export class LayerDispatcher {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kind, entry.prefix);
       return drv.writeFile(rel, content, {});
     }
-    await this.invokeFn("fs_write_file", { path, content: new TextDecoder().decode(content) });
+    await this.invokeFn("fs_write_bytes", encodeBinaryEnvelope({ path }, content));
   }
 
   async mkdir(path: string): Promise<void> {

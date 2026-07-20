@@ -28,9 +28,9 @@ describe("parseTauriCommand", () => {
   });
 
   it("parses a plain command (no plugin prefix)", () => {
-    expect(parseTauriCommand("fs_read_file")).toEqual({
+    expect(parseTauriCommand("fs_read_bytes")).toEqual({
       plugin: "",
-      command: "fs_read_file",
+      command: "fs_read_bytes",
     });
   });
 

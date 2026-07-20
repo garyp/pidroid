@@ -67,8 +67,6 @@ pub fn run() {
         .manage(llm_request::ActiveProvider::default())
         .invoke_handler(tauri::generate_handler![
             // fs_bridge
-            fs_bridge::fs_read_file,
-            fs_bridge::fs_write_file,
             fs_bridge::fs_read_bytes,
             fs_bridge::fs_write_bytes,
             fs_bridge::fs_mkdir,

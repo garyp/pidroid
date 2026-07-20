@@ -21,11 +21,22 @@ test.describe("javascript tool", () => {
 
     // Seed the input file directly through the mocked Tauri fs bridge — the
     // same in-memory store the worker's fs_bridge commands ultimately reach.
+    // fs_write_bytes takes a raw binary envelope body (see
+    // src/lib/binary-envelope.ts) rather than a JSON { path, content } object,
+    // so it's built inline here — page.evaluate can't import the module since
+    // it serializes the callback to run in the browser context.
     await page.evaluate(async () => {
-      await window.__TAURI_INTERNALS__!.invoke("fs_write_file", {
-        path: "/work/input.txt",
-        content: "hello world",
-      });
+      const meta = { path: "/work/input.txt" };
+      const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+      const payload = new TextEncoder().encode("hello world");
+      const envelope = new Uint8Array(4 + metaBytes.length + payload.length);
+      new DataView(envelope.buffer).setUint32(0, metaBytes.length, true);
+      envelope.set(metaBytes, 4);
+      envelope.set(payload, 4 + metaBytes.length);
+      // fs_write_bytes's args is the raw envelope bytes, not a JSON object —
+      // the shared Window.__TAURI_INTERNALS__ type (merged across specs) only
+      // declares the JSON-args shape, so cast through unknown here.
+      await window.__TAURI_INTERNALS__!.invoke("fs_write_bytes", envelope as unknown as Record<string, unknown>);
     });
 
     const code = [
@@ -67,8 +78,7 @@ test.describe("javascript tool", () => {
     // SC1's falsifier: assert the file content on disk (via the test seam),
     // not just the tool-result text. Read back via fs_read_bytes (the same
     // byte-only command fs.writeFile's fs_write_bytes call went through) so
-    // this actually exercises the binary round-trip end to end, not just the
-    // legacy fs_read_file path.
+    // this actually exercises the binary round-trip end to end.
     const writtenBytes = await page.evaluate(async () => {
       const buf = (await window.__TAURI_INTERNALS__!.invoke("fs_read_bytes", {
         path: "/work/output.txt",

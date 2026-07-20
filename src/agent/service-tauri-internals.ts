@@ -50,7 +50,7 @@ const registeredCallbacks = new Map<number, CallbackFn>();
  *
  * Examples:
  *   "plugin:stronghold|load"  → { plugin: "stronghold", command: "load" }
- *   "fs_read_file"            → { plugin: "", command: "fs_read_file" }
+ *   "fs_read_bytes"           → { plugin: "", command: "fs_read_bytes" }
  *
  * This is the same parsing Tauri does internally in Webview::on_message.
  * The parsed values are NOT sent over the wire — the full original cmd string

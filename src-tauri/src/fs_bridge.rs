@@ -107,44 +107,6 @@ pub(crate) fn enforce_approval(store: &ApprovalStore, relative: &str) -> Result<
     store.check(&ApprovalScope { action, target })
 }
 
-#[tauri::command]
-pub fn fs_read_file(
-    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
-    path: String,
-) -> Result<String, String> {
-    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
-    match &entry.driver {
-        crate::mount::DriverHandle::Rust(d) => {
-            let bytes = d.read_file(&rel, &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())?;
-            String::from_utf8(bytes).map_err(|e| e.to_string())
-        }
-        crate::mount::DriverHandle::Js { .. } => {
-            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
-        }
-    }
-}
-
-#[tauri::command]
-pub fn fs_write_file(
-    registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
-    store: State<ApprovalStore>,
-    path: String,
-    content: String,
-) -> Result<(), String> {
-    enforce_approval(&store, &path)?;
-    let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
-    match &entry.driver {
-        crate::mount::DriverHandle::Rust(d) => {
-            d.write_file(&rel, content.as_bytes(), &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())
-        }
-        crate::mount::DriverHandle::Js { .. } => {
-            Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
-        }
-    }
-}
-
 #[derive(Deserialize, Debug)]
 pub struct WriteBytesMeta {
     pub path: String,
@@ -158,8 +120,8 @@ pub(crate) fn parse_write_bytes_envelope(raw: &[u8]) -> Result<(WriteBytesMeta, 
 }
 
 /// Byte-only read: returns the file's raw bytes via `ipc::Response` (an
-/// ArrayBuffer on the JS side). Replaces `fs_read_file`'s UTF-8-only read —
-/// all text decoding now happens guest-side (binary-bridge design § 4.4).
+/// ArrayBuffer on the JS side). All text decoding happens guest-side
+/// (binary-bridge design § 4.4).
 #[tauri::command]
 pub fn fs_read_bytes(
     registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,
@@ -179,7 +141,7 @@ pub fn fs_read_bytes(
 
 /// Byte-only write: the raw invoke body is a binary envelope (see
 /// binary_envelope.rs) whose meta carries `{ path }` and whose payload is the
-/// file content. Approval gating is identical to `fs_write_file`.
+/// file content, dangerous-path approval gated the same as other fs writes.
 #[tauri::command]
 pub fn fs_write_bytes(
     registry: tauri::State<std::sync::Arc<crate::mount::FrozenMountRegistry>>,

@@ -97,7 +97,7 @@ export const tauriMockInitScript = `
     version: "0.74.0",
   });
 
-  // Shared by the fs_read_file and fs_read_bytes cases (bundled read-only mount).
+  // Bundled read-only mount README served by the fs_read_bytes case.
   const MOCK_BUNDLED_README =
     "# pi-coding-agent (E2E mock)\\n\\nThis is the bundled README served by the mock BundledResourcesDriver. It is used by E2E tests to verify that the read tool can fetch bundled documentation from the /assets/pi-coding-agent mount without hitting the real Rust backend.\\n\\nLorem ipsum placeholder so the content length exceeds 100 characters as required by the test assertion.";
 
@@ -185,33 +185,8 @@ export const tauriMockInitScript = `
       case "read_resource":
         if (args.name === "models.json") return MOCK_MODELS_JSON;
         return "";
-      case "fs_read_file": {
-        // Bundled read-only mount: serve a stub README for /assets/pi-coding-agent/* paths.
-        // Kept working (decoding against the byte store) until Task 7 removes it.
-        const rPath = String(args.path ?? "");
-        if (rPath === "/assets/pi-coding-agent/README.md") {
-          return MOCK_BUNDLED_README;
-        }
-        if (rPath.startsWith("/assets/pi-coding-agent/")) {
-          throw new Error("not found");
-        }
-        if (fsFiles.has(rPath)) return new TextDecoder().decode(bytesOf(fsFiles.get(rPath)));
-        throw new Error("ENOENT: " + rPath);
-      }
-      case "fs_write_file": {
-        // Bundled read-only mount: reject writes to /assets/pi-coding-agent/*.
-        // Kept working (encoding into the byte store) until Task 7 removes it.
-        const wPath = String(args.path ?? "");
-        if (wPath.startsWith("/assets/pi-coding-agent/")) {
-          throw new Error("mount is read-only");
-        }
-        fsFiles.set(wPath, te(args.content ?? args.contents ?? ""));
-        return null;
-      }
       case "fs_read_bytes": {
-        // MOCK_BUNDLED_README = the README string currently inlined in the
-        // fs_read_file case — hoisted to a const above so both cases share it
-        // until Task 7 deletes the old one.
+        // Bundled read-only mount: serve a stub README for /assets/pi-coding-agent/* paths.
         const rPath = String(args.path ?? "");
         if (rPath === "/assets/pi-coding-agent/README.md") return te(MOCK_BUNDLED_README).buffer;
         if (rPath.startsWith("/assets/pi-coding-agent/")) throw new Error("not found");

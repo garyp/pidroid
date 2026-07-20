@@ -18,6 +18,7 @@ import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
 import { buildAuthorizeUrl, consumeInFlightState } from "./oauth/google";
 import { credentialKeysForProvider } from "./oauth/types";
+import { encodeBinaryEnvelope, invokeResultToBytes } from "./lib/binary-envelope";
 
 // writeOPFS and clearOPFS are initially backed by the main thread's OPFS
 // (http://tauri.localhost/ origin on Android). App.tsx replaces these stubs
@@ -210,23 +211,24 @@ window.__pidroidTest = {
     return Promise.reject(new Error("[test-seam] getMessages called before PiRpcClient was ready"));
   },
   /**
-   * Invoke the `fs_read_file` Tauri command and return the file contents as a
+   * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
    * string. Used by E2E tests to verify the mount registry dispatches reads
    * correctly (e.g. for the /assets/pi-coding-agent bundled-resources mount).
    *
    * Does not require the worker to be ready — routes directly via Tauri IPC.
    */
   invokeRead: async (path: string): Promise<string> => {
-    return invoke<string>("fs_read_file", { path });
+    const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path }));
+    return new TextDecoder().decode(bytes);
   },
   /**
-   * Invoke the `fs_write_file` Tauri command. Used by E2E tests to verify that
+   * Invoke the `fs_write_bytes` Tauri command. Used by E2E tests to verify that
    * read-only mounts (e.g. /assets/pi-coding-agent) reject writes.
    *
    * Does not require the worker to be ready — routes directly via Tauri IPC.
    */
   invokeWrite: async (path: string, content: string): Promise<void> => {
-    await invoke("fs_write_file", { path, content });
+    await invoke("fs_write_bytes", encodeBinaryEnvelope({ path }, new TextEncoder().encode(content)));
   },
   // triggerRenderCrash is replaced by App.tsx with a worker-routed version
   // once PiRpcClient is ready. Before that there is no renderer registry or

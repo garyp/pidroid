@@ -47,7 +47,7 @@
 // same ACL that the main app WebView uses.
 //
 // Dispatched via the main webview's on_message (plugin "" = app commands):
-//   fs_read_file, fs_write_file, fs_mkdir, fs_readdir, fs_stat,
+//   fs_read_bytes, fs_write_bytes, fs_mkdir, fs_readdir, fs_stat,
 //   fs_remove, fs_exists, fs_realpath, fs_copy_in, read_resource,
 //   llm_request, llm_set_active_provider,
 //   approval_request, approval_grant, approval_revoke,
@@ -380,7 +380,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_pollAgentSendMessages(
 /// - `call_id`      — opaque string matching the JS-side pending call (UUID from
 ///                    `service-tauri-internals.ts`).
 /// - `cmd`          — full Tauri command string:
-///                    `"fs_read_file"` or `"plugin:stronghold|initialize"`.
+///                    `"fs_read_bytes"` or `"plugin:stronghold|initialize"`.
 /// - `payload_json` — JSON-encoded argument object for the command (the `args`
 ///                    parameter from `invoke(cmd, args)`).
 ///

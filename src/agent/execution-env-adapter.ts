@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Buffer } from "buffer";
 import { relative as posixRelative } from "path-browserify";
+import { encodeBinaryEnvelope, invokeResultToBytes } from "../lib/binary-envelope";
 import type {
   ReadOperations,
   EditOperations,
@@ -93,8 +94,8 @@ export async function walkFsTree(invokeFn: typeof invoke, opts: WalkFsTreeOption
 export class ExecutionEnvAdapter {
   readonly readOps: ReadOperations = {
     readFile: async (absolutePath) => {
-      const content: string = await invoke("fs_read_file", { path: tauriPath(absolutePath) });
-      return Buffer.from(content);
+      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
+      return Buffer.from(bytes);
     },
     access: async (absolutePath) => {
       const exists: boolean = await invoke("fs_exists", { path: tauriPath(absolutePath) });
@@ -104,11 +105,14 @@ export class ExecutionEnvAdapter {
 
   readonly editOps: EditOperations = {
     readFile: async (absolutePath) => {
-      const content: string = await invoke("fs_read_file", { path: tauriPath(absolutePath) });
-      return Buffer.from(content);
+      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
+      return Buffer.from(bytes);
     },
     writeFile: async (absolutePath, content) => {
-      await invoke("fs_write_file", { path: tauriPath(absolutePath), content });
+      await invoke(
+        "fs_write_bytes",
+        encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content)),
+      );
     },
     access: async (absolutePath) => {
       const exists: boolean = await invoke("fs_exists", { path: tauriPath(absolutePath) });
@@ -118,7 +122,10 @@ export class ExecutionEnvAdapter {
 
   readonly writeOps: WriteOperations = {
     writeFile: async (absolutePath, content) => {
-      await invoke("fs_write_file", { path: tauriPath(absolutePath), content });
+      await invoke(
+        "fs_write_bytes",
+        encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content)),
+      );
     },
     mkdir: async (absolutePath) => {
       await invoke("fs_mkdir", { path: tauriPath(absolutePath) });
@@ -131,7 +138,8 @@ export class ExecutionEnvAdapter {
       return raw.is_dir;
     },
     readFile: async (absolutePath): Promise<string> => {
-      return invoke("fs_read_file", { path: tauriPath(absolutePath) });
+      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
+      return new TextDecoder().decode(bytes);
     },
   };
 
