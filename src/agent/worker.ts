@@ -54,6 +54,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
+import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
@@ -88,7 +89,6 @@ import { createFsHostApi } from "./js-engine/host-api";
 import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { createStrongholdCredentialStore } from "./stronghold-auth-storage";
-import { createAnthropicOAuthConfig } from "../oauth/anthropic-flow";
 import { exchangeAnthropicCode, refreshAnthropicToken } from "../oauth/token-http";
 import { generatePkcePair } from "../oauth/pkce";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
@@ -327,21 +327,6 @@ async function init(): Promise<void> {
     credentials: credentialStore,
     modelsPath: MODELS_JSON_PATH,
   });
-  // Register PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
-  // subscription sign-in) BEFORE modelRuntime is used for any login/getAuth
-  // call (the RPC handlers wired further below, and the factory's
-  // modelRuntime.getModel() call, both come later). `models`/`api`/
-  // `streamSimple`/`baseUrl`/`apiKey` are deliberately omitted so the
-  // built-in Anthropic catalog + Messages-API impl (with its `sk-ant-oat`
-  // Bearer sniff) are inherited via `composeModelProvider`'s `base` — see
-  // docs/superpowers/plans/2026-07-21-anthropic-oauth.md's "## CORRECTION".
-  modelRuntime.registerProvider("anthropic", {
-    oauth: createAnthropicOAuthConfig({
-      exchange: exchangeAnthropicCode,
-      refresh: refreshAnthropicToken,
-      pkce: generatePkcePair,
-    }),
-  });
   if (import.meta.env.PIDROID_TEST_SEAM === "1") {
     testSeamModelRuntime = modelRuntime;
   }
@@ -413,6 +398,27 @@ async function init(): Promise<void> {
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
     { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
+    // Registers PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
+    // subscription sign-in) via pi-coding-agent's DOCUMENTED
+    // `pi.registerProvider()` extension-factory path (see
+    // node_modules/@earendil-works/pi-coding-agent/docs/custom-provider.md
+    // "Registering Providers" / "OAuth Support"), rather than a direct
+    // `ModelRuntime.registerProvider(...)` call from worker init code. Runs
+    // during `loadExtensionsAsync` below, which completes well before any
+    // login/getAuth call (those are user-triggered post-boot RPC handlers).
+    // `models`/`api`/`streamSimple`/`baseUrl`/`apiKey` are deliberately
+    // omitted so the built-in Anthropic catalog + Messages-API impl (with
+    // its `sk-ant-oat` Bearer sniff) are inherited via
+    // `composeModelProvider`'s `base` — see the doc's "Override Existing
+    // Provider" section.
+    {
+      name: "anthropic-oauth",
+      factory: anthropicOAuthProviderFactory({
+        exchange: exchangeAnthropicCode,
+        refresh: refreshAnthropicToken,
+        pkce: generatePkcePair,
+      }) as never,
+    },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
     { name: "sample-form", factory: sampleFormFactory as never },
