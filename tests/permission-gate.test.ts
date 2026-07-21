@@ -70,9 +70,9 @@ describe("permission-gate extension", () => {
       { toolName: "javascript", input: { code: "await fs.writeFile('/etc/passwd', 'x');" } },
       { ui, sessionAllowed: new Set() } as any,
     );
-    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
-    expect(title).toContain("await fs.writeFile('/etc/passwd', 'x');");
-    expect(title).not.toContain("(no target)");
+    const [request] = ui.confirm.mock.calls[0] as [{ tool: string; target: string }, unknown];
+    expect(request.tool).toBe("javascript");
+    expect(request.target).toBe("await fs.writeFile('/etc/passwd', 'x');");
   });
 
   it("passes the full javascript program through to the approval prompt without truncation", async () => {
@@ -82,8 +82,15 @@ describe("permission-gate extension", () => {
       { toolName: "javascript", input: { code } },
       { ui, sessionAllowed: new Set() } as any,
     );
-    const [title] = ui.confirm.mock.calls[0] as [string, unknown];
-    expect(title).toContain(code);
-    expect(title).not.toContain("truncated");
+    const [request] = ui.confirm.mock.calls[0] as [{ tool: string; target: string }, unknown];
+    expect(request.target).toBe(code);
+    expect(request.target).not.toContain("truncated");
+  });
+
+  it("falls back to a generic target when the tool call has no path/file_path/command", async () => {
+    const ui = { confirm: vi.fn().mockResolvedValue("once") };
+    await permissionGate({ toolName: "write", input: {} }, { ui, sessionAllowed: new Set() } as any);
+    const [request] = ui.confirm.mock.calls[0] as [{ tool: string; target: string }, unknown];
+    expect(request.target).toBe("(no target)");
   });
 });

@@ -1,6 +1,10 @@
 type ToolCallEventLike = { toolName: string; input: Record<string, unknown> };
+export interface GateConfirmRequest {
+  tool: string;
+  target: string;
+}
 type UI = {
-  confirm: (title: string, options: readonly string[]) => Promise<"once" | "session" | "deny">;
+  confirm: (request: GateConfirmRequest, options: readonly string[]) => Promise<"once" | "session" | "deny">;
 };
 export interface PermissionGateContext {
   ui: UI;
@@ -34,7 +38,7 @@ export async function permissionGate(
       ? event.input.code
       : String(event.input.path ?? event.input.file_path ?? event.input.command ?? "(no target)");
   const choice = await ctx.ui.confirm(
-    `Allow ${event.toolName}?\n\n${target}`,
+    { tool: event.toolName, target },
     ["once", "session", "deny"] as const,
   );
   if (choice === "deny") {
