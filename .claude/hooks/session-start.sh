@@ -39,3 +39,10 @@ fi
 
 # ── npm dependencies ─────────────────────────────────────────────────────────
 npm install
+
+# npm 11 rewrites a cosmetic bin path in package-lock.json on every install
+# (the `pi-ai` entry flips between "dist/cli.js" and "./dist/cli.js" depending
+# on install state). That perpetual one-line diff makes the git-check stop hook
+# nag every turn. Discard only that lockfile churn — this runs at session start,
+# before any real work, so there is no intentional lockfile edit to lose.
+git checkout -- package-lock.json 2>/dev/null || true
