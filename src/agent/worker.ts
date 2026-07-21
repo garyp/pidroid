@@ -460,6 +460,11 @@ async function init(): Promise<void> {
       console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
     }
     const sm = SettingsManager.fromStorage(settingsStorage);
+    // PiDroid defaults cache-miss notices ON (upstream getter defaults to false).
+    // Seed once when the setting has never been persisted, so Settings reflects it.
+    if (sm.getGlobalSettings().showCacheMissNotices === undefined) {
+      sm.setShowCacheMissNotices(true);
+    }
     const services: AgentSessionServices = {
       cwd,
       agentDir,
