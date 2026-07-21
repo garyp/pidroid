@@ -318,6 +318,7 @@ export async function evaluateInTarget(
   port: number,
   targetType: "page" | "worker",
   expression: string,
+  opts?: { userGesture?: boolean },
 ): Promise<unknown> {
   const MAX_ATTEMPTS = 4;
   let currentPort = port;
@@ -346,6 +347,7 @@ export async function evaluateInTarget(
           expression,
           returnByValue: true,
           awaitPromise: true,
+          userGesture: opts?.userGesture ?? false,
         })) as {
           result: { type: string; value?: unknown; description?: string };
           exceptionDetails?: {

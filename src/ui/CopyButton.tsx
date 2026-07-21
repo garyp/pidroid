@@ -1,7 +1,8 @@
 import type React from "react";
 import { useCopyToClipboard } from "./useCopyToClipboard";
+import type { CopyStatus } from "./useCopyToClipboard";
 
-const LABEL: Record<string, string> = {
+const LABEL: Record<CopyStatus, string> = {
   idle: "Copy",
   copied: "Copied",
   error: "Copy failed",
@@ -22,15 +23,20 @@ export function CopyButton({ text, className }: { text: string; className?: stri
     void copy(text);
   };
   return (
-    <button
-      type="button"
-      className={`copy-button${className ? ` ${className}` : ""}`}
-      aria-label="Copy message"
-      title="Copy message"
-      data-copy-status={status}
-      onClick={onClick}
-    >
-      {LABEL[status]}
-    </button>
+    <>
+      <button
+        type="button"
+        className={`copy-button${className ? ` ${className}` : ""}`}
+        aria-label="Copy message"
+        title="Copy message"
+        data-copy-status={status}
+        onClick={onClick}
+      >
+        {LABEL[status]}
+      </button>
+      <span className="visually-hidden" role="status" aria-live="polite">
+        {status === "copied" ? "Copied" : status === "error" ? "Copy failed" : ""}
+      </span>
+    </>
   );
 }

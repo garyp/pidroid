@@ -91,7 +91,7 @@ describe("android copy message", () => {
       "page",
       `(async () => {
         const host = [...document.querySelectorAll('.msg-actions-host')]
-          .find(h => h.querySelector('.msg-assistant'));
+          .find(h => { const a = h.querySelector('.msg-assistant'); return a && a.textContent.includes('Hello! You said: android copy check'); });
         if (!host) return JSON.stringify({ error: 'no assistant msg-actions-host' });
         host.classList.add('revealed');
         const btn = host.querySelector('.copy-button');
@@ -103,6 +103,8 @@ describe("android copy message", () => {
         try { readBack = await navigator.clipboard.readText(); } catch (e) { readBack = 'READ_FAILED:' + e; }
         return JSON.stringify({ status, readBack });
       })()`,
+      // userGesture: transient activation so writeText/execCommand are permitted in the WebView
+      { userGesture: true },
     )) as string;
     const parsed = JSON.parse(result) as { error?: string; status?: string; readBack?: string };
     if (parsed.error) throw new Error(parsed.error);

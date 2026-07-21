@@ -19,6 +19,7 @@ describe("CopyButton", () => {
     fireEvent.click(btn);
     expect(writeText).toHaveBeenCalledWith("the raw source");
     await waitFor(() => expect(btn.textContent).toMatch(/copied/i));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copied"));
   });
 
   it("shows a failure label when the copy fails", async () => {
@@ -28,6 +29,7 @@ describe("CopyButton", () => {
     const btn = screen.getByRole("button", { name: /copy message/i });
     fireEvent.click(btn);
     await waitFor(() => expect(btn.textContent).toMatch(/failed/i));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copy failed"));
   });
 
   it("does not propagate the click to ancestors (won't toggle a parent card)", () => {
