@@ -12,7 +12,7 @@
 // NOTE: setCredential/getCredential/removeCredential are OAuth-only helpers
 // (Stronghold slot "credentials/<provider>"). For LLM provider API keys, use
 // setProviderApiKey/getProviderApiKey which route through the Pi RPC command
-// set_provider_api_key → AuthStorage (the slot ModelRegistry reads from).
+// set_provider_api_key → CredentialStore (the slot ModelRuntime reads from).
 import { invoke } from "@tauri-apps/api/core";
 import { setCredential, getCredential, removeCredential } from "./lib/auth";
 import { ensureFreshToken, getStoredOAuthTokenSet } from "./oauth/refresh";
@@ -55,11 +55,20 @@ window.__pidroidTest = {
   fireExtensionError: (_source: string, _message: string) => {
     console.warn("[test-seam] fireExtensionError called before client was ready");
   },
+  fireCompactionEnd: (_fields) => {
+    console.warn("[test-seam] fireCompactionEnd called before client was ready");
+  },
+  fireAgentSettled: () => {
+    console.warn("[test-seam] fireAgentSettled called before client was ready");
+  },
+  fireAgentStart: () => {
+    console.warn("[test-seam] fireAgentStart called before client was ready");
+  },
   getCommands: () => {
     // Stub overwritten by App.tsx once PiRpcClient is constructed.
     return Promise.reject(new Error("[test-seam] getCommands called before PiRpcClient was ready"));
   },
-  // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+  // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
   // Stubs overwritten by App.tsx once PiRpcClient is constructed.
   setProviderApiKey: (_provider: string, _key: string) => {
     return Promise.reject(new Error("[test-seam] setProviderApiKey called before PiRpcClient was ready"));
@@ -241,6 +250,14 @@ window.__pidroidTest = {
   // there are no buffered writes to drain.
   flushOPFS: async () => {
     // No-op before worker is ready.
+  },
+  // registerTestModelProvider is replaced by App.tsx with a worker-routed
+  // version once PiRpcClient is ready. Before that there is no worker to
+  // register a provider on.
+  registerTestModelProvider: (_providerId: string, _modelId: string, _modelName: string) => {
+    return Promise.reject(
+      new Error("[test-seam] registerTestModelProvider called before PiRpcClient was ready"),
+    );
   },
   // clearOPFS is replaced by App.tsx with a worker-routed version once
   // PiRpcClient is ready (same origin-split fix as writeOPFS).

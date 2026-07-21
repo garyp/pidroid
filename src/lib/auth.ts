@@ -5,10 +5,10 @@
  *
  * **Do NOT use this module for LLM provider API keys.**
  * API keys must be stored via the Pi RPC command `set_provider_api_key`, which
- * calls `authStorage.set(provider, { type: "api_key", key })` on the
- * pi-coding-agent `AuthStorage` instance. That is the slot `ModelRegistry`
- * reads from (`hasConfiguredAuth`, `getApiKeyAndHeaders`). Keys written here
- * (slot `credentials/<provider>`) are invisible to the ModelRegistry and will
+ * calls `credentialStore.modify(provider, ...)` on the pi-coding-agent
+ * `CredentialStore` instance. That is the slot `ModelRuntime` reads from
+ * (`hasConfiguredAuth`, `getApiKeyAndHeaders`). Keys written here
+ * (slot `credentials/<provider>`) are invisible to the ModelRuntime and will
  * not enable model inference.
  *
  * Current callers of this module:

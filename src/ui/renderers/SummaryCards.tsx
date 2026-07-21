@@ -8,9 +8,39 @@
 interface CompactionSummaryCardProps {
   summary: string;
   tokensBefore: number;
+  /** Estimated post-compaction context size (pi-coding-agent 0.79.8+). */
+  estimatedTokensAfter?: number;
+  /** Why compaction ran (pi-coding-agent 0.79.10+). */
+  reason?: "manual" | "threshold" | "overflow";
+  /** Whether the agent will auto-retry the turn after an overflow compaction. */
+  willRetry?: boolean;
 }
 
-export function CompactionSummaryCard({ summary, tokensBefore }: CompactionSummaryCardProps) {
+/** Human label for the compaction cause, matching the design in task-9-brief.md. */
+function reasonLabel(
+  reason: "manual" | "threshold" | "overflow" | undefined,
+  willRetry: boolean | undefined,
+): string | undefined {
+  switch (reason) {
+    case "manual":
+      return "(manual)";
+    case "threshold":
+      return "(auto)";
+    case "overflow":
+      return willRetry ? "(overflow, retrying)" : "(overflow)";
+    default:
+      return undefined;
+  }
+}
+
+export function CompactionSummaryCard({
+  summary,
+  tokensBefore,
+  estimatedTokensAfter,
+  reason,
+  willRetry,
+}: CompactionSummaryCardProps) {
+  const label = reasonLabel(reason, willRetry);
   return (
     <div
       className="msg-compaction-summary"
@@ -24,11 +54,15 @@ export function CompactionSummaryCard({ summary, tokensBefore }: CompactionSumma
         fontSize: "0.85em",
       }}
     >
-      <div style={{ fontWeight: 600, marginBottom: "2px" }}>✦ Compacted</div>
+      <div style={{ fontWeight: 600, marginBottom: "2px" }}>
+        ✦ Compacted{label ? ` ${label}` : ""}
+      </div>
       <div>{summary}</div>
       {tokensBefore > 0 && (
         <div style={{ marginTop: "4px", opacity: 0.7 }}>
-          Tokens before: {tokensBefore}
+          {estimatedTokensAfter != null
+            ? `context: ${tokensBefore} → ${estimatedTokensAfter}`
+            : `Tokens before: ${tokensBefore}`}
         </div>
       )}
     </div>

@@ -230,6 +230,21 @@ describe("appendFileSync — throws when OPFS not primed", () => {
   });
 });
 
+// createReadStream is OPFS-backed (it delegates to readFileSync — see
+// src/stubs/node-fs.ts), added so pi-coding-agent 0.80.10's
+// SessionManager.buildSessionInfo() can list session files. It therefore
+// throws the same "not primed" family of errors as readFileSync in Node env,
+// NOT the "not available" message the genuinely unsupported methods below
+// throw. The marker-object contract it produces is exercised end-to-end
+// (together with readline.createInterface) in tests/node-readline.test.ts.
+describe("createReadStream — throws when OPFS not primed", () => {
+  it("throws an appropriate error", () => {
+    expect(() => createReadStream("/some/path/file.jsonl")).toThrow(
+      /OPFS handle not primed|OPFS not available/
+    );
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Non-OPFS methods — still throw with the original message
 // ---------------------------------------------------------------------------
@@ -240,7 +255,6 @@ describe("unsupported methods (non-OPFS)", () => {
     ["copyFileSync", () => copyFileSync("/src", "/dst")],
     ["accessSync", () => accessSync("/path")],
     ["createWriteStream", () => createWriteStream("/path")],
-    ["createReadStream", () => createReadStream("/path")],
     ["readFile", () => readFile("/path", () => {})],
     ["writeFile", () => writeFile("/path", "data", () => {})],
     ["mkdir", () => mkdir("/path", () => {})],

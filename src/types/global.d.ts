@@ -15,7 +15,7 @@ interface WorkerBootTimings {
   approvalsMs: number;
   /** Time to prime the models.json sync handle + write it to OPFS. */
   modelsJsonMs: number;
-  /** Time spent creating StrongholdAuthStorage. */
+  /** Time spent creating the Stronghold-backed CredentialStore. */
   authStorageMs: number;
   /** Time to prime settings handles + construct OPFSSettingsStorage. */
   settingsMs: number;
@@ -60,14 +60,14 @@ declare global {
       /** Fire a synthetic `extension_error` event on the active PiRpcClient. */
       fireExtensionError: (source: string, message: string) => void;
       /**
-       * Store an LLM provider API key via pi-coding-agent's AuthStorage.
-       * This is the slot ModelRegistry reads from — use this, NOT setCredential,
+       * Store an LLM provider API key via pi-coding-agent's CredentialStore.
+       * This is the slot ModelRuntime reads from — use this, NOT setCredential,
        * for API keys that should enable inference (set_model, hasConfiguredAuth).
        * Only available after the PiRpcClient is wired up in App.tsx.
        */
       setProviderApiKey: (provider: string, key: string) => Promise<void>;
       /**
-       * Retrieve an LLM provider API key from pi-coding-agent's AuthStorage.
+       * Retrieve an LLM provider API key from pi-coding-agent's CredentialStore.
        * Returns null if no key is configured for the given provider.
        * Only available after the PiRpcClient is wired up in App.tsx.
        */
@@ -92,6 +92,18 @@ declare global {
        * removal fails (fail fast).
        */
       clearOPFS: () => Promise<void>;
+      /**
+       * Register a synthetic model provider directly on the worker's
+       * ModelRuntime via the real `registerProvider()` API (routed through
+       * the worker test-seam channel, not Pi RPC). Used by
+       * settings-refresh-models.spec.ts to make a "newly-available" model
+       * exist before the UI re-queries `list_models`, since driving a
+       * genuine network catalog refresh isn't practical under
+       * PIDROID_MOCK_LLM.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      registerTestModelProvider: (providerId: string, modelId: string, modelName: string) => Promise<void>;
       /**
        * Flush the worker's deferred OPFS write buffer, ensuring any buffered
        * writes are committed to OPFS files before the worker is killed (e.g.
@@ -233,6 +245,46 @@ declare global {
        * Only available after PiRpcClient is wired up in App.tsx.
        */
       getMessages: () => Promise<unknown[]>;
+      /**
+       * Simulate a `compaction_end` Pi RPC event via the client's
+       * `_dispatchEventForTesting` path (same mechanism as
+       * fireExtensionError/fireCredentialPersistFailed). Used by
+       * compaction-notice.spec.ts: driving a *real* manual compaction needs a
+       * conversation exceeding pi-coding-agent's ~20k-token
+       * DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, which is impractical to
+       * build via the mock-LLM path in a Playwright test, so this exercises
+       * the real ChatView event handler + CompactionSummaryCard render
+       * without needing a real compaction to occur.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireCompactionEnd: (fields: {
+        reason: "manual" | "threshold" | "overflow";
+        tokensBefore: number;
+        estimatedTokensAfter?: number;
+        willRetry?: boolean;
+        summary?: string;
+      }) => void;
+      /**
+       * Fire a synthetic `agent_settled` event on the active PiRpcClient (Task
+       * 11, Pi 0.80.4). Drives the real ChatView `data-agent-settled` reflection
+       * and any `client.onSettled` subscribers through the same
+       * `_dispatchEventForTesting` seam as `fireCompactionEnd` /
+       * `fireExtensionError`, without requiring a real agent turn to fully
+       * settle (including queued-follow-up draining) end to end.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireAgentSettled: () => void;
+      /**
+       * Fire a synthetic `agent_start` event on the active PiRpcClient. Drives
+       * `client.isSettled`/`ChatView`'s `data-agent-settled` to `false`, the
+       * counterpart to `fireAgentSettled` — lets a test prove a real
+       * false → true settled transition without needing a real agent turn.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      fireAgentStart: () => void;
       /**
        * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
        * string. Used by E2E tests to verify mount registry reads (e.g. bundled

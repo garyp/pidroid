@@ -44,16 +44,29 @@ function makeMockClient(overrides: Partial<{
   providersWithKeys: string[];
   getCurrentSettingsError: boolean;
   setApiKeyError: Error | null;
+  refreshModelsResult: { aborted: boolean; errors: Record<string, string> };
+  refreshModelsError: Error | null;
+  /** Returned by sendListModels on the SECOND+ call (i.e. after a refresh). Falls back to `models` if unset. */
+  refreshedModels: ModelInfo[];
 }> = {}): PiRpcClient {
   const {
     models = TEST_MODELS,
     providersWithKeys = [],
     getCurrentSettingsError = false,
     setApiKeyError = null,
+    refreshModelsResult = { aborted: false, errors: {} },
+    refreshModelsError = null,
+    refreshedModels = models,
   } = overrides;
 
+  const sendListModels = vi.fn().mockResolvedValueOnce(models).mockResolvedValue(refreshedModels);
+
   return {
-    sendListModels: vi.fn().mockResolvedValue(models),
+    sendListModels,
+    sendRefreshModels: vi.fn().mockImplementation(() => {
+      if (refreshModelsError) return Promise.reject(refreshModelsError);
+      return Promise.resolve(refreshModelsResult);
+    }),
     sendListProviderApiKeys: vi.fn().mockResolvedValue(providersWithKeys),
     sendSetProviderApiKey: vi.fn().mockImplementation(() => {
       if (setApiKeyError) return Promise.reject(setApiKeyError);
@@ -663,5 +676,95 @@ describe("SettingsView — set_model always fires on Save (Bug 3)", () => {
     await waitFor(() => {
       expect((client.send as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(callsAfterFirst);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 12: Live model-catalog refresh
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — refresh models", () => {
+  it("clicking Refresh models calls sendRefreshModels then re-fetches sendListModels, and newly-available models appear", async () => {
+    const refreshedModels: ModelInfo[] = [
+      ...TEST_MODELS,
+      { provider: "anthropic", id: "claude-opus-5", displayName: "Claude Opus 5" },
+    ];
+    const client = makeMockClient({ refreshedModels });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    expect(client.sendListModels).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId("refresh-models-btn"));
+
+    await waitFor(() => {
+      expect(client.sendRefreshModels).toHaveBeenCalledOnce();
+    });
+    // list_models must be re-queried AFTER refresh_models resolves
+    await waitFor(() => {
+      expect(client.sendListModels).toHaveBeenCalledTimes(2);
+    });
+
+    // The newly-available model now shows in the dropdown (provider is
+    // already "anthropic" from getCurrentSettings).
+    await waitFor(() => {
+      const modelSelect = screen.getByLabelText(/model/i) as HTMLSelectElement;
+      const opts = Array.from(modelSelect.options).map((o) => o.value);
+      expect(opts).toContain("claude-opus-5");
+    });
+  });
+
+  it("disables the refresh button and shows a status message while the refresh is in flight", async () => {
+    let resolveRefresh: (v: { aborted: boolean; errors: Record<string, string> }) => void = () => {};
+    const client = makeMockClient();
+    (client.sendRefreshModels as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise((resolve) => { resolveRefresh = resolve; }),
+    );
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    const refreshBtn = screen.getByTestId("refresh-models-btn") as HTMLButtonElement;
+    fireEvent.click(refreshBtn);
+
+    await waitFor(() => {
+      expect(refreshBtn.disabled).toBe(true);
+    });
+    expect(document.querySelector(".settings-status")?.textContent).toMatch(/refreshing/i);
+
+    resolveRefresh({ aborted: false, errors: {} });
+
+    await waitFor(() => {
+      expect(refreshBtn.disabled).toBe(false);
+    });
+  });
+
+  it("shows a status message summarizing per-provider failures without crashing", async () => {
+    const client = makeMockClient({
+      refreshModelsResult: { aborted: false, errors: { openai: "Model refresh failed for openai: 503" } },
+    });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("refresh-models-btn"));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toMatch(/openai/);
+    });
+  });
+
+  it("handles a transport-level rejection gracefully (no crash, error surfaced in status)", async () => {
+    const client = makeMockClient({ refreshModelsError: new Error("worker unreachable") });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("refresh-models-btn"));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toMatch(/worker unreachable/);
+    });
+    // list_models must NOT have been re-queried since refresh_models rejected
+    expect(client.sendListModels).toHaveBeenCalledOnce();
   });
 });

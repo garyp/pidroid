@@ -34,10 +34,11 @@
  *   E. custom_message_appended wire shape
  *      entryId, customType, content, display, and details fields.
  *
- * Note: get_session_stats, list_models, list/get/set/remove_provider_api_key
- * already have dedicated wire-shape tests in:
+ * Note: get_session_stats, list_models, list/get/set/remove_provider_api_key,
+ * refresh_models already have dedicated wire-shape tests in:
  *   tests/pi-rpc-session-stats.test.ts
  *   tests/pi-rpc-server-api-key.test.ts
+ *   tests/pi-rpc-server-refresh-models.test.ts
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";

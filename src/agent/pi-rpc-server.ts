@@ -3,10 +3,12 @@ import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
-import type { AuthStorage } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { setLlmActiveProvider } from "./llm-fetch";
@@ -26,16 +28,63 @@ import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
   ExtensionUIMethod,
+  GetEntriesResult,
+  GetTreeResult,
   MessageDelta,
   ModelInfo,
   PiRpcCommand,
   PiRpcEvent,
   PiRpcResponse,
+  RefreshModelsResult,
   RequestPlatformApprovalParams,
   WireSessionStats,
   SkillContentResult,
   SlashCommandInfo,
 } from "../pi-rpc/types";
+
+// resizeImage (from @earendil-works/pi-coding-agent) takes raw bytes, but the
+// wire format carries images as base64 (ImageContent.data). Decode locally
+// rather than reusing lib/binary-envelope's invokeResultToBytes, which is
+// scoped to Tauri invoke-result normalization (Uint8Array/ArrayBuffer/base64
+// union) and not a clean fit for a plain base64 string here.
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Sum reasoning/thinking tokens (Usage.reasoning) across every assistant
+ * message in the session.
+ *
+ * Upstream's own AgentSession.getSessionStats() (pi-coding-agent 0.80.10)
+ * does not track reasoning tokens at all — its `tokens` accumulator only
+ * sums input/output/cacheRead/cacheWrite (see agent-session.js). Reasoning
+ * tokens only exist per-turn on AssistantMessage.usage.reasoning (pi-ai's
+ * Usage type). This walks session entries the same way upstream's own
+ * accumulation does (all entries, not just the active branch) to produce a
+ * real total instead of a hardcoded placeholder.
+ *
+ * Returns undefined when no assistant message reports a reasoning
+ * breakdown, mirroring Usage.reasoning's own "left undefined by providers
+ * that don't expose it" contract.
+ */
+function sumReasoningTokens(entries: SessionEntry[]): number | undefined {
+  let total = 0;
+  let sawReasoning = false;
+  for (const entry of entries) {
+    if (entry.type !== "message") continue;
+    const message = entry.message;
+    if (message.role !== "assistant") continue;
+    const reasoning = message.usage?.reasoning;
+    if (reasoning != null) {
+      sawReasoning = true;
+      total += reasoning;
+    }
+  }
+  return sawReasoning ? total : undefined;
+}
 
 /**
  * Map an upstream AgentSession's raw stats to the PiDroid wire shape.
@@ -45,7 +94,7 @@ import type {
  * handler should ever return raw upstream stats typed as WireSessionStats.
  */
 export function toWireSessionStats(
-  session: Pick<AgentSession, "getSessionStats" | "model" | "thinkingLevel" | "sessionName">,
+  session: Pick<AgentSession, "getSessionStats" | "model" | "thinkingLevel" | "sessionName" | "sessionManager">,
   cwd: string,
 ): WireSessionStats {
   const raw = session.getSessionStats();
@@ -75,6 +124,10 @@ export function toWireSessionStats(
     // PiDroid uses a virtual FS — no git integration
     gitBranch: undefined,
     sessionName: session.sessionName,
+    cacheReadTokens: raw.tokens.cacheRead ?? 0,
+    cacheWriteTokens: raw.tokens.cacheWrite ?? 0,
+    inputTokens: raw.tokens.input ?? 0,
+    reasoningTokens: sumReasoningTokens(session.sessionManager.getEntries()),
   };
 }
 
@@ -93,15 +146,22 @@ export interface PiRpcServerOptions {
   /** ResourceLoader for enumerating skills and extension commands in `get_commands`. */
   resourceLoader?: ResourceLoader;
   /**
-   * AuthStorage instance used for LLM provider API key management.
-   * Must be the same instance passed to ModelRegistry so that keys stored via
-   * `set_provider_api_key` are visible to `ModelRegistry.hasConfiguredAuth()`.
+   * CredentialStore instance used for LLM provider API key management.
+   * Must be the same instance backing `modelRuntime` so that keys stored via
+   * `set_provider_api_key` are visible to `modelRuntime.hasConfiguredAuth()`.
    * Required for: set_provider_api_key, remove_provider_api_key,
    * list_provider_api_keys, get_provider_api_key.
    */
-  authStorage?: AuthStorage;
+  credentialStore?: CredentialStore;
   /**
-   * ModelRegistry instance used for `list_models`.
+   * ModelRuntime instance used to reload provider config after credential
+   * writes and to check per-provider auth status.
+   * Required for: set_provider_api_key, remove_provider_api_key,
+   * list_provider_api_keys.
+   */
+  modelRuntime?: ModelRuntime;
+  /**
+   * ModelRegistry instance used for `list_models` and `get_available_models`.
    * Required for: list_models, list_provider_api_keys (to enumerate providers).
    */
   modelRegistry?: ModelRegistry;
@@ -393,6 +453,18 @@ export function createPiRpcServer(
         break;
       }
 
+      // agent_settled (0.80.4) fires once the agent is FULLY idle — after
+      // agent_end, and after any queued follow-ups/steering messages have
+      // been drained (AgentSession._runAgentPrompt's finally block calls
+      // _emitAgentSettled only once its internal `while (hasQueuedMessages)
+      // continue()` loop exits). It is strictly later than agent_end and is
+      // the correct signal for gating teardown that must not happen mid-turn
+      // or before a queued continuation starts (e.g. the Android
+      // foreground-service stop — see docs/architecture/foreground-service.md).
+      case "agent_settled":
+        sendEvent(port, { type: "agent_settled" });
+        break;
+
       case "message_start": {
         const msg = (event as any).message;
         if (msg?.role === "assistant") {
@@ -482,6 +554,9 @@ export function createPiRpcServer(
           willRetry: event.willRetry,
           errorMessage: event.errorMessage,
           result: event.result as any,
+          // Hoisted from result.estimatedTokensAfter (pi-coding-agent 0.79.8+)
+          // so the UI doesn't have to reach through an optional result.
+          estimatedTokensAfter: event.result?.estimatedTokensAfter,
         });
         break;
 
@@ -759,7 +834,10 @@ export function createPiRpcServer(
             const { resizeImage } = await import("@earendil-works/pi-coding-agent");
             const resized: import("@earendil-works/pi-ai").ImageContent[] = [];
             for (const img of rawImages) {
-              const result = await resizeImage(img, { maxWidth: 2000, maxHeight: 2000 });
+              const result = await resizeImage(base64ToBytes(img.data), img.mimeType, {
+                maxWidth: 2000,
+                maxHeight: 2000,
+              });
               resized.push(result
                 ? { type: "image", data: result.data, mimeType: result.mimeType }
                 : img, // Photon unavailable — forward original bytes unchanged.
@@ -785,7 +863,7 @@ export function createPiRpcServer(
         // required by the LLM provider dispatch). Falling back to the raw
         // command keeps the call safe when the id is a custom/unknown model.
         const rawModel = command.model as { id: string; provider: string } | undefined;
-        const fullModel = rawModel && currentSession.modelRegistry?.find?.(rawModel.provider, rawModel.id);
+        const fullModel = rawModel && currentSession.modelRuntime?.getModel?.(rawModel.provider, rawModel.id);
         await currentSession.setModel((fullModel ?? rawModel) as any);
         // Keep the worker-side OAuth token injector in sync with the active
         // provider so ensureFreshToken() looks up the correct Stronghold key.
@@ -1064,9 +1142,7 @@ export function createPiRpcServer(
         return ack();
 
       case "get_available_models": {
-        const models =
-          currentSession.modelRegistry?.getAvailable?.() ??
-          [];
+        const models = options.modelRegistry?.getAvailable?.() ?? [];
         return ackResult(models);
       }
 
@@ -1226,7 +1302,30 @@ export function createPiRpcServer(
         return ackResult(result);
       }
 
-      // ── Provider API key management (routes through pi-coding-agent AuthStorage) ─
+      // ── Read plumbing for a future branch-UX effort (no UI/navigation yet) ──
+      // Mirrors upstream rpc-mode.js's "get_entries"/"get_tree" handlers exactly
+      // (SessionManager.getEntries()/getTree() + getLeafId()).
+      case "get_entries": {
+        const sessionManager = currentSession.sessionManager;
+        let entries = sessionManager.getEntries();
+        if (command.since !== undefined) {
+          const sinceIndex = entries.findIndex((e) => e.id === command.since);
+          if (sinceIndex === -1) {
+            throw new Error(`Entry not found: ${command.since}`);
+          }
+          entries = entries.slice(sinceIndex + 1);
+        }
+        const result: GetEntriesResult = { entries, leafId: sessionManager.getLeafId() };
+        return ackResult(result);
+      }
+
+      case "get_tree": {
+        const sessionManager = currentSession.sessionManager;
+        const result: GetTreeResult = { tree: sessionManager.getTree(), leafId: sessionManager.getLeafId() };
+        return ackResult(result);
+      }
+
+      // ── Provider API key management (routes through pi-ai CredentialStore + ModelRuntime) ─
       case "list_models": {
         if (!options.modelRegistry) {
           throw new Error("list_models: modelRegistry not configured on RPC server");
@@ -1243,60 +1342,87 @@ export function createPiRpcServer(
         return ackResult(result);
       }
 
-      case "set_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("set_provider_api_key: authStorage not configured on RPC server");
+      case "refresh_models": {
+        if (!options.modelRuntime) {
+          throw new Error("refresh_models: modelRuntime not configured on RPC server");
         }
-        if (!command.provider) {
+        // ModelRuntime.refresh() re-checks configured dynamic providers over
+        // the network (skipping any provider with no stored credential) and
+        // calls its own updateModelSnapshot() before resolving, so getModels()
+        // — and therefore list_models's modelRegistry.getAll() — already
+        // reflects the refresh by the time this returns. No separate
+        // modelRegistry.refresh()/reloadConfig() call is needed (that method
+        // re-reads models.json from disk, a different operation).
+        const refreshResult = await options.modelRuntime.refresh();
+        const errors: Record<string, string> = {};
+        for (const [providerId, err] of refreshResult.errors) {
+          errors[providerId] = err instanceof Error ? err.message : String(err);
+        }
+        const result: RefreshModelsResult = { aborted: refreshResult.aborted, errors };
+        return ackResult(result);
+      }
+
+      case "set_provider_api_key": {
+        if (!options.credentialStore || !options.modelRuntime) {
+          throw new Error("set_provider_api_key: credentialStore/modelRuntime not configured");
+        }
+        if (typeof command.provider !== "string" || command.provider.length === 0) {
           throw new Error("set_provider_api_key: provider must be a non-empty string");
         }
-        if (!command.key) {
+        if (typeof command.key !== "string" || command.key.length === 0) {
           throw new Error("set_provider_api_key: key must be a non-empty string");
         }
-        options.authStorage.set(command.provider, { type: "api_key", key: command.key });
+        await options.credentialStore.modify(command.provider, async () => ({
+          type: "api_key",
+          key: command.key,
+        }));
+        await options.modelRuntime.reloadConfig();
         return ack();
       }
 
       case "remove_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("remove_provider_api_key: authStorage not configured on RPC server");
+        if (!options.credentialStore || !options.modelRuntime) {
+          throw new Error("remove_provider_api_key: credentialStore/modelRuntime not configured");
         }
         if (!command.provider) {
           throw new Error("remove_provider_api_key: provider must be a non-empty string");
         }
-        options.authStorage.remove(command.provider);
+        await options.credentialStore.delete(command.provider);
+        await options.modelRuntime.reloadConfig();
         return ack();
       }
 
       case "list_provider_api_keys": {
-        if (!options.authStorage) {
-          throw new Error("list_provider_api_keys: authStorage not configured on RPC server");
+        if (!options.credentialStore) {
+          throw new Error("list_provider_api_keys: credentialStore not configured");
         }
-        // Enumerate providers from the model registry (de-duplicated), then check
-        // each one against authStorage.hasAuth(). Falls back to authStorage.list()
-        // when no modelRegistry is present.
-        let providerSet: Set<string>;
-        if (options.modelRegistry) {
-          providerSet = new Set(
+        // Enumerate providers from the model registry (de-duplicated) when
+        // available, then check each one against modelRuntime.hasConfiguredAuth().
+        // Falls back to credentialStore.list() when no modelRegistry/modelRuntime
+        // is present.
+        const result: string[] = [];
+        if (options.modelRegistry && options.modelRuntime) {
+          const runtime = options.modelRuntime;
+          const providerSet = new Set(
             options.modelRegistry.getAll().map((m) =>
               typeof m.provider === "string" ? m.provider : String(m.provider),
             ),
           );
+          for (const provider of providerSet) {
+            if (runtime.hasConfiguredAuth(provider)) result.push(provider);
+          }
         } else {
-          providerSet = new Set(options.authStorage.list());
-        }
-        const result: string[] = [];
-        for (const provider of providerSet) {
-          if (options.authStorage.hasAuth(provider)) result.push(provider);
+          for (const info of await options.credentialStore.list()) result.push(info.providerId);
         }
         return ackResult(result);
       }
 
       case "get_provider_api_key": {
-        if (!options.authStorage) {
-          throw new Error("get_provider_api_key: authStorage not configured on RPC server");
+        if (!options.credentialStore) {
+          throw new Error("get_provider_api_key: credentialStore not configured");
         }
-        const key = await options.authStorage.getApiKey(command.provider);
+        const cred = await options.credentialStore.read(command.provider);
+        const key = cred?.type === "api_key" ? cred.key : undefined;
         return ackResult(key ?? null);
       }
 

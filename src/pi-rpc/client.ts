@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -57,6 +57,16 @@ export class PiRpcClient {
    * Cleared on attach() so a reconnected worker starts with a fresh buffer.
    */
   private _extensionErrorBuffer: Array<Extract<PiRpcEvent, { type: "extension_error" }>> = [];
+  /**
+   * Tracks the agent_settled/agent_start signal: true once the agent is
+   * fully idle (agent_settled received, or no turn has started yet), false
+   * from agent_start until the matching agent_settled arrives. Strictly
+   * later than the agent_end-derived `isStreaming` state UI components track
+   * — see AGENTS.md / docs/architecture/foreground-service.md for why this
+   * is the correct signal for gating teardown that must not run mid-turn or
+   * before a queued follow-up starts.
+   */
+  private _isSettled = true;
 
   constructor(port: RpcClientPort) {
     this.port = port;
@@ -231,6 +241,20 @@ export class PiRpcClient {
     return this.send({ type: "delete_session", sessionPath } as Omit<PiRpcCommand, "id">);
   }
 
+  /**
+   * SessionManager.getEntries(since?) — read plumbing for a future branch-UX
+   * effort (see docs/superpowers/explorations/2026-07-20-branch-ux-exploration.md).
+   * No branch navigation/UI is built on top of this yet.
+   */
+  getEntries(since?: string): Promise<GetEntriesResult> {
+    return this.sendWithResult<GetEntriesResult>({ type: "get_entries", since } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** SessionManager.getTree() — read plumbing, see getEntries() note above. */
+  getTree(): Promise<GetTreeResult> {
+    return this.sendWithResult<GetTreeResult>({ type: "get_tree" } as Omit<PiRpcCommand, "id">);
+  }
+
   // ---------------------------------------------------------------------------
   // Phase 4a typed helpers — Queue
   // ---------------------------------------------------------------------------
@@ -347,7 +371,7 @@ export class PiRpcClient {
   }
 
   // ---------------------------------------------------------------------------
-  // Provider API key management — routes through pi-coding-agent's AuthStorage
+  // Provider API key management — routes through pi-coding-agent's CredentialStore
   // ---------------------------------------------------------------------------
 
   /** Get the full model catalog from the worker's ModelRegistry. */
@@ -355,27 +379,60 @@ export class PiRpcClient {
     return this.sendWithResult<ModelInfo[]>({ type: "list_models" } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Store an LLM provider API key via pi-coding-agent's AuthStorage. */
+  /**
+   * Trigger a live model-catalog refresh via ModelRuntime.refresh() — re-checks
+   * configured dynamic providers over the network and folds any new/updated
+   * models into the catalog before this resolves. Follow with `sendListModels()`
+   * to read the refreshed catalog.
+   */
+  sendRefreshModels(): Promise<RefreshModelsResult> {
+    return this.sendWithResult<RefreshModelsResult>({ type: "refresh_models" } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Store an LLM provider API key via pi-coding-agent's CredentialStore. */
   sendSetProviderApiKey(provider: string, key: string): Promise<void> {
     return this.send({ type: "set_provider_api_key", provider, key } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Remove an LLM provider API key from pi-coding-agent's AuthStorage. */
+  /** Remove an LLM provider API key from pi-coding-agent's CredentialStore. */
   sendRemoveProviderApiKey(provider: string): Promise<void> {
     return this.send({ type: "remove_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
   }
 
-  /** Return the list of providers that have an API key stored in AuthStorage. */
+  /** Return the list of providers that have an API key stored in CredentialStore. */
   sendListProviderApiKeys(): Promise<string[]> {
     return this.sendWithResult<string[]>({ type: "list_provider_api_keys" } as Omit<PiRpcCommand, "id">);
   }
 
   /**
-   * Retrieve an API key value from AuthStorage for a provider.
+   * Retrieve an API key value from CredentialStore for a provider.
    * Returns `null` if no key is configured (resolves, does not reject).
    */
   sendGetProviderApiKey(provider: string): Promise<string | null> {
     return this.sendWithResult<string | null>({ type: "get_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
+  }
+
+  /**
+   * Current settled/idle signal — true once the agent is fully idle
+   * (agent_settled received, or no turn has started yet), false from
+   * agent_start until the matching agent_settled arrives. Synchronous
+   * snapshot; prefer `onSettled` to react to the transition.
+   */
+  get isSettled(): boolean {
+    return this._isSettled;
+  }
+
+  /**
+   * Subscribe to `agent_settled` notifications — fires once the agent is
+   * fully idle (strictly after `agent_end`; queued follow-ups/steering
+   * messages have drained). Safe signal for gating work that must not run
+   * mid-turn or before a queued continuation starts, e.g. releasing the
+   * Android foreground-service (see docs/architecture/foreground-service.md).
+   */
+  onSettled(handler: () => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "agent_settled") handler();
+    });
   }
 
   /** Subscribe to Stronghold persist-failure notifications from the worker. */
@@ -554,6 +611,14 @@ export class PiRpcClient {
     // Cache the latest session name so ChatView can hydrate on mount.
     if (event.type === "session_info_changed") {
       this._lastSessionName = event.name;
+    }
+    // Track the settled/idle signal: a new turn starting means we're no
+    // longer settled; agent_settled means the agent (including any queued
+    // follow-ups) is fully idle again.
+    if (event.type === "agent_start") {
+      this._isSettled = false;
+    } else if (event.type === "agent_settled") {
+      this._isSettled = true;
     }
     // Buffer extension_error events for late-subscriber replay. The buffer is
     // bounded to EXTENSION_ERROR_BUFFER_LIMIT events; older entries are dropped.

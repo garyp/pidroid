@@ -50,6 +50,27 @@ import type { CompactionResult } from "@earendil-works/pi-coding-agent";
  */
 export type CompactionResultWire = CompactionResult;
 
+import type { SessionEntry, SessionTreeNode } from "@earendil-works/pi-coding-agent";
+/**
+ * SessionEntry / SessionTreeNode wire shapes for `get_entries` / `get_tree`.
+ * Direct re-export of @earendil-works/pi-coding-agent's session-manager types
+ * (SessionManager.getEntries() / getTree()) — structurally identical to what
+ * the RPC handlers forward, so composed rather than redeclared per the
+ * type-composition convention. Task 13 (read plumbing only, no branch UI).
+ */
+export type { SessionEntry, SessionTreeNode };
+
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+/**
+ * agent_settled wire event (0.80.4) — structurally identical to upstream's
+ * AgentSessionEvent variant of the same name (`{ type: "agent_settled" }`,
+ * no extra fields), so it's composed via Extract rather than redeclared.
+ * Fires once the agent is fully idle: after agent_end, and after any queued
+ * follow-ups/steering messages have drained. See the case in
+ * pi-rpc-server.ts's handleSessionEvent for the exact upstream semantics.
+ */
+export type AgentSettledEventWire = Extract<AgentSessionEvent, { type: "agent_settled" }>;
+
 export type PiRpcCommand =
   // Phase 3a commands (preserved)
   | { id: string; type: "prompt"; message: string; images?: ImageContentWire[] }
@@ -128,10 +149,23 @@ export type PiRpcCommand =
   | { id: string; type: "get_commands" }
   // Returns the raw template content for a named skill (by the short name, without /skill: prefix).
   | { id: string; type: "get_skill_content"; name: string }
-  // Provider API key management — routes through pi-coding-agent's AuthStorage
-  // (the same storage slot that ModelRegistry reads). Do NOT use lib/auth.ts
+  // SessionManager.getEntries(since?) → { entries, leafId } — read plumbing for a
+  // future branch-UX effort (see docs/superpowers/explorations/2026-07-20-branch-ux-exploration.md).
+  // No branch navigation/UI is built on top of this yet.
+  | { id: string; type: "get_entries"; since?: string }
+  // SessionManager.getTree() → { tree, leafId } — read plumbing, see get_entries note above.
+  | { id: string; type: "get_tree" }
+  // Provider API key management — routes through pi-coding-agent's CredentialStore
+  // (the same storage slot that ModelRuntime reads). Do NOT use lib/auth.ts
   // setCredential() for LLM API keys — that writes a different Stronghold slot.
   | { id: string; type: "list_models" }
+  // Live model-catalog refresh — routes to ModelRuntime.refresh(), which
+  // re-checks configured dynamic providers over the network (each provider is
+  // skipped unless it has a stored credential) and folds any new/updated
+  // models into the runtime's snapshot synchronously before this resolves.
+  // Follow with `list_models` to read the refreshed catalog — no separate
+  // ModelRegistry reload is needed (see RefreshModelsResult doc comment).
+  | { id: string; type: "refresh_models" }
   | { id: string; type: "set_provider_api_key"; provider: string; key: string }
   | { id: string; type: "remove_provider_api_key"; provider: string }
   | { id: string; type: "list_provider_api_keys" }
@@ -168,6 +202,25 @@ export interface ModelInfo {
 }
 
 /**
+ * Result shape for `refresh_models`.
+ *
+ * Mapped (not composed) from upstream `ModelsRefreshResult`
+ * (@earendil-works/pi-ai, re-exported via pi-coding-agent's `ModelRuntime.refresh()`):
+ *   { aborted: boolean; errors: ReadonlyMap<string, Error> }
+ * The wire format can't carry a Map or Error instances (structured-clone
+ * across the worker boundary loses Error subclass identity and Map isn't
+ * JSON-friendly for callers that log/display it), so `errors` is flattened to
+ * a plain `Record<providerId, message>` — the handler in pi-rpc-server.ts is
+ * the sole producer of this mapping.
+ */
+export interface RefreshModelsResult {
+  /** True if the refresh was aborted (always false — no AbortSignal is wired through the RPC command today). */
+  aborted: boolean;
+  /** Per-provider refresh failures, keyed by provider id, value is `error.message`. Empty when every configured provider refreshed cleanly (or none had a stored credential to refresh). */
+  errors: Record<string, string>;
+}
+
+/**
  * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.
  * Kept structural (no hard import) so the wire protocol stays decoupled.
  */
@@ -189,6 +242,26 @@ export type SurfaceSlot = "header" | "footer" | "above-chat" | "above-input" | "
 export interface SkillContentResult {
   content: string;
   argumentHint?: string;
+}
+
+/**
+ * Result shape for `get_entries`. Mirrors upstream's own RPC response shape
+ * (SessionManager.getEntries(), optionally sliced to entries after `since`,
+ * plus SessionManager.getLeafId()). Read-only plumbing — no branch UI yet.
+ */
+export interface GetEntriesResult {
+  entries: SessionEntry[];
+  leafId: string | null;
+}
+
+/**
+ * Result shape for `get_tree`. Mirrors upstream's own RPC response shape
+ * (SessionManager.getTree() plus SessionManager.getLeafId()). Read-only
+ * plumbing — no branch UI yet.
+ */
+export interface GetTreeResult {
+  tree: SessionTreeNode[];
+  leafId: string | null;
 }
 
 
@@ -236,6 +309,7 @@ export type PiRpcEvent =
   // Phase 3a events (preserved)
   | { type: "agent_start" }
   | { type: "agent_end"; messageCount: number; willRetry?: boolean }
+  | AgentSettledEventWire
   | { type: "message_start"; messageId: string; role: "user" | "assistant" }
   | { type: "message_update"; messageId: string; delta: MessageDelta }
   | { type: "message_end"; messageId: string }
@@ -274,7 +348,10 @@ export type PiRpcEvent =
   | { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
   // Mirrors AgentSessionEvent "compaction_start" (reason: "manual"|"threshold"|"overflow")
   | { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
-  // Mirrors AgentSessionEvent "compaction_end"
+  // Mirrors AgentSessionEvent "compaction_end". estimatedTokensAfter is
+  // hoisted to the top level (mirroring reason/willRetry) as a convenience —
+  // it also lives on result.estimatedTokensAfter (CompactionResultWire, from
+  // pi-coding-agent 0.79.8+) since result is the raw upstream CompactionResult.
   | {
       type: "compaction_end";
       reason: "manual" | "threshold" | "overflow";
@@ -282,6 +359,7 @@ export type PiRpcEvent =
       willRetry: boolean;
       errorMessage?: string;
       result?: CompactionResultWire;
+      estimatedTokensAfter?: number;
     }
   // RPC-layer addition: extension error forwarded from the agent worker
   | { type: "extension_error"; source: string; message: string }
@@ -538,6 +616,18 @@ export interface WireSessionStats {
   cwd: string;
   gitBranch?: string;
   sessionName?: string;
+  /** Prompt tokens billed at the cache-read (discounted) rate. */
+  cacheReadTokens: number;
+  /** Prompt tokens billed at the cache-write rate. */
+  cacheWriteTokens: number;
+  /** Prompt tokens billed at full (uncached) input rate. */
+  inputTokens: number;
+  /**
+   * Reasoning/thinking tokens, summed across assistant turns. Undefined when
+   * no assistant message in the session reports a reasoning breakdown
+   * (upstream's Usage.reasoning is itself optional per-provider).
+   */
+  reasoningTokens?: number;
 }
 
 /**

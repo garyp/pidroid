@@ -30,13 +30,15 @@ setLlmActiveProvider("anthropic");
 // The factory closes over fixed inputs and constructs services for the cwd.
 //
 // createAgentSessionFromServices({ services, sessionManager, model, noTools, customTools, ... })
-// services: { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics }
+// services: { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics } —
+// modelRuntime wraps a CredentialStore internally; there are no separate
+// authStorage/modelRegistry fields on AgentSessionServices.
 //
 // Tools are passed as customTools: ToolDefinition[] with noTools: "builtin".
 // createReadToolDefinition / createWriteToolDefinition / createEditToolDefinition / etc.
 // from @earendil-works/pi-coding-agent return ToolDefinition<> directly.
 //
-// ModelRegistry.inMemory(authStorage) — avoids a read_resource Tauri call for models.json.
+// ModelRuntime.create({ credentials, modelsPath }) — modelsPath avoids a read_resource Tauri call for models.json.
 // SettingsManager.inMemory() — no file I/O.
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
@@ -51,8 +53,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
-import { getModel } from "@earendil-works/pi-ai";
-import type { KnownProvider } from "@earendil-works/pi-ai";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -66,6 +67,7 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   ModelRegistry,
+  ModelRuntime,
   SettingsManager,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
@@ -84,7 +86,7 @@ import { JsEngineManager } from "./js-engine/manager";
 import { createFsHostApi } from "./js-engine/host-api";
 import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
-import { createStrongholdAuthStorage } from "./stronghold-auth-storage";
+import { createStrongholdCredentialStore } from "./stronghold-auth-storage";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
@@ -107,7 +109,7 @@ import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types"
 
 const workerSelf = self as unknown as RpcPort;
 
-const defaultModel = getModel("anthropic", "claude-haiku-4-5");
+const defaultModel = getBuiltinModel("anthropic", "claude-haiku-4-5");
 
 // Virtual agent dir — services don't actually read it since we provide them
 // all via the services object; this path just satisfies the AgentSessionServices shape.
@@ -125,6 +127,12 @@ const sessionAllowed = new Set<string>();
 // By the time `confirm` is ever invoked (during an agent tool call), `server`
 // is non-null.
 let server: PiRpcServer | undefined;
+
+// Hoisted reference so the PIDROID_TEST_SEAM message handler below (module
+// scope, outside init()) can reach the same ModelRuntime instance the RPC
+// server uses. Assigned once init() creates it (see "const modelRuntime ="
+// below). Only read by the "registerTestModelProvider" test-seam op.
+let testSeamModelRuntime: ModelRuntime | undefined;
 
 const ui = {
   async confirm(title: string, _options: readonly string[]): Promise<"once" | "session" | "deny"> {
@@ -191,11 +199,11 @@ async function init(): Promise<void> {
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
 
-  // Start authStorage immediately — it uses Tauri IPC to Stronghold (native
-  // key store), has no OPFS dependency, and is the largest single boot phase.
-  // Awaited below, just before createAgentSessionRuntime needs it.
+  // Start the credential store immediately — it uses Tauri IPC to Stronghold
+  // (native key store), has no OPFS dependency, and is the largest single boot
+  // phase. Awaited below, just before ModelRuntime.create needs it.
   const t0AuthStorage = t();
-  const authStoragePromise = createStrongholdAuthStorage({
+  const credentialStorePromise = createStrongholdCredentialStore({
     onPersistError: (err) => {
       console.error("[worker] Stronghold persist failed:", err);
       if (server) notifyCredentialPersistFailed(server, err);
@@ -243,7 +251,7 @@ async function init(): Promise<void> {
   const approvalsMs = t() - t0Approvals;
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
-  // so ModelRegistry.create() can read it synchronously via the OPFS-backed
+  // so ModelRuntime.create() can read it synchronously via the OPFS-backed
   // node:fs stub. Prime the sync handle first so the write finds a pooled
   // handle in place. No Tauri invoke — workers don't get __TAURI_INTERNALS__.
   const t0ModelsJson = t();
@@ -311,8 +319,16 @@ async function init(): Promise<void> {
     gateToolDef(tool, { ui, sessionAllowed }),
   );
 
-  // Await authStorage now — all preceding OPFS phases ran concurrently with it.
-  const authStorage = await authStoragePromise;
+  // Await the credential store now — all preceding OPFS phases ran
+  // concurrently with it — then build the ModelRuntime on top of it.
+  const credentialStore = await credentialStorePromise;
+  const modelRuntime = await ModelRuntime.create({
+    credentials: credentialStore,
+    modelsPath: MODELS_JSON_PATH,
+  });
+  if (import.meta.env.PIDROID_TEST_SEAM === "1") {
+    testSeamModelRuntime = modelRuntime;
+  }
   const authStorageMs = t() - t0AuthStorage;
 
   // Prime OPFS sync handles for settings storage files before constructing
@@ -420,9 +436,8 @@ async function init(): Promise<void> {
     const services: AgentSessionServices = {
       cwd,
       agentDir,
-      authStorage,
+      modelRuntime,
       settingsManager: sm,
-      modelRegistry: ModelRegistry.create(authStorage, MODELS_JSON_PATH),
       resourceLoader,
       diagnostics: [],
     };
@@ -432,7 +447,7 @@ async function init(): Promise<void> {
     const savedModelId = sm.getDefaultModel();
     const sessionModel =
       savedProvider && savedModelId
-        ? getModel(savedProvider as KnownProvider, savedModelId as never)
+        ? modelRuntime.getModel(savedProvider, savedModelId)
         : defaultModel;
     const result = await createAgentSessionFromServices({
       services,
@@ -490,11 +505,11 @@ async function init(): Promise<void> {
     message: e.error,
   }));
 
-  // A shared ModelRegistry backed by the same authStorage used by session
+  // A shared ModelRegistry backed by the same modelRuntime used by session
   // factories, so the RPC server can serve list_models and list_provider_api_keys
   // without creating a new registry per call. Sessions create their own instance
   // inside the factory closure; this one is for RPC-level queries only.
-  const sharedModelRegistry = ModelRegistry.create(authStorage, MODELS_JSON_PATH);
+  const sharedModelRegistry = new ModelRegistry(modelRuntime);
 
   // Step 7: Wire the runtime into the Pi RPC server. The server calls
   // applySessionGuards(runtime.session) on construction and on every rebind,
@@ -508,7 +523,8 @@ async function init(): Promise<void> {
       await primeSyncHandle(parts);
     },
     resourceLoader,
-    authStorage,
+    credentialStore,
+    modelRuntime,
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
   });
@@ -719,6 +735,37 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
               await drainWriteBuffer();
               reply();
               break;
+            case "registerTestModelProvider": {
+              const { providerId, modelId, modelName } = msg;
+              if (!testSeamModelRuntime) {
+                replyError("[worker-test] registerTestModelProvider: modelRuntime not ready yet");
+                return;
+              }
+              // Real ModelRuntime.registerProvider() — the same API surface
+              // pi-coding-agent exposes to extensions for dynamic providers.
+              // A static `apiKey` is required (registerProvider throws "no
+              // authentication method configured" otherwise); it's never used
+              // since this test provider is never streamed against.
+              testSeamModelRuntime.registerProvider(providerId, {
+                name: providerId,
+                apiKey: "test-seam-key",
+                baseUrl: "https://e2e-test-provider.invalid",
+                models: [
+                  {
+                    id: modelId,
+                    name: modelName,
+                    api: "anthropic-messages",
+                    reasoning: false,
+                    input: ["text"],
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: 8192,
+                    maxTokens: 4096,
+                  },
+                ],
+              });
+              reply();
+              break;
+            }
             default:
               // TypeScript exhaustiveness: if a new op is added to WorkerTestRequest
               // without a case here, the compiler will error on this line.

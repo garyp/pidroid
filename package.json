@@ -33,9 +33,9 @@
   "dependencies": {
     "@a2ui/react": "^0.10.0",
     "@a2ui/web_core": "^0.10.0",
-    "@earendil-works/pi-agent-core": "^0.75.4",
-    "@earendil-works/pi-ai": "^0.75.4",
-    "@earendil-works/pi-coding-agent": "^0.75.4",
+    "@earendil-works/pi-agent-core": "^0.80.10",
+    "@earendil-works/pi-ai": "^0.80.10",
+    "@earendil-works/pi-coding-agent": "^0.80.10",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@tauri-apps/plugin-deep-link": "^2.4.9",
     "@tauri-apps/plugin-stronghold": "^2.3.1",

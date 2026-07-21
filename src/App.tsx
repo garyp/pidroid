@@ -235,7 +235,7 @@ export function App() {
               rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
             };
             window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-            // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+            // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
             window.__pidroidTest.setProviderApiKey = (provider, key) =>
               rpcClient.sendSetProviderApiKey(provider, key);
             window.__pidroidTest.getProviderApiKey = (provider) =>
@@ -249,6 +249,12 @@ export function App() {
               rpcClient._sendWorkerTestMessage({ op: "flushBuffer" });
             window.__pidroidTest.clearOPFS = () =>
               rpcClient._sendWorkerTestMessage({ op: "clearResources" });
+            // Register a synthetic model provider directly on the worker's
+            // ModelRuntime (Task 12: settings-refresh-models.spec.ts uses this
+            // to make a "newly-available" model exist before the UI re-queries
+            // list_models — see the doc comment on the op in worker-test-types.ts).
+            window.__pidroidTest.registerTestModelProvider = (providerId, modelId, modelName) =>
+              rpcClient._sendWorkerTestMessage({ op: "registerTestModelProvider", providerId, modelId, modelName });
             // Signal service mode so tests can verify the transport.
             window.__pidroidTest.serviceMode = true;
             // Extension UI test-seam helpers (Phase 9 Task 2).
@@ -296,6 +302,40 @@ export function App() {
             window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
             // getMessages — retrieve messages from the current session via Pi RPC.
             window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+            // fireCompactionEnd — simulate a compaction_end wire event (Task 9). A real
+            // manual compaction needs a conversation exceeding the ~20k-token
+            // keepRecentTokens default (pi-coding-agent's DEFAULT_COMPACTION_SETTINGS),
+            // which is impractical to build via the mock-LLM path in a Playwright test.
+            // This drives the same client dispatch path as the other synthetic-event
+            // seams (fireExtensionError, fireCredentialPersistFailed) so the real
+            // ChatView event handler + CompactionSummaryCard render for real.
+            window.__pidroidTest.fireCompactionEnd = (fields) => {
+              rpcClient._dispatchEventForTesting({
+                type: "compaction_end",
+                reason: fields.reason,
+                aborted: false,
+                willRetry: fields.willRetry ?? false,
+                estimatedTokensAfter: fields.estimatedTokensAfter,
+                result: {
+                  summary: fields.summary ?? "Older messages compacted.",
+                  firstKeptEntryId: "test-entry",
+                  tokensBefore: fields.tokensBefore,
+                  estimatedTokensAfter: fields.estimatedTokensAfter,
+                },
+              });
+            };
+            // fireAgentSettled — simulate the agent_settled wire event (Task 11).
+            // Same synthetic-dispatch seam as fireCompactionEnd; a real "fully
+            // settled including drained follow-ups" round trip isn't practical
+            // to build from a Playwright test the same way manual compaction isn't.
+            window.__pidroidTest.fireAgentSettled = () => {
+              rpcClient._dispatchEventForTesting({ type: "agent_settled" });
+            };
+            // fireAgentStart — counterpart to fireAgentSettled; drives the
+            // settled signal to false so a test can prove a real transition.
+            window.__pidroidTest.fireAgentStart = () => {
+              rpcClient._dispatchEventForTesting({ type: "agent_start" });
+            };
             window.__pidroidTest.triggerRenderCrash = () => {
               registerMessageRenderer("test-crash-renderer", () => {
                 throw new Error("[test-seam] intentional render crash for error boundary test");
@@ -384,7 +424,7 @@ export function App() {
           rpcClient._dispatchEventForTesting({ type: "extension_error", source, message });
         };
         window.__pidroidTest.getCommands = () => rpcClient.sendGetCommands();
-        // LLM provider API key helpers — routed through Pi RPC → AuthStorage.
+        // LLM provider API key helpers — routed through Pi RPC → CredentialStore.
         window.__pidroidTest.setProviderApiKey = (provider, key) =>
           rpcClient.sendSetProviderApiKey(provider, key);
         window.__pidroidTest.getProviderApiKey = (provider) =>
@@ -396,6 +436,12 @@ export function App() {
           rpcClient._sendWorkerTestMessage({ op: "writeResource", parts, content });
         window.__pidroidTest.clearOPFS = () =>
           rpcClient._sendWorkerTestMessage({ op: "clearResources" });
+        // Register a synthetic model provider directly on the worker's
+        // ModelRuntime (Task 12: settings-refresh-models.spec.ts uses this to
+        // make a "newly-available" model exist before the UI re-queries
+        // list_models — see the doc comment on the op in worker-test-types.ts).
+        window.__pidroidTest.registerTestModelProvider = (providerId, modelId, modelName) =>
+          rpcClient._sendWorkerTestMessage({ op: "registerTestModelProvider", providerId, modelId, modelName });
         window.__pidroidTest.serviceMode = false;
         // Extension UI test-seam helpers (Phase 9 Task 2).
         // Captured responses keyed by requestId; reset on each wiring.
@@ -442,6 +488,34 @@ export function App() {
         window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
         // getMessages — retrieve messages from the current session via Pi RPC.
         window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
+        // fireCompactionEnd — simulate a compaction_end wire event (Task 9). See the
+        // matching comment in the service-mode branch above for why a real manual
+        // compaction isn't practical to drive from a Playwright test.
+        window.__pidroidTest.fireCompactionEnd = (fields) => {
+          rpcClient._dispatchEventForTesting({
+            type: "compaction_end",
+            reason: fields.reason,
+            aborted: false,
+            willRetry: fields.willRetry ?? false,
+            estimatedTokensAfter: fields.estimatedTokensAfter,
+            result: {
+              summary: fields.summary ?? "Older messages compacted.",
+              firstKeptEntryId: "test-entry",
+              tokensBefore: fields.tokensBefore,
+              estimatedTokensAfter: fields.estimatedTokensAfter,
+            },
+          });
+        };
+        // fireAgentSettled — simulate the agent_settled wire event (Task 11).
+        // See the matching comment in the service-mode branch above.
+        window.__pidroidTest.fireAgentSettled = () => {
+          rpcClient._dispatchEventForTesting({ type: "agent_settled" });
+        };
+        // fireAgentStart — counterpart to fireAgentSettled; see the matching
+        // comment in the service-mode branch above.
+        window.__pidroidTest.fireAgentStart = () => {
+          rpcClient._dispatchEventForTesting({ type: "agent_start" });
+        };
         window.__pidroidTest.triggerRenderCrash = () => {
           registerMessageRenderer("test-crash-renderer", () => {
             throw new Error("[test-seam] intentional render crash for error boundary test");

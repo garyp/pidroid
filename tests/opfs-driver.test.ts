@@ -307,6 +307,83 @@ describe("OpfsDriver (I/O ops with mocked OPFS pool)", () => {
     expect(byName.get("a.txt")).toMatchObject({ is_file: true, is_dir: false, size: 2 });
     expect(byName.get("subdir")).toMatchObject({ is_file: false, is_dir: true });
   });
+
+  // -------------------------------------------------------------------------
+  // fd-based openSync/writeSync/closeSync — pi-coding-agent 0.80.10's
+  // SessionManager._rewriteFile()/_persist() open a session file with
+  // openSync(path, "w"/"wx") and loop writeSync(fd, line) per entry. When the
+  // target is a brand-new file created by createBranchedSession() (fork), the
+  // OPFS handle isn't primed yet — the fork case that motivated this fix.
+  // -------------------------------------------------------------------------
+
+  it("openSync + writeSync round-trips through a primed handle (no deferral)", async () => {
+    const { nodeFs, OpfsDriver: Drv, primeMock } = await loadWithMock();
+    const drv = new Drv("/home/user/.pi");
+    nodeFs.mkdirSync("/home/user/.pi", { recursive: true });
+    await primeMock(["home", "user", ".pi", "primed.jsonl"]);
+
+    const fd = drv.openSync("primed.jsonl", "w");
+    drv.writeSync(fd, "line1\n");
+    drv.writeSync(fd, "line2\n");
+    drv.closeSync(fd);
+
+    const buf = drv.readFileSync("primed.jsonl", ctx);
+    expect(new TextDecoder().decode(buf)).toBe("line1\nline2\n");
+  });
+
+  it("openSync('w') + writeSync buffers to the deferred queue when unprimed, and drainWriteBuffer flushes it", async () => {
+    const { nodeFs, OpfsDriver: Drv, primeMock } = await loadWithMock();
+    const drv = new Drv("/home/user/.pi");
+    nodeFs.mkdirSync("/home/user/.pi", { recursive: true });
+
+    // Don't prime before opening — mirrors _rewriteFile() racing ahead of
+    // pi-rpc-server.ts's post-fork primeOpfsFile() call.
+    const fd = drv.openSync("forked.jsonl", "w");
+    drv.writeSync(fd, "header\n");
+    drv.writeSync(fd, "entry\n");
+    drv.closeSync(fd);
+
+    // Reads immediately after (still unprimed) reconstruct from the deferred
+    // buffer, matching SessionManager.open() reading its own just-written file.
+    const bufBeforeDrain = drv.readFileSync("forked.jsonl", ctx);
+    expect(new TextDecoder().decode(bufBeforeDrain)).toBe("header\nentry\n");
+
+    // Once primed and drained, the same content is durably in the handle.
+    await primeMock(["home", "user", ".pi", "forked.jsonl"]);
+    await nodeFs.drainWriteBuffer();
+    const bufAfterDrain = drv.readFileSync("forked.jsonl", ctx);
+    expect(new TextDecoder().decode(bufAfterDrain)).toBe("header\nentry\n");
+  });
+
+  it("openSync('w') unprimed + no writeSync still truncates to empty on drain (Node O_TRUNC semantics)", async () => {
+    const { nodeFs, OpfsDriver: Drv, primeMock } = await loadWithMock();
+    const drv = new Drv("/home/user/.pi");
+    nodeFs.mkdirSync("/home/user/.pi", { recursive: true });
+
+    // Pre-existing content, then re-open with "w" and close without writing.
+    await primeMock(["home", "user", ".pi", "truncate-only.jsonl"]);
+    drv.writeFileSync("truncate-only.jsonl", new TextEncoder().encode("stale"), ctx);
+
+    // Evict the handle from the mock pool to force the unprimed path, then
+    // re-open for write and close immediately.
+    const g = globalThis as unknown as { [_POOL_KEY]?: Map<string, unknown> };
+    g[_POOL_KEY]?.delete(["home", "user", ".pi", "truncate-only.jsonl"].join("/"));
+
+    const fd = drv.openSync("truncate-only.jsonl", "w");
+    drv.closeSync(fd);
+
+    const buf = drv.readFileSync("truncate-only.jsonl", ctx);
+    expect(new TextDecoder().decode(buf)).toBe("");
+  });
+
+  it("writeSync on an fd not opened for write throws when unprimed (fail fast, no silent buffering)", async () => {
+    const { nodeFs, OpfsDriver: Drv } = await loadWithMock();
+    const drv = new Drv("/home/user/.pi");
+    nodeFs.mkdirSync("/home/user/.pi", { recursive: true });
+
+    const fd = drv.openSync("readonly.jsonl", "r");
+    expect(() => drv.writeSync(fd, "oops")).toThrow(/OPFS handle not primed/);
+  });
 });
 
 // ---------------------------------------------------------------------------
