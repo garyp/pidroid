@@ -88,6 +88,13 @@ pub struct TokenExchangeRequest {
     pub code: String,
     pub redirect_uri: String,
     pub code_verifier: String,
+    /// OAuth `state` param. Anthropic's token endpoint requires it echoed
+    /// back in the POST body (see `exchangeAuthorizationCode` in
+    /// `@earendil-works/pi-coding-agent`'s Anthropic auth module); Google's
+    /// exchange never sends it. Must stay `Option` — a required field here
+    /// would break deserialization of Google's request shape.
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 /// Partial token response shape. Fields not consumed by the Rust layer are
@@ -103,6 +110,28 @@ pub struct TokenExchangeResponse {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
+}
+
+/// Build the `application/x-www-form-urlencoded` params for the token
+/// exchange POST. Pulled out as a pure helper (no network I/O) so the
+/// conditional `state` inclusion can be unit-tested without a live HTTP
+/// server.
+///
+/// `state` is included only when `req.state` is `Some` — Anthropic's token
+/// endpoint requires it echoed back; Google's exchange never sends it, and
+/// omitting an unrecognized param is safer than sending an empty one.
+fn build_exchange_form(req: &TokenExchangeRequest) -> Vec<(&'static str, String)> {
+    let mut form = vec![
+        ("grant_type", "authorization_code".to_string()),
+        ("client_id", req.client_id.clone()),
+        ("code", req.code.clone()),
+        ("redirect_uri", req.redirect_uri.clone()),
+        ("code_verifier", req.code_verifier.clone()),
+    ];
+    if let Some(state) = &req.state {
+        form.push(("state", state.clone()));
+    }
+    form
 }
 
 /// Exchange an authorization code for tokens at the provider's token endpoint.
@@ -134,13 +163,7 @@ pub async fn oauth_token_exchange(req: TokenExchangeRequest) -> Result<TokenExch
     let client = Client::new();
     let response = client
         .post(&req.token_url)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", &req.client_id),
-            ("code", &req.code),
-            ("redirect_uri", &req.redirect_uri),
-            ("code_verifier", &req.code_verifier),
-        ])
+        .form(&build_exchange_form(&req))
         .send()
         .await
         .map_err(|e| format!("oauth_token_exchange: network error: {e}"))?;
@@ -276,5 +299,52 @@ mod tests {
     #[test]
     fn empty_endpoint_is_rejected() {
         assert!(!is_allowed_token_endpoint(""));
+    }
+
+    fn base_exchange_request(state: Option<String>) -> TokenExchangeRequest {
+        TokenExchangeRequest {
+            token_url: "https://platform.claude.com/v1/oauth/token".to_string(),
+            client_id: "client-123".to_string(),
+            code: "auth-code".to_string(),
+            redirect_uri: "pidroid://oauth-callback".to_string(),
+            code_verifier: "verifier".to_string(),
+            state,
+        }
+    }
+
+    #[test]
+    fn exchange_form_includes_state_when_present() {
+        let req = base_exchange_request(Some("csrf-token-abc".to_string()));
+        let form = build_exchange_form(&req);
+        assert!(
+            form.contains(&("state", "csrf-token-abc".to_string())),
+            "expected form to include state, got: {form:?}"
+        );
+    }
+
+    #[test]
+    fn exchange_form_omits_state_when_none() {
+        let req = base_exchange_request(None);
+        let form = build_exchange_form(&req);
+        assert!(
+            !form.iter().any(|(k, _)| *k == "state"),
+            "expected form to omit state, got: {form:?}"
+        );
+    }
+
+    #[test]
+    fn exchange_form_google_shaped_request_still_deserializes_and_omits_state() {
+        // Simulates Google's request shape (no `state` field sent over the wire).
+        let json = serde_json::json!({
+            "tokenUrl": "https://oauth2.googleapis.com/token",
+            "clientId": "google-client",
+            "code": "google-code",
+            "redirectUri": "pidroid://oauth-callback",
+            "codeVerifier": "google-verifier",
+        });
+        let req: TokenExchangeRequest = serde_json::from_value(json).expect("Google-shaped request should deserialize");
+        assert_eq!(req.state, None);
+        let form = build_exchange_form(&req);
+        assert!(!form.iter().any(|(k, _)| *k == "state"));
     }
 }
