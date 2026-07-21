@@ -398,3 +398,50 @@ html, body, #root {
     display: block;
   }
 }
+
+/* Copy affordance on messages (spec: 2026-07-20-copy-message). Hidden until
+   revealed on hover/focus (pointer) or long-press (touch, .revealed). */
+.msg-actions-host {
+  position: relative;
+}
+.msg-actions {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.msg-actions-host:hover .msg-actions,
+.msg-actions-host:focus-within .msg-actions,
+.msg-actions-host.revealed .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.copy-button {
+  font-family: monospace;
+  font-size: 0.72em;
+  line-height: 1;
+  padding: 2px 6px;
+  color: var(--fg-dim);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.copy-button:hover {
+  color: var(--fg);
+  border-color: var(--accent-dim);
+}
+.copy-button[data-copy-status="copied"] {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+}
+.copy-button[data-copy-status="error"] {
+  color: var(--error);
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-actions {
+    transition: none;
+  }
+}
