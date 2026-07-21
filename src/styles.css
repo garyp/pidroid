@@ -303,6 +303,9 @@ html, body, #root {
   padding: 6px 12px;
   cursor: pointer;
   line-height: 1.4;
+  /* Selection is a tap/click, not a text drag — avoid the browser
+     highlighting item text during a scroll drag or mouse-down. */
+  user-select: none;
 }
 
 .slash-dropdown-item.active,

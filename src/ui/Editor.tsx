@@ -136,6 +136,10 @@ export function Editor({ onSend, disabled, slashCommands = [], thinkingLevel, ed
       setValue(cmd + " ");
       setDropdownDismissed(true);
       lastDismissedFilter.current = "";
+      // Re-focus in case the tap that made this selection blurred the
+      // textarea (mobile browsers may blur the focused input on a touch
+      // that lands outside it).
+      textareaRef.current?.focus();
     },
     [],
   );
@@ -175,6 +179,10 @@ export function Editor({ onSend, disabled, slashCommands = [], thinkingLevel, ed
         }
         return prev;
       });
+      // Re-focus in case the tap that made this selection blurred the
+      // textarea (mobile browsers may blur the focused input on a touch
+      // that lands outside it).
+      textareaRef.current?.focus();
     },
     [],
   );

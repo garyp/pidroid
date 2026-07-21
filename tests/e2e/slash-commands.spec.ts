@@ -213,4 +213,18 @@ test.describe("slash command dropdown", () => {
     await expect(page.locator(".slash-dropdown")).toHaveCount(0);
     await expect(textarea).toHaveValue("/clear ");
   });
+
+  test("mouse click selects a command (desktop pointer)", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("/cl");
+    await expect(page.locator(".slash-dropdown")).toBeVisible();
+
+    await page.locator(".slash-dropdown-item").first().click();
+
+    await expect(page.locator(".slash-dropdown")).toHaveCount(0);
+    await expect(textarea).toHaveValue("/clear ");
+  });
 });
