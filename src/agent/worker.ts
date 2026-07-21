@@ -339,19 +339,43 @@ async function init(): Promise<void> {
   const extDeps = {
     getHistory: (): unknown[] => [],
     registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
-      compactionRegistrations.push({ customType, keyFn });
+      // Dedupe by customType (last-write-wins). The factory re-runs
+      // loadExtensionsAsync on every session (re)build, so extensions
+      // re-register their compactable types each time; without this the array
+      // would grow one duplicate per type per /clear/switch/fork for the life
+      // of the worker. (Harmless to correctness — createPiRpcServer snapshots
+      // this once at boot — but a slow leak, and inconsistent with the
+      // renderer-map reset in loadExtensionsAsync.)
+      const existing = compactionRegistrations.findIndex((r) => r.customType === customType);
+      if (existing >= 0) compactionRegistrations[existing] = { customType, keyFn };
+      else compactionRegistrations.push({ customType, keyFn });
     },
   };
 
-  // Create the resource loader once and prime extension bundles before the
-  // runtime is created, so getExtensions() returns real results when
-  // createAgentSessionRuntime calls it on first session creation.
+  // Create the resource loader once, but re-run loadExtensionsAsync() on every
+  // session (re)build inside the factory below — NOT just once here at boot.
+  //
+  // Why: pi-coding-agent ties each AgentSession to an ExtensionRunner built
+  // from resourceLoader.getExtensions(), and AgentSession.dispose() (called on
+  // every /clear, session switch, or fork) permanently marks that session's
+  // extension runtime "stale" (ExtensionRunner.invalidate() in
+  // dist/core/extensions/runner.js). If the SAME cached extensionsResult (and
+  // its shared ExtensionRuntime) were handed to every subsequent session, the
+  // first replacement in the worker's lifetime would poison it forever: any
+  // extension that later calls a pi.* action method (pi.sendMessage,
+  // pi.appendEntry, pi.exec, ...) from inside a tool/command/event handler —
+  // e.g. todo.ts's emitChecklist() — would throw "This extension ctx is stale
+  // after session replacement or reload" on every call from then on, even in
+  // a brand-new session. Calling loadExtensionsAsync() again per session
+  // rebuild gives each session its own fresh, non-poisoned ExtensionRuntime,
+  // matching upstream's own intended pattern (see pi-coding-agent's
+  // createAgentSessionServices(), which rebuilds its resourceLoader the same
+  // way on every factory invocation).
   //
   // Built-in extensions are registered as TypeScript factories directly so they
   // can import from the worker module graph (e.g. ChecklistWidget) rather than
   // relying on pi.ui injection. User-installed extensions continue to use the
   // OPFS CJS bundle path.
-  const t0ResourceLoader = t();
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
     { name: "undo-redo", factory: undoRedoFactory as never },
@@ -363,11 +387,17 @@ async function init(): Promise<void> {
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
     { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
   ]);
-  const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
-  if (extErrors.length > 0) {
-    console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
-  }
-  const resourceLoaderMs = t() - t0ResourceLoader;
+  // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
+  // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
+  // /clear, switch, and fork rebuilds re-run the same load but off the boot path.
+  //
+  // NOTE: because the load now happens inside the factory (which runs inside
+  // createAgentSessionRuntime, timed below as runtimeMs), resourceLoaderMs is a
+  // SUBSET of runtimeMs, not a sibling phase. totalMs is measured independently
+  // so it stays accurate, but don't sum the individual phase fields expecting a
+  // partition — resourceLoaderMs and runtimeMs overlap.
+  let resourceLoaderMs = 0;
+  let resourceLoaderMsCaptured = false;
 
   const factory: CreateAgentSessionRuntimeFactory = async ({
     cwd,
@@ -375,6 +405,17 @@ async function init(): Promise<void> {
     sessionManager,
     sessionStartEvent,
   }) => {
+    // Fresh extension registration for THIS session (initial boot and every
+    // later /clear, switch, or fork) — see the comment above resourceLoader.
+    const t0ExtLoad = t();
+    const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(cwd);
+    if (!resourceLoaderMsCaptured) {
+      resourceLoaderMs = t() - t0ExtLoad;
+      resourceLoaderMsCaptured = true;
+    }
+    if (extErrors.length > 0) {
+      console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
+    }
     const sm = SettingsManager.fromStorage(settingsStorage);
     const services: AgentSessionServices = {
       cwd,
@@ -442,8 +483,8 @@ async function init(): Promise<void> {
 
   // Collect extension loader errors before the server is created so we can
   // emit them as extension_error events once the server port is ready.
-  // The loader has already run loadExtensionsAsync() above, so getExtensions()
-  // returns the final result immediately.
+  // The factory above has already run loadExtensionsAsync() at least once (for
+  // the initial session), so getExtensions() returns the final result immediately.
   const pendingExtensionErrors = resourceLoader.getExtensions().errors.map((e) => ({
     source: e.path,
     message: e.error,
@@ -562,7 +603,15 @@ async function init(): Promise<void> {
   // tests detect worker boot by searching for this exact string in logcat. Suppressing
   // it in test builds (which use PIDROID_TEST_SEAM=1) caused all Android boot waits to
   // time out. The Playwright E2E fixture filters console output independently.
-  console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
+  // Appending build provenance here (not changing the prefix — Android tests
+  // match this string with .includes(), never full equality) answers "is this
+  // worker actually running the build I think it is" directly from logcat,
+  // without needing to open the Diagnostics screen or guess from symptoms.
+  console.log(
+    `[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions) ` +
+    `[build ${__PIDROID_BUILD_COMMIT_SHORT__}, ${__PIDROID_BUILD_TIME__}` +
+    `${__PIDROID_BUILD_DIRTY__ === "1" ? ", dirty" : ""}]`,
+  );
 }
 
 init().catch((err) => {

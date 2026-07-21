@@ -7,6 +7,15 @@ import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 
+// Logged unconditionally (not gated behind PIDROID_TEST_SEAM) so "which build
+// is actually running" is answerable from logcat/devtools console alone,
+// without navigating to the Diagnostics screen. See DiagnosticsView.tsx's
+// getBuildInfo() for the same values surfaced in the UI.
+console.log(
+  `[pidroid] main WebView starting [build ${__PIDROID_BUILD_COMMIT_SHORT__}, ${__PIDROID_BUILD_TIME__}` +
+  `${__PIDROID_BUILD_DIRTY__ === "1" ? ", dirty" : ""}]`,
+);
+
 // Initialise the perf-timings record as early as possible so any code that
 // reads it never sees `undefined`.  main.tsx is the first module to run.
 window.__pidroidPerfTimings = {

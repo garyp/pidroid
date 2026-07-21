@@ -42,7 +42,19 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.pidroid"
-        android:usesCleartextTraffic="${usesCleartextTraffic}">
+        android:usesCleartextTraffic="${usesCleartextTraffic}"
+        android:allowBackup="false">
+        <!--
+            allowBackup="false": disables Android's Auto Backup (cloud snapshots to
+            the user's Google Drive App Data, restored automatically on a fresh
+            install of the same package name + signing cert — which this app's
+            deliberately-stable debug keystore always matches). Without this, an
+            uninstall + reinstall can silently restore a much older OPFS session
+            snapshot instead of starting clean, indistinguishable from "uninstall
+            didn't actually wipe the data." allowBackup="false" also disables the
+            newer (API 31+) device-to-device transfer path, so no separate
+            dataExtractionRules entry is needed.
+        -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"

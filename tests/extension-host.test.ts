@@ -9,7 +9,7 @@
  * - pi.ui exposes tree builders and a history accessor
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { wrapPiForExtension, _resetForTests } from "../src/agent/extension-host";
+import { wrapPiForExtension, resetRegisteredRenderers } from "../src/agent/extension-host";
 
 function makeRawPi() {
   return {
@@ -25,7 +25,7 @@ function makeRawPi() {
 
 describe("extension-host: wrapPiForExtension", () => {
   beforeEach(() => {
-    _resetForTests();
+    resetRegisteredRenderers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
