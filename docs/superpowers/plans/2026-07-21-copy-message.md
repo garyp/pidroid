@@ -513,7 +513,7 @@ Create `tests/message-actions.test.tsx`:
 ```tsx
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
 import { MessageActions } from "../src/ui/MessageActions";
 
 afterEach(() => {
@@ -544,8 +544,11 @@ describe("MessageActions", () => {
     const host = container.querySelector(".msg-actions-host") as HTMLElement;
     expect(host.className).not.toMatch(/revealed/);
     fireEvent.pointerDown(host, { clientX: 5, clientY: 5, button: 0 });
-    fireEvent.act?.(() => {});
-    vi.advanceTimersByTime(500);
+    // The hold timer fires setRevealed(true) — a React state update, so flush
+    // the timer inside act() to apply it before asserting.
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
     expect(host.className).toMatch(/revealed/);
   });
 
@@ -559,7 +562,9 @@ describe("MessageActions", () => {
     );
     const host = container.querySelector(".msg-actions-host") as HTMLElement;
     fireEvent.pointerDown(host, { clientX: 5, clientY: 5, button: 0 });
-    vi.advanceTimersByTime(500);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
     expect(host.className).toMatch(/revealed/);
     // Blur with relatedTarget outside the host clears the revealed state.
     fireEvent.blur(host, { relatedTarget: document.body });
