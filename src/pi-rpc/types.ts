@@ -474,7 +474,12 @@ export type ExtensionUIMethod =
   | "setEditorComponent"
   | "setWorkingMessage"
   | "setFooter"
-  | "open_url";
+  | "open_url"
+  // Anthropic (and future OAuth-provider) login prompts/notifications, bridged
+  // from pi's AuthInteraction (called inside the worker during ModelRuntime.login)
+  // to the main thread, which drives the browser + pidroid://oauth-callback
+  // capture. See src/agent/auth-interaction.ts.
+  | "oauth_interaction";
 
 export interface RequestPlatformApprovalParams {
   /** The opaque token the user will eventually pass back to `approval_grant`. */
