@@ -5,7 +5,7 @@
 **Date:** 2026-07-21
 **Status:** Draft (proposal, not yet implemented)
 
-> **Supersedes** the 2026-06-09 draft of the same name (`docs/superpowers/specs/2026-06-09-opfs-handle-priming-separation-design.md`), which was written on a feature branch and **never merged to `main`** — so there is no in-tree copy to link to. In the interim the codebase went through the **Plan B mount/driver refactor** ([`docs/superpowers/plans/2026-05-26-fs-mount-mechanism-plan-b.md`](../plans/2026-05-26-fs-mount-mechanism-plan-b.md)), which relocated every file and symbol the original referenced. This version re-grounds the proposal in the current architecture, re-runs the read-site audit against `main`, and adds the interaction with the newer [extension-authoring security design](./2026-07-21-extension-authoring-security-design.md) that makes the perf motivation (and the latent gap) matter again.
+> Proposal to stop `initOPFSStub` from pre-opening a sync handle for every OPFS file at worker boot, and instead prime handles explicitly at each read site. Grounded in the post-**Plan B** architecture ([`docs/superpowers/plans/2026-05-26-fs-mount-mechanism-plan-b.md`](../plans/2026-05-26-fs-mount-mechanism-plan-b.md)), with a read-site audit against `main` and the interaction with the [extension-authoring security design](./2026-07-21-extension-authoring-security-design.md) that makes both the perf motivation and the latent gap matter.
 
 ## Motivation
 
@@ -23,13 +23,13 @@ Handle creation is the expensive part — measured at ~6 ms/file serial on Andro
 
 The current cold-boot baseline ([`docs/performance/baseline-2026-05.md`](../../performance/baseline-2026-05.md)) shows `initOPFSStub` at **9–14 ms** with a near-empty store, versus **~205 ms** for the Stronghold KDF (`authStorageMs`), still the dominant single phase. Projection is unchanged: at ~55 files (`~50` sessions), `opfsInit ≈ 330 ms`; at ~100 sessions, ~630 ms. The shadow-only walk (directory iteration + `getFile()` for metadata, no handle creation) is expected to be near-constant regardless of file count.
 
-**A nuance the original draft did not account for:** the current boot sequence in `src/agent/worker.ts` starts the Stronghold credential store as an un-awaited promise (`credentialStorePromise`, line ~212) *before* `await initOPFSStub()` (line ~241), and only awaits it much later (line ~330). So `opfsInit` today runs **concurrently with** the ~205 ms Stronghold KDF and is largely hidden behind it. That masks the cost for now — but the moment `opfsInit` exceeds the Stronghold window (heavy users, many session files, or once `resources/` is populated by extension authoring) it re-enters the critical path. The separation below keeps `opfsInit` near-constant so it can never become the long pole.
+**A boot-sequencing nuance worth calling out:** the current boot sequence in `src/agent/worker.ts` starts the Stronghold credential store as an un-awaited promise (`credentialStorePromise`, line ~212) *before* `await initOPFSStub()` (line ~241), and only awaits it much later (line ~330). So `opfsInit` today runs **concurrently with** the ~205 ms Stronghold KDF and is largely hidden behind it. That masks the cost for now — but the moment `opfsInit` exceeds the Stronghold window (heavy users, many session files, or once `resources/` is populated by extension authoring) it re-enters the critical path. The separation below keeps `opfsInit` near-constant so it can never become the long pole.
 
 The two responsibilities can still be cleanly separated: keep the shadow tree walk exactly as-is, remove handle creation from it, and rely on explicit `primeSyncHandle()` calls at each use site (a pattern already established throughout `worker.ts` and `pi-rpc-server.ts`).
 
 ## Current architecture (where priming lives now)
 
-Plan B inverted the pre-refactor relationship. What the 2026-06-09 draft described as a single monolithic `src/stubs/node-fs.ts` is now spread across four modules:
+Plan B inverted the pre-refactor relationship. What used to be a single monolithic `src/stubs/node-fs.ts` is now spread across four modules:
 
 | Concern | Module | Notes |
 |---|---|---|
@@ -52,17 +52,17 @@ A full audit of every `readFileSync` / `readSync` / `createReadStream` call site
 
 ### `src/agent/opfs-resource-loader.ts`
 
-Reads from `PATH_RESOURCES_DIR` (`/home/user/.pi/resources/`) with no preceding prime. The original draft listed four categories; **themes are a fifth, added after 2026-06-09**:
+Reads from `PATH_RESOURCES_DIR` (`/home/user/.pi/resources/`) with no preceding prime, across five categories:
 
 - Extension JS bundles — `readFileSync(extensionPath, …)` in the `extensions/*.js` scan loop (`loadExtensionsAsync`, line ~135).
 - Skill files — `readFileSync(skillFile, …)` in the `skills/*/SKILL.md` scan loop (`getSkills`, line ~180).
 - Prompt files — `readFileSync(filePath, …)` in the `prompts/*.md` scan loop (`getPrompts`, line ~240).
-- **Themes — `loadThemeFromPath(filePath)` in the `themes/*.json` scan loop (`getThemes`, line ~285).** `loadThemeFromPath` reads via the `node:fs` alias → the same OPFS-backed stub, so it is subject to the identical priming requirement.
+- Themes — `loadThemeFromPath(filePath)` in the `themes/*.json` scan loop (`getThemes`, line ~285). `loadThemeFromPath` reads via the `node:fs` alias → the same OPFS-backed stub, so it is subject to the identical priming requirement.
 - `AGENTS.md` — `readFileSync(file, …)` in `getAgentsFiles` (line ~301).
 
 ### `src/agent/pi-rpc-server.ts`
 
-- **`get_skill_content` RPC handler (line ~1292)** — `readFileSync(skill.filePath, …)` reads a `resources/skills/*/SKILL.md` file on demand when the user opens a skill. New since the original draft. It is wrapped in try/catch and degrades to an RPC error rather than crashing the worker, but it is still an unprimed prior-session read.
+- **`get_skill_content` RPC handler (line ~1292)** — `readFileSync(skill.filePath, …)` reads a `resources/skills/*/SKILL.md` file on demand when the user opens a skill. It is wrapped in try/catch and degrades to an RPC error rather than crashing the worker, but it is still an unprimed prior-session read.
 
 **All other read paths are safe:**
 
