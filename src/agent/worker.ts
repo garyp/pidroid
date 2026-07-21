@@ -88,6 +88,9 @@ import { createFsHostApi } from "./js-engine/host-api";
 import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { createStrongholdCredentialStore } from "./stronghold-auth-storage";
+import { createAnthropicOAuthConfig } from "../oauth/anthropic-flow";
+import { exchangeAnthropicCode, refreshAnthropicToken } from "../oauth/token-http";
+import { generatePkcePair } from "../oauth/pkce";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
@@ -323,6 +326,21 @@ async function init(): Promise<void> {
   const modelRuntime = await ModelRuntime.create({
     credentials: credentialStore,
     modelsPath: MODELS_JSON_PATH,
+  });
+  // Register PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
+  // subscription sign-in) BEFORE modelRuntime is used for any login/getAuth
+  // call (the RPC handlers wired further below, and the factory's
+  // modelRuntime.getModel() call, both come later). `models`/`api`/
+  // `streamSimple`/`baseUrl`/`apiKey` are deliberately omitted so the
+  // built-in Anthropic catalog + Messages-API impl (with its `sk-ant-oat`
+  // Bearer sniff) are inherited via `composeModelProvider`'s `base` — see
+  // docs/superpowers/plans/2026-07-21-anthropic-oauth.md's "## CORRECTION".
+  modelRuntime.registerProvider("anthropic", {
+    oauth: createAnthropicOAuthConfig({
+      exchange: exchangeAnthropicCode,
+      refresh: refreshAnthropicToken,
+      pkce: generatePkcePair,
+    }),
   });
   if (import.meta.env.PIDROID_TEST_SEAM === "1") {
     testSeamModelRuntime = modelRuntime;
