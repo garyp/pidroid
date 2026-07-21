@@ -61,7 +61,12 @@ export function createPiDroidAuthInteraction(
     signal: opts.signal,
 
     notify(event: AuthEvent): void {
-      requestUI(OAUTH_UI_METHOD, { kind: event.type, ...event }).catch((err: unknown) => {
+      // Mirror prompt()'s destructuring below: `kind` is the sole wire
+      // discriminator (Task 5 reads `kind`, not `type`) — spreading `event`
+      // as-is would carry both `type` and `kind` with identical values,
+      // which is dead weight on the wire.
+      const { type, ...rest } = event;
+      requestUI(OAUTH_UI_METHOD, { kind: type, ...rest }).catch((err: unknown) => {
         console.warn("[auth-interaction] notify UI-request failed (ignored, fire-and-forget):", err);
       });
     },

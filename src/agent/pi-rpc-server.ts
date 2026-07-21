@@ -11,6 +11,7 @@ import type { CustomMessageEntry } from "@earendil-works/pi-coding-agent";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
+import { createPiDroidAuthInteraction } from "./auth-interaction";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
@@ -30,6 +31,7 @@ import type {
   ExtensionUIMethod,
   GetEntriesResult,
   GetTreeResult,
+  LoginProviderResult,
   MessageDelta,
   ModelInfo,
   PiRpcCommand,
@@ -1424,6 +1426,36 @@ export function createPiRpcServer(
         const cred = await options.credentialStore.read(command.provider);
         const key = cred?.type === "api_key" ? cred.key : undefined;
         return ackResult(key ?? null);
+      }
+
+      // ── OAuth-capable provider sign-in/out (e.g. Anthropic Claude Pro/Max) ──
+      case "login_provider": {
+        if (!options.modelRuntime) {
+          throw new Error("login_provider: modelRuntime not configured on RPC server");
+        }
+        if (typeof command.provider !== "string" || command.provider.length === 0) {
+          throw new Error("login_provider: provider must be a non-empty string");
+        }
+        // createPiDroidAuthInteraction bridges the AuthInteraction's notify/prompt
+        // calls (invoked by ModelRuntime.login → the provider's login()) to the
+        // main thread via the same requestUI channel used for approvals — see
+        // src/agent/auth-interaction.ts. The resolved Credential (raw OAuth
+        // tokens) is intentionally NOT forwarded to the wire — see
+        // LoginProviderResult's doc comment.
+        await options.modelRuntime.login(command.provider, "oauth", createPiDroidAuthInteraction(requestUI));
+        const loginResult: LoginProviderResult = { ok: true, provider: command.provider };
+        return ackResult(loginResult);
+      }
+
+      case "logout_provider": {
+        if (!options.modelRuntime) {
+          throw new Error("logout_provider: modelRuntime not configured on RPC server");
+        }
+        if (typeof command.provider !== "string" || command.provider.length === 0) {
+          throw new Error("logout_provider: provider must be a non-empty string");
+        }
+        await options.modelRuntime.logout(command.provider);
+        return ack();
       }
 
       // ── A2UI surface actions (fire-and-forget, no response sent) ─────────

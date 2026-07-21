@@ -186,6 +186,14 @@ export type PiRpcCommand =
       /** A2UI error from the renderer (EXPRESSION_ERROR or VALIDATION_FAILED). Fire-and-forget; no response. */
       error: A2uiErrorMessage;
     }
+  // Sign in to an OAuth-capable provider (currently: "anthropic"). Routes through
+  // ModelRuntime.login(provider, "oauth", createPiDroidAuthInteraction(requestUI)) —
+  // the interaction's notify/prompt drive the "oauth_interaction" UI-request the
+  // main thread handles (browser launch + pidroid://oauth-callback capture). See
+  // src/agent/auth-interaction.ts.
+  | { id: string; type: "login_provider"; provider: string }
+  // Sign out of an OAuth-capable provider. Routes through ModelRuntime.logout(provider).
+  | { id: string; type: "logout_provider"; provider: string }
 ;
 
 /**
@@ -218,6 +226,21 @@ export interface RefreshModelsResult {
   aborted: boolean;
   /** Per-provider refresh failures, keyed by provider id, value is `error.message`. Empty when every configured provider refreshed cleanly (or none had a stored credential to refresh). */
   errors: Record<string, string>;
+}
+
+/**
+ * Result shape for `login_provider`.
+ *
+ * Deliberately excludes the raw `Credential` (@earendil-works/pi-ai) that
+ * `ModelRuntime.login()` resolves with — that carries the OAuth access/refresh
+ * tokens, which have no reason to cross the wire to the renderer. The
+ * credential is already persisted to the worker-side CredentialStore
+ * (Stronghold-backed) by the time this resolves; the renderer only needs to
+ * know sign-in succeeded and for which provider.
+ */
+export interface LoginProviderResult {
+  ok: true;
+  provider: string;
 }
 
 /**
@@ -588,6 +611,27 @@ export interface OpenUrlParams {
   /** The URL to open in the device's default browser. */
   url: string;
 }
+
+/**
+ * Wire params for `oauth_interaction` UI-requests — bridges pi's `AuthInteraction`
+ * (`notify`/`prompt`, invoked inside the worker during `ModelRuntime.login`) to
+ * the main thread. `kind` mirrors pi-ai's `AuthEvent`/`AuthPrompt` `type` field,
+ * renamed on the wire so it doesn't collide with the `extension_ui_request`
+ * envelope's own `type` discriminant. Structurally identical to
+ * `AuthEvent | Omit<AuthPrompt, "signal">` (from @earendil-works/pi-ai) with
+ * `type` renamed to `kind` — not imported directly because the discriminant
+ * rename means it can't compose as a type alias. See src/agent/auth-interaction.ts,
+ * which is the sole producer of this shape.
+ */
+export type OAuthInteractionParams =
+  | { kind: "info"; message: string; links?: readonly { url: string; label?: string }[] }
+  | { kind: "auth_url"; url: string; instructions?: string }
+  | { kind: "device_code"; userCode: string; verificationUri: string; intervalSeconds?: number; expiresInSeconds?: number }
+  | { kind: "progress"; message: string }
+  | { kind: "text"; message: string; placeholder?: string }
+  | { kind: "secret"; message: string; placeholder?: string }
+  | { kind: "select"; message: string; options: readonly { id: string; label: string; description?: string }[] }
+  | { kind: "manual_code"; message: string; placeholder?: string };
 
 /**
  * Params for `editor` — a full-screen monospace editor overlay.
