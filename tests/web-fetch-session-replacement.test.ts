@@ -21,11 +21,11 @@ import {
   createAgentSessionRuntime,
   createAgentSessionFromServices,
   SessionManager,
-  AuthStorage,
-  ModelRegistry,
+  ModelRuntime,
   SettingsManager,
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 
 // vite.config.ts aliases node:fs/os/path to OPFS-backed browser stubs for the
 // whole graph; Node 24's process.getBuiltinModule bypasses that to touch real
@@ -87,11 +87,10 @@ describe("real web_fetch tool across a real session replacement", () => {
     ]);
     // Deliberately the OLD (pre-fix) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);
-    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
     const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-      const services = { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics: [] };
+      const services = { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics: [] };
       const result = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, noTools: "builtin" });
       return { ...result, services, diagnostics: services.diagnostics };
     };
