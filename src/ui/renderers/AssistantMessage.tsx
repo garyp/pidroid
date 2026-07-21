@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import DOMPurify from "dompurify";
 import { renderMarkdown } from "../syntax/markdown";
+import { MessageActions } from "../MessageActions";
 
 interface AssistantMessageProps {
   text: string;
@@ -18,23 +19,25 @@ export function AssistantMessage({ text, complete, isError }: AssistantMessagePr
   const html = useMemo(() => DOMPurify.sanitize(renderMarkdown(text)), [text]);
 
   return (
-    <div
-      className="msg-assistant"
-      style={{
-        padding: "4px 8px",
-        color: isError ? "var(--error)" : "var(--assistant-fg)",
-        background: "var(--assistant-bg)",
-        fontFamily: "monospace",
-        fontSize: "0.9em",
-      }}
-    >
-      {/* eslint-disable-next-line react/no-danger */}
-      <div dangerouslySetInnerHTML={{ __html: html }} />
-      {!complete && (
-        <span className="streaming-cursor" aria-hidden="true">
-          ▊
-        </span>
-      )}
-    </div>
+    <MessageActions text={text}>
+      <div
+        className="msg-assistant"
+        style={{
+          padding: "4px 8px",
+          color: isError ? "var(--error)" : "var(--assistant-fg)",
+          background: "var(--assistant-bg)",
+          fontFamily: "monospace",
+          fontSize: "0.9em",
+        }}
+      >
+        {/* eslint-disable-next-line react/no-danger */}
+        <div dangerouslySetInnerHTML={{ __html: html }} />
+        {!complete && (
+          <span className="streaming-cursor" aria-hidden="true">
+            ▊
+          </span>
+        )}
+      </div>
+    </MessageActions>
   );
 }
