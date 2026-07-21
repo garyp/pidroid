@@ -122,11 +122,4 @@ describe("createPiDroidAuthInteraction", () => {
     }
     expect(unhandled).toBeUndefined();
   });
-
-  it("passes an overall AbortSignal through as AuthInteraction.signal when supplied via opts", () => {
-    const requestUI = vi.fn().mockResolvedValue({ code: "x" });
-    const controller = new AbortController();
-    const ai = createPiDroidAuthInteraction(requestUI, { signal: controller.signal });
-    expect(ai.signal).toBe(controller.signal);
-  });
 });

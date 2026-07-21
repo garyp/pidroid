@@ -28,15 +28,6 @@ export interface OAuthInteractionResult {
   cancelled?: boolean;
 }
 
-export interface CreatePiDroidAuthInteractionOptions {
-  /**
-   * Aborts the whole login flow. Distinct from `AuthPrompt.signal`, which
-   * cancels only the currently pending prompt (e.g. a `manual_code` prompt
-   * raced against — and losing to — the deep-link callback).
-   */
-  signal?: AbortSignal;
-}
-
 /**
  * Bridges pi's `AuthInteraction` (invoked inside the worker during
  * `ModelRuntime.login`) to the main thread, where opening the browser and
@@ -53,13 +44,8 @@ export interface CreatePiDroidAuthInteractionOptions {
  * stripped before the params cross `postMessage`; it is still honored locally
  * by racing the pending request against the signal's `abort` event.
  */
-export function createPiDroidAuthInteraction(
-  requestUI: RequestUI,
-  opts: CreatePiDroidAuthInteractionOptions = {},
-): AuthInteraction {
+export function createPiDroidAuthInteraction(requestUI: RequestUI): AuthInteraction {
   return {
-    signal: opts.signal,
-
     notify(event: AuthEvent): void {
       // Mirror prompt()'s destructuring below: `kind` is the sole wire
       // discriminator (Task 5 reads `kind`, not `type`) — spreading `event`

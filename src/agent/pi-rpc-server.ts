@@ -1452,9 +1452,11 @@ export function createPiRpcServer(
         // ModelRuntime.login() to reject this call. No interaction-level
         // AbortSignal is threaded from here — an earlier per-call
         // AbortController was dead code (nothing ever called .abort(); see
-        // git history) and was removed. createPiDroidAuthInteraction still
-        // accepts an optional `signal` for callers that need it (exercised by
-        // tests/agent/auth-interaction.test.ts).
+        // git history) and was removed, along with the now-unused
+        // interaction-level `signal` option on createPiDroidAuthInteraction
+        // itself. The distinct per-prompt `AuthPrompt.signal` path (raced
+        // against a `manual_code` prompt in auth-interaction.ts) is unrelated
+        // and still live.
         await options.modelRuntime.login(
           command.provider,
           "oauth",
