@@ -1,6 +1,10 @@
 type ToolCallEventLike = { toolName: string; input: Record<string, unknown> };
+export interface GateConfirmRequest {
+  tool: string;
+  target: string;
+}
 type UI = {
-  confirm: (title: string, options: readonly string[]) => Promise<"once" | "session" | "deny">;
+  confirm: (request: GateConfirmRequest, options: readonly string[]) => Promise<"once" | "session" | "deny">;
 };
 export interface PermissionGateContext {
   ui: UI;
@@ -34,7 +38,7 @@ export async function permissionGate(
       ? event.input.code
       : String(event.input.path ?? event.input.file_path ?? event.input.command ?? "(no target)");
   const choice = await ctx.ui.confirm(
-    `Allow ${event.toolName}?\n\n${target}`,
+    { tool: event.toolName, target },
     ["once", "session", "deny"] as const,
   );
   if (choice === "deny") {
@@ -42,20 +46,4 @@ export async function permissionGate(
   }
   if (choice === "session") ctx.sessionAllowed.add(event.toolName);
   return undefined;
-}
-
-/**
- * Parses the `Allow <tool>?\n\n<target>` string this module hands to
- * `ctx.ui.confirm` back into the pieces the `gate_tool_call` approval sheet
- * needs. `description` deliberately stops at the question line — `target`
- * (which can be an entire file path or a whole javascript program) is shown
- * separately in ApprovalSheet's formatted Target box, so folding it back
- * into the description would render it a second time, unformatted.
- */
-export function parseConfirmTitle(title: string): { tool: string; target: string; description: string } {
-  const separatorIndex = title.indexOf("\n\n");
-  const head = separatorIndex === -1 ? title : title.slice(0, separatorIndex);
-  const target = (separatorIndex === -1 ? "" : title.slice(separatorIndex + 2)) || "tool call";
-  const tool = head.replace(/^Allow\s+/, "").replace(/\?$/, "");
-  return { tool, target, description: head };
 }
