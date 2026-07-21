@@ -35,10 +35,14 @@ describe("createAnthropicOAuthFlow", () => {
       expect(url.searchParams.get("redirect_uri")).toBe("pidroid://oauth-callback");
       expect(url.searchParams.get("response_type")).toBe("code");
       expect(url.searchParams.get("state")).toBeTruthy();
+      expect(url.searchParams.get("code")).toBe("true");
 
-      // The exchange call must carry the code from the prompt, the PKCE verifier, and the redirect_uri.
+      // The exchange call must carry the code from the prompt, the state generated
+      // for this login attempt, the PKCE verifier, and the redirect_uri.
+      const expectedState = url.searchParams.get("state");
       expect(exchange).toHaveBeenCalledWith({
         code: "authcode123",
+        state: expectedState,
         verifier: "verifier123",
         redirectUri: "pidroid://oauth-callback",
       });
@@ -62,6 +66,7 @@ describe("createAnthropicOAuthFlow", () => {
 
       expect(exchange).toHaveBeenCalledWith({
         code: "pastedcode",
+        state: capturedState,
         verifier: "verifier123",
         redirectUri: "pidroid://oauth-callback",
       });

@@ -83,7 +83,12 @@ export interface CreateAnthropicOAuthFlowDeps {
    * (`oauth_token_exchange`) by the real implementation — Tauri's CSP blocks
    * direct fetch from the worker/renderer. Injected so tests can fake it.
    */
-  exchange(params: { code: string; verifier: string; redirectUri: string }): Promise<AnthropicExchangeResult>;
+  exchange(params: {
+    code: string;
+    state: string;
+    verifier: string;
+    redirectUri: string;
+  }): Promise<AnthropicExchangeResult>;
   /**
    * Exchange a refresh token for a new access token. Routed through Rust
    * (`oauth_token_refresh` or equivalent) by the real implementation.
@@ -149,9 +154,21 @@ export function createAnthropicOAuthFlow(deps: CreateAnthropicOAuthFlowDeps): OA
 
     async login(interaction: AuthInteraction): Promise<OAuthCredential> {
       const { verifier, challenge } = await deps.pkce();
+      // Fresh, independent random state (not derived from the PKCE verifier).
+      // Pi's own CLI implementation reuses `state: verifier` — a quirk of its
+      // local-callback-server design, where the server itself binds the
+      // expected state to the verifier it already holds. PiDroid instead
+      // follows standard OAuth CSRF practice (an independent, unguessable
+      // state token per login attempt), matching PiDroid's own Google flow
+      // (`callback-handler.ts`). Anthropic's authorize/token endpoints only
+      // ever see the SHA-256 `code_challenge`, never the verifier itself, so
+      // there's no cross-check on our end that requires state and verifier
+      // to differ — this is a defense-in-depth choice, not a workaround for
+      // a documented Anthropic-side rejection.
       const state = generateStateToken();
 
       const authorizeParams = new URLSearchParams({
+        code: "true",
         client_id: ANTHROPIC_CLIENT_ID,
         response_type: "code",
         redirect_uri: ANTHROPIC_REDIRECT_URI,
@@ -183,7 +200,12 @@ export function createAnthropicOAuthFlow(deps: CreateAnthropicOAuthFlowDeps): OA
         throw new Error("Anthropic OAuth: state mismatch — possible CSRF, aborting login.");
       }
 
-      const tokens = await deps.exchange({ code: parsed.code, verifier, redirectUri: ANTHROPIC_REDIRECT_URI });
+      const tokens = await deps.exchange({
+        code: parsed.code,
+        state,
+        verifier,
+        redirectUri: ANTHROPIC_REDIRECT_URI,
+      });
       return { type: "oauth", access: tokens.access, refresh: tokens.refresh, expires: tokens.expires };
     },
 
