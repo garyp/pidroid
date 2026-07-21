@@ -19,8 +19,14 @@ function imagePartsFromArray(content: unknown[]): ToolResultImage[] | undefined 
     if (typeof part !== "object" || part === null) continue;
     const p = part as Record<string, unknown>;
     if (p["type"] !== "image") continue;
-    if (typeof p["data"] === "string" && typeof p["mimeType"] === "string") {
-      images.push({ data: p["data"], mimeType: p["mimeType"] });
+    const data = p["data"];
+    const mimeType = p["mimeType"];
+    // Require an image/* mimeType: a data: URL is rendered via <img>, so a
+    // non-image type (e.g. "text/html") would only produce a broken image —
+    // drop it for clearer failure semantics (defense-in-depth; not an XSS
+    // vector, since <img> never executes its payload).
+    if (typeof data === "string" && typeof mimeType === "string" && mimeType.startsWith("image/")) {
+      images.push({ data, mimeType });
     }
   }
   return images.length > 0 ? images : undefined;

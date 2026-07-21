@@ -22,6 +22,16 @@ describe("extractToolResultImages (live result shape)", () => {
     expect(extractToolResultImages({})).toBeUndefined();
   });
 
+  it("drops parts whose mimeType is not image/* (e.g. text/html)", () => {
+    const result = {
+      content: [
+        { type: "image", data: "safe", mimeType: "image/png" },
+        { type: "image", data: "<script>", mimeType: "text/html" },
+      ],
+    };
+    expect(extractToolResultImages(result)).toEqual([{ data: "safe", mimeType: "image/png" }]);
+  });
+
   it("skips malformed image parts (missing data/mimeType)", () => {
     const result = {
       content: [
