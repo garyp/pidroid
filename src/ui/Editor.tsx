@@ -5,6 +5,7 @@ import {
   type SlashCommand,
 } from "./SlashCommandDropdown";
 import { getSuggestionsFromAllProviders } from "./autocomplete-registry";
+import { useTapSelect } from "./useTapSelect";
 
 // ── @filename trigger detection ────────────────────────────────────────────────
 
@@ -363,6 +364,7 @@ interface AtFileDropdownProps {
  */
 function AtFileDropdown({ results, highlightedIndex, onSelect, onHighlightChange }: AtFileDropdownProps) {
   const listRef = useRef<HTMLUListElement>(null);
+  const tapSelect = useTapSelect(onSelect);
 
   // Scroll highlighted item into view when it changes.
   useEffect(() => {
@@ -382,6 +384,7 @@ function AtFileDropdown({ results, highlightedIndex, onSelect, onHighlightChange
       role="listbox"
       aria-label="File search results"
       aria-activedescendant={activeId}
+      {...tapSelect}
     >
       {results.map((filePath, i) => {
         const isActive = i === highlightedIndex;
@@ -391,11 +394,8 @@ function AtFileDropdown({ results, highlightedIndex, onSelect, onHighlightChange
             id={`at-file-option-${i}`}
             role="option"
             aria-selected={isActive}
+            data-value={filePath}
             className={`slash-dropdown-item${isActive ? " active" : ""}`}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onSelect(filePath);
-            }}
             onMouseEnter={() => onHighlightChange(i)}
           >
             <span className="slash-dropdown-name">{filePath}</span>

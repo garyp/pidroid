@@ -148,4 +148,69 @@ test.describe("slash command dropdown", () => {
 
     await expect(page.locator(".slash-dropdown")).toHaveCount(0);
   });
+
+  // ---------------------------------------------------------------------------
+  // Touch tap-vs-scroll: a pointerdown that moves past the tap threshold
+  // before pointerup is a scroll drag and must not select a command; a
+  // pointerdown/pointerup pair with no meaningful movement is a tap and must
+  // select. See src/ui/useTapSelect.ts.
+  // ---------------------------------------------------------------------------
+
+  test("dragging within the dropdown does not select a command", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("/");
+    await expect(page.locator(".slash-dropdown")).toBeVisible();
+
+    const item = page.locator(".slash-dropdown-item").first();
+    const box = await item.boundingBox();
+    if (!box) throw new Error("dropdown item has no bounding box");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    // Simulate a scroll drag: pointerdown, move well past the tap threshold,
+    // then release. This must not select the item under the finger.
+    await item.dispatchEvent("pointerdown", { pointerType: "touch", clientX: x, clientY: y, pointerId: 1 });
+    await page.locator(".slash-dropdown").dispatchEvent("pointermove", {
+      pointerType: "touch",
+      clientX: x,
+      clientY: y + 40,
+      pointerId: 1,
+    });
+    await page.locator(".slash-dropdown").dispatchEvent("pointerup", {
+      pointerType: "touch",
+      clientX: x,
+      clientY: y + 40,
+      pointerId: 1,
+    });
+
+    // Dropdown stays open and the textarea is unchanged — no command was
+    // autofilled by the drag.
+    await expect(page.locator(".slash-dropdown")).toBeVisible();
+    await expect(textarea).toHaveValue("/");
+  });
+
+  test("tapping without dragging selects a command", async ({ page }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("/cl");
+    await expect(page.locator(".slash-dropdown")).toBeVisible();
+    await expect(page.locator(".slash-dropdown-item")).toHaveCount(1);
+
+    const item = page.locator(".slash-dropdown-item").first();
+    const box = await item.boundingBox();
+    if (!box) throw new Error("dropdown item has no bounding box");
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    await item.dispatchEvent("pointerdown", { pointerType: "touch", clientX: x, clientY: y, pointerId: 1 });
+    await item.dispatchEvent("pointerup", { pointerType: "touch", clientX: x, clientY: y, pointerId: 1 });
+
+    await expect(page.locator(".slash-dropdown")).toHaveCount(0);
+    await expect(textarea).toHaveValue("/clear ");
+  });
 });
