@@ -40,6 +40,8 @@ Each job runs independently on a fresh `ubuntu-latest` runner. Neither job fetch
 
 `.nvmrc` and the two workflow files themselves are in both filters: a Node bump or a change to the fast-suite/CI logic should exercise both jobs rather than silently relying on whatever else happened to be in the diff. A PR that only touches `src-tauri/` (and none of the shared files above) skips the `js` job, and vice versa; a PR touching neither skips both (e.g. docs-only); a PR touching both — or any shared file — runs both. `build-apk.yml` calls `_fast-suite.yml` with no `with:` block, so both jobs always run there — the APK build gate gets the full suite regardless of what changed.
 
+The `changes` job declares `permissions: { contents: read, pull-requests: read }`. `dorny/paths-filter` fetches the PR's changed-file list via the GitHub API on `pull_request` events, which needs `pull-requests: read` on the job token — without it the step fails with `Resource not accessible by integration`.
+
 Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `android.yml`.
 
 **Why the `rust` job needs Node/npm.** `cargo check` and `cargo test` are invoked through the `npm run rust:ci` script, so the job needs npm on PATH. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory, so there is nothing to fetch for CI.
