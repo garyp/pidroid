@@ -5,10 +5,20 @@ name: Fast suite (reusable)
 
 on:
   workflow_call:
+    inputs:
+      run_js:
+        description: Run the typecheck + unit tests job. Defaults to true (used when the caller doesn't filter by changed paths, e.g. the APK build gate).
+        type: boolean
+        default: true
+      run_rust:
+        description: Run the cargo check + test job. Defaults to true (used when the caller doesn't filter by changed paths, e.g. the APK build gate).
+        type: boolean
+        default: true
 
 jobs:
   js:
     name: typecheck + unit tests
+    if: ${{ inputs.run_js }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,6 +41,7 @@ jobs:
 
   rust:
     name: cargo check + test
+    if: ${{ inputs.run_rust }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

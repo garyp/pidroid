@@ -10,6 +10,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: detect changed directories
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      ts: ${{ steps.filter.outputs.ts }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Filter changed paths by directory
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'src-tauri/**'
+            ts:
+              - 'src/**'
+              - 'tests/**'
+
   fast:
     name: fast suite
+    needs: changes
     uses: ./.github/workflows/_fast-suite.yml
+    with:
+      run_js: ${{ needs.changes.outputs.ts == 'true' }}
+      run_rust: ${{ needs.changes.outputs.rust == 'true' }}

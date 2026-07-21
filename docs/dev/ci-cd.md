@@ -31,6 +31,8 @@ The suite is split into two parallel jobs so wall-clock time is bounded by the s
 
 Each job runs independently on a fresh `ubuntu-latest` runner. Neither job fetches any WASM bundle — the only WASM PiDroid ships is the QuickJS module pulled from npm (`@jitl/quickjs-wasmfile-release-sync`), emitted into the Vite bundle at build time; unit tests inline WASM bytes as literals or mock the `invoke` function. The Rust build cache (sccache plus the Cargo registry cache) lives only in the `rust` job; it saves only on pushes to main to avoid cache churn from PRs.
 
+**Path-filtered jobs (`ci.yml` only).** `_fast-suite.yml` takes two `workflow_call` inputs, `run_js` and `run_rust`, both `boolean` and defaulting to `true`. `ci.yml` runs a `changes` job first (`dorny/paths-filter@v3`) that classifies the diff by top-level directory — `src-tauri/**` → `rust`, `src/**` and `tests/**` → `ts` — and passes the results as `run_rust` / `run_js` into the `fast` job's `with:`. A PR that only touches `src-tauri/` skips the `js` job (and vice versa); a PR touching neither directory (e.g. docs-only) skips both, and a PR touching both runs both. `build-apk.yml` calls `_fast-suite.yml` with no `with:` block, so both jobs always run there — the APK build gate gets the full suite regardless of what changed.
+
 Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `android.yml`.
 
 **Why the `rust` job needs Node/npm.** `cargo check` and `cargo test` are invoked through the `npm run rust:ci` script, so the job needs npm on PATH. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory, so there is nothing to fetch for CI.
