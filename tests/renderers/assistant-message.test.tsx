@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, it, expect, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { AssistantMessage } from "../../src/ui/renderers/AssistantMessage";
 
 afterEach(cleanup);
@@ -59,5 +59,15 @@ describe("AssistantMessage", () => {
     );
     const link = container.querySelector("a");
     expect(link?.getAttribute("onclick")).toBeNull();
+  });
+
+  it("copies the raw markdown SOURCE, not the rendered HTML", () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    render(<AssistantMessage text={"# Heading\n\n`code`"} complete={true} isError={false} />);
+    const btn = screen.getByRole("button", { name: /copy message/i });
+    fireEvent.click(btn);
+    expect((navigator.clipboard.writeText as unknown as import("vitest").Mock)).toHaveBeenCalledWith(
+      "# Heading\n\n`code`",
+    );
   });
 });
