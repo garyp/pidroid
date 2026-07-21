@@ -12,7 +12,7 @@ import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
 import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
-import { resolveManualCodeCapture } from "./lib/oauth-interaction-bridge";
+import { cancelManualCodeCapture, resolveManualCodeCapture } from "./lib/oauth-interaction-bridge";
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { registerMessageRenderer } from "./ui/message-renderer-registry";
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
@@ -654,6 +654,15 @@ export function App() {
 
     return () => {
       unsubscribe?.();
+      // Safety net: if this surface (and thus the whole deep-link
+      // subscription) tears down while a "Sign in with Claude" manual_code
+      // capture is still pending (e.g. HMR, or the App itself unmounting),
+      // cancel it rather than leaving the worker's login_provider RPC
+      // hanging forever with no one left to feed it a deep link. The
+      // primary cancel trigger is Task 6's UI-driven cancel action, which
+      // calls cancelManualCodeCapture() directly — this is a fallback for
+      // when there's no UI left to click it.
+      cancelManualCodeCapture("deep-link subscription torn down");
     };
   }, []);
 

@@ -31,8 +31,8 @@
  */
 
 interface PendingManualCodeCapture {
-  resolve: (url: string) => void;
-  reject: (err: Error) => void;
+  /** `null` means the capture was cancelled rather than resolved with a URL. */
+  resolve: (url: string | null) => void;
 }
 
 let pending: PendingManualCodeCapture | null = null;
@@ -41,14 +41,23 @@ let pending: PendingManualCodeCapture | null = null;
  * Arm deep-link capture for the next `pidroid://oauth-callback` URL.
  *
  * Only one capture may be pending at a time — arming a second capture while
- * one is already pending rejects the first with a clear error rather than
+ * one is already pending cancels the first (resolves it `null`) rather than
  * leaking it silently (e.g. the user backed out of one login attempt and
  * started another).
+ *
+ * Resolves (never rejects): `string` for a captured callback URL, `null` if
+ * the capture was cancelled (superseded, explicit cancel, or a torn-down
+ * surface). `handleOAuthInteraction` (src/ui/extension-ui-handlers.ts) turns
+ * `null` into the wire-level `{ cancelled: true }` `oauth_interaction`
+ * response, which `createPiDroidAuthInteraction`'s `prompt()`
+ * (src/agent/auth-interaction.ts) is already wired to reject on — so a
+ * cancel here propagates cleanly through `ModelRuntime.login` to reject the
+ * `login_provider` RPC instead of hanging forever on an abandoned login.
  */
-export function armManualCodeCapture(): Promise<string> {
+export function armManualCodeCapture(): Promise<string | null> {
   cancelManualCodeCapture("OAuth manual-code capture superseded by a new login attempt");
-  return new Promise<string>((resolve, reject) => {
-    pending = { resolve, reject };
+  return new Promise<string | null>((resolve) => {
+    pending = { resolve };
   });
 }
 
@@ -69,15 +78,24 @@ export function resolveManualCodeCapture(url: string): boolean {
 
 /**
  * Cancel any pending manual-code capture (e.g. superseded by a new attempt,
- * or the login flow was aborted). No-op if nothing is pending.
+ * an explicit user cancel from the sign-in UI, or the owning surface tearing
+ * down — see `App.tsx`'s deep-link effect cleanup). No-op if nothing is
+ * pending. `reason` is for diagnostics only; the resolved value is always
+ * `null`, never a rejection (see `armManualCodeCapture`'s doc comment for
+ * why resolve-with-null, not reject, is required here).
+ *
+ * This is the reachable production cancel trigger: exported for the
+ * "Sign in with Claude" UI (Task 6) to call directly from a Cancel action,
+ * with no RPC round-trip needed since the capture lives on this thread.
  */
 export function cancelManualCodeCapture(
   reason = "OAuth manual-code capture cancelled",
 ): void {
   if (!pending) return;
-  const { reject } = pending;
+  const { resolve } = pending;
   pending = null;
-  reject(new Error(reason));
+  console.log(`[oauth-interaction-bridge] manual-code capture cancelled: ${reason}`);
+  resolve(null);
 }
 
 /** @internal test-only — whether a capture is currently armed. */

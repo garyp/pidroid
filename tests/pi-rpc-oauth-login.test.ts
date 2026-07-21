@@ -18,10 +18,12 @@
  *      produces (and, per Task 5's note, no leftover duplicate `type` key on
  *      notify's payload).
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
+import { handleOAuthInteraction } from "../src/ui/extension-ui-handlers";
+import { cancelManualCodeCapture, hasPendingManualCodeCapture } from "../src/lib/oauth-interaction-bridge";
 
 vi.mock("../src/stubs/node-fs", () => ({
   existsSync: vi.fn().mockReturnValue(false),
@@ -245,5 +247,60 @@ describe("login_provider end-to-end wiring (real AuthInteraction -> requestUI ->
       message: "Paste the authorization code",
     });
     expect(seenRequests[1]!.params).not.toHaveProperty("type");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cancellation: an abandoned "Sign in with Claude" login must reject, not
+// hang forever. Reproduces the Task 5 review finding end-to-end through the
+// REAL main-thread oauth_interaction handler (handleOAuthInteraction) and
+// the real oauth-interaction-bridge, not a mocked extension UI handler —
+// this is what actually owns the pending manual_code deep-link capture in
+// production.
+// ---------------------------------------------------------------------------
+
+describe("login_provider cancellation (no hang on an abandoned login)", () => {
+  afterEach(() => {
+    // Guard against a leftover pending capture leaking into another test if
+    // an assertion above throws before the capture is consumed/cancelled.
+    cancelManualCodeCapture("test cleanup");
+  });
+
+  it("cancelManualCodeCapture() rejects a pending login_provider instead of hanging", async () => {
+    const modelRuntime = {
+      login: vi.fn(async (_provider: string, _type: string, interaction: any) => {
+        interaction.notify({ type: "auth_url", url: "https://claude.ai/oauth/authorize?x=1" });
+        // This is the exact call site that hangs forever (pre-fix) if the
+        // user abandons the browser and nothing ever settles the pending
+        // manual_code capture.
+        return interaction.prompt({ type: "manual_code", message: "Paste the authorization code" });
+      }),
+      logout: vi.fn(),
+    };
+    const runtime = makeFakeRuntime(makeFakeSession());
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, modelRuntime: modelRuntime as any });
+    const client = new PiRpcClient(port1 as any);
+
+    // The real main-thread handler — not a stub — so `manual_code` actually
+    // arms oauth-interaction-bridge.ts's pending capture, exactly as it does
+    // when driven by ExtensionUIHost in the running app.
+    client.setExtensionUIHandler(async (_method, params) => handleOAuthInteraction(params as any));
+
+    const loginPromise = client.loginProvider("anthropic");
+
+    // Wait for the manual_code prompt to actually arm the deep-link capture —
+    // mirrors the real timing: the browser is open, the worker is blocked
+    // inside prompt() waiting for a pidroid://oauth-callback deep link.
+    await vi.waitFor(() => expect(hasPendingManualCodeCapture()).toBe(true));
+
+    // Simulate the user abandoning the browser tab and never completing
+    // sign-in: the reachable production cancel trigger (Task 6's future
+    // Cancel action, or App.tsx's deep-link-teardown safety net) calls this.
+    cancelManualCodeCapture("user abandoned the browser");
+
+    // Must reject — not hang — and not be wrapped in a generic RPC error.
+    await expect(loginPromise).rejects.toThrow(/cancel/i);
+    expect(hasPendingManualCodeCapture()).toBe(false);
   });
 });

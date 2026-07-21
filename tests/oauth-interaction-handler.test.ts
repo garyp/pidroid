@@ -50,19 +50,23 @@ describe("oauth-interaction-bridge", () => {
     expect(resolveManualCodeCapture("pidroid://oauth-callback?code=abc&state=xyz")).toBe(false);
   });
 
-  it("arming a second capture rejects the first (superseded)", async () => {
+  it("arming a second capture cancels the first (superseded, resolves null)", async () => {
     const first = armManualCodeCapture();
     const second = armManualCodeCapture();
 
-    await expect(first).rejects.toThrow(/superseded/);
+    await expect(first).resolves.toBeNull();
     resolveManualCodeCapture("pidroid://oauth-callback?code=x&state=y");
     await expect(second).resolves.toBe("pidroid://oauth-callback?code=x&state=y");
   });
 
-  it("cancelManualCodeCapture rejects the pending capture with the given reason", async () => {
+  it("cancelManualCodeCapture resolves the pending capture with null (not a rejection)", async () => {
     const pending = armManualCodeCapture();
     cancelManualCodeCapture("login aborted");
-    await expect(pending).rejects.toThrow("login aborted");
+    // Resolves (never rejects) so the caller — handleOAuthInteraction — can
+    // turn this into a well-formed { cancelled: true } oauth_interaction
+    // response instead of an opaque UI-request failure. See
+    // oauth-interaction-bridge.ts's doc comment for why this must not reject.
+    await expect(pending).resolves.toBeNull();
     expect(hasPendingManualCodeCapture()).toBe(false);
   });
 
@@ -110,12 +114,16 @@ describe("handleOAuthInteraction", () => {
     expect(invokeFn).not.toHaveBeenCalled();
   });
 
-  it("manual_code: resolves with an error result when the capture is cancelled", async () => {
+  it("manual_code: resolves with a cancelled result (not an error) when the capture is cancelled", async () => {
     const pending = handleOAuthInteraction({ kind: "manual_code", message: "Paste the code" });
     cancelManualCodeCapture("user backed out");
     const result = await pending;
-    expect(result.ok).toBe(false);
-    expect((result as any).error).toContain("user backed out");
+    // { ok: true, value: { cancelled: true } } — an in-band cancellation, not
+    // a UI-request failure. createPiDroidAuthInteraction's prompt() rejects
+    // on result.cancelled, so this is what makes an abandoned login reject
+    // cleanly instead of hanging (see tests/pi-rpc-oauth-login.test.ts for
+    // the full end-to-end no-hang assertion).
+    expect(result).toEqual({ ok: true, value: { cancelled: true } });
   });
 
   it("unsupported kind returns an error result (matches ExtensionUIHost's unknown-method default)", async () => {

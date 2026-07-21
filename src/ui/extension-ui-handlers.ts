@@ -130,7 +130,12 @@ export async function handleOpenUrl(
  * the worker-side Anthropic flow (`src/oauth/anthropic-flow.ts`) parses
  * `code`/`state` out of it and performs its own CSRF check (see
  * `src/lib/oauth-interaction-bridge.ts`'s doc comment for why the full URL,
- * not just the bare code, must be forwarded).
+ * not just the bare code, must be forwarded). If the capture is cancelled
+ * instead (user abandoned the browser and `cancelManualCodeCapture()` was
+ * called — see that function's doc comment for the reachable triggers),
+ * resolves with `{ cancelled: true }`, which `createPiDroidAuthInteraction`'s
+ * `prompt()` is wired to reject on — this is what prevents `login_provider`
+ * from hanging forever on an abandoned login.
  *
  * Other `kind`s (`info`, `device_code`, `progress`, `text`, `secret`,
  * `select`) are not used by any flow registered today — "Sign in with Claude"
@@ -151,12 +156,13 @@ export async function handleOAuthInteraction(
       }
     }
     case "manual_code": {
-      try {
-        const url = await armManualCodeCapture();
-        return { ok: true, value: { code: url } };
-      } catch (err) {
-        return { ok: false, error: String(err) };
+      // armManualCodeCapture() never rejects — cancellation resolves `null`,
+      // which becomes `{ cancelled: true }` on the wire (see its doc comment).
+      const url = await armManualCodeCapture();
+      if (url === null) {
+        return { ok: true, value: { cancelled: true } };
       }
+      return { ok: true, value: { code: url } };
     }
     default:
       return { ok: false, error: `unsupported oauth_interaction kind: ${params.kind}` };

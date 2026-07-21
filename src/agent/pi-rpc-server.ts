@@ -1442,7 +1442,28 @@ export function createPiRpcServer(
         // src/agent/auth-interaction.ts. The resolved Credential (raw OAuth
         // tokens) is intentionally NOT forwarded to the wire — see
         // LoginProviderResult's doc comment.
-        await options.modelRuntime.login(command.provider, "oauth", createPiDroidAuthInteraction(requestUI));
+        //
+        // Defensive secondary layer (primary cancel path is the main-thread
+        // cancelManualCodeCapture() — see src/lib/oauth-interaction-bridge.ts):
+        // a per-call AbortController threads AuthInteraction.signal through to
+        // the provider's login() (pi-coding-agent's adaptOAuth forwards it as
+        // OAuthLoginCallbacks.signal). Nothing calls controller.abort() yet —
+        // there is no reachable trigger for it independent of the main-thread
+        // cancel, which already fully resolves the hang — and
+        // src/oauth/anthropic-flow.ts's login() doesn't race its
+        // onManualCodeInput() wait against callbacks.signal, so today this
+        // wiring is inert.
+        // TODO: either drop this controller until there's a real caller for
+        // .abort(), or (a) give it a trigger (e.g. a timeout, or thread it
+        // through to a future cancel_login RPC) and (b) make anthropic-flow.ts's
+        // login() race onManualCodeInput() against callbacks.signal so an
+        // abort actually interrupts a pending manual-code wait.
+        const controller = new AbortController();
+        await options.modelRuntime.login(
+          command.provider,
+          "oauth",
+          createPiDroidAuthInteraction(requestUI, { signal: controller.signal }),
+        );
         const loginResult: LoginProviderResult = { ok: true, provider: command.provider };
         return ackResult(loginResult);
       }
