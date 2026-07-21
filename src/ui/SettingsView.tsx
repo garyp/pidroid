@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   buildGoogleAuthorizeUrl,
   getGoogleSignInState,
@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
+import { cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -61,6 +62,25 @@ export function SettingsView({ client }: Props) {
     | { signedIn: true; email: string | null; displayName: string | null; expiresAt: number };
   const [googleState, setGoogleState] = useState<GoogleState>({ signedIn: false });
   const [googleBusy, setGoogleBusy] = useState(false);
+
+  // ── Anthropic ("Sign in with Claude") OAuth sign-in state ──────────────────
+  // Signed-in status is derived from `providersWithKeys` (loaded via
+  // sendListProviderApiKeys, i.e. list_provider_api_keys). That RPC reports
+  // any configured auth for a provider — api_key OR oauth, see
+  // PiRpcServer's `list_provider_api_keys` handler, which checks
+  // `modelRuntime.hasConfiguredAuth(provider)` — so it already reflects an
+  // Anthropic OAuth sign-in with no separate status query needed.
+  const anthropicSignedIn = providersWithKeys.includes("anthropic");
+  /** True while a loginProvider("anthropic") or logoutProvider("anthropic") round trip is in flight. */
+  const [anthropicOAuthBusy, setAnthropicOAuthBusy] = useState(false);
+  /**
+   * Set synchronously by the Cancel button just before calling
+   * cancelManualCodeCapture(), so the loginProvider() rejection it causes
+   * (asynchronously, once the worker's pending manual_code prompt observes
+   * the cancel) is recognized as a benign return-to-idle rather than an
+   * error to surface — see handleAnthropicSignIn's catch block.
+   */
+  const anthropicCancelledRef = useRef(false);
 
   useEffect(() => {
     async function loadSettings() {
@@ -226,6 +246,59 @@ export function SettingsView({ client }: Props) {
     }
   }
 
+  /**
+   * "Sign in with Claude" — drives client.loginProvider("anthropic"), which
+   * blocks until the worker's ModelRuntime.login() resolves (credential
+   * persisted) or rejects (cancel or real failure). While pending, the UI
+   * shows the Cancel control (handleAnthropicCancel below).
+   */
+  async function handleAnthropicSignIn() {
+    anthropicCancelledRef.current = false;
+    setAnthropicOAuthBusy(true);
+    setStatus("Signing in with Claude…");
+    try {
+      await client.loginProvider("anthropic");
+      setProvidersWithKeys((prev) => Array.from(new Set([...prev, "anthropic"])));
+      setStatus("Signed in with Claude.");
+    } catch (err) {
+      if (!anthropicCancelledRef.current) {
+        setStatus(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+      } else {
+        setStatus("");
+      }
+    } finally {
+      setAnthropicOAuthBusy(false);
+    }
+  }
+
+  /**
+   * Cancel an in-progress "Sign in with Claude" attempt. Marks the cancel as
+   * user-initiated (so handleAnthropicSignIn's catch treats the resulting
+   * loginProvider() rejection as a benign return-to-idle, not an error), then
+   * cancels the pending manual_code deep-link capture — see
+   * src/lib/oauth-interaction-bridge.ts. That makes the worker's pending
+   * AuthInteraction.prompt() reject, which propagates through
+   * ModelRuntime.login() to reject the pending loginProvider() call.
+   */
+  function handleAnthropicCancel() {
+    anthropicCancelledRef.current = true;
+    cancelManualCodeCapture("user cancelled sign-in");
+  }
+
+  async function handleAnthropicSignOut() {
+    setAnthropicOAuthBusy(true);
+    setStatus("Signing out of Claude…");
+    try {
+      await client.logoutProvider("anthropic");
+      setProvidersWithKeys((prev) => prev.filter((p) => p !== "anthropic"));
+      setStatus("Signed out.");
+    } catch (err) {
+      setStatus(`Sign-out failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAnthropicOAuthBusy(false);
+    }
+  }
+
   async function handleSave() {
     setStatus("Saving…");
     try {
@@ -315,6 +388,48 @@ export function SettingsView({ client }: Props) {
             </button>
             <span className="settings-hint">
               Authenticate with your Google account to use the Gemini API without an API key.
+            </span>
+          </div>
+        )}
+      </section>
+
+      <section>
+        <h3>Claude Sign-In (Anthropic)</h3>
+        {anthropicSignedIn ? (
+          <div className="settings-row oauth-signed-in">
+            <span className="oauth-identity">Signed in with Claude</span>
+            <button
+              className="oauth-signout-btn"
+              data-testid="anthropic-oauth-signout"
+              onClick={() => void handleAnthropicSignOut()}
+              disabled={anthropicOAuthBusy}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : anthropicOAuthBusy ? (
+          <div className="settings-row">
+            <span className="settings-hint">Signing in with Claude…</span>
+            <button
+              type="button"
+              className="oauth-cancel-btn"
+              data-testid="anthropic-oauth-cancel"
+              onClick={handleAnthropicCancel}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <div className="settings-row">
+            <button
+              className="oauth-signin-btn"
+              data-testid="anthropic-oauth-signin"
+              onClick={() => void handleAnthropicSignIn()}
+            >
+              Sign in with Claude
+            </button>
+            <span className="settings-hint">
+              Authenticate with your Claude Pro/Max subscription instead of an API key.
             </span>
           </div>
         )}

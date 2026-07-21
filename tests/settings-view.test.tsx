@@ -14,12 +14,22 @@
  *
  * OAuth sign-in (getGoogleSignInState / handleGoogleSignIn) is NOT tested here
  * — it's covered by tests/e2e/oauth.spec.ts.
+ *
+ * Anthropic "Sign in with Claude" OAuth (client.loginProvider/logoutProvider +
+ * the Cancel affordance) IS covered here — it's pure component logic driven
+ * by a fake client, no real deep-link/browser plumbing involved. Playwright
+ * coverage for the full flow is Task 8.
  */
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { SettingsView } from "../src/ui/SettingsView";
 import type { PiRpcClient } from "../src/pi-rpc/client";
 import type { ModelInfo } from "../src/pi-rpc/types";
+import { cancelManualCodeCapture } from "../src/lib/oauth-interaction-bridge";
+
+vi.mock("../src/lib/oauth-interaction-bridge", () => ({
+  cancelManualCodeCapture: vi.fn(),
+}));
 
 afterEach(cleanup);
 
@@ -81,6 +91,8 @@ function makeMockClient(overrides: Partial<{
     setAutoCompaction: vi.fn().mockResolvedValue(undefined),
     setAutoRetry: vi.fn().mockResolvedValue(undefined),
     send: vi.fn().mockResolvedValue(undefined),
+    loginProvider: vi.fn().mockResolvedValue({ ok: true, provider: "anthropic" }),
+    logoutProvider: vi.fn().mockResolvedValue(undefined),
   } as unknown as PiRpcClient;
 }
 
@@ -766,5 +778,95 @@ describe("SettingsView — refresh models", () => {
     });
     // list_models must NOT have been re-queried since refresh_models rejected
     expect(client.sendListModels).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Goal: "Sign in with Claude" (Anthropic OAuth) + Cancel affordance
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — Anthropic OAuth sign-in", () => {
+  it("renders 'Sign in with Claude' and calls client.loginProvider('anthropic') on click", async () => {
+    const client = makeMockClient();
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    const signInBtn = screen.getByTestId("anthropic-oauth-signin");
+    fireEvent.click(signInBtn);
+
+    await waitFor(() => {
+      expect(client.loginProvider).toHaveBeenCalledWith("anthropic");
+    });
+  });
+
+  it("shows a Cancel control while sign-in is pending; Cancel calls cancelManualCodeCapture and returns to idle without an error toast", async () => {
+    let rejectLogin: (err: Error) => void = () => {};
+    const client = makeMockClient();
+    (client.loginProvider as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectLogin = reject; }),
+    );
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("anthropic-oauth-signin"));
+
+    const cancelBtn = await screen.findByTestId("anthropic-oauth-cancel");
+    // Sign-in control is replaced by Cancel while pending.
+    expect(screen.queryByTestId("anthropic-oauth-signin")).toBeNull();
+
+    fireEvent.click(cancelBtn);
+    expect(cancelManualCodeCapture).toHaveBeenCalledWith("user cancelled sign-in");
+
+    // Cancelling the manual-code capture makes the pending loginProvider()
+    // reject — simulate that continuation here.
+    rejectLogin(new Error("OAuth interaction cancelled"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("anthropic-oauth-signin")).not.toBeNull();
+      expect(screen.queryByTestId("anthropic-oauth-cancel")).toBeNull();
+    });
+    // A cancel is a benign return-to-idle, not an error.
+    const status = document.querySelector(".settings-status");
+    expect(status?.textContent ?? "").not.toMatch(/error|fail/i);
+  });
+
+  it("surfaces a real (non-cancel) sign-in failure as a status error", async () => {
+    const client = makeMockClient();
+    (client.loginProvider as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("network unreachable"));
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("anthropic-oauth-signin"));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toMatch(/network unreachable/);
+    });
+    expect(screen.getByTestId("anthropic-oauth-signin")).not.toBeNull();
+  });
+
+  it("shows Sign out for Anthropic when providersWithKeys includes 'anthropic', and calls logoutProvider on click", async () => {
+    const client = makeMockClient({ providersWithKeys: ["anthropic"] });
+    render(<SettingsView client={client} />);
+
+    const signOutBtn = await screen.findByTestId("anthropic-oauth-signout");
+    expect(screen.queryByTestId("anthropic-oauth-signin")).toBeNull();
+    fireEvent.click(signOutBtn);
+
+    await waitFor(() => {
+      expect(client.logoutProvider).toHaveBeenCalledWith("anthropic");
+    });
+  });
+
+  it("returns to signed-out state after a successful sign-out", async () => {
+    const client = makeMockClient({ providersWithKeys: ["anthropic"] });
+    render(<SettingsView client={client} />);
+
+    const signOutBtn = await screen.findByTestId("anthropic-oauth-signout");
+    fireEvent.click(signOutBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("anthropic-oauth-signin")).not.toBeNull();
+    });
   });
 });

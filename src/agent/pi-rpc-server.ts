@@ -1443,26 +1443,22 @@ export function createPiRpcServer(
         // tokens) is intentionally NOT forwarded to the wire — see
         // LoginProviderResult's doc comment.
         //
-        // Defensive secondary layer (primary cancel path is the main-thread
-        // cancelManualCodeCapture() — see src/lib/oauth-interaction-bridge.ts):
-        // a per-call AbortController threads AuthInteraction.signal through to
-        // the provider's login() (pi-coding-agent's adaptOAuth forwards it as
-        // OAuthLoginCallbacks.signal). Nothing calls controller.abort() yet —
-        // there is no reachable trigger for it independent of the main-thread
-        // cancel, which already fully resolves the hang — and
-        // src/oauth/anthropic-flow.ts's login() doesn't race its
-        // onManualCodeInput() wait against callbacks.signal, so today this
-        // wiring is inert.
-        // TODO: either drop this controller until there's a real caller for
-        // .abort(), or (a) give it a trigger (e.g. a timeout, or thread it
-        // through to a future cancel_login RPC) and (b) make anthropic-flow.ts's
-        // login() race onManualCodeInput() against callbacks.signal so an
-        // abort actually interrupts a pending manual-code wait.
-        const controller = new AbortController();
+        // Cancel path: the main-thread "Sign in with Claude" UI's Cancel
+        // control (src/ui/SettingsView.tsx, Task 6) calls
+        // cancelManualCodeCapture() (src/lib/oauth-interaction-bridge.ts),
+        // which resolves the pending manual_code oauth_interaction UI-request
+        // with `{ cancelled: true }`; createPiDroidAuthInteraction's prompt()
+        // turns that into a rejection that propagates through
+        // ModelRuntime.login() to reject this call. No interaction-level
+        // AbortSignal is threaded from here — an earlier per-call
+        // AbortController was dead code (nothing ever called .abort(); see
+        // git history) and was removed. createPiDroidAuthInteraction still
+        // accepts an optional `signal` for callers that need it (exercised by
+        // tests/agent/auth-interaction.test.ts).
         await options.modelRuntime.login(
           command.provider,
           "oauth",
-          createPiDroidAuthInteraction(requestUI, { signal: controller.signal }),
+          createPiDroidAuthInteraction(requestUI),
         );
         const loginResult: LoginProviderResult = { ok: true, provider: command.provider };
         return ackResult(loginResult);
