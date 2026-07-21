@@ -11,9 +11,12 @@
  * ctx/pi, so it was never vulnerable to that mechanism on its own. If this
  * test ever starts failing, something added a ctx/pi dependency to web_fetch
  * that would make it as fragile as e.g. todo.ts's pi.sendMessage usage.
+ *
+ * Filesystem: runs against a REAL OS temp directory — see the header of
+ * tests/worker-extension-session-replacement.test.ts for why a real dir (not
+ * an in-memory Map) is required for pi-coding-agent's real-disk cwd check.
  */
-import { describe, it, expect, vi } from "vitest";
-import path from "node:path";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   createAgentSessionRuntime,
   createAgentSessionFromServices,
@@ -24,34 +27,21 @@ import {
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
 
-const memFs = new Map<string, string>();
-const memDirs = new Set<string>(["/"]);
-function memMkdir(dir: string): void {
-  const parts = dir.replace(/^\/+/, "").split("/").filter(Boolean);
-  let cur = "";
-  for (const part of parts) { cur += "/" + part; memDirs.add(cur); }
-}
-vi.mock("../src/stubs/node-fs", () => ({
-  existsSync: vi.fn((p: string) => memFs.has(p) || memDirs.has(p)),
-  readFileSync: vi.fn((p: string) => {
-    const c = memFs.get(p);
-    if (c === undefined) throw new Error(`ENOENT: '${p}'`);
-    return c;
-  }),
-  writeFileSync: vi.fn((p: string, c: string) => { memMkdir(path.dirname(p)); memFs.set(p, c); }),
-  appendFileSync: vi.fn((p: string, c: string) => { memMkdir(path.dirname(p)); memFs.set(p, (memFs.get(p) ?? "") + c); }),
-  mkdirSync: vi.fn((p: string) => memMkdir(p)),
-  readdirSync: vi.fn(() => []),
-  statSync: vi.fn((p: string) => {
-    if (memDirs.has(p)) return { size: 0, isDirectory: () => true, isFile: () => false };
-    const c = memFs.get(p);
-    if (c === undefined) throw new Error(`ENOENT: '${p}'`);
-    return { size: c.length, isDirectory: () => false, isFile: () => true };
-  }),
-  unlinkSync: vi.fn(),
-  rmSync: vi.fn(),
-  realpathSync: vi.fn((p: string) => p),
-}));
+// vite.config.ts aliases node:fs/os/path to OPFS-backed browser stubs for the
+// whole graph; Node 24's process.getBuiltinModule bypasses that to touch real
+// disk. See tests/worker-extension-session-replacement.test.ts for the full
+// rationale (a fake in-memory cwd is environment-fragile against
+// pi-coding-agent's real-disk session-cwd check).
+const realFs = process.getBuiltinModule("node:fs");
+const realOs = process.getBuiltinModule("node:os");
+const realPath = process.getBuiltinModule("node:path");
+
+// The OPFS-backed node-fs stub is unusable in Node; delegate to real node:fs so
+// OPFSResourceLoader and pi-coding-agent operate on the real temp dir.
+vi.mock("../src/stubs/node-fs", () => {
+  const real = process.getBuiltinModule("node:fs");
+  return { ...real, default: real };
+});
 
 const { OPFSResourceLoader } = await import("../src/agent/opfs-resource-loader");
 const { webFetchFactory } = await import("../src/extensions-default/web-fetch");
@@ -59,11 +49,21 @@ const { createNetHostApi } = await import("../src/agent/js-engine/net-host-api")
 const { withApproval } = await import("../src/agent/pi-rpc-server");
 const { encodeBinaryEnvelope } = await import("../src/lib/binary-envelope");
 
-const cwd = "/project";
-const agentDir = "/project/.pi/agent";
-
 describe("real web_fetch tool across a real session replacement", () => {
-  memMkdir(agentDir);
+  let cwd: string;
+  let agentDir: string;
+  let sessionDir: string;
+
+  beforeEach(() => {
+    cwd = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "pidroid-webfetch-repro-"));
+    agentDir = realPath.join(cwd, ".pi", "agent");
+    sessionDir = realPath.join(agentDir, "sessions");
+    realFs.mkdirSync(sessionDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    realFs.rmSync(cwd, { recursive: true, force: true });
+  });
 
   // Exactly like worker.ts's wiring: fetchBuffered -> withApproval(rawOpen) -> invoke.
   // A real, successful net_fetch_open/net_fetch_read round trip, so any
@@ -87,15 +87,15 @@ describe("real web_fetch tool across a real session replacement", () => {
     ]);
     // Deliberately the OLD (pre-fix) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);
-    const authStorage = AuthStorage.create(path.join(agentDir, "auth.json"));
+    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, path.join(agentDir, "models.json"));
+    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
     const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const services = { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics: [] };
       const result = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, noTools: "builtin" });
       return { ...result, services, diagnostics: services.diagnostics };
     };
-    return createAgentSessionRuntime(factory, { cwd, agentDir, sessionManager: SessionManager.create(cwd) });
+    return createAgentSessionRuntime(factory, { cwd, agentDir, sessionManager: SessionManager.create(cwd, sessionDir) });
   }
 
   async function callWebFetch(session: unknown): Promise<string> {
@@ -114,5 +114,7 @@ describe("real web_fetch tool across a real session replacement", () => {
     expect(text).toContain("200 OK");
     expect(text).toContain("hello");
     expect(text).not.toMatch(/stale/i);
+
+    await runtime.dispose();
   });
 });

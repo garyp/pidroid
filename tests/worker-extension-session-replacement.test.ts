@@ -21,13 +21,17 @@
  * This test uses the REAL OPFSResourceLoader and the REAL (unmocked)
  * @earendil-works/pi-coding-agent session-replacement machinery — a fake/mock
  * ExtensionRunner would not exercise the actual staleness bug at all.
- * `node:fs`/`fs` are aliased project-wide to an OPFS-backed stub (see
- * vite.config.ts), which pi-coding-agent's own AuthStorage/SettingsManager/
- * SessionManager also go through — so this in-memory Map stands in for disk
- * for everything in this test, not just OPFSResourceLoader.
+ *
+ * Filesystem: everything runs against a REAL OS temp directory. The OPFS-backed
+ * `../src/stubs/node-fs` stub (unusable in Node) is mocked to delegate to real
+ * `node:fs`, and pi-coding-agent's own session machinery does a real-disk
+ * `existsSync(cwd)` check (session-cwd.ts's assertSessionCwdExists) — an
+ * in-memory Map for the cwd is environment-fragile (it only works if Vite
+ * happens to route pi-coding-agent's `node:fs` import through the aliased stub;
+ * when the dep is externalized instead, that check hits real disk and a fake
+ * cwd throws MissingSessionCwdError). A real temp dir works down both paths.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentSessionRuntime,
   createAgentSessionFromServices,
@@ -39,60 +43,27 @@ import {
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
 
-// ---------------------------------------------------------------------------
-// In-memory filesystem — stands in for node:fs/OPFS for this whole test
-// (pi-coding-agent's AuthStorage/SettingsManager/SessionManager and
-// OPFSResourceLoader all go through the aliased ../src/stubs/node-fs module).
-// ---------------------------------------------------------------------------
-const memFs = new Map<string, string>();
-const memDirs = new Set<string>(["/"]);
+// vite.config.ts aliases `node:fs`/`fs`/`node:os`/`node:path`/`node:module`
+// to OPFS-backed browser stubs for the whole app+test graph — so a plain
+// `import fs from "node:fs"` here would be the stub, not real disk, and even
+// `import("node:fs")` inside the mock factory routes to the stub. Node 24's
+// `process.getBuiltinModule` returns the genuine builtin, bypassing the Vite
+// resolver entirely — the only reliable way to touch real disk in this suite.
+const realFs = process.getBuiltinModule("node:fs");
+const realOs = process.getBuiltinModule("node:os");
+const realPath = process.getBuiltinModule("node:path");
 
-function memMkdir(dir: string): void {
-  const parts = dir.replace(/^\/+/, "").split("/").filter(Boolean);
-  let cur = "";
-  for (const part of parts) {
-    cur += "/" + part;
-    memDirs.add(cur);
-  }
-}
-
-vi.mock("../src/stubs/node-fs", () => ({
-  existsSync: vi.fn((p: string) => memFs.has(p) || memDirs.has(p)),
-  readFileSync: vi.fn((p: string) => {
-    const content = memFs.get(p);
-    if (content === undefined) throw new Error(`ENOENT: no such file or directory, open '${p}'`);
-    return content;
-  }),
-  writeFileSync: vi.fn((p: string, content: string) => {
-    memMkdir(path.dirname(p));
-    memFs.set(p, content);
-  }),
-  appendFileSync: vi.fn((p: string, content: string) => {
-    memMkdir(path.dirname(p));
-    memFs.set(p, (memFs.get(p) ?? "") + content);
-  }),
-  mkdirSync: vi.fn((p: string) => memMkdir(p)),
-  readdirSync: vi.fn((p: string) => {
-    if (!memDirs.has(p) && !memFs.has(p)) throw new Error(`ENOENT: no such file or directory, scandir '${p}'`);
-    const prefix = p.endsWith("/") ? p : `${p}/`;
-    const children = new Set<string>();
-    for (const key of [...memFs.keys(), ...memDirs]) {
-      if (key.startsWith(prefix) && key !== p) {
-        children.add(key.slice(prefix.length).split("/")[0]!);
-      }
-    }
-    return Array.from(children);
-  }),
-  statSync: vi.fn((p: string) => {
-    if (memDirs.has(p)) return { size: 0, isDirectory: () => true, isFile: () => false };
-    const content = memFs.get(p);
-    if (content === undefined) throw new Error(`ENOENT: no such file or directory, stat '${p}'`);
-    return { size: content.length, isDirectory: () => false, isFile: () => true };
-  }),
-  unlinkSync: vi.fn((p: string) => { memFs.delete(p); }),
-  rmSync: vi.fn((p: string) => { memFs.delete(p); }),
-  realpathSync: vi.fn((p: string) => p),
-}));
+// The OPFS-backed node-fs stub is unusable in Node (no OPFS). Delegate every
+// call to real node:fs so OPFSResourceLoader (existsSync/readFileSync/
+// readdirSync) operates on the real temp dir. Whether pi-coding-agent's own
+// `node:fs` import routes here (Vite alias) or to real node:fs directly, both
+// end up on real disk — so this test is not sensitive to how the dep resolves.
+vi.mock("../src/stubs/node-fs", () => {
+  const real = process.getBuiltinModule("node:fs");
+  // Both named and default exports: the stub ships a `default` object (some
+  // consumers do `import fs from "node:fs"`), so the mock must too.
+  return { ...real, default: real };
+});
 
 const { OPFSResourceLoader } = await import("../src/agent/opfs-resource-loader");
 
@@ -132,23 +103,33 @@ async function callTool(session: unknown, name: string) {
   return tool.execute("call-1", { url: "https://example.com" }, undefined, () => {});
 }
 
-const cwd = "/project";
-const agentDir = "/project/.pi/agent";
-
 describe("worker extension registration survives session replacement", () => {
+  let cwd: string;
+  let agentDir: string;
+  let sessionDir: string;
+
   beforeEach(() => {
-    memFs.clear();
-    memDirs.clear();
-    memDirs.add("/");
-    memMkdir(agentDir);
+    cwd = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "pidroid-ext-repro-"));
+    agentDir = realPath.join(cwd, ".pi", "agent");
+    sessionDir = realPath.join(agentDir, "sessions");
+    realFs.mkdirSync(sessionDir, { recursive: true });
   });
 
-  /** Builds real pi-coding-agent services + an AgentSessionRuntime, given a factory. */
+  afterEach(() => {
+    realFs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  /**
+   * Builds real pi-coding-agent services + an AgentSessionRuntime, given a
+   * factory. An explicit sessionDir keeps session JSONL inside the temp dir
+   * (newSession/switch/fork all inherit it via getSessionDir()) rather than
+   * littering the real ~/.pi/agent.
+   */
   async function boot(factory: CreateAgentSessionRuntimeFactory) {
     return createAgentSessionRuntime(factory, {
       cwd,
       agentDir,
-      sessionManager: SessionManager.create(cwd),
+      sessionManager: SessionManager.create(cwd, sessionDir),
     });
   }
 
@@ -160,9 +141,9 @@ describe("worker extension registration survives session replacement", () => {
     // The OLD (buggy) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);
 
-    const authStorage = AuthStorage.create(path.join(agentDir, "auth.json"));
+    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, path.join(agentDir, "models.json"));
+    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
 
     const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       const services = { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics: [] };
@@ -198,9 +179,9 @@ describe("worker extension registration survives session replacement", () => {
       { name: "todo-like", factory: todoLikeFactory as never },
     ]);
 
-    const authStorage = AuthStorage.create(path.join(agentDir, "auth.json"));
+    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, path.join(agentDir, "models.json"));
+    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
 
     // The FIXED pattern (matching worker.ts): load fresh inside the factory,
     // so every session (initial and every later replacement) gets its own
