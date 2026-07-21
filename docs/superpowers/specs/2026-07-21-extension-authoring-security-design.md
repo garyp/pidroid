@@ -4,7 +4,6 @@
 
 **Date:** 2026-07-21
 **Status:** Draft
-**Supersedes:** [`docs/superpowers/plans/2026-06-09-agent-extension-install-plan.md`](../plans/2026-06-09-agent-extension-install-plan.md) (the `install_extension`-tool approach — see § 11).
 
 ---
 
@@ -30,7 +29,7 @@ Everything below follows from taking that boundary seriously and making each thi
 2. **There is no `/reload`.** It is documented as deferred in [`docs/architecture/slash-commands.md`](../../architecture/slash-commands.md).
 3. **Format + approval gaps.** PiDroid loads a pre-built CJS bundle through a `new Function` shim (no jiti); and PiDroid's security is enforced in Rust on the `fs_bridge` path, which an OPFS write bypasses entirely.
 
-The superseded plan's `install_extension` tool was a workaround that bundled write + reload + approval into one RPC that **tunnels around** the layer-2 policy exclusion (below). This document removes the need for that tunnel by making the upstream flow work.
+One tempting way to bridge this is a dedicated `install_extension` tool that bundles write + reload + approval into a single RPC — but such a tool only works by **tunneling around** the layer-2 policy exclusion (below). This design deliberately rejects that tunnel and instead makes the upstream write + reload flow work directly.
 
 ---
 
@@ -75,7 +74,7 @@ The worker realm already runs pi-coding-agent, all extensions, and holds live se
 So we stop trying to draw the boundary *inside* the worker and draw it *around* the worker:
 
 - **Filesystem:** `fs_bridge` (Rust) confines all Rust-served I/O to `app_data_dir/workspace`; credentials (`.stronghold/`, `.vault-salt`) live outside that sandbox and are unreachable from any JS layer.
-- **Egress:** the worker's only network path is `globalThis.fetch = llmFetch`, proxied through Rust to LLM providers. The QuickJS tool has **no** network today. Planned per-origin `network_fetch` approval (reusing `ApprovalStore`) is the durable egress control.
+- **Egress:** every network path out of the worker is Rust-proxied and gated. Two exist: (1) `globalThis.fetch = llmFetch` → the Rust LLM proxy → provider hosts; (2) the QuickJS `javascript` tool's WHATWG `fetch` (`src/agent/js-engine/net-host-api.ts` + `guest/fetch.ts`) → `src-tauri/src/net_fetch.rs`. The latter is gated **per origin** by the implemented `network_fetch` approval scope (reusing `ApprovalStore`), checked at the initial origin **and at every redirect hop** (`fetch_with_approval`); only `http`/`https` are allowed, and cross-origin redirects strip `Authorization`/`Cookie`. This is the durable egress control — the worst-case exfiltration destination is a provider host the user already trusts, or an origin the user has explicitly approved.
 - **Credentials:** Stronghold, Rust-managed, never in OPFS.
 - **Approval state:** must be Rust-owned (§ 8) so the worker cannot forge it.
 
@@ -115,7 +114,7 @@ A distinct `js:opfs-extensions` **driver kind** would gain nothing — it would 
 - Register the category prefixes above as **separate mounts**, each backed by an `OpfsDriver` instance (same class, different prefix).
 - **Key layer policy on the mount entry**, carrying per-mount `read` / `write` / `requiresApproval` attributes, rather than on a kind string. (The mount design listed "per-mount capability overrides" as a v1 non-goal; we are lifting that restriction deliberately.)
 
-The `kind` string then returns to meaning "which driver implementation," which is what it should mean. Write-with-approval on a mount is enforced in the **worker's layer-2 dispatch** (or a driver wrapper) — **not** in Rust, because under the disjoint-authority design Rust never sees JS-mount traffic. The gate pops the same approval UI the superseded `install_extension` tool would have; only the mechanism differs.
+The `kind` string then returns to meaning "which driver implementation," which is what it should mean. Write-with-approval on a mount is enforced in the **worker's layer-2 dispatch** (or a driver wrapper) — **not** in Rust, because under the disjoint-authority design Rust never sees JS-mount traffic. The gate pops an approval sheet on the write itself, so no separate install tool is needed to carry the approval.
 
 ---
 
@@ -184,6 +183,8 @@ The v2 target that turns *declared* capabilities into *enforced* ones is **exten
 
 > A plain separate `Worker` is **same-origin** — it can call `navigator.storage.getDirectory()` and read session JSONLs directly. It does **not** contain the primary OPFS-exfiltration threat without extra measures. QuickJS **does**: the guest has no ambient OPFS, network, or DOM, so a capability exists only if injected as a host function.
 
+The js-tool's own `fetch` is a working demonstration of the target shape: the guest has no ambient network, so `fetch` exists only because the host injects it (`net-host-api.ts`), and even then every request is gated per origin in Rust (`net_fetch.rs`, § 4.1). That is exactly "a declared capability, enforced by construction and mediated by the host" — the model v2 generalizes from one host function to the whole `ExtensionAPI`.
+
 So QuickJS is the principled endpoint for enforced capabilities; it is simply expensive (the marshaling layer of § 10.2) and thus scoped as v2, not v1. SES/`Compartment` in the shared realm is a possible intermediate, gated on a compatibility spike against the worker's many shims.
 
 ---
@@ -193,9 +194,9 @@ So QuickJS is the principled endpoint for enforced capabilities; it is simply ex
 1. **Author.** The agent writes/reads/edits bundles with its **normal file tools**, now permitted on the `resources/extensions` mount (§ 5–6), each write approval-gated in the worker's layer-2 dispatch. Iteration on existing extensions works too — not just one-shot install.
 2. **Declare.** The bundle (or sidecar) carries a capability manifest (§ 7).
 3. **Approve.** On write to an extension path, the approval sheet shows extension name + **requested capabilities** + provenance (§ 9), and records a hash+capability-pinned grant in the Rust ledger (§ 8).
-4. **Activate.** `/reload` (to be implemented; the superseded plan's `reloadExtensions()` + session re-bind analysis carries over) re-reads the resources dir and re-binds the running session's extension runner. The loader verifies each bundle's hash against the ledger and refuses unpinned/modified bundles.
+4. **Activate.** `/reload` (to be implemented) re-reads the resources dir and re-binds the running session's extension runner (refreshing `OPFSResourceLoader`'s extension list, then re-binding the running `AgentSession`). The loader verifies each bundle's hash against the ledger and refuses unpinned/modified bundles.
 
-**Dropped:** the `install_extension` RPC/tool, the empty-`token` `approval_grant` hack, and the new wire types from the superseded plan. Its `/reload` re-bind and OPFS-prime findings are retained.
+**Deliberately not built:** a dedicated `install_extension` tool or RPC command. Installation is the agent's ordinary `write` plus `/reload`; the approval lives on the write (§ 6) and the activation lives in `/reload`, so no bespoke install surface — and no tunnel around the layer-2 policy — is introduced.
 
 ---
 
@@ -204,8 +205,8 @@ So QuickJS is the principled endpoint for enforced capabilities; it is simply ex
 - **Inside the domain, cross-session isolation collapses** for an extension granted `sessions:all`: it can read every session for this app. Accepted; gated behind an explicit capability + approval.
 - **Session content can flow to any allowlisted provider** the agent is using, even one the user did not intend for that data. Accepted; bounded by the egress allowlist.
 - **Confused deputy:** trusted extension code processing hostile session/web content can be manipulated at runtime (§ 9). Accepted; egress is the backstop.
-- **Malicious bundle escaping the wrapper** in v1 (§ 7.2). Accepted for v1 because the Rust boundary caps the blast radius (no device fs, no credentials, egress only to trusted providers); v2 isolation (§ 10.3) closes it.
-- **Prerequisite to verify, not assume:** worker `WebSocket` / `XMLHttpRequest` must be CSP-blocked so `llmFetch` is genuinely the only egress. Audit before relying on § 4.1.
+- **Malicious bundle escaping the wrapper** in v1 (§ 7.2). Accepted for v1 because the Rust boundary caps the blast radius (no device fs, no credentials, egress only to the LLM proxy and user-approved origins); v2 isolation (§ 10.3) closes it.
+- **Prerequisite to verify, not assume:** ambient worker `WebSocket` / `XMLHttpRequest` (and any other non-proxied network global) must be CSP-blocked so the **only** egress paths are the two Rust-proxied, gated ones in § 4.1. Audit before relying on that boundary.
 
 ---
 
@@ -240,10 +241,10 @@ So QuickJS is the principled endpoint for enforced capabilities; it is simply ex
 
 ## 15. Open questions
 
-1. **Manifest format & vocabulary.** Sidecar file vs leading structured comment; the exact capability enum and how coarse/fine it should be (e.g. is `network` a single capability or per-origin, dovetailing with the planned `network_fetch` scope?).
+1. **Manifest format & vocabulary.** Sidecar file vs leading structured comment; the exact capability enum and how coarse/fine it should be (e.g. is `network` a single capability, or should an extension's network capability compose with the existing per-origin `network_fetch` approval scope so each origin is still approved individually?).
 2. **Write-approval enforcement point.** Layer-2 dispatch vs an `OpfsDriver` wrapper — which is the cleaner home for "write requires approval on this mount," given the gate lives worker-side.
 3. **Hash pinning mechanics.** Hash algorithm, when it is computed (at approval vs at write), and how `/reload` surfaces a hash-mismatch refusal to the user vs silently skipping.
-4. **`/reload` mid-session safety.** Confirm re-bind is safe while idle; guard against reload during an active turn (carried over from the superseded plan's open questions).
+4. **`/reload` mid-session safety.** Confirm re-bind is safe while idle; guard against reload during an active turn.
 5. **Capability-to-`ctx` mapping.** Precisely which `ExtensionAPI`/`ctx` members each capability toggles, and sensible defaults for the empty manifest.
 
 ---
@@ -257,4 +258,4 @@ Per the three-layer policy in [`docs/dev/test-infrastructure.md`](../../dev/test
 - **Android emulator (mandatory for worker-side changes):** real OPFS write + `/reload` re-bind + `new Function` load under CSP; hash-mismatch refusal; approval round-trip over real Tauri IPC; global-shadowing behavior in the real WebView.
 - **Journey:** install an extension, navigate away and back, confirm the new command is live (session-survival of the re-bound runner).
 
-Note the superseded plan's Android testing referenced `test:android:bash`, which no longer exists (bash retired); retarget to the current Android suite.
+Android tests must target the current emulator suite (the former bash-based Android target was retired along with the bash tool).
