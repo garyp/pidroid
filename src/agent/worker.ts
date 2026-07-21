@@ -588,7 +588,15 @@ async function init(): Promise<void> {
   // tests detect worker boot by searching for this exact string in logcat. Suppressing
   // it in test builds (which use PIDROID_TEST_SEAM=1) caused all Android boot waits to
   // time out. The Playwright E2E fixture filters console output independently.
-  console.log("[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions)");
+  // Appending build provenance here (not changing the prefix — Android tests
+  // match this string with .includes(), never full equality) answers "is this
+  // worker actually running the build I think it is" directly from logcat,
+  // without needing to open the Diagnostics screen or guess from symptoms.
+  console.log(
+    `[pidroid] agent worker started (Phase 4a — AgentSessionRuntime + OPFS sessions) ` +
+    `[build ${__PIDROID_BUILD_COMMIT_SHORT__}, ${__PIDROID_BUILD_TIME__}` +
+    `${__PIDROID_BUILD_DIRTY__ === "1" ? ", dirty" : ""}]`,
+  );
 }
 
 init().catch((err) => {

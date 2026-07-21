@@ -3,10 +3,35 @@ import react from "@vitejs/plugin-react";
 import { build as esbuildBuild } from "esbuild";
 import { resolve } from "path";
 import { copyFileSync, mkdirSync, readdirSync, statSync } from "fs";
+import { execFileSync } from "child_process";
 
 const host = process.env.TAURI_DEV_HOST;
 
 const stub = (name: string) => resolve(__dirname, `src/stubs/${name}.ts`);
+
+// Embeds the exact commit this build came from into the bundle (surfaced on
+// DiagnosticsView) so "which build is actually running" can be answered from
+// inside the app instead of by process of elimination — see
+// docs/superpowers/decisions/2026-07-21-build-provenance.md. execFileSync
+// (not execSync) avoids shell interpretation entirely — no untrusted input
+// here, but this keeps the pattern consistent with the rest of the file's
+// avoidance of shell string-building. Falls back to "unknown" outside a git
+// checkout (e.g. a source tarball) so the build never fails over this.
+function getGitBuildInfo(): { commit: string; commitShort: string; dirty: boolean } {
+  const git = (args: string[]): string =>
+    execFileSync("git", args, { cwd: __dirname, encoding: "utf-8" }).trim();
+  try {
+    return {
+      commit: git(["rev-parse", "HEAD"]),
+      commitShort: git(["rev-parse", "--short", "HEAD"]),
+      dirty: git(["status", "--porcelain"]).length > 0,
+    };
+  } catch {
+    return { commit: "unknown", commitShort: "unknown", dirty: false };
+  }
+}
+const gitBuildInfo = getGitBuildInfo();
+const buildTime = new Date().toISOString();
 
 // PIDROID_MOCK_LLM=1 — controls only the Vite alias swap of ./llm-fetch to
 // the mock. Set when running the E2E or Android test suites.
@@ -338,6 +363,10 @@ export default defineConfig({
   define: {
     "import.meta.env.PIDROID_TEST_SEAM": JSON.stringify(PIDROID_TEST_SEAM ? "1" : ""),
     "__PIDROID_MOCK_LEAK_KEY__": JSON.stringify(PIDROID_MOCK_LEAK_KEY ? "1" : ""),
+    "__PIDROID_BUILD_COMMIT__": JSON.stringify(gitBuildInfo.commit),
+    "__PIDROID_BUILD_COMMIT_SHORT__": JSON.stringify(gitBuildInfo.commitShort),
+    "__PIDROID_BUILD_DIRTY__": JSON.stringify(gitBuildInfo.dirty ? "1" : ""),
+    "__PIDROID_BUILD_TIME__": JSON.stringify(buildTime),
   },
   resolve: {
     alias: [

@@ -82,6 +82,36 @@ async function probeOpfsInWorker(): Promise<{ status: "pass" | "fail"; detail: s
   }
 }
 
+/**
+ * Build provenance — commit SHA + build time embedded by vite.config.ts's
+ * `define` block. Synchronous (no probing needed) so it's split out from
+ * runDiagnostics() and rendered as its own section, always first — this is
+ * the answer to "which build is actually running" without guessing from
+ * symptoms. See docs/superpowers/decisions/2026-07-21-build-provenance.md.
+ */
+export function getBuildInfo(): ProbeResult[] {
+  const results: ProbeResult[] = [
+    {
+      name: "Commit",
+      status: __PIDROID_BUILD_COMMIT_SHORT__ === "unknown" ? "fail" : "info",
+      detail: __PIDROID_BUILD_COMMIT_SHORT__ === "unknown" ? "unknown (no git checkout at build time)" : __PIDROID_BUILD_COMMIT__,
+    },
+    {
+      name: "Built at",
+      status: "info",
+      detail: __PIDROID_BUILD_TIME__,
+    },
+  ];
+  if (__PIDROID_BUILD_DIRTY__ === "1") {
+    results.push({
+      name: "Working tree",
+      status: "fail",
+      detail: "dirty — uncommitted changes were present when this build ran",
+    });
+  }
+  return results;
+}
+
 export async function runDiagnostics(): Promise<ProbeResult[]> {
   const results: ProbeResult[] = [];
 
@@ -255,8 +285,22 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
   if (error) return <div className="diag-error">Diagnostics error: {error}</div>;
   if (!results) return <div className="diag-loading">Running probes…</div>;
 
+  const buildInfo = getBuildInfo();
+
   return (
     <div className="diagnostics">
+      <section className="diag-section">
+        <h2>Build</h2>
+        <div className="diag-list">
+          {buildInfo.map((r, i) => (
+            <div key={i} className={`diag-row diag-${r.status}`}>
+              <div className="diag-name">{r.name}</div>
+              <div className="diag-status">{r.status.toUpperCase()}</div>
+              <div className="diag-detail">{r.detail}</div>
+            </div>
+          ))}
+        </div>
+      </section>
       {extensionErrors.length > 0 && (
         <section className="diag-section diag-section-errors">
           <h2>Resource Loading</h2>
