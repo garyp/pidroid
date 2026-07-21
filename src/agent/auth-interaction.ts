@@ -67,10 +67,10 @@ export function createPiDroidAuthInteraction(
     },
 
     async prompt(prompt: AuthPrompt): Promise<string> {
-      const { signal, ...wireParams } = prompt;
+      const { signal, type, ...rest } = prompt;
       const request = requestUI<OAuthInteractionResult>(OAUTH_UI_METHOD, {
-        kind: prompt.type,
-        ...wireParams,
+        kind: type,
+        ...rest,
       });
       const result = signal ? await raceAbort(request, signal) : await request;
       if (result.cancelled) {
@@ -88,6 +88,11 @@ export function createPiDroidAuthInteraction(
 /** Rejects `promise` early if `signal` aborts before it settles. */
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    // The caller never gets a reference to `promise` in this branch, so if it
+    // later rejects (e.g. the underlying requestUI call fails), nothing else
+    // will ever attach a handler — attach a no-op one now so it doesn't
+    // surface as an unhandled rejection in the worker.
+    promise.catch(() => {});
     return Promise.reject(new Error("OAuth interaction aborted"));
   }
   return new Promise<T>((resolve, reject) => {

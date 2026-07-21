@@ -59,6 +59,9 @@ describe("createPiDroidAuthInteraction", () => {
     await ai.prompt({ type: "manual_code", message: "waiting", signal: controller.signal });
     const params = requestUI.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(params).not.toHaveProperty("signal");
+    // `type` must not survive alongside `kind` — the wire payload uses `kind` as the
+    // sole discriminator (Task 5 reads `kind`); duplicating `type` is dead weight.
+    expect(params).not.toHaveProperty("type");
     expect(params).toMatchObject({ kind: "manual_code", message: "waiting" });
   });
 
@@ -88,6 +91,36 @@ describe("createPiDroidAuthInteraction", () => {
     // Let the rejected promise's microtask settle; if notify() didn't swallow it,
     // vitest/node would report an unhandled rejection for this test file.
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("prompt does not leave the underlying requestUI promise unhandled when the signal is already aborted and it later rejects", async () => {
+    // requestUI's promise rejects asynchronously (not never-settling) — reproduces the
+    // orphaned-promise unhandled-rejection bug in raceAbort's already-aborted branch.
+    const requestUI = vi.fn().mockReturnValue(
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error("main thread unavailable")), 0);
+      }),
+    );
+    const ai = createPiDroidAuthInteraction(requestUI);
+    const controller = new AbortController();
+    controller.abort();
+
+    let unhandled: unknown;
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled = reason;
+    };
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      await expect(
+        ai.prompt({ type: "manual_code", message: "x", signal: controller.signal }),
+      ).rejects.toThrow("OAuth interaction aborted");
+      // Let the underlying requestUI promise's setTimeout+rejection settle and
+      // propagate to the process-level unhandledRejection handler, if any.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+    }
+    expect(unhandled).toBeUndefined();
   });
 
   it("passes an overall AbortSignal through as AuthInteraction.signal when supplied via opts", () => {
