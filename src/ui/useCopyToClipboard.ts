@@ -28,11 +28,15 @@ async function writeClipboard(text: string): Promise<boolean> {
     ta.style.position = "fixed";
     ta.style.top = "-9999px";
     ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
+    try {
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      return ok;
+    } finally {
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+    }
   } catch {
     return false;
   }
