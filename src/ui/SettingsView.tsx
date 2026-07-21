@@ -402,10 +402,18 @@ export function SettingsView({ client }: Props) {
       <section>
         <h3>Claude Sign-In (Anthropic)</h3>
         {anthropicSignedIn ? (
-          <div className="settings-row oauth-signed-in">
-            <span className="oauth-identity">Signed in with Claude</span>
+          // Deliberately DISTINCT class names from the Google section above
+          // (not "oauth-identity"/"oauth-signed-in"/"oauth-signout-btn") —
+          // those are reused-by-className-only selectors in tests/e2e/oauth.spec.ts,
+          // and both sections can legitimately be "signed in" simultaneously
+          // (independent providers), which turned generic class selectors
+          // into Playwright strict-mode violations (two elements matched).
+          // See tests/e2e/anthropic-oauth.spec.ts's mock doc comment for the
+          // full root-cause writeup.
+          <div className="settings-row anthropic-oauth-signed-in">
+            <span className="anthropic-oauth-identity">Signed in with Claude</span>
             <button
-              className="oauth-signout-btn"
+              className="anthropic-oauth-signout-btn"
               data-testid="anthropic-oauth-signout"
               onClick={() => void handleAnthropicSignOut()}
               disabled={anthropicOAuthBusy}
@@ -428,7 +436,7 @@ export function SettingsView({ client }: Props) {
         ) : (
           <div className="settings-row">
             <button
-              className="oauth-signin-btn"
+              className="anthropic-oauth-signin-btn"
               data-testid="anthropic-oauth-signin"
               onClick={() => void handleAnthropicSignIn()}
             >
