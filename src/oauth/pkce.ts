@@ -60,6 +60,21 @@ export function generateStateToken(): string {
 }
 
 /**
+ * Generate a PKCE verifier/challenge pair in one call.
+ *
+ * Thin combinator over `generateCodeVerifier`/`computeCodeChallenge` above,
+ * matching the `pkce(): Promise<{verifier, challenge}>` shape that
+ * `ExtensionOAuthConfig`'s injected deps expect — see
+ * `CreateAnthropicOAuthConfigDeps` in `src/oauth/anthropic-flow.ts`, wired
+ * to this function at worker init (`src/agent/worker.ts`).
+ */
+export async function generatePkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const verifier = generateCodeVerifier();
+  const challenge = await computeCodeChallenge(verifier);
+  return { verifier, challenge };
+}
+
+/**
  * Encode raw bytes as a BASE64URL string (no padding, URL-safe alphabet).
  * RFC 4648 §5.
  */

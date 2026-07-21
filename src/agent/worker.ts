@@ -15,13 +15,18 @@ import "./worker-tauri-proxy";
 // Routes through Rust llm_request: validates URL against active provider,
 // streams chunks back via Tauri Channel. CSP is now connect-src 'self'
 // (same-origin allowed; external origins still blocked by policy).
-import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
+import { llmFetch } from "./llm-fetch";
 (globalThis as any).fetch = llmFetch;
-// Initialize the OAuth token injector with the default provider so that
-// ensureFreshToken() can look up the correct Stronghold key from worker boot.
-// App.tsx's llm_set_active_provider call runs on the main thread; this mirrors
-// it on the worker side for OAuth token injection only.
-setLlmActiveProvider("anthropic");
+// No default `setLlmActiveProvider()` call here: that function only drives
+// the legacy Google-OAuth bearer-injection shim in llm-fetch.ts (see its doc
+// comment), and the default model is Anthropic, which the shim deliberately
+// never injects a bearer for. `setLlmActiveProvider` is invoked later, from
+// the `set_model` / `set_active_provider` Pi RPC handlers in
+// pi-rpc-server.ts, if/when the user switches to (or signs into) a
+// shim-backed provider. The Rust URL-gate (`llm_set_active_provider` Tauri
+// command, gating which URL `llm_request` may hit) is a completely separate
+// mechanism invoked from App.tsx on the main thread and is unaffected by
+// this.
 
 // API shape note (from Phase 4a Step 0 spike):
 //
@@ -54,6 +59,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
+import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
@@ -88,6 +94,8 @@ import { createFsHostApi } from "./js-engine/host-api";
 import { createNetHostApi } from "./js-engine/net-host-api";
 import { spawnJsEngineWorker, terminateJsEngineWorker } from "./worker-tauri-proxy";
 import { createStrongholdCredentialStore } from "./stronghold-auth-storage";
+import { exchangeAnthropicCode, refreshAnthropicToken } from "../oauth/token-http";
+import { generatePkcePair } from "../oauth/pkce";
 import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "../stubs/node-fs";
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
@@ -395,6 +403,27 @@ async function init(): Promise<void> {
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
     { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
+    // Registers PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
+    // subscription sign-in) via pi-coding-agent's DOCUMENTED
+    // `pi.registerProvider()` extension-factory path (see
+    // node_modules/@earendil-works/pi-coding-agent/docs/custom-provider.md
+    // "Registering Providers" / "OAuth Support"), rather than a direct
+    // `ModelRuntime.registerProvider(...)` call from worker init code. Runs
+    // during `loadExtensionsAsync` below, which completes well before any
+    // login/getAuth call (those are user-triggered post-boot RPC handlers).
+    // `models`/`api`/`streamSimple`/`baseUrl`/`apiKey` are deliberately
+    // omitted so the built-in Anthropic catalog + Messages-API impl (with
+    // its `sk-ant-oat` Bearer sniff) are inherited via
+    // `composeModelProvider`'s `base` — see the doc's "Override Existing
+    // Provider" section.
+    {
+      name: "anthropic-oauth",
+      factory: anthropicOAuthProviderFactory({
+        exchange: exchangeAnthropicCode,
+        refresh: refreshAnthropicToken,
+        pkce: generatePkcePair,
+      }) as never,
+    },
     { name: "sample-checklist", factory: sampleChecklistFactory as never },
     { name: "sample-progress", factory: sampleProgressFactory as never },
     { name: "sample-form", factory: sampleFormFactory as never },

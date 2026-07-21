@@ -7,6 +7,7 @@ import type {
   GateToolCallParams,
   InputParams,
   NotifyParams,
+  OAuthInteractionParams,
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
@@ -30,6 +31,7 @@ import {
   handleGateToolCall,
   handleInput,
   handleNotify,
+  handleOAuthInteraction,
   handleOpenUrl,
   handlePlatformApproval,
   handleSelect,
@@ -196,6 +198,21 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
         dispatchedRef.current.add(head);
         Promise.resolve().then(async () => {
           pop(await handleOpenUrl(params));
+        });
+      }
+      return <ToastStack toasts={toasts} onDismiss={dismissToast} />;
+    }
+    case "oauth_interaction": {
+      const params = head.params as OAuthInteractionParams;
+      // Non-interactive: `auth_url` opens the browser via Rust; `manual_code`
+      // arms the existing deep-link capture (see extension-ui-handlers.ts).
+      // Neither renders a dialog here — "Sign in with Claude" (Task 6) owns
+      // the visible sign-in UI. Guard with dispatchedRef so strict-mode
+      // double-render doesn't dispatch twice.
+      if (!dispatchedRef.current.has(head)) {
+        dispatchedRef.current.add(head);
+        Promise.resolve().then(async () => {
+          pop(await handleOAuthInteraction(params));
         });
       }
       return <ToastStack toasts={toasts} onDismiss={dismissToast} />;

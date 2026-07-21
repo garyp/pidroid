@@ -154,8 +154,15 @@ describe("phase-6 deep-link smoke", () => {
       },
       { timeoutMs: 10_000, pollMs: 500, label: "deep link logcat entry" },
     );
+    // deep-link.ts redacts the query string before logging
+    // (redactDeepLinkForLog — deep-links can carry OAuth secrets), so the raw
+    // "hello=world" must NOT reach logcat. Delivery + correct parsing is
+    // already proven above via `received` (window.__deepLinkReceived), which
+    // captures the raw CustomEvent detail directly and bypasses logging
+    // entirely.
     expect(log).toContain("pidroid://test");
-    expect(log).toContain("hello=world");
+    expect(log).toContain("[redacted]");
+    expect(log).not.toContain("hello=world");
   }, 30_000);
 
   it("deep link on cold start is received via Kotlin bridge replay", async () => {
@@ -200,8 +207,18 @@ describe("phase-6 deep-link smoke", () => {
       { timeoutMs: 30_000, pollMs: 500, label: "cold-start deep link logcat entry" },
     );
 
+    // The OAuth `code`/`state` are redacted before logging (deep-link.ts's
+    // redactDeepLinkForLog), so the raw "code=test" must NOT reach logcat —
+    // that is the security property this test now guards. Delivery is
+    // proven via the "[pidroid] deep-link received:" marker (waited for
+    // above) plus the redacted scheme/host/path and the "[redacted]" suffix
+    // confirming a query string was present and stripped. Full OAuth code
+    // handling correctness (CSRF validation, token storage) is covered
+    // separately in tests/android/oauth.spec.ts.
     expect(log).toContain("pidroid://oauth-callback");
-    expect(log).toContain("code=test");
+    expect(log).toContain("[redacted]");
+    expect(log).not.toContain("code=test");
+    expect(log).not.toContain("state=abc");
 
     cdpPort = newPort;
   }, 60_000);

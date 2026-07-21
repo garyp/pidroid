@@ -101,6 +101,16 @@ test.describe("Google OAuth flow", () => {
     // Open settings.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.locator("h3", { hasText: "Google Sign-In" })).toBeVisible();
+    // Scope identity/sign-out assertions to the Google section specifically:
+    // the sibling "Claude Sign-In (Anthropic)" section (Task 6) reuses the
+    // same "Sign out" button text, and its "signed in" row can render
+    // simultaneously (the E2E harness's shared mock pre-seeds an Anthropic
+    // API-key credential for other suites' chat journeys, and
+    // ModelRuntime.hasConfiguredAuth is credential-type-agnostic — see
+    // tests/e2e/anthropic-oauth.spec.ts's mock doc comment). Unscoped
+    // selectors here would hit Playwright strict-mode violations (two
+    // elements matched) whenever that sibling section is also "signed in".
+    const googleSection = page.locator("section", { has: page.locator("h3", { hasText: "Google Sign-In" }) });
 
     // The sign-in button should be visible when not signed in.
     const signInBtn = page.getByRole("button", { name: "Sign in with Google" });
@@ -148,9 +158,9 @@ test.describe("Google OAuth flow", () => {
     );
 
     // Wait for the Settings UI to show the signed-in identity.
-    await expect(page.locator(".oauth-identity")).toContainText(FAKE_EMAIL, { timeout: 10_000 });
-    await expect(page.locator(".oauth-signed-in")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await expect(googleSection.locator(".oauth-identity")).toContainText(FAKE_EMAIL, { timeout: 10_000 });
+    await expect(googleSection.locator(".oauth-signed-in")).toBeVisible();
+    await expect(googleSection.getByRole("button", { name: "Sign out" })).toBeVisible();
 
     // Verify the access token was stored in Stronghold via the test seam.
     const storedToken = await page.evaluate(async () => {
@@ -182,12 +192,16 @@ test.describe("Google OAuth flow", () => {
     // reads the credentials we just seeded above — same page load, same
     // in-memory Stronghold mock, so no reload needed.
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    await expect(page.locator(".oauth-identity")).toContainText("seeded@example.com", {
+    // Scoped to the Google section — see the sign-in test above for why
+    // (the sibling Anthropic section can also render "signed in" with its
+    // own "Sign out" button in this shared E2E harness).
+    const googleSection = page.locator("section", { has: page.locator("h3", { hasText: "Google Sign-In" }) });
+    await expect(googleSection.locator(".oauth-identity")).toContainText("seeded@example.com", {
       timeout: 5_000,
     });
 
     // Click sign out.
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await googleSection.getByRole("button", { name: "Sign out" }).click();
 
     // After sign-out the sign-in button should reappear.
     await expect(page.getByRole("button", { name: "Sign in with Google" })).toBeVisible({

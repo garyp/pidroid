@@ -6,6 +6,7 @@ import type {
   GateToolCallParams,
   InputParams,
   NotifyParams,
+  OAuthInteractionParams,
   OpenUrlParams,
   RequestPlatformApprovalParams,
   SelectParams,
@@ -17,6 +18,7 @@ import type {
   SetWidgetParams,
   SetWorkingMessageParams,
 } from "../pi-rpc/types";
+import { armManualCodeCapture } from "../lib/oauth-interaction-bridge";
 import type { ApprovalSheetDecision } from "./ApprovalSheet";
 
 export type UIResult =
@@ -108,6 +110,62 @@ export async function handleOpenUrl(
     return { ok: true, value: null };
   } catch (err) {
     return { ok: false, error: String(err) };
+  }
+}
+
+/**
+ * Handle an `oauth_interaction` UI-request — the main-thread side of pi's
+ * `AuthInteraction` (see `src/agent/auth-interaction.ts`), driven during
+ * `ModelRuntime.login(provider, "oauth", ...)`.
+ *
+ * `auth_url`: opens the IdP's authorization page via the OAuth-specific
+ * `oauth_open_url` Rust command (https-only; distinct from the generic
+ * `open_url` command `handleOpenUrl` uses above — see SettingsView.tsx's
+ * existing Google sign-in for the same call site pattern).
+ *
+ * `manual_code`: arms PiDroid's EXISTING `pidroid://oauth-callback` deep-link
+ * capture (via `armManualCodeCapture()`) rather than showing an input dialog —
+ * on Android the redirect is expected to auto-capture via the deep link.
+ * Resolves with `{ code: <the full callback URL> }` once a deep link arrives;
+ * the worker-side Anthropic flow (`src/oauth/anthropic-flow.ts`) parses
+ * `code`/`state` out of it and performs its own CSRF check (see
+ * `src/lib/oauth-interaction-bridge.ts`'s doc comment for why the full URL,
+ * not just the bare code, must be forwarded). If the capture is cancelled
+ * instead (user abandoned the browser and `cancelManualCodeCapture()` was
+ * called — see that function's doc comment for the reachable triggers),
+ * resolves with `{ cancelled: true }`, which `createPiDroidAuthInteraction`'s
+ * `prompt()` is wired to reject on — this is what prevents `login_provider`
+ * from hanging forever on an abandoned login.
+ *
+ * Other `kind`s (`info`, `device_code`, `progress`, `text`, `secret`,
+ * `select`) are not used by any flow registered today — "Sign in with Claude"
+ * (Task 6) is the only caller — so they fall through to the unsupported-method
+ * error, matching ExtensionUIHost's `default` case for unknown methods.
+ */
+export async function handleOAuthInteraction(
+  params: OAuthInteractionParams,
+  invokeFn: typeof invoke = invoke,
+): Promise<UIResult> {
+  switch (params.kind) {
+    case "auth_url": {
+      try {
+        await invokeFn("oauth_open_url", { url: params.url });
+        return { ok: true, value: null };
+      } catch (err) {
+        return { ok: false, error: String(err) };
+      }
+    }
+    case "manual_code": {
+      // armManualCodeCapture() never rejects — cancellation resolves `null`,
+      // which becomes `{ cancelled: true }` on the wire (see its doc comment).
+      const url = await armManualCodeCapture();
+      if (url === null) {
+        return { ok: true, value: { cancelled: true } };
+      }
+      return { ok: true, value: { code: url } };
+    }
+    default:
+      return { ok: false, error: `unsupported oauth_interaction kind: ${params.kind}` };
   }
 }
 

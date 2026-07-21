@@ -11,7 +11,14 @@ import { PiRpcClient } from "./pi-rpc/client";
 import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
-import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
+import {
+  getCurrentDeepLinks,
+  notifyDeepLinkReady,
+  parseDeepLinkUri,
+  redactDeepLinkForLog,
+  subscribeDeepLink,
+} from "./lib/deep-link";
+import { cancelManualCodeCapture, resolveManualCodeCapture } from "./lib/oauth-interaction-bridge";
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { registerMessageRenderer } from "./ui/message-renderer-registry";
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
@@ -572,8 +579,25 @@ export function App() {
     function handleDeepLink(url: string): void {
       try {
         const { path } = parseDeepLinkUri(url);
-        console.log("[pidroid] deep-link received:", url, { path });
+        // `url` may carry an OAuth authorization code/state (or worse) in its query
+        // string — never log the raw value, only the redacted form. `path` alone
+        // (the deep-link's hostname component, e.g. "oauth-callback") is not sensitive.
+        console.log("[pidroid] deep-link received:", redactDeepLinkForLog(url), { path });
         if (path === "oauth-callback") {
+          // If an Anthropic "Sign in with Claude" login is in-flight (Task 6),
+          // its `manual_code` oauth_interaction handler has armed a capture via
+          // armManualCodeCapture() (see extension-ui-handlers.ts /
+          // oauth-interaction-bridge.ts). That capture — not the Google-flow
+          // handleOAuthCallback() below — owns this callback: it forwards the
+          // full URL back into the worker, where the Anthropic flow parses
+          // code+state and validates CSRF itself. Routing it to
+          // handleOAuthCallback() as well would incorrectly treat it as a
+          // Google callback (consumeInFlightState has no matching entry for
+          // Anthropic and would throw / clear unrelated in-flight state).
+          if (resolveManualCodeCapture(url)) {
+            console.log("[pidroid] deep-link resolved a pending OAuth manual-code capture");
+            return;
+          }
           handleOAuthCallback(url).then((providerId) => {
             console.log("[pidroid] OAuth callback handled successfully; activating provider:", providerId);
             // Activate the provider on both:
@@ -639,6 +663,15 @@ export function App() {
 
     return () => {
       unsubscribe?.();
+      // Safety net: if this surface (and thus the whole deep-link
+      // subscription) tears down while a "Sign in with Claude" manual_code
+      // capture is still pending (e.g. HMR, or the App itself unmounting),
+      // cancel it rather than leaving the worker's login_provider RPC
+      // hanging forever with no one left to feed it a deep link. The
+      // primary cancel trigger is Task 6's UI-driven cancel action, which
+      // calls cancelManualCodeCapture() directly — this is a fallback for
+      // when there's no UI left to click it.
+      cancelManualCodeCapture("deep-link subscription torn down");
     };
   }, []);
 

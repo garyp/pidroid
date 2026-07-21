@@ -52,7 +52,7 @@ export async function subscribeDeepLink(
   const customEventHandler = (event: Event) => {
     const uri = (event as CustomEvent<string>).detail;
     if (uri) {
-      console.log("[pidroid] deep-link received:", uri);
+      console.log("[pidroid] deep-link received:", redactDeepLinkForLog(uri));
       handler(uri);
     }
   };
@@ -62,7 +62,7 @@ export async function subscribeDeepLink(
   // On Android this listener will never fire (the Rust callback is not registered),
   // but registering it is harmless.
   const tauriUnlisten = await listen<string>(DEEP_LINK_TAURI_EVENT, (event) => {
-    console.log("[pidroid] deep-link received:", event.payload);
+    console.log("[pidroid] deep-link received:", redactDeepLinkForLog(event.payload));
     handler(event.payload);
   });
 
@@ -137,4 +137,27 @@ export function parseDeepLinkUri(uri: string): { path: string; params: URLSearch
  */
 export async function getCurrentDeepLinks(): Promise<string[] | null> {
   return invoke<string[] | null>("get_current_deep_link");
+}
+
+/**
+ * Produce a log-safe form of a `pidroid://` deep-link URL for console/logcat
+ * output. Deep-links can carry secrets in their query string — an OAuth
+ * `code`/`state` on `pidroid://oauth-callback?code=…&state=…`, potentially
+ * `access_token`/`refresh_token` too — so the entire query string is
+ * stripped rather than allow-listing individual param names (deep-links may
+ * carry other sensitive params we haven't enumerated). Scheme, host, and
+ * path are kept since they're not sensitive and are useful for debugging.
+ *
+ * Pure and never throws: malformed/non-URL input returns a safe placeholder
+ * instead of leaking the raw (possibly still-sensitive) string.
+ */
+export function redactDeepLinkForLog(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "[unparseable deep-link]";
+  }
+  const suffix = parsed.search.length > 0 ? "?[redacted]" : "";
+  return `${parsed.protocol}//${parsed.hostname}${parsed.pathname}${suffix}`;
 }

@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -410,6 +410,27 @@ export class PiRpcClient {
    */
   sendGetProviderApiKey(provider: string): Promise<string | null> {
     return this.sendWithResult<string | null>({ type: "get_provider_api_key", provider } as Omit<PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // OAuth-capable provider sign-in/out — ModelRuntime.login()/logout()
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Sign in to an OAuth-capable provider (e.g. "anthropic"). Drives
+   * `ModelRuntime.login(provider, "oauth", createPiDroidAuthInteraction(...))`
+   * on the server, which issues `oauth_interaction` UI-requests handled by
+   * `ExtensionUIHost`/`App.tsx` (browser launch + `pidroid://oauth-callback`
+   * capture). Resolves once the credential is persisted to the worker-side
+   * CredentialStore.
+   */
+  loginProvider(provider: string): Promise<LoginProviderResult> {
+    return this.sendWithResult<LoginProviderResult>({ type: "login_provider", provider } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Sign out of an OAuth-capable provider — `ModelRuntime.logout(provider)`. */
+  logoutProvider(provider: string): Promise<void> {
+    return this.send({ type: "logout_provider", provider } as Omit<PiRpcCommand, "id">);
   }
 
   /**
