@@ -20,6 +20,12 @@ import {
 
 let cdpPort = 0;
 
+// A clean app boot has no credential/model; seed these so the real Send button
+// can drive the mock LLM (PIDROID_MOCK_LLM=1) to an echo reply. See beforeAll.
+const PROVIDER = "anthropic";
+const MODEL = "claude-haiku-4-5";
+const FAKE_KEY = `sk-test-copy-message-${Date.now()}`;
+
 describe("android copy message", () => {
   beforeAll(async () => {
     const devices = await listDevices();
@@ -51,6 +57,32 @@ describe("android copy message", () => {
       },
       // Service-mode boot (WASM + Stronghold + SessionManager) can take a while.
       { timeoutMs: 60_000, label: "tab bar render" },
+    );
+
+    // A freshly-cleared app (clearAppData above) has no stored credential and no
+    // active model, so a Send would never reach the mock LLM and no assistant
+    // reply would render. Wait for the worker to be ready (test seam wired +
+    // first session_switched received), then seed an API key + model through the
+    // same Pi RPC paths SettingsView uses — mirroring session-resume.spec.ts.
+    await waitFor(
+      cdpPort,
+      async (p) => {
+        const ready = (await evaluateInTarget(
+          p,
+          "page",
+          "window.__pidroidTest?.isWorkerReady() === true",
+        )) as boolean;
+        return ready ? true : undefined;
+      },
+      { timeoutMs: 30_000, pollMs: 300, label: "worker ready (session_switched received)" },
+    );
+    await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(async () => {
+        await window.__pidroidTest.setProviderApiKey(${JSON.stringify(PROVIDER)}, ${JSON.stringify(FAKE_KEY)});
+        await window.__pidroidTest.sendSetModel(${JSON.stringify(PROVIDER)}, ${JSON.stringify(MODEL)});
+      })()`,
     );
   }, 90_000);
 
