@@ -1,0 +1,118 @@
+// On-device verification for the copy-message feature (spec:
+// docs/superpowers/specs/2026-07-20-copy-message.md). The primary platform
+// risk is that navigator.clipboard.writeText may be gated by the Android
+// WebView's CSP/permission model — a gap that unit and Playwright tests
+// cannot surface. This spec drives a real prompt + copy through the on-device
+// WebView over CDP and confirms the clipboard actually receives the text.
+//
+// Requires a running emulator/device (like every tests/android/*.spec.ts).
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  clearAppData,
+  clearLogcat,
+  evaluateInTarget,
+  forceStopApp,
+  forwardWebViewCdp,
+  listDevices,
+  startApp,
+  waitFor,
+} from "./helpers/emulator";
+
+let cdpPort = 0;
+
+describe("android copy message", () => {
+  beforeAll(async () => {
+    const devices = await listDevices();
+    if (devices.length === 0) throw new Error("No emulator/device attached");
+    await forceStopApp();
+    await clearAppData();
+    await clearLogcat();
+    await startApp();
+    cdpPort = await waitFor(
+      0,
+      async () => {
+        try {
+          return await forwardWebViewCdp();
+        } catch {
+          return undefined;
+        }
+      },
+      { timeoutMs: 30_000, label: "WebView CDP socket" },
+    );
+    await waitFor(
+      cdpPort,
+      async (p) => {
+        const json = (await evaluateInTarget(
+          p,
+          "page",
+          "JSON.stringify([...document.querySelectorAll('button.tab')].map(b => b.textContent.trim()))",
+        )) as string | undefined;
+        return json && json !== "[]" ? JSON.parse(json) : undefined;
+      },
+      // Service-mode boot (WASM + Stronghold + SessionManager) can take a while.
+      { timeoutMs: 60_000, label: "tab bar render" },
+    );
+  }, 90_000);
+
+  it("writes an assistant message's text to the Android system clipboard", async () => {
+    // Send a prompt via the real editor + Send button through the DOM.
+    await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(() => {
+        const ta = document.querySelector('.editor textarea');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(ta, 'android copy check');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Send').click();
+        return 'sent';
+      })()`,
+    );
+
+    // Wait for the mock assistant reply to render.
+    await waitFor(
+      cdpPort,
+      async (p) => {
+        const txt = (await evaluateInTarget(
+          p,
+          "page",
+          "document.querySelector('.msg-assistant')?.textContent ?? ''",
+        )) as string;
+        return txt.includes("Hello! You said: android copy check") ? txt : undefined;
+      },
+      { timeoutMs: 20_000, label: "assistant reply render" },
+    );
+
+    // Click the assistant message's copy button and read the status + clipboard
+    // back. readText() from the same WebView origin is the on-device proof the
+    // system clipboard actually received the text.
+    const result = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(async () => {
+        const host = [...document.querySelectorAll('.msg-actions-host')]
+          .find(h => h.querySelector('.msg-assistant'));
+        if (!host) return JSON.stringify({ error: 'no assistant msg-actions-host' });
+        host.classList.add('revealed');
+        const btn = host.querySelector('.copy-button');
+        btn.click();
+        // Let the copy promise settle.
+        await new Promise(r => setTimeout(r, 300));
+        const status = btn.getAttribute('data-copy-status');
+        let readBack = null;
+        try { readBack = await navigator.clipboard.readText(); } catch (e) { readBack = 'READ_FAILED:' + e; }
+        return JSON.stringify({ status, readBack });
+      })()`,
+    )) as string;
+    const parsed = JSON.parse(result) as { error?: string; status?: string; readBack?: string };
+    if (parsed.error) throw new Error(parsed.error);
+    // Primary assertion: writeText resolved → button shows "copied".
+    // If this is "error", the WebView gated BOTH JS clipboard paths — escalate
+    // to the Tauri copy_to_clipboard contingency noted in useCopyToClipboard.ts.
+    expect(parsed.status, `copy status was '${parsed.status}', readBack=${parsed.readBack}`).toBe("copied");
+    // Best-effort: if readText is permitted, it must echo the copied text.
+    if (parsed.readBack && !parsed.readBack.startsWith("READ_FAILED")) {
+      expect(parsed.readBack).toContain("Hello! You said: android copy check");
+    }
+  }, 60_000);
+});
