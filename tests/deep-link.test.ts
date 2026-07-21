@@ -1,8 +1,8 @@
-// Unit tests for src/lib/deep-link.ts — specifically parseDeepLinkUri().
-// No Tauri APIs used; these run in vitest node environment.
+// Unit tests for src/lib/deep-link.ts — parseDeepLinkUri() and
+// redactDeepLinkForLog(). No Tauri APIs used; these run in vitest node environment.
 
 import { describe, expect, it } from "vitest";
-import { parseDeepLinkUri } from "../src/lib/deep-link";
+import { parseDeepLinkUri, redactDeepLinkForLog } from "../src/lib/deep-link";
 
 describe("parseDeepLinkUri", () => {
   it("parses a basic pidroid:// URI with no query params", () => {
@@ -52,5 +52,43 @@ describe("parseDeepLinkUri", () => {
 
   it("throws for an empty string", () => {
     expect(() => parseDeepLinkUri("")).toThrow();
+  });
+});
+
+describe("redactDeepLinkForLog", () => {
+  it("strips the query string (which may carry an OAuth code/state) from a callback URL", () => {
+    const redacted = redactDeepLinkForLog("pidroid://oauth-callback?code=SECRET&state=X");
+    expect(redacted).not.toContain("SECRET");
+    expect(redacted).not.toContain("code=");
+    expect(redacted).not.toContain("state=");
+    expect(redacted).toContain("pidroid://oauth-callback");
+  });
+
+  it("leaves a bare URI with no query string unchanged (scheme+host+path only)", () => {
+    expect(redactDeepLinkForLog("pidroid://oauth-callback")).toBe("pidroid://oauth-callback");
+  });
+
+  it("preserves the path when there's no query string", () => {
+    expect(redactDeepLinkForLog("pidroid://oauth-callback/extra")).toBe(
+      "pidroid://oauth-callback/extra",
+    );
+  });
+
+  it("redacts an access_token/refresh_token-carrying query string too", () => {
+    const redacted = redactDeepLinkForLog(
+      "pidroid://oauth-callback?access_token=SECRET1&refresh_token=SECRET2",
+    );
+    expect(redacted).not.toContain("SECRET1");
+    expect(redacted).not.toContain("SECRET2");
+  });
+
+  it("returns a safe placeholder for a malformed/non-URL input instead of throwing", () => {
+    expect(() => redactDeepLinkForLog("not a uri")).not.toThrow();
+    const redacted = redactDeepLinkForLog("not a uri");
+    expect(redacted).not.toContain("not a uri");
+  });
+
+  it("returns a safe placeholder for an empty string instead of throwing", () => {
+    expect(() => redactDeepLinkForLog("")).not.toThrow();
   });
 });

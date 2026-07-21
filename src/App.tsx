@@ -11,7 +11,13 @@ import { PiRpcClient } from "./pi-rpc/client";
 import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
-import { getCurrentDeepLinks, notifyDeepLinkReady, parseDeepLinkUri, subscribeDeepLink } from "./lib/deep-link";
+import {
+  getCurrentDeepLinks,
+  notifyDeepLinkReady,
+  parseDeepLinkUri,
+  redactDeepLinkForLog,
+  subscribeDeepLink,
+} from "./lib/deep-link";
 import { cancelManualCodeCapture, resolveManualCodeCapture } from "./lib/oauth-interaction-bridge";
 import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { registerMessageRenderer } from "./ui/message-renderer-registry";
@@ -573,7 +579,10 @@ export function App() {
     function handleDeepLink(url: string): void {
       try {
         const { path } = parseDeepLinkUri(url);
-        console.log("[pidroid] deep-link received:", url, { path });
+        // `url` may carry an OAuth authorization code/state (or worse) in its query
+        // string — never log the raw value, only the redacted form. `path` alone
+        // (the deep-link's hostname component, e.g. "oauth-callback") is not sensitive.
+        console.log("[pidroid] deep-link received:", redactDeepLinkForLog(url), { path });
         if (path === "oauth-callback") {
           // If an Anthropic "Sign in with Claude" login is in-flight (Task 6),
           // its `manual_code` oauth_interaction handler has armed a capture via
