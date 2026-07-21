@@ -36,12 +36,12 @@ import {
   createAgentSessionRuntime,
   createAgentSessionFromServices,
   SessionManager,
-  AuthStorage,
-  ModelRegistry,
+  ModelRuntime,
   SettingsManager,
   type ExtensionAPI,
   type CreateAgentSessionRuntimeFactory,
 } from "@earendil-works/pi-coding-agent";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 
 // vite.config.ts aliases `node:fs`/`fs`/`node:os`/`node:path`/`node:module`
 // to OPFS-backed browser stubs for the whole app+test graph — so a plain
@@ -141,12 +141,11 @@ describe("worker extension registration survives session replacement", () => {
     // The OLD (buggy) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);
 
-    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
 
     const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-      const services = { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics: [] };
+      const services = { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics: [] };
       const result = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, noTools: "builtin" });
       return { ...result, services, diagnostics: services.diagnostics };
     };
@@ -179,16 +178,15 @@ describe("worker extension registration survives session replacement", () => {
       { name: "todo-like", factory: todoLikeFactory as never },
     ]);
 
-    const authStorage = AuthStorage.create(realPath.join(agentDir, "auth.json"));
     const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRegistry = ModelRegistry.create(authStorage, realPath.join(agentDir, "models.json"));
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
 
     // The FIXED pattern (matching worker.ts): load fresh inside the factory,
     // so every session (initial and every later replacement) gets its own
     // unpoisoned ExtensionRuntime.
     const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
       await resourceLoader.loadExtensionsAsync(cwd);
-      const services = { cwd, agentDir, authStorage, settingsManager, modelRegistry, resourceLoader, diagnostics: [] };
+      const services = { cwd, agentDir, modelRuntime, settingsManager, resourceLoader, diagnostics: [] };
       const result = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, noTools: "builtin" });
       return { ...result, services, diagnostics: services.diagnostics };
     };
