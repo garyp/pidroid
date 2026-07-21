@@ -15,13 +15,18 @@ import "./worker-tauri-proxy";
 // Routes through Rust llm_request: validates URL against active provider,
 // streams chunks back via Tauri Channel. CSP is now connect-src 'self'
 // (same-origin allowed; external origins still blocked by policy).
-import { llmFetch, setLlmActiveProvider } from "./llm-fetch";
+import { llmFetch } from "./llm-fetch";
 (globalThis as any).fetch = llmFetch;
-// Initialize the OAuth token injector with the default provider so that
-// ensureFreshToken() can look up the correct Stronghold key from worker boot.
-// App.tsx's llm_set_active_provider call runs on the main thread; this mirrors
-// it on the worker side for OAuth token injection only.
-setLlmActiveProvider("anthropic");
+// No default `setLlmActiveProvider()` call here: that function only drives
+// the legacy Google-OAuth bearer-injection shim in llm-fetch.ts (see its doc
+// comment), and the default model is Anthropic, which the shim deliberately
+// never injects a bearer for. `setLlmActiveProvider` is invoked later, from
+// the `set_model` / `set_active_provider` Pi RPC handlers in
+// pi-rpc-server.ts, if/when the user switches to (or signs into) a
+// shim-backed provider. The Rust URL-gate (`llm_set_active_provider` Tauri
+// command, gating which URL `llm_request` may hit) is a completely separate
+// mechanism invoked from App.tsx on the main thread and is unaffected by
+// this.
 
 // API shape note (from Phase 4a Step 0 spike):
 //

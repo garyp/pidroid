@@ -9,19 +9,32 @@ type LlmEvent =
   | { kind: "error"; message: string };
 
 /**
- * Active provider id for OAuth token injection.
+ * Active provider id for the legacy OAuth-token bearer shim.
  *
- * Set by `setLlmActiveProvider()` (called from App.tsx on startup and on
- * provider change). The worker reads this to decide whether to inject an
- * OAuth token into the request headers.
+ * This shim exists for providers whose token lives in the old
+ * `oauth.<providerId>.*` Stronghold keys (see `credentialKeysForProvider` in
+ * `../oauth/types.ts`) — today, only Google. It is set by
+ * `setLlmActiveProvider()`, called from the `set_model` / `set_active_provider`
+ * Pi RPC handlers in `pi-rpc-server.ts` (not directly from App.tsx — App.tsx's
+ * `invoke("llm_set_active_provider", ...)` is the *separate* Rust URL-gate,
+ * see below).
+ *
+ * Anthropic is deliberately excluded from this shim (see the `!== "anthropic"`
+ * check in `llmFetch` below): Anthropic OAuth is not in the `oauth.*` registry
+ * (`OAUTH_PROVIDERS` in `../oauth/registry.ts` only has `google`) and its
+ * credential lives in the separate `CredentialStore` (Stronghold key
+ * `auth-storage/json-blob`, see `stronghold-auth-storage.ts`), resolved via
+ * `ModelRuntime.getAuth("anthropic")`. The built-in Anthropic SDK turns that
+ * into an `Authorization: Bearer sk-ant-oat…` header itself before the
+ * request reaches `llmFetch` — this shim must let that header pass through
+ * unmodified rather than overwrite it (or attempt a lookup against a store
+ * that was never written for Anthropic in the first place).
  */
 let activeProviderId: string | null = null;
 
 /**
- * Track the active provider so the OAuth token injection path knows which
- * Stronghold key to look up.
- *
- * Called from App.tsx alongside `invoke("llm_set_active_provider", ...)`.
+ * Track the active provider so the legacy OAuth token injection path (Google
+ * only — see the doc comment above) knows which Stronghold key to look up.
  */
 export function setLlmActiveProvider(providerId: string | null): void {
   activeProviderId = providerId;
@@ -46,13 +59,17 @@ export async function llmFetch(
   // `Authorization: Bearer <token>`, refreshing the token first if it is
   // within 60 seconds of expiry or already expired.
   //
-  // This check is generic — the provider id is the only thing that varies.
-  // No Google-specific code here; `ensureFreshToken` consults the registry.
+  // This check is generic — the provider id is the only thing that varies —
+  // except for Anthropic, which is explicitly excluded. Anthropic's bearer
+  // now comes from `ModelRuntime.getAuth` (the built-in Anthropic SDK sets
+  // `Authorization` itself); this shim must not touch it. See the doc comment
+  // on `activeProviderId` above for the full mapping. `ensureFreshToken`
+  // consults the (Google-only) registry for every other provider.
   //
   // Failure contract: if the refresh token is revoked (OAuthRefreshError),
   // we rethrow immediately — do NOT fall back to an API key. The user
   // explicitly chose OAuth and must be told to sign in again.
-  if (activeProviderId) {
+  if (activeProviderId && activeProviderId !== "anthropic") {
     const tokenSet = await getStoredOAuthTokenSet(activeProviderId);
     if (tokenSet) {
       // Provider has an OAuth token — use it instead of the API key path.
