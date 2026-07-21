@@ -44,6 +44,7 @@ setLlmActiveProvider("anthropic");
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
 import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
+import { parseConfirmTitle } from "../extensions-default/permission-gate";
 import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
 import { todoFactory } from "../extensions-default/todo";
@@ -136,13 +137,11 @@ let testSeamModelRuntime: ModelRuntime | undefined;
 
 const ui = {
   async confirm(title: string, _options: readonly string[]): Promise<"once" | "session" | "deny"> {
-    const [head, ...rest] = title.split("\n");
-    const target = rest.join("\n") || "tool call";
-    const tool = head!.replace(/^Allow\s+/, "").replace(/\?$/, "");
+    const { tool, target, description } = parseConfirmTitle(title);
     try {
       const result = await server!.requestUI<{ decision: "allow_once" | "allow_session" | "deny" }>(
         "gate_tool_call",
-        { tool, target, description: title },
+        { tool, target, description },
       );
       switch (result.decision) {
         case "allow_once": return "once";

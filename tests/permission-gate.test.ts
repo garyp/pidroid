@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { permissionGate } from "../src/extensions-default/permission-gate";
+import { parseConfirmTitle, permissionGate } from "../src/extensions-default/permission-gate";
 
 describe("permission-gate extension", () => {
   it("passes through read/grep/find/ls calls", async () => {
@@ -85,5 +85,28 @@ describe("permission-gate extension", () => {
     const [title] = ui.confirm.mock.calls[0] as [string, unknown];
     expect(title).toContain(code);
     expect(title).not.toContain("truncated");
+  });
+});
+
+describe("parseConfirmTitle", () => {
+  it("keeps the description to just the question line, not the target", () => {
+    const code = "const string = \"hello world\";\nconsole.log(string);";
+    const { tool, target, description } = parseConfirmTitle(`Allow javascript?\n\n${code}`);
+    expect(tool).toBe("javascript");
+    expect(target).toBe(code);
+    expect(description).toBe("Allow javascript?");
+    expect(description).not.toContain(code);
+  });
+
+  it("extracts a short path target for write/edit the same way", () => {
+    const { tool, target, description } = parseConfirmTitle("Allow write?\n\n/work/foo.ts");
+    expect(tool).toBe("write");
+    expect(target).toBe("/work/foo.ts");
+    expect(description).toBe("Allow write?");
+  });
+
+  it("falls back to a generic target when none was provided", () => {
+    const { target } = parseConfirmTitle("Allow read?");
+    expect(target).toBe("tool call");
   });
 });
