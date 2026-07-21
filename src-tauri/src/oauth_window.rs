@@ -46,6 +46,7 @@ use tauri_plugin_opener::OpenerExt;
 /// When adding a new provider, add its token URL here.
 const ALLOWED_TOKEN_ENDPOINTS: &[&str] = &[
     "https://oauth2.googleapis.com/token",
+    "https://platform.claude.com/v1/oauth/token",
     // Future: "https://github.com/login/oauth/access_token",
     //         "https://auth.mistral.ai/oauth/token",
 ];
@@ -254,6 +255,12 @@ mod tests {
     #[test]
     fn google_token_endpoint_is_allowed() {
         assert!(is_allowed_token_endpoint("https://oauth2.googleapis.com/token"));
+    }
+
+    #[test]
+    fn anthropic_token_endpoint_is_allowed() {
+        assert!(is_allowed_token_endpoint("https://platform.claude.com/v1/oauth/token"));
+        assert!(!is_allowed_token_endpoint("https://evil.example.com/token"));
     }
 
     #[test]
