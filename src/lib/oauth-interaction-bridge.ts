@@ -38,6 +38,45 @@ interface PendingManualCodeCapture {
 let pending: PendingManualCodeCapture | null = null;
 
 /**
+ * Cancel-before-arm latch (Task 6 review fix): the UI shows the Cancel
+ * button synchronously on Sign-in click, but arming the capture takes two
+ * postMessage round trips + PKCE. If the user clicks Cancel in that window,
+ * there is nothing pending yet for `cancelManualCodeCapture` to settle. This
+ * flag records that intent so a capture that arms LATER is auto-cancelled
+ * instead of sitting pending forever (UI stuck at "Signing in… [Cancel]").
+ *
+ * Scoped to the current sign-in attempt via `beginManualCodeLogin()`, which
+ * `SettingsView.tsx`'s `handleAnthropicSignIn` calls at the start of every
+ * attempt — that prevents a stale cancel left over from a previous/aborted
+ * attempt from silently killing a fresh, unrelated login.
+ */
+let cancelRequested = false;
+
+/**
+ * Settle a currently-pending capture as cancelled, without touching the
+ * `cancelRequested` latch. Used both by the internal "supersede the previous
+ * capture" path in `armManualCodeCapture` (not a user cancel — must not set
+ * the latch) and by the public `cancelManualCodeCapture` (which does set it).
+ */
+function settlePendingAsCancelled(reason: string): void {
+  if (!pending) return;
+  const { resolve } = pending;
+  pending = null;
+  console.log(`[oauth-interaction-bridge] manual-code capture cancelled: ${reason}`);
+  resolve(null);
+}
+
+/**
+ * Reset the cancel-before-arm latch at the start of a new sign-in attempt.
+ * Call this before driving `client.loginProvider(...)` (see
+ * `SettingsView.tsx`'s `handleAnthropicSignIn`) so a cancel latched by a
+ * previous/aborted attempt can't auto-cancel this fresh one.
+ */
+export function beginManualCodeLogin(): void {
+  cancelRequested = false;
+}
+
+/**
  * Arm deep-link capture for the next `pidroid://oauth-callback` URL.
  *
  * Only one capture may be pending at a time — arming a second capture while
@@ -45,17 +84,32 @@ let pending: PendingManualCodeCapture | null = null;
  * leaking it silently (e.g. the user backed out of one login attempt and
  * started another).
  *
+ * If a cancel was requested before this capture armed (see `cancelRequested`
+ * above), resolves immediately as cancelled instead of entering a real
+ * pending state — this closes the cancel-before-arm race where Cancel would
+ * otherwise appear to do nothing and the UI would stay stuck.
+ *
  * Resolves (never rejects): `string` for a captured callback URL, `null` if
- * the capture was cancelled (superseded, explicit cancel, or a torn-down
- * surface). `handleOAuthInteraction` (src/ui/extension-ui-handlers.ts) turns
- * `null` into the wire-level `{ cancelled: true }` `oauth_interaction`
- * response, which `createPiDroidAuthInteraction`'s `prompt()`
- * (src/agent/auth-interaction.ts) is already wired to reject on — so a
- * cancel here propagates cleanly through `ModelRuntime.login` to reject the
- * `login_provider` RPC instead of hanging forever on an abandoned login.
+ * the capture was cancelled (superseded, explicit cancel, cancel-before-arm,
+ * or a torn-down surface). `handleOAuthInteraction`
+ * (src/ui/extension-ui-handlers.ts) turns `null` into the wire-level
+ * `{ cancelled: true }` `oauth_interaction` response, which
+ * `createPiDroidAuthInteraction`'s `prompt()` (src/agent/auth-interaction.ts)
+ * is already wired to reject on — so a cancel here propagates cleanly
+ * through `ModelRuntime.login` to reject the `login_provider` RPC instead of
+ * hanging forever on an abandoned login.
  */
 export function armManualCodeCapture(): Promise<string | null> {
-  cancelManualCodeCapture("OAuth manual-code capture superseded by a new login attempt");
+  settlePendingAsCancelled("OAuth manual-code capture superseded by a new login attempt");
+
+  if (cancelRequested) {
+    cancelRequested = false;
+    console.log(
+      "[oauth-interaction-bridge] manual-code capture auto-cancelled: cancel was requested before arming",
+    );
+    return Promise.resolve(null);
+  }
+
   return new Promise<string | null>((resolve) => {
     pending = { resolve };
   });
@@ -79,10 +133,17 @@ export function resolveManualCodeCapture(url: string): boolean {
 /**
  * Cancel any pending manual-code capture (e.g. superseded by a new attempt,
  * an explicit user cancel from the sign-in UI, or the owning surface tearing
- * down — see `App.tsx`'s deep-link effect cleanup). No-op if nothing is
- * pending. `reason` is for diagnostics only; the resolved value is always
- * `null`, never a rejection (see `armManualCodeCapture`'s doc comment for
- * why resolve-with-null, not reject, is required here).
+ * down — see `App.tsx`'s deep-link effect cleanup), AND set the
+ * cancel-before-arm latch (`cancelRequested`) regardless of whether a
+ * capture is currently pending. That latch makes a capture that arms LATER
+ * (see `armManualCodeCapture`) resolve as cancelled immediately instead of
+ * sitting pending forever — closing the race where the UI shows Cancel
+ * before the capture has finished arming (two postMessage round trips +
+ * PKCE after Sign-in is clicked).
+ *
+ * `reason` is for diagnostics only; the resolved value is always `null`,
+ * never a rejection (see `armManualCodeCapture`'s doc comment for why
+ * resolve-with-null, not reject, is required here).
  *
  * This is the reachable production cancel trigger: exported for the
  * "Sign in with Claude" UI (Task 6) to call directly from a Cancel action,
@@ -91,11 +152,8 @@ export function resolveManualCodeCapture(url: string): boolean {
 export function cancelManualCodeCapture(
   reason = "OAuth manual-code capture cancelled",
 ): void {
-  if (!pending) return;
-  const { resolve } = pending;
-  pending = null;
-  console.log(`[oauth-interaction-bridge] manual-code capture cancelled: ${reason}`);
-  resolve(null);
+  cancelRequested = true;
+  settlePendingAsCancelled(reason);
 }
 
 /** @internal test-only — whether a capture is currently armed. */

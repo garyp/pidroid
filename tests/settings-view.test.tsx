@@ -25,9 +25,10 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 import { SettingsView } from "../src/ui/SettingsView";
 import type { PiRpcClient } from "../src/pi-rpc/client";
 import type { ModelInfo } from "../src/pi-rpc/types";
-import { cancelManualCodeCapture } from "../src/lib/oauth-interaction-bridge";
+import { beginManualCodeLogin, cancelManualCodeCapture } from "../src/lib/oauth-interaction-bridge";
 
 vi.mock("../src/lib/oauth-interaction-bridge", () => ({
+  beginManualCodeLogin: vi.fn(),
   cancelManualCodeCapture: vi.fn(),
 }));
 
@@ -796,6 +797,18 @@ describe("SettingsView — Anthropic OAuth sign-in", () => {
 
     await waitFor(() => {
       expect(client.loginProvider).toHaveBeenCalledWith("anthropic");
+    });
+  });
+
+  it("calls beginManualCodeLogin() at the start of sign-in, resetting the bridge's cancel-before-arm latch for this attempt", async () => {
+    const client = makeMockClient();
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("anthropic-oauth-signin"));
+
+    await waitFor(() => {
+      expect(beginManualCodeLogin).toHaveBeenCalled();
     });
   });
 

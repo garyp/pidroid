@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { PiRpcClient } from "../pi-rpc/client";
 import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
-import { cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
+import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -251,9 +251,15 @@ export function SettingsView({ client }: Props) {
    * blocks until the worker's ModelRuntime.login() resolves (credential
    * persisted) or rejects (cancel or real failure). While pending, the UI
    * shows the Cancel control (handleAnthropicCancel below).
+   *
+   * beginManualCodeLogin() resets the oauth-interaction-bridge's
+   * cancel-before-arm latch for this attempt — without it, a cancel left
+   * over from a previous/aborted attempt could auto-cancel this fresh one
+   * (see src/lib/oauth-interaction-bridge.ts).
    */
   async function handleAnthropicSignIn() {
     anthropicCancelledRef.current = false;
+    beginManualCodeLogin();
     setAnthropicOAuthBusy(true);
     setStatus("Signing in with Claude…");
     try {

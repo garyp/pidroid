@@ -13,6 +13,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   armManualCodeCapture,
+  beginManualCodeLogin,
   cancelManualCodeCapture,
   hasPendingManualCodeCapture,
   resolveManualCodeCapture,
@@ -21,8 +22,11 @@ import { handleOAuthInteraction } from "../src/ui/extension-ui-handlers";
 
 afterEach(() => {
   // Tests may leave a capture armed if they don't consume it — clear module
-  // state between tests so it can't leak into the next one.
+  // state between tests so it can't leak into the next one. Also clear the
+  // cancel-requested latch (cancelManualCodeCapture sets it) so it can't leak
+  // into the next test's armManualCodeCapture() calls.
   cancelManualCodeCapture("test cleanup");
+  beginManualCodeLogin();
 });
 
 describe("oauth-interaction-bridge", () => {
@@ -72,6 +76,42 @@ describe("oauth-interaction-bridge", () => {
 
   it("cancelManualCodeCapture is a no-op when nothing is pending", () => {
     expect(() => cancelManualCodeCapture()).not.toThrow();
+  });
+
+  // --- cancel-before-arm race (Task 6 review finding) ---------------------
+  //
+  // The UI shows the Cancel button synchronously on Sign-in click, but
+  // arming the capture takes two postMessage round trips + PKCE. If Cancel
+  // is clicked in that window, cancelManualCodeCapture() previously no-op'd
+  // (nothing pending yet) and the capture then armed and stayed pending
+  // forever — UI stuck at "Signing in… [Cancel]". A cancel-requested latch,
+  // scoped to the current attempt via beginManualCodeLogin(), fixes this.
+
+  it("cancel-before-arm: a cancel requested before arming auto-cancels the capture as soon as it arms (does not stay pending)", async () => {
+    beginManualCodeLogin();
+    cancelManualCodeCapture("user cancelled before arm");
+    expect(hasPendingManualCodeCapture()).toBe(false);
+
+    const pending = armManualCodeCapture();
+    // Must resolve immediately as cancelled, never entering a real pending
+    // state — this is what makes the fix observable: no window where the UI
+    // is stuck showing Cancel with nothing left for Cancel to do.
+    expect(hasPendingManualCodeCapture()).toBe(false);
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it("a stale cancel-requested latch from a previous attempt does not auto-cancel a fresh login started via beginManualCodeLogin", async () => {
+    // Simulate a cancel left over from an earlier/aborted attempt.
+    cancelManualCodeCapture("stale cancel from a previous attempt");
+
+    // A fresh, unrelated sign-in begins — this must clear the stale latch.
+    beginManualCodeLogin();
+    const pending = armManualCodeCapture();
+    expect(hasPendingManualCodeCapture()).toBe(true);
+
+    const consumed = resolveManualCodeCapture("pidroid://oauth-callback?code=fresh&state=z");
+    expect(consumed).toBe(true);
+    await expect(pending).resolves.toBe("pidroid://oauth-callback?code=fresh&state=z");
   });
 });
 
