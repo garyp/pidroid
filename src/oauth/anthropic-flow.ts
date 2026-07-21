@@ -2,11 +2,21 @@
  * Anthropic (Claude Pro/Max) OAuth flow.
  *
  * Unlike `google.ts` (system-browser + deep-link callback captured directly
- * by `callback-handler.ts`), this flow runs *inside the worker* and speaks
- * pi-ai's `OAuthAuth` interface (`login`/`refresh`/`toAuth`), driven through
- * the `AuthInteraction` bridge (`src/agent/auth-interaction.ts`) so the
- * worker can ask the main thread to open a browser and capture the
- * `pidroid://oauth-callback` redirect without having direct DOM/Tauri access.
+ * by `callback-handler.ts`), this flow runs *inside the worker* and is
+ * registered with pi-coding-agent's `ModelRuntime.registerProvider("anthropic",
+ * { oauth })`, which composes it onto the built-in Anthropic provider
+ * (`composeModelProvider`) and adapts it to the native `AuthInteraction`
+ * surface via its internal `adaptOAuth`. That means this module speaks the
+ * legacy `ExtensionOAuthConfig` shape (`login`/`refreshToken`/`getApiKey`,
+ * driven by `OAuthLoginCallbacks`) rather than the native `OAuthAuth`
+ * (`login`/`refresh`/`toAuth`, driven by `AuthInteraction`) — see
+ * `docs/superpowers/plans/2026-07-21-anthropic-oauth.md`'s "## CORRECTION"
+ * section for why: `registerBundledOAuthFlowLoaders` (the mechanism this
+ * module originally targeted) is a private, module-global, Node-only API
+ * mutated on the wrong of pi-ai's two on-disk copies.
+ *
+ * `registerProvider` itself is called at worker init (a separate task); this
+ * module only builds the `ExtensionOAuthConfig` object.
  *
  * Token HTTP (the actual exchange/refresh POST to Anthropic's token
  * endpoint) is deliberately NOT done here — Tauri's CSP blocks direct
@@ -14,12 +24,49 @@
  * `oauth_token_exchange`/`oauth_token_refresh` commands (see
  * `callback-handler.ts` for the equivalent Google-flow call site). That HTTP
  * plumbing is injected as `exchange`/`refresh` so this module stays testable
- * without Tauri, and so Task 4 (which wires the real Rust-routed functions)
- * doesn't need to touch this file.
+ * without Tauri, and so the worker-init task (which wires the real
+ * Rust-routed functions) doesn't need to touch this file.
  */
 
-import type { AuthInteraction, ModelAuth, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { generateStateToken } from "./pkce";
+
+// ── ExtensionOAuthConfig (legacy shape, defined locally) ─────────────────────
+//
+// `ModelRuntime.registerProvider`'s `oauth` option expects pi-coding-agent's
+// `ExtensionOAuthConfig` (from `core/provider-composer.ts`), which its
+// internal `adaptOAuth` translates into the native `OAuthAuth`/
+// `AuthInteraction` surface. That type is NOT part of any public export
+// surface we're allowed to import from:
+//   - pi-ai's type-only compat subpath publishes it, but importing that
+//     subpath is banned on this branch (see `tests/no-pi-ai-compat-import.test.ts`).
+//   - `@earendil-works/pi-coding-agent`'s package.json `exports` map only
+//     publishes `.` and `./rpc-entry` — `core/provider-composer.ts` (where
+//     `ExtensionOAuthConfig` actually lives) isn't reachable through either.
+// `registerProvider` accepts it structurally (no `instanceof` check), so a
+// locally-declared interface with the same method shapes is sufficient —
+// confirmed against `node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts`
+// at `@earendil-works/pi-coding-agent` 0.80.10 (pinned; re-verify if bumped).
+// `OAuthCredentials`/`OAuthLoginCallbacks`, by contrast, ARE re-exported from
+// `@earendil-works/pi-ai`'s public root (`dist/index.d.ts`: `export *  from
+// "./auth/types.ts"` covers `OAuthCredentials`; `OAuthLoginCallbacks` is
+// re-exported by name from the same barrel) — imported directly rather than
+// redeclared, per AGENTS.md's type-composition-with-upstream convention.
+
+/**
+ * Legacy extension OAuth provider config, as consumed by
+ * `ModelRuntime.registerProvider(id, { oauth })`. Structurally identical to
+ * pi-coding-agent's internal `ExtensionOAuthConfig` (see module doc comment
+ * above for why it's redeclared here instead of imported).
+ */
+export interface ExtensionOAuthConfig {
+  /** Display name, e.g. "Claude". */
+  name: string;
+  login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials>;
+  refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials>;
+  /** Side-effect-free: derives the bearer/API-key token from a valid credential. */
+  getApiKey(credentials: OAuthCredentials): string;
+}
 
 // ── Anthropic OAuth constants ────────────────────────────────────────────────
 //
@@ -77,7 +124,7 @@ export interface AnthropicRefreshResult {
   expires: number;
 }
 
-export interface CreateAnthropicOAuthFlowDeps {
+export interface CreateAnthropicOAuthConfigDeps {
   /**
    * Exchange an authorization code for tokens. Routed through Rust
    * (`oauth_token_exchange`) by the real implementation — Tauri's CSP blocks
@@ -142,17 +189,22 @@ function parseAuthorizationInput(input: string): ParsedAuthorizationInput {
 // ── The flow ──────────────────────────────────────────────────────────────────
 
 /**
- * Build the Anthropic `OAuthAuth` implementation. `deps` supplies the
- * Rust-routed token HTTP (`exchange`/`refresh`) and the PKCE generator, so
- * this module has no direct Tauri/`fetch`/Web-Crypto dependency and is fully
- * unit-testable.
+ * Build the Anthropic `ExtensionOAuthConfig` for `ModelRuntime.registerProvider`.
+ * `deps` supplies the Rust-routed token HTTP (`exchange`/`refresh`) and the
+ * PKCE generator, so this module has no direct Tauri/`fetch`/Web-Crypto
+ * dependency and is fully unit-testable.
+ *
+ * The PKCE/authorize-URL/state/exchange logic is unchanged from the flow's
+ * original `OAuthAuth` shape — only the callback surface (`OAuthLoginCallbacks`
+ * instead of `AuthInteraction`) and the returned credential shape
+ * (`OAuthCredentials`, no `type` tag — the runtime adds `type:"oauth"` itself)
+ * changed.
  */
-export function createAnthropicOAuthFlow(deps: CreateAnthropicOAuthFlowDeps): OAuthAuth {
+export function createAnthropicOAuthConfig(deps: CreateAnthropicOAuthConfigDeps): ExtensionOAuthConfig {
   return {
     name: "Claude",
-    loginLabel: "Sign in with Claude",
 
-    async login(interaction: AuthInteraction): Promise<OAuthCredential> {
+    async login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
       const { verifier, challenge } = await deps.pkce();
       // Fresh, independent random state (not derived from the PKCE verifier).
       // Pi's own CLI implementation reuses `state: verifier` — a quirk of its
@@ -179,18 +231,16 @@ export function createAnthropicOAuthFlow(deps: CreateAnthropicOAuthFlowDeps): OA
       });
       const url = `${ANTHROPIC_AUTHORIZE_URL}?${authorizeParams.toString()}`;
 
-      interaction.notify({
-        type: "auth_url",
+      callbacks.onAuth({
         url,
         instructions:
           "Complete login in your browser. If the browser is on another device, paste the final redirect URL here.",
       });
 
-      const input = await interaction.prompt({
-        type: "manual_code",
-        message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
-        signal: interaction.signal,
-      });
+      if (!callbacks.onManualCodeInput) {
+        throw new Error("Anthropic OAuth: this login UI does not support manual code input.");
+      }
+      const input = await callbacks.onManualCodeInput();
 
       const parsed = parseAuthorizationInput(input);
       if (!parsed.code) {
@@ -206,16 +256,16 @@ export function createAnthropicOAuthFlow(deps: CreateAnthropicOAuthFlowDeps): OA
         verifier,
         redirectUri: ANTHROPIC_REDIRECT_URI,
       });
-      return { type: "oauth", access: tokens.access, refresh: tokens.refresh, expires: tokens.expires };
+      return { access: tokens.access, refresh: tokens.refresh, expires: tokens.expires };
     },
 
-    async refresh(credential: OAuthCredential): Promise<OAuthCredential> {
-      const t = await deps.refresh({ refreshToken: credential.refresh });
-      return { type: "oauth", access: t.access, refresh: t.refresh ?? credential.refresh, expires: t.expires };
+    async refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
+      const t = await deps.refresh({ refreshToken: credentials.refresh });
+      return { access: t.access, refresh: t.refresh ?? credentials.refresh, expires: t.expires };
     },
 
-    async toAuth(credential: OAuthCredential): Promise<ModelAuth> {
-      return { apiKey: credential.access };
+    getApiKey(credentials: OAuthCredentials): string {
+      return credentials.access;
     },
   };
 }
