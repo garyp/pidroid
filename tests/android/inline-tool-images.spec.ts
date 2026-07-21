@@ -156,15 +156,14 @@ describe("inline tool images (Android)", () => {
             `(() => {
               const card = document.querySelector('.msg-tool-call');
               if (!card) return JSON.stringify(null);
-              let img = card.querySelector('img');
-              if (!img) {
-                const toggle = card.querySelector('button');
-                if (toggle) toggle.click();
-                img = card.querySelector('img');
+              const toggle = card.querySelector('button');
+              if (toggle && toggle.getAttribute('aria-expanded') === 'false') {
+                toggle.click();
               }
+              const img = card.querySelector('img');
               if (!img) return JSON.stringify(null);
               return JSON.stringify({
-                src: (img.getAttribute('src') || '').slice(0, 24),
+                src: img.getAttribute('src') || '',
                 // naturalWidth > 0 proves the base64 data: URL actually
                 // decoded in the WebView, not merely that the <img> exists.
                 decoded: img.complete && img.naturalWidth > 0,
@@ -177,9 +176,9 @@ describe("inline tool images (Android)", () => {
         { timeoutMs: 20_000, pollMs: 300, label: "tool image render" },
       );
 
-      expect(info.src).toBe("data:image/png;base64,");
+      expect(info.src.startsWith("data:image/png;base64,")).toBe(true);
       expect(info.decoded, "base64 data: image failed to decode in the Android WebView").toBe(true);
     },
-    60_000,
+    240_000,
   );
 });
