@@ -26,9 +26,23 @@ jobs:
           filters: |
             rust:
               - 'src-tauri/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - '.nvmrc'
+              - '.github/workflows/_fast-suite.yml'
+              - '.github/workflows/ci.yml'
             ts:
               - 'src/**'
               - 'tests/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'tsconfig.json'
+              - 'tsconfig.node.json'
+              - 'vite.config.ts'
+              - 'vitest.config.ts'
+              - '.nvmrc'
+              - '.github/workflows/_fast-suite.yml'
+              - '.github/workflows/ci.yml'
 
   fast:
     name: fast suite
