@@ -46,12 +46,15 @@ Embed build provenance at build time, in two places:
 
 - **Android APK** (`src-tauri/android/app/build.gradle.kts`, the shadow
   dir): `versionName` becomes `<tauri version>+<short sha>` (e.g.
-  `0.2.0+3b51a35`), and `versionCode` becomes minutes-since-epoch at Gradle
-  configuration time (fits `Int` until ~4085; a git-commit-count scheme was
-  rejected — CI's default shallow checkout makes `git rev-list --count`
-  return 1 regardless of actual history, so it wouldn't be reliably
-  increasing). This guarantees every build — even a rebuild of the exact
-  same commit — installs as a real update rather than a silent no-op.
+  `0.2.0+3b51a35`), and `versionCode` becomes seconds-since-epoch at Gradle
+  configuration time. One-second resolution means any human/CI-paced rebuild
+  (an APK build takes far longer than a second) gets a strictly higher code
+  than the last; it fits `Int` until the classic 2038 unix rollover, after
+  which it would go negative — acceptable for a debug-build provenance scheme.
+  A git-commit-count scheme was rejected: CI's default shallow checkout makes
+  `git rev-list --count` return 1 regardless of actual history, so it wouldn't
+  be reliably increasing. This makes every build — even a rebuild of the exact
+  same commit — install as a real update rather than a silent no-op.
 
 ## Consequences
 

@@ -339,7 +339,16 @@ async function init(): Promise<void> {
   const extDeps = {
     getHistory: (): unknown[] => [],
     registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
-      compactionRegistrations.push({ customType, keyFn });
+      // Dedupe by customType (last-write-wins). The factory re-runs
+      // loadExtensionsAsync on every session (re)build, so extensions
+      // re-register their compactable types each time; without this the array
+      // would grow one duplicate per type per /clear/switch/fork for the life
+      // of the worker. (Harmless to correctness — createPiRpcServer snapshots
+      // this once at boot — but a slow leak, and inconsistent with the
+      // renderer-map reset in loadExtensionsAsync.)
+      const existing = compactionRegistrations.findIndex((r) => r.customType === customType);
+      if (existing >= 0) compactionRegistrations[existing] = { customType, keyFn };
+      else compactionRegistrations.push({ customType, keyFn });
     },
   };
 
@@ -381,6 +390,12 @@ async function init(): Promise<void> {
   // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
   // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
   // /clear, switch, and fork rebuilds re-run the same load but off the boot path.
+  //
+  // NOTE: because the load now happens inside the factory (which runs inside
+  // createAgentSessionRuntime, timed below as runtimeMs), resourceLoaderMs is a
+  // SUBSET of runtimeMs, not a sibling phase. totalMs is measured independently
+  // so it stays accurate, but don't sum the individual phase fields expecting a
+  // partition — resourceLoaderMs and runtimeMs overlap.
   let resourceLoaderMs = 0;
   let resourceLoaderMsCaptured = false;
 
