@@ -5,7 +5,9 @@ import { createAnthropicOAuthConfig } from "../../src/oauth/anthropic-flow";
 const fakePkce = async () => ({ verifier: "verifier123", challenge: "challenge_abc" });
 
 /** Minimal fake `OAuthLoginCallbacks` recording call order. `onManualCodeInput` resolves a
- * caller-supplied value so tests can drive both the bare-code and full-redirect-URL paths. */
+ * caller-supplied value so tests can drive both the bare-code and full-redirect-URL paths.
+ * (Production only ever resolves this with the full redirect URL — see the state-hardening
+ * tests below — but the parser itself still recognizes a bare code structurally.) */
 function fakeCallbacks(manualCodeInput: () => Promise<string>) {
   const calls: string[] = [];
   const onAuth = vi.fn((_info: { url: string; instructions?: string }) => {
@@ -24,7 +26,14 @@ function fakeCallbacks(manualCodeInput: () => Promise<string>) {
 describe("createAnthropicOAuthConfig", () => {
   describe("login", () => {
     it("calls onAuth then onManualCodeInput, exchanges, returns OAuthCredentials", async () => {
-      const cb = fakeCallbacks(async () => "authcode123");
+      // Resolves with the full redirect URL (code+state), matching what production always
+      // forwards (see the "state is mandatory" tests below for why a bare code is no longer
+      // accepted).
+      const cb = fakeCallbacks(async () => {
+        const info = cb.onAuth.mock.calls[0][0] as { url: string };
+        const capturedState = new URL(info.url).searchParams.get("state")!;
+        return `pidroid://oauth-callback?code=authcode123&state=${capturedState}`;
+      });
       const exchange = vi.fn().mockResolvedValue({ access: "sk-ant-oat-x", refresh: "r", expires: 9_999_999_999_000 });
       const config = createAnthropicOAuthConfig({ exchange, refresh: vi.fn(), pkce: fakePkce });
 
@@ -76,6 +85,33 @@ describe("createAnthropicOAuthConfig", () => {
 
     it("throws on state mismatch (CSRF) when the pasted redirect URL carries the wrong state", async () => {
       const cb = fakeCallbacks(async () => "pidroid://oauth-callback?code=pastedcode&state=wrong-state");
+      const exchange = vi.fn();
+      const config = createAnthropicOAuthConfig({ exchange, refresh: vi.fn(), pkce: fakePkce });
+
+      await expect(config.login(cb)).rejects.toThrow(/state/i);
+      expect(exchange).not.toHaveBeenCalled();
+    });
+
+    it("throws when the pasted redirect URL omits state entirely (CSRF hardening: state is mandatory, not skip-when-absent)", async () => {
+      // In production, `onManualCodeInput` is always resolved with the FULL captured
+      // `pidroid://oauth-callback?code=...&state=...` deep-link URL — there is no bare-code
+      // manual-paste UI (see `src/lib/oauth-interaction-bridge.ts` / `App.tsx`'s deep-link
+      // handler, Task 5). A callback missing `state` entirely is therefore never legitimate
+      // and must be rejected exactly like a mismatched state, not silently accepted.
+      const cb = fakeCallbacks(async () => "pidroid://oauth-callback?code=pastedcode");
+      const exchange = vi.fn();
+      const config = createAnthropicOAuthConfig({ exchange, refresh: vi.fn(), pkce: fakePkce });
+
+      await expect(config.login(cb)).rejects.toThrow(/state/i);
+      expect(exchange).not.toHaveBeenCalled();
+    });
+
+    it("throws when a bare authorization code (no state) is pasted — bare-code paste has no state to validate", async () => {
+      // The parser still recognizes a bare code structurally (no reachable production UI
+      // exercises this today — kept only for parseAuthorizationInput's documented parity with
+      // pi's own parser), but since `state` is now mandatory, a bare code can never complete
+      // login. This pins that (safe) behavior rather than leaving it as an implicit consequence.
+      const cb = fakeCallbacks(async () => "authcode123");
       const exchange = vi.fn();
       const config = createAnthropicOAuthConfig({ exchange, refresh: vi.fn(), pkce: fakePkce });
 

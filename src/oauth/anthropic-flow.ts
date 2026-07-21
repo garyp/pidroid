@@ -154,12 +154,18 @@ interface ParsedAuthorizationInput {
 }
 
 /**
- * Parse what the user pasted into the `manual_code` prompt: either a bare
- * authorization code, or the full `pidroid://oauth-callback?code=...&state=...`
- * redirect URL (e.g. if the deep link didn't auto-capture and they copy-paste
- * it manually). Mirrors the shape of pi's own `parseAuthorizationInput`
- * (same source file as the constants above), minus the CLI-only `code#state`
- * shorthand, which isn't relevant to PiDroid's UI.
+ * Parse what the `manual_code` prompt resolves with: the full
+ * `pidroid://oauth-callback?code=...&state=...` redirect URL, in production
+ * always the one auto-captured by `App.tsx`'s deep-link handler (see
+ * `src/lib/oauth-interaction-bridge.ts`) — there is no bare-code manual-paste
+ * UI in PiDroid's "Sign in with Claude" flow today. Mirrors the shape of pi's
+ * own `parseAuthorizationInput` (same source file as the constants above),
+ * minus the CLI-only `code#state` shorthand, which isn't relevant to
+ * PiDroid's UI — including its bare-code fallback branch, kept for parity
+ * with pi's parser. Note that `login()` below now requires `state` to be
+ * present and matching (CSRF hardening), so a bare code parsed by the
+ * fallback branch can never actually complete a login even though this
+ * function still recognizes it structurally.
  */
 function parseAuthorizationInput(input: string): ParsedAuthorizationInput {
   const value = input.trim();
@@ -246,7 +252,15 @@ export function createAnthropicOAuthConfig(deps: CreateAnthropicOAuthConfigDeps)
       if (!parsed.code) {
         throw new Error("Anthropic OAuth: no authorization code found in the pasted input.");
       }
-      if (parsed.state !== undefined && parsed.state !== state) {
+      // `state` is mandatory, not skip-when-absent: in production, `onManualCodeInput` is
+      // ALWAYS resolved with the full captured `pidroid://oauth-callback?code=...&state=...`
+      // deep-link URL (see `src/lib/oauth-interaction-bridge.ts` / `App.tsx`'s deep-link
+      // handler) — there is no bare-code manual-paste UI in PiDroid's "Sign in with Claude"
+      // flow. A callback with no `state` (or a mismatched one) is therefore never legitimate
+      // and must be rejected identically — previously this compared `parsed.state !== state`
+      // ONLY when `parsed.state !== undefined`, which let a `pidroid://oauth-callback?code=...`
+      // redirect with `state` stripped out entirely bypass the CSRF check.
+      if (parsed.state !== state) {
         throw new Error("Anthropic OAuth: state mismatch — possible CSRF, aborting login.");
       }
 
