@@ -52,7 +52,7 @@ export async function subscribeDeepLink(
   const customEventHandler = (event: Event) => {
     const uri = (event as CustomEvent<string>).detail;
     if (uri) {
-      console.log("[pidroid] deep-link received:", uri);
+      console.log("[pidroid] deep-link received:", redactDeepLinkForLog(uri));
       handler(uri);
     }
   };
@@ -62,7 +62,7 @@ export async function subscribeDeepLink(
   // On Android this listener will never fire (the Rust callback is not registered),
   // but registering it is harmless.
   const tauriUnlisten = await listen<string>(DEEP_LINK_TAURI_EVENT, (event) => {
-    console.log("[pidroid] deep-link received:", event.payload);
+    console.log("[pidroid] deep-link received:", redactDeepLinkForLog(event.payload));
     handler(event.payload);
   });
 
