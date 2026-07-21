@@ -343,15 +343,30 @@ async function init(): Promise<void> {
     },
   };
 
-  // Create the resource loader once and prime extension bundles before the
-  // runtime is created, so getExtensions() returns real results when
-  // createAgentSessionRuntime calls it on first session creation.
+  // Create the resource loader once, but re-run loadExtensionsAsync() on every
+  // session (re)build inside the factory below — NOT just once here at boot.
+  //
+  // Why: pi-coding-agent ties each AgentSession to an ExtensionRunner built
+  // from resourceLoader.getExtensions(), and AgentSession.dispose() (called on
+  // every /clear, session switch, or fork) permanently marks that session's
+  // extension runtime "stale" (ExtensionRunner.invalidate() in
+  // dist/core/extensions/runner.js). If the SAME cached extensionsResult (and
+  // its shared ExtensionRuntime) were handed to every subsequent session, the
+  // first replacement in the worker's lifetime would poison it forever: any
+  // extension that later calls a pi.* action method (pi.sendMessage,
+  // pi.appendEntry, pi.exec, ...) from inside a tool/command/event handler —
+  // e.g. todo.ts's emitChecklist() — would throw "This extension ctx is stale
+  // after session replacement or reload" on every call from then on, even in
+  // a brand-new session. Calling loadExtensionsAsync() again per session
+  // rebuild gives each session its own fresh, non-poisoned ExtensionRuntime,
+  // matching upstream's own intended pattern (see pi-coding-agent's
+  // createAgentSessionServices(), which rebuilds its resourceLoader the same
+  // way on every factory invocation).
   //
   // Built-in extensions are registered as TypeScript factories directly so they
   // can import from the worker module graph (e.g. ChecklistWidget) rather than
   // relying on pi.ui injection. User-installed extensions continue to use the
   // OPFS CJS bundle path.
-  const t0ResourceLoader = t();
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
     { name: "undo-redo", factory: undoRedoFactory as never },
@@ -363,11 +378,11 @@ async function init(): Promise<void> {
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
     { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
   ]);
-  const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(VIRTUAL_CWD);
-  if (extErrors.length > 0) {
-    console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
-  }
-  const resourceLoaderMs = t() - t0ResourceLoader;
+  // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
+  // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
+  // /clear, switch, and fork rebuilds re-run the same load but off the boot path.
+  let resourceLoaderMs = 0;
+  let resourceLoaderMsCaptured = false;
 
   const factory: CreateAgentSessionRuntimeFactory = async ({
     cwd,
@@ -375,6 +390,17 @@ async function init(): Promise<void> {
     sessionManager,
     sessionStartEvent,
   }) => {
+    // Fresh extension registration for THIS session (initial boot and every
+    // later /clear, switch, or fork) — see the comment above resourceLoader.
+    const t0ExtLoad = t();
+    const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(cwd);
+    if (!resourceLoaderMsCaptured) {
+      resourceLoaderMs = t() - t0ExtLoad;
+      resourceLoaderMsCaptured = true;
+    }
+    if (extErrors.length > 0) {
+      console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
+    }
     const sm = SettingsManager.fromStorage(settingsStorage);
     const services: AgentSessionServices = {
       cwd,
@@ -442,8 +468,8 @@ async function init(): Promise<void> {
 
   // Collect extension loader errors before the server is created so we can
   // emit them as extension_error events once the server port is ready.
-  // The loader has already run loadExtensionsAsync() above, so getExtensions()
-  // returns the final result immediately.
+  // The factory above has already run loadExtensionsAsync() at least once (for
+  // the initial session), so getExtensions() returns the final result immediately.
   const pendingExtensionErrors = resourceLoader.getExtensions().errors.map((e) => ({
     source: e.path,
     message: e.error,

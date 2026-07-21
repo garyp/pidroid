@@ -46,7 +46,7 @@ type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
 import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
-import { wrapPiForExtension, type ExtensionHostDeps } from "./extension-host";
+import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -88,9 +88,20 @@ export class OPFSResourceLoader implements ResourceLoader {
    *   1. Built-in TypeScript factories registered at construction time (always).
    *   2. User-installed JS bundles from /resources/extensions/*.js in OPFS (if present).
    *
-   * Must be called once at worker startup before createAgentSessionRuntime.
+   * Must be awaited before the first createAgentSessionRuntime call, and again
+   * on every later session replacement (new session, switch, or fork) — the
+   * caller's session factory should call this on every invocation, not just
+   * once at boot. Each call builds a brand-new ExtensionRuntime; reusing a
+   * cached one across a session replacement would let pi-coding-agent's
+   * "stale extension ctx" guard (tripped by AgentSession.dispose()) poison
+   * every later call from an extension that invokes a pi.* action method
+   * (pi.sendMessage, pi.appendEntry, pi.exec, ...) outside registration time.
    */
   async loadExtensionsAsync(cwd: string): Promise<LoadExtensionsResult> {
+    // Re-registering the same builtin/user extensions on this call would
+    // otherwise trip the "last-write-wins" warning below for every renderer
+    // registered by a previous call.
+    resetRegisteredRenderers();
     const runtime = createExtensionRuntime();
     // No-op EventBus shim — the real bus is bound by ExtensionRunner.bindCore().
     const noopBus: { emit: () => void; on: () => () => void } = {

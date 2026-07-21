@@ -87,6 +87,12 @@ export function takeRegisteredRenderers(): Array<[string, MessageRendererFactory
   return [...messageRenderers.entries()];
 }
 
-export function _resetForTests(): void {
+/**
+ * Clears the module-level renderer registry. Called by OPFSResourceLoader
+ * before every loadExtensionsAsync() run (initial boot and every later
+ * session replacement) so re-registering the same renderers doesn't trip the
+ * "last-write-wins" warning below. Also used by tests to isolate state.
+ */
+export function resetRegisteredRenderers(): void {
   messageRenderers.clear();
 }
