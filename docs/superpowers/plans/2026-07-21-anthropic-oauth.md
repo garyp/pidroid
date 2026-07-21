@@ -412,3 +412,20 @@ git commit -m "test: Anthropic OAuth worker-restart + refresh journey; Android v
 **Known lookups the executor resolves against the real code (not gaps):** the worker's `requestUI` helper shape (Task 2/5), the exact `registerBundledOAuthFlowLoaders` export + call-site ordering (Task 4), pi's Anthropic OAuth constants + exchange request shape (Task 3), the entanglement of the bearer shim vs. the Rust URL-gate (Task 7), and `App.tsx`'s existing deep-link capture to reuse (Task 5).
 
 **Risk note (front-loaded):** Task 3's unit test is the earliest end-to-end validation of the flow logic; Task 9's Android run is the mandatory real-device gate (native deep-link + Stronghold + getAuth bearer). If Task 3/5 reveals that pi's `ModelRuntime.login` can't drive a long-pending main-thread `manual_code` prompt across the browser round-trip (the chief unknown), escalate before building Tasks 6–9 on top.
+
+---
+
+## CORRECTION (post-Task-4 investigation — supersedes the `registerBundledOAuthFlowLoaders` approach)
+
+`registerBundledOAuthFlowLoaders` is NOT usable: it's a private (non-exported) pi-ai API, it's a module-global mutated on ONE of the **two on-disk pi-ai copies** (ModelRuntime uses the nested copy → registering on PiDroid's top-level import is a silent no-op), and its loaders are Node-only anyway. **Use `ModelRuntime.registerProvider` instead.**
+
+**Corrected recipe:**
+1. **Register (Task 4):** `modelRuntime.registerProvider("anthropic", { oauth: createAnthropicOAuthConfig({ exchange, refresh, pkce }) })`. OMIT `models`/`api`/`streamSimple`/`baseUrl`/`apiKey` — the built-in Anthropic catalog + Messages-API impl (with the `sk-ant-oat` Bearer sniff) are inherited via `composeModelProvider`'s `base`. Instance-scoped (no module-global; dual-copy-safe); structural (no `instanceof`). No all-five passthroughs needed.
+2. **Task 3 re-shape:** `createAnthropicOAuthConfig(deps)` returns an **`ExtensionOAuthConfig`** (NOT native `OAuthAuth`):
+   - `name: string` (e.g. "Claude").
+   - `login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials>` — build the authorize URL (PKCE, `code=true`, `redirect_uri=pidroid://oauth-callback`, `state`), `callbacks.onAuth({ url, instructions? })`, `const input = await callbacks.onManualCodeInput()`, parse code+state, validate, `const t = await exchange({code, state, verifier, redirectUri})`, return `{ access: t.access, refresh: t.refresh, expires: t.expires }`. (`OAuthLoginCallbacks`: `onAuth`/`onDeviceCode`/`onPrompt`/`onProgress?`/`onManualCodeInput?`/`onSelect`/`signal?`.)
+   - `refreshToken(credentials): Promise<OAuthCredentials>` — `const t = await refresh({refreshToken: credentials.refresh})`; return `{ access: t.access, refresh: t.refresh ?? credentials.refresh, expires: t.expires }`.
+   - `getApiKey(credentials): string` — return `credentials.access` (the `sk-ant-oat…` token; the built-in Anthropic api turns it into a Bearer).
+   The PKCE/authorize-URL/state/exchange LOGIC from the current Task 3 impl is reused verbatim — only the object shape (method names/signatures) changes.
+3. **Task 2 UNCHANGED:** keep `modelRuntime.login("anthropic","oauth", piDroidAuthInteraction)` with the native `AuthInteraction` bridge. Upstream `adaptOAuth` (`provider-composer.js`) maps `onAuth→notify({type:"auth_url"})`, `onManualCodeInput→prompt({type:"manual_code"})`, `onProgress→notify({type:"progress"})`, etc. — so the bridge's `notify`/`prompt` are exactly what it drives.
+4. **Persistence/resolution AUTOMATIC:** `Models.login` writes the returned credential into the `CredentialStore`; `getAuth("anthropic")` reads it, calls `refreshToken` if expired (under the store lock), then `getApiKey` → `ModelAuth.apiKey` → the `sk-ant-oat` Bearer path.
