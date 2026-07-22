@@ -405,6 +405,11 @@ describe("extension capability scoping (Android): declared works, undeclared ref
       expect(probeCmd!.description).toContain("fetch:undefined");
 
       // ── (b) Undeclared refused (register-tool) ──
+      // NB: get_commands enumerates extension *commands*, never agent *tools*,
+      // so this absence would hold regardless of gating — it is a sanity guard,
+      // not the load-bearing check. The real proof that register-tool gating
+      // fired is the named extension_error diagnostic asserted below (the
+      // denied() stub's message for undeclared-tool-ext.js).
       expect(names, "undeclared-tool must never register").not.toContain("/undeclared-tool");
 
       // ── Default-manifest / empty-caps refused (register-command) ──
