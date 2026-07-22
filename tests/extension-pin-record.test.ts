@@ -127,4 +127,37 @@ describe("LayerDispatcher extension-pin recording", () => {
     expect(recordExtensionPin).not.toHaveBeenCalled();
     expect(invokeFn).toHaveBeenCalledTimes(1);
   });
+
+  it("pins an extension with manifest capabilities (order-insensitive)", async () => {
+    const { d, recordExtensionPin } = buildDispatcher();
+    const path = "/home/user/.pi/resources/extensions/memdb.js";
+    const manifestSource = `/* @pidroid-manifest {"capabilities":["ui","network"]} */
+module.exports=()=>{}`;
+    const content = new TextEncoder().encode(manifestSource);
+
+    await d.writeFile(path, content);
+
+    const expectedHash = await sha256Hex(manifestSource);
+    expect(recordExtensionPin).toHaveBeenCalledTimes(1);
+    // Capabilities order-insensitive: extract and compare as sets
+    const callArgs = (recordExtensionPin.mock.calls as unknown[][])[0];
+    expect(callArgs).toBeDefined();
+    const [name, hash, caps] = callArgs as [string, string, string[]];
+    expect(name).toBe("memdb");
+    expect(hash).toBe(expectedHash);
+    expect(new Set(caps)).toEqual(new Set(["ui", "network"]));
+  });
+
+  it("pins an extension without manifest with empty capabilities array", async () => {
+    const { d, recordExtensionPin } = buildDispatcher();
+    const path = "/home/user/.pi/resources/extensions/nomanifest.js";
+    const source = "module.exports=()=>{}";
+    const content = new TextEncoder().encode(source);
+
+    await d.writeFile(path, content);
+
+    const expectedHash = await sha256Hex(source);
+    expect(recordExtensionPin).toHaveBeenCalledTimes(1);
+    expect(recordExtensionPin).toHaveBeenCalledWith("nomanifest", expectedHash, []);
+  });
 });
