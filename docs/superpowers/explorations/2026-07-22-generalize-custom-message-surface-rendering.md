@@ -52,3 +52,17 @@ Pick the approach during implementation; (a) is the faithful mirror of the live 
 ## Scope
 
 Small-medium. One interceptor line + the resume-`hasSurface` reconstruction + deleting the `builtins.tsx` registrations, guarded by the existing a2ui e2e/android specs.
+
+## Security note (custom-entry surface path)
+
+The generic custom-entry surface mechanism introduces no new trust boundary: an
+extension only gets a surface for a `customType` it *itself* registered a widget
+factory for (factory-gated via `surfaceRuntime.hasRenderer`); the surface renders
+through the fixed A2UI catalog (`Text` content is React-escaped — no HTML/script
+injection); and extensions already run with full worker privileges, so the
+worker-asserted, client-trusted `hasSurface` flag crosses no boundary (same-origin
+worker). One thing to keep in mind as more extensions adopt this: `SurfaceRuntime.
+materialize()` calls `widget.render(surface)` without a try/catch, so a factory
+whose `render()` throws propagates up through the `appendCustomEntry` patch into the
+extension's event handler (identical to the pre-existing custom-message path). Worth
+a defensive try/catch if this becomes a broadly-used extension surface.
