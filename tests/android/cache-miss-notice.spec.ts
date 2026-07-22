@@ -8,13 +8,13 @@
 // `npx vitest run --config vitest.android.config.ts tests/android/cache-miss-notice.spec.ts`)
 // wherever an emulator is available.
 //
-// What it verifies: the worker emits a `cache_miss_notice` event (rendered as
-// `.msg-cache-miss`, see src/ui/renderers/SummaryCards.tsx's CacheMissNoticeCard)
-// when a turn reprocesses tokens that a prior turn had cached, detected at
-// message_end by src/agent/cache-miss.ts's detectCacheMiss and gated by the
-// showCacheMissNotices setting (worker.ts defaults it ON — see
-// "PiDroid defaults cache-miss notices ON"). This mirrors the real two-turn
-// path in tests/e2e/cache-miss-notice.spec.ts, but drives the real worker
+// What it verifies: the built-in cache-miss-notices extension
+// (src/extensions-default/cache-miss-notices.ts) appends a `cache_miss_notice`
+// custom entry — rendered via the renderer registry as `.msg-cache-miss`, see
+// src/ui/renderers/CacheMissNotice.tsx — when a turn reprocesses tokens that a
+// prior turn had cached, detected at message_end by src/agent/cache-miss.ts's
+// detectCacheMiss. Always on; no user-facing toggle. This mirrors the real
+// two-turn path exercised in Playwright, but drives the real worker
 // under the actual Tauri IPC / Android WebView (CSP, MessagePort, real fs
 // bridge) instead of Playwright's mocked Tauri IPC — the platform risk this
 // layer exists to catch per AGENTS.md's three-layer test policy.

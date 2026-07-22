@@ -343,9 +343,6 @@ export function App() {
             window.__pidroidTest.fireAgentStart = () => {
               rpcClient._dispatchEventForTesting({ type: "agent_start" });
             };
-            window.__pidroidTest.fireCacheMissNotice = (fields) => {
-              rpcClient._dispatchEventForTesting({ type: "cache_miss_notice", ...fields });
-            };
             window.__pidroidTest.triggerRenderCrash = () => {
               registerMessageRenderer("test-crash-renderer", () => {
                 throw new Error("[test-seam] intentional render crash for error boundary test");
@@ -525,9 +522,6 @@ export function App() {
         // comment in the service-mode branch above.
         window.__pidroidTest.fireAgentStart = () => {
           rpcClient._dispatchEventForTesting({ type: "agent_start" });
-        };
-        window.__pidroidTest.fireCacheMissNotice = (fields) => {
-          rpcClient._dispatchEventForTesting({ type: "cache_miss_notice", ...fields });
         };
         window.__pidroidTest.triggerRenderCrash = () => {
           registerMessageRenderer("test-crash-renderer", () => {

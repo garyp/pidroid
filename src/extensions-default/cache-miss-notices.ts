@@ -3,7 +3,8 @@
  * detects a *significant* prompt-cache miss (tokens that should have been
  * cache-read were reprocessed at full price) and appends a passive, non-LLM-
  * context custom entry to the transcript. Replaces the former core wire-event
- * implementation (PR #68). Detection logic lives in ../agent/cache-miss.ts.
+ * implementation (PR #68), removed in this change. Detection logic lives in
+ * ../agent/cache-miss.ts.
  *
  * Hook: message_end fires before the message is persisted, so
  * ctx.sessionManager.getEntries() does not yet contain it — the exact

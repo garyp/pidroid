@@ -915,19 +915,6 @@ function handleEvent(
         },
       ]);
       return;
-    case "cache_miss_notice":
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `cachemiss-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          kind: "cache_miss_notice" as const,
-          missedTokens: event.missedTokens,
-          missedCost: event.missedCost,
-          idleMs: event.idleMs,
-          modelChanged: event.modelChanged,
-        },
-      ]);
-      return;
     case "custom_entry_appended":
       // An extension called pi.appendEntry(type, data) in the worker.
       // Push a kind:"custom" ChatEntry so CustomMessage can render it.

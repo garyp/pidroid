@@ -123,8 +123,6 @@ export type PiRpcCommand =
   // Phase 4a: Retry
   // AgentSession.setAutoRetryEnabled(enabled)
   | { id: string; type: "set_auto_retry"; enabled: boolean }
-  // SettingsManager.setShowCacheMissNotices(enabled)
-  | { id: string; type: "set_show_cache_miss_notices"; enabled: boolean }
   // AgentSession.abortRetry()
   | { id: string; type: "abort_retry" }
   // Phase 4a: Model
@@ -300,7 +298,6 @@ export interface CurrentSettingsResult {
   defaultThinkingLevel?: ThinkingLevel;
   autoCompaction?: boolean;
   autoRetry?: boolean;
-  showCacheMissNotices?: boolean;
 }
 
 /**
@@ -387,10 +384,6 @@ export type PiRpcEvent =
       result?: CompactionResultWire;
       estimatedTokensAfter?: number;
     }
-  // RPC-layer addition: emitted at message_end when detectCacheMiss finds a
-  // prompt-cache miss on the just-finished assistant message. Gated on
-  // SettingsManager.getShowCacheMissNotices() worker-side (see cache-miss.ts).
-  | { type: "cache_miss_notice"; missedTokens: number; missedCost: number; idleMs: number; modelChanged: boolean }
   // RPC-layer addition: extension error forwarded from the agent worker
   | { type: "extension_error"; source: string; message: string }
   // Mirrors AgentSessionEvent "session_info_changed"
