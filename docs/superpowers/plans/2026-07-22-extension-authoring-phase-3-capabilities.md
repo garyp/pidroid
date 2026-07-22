@@ -92,7 +92,7 @@ Capability → gated surface:
 | `events:current-session` (default) | `pi.on` handler registration is always allowed; `ctx.sessionManager` (current-session reads) available |
 | `sessions:all` | command-ctx `newSession`/`fork`/`navigateTree`/`switchSession` (cross-session/tree mutation) |
 | `ui` | `ctx.ui.*` dialog methods; `pi.registerShortcut`; `pi.registerMessageRenderer`/`registerEntryRenderer` |
-| `network` | `pi.registerProvider`/`unregisterProvider` **and** any host-injected fetch surface (e.g. web-fetch's `netFetch` factory dep — see Task 4b: the host injects it only for a built-in that declared `network`). An extension that performs network via a host-injected fetch MUST declare `network`. |
+| `network` | `pi.registerProvider`/`unregisterProvider`, **and** a host-mediated `pi.fetch` — a Rust per-origin-gated buffered fetch (`netHostApi.fetchBuffered`) placed on the extension's `pi` **only when `network` is granted**, available to ANY declaring extension (built-in or user). Composes with per-origin approval (each origin is still approved in Rust — spec §17.3). Any extension that does network MUST declare `network`. |
 | `register-tool` | `pi.registerTool` |
 | `register-command` | `pi.registerCommand` |
 
@@ -281,12 +281,14 @@ git commit -m "Add scopeCtx: capability-gated ctx wrapper"
 - Gate `pi.*` action methods: `registerTool`→`register-tool`, `registerCommand`→`register-command`, `registerProvider`/`unregisterProvider`→`network`, `registerShortcut`/`registerMessageRenderer`/`registerEntryRenderer`→`ui`. A gated-out method is replaced with a stub throwing `"extension '<name>' called <method> without the '<cap>' capability"`.
 - Intercept handler-registration methods so the runner-minted ctx is scoped: wrap `on(ev, h)` → `raw.on(ev, (e, ctx) => h(e, scopeCtx(ctx, grant)))`; wrap `registerCommand(name, opts)` → scope `opts.handler`'s 2nd arg; wrap `registerTool(def)` → scope `def.execute`'s ctx (last arg); wrap `registerShortcut(key, opts)` → scope `opts.handler`'s arg. (Do this only when the method is granted; `on` is always granted.)
 - Keep the existing `registerMessageRenderer` override + `pi.ui` tree-builder additions (but `registerMessageRenderer` now also requires `ui` — if not granted, the stub throws).
+- **`network` → `pi.fetch` (host fetch surface):** when `network` is granted, set `wrapped.fetch = deps.netFetch` — a host-mediated buffered fetch (Rust per-origin-gated), injected via `ExtensionHostDeps`. When `network` is NOT granted, `pi.fetch` is absent (a bundle calling it gets `pi.fetch is not a function`). This is the single fetch surface for BOTH user extensions and (after Task 4b) built-in web-fetch — so a user-authored web-fetch works identically. `ExtensionHostDeps` gains `netFetch: <buffered-fetch type>` (read the type from web-fetch's current `netFetch` dep / `netHostApi.fetchBuffered`); worker.ts threads `netHostApi.fetchBuffered` into `extensionDeps`. Per-origin approval still happens in Rust `net_fetch.rs` at call time — declaring `network` grants the surface, not blanket egress.
 
 - [ ] **Step 1: Write failing tests** — `tests/extension-host-capabilities.test.ts`. Build a fake `raw` ExtensionAPI recording calls (`on`, `registerTool`, `registerCommand`, `registerProvider`, `registerShortcut`). Assert:
   - `new Set(["register-tool","register-command","network","ui"])`: those methods all reach `raw` (a fully-declared extension works).
   - `new Set(["register-command"])`: `wrapped.registerCommand(...)` reaches `raw`; `wrapped.registerTool(...)` throws /register-tool/; `wrapped.registerProvider(...)` throws /network/.
   - `on` handler ctx is scoped: register an `on` handler, invoke the handler `raw` received with a fake ctx `{ switchSession: () => "x" }`, assert the extension's handler saw a ctx whose `switchSession()` throws /sessions:all/ (grant without sessions:all), or returns "x" (grant with sessions:all).
   - `pi.ui.Text` (tree builder) is present regardless of grant (not gated).
+  - `network` grant (with `deps.netFetch` a spy) → `wrapped.fetch === deps.netFetch`; a grant WITHOUT `network` → `wrapped.fetch === undefined`.
 
 - [ ] **Step 2: Run to verify it fails** — FAIL (no grant param / no gating).
 
@@ -326,6 +328,7 @@ export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI, dep
     wrapped["registerShortcut"] = (key: unknown, opts: any) =>
       (raw as any).registerShortcut(key, { ...opts, handler: (ctx: object) => opts.handler(scopeCtx(ctx, grant)) });
   }
+  if (granted("network") && deps.netFetch) wrapped["fetch"] = deps.netFetch;  // host fetch surface (Rust per-origin-gated)
   // existing registerMessageRenderer override — wrap so it throws when !granted("ui"):
   wrapped["registerMessageRenderer"] = granted("ui")
     ? /* existing renderer-map override */
@@ -357,7 +360,7 @@ git commit -m "Capability-scope wrapPiForExtension (grant is a required Set)"
 The declarations (verify each against the extension's real usage — an under-declaration breaks that extension, which the tests below must catch):
 `mobile-defaults: []`, `undo-redo: ["ui","register-command"]`, `todo: ["ui","register-tool","register-command"]`, `web-fetch: ["register-tool","network"]`, `anthropic-oauth: ["network"]`, `sample-checklist / sample-progress / sample-form / sample-formatting / sample-slot-widget: ["ui","register-command"]`, `test-image: ["register-tool"]`. (`permission-gate` is NOT in this list — it's not a pi extension.)
 
-**Make web-fetch's `network` declaration load-bearing (Step 2b).** In `worker.ts`, web-fetch's factory currently gets `netFetch` injected unconditionally (`webFetchFactory({ netFetch: netHostApi.fetchBuffered })`). Change it so the host injects `netFetch` **only if** web-fetch's declared `capabilities` include `"network"` (e.g. compute the dep from the built-in entry's caps). This ties the declaration to the actual fetch surface: removing `network` from web-fetch's declaration removes its `netFetch`, breaking its tool — real dogfood, not cosmetic labeling. (The pi/ctx `network` gating — `registerProvider` — stays in `wrapPiForExtension`, Task 4; this step handles the separate factory-injected fetch surface.)
+**Migrate web-fetch to `pi.fetch` (Step 2b — dogfood).** web-fetch currently gets `netFetch` injected as a bespoke factory dep (`webFetchFactory({ netFetch: netHostApi.fetchBuffered })` in `worker.ts`) and calls `deps.netFetch(...)`. Change web-fetch's factory to use **`pi.fetch(...)`** instead — the SAME host-mediated fetch a user extension gets from the `network` capability (Task 4). Drop the `netFetch` factory dep from `webFetchFactory` and from its worker.ts construction. Now web-fetch's `network` declaration is truly load-bearing: without it, `pi.fetch` is absent and its tool fails — real dogfood, and it proves a user-authored web-fetch works identically. Update any web-fetch unit test to the `pi.fetch` shape (inject a fake `pi.fetch`). `pi.fetch`'s implementation + wiring is Task 4 (below) — do Task 4 first, then this migration.
 
 - [ ] **Step 1: Add the field** — add `capabilities: readonly Capability[]` to `BuiltInExtension` (import `Capability` from `./extension-capabilities`). This will make every existing built-in registration in worker.ts a type error until they declare — that is intended.
 
