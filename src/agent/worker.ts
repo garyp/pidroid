@@ -105,6 +105,7 @@ import {
   PATH_SETTINGS_GLOBAL,
   PATH_SETTINGS_PROJECT,
   PATH_APPROVALS_JSON,
+  pathParts,
 } from "../stubs/opfs-paths";
 import { writeSystemApprovals } from "./system-approvals";
 import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
@@ -172,11 +173,6 @@ const ui = {
 
 function t(): number {
   return performance.now();
-}
-
-// Convert absolute path "/a/b/c" to ["a", "b", "c"] for primeSyncHandle.
-function pathParts(path: string): string[] {
-  return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
 async function init(): Promise<void> {

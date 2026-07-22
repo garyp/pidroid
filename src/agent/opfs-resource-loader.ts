@@ -44,14 +44,9 @@ import { loadThemeFromPath } from "@earendil-works/pi-coding-agent/dist/modes/in
 // internal import that may break across package versions.
 type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync, primeSyncHandle } from "../stubs/node-fs";
-import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
+import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
-
-// Convert an absolute OPFS path "/a/b/c" to ["a", "b", "c"] for primeSyncHandle.
-function pathParts(path: string): string[] {
-  return path.replace(/^\/+/, "").split("/").filter(Boolean);
-}
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -72,6 +67,17 @@ export interface BuiltInExtension {
   factory: ExtensionFactory;
 }
 
+/**
+ * PRECONDITION — OPFS handle priming. The synchronous getters (`getSkills`,
+ * `getPrompts`, `getThemes`, `getAgentsFiles`) read resource files via the
+ * OPFS-backed sync `fs` stub, which requires the file's sync handle to already
+ * be primed. The boot walk no longer pre-opens handles, so `loadExtensionsAsync`
+ * (async) primes the whole resource tree via `primeResourceHandles()` before the
+ * getters run. Callers MUST invoke `loadExtensionsAsync` before any sync getter;
+ * calling a getter on a prior-session file without that will throw
+ * "OPFS handle not primed". The worker session factory guarantees this ordering.
+ * See docs/superpowers/specs/2026-07-21-opfs-handle-priming-separation-design.md.
+ */
 export class OPFSResourceLoader implements ResourceLoader {
   constructor(
     private readonly root: string = PATH_RESOURCES_DIR,
@@ -206,7 +212,8 @@ export class OPFSResourceLoader implements ResourceLoader {
     if (existsSync(promptsDir)) {
       for (const entry of readdirSync(promptsDir)) {
         if (!entry.endsWith(".md")) continue;
-        await primeSyncHandle(pathParts(`${promptsDir}/${entry}`));
+        const filePath = `${promptsDir}/${entry}`;
+        if (existsSync(filePath)) await primeSyncHandle(pathParts(filePath));
       }
     }
 
@@ -214,7 +221,8 @@ export class OPFSResourceLoader implements ResourceLoader {
     if (existsSync(themesDir)) {
       for (const entry of readdirSync(themesDir)) {
         if (!entry.endsWith(".json")) continue;
-        await primeSyncHandle(pathParts(`${themesDir}/${entry}`));
+        const filePath = `${themesDir}/${entry}`;
+        if (existsSync(filePath)) await primeSyncHandle(pathParts(filePath));
       }
     }
 

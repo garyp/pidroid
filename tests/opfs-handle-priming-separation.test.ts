@@ -208,4 +208,34 @@ describe("OPFSResourceLoader primes resource handles ahead of the sync getters",
     expect(skills.map((s) => s.name)).toContain("demo");
     expect(diagnostics.some((d) => /not primed/.test(d.message))).toBe(false);
   });
+
+  it("primes prompts, themes, and AGENTS.md so their getters don't throw 'not primed'", async () => {
+    const { nodeFs, OPFSResourceLoader, shadowSetFile } = await setup();
+    const root = "/home/user/.pi/resources";
+
+    // Prior-session resource files across the remaining getter categories.
+    nodeFs.mkdirSync(`${root}/prompts`, { recursive: true });
+    shadowSetFile(["home", "user", ".pi", "resources", "prompts", "greet.md"], 8);
+    nodeFs.mkdirSync(`${root}/themes`, { recursive: true });
+    shadowSetFile(["home", "user", ".pi", "resources", "themes", "dark.json"], 8);
+    shadowSetFile(["home", "user", ".pi", "resources", "AGENTS.md"], 8);
+
+    const loader = new OPFSResourceLoader(root);
+    await loader.loadExtensionsAsync("/home/user");
+
+    // getPrompts reads the .md via the primed handle (no not-primed diagnostic).
+    const { prompts, diagnostics: promptDiags } = loader.getPrompts();
+    expect(prompts.map((p) => p.name)).toContain("greet");
+    expect(promptDiags.some((d) => /not primed/.test(d.message))).toBe(false);
+
+    // getThemes reads via loadThemeFromPath; empty JSON fails to parse, but the
+    // read itself must NOT throw "not primed".
+    const { diagnostics: themeDiags } = loader.getThemes();
+    expect(themeDiags.some((d) => /not primed/.test(d.message))).toBe(false);
+
+    // getAgentsFiles has no try/catch — an unprimed read would throw straight
+    // out of it. Priming makes it return the entry cleanly.
+    expect(() => loader.getAgentsFiles()).not.toThrow();
+    expect(loader.getAgentsFiles().agentsFiles.map((f) => f.path)).toContain(`${root}/AGENTS.md`);
+  });
 });
