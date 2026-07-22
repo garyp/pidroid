@@ -47,6 +47,7 @@ import { existsSync, readFileSync, readdirSync, primeSyncHandle } from "../stubs
 import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
+import { sha256Hex } from "./extension-hash";
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -83,6 +84,19 @@ export class OPFSResourceLoader implements ResourceLoader {
     private readonly root: string = PATH_RESOURCES_DIR,
     private readonly extensionDeps: ExtensionHostDeps = { getHistory: () => [], registerCompactableType: () => {} },
     private readonly builtInExtensions: ReadonlyArray<BuiltInExtension> = [],
+    // Verifies a user-installed .js bundle's content hash against the pin
+    // ledger before it is evaluated. Fail-closed by default: a caller that
+    // omits this (or a test that constructs OPFSResourceLoader without it)
+    // gets a deny-all, so an unpinned/unverified bundle is refused rather
+    // than silently trusted. Built-in TS factories (this.builtInExtensions)
+    // are never pin-checked — only user-installed OPFS .js bundles.
+    private readonly checkPin: (
+      name: string,
+      hash: string,
+    ) => Promise<{ approved: boolean; capabilities: string[] }> = async () => ({
+      approved: false,
+      capabilities: [],
+    }),
   ) {}
 
   private _extensionsResult: LoadExtensionsResult | null = null;
@@ -156,6 +170,20 @@ export class OPFSResourceLoader implements ResourceLoader {
           // otherwise throw "OPFS handle not primed".
           await primeSyncHandle(pathParts(extensionPath));
           const source = readFileSync(extensionPath, { encoding: "utf-8" }) as string;
+          // Extension name is derived from the bundle filename without the .js extension.
+          const extensionName = entry.replace(/\.js$/, "");
+          // Fail-closed pin verification: hash the exact source string that was
+          // just read and refuse to evaluate it unless the pin ledger approves
+          // that hash for this extension name. Runs BEFORE the new Function()
+          // eval below — an unpinned/modified bundle is never executed.
+          const hash = await sha256Hex(source);
+          const pin = await this.checkPin(extensionName, hash);
+          if (!pin.approved) {
+            throw new Error(
+              `refused: extension '${extensionName}' is not approved for this content ` +
+              `(unpinned or modified since approval; hash ${hash.slice(0, 12)}…). Re-install to approve.`,
+            );
+          }
           // Minimal CommonJS shim: extension bundles use `module.exports = factory`
           // or `exports.default = factory`. No require() support — bundles must be
           // self-contained (single file, no dynamic imports).
@@ -171,8 +199,6 @@ export class OPFSResourceLoader implements ResourceLoader {
           if (!factory) {
             throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
           }
-          // Extension name is derived from the bundle filename without the .js extension.
-          const extensionName = entry.replace(/\.js$/, "");
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
