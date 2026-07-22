@@ -239,3 +239,156 @@ describe("OPFSResourceLoader primes resource handles ahead of the sync getters",
     expect(loader.getAgentsFiles().agentsFiles.map((f) => f.path)).toContain(`${root}/AGENTS.md`);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 3. primeSessionHandles primes persisted session JSONL files ahead of
+//    SessionManager.continueRecent()'s synchronous header reads
+// ---------------------------------------------------------------------------
+//
+// Guards the Bug-4 regression class: continueRecent → findMostRecentSession
+// reads each session file's header via openSync + readSync (readSessionHeader).
+// With the boot walk no longer pre-opening handles, a prior-session file that
+// exists in the shadow tree but is unprimed throws "OPFS handle not primed",
+// upstream swallows it, drops the session, and continueRecent creates a fresh
+// one — losing the session ID and message history across a worker restart.
+
+describe("primeSessionHandles primes persisted session files before continueRecent", () => {
+  const _POOL_KEY = "__pidroid_opfs_sync_handle_pool__";
+  type PoolGlobal = typeof globalThis & {
+    [_POOL_KEY]?: Map<string, FileSystemSyncAccessHandle>;
+  };
+
+  beforeEach(() => {
+    vi.resetModules();
+    const pool = (globalThis as PoolGlobal)[_POOL_KEY];
+    if (pool) pool.clear();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function setup() {
+    const makeHandle = (): FileSystemSyncAccessHandle => {
+      const data = { buf: new Uint8Array(1024), size: 0 };
+      return {
+        getSize: () => data.size,
+        truncate: (s: number) => {
+          data.buf.fill(0, s);
+          data.size = s;
+        },
+        write: (src: BufferSource, opts: { at: number }) => {
+          const bytes = src instanceof Uint8Array ? src : new Uint8Array(src as ArrayBuffer);
+          data.buf.set(bytes, opts.at);
+          const end = opts.at + bytes.byteLength;
+          if (end > data.size) data.size = end;
+          return bytes.byteLength;
+        },
+        read: (buf: Uint8Array, opts: { at: number }) => {
+          const n = Math.min(buf.byteLength, Math.max(0, data.size - opts.at));
+          buf.set(data.buf.subarray(opts.at, opts.at + n), 0);
+          return n;
+        },
+        flush: () => {},
+        close: () => {},
+      } as unknown as FileSystemSyncAccessHandle;
+    };
+
+    const primeMock = vi.fn(async (parts: string[]) => {
+      const pool = (globalThis as PoolGlobal)[_POOL_KEY];
+      const key = parts.join("/");
+      if (pool && !pool.has(key)) pool.set(key, makeHandle());
+    });
+
+    vi.doMock("../src/agent/opfs-fs-root", () => ({
+      getCachedSyncHandle: (parts: string[]) =>
+        (globalThis as PoolGlobal)[_POOL_KEY]?.get(parts.join("/")),
+      evictHandle: () => {},
+      evictHandlesUnder: () => {},
+      getOPFSRoot: async () => {
+        throw new Error("OPFS not available in this environment");
+      },
+      resolveDir: async () => {
+        throw new Error("OPFS not available in this environment");
+      },
+      primeSyncHandle: primeMock,
+      NOT_AVAILABLE_MSG: "OPFS not available in this environment",
+      syncHandlePool: new Map(),
+    }));
+
+    const nodeFs = await import("../src/stubs/node-fs");
+    const { OpfsDriver } = await import("../src/agent/fs-drivers/opfs");
+    const snapshotMod = await import("../src/agent/mount/snapshot");
+    const registryMod = await import("../src/agent/mount/js-driver-registry");
+    snapshotMod.setMountSnapshotForTests({
+      version: 1,
+      entries: [
+        {
+          prefix: "/",
+          driver_kind: "js",
+          js_driver_id: "opfs",
+          capabilities: { readable: true, writable: true },
+        },
+      ],
+      child_mounts: {},
+    });
+    const registry = new registryMod.JsDriverRegistry();
+    registry.registerSync("opfs", new OpfsDriver("/"));
+    registry.freeze();
+    registryMod.setJsDriverRegistry(registry);
+
+    const { primeSessionHandles } = await import("../src/agent/prime-session-handles");
+    const { shadowSetFile } = await import("../src/agent/fs-drivers/opfs-state");
+    return { nodeFs, primeSessionHandles, shadowSetFile, primeMock };
+  }
+
+  const SESSION_DIR = "/home/user/.pi/agent/sessions/----";
+
+  it("primes every .jsonl in the session dir so an unprimed prior-session read stops throwing", async () => {
+    const { nodeFs, primeSessionHandles, shadowSetFile } = await setup();
+
+    // A session file written in a PREVIOUS run: present in the shadow tree (as
+    // the boot walk leaves it) but with no pooled sync handle this run.
+    const sessionFile = `${SESSION_DIR}/session-abc.jsonl`;
+    nodeFs.mkdirSync(SESSION_DIR, { recursive: true });
+    shadowSetFile(
+      ["home", "user", ".pi", "agent", "sessions", "----", "session-abc.jsonl"],
+      42,
+    );
+
+    // Precondition: without priming, the synchronous header read upstream does
+    // (readFileSync in our stub) throws "not primed" — the exact failure that
+    // makes continueRecent silently drop the session.
+    expect(() => nodeFs.readFileSync(sessionFile, { encoding: "utf-8" })).toThrow(
+      /not primed/,
+    );
+
+    await primeSessionHandles(SESSION_DIR);
+
+    // After priming the read no longer throws "not primed".
+    expect(() => nodeFs.readFileSync(sessionFile, { encoding: "utf-8" })).not.toThrow();
+  });
+
+  it("primes only .jsonl files, skips non-session files, and no-ops on a missing dir", async () => {
+    const { nodeFs, primeSessionHandles, shadowSetFile, primeMock } = await setup();
+
+    nodeFs.mkdirSync(SESSION_DIR, { recursive: true });
+    const base = ["home", "user", ".pi", "agent", "sessions", "----"];
+    shadowSetFile([...base, "session-1.jsonl"], 10);
+    shadowSetFile([...base, "session-2.jsonl"], 10);
+    shadowSetFile([...base, "notes.txt"], 10); // must be ignored
+
+    await primeSessionHandles(SESSION_DIR);
+
+    const primedKeys = primeMock.mock.calls.map((c) => c[0].join("/"));
+    expect(primedKeys).toContain(`${base.join("/")}/session-1.jsonl`);
+    expect(primedKeys).toContain(`${base.join("/")}/session-2.jsonl`);
+    expect(primedKeys.some((k) => k.endsWith("notes.txt"))).toBe(false);
+
+    // A fresh install with no session dir must not throw.
+    primeMock.mockClear();
+    await expect(
+      primeSessionHandles("/home/user/.pi/agent/sessions/--never--"),
+    ).resolves.toBeUndefined();
+    expect(primeMock).not.toHaveBeenCalled();
+  });
+});

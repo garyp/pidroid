@@ -108,7 +108,8 @@ import {
   pathParts,
 } from "../stubs/opfs-paths";
 import { writeSystemApprovals } from "./system-approvals";
-import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
+import { closeAllPooledHandles, getOpfsSessionDirHandle, opfsSessionDirParts } from "./opfs-fs-root";
+import { primeSessionHandles } from "./prime-session-handles";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
@@ -496,6 +497,16 @@ async function init(): Promise<void> {
   // We must prime the *resumed* file path, which may differ from a fresh
   // create() path, so we read getSessionFile() after continueRecent() resolves.
   const t0SessionManager = t();
+  // Prime the OPFS sync handles for every persisted session JSONL file BEFORE
+  // continueRecent() runs. continueRecent → findMostRecentSession reads each
+  // session file's header synchronously (openSync + readSync via
+  // readSessionHeader) to select the most recent session for this cwd. The boot
+  // walk no longer pre-opens handles, so an un-primed prior-session file would
+  // throw "OPFS handle not primed"; upstream swallows it, drops the session, and
+  // continueRecent falls back to create() — a fresh session ID on every restart
+  // (the Bug-4 regression). Prime here so the resumed session survives.
+  const sessionsDir = `/${opfsSessionDirParts(VIRTUAL_CWD).join("/")}`;
+  await primeSessionHandles(sessionsDir);
   const sessionManager = SessionManager.continueRecent(VIRTUAL_CWD);
   const initialSessionFile = sessionManager.getSessionFile();
   if (initialSessionFile) {
