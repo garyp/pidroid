@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Buffer } from "buffer";
 import { relative as posixRelative } from "path-browserify";
-import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../lib/binary-envelope";
+import type { LayerDispatcher } from "./mount/layer-dispatcher";
 import type {
   ReadOperations,
   EditOperations,
@@ -88,77 +88,63 @@ export async function walkFsTree(invokeFn: typeof invoke, opts: WalkFsTreeOption
 // ---------------------------------------------------------------------------
 // Adapter — exposes per-tool Operations interfaces required by
 // pi-coding-agent's createCodingTools (readOps, editOps, writeOps, grepOps,
-// lsOps, findOps), all backed by Tauri fs_bridge IPC commands.
+// lsOps, findOps), all backed by the layer-2 LayerDispatcher (per-mount
+// policy + write-approval gate), except findOps.glob which stays on invoke
+// (see below).
 // ---------------------------------------------------------------------------
 
 export class ExecutionEnvAdapter {
+  constructor(private readonly dispatcher: LayerDispatcher) {}
+
   readonly readOps: ReadOperations = {
-    readFile: async (absolutePath) => {
-      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
-      return Buffer.from(bytes);
-    },
+    readFile: async (absolutePath) => Buffer.from(await this.dispatcher.readFile(tauriPath(absolutePath))),
     access: async (absolutePath) => {
-      const exists: boolean = await invoke("fs_exists", { path: tauriPath(absolutePath) });
-      if (!exists) throw new Error(`ENOENT: no such file or directory: ${absolutePath}`);
+      if (!(await this.dispatcher.exists(tauriPath(absolutePath)))) {
+        throw new Error(`ENOENT: no such file or directory: ${absolutePath}`);
+      }
     },
   };
 
   readonly editOps: EditOperations = {
-    readFile: async (absolutePath) => {
-      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
-      return Buffer.from(bytes);
-    },
+    readFile: async (absolutePath) => Buffer.from(await this.dispatcher.readFile(tauriPath(absolutePath))),
     writeFile: async (absolutePath, content) => {
-      await invoke(
-        "fs_write_bytes",
-        wrapBinaryInvokeBody(encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content))),
-      );
+      await this.dispatcher.writeFile(tauriPath(absolutePath), new TextEncoder().encode(content));
     },
     access: async (absolutePath) => {
-      const exists: boolean = await invoke("fs_exists", { path: tauriPath(absolutePath) });
-      if (!exists) throw new Error(`ENOENT: no such file or directory: ${absolutePath}`);
+      if (!(await this.dispatcher.exists(tauriPath(absolutePath)))) {
+        throw new Error(`ENOENT: no such file or directory: ${absolutePath}`);
+      }
     },
   };
 
   readonly writeOps: WriteOperations = {
     writeFile: async (absolutePath, content) => {
-      await invoke(
-        "fs_write_bytes",
-        wrapBinaryInvokeBody(encodeBinaryEnvelope({ path: tauriPath(absolutePath) }, new TextEncoder().encode(content))),
-      );
+      await this.dispatcher.writeFile(tauriPath(absolutePath), new TextEncoder().encode(content));
     },
     mkdir: async (absolutePath) => {
-      await invoke("fs_mkdir", { path: tauriPath(absolutePath) });
+      await this.dispatcher.mkdir(tauriPath(absolutePath));
     },
   };
 
   readonly grepOps: GrepOperations = {
-    isDirectory: async (absolutePath) => {
-      const raw: { is_dir: boolean } = await invoke("fs_stat", { path: tauriPath(absolutePath) });
-      return raw.is_dir;
-    },
-    readFile: async (absolutePath): Promise<string> => {
-      const bytes = invokeResultToBytes(await invoke("fs_read_bytes", { path: tauriPath(absolutePath) }));
-      return new TextDecoder().decode(bytes);
-    },
+    isDirectory: async (absolutePath) => (await this.dispatcher.stat(tauriPath(absolutePath))).is_dir,
+    readFile: async (absolutePath): Promise<string> =>
+      new TextDecoder().decode(await this.dispatcher.readFile(tauriPath(absolutePath))),
   };
 
   readonly lsOps: LsOperations = {
-    exists: (absolutePath) => invoke("fs_exists", { path: tauriPath(absolutePath) }),
+    exists: (absolutePath) => this.dispatcher.exists(tauriPath(absolutePath)),
     stat: async (absolutePath) => {
-      const raw: { is_dir: boolean } = await invoke("fs_stat", { path: tauriPath(absolutePath) });
+      const raw = await this.dispatcher.stat(tauriPath(absolutePath));
       return { isDirectory: () => raw.is_dir };
     },
-    readdir: async (absolutePath) => {
-      const entries: Array<{ name: string }> = await invoke("fs_readdir", {
-        path: tauriPath(absolutePath),
-      });
-      return entries.map((e) => e.name);
-    },
+    readdir: async (absolutePath) => (await this.dispatcher.readdir(tauriPath(absolutePath))).map((e) => e.name),
   };
 
   readonly findOps: FindOperations = {
-    exists: (absolutePath) => invoke("fs_exists", { path: tauriPath(absolutePath) }),
+    exists: (absolutePath) => this.dispatcher.exists(tauriPath(absolutePath)),
+    // glob stays on invoke: read-only fs_readdir over the sandbox mount,
+    // unaffected by the OPFS mount split. See Phase-1 plan Task 10.
     glob: (pattern, cwd, options) =>
       walkFsTree(invoke, { cwd, pattern, limit: options.limit, ignore: options.ignore }),
   };
