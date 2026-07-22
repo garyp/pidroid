@@ -44,6 +44,27 @@ Write commands (`fs_write_bytes`, `fs_mkdir`, `fs_remove`) call `enforce_approva
 
 ---
 
+## OPFS Mounts: Per-Category Layer-2 Policy (`LayerDispatcher`)
+
+`/home/user/.pi` is a JS-side mount (the `OpfsDriver`, not `fs_bridge`) — Rust records the prefix→driver mapping in the mount registry but never serves this traffic itself. Historically layer 2 (the agent's file tools) and layer 3 (the QuickJS `javascript` tool) excluded this mount entirely (`js:opfs` was disallowed for both layers; only layer 1, pi-coding-agent's own internal sync I/O, could reach OPFS). **This is now split into per-category sub-mounts, each carrying its own layer-2 policy**, registered in `src-tauri/src/lib.rs` and enforced worker-side by `LayerDispatcher` (`src/agent/mount/layer-dispatcher.ts`):
+
+| Sub-mount | Layer-2 read | Layer-2 write |
+|---|---|---|
+| `/home/user/.pi/resources` (extensions/skills/prompts) | allow | allow, **with approval** (`write_extensions`) |
+| `/home/user/.pi/settings` | allow | allow, **with approval** (`write_settings`) |
+| `/home/user/.pi/models.json` | allow | deny (read-only) |
+| `/home/user/.pi/agent/sessions` (conversation history) | **deny** | **deny** |
+| `/home/user/.pi/extensions` (the `.approvals.json` ledger dir) | **deny** | **deny** |
+| `/home/user/.pi` (base, catch-all) | **deny** | **deny** |
+
+Each mount's policy (`layer2_read` / `layer2_write` / `requires_write_approval`, defined in `src-tauri/src/mount/capabilities.rs`) is serialized into the mount snapshot the worker boots with (longest-prefix match resolves e.g. a `resources/extensions/foo.js` path to the `resources` sub-mount, not the base `.pi` catch-all). `LayerDispatcher.decide()` looks up `layer2FromEntry(entry)` for every read/write; a write whose entry has `requiresApproval` calls the worker's `ensureApproved(action, target)` gate **before** dispatching to the JS driver, which invokes the Rust `approval_enforce` command against the same `ApprovalStore` used by `fs_bridge`'s sandbox writes (request → grant → check, see below) — so the JS-mount write-gate and the Rust-mount write-gate share one approval ledger and one UX, even though only one of them is Rust-enforced.
+
+**This is a worker-side guardrail, not a hard security boundary.** Unlike `fs_bridge`'s sandbox enforcement, `LayerDispatcher`'s checks run entirely in the worker: Rust never sees JS-mount traffic, so a compromised worker could in principle call the underlying `OpfsDriver`/layer-1 sync path directly and bypass `LayerDispatcher` altogether. Rust mounts (`/` sandbox, `/assets/pi-coding-agent`) are unaffected and keep their existing single-gate enforcement in `fs_bridge.rs` — they are not double-gated by this dispatcher. Layer 1 (pi-coding-agent's internal sync I/O — session read/write, etc.) is untouched by this policy and still reaches every OPFS sub-mount, including sessions and the ledger; the per-mount policy above governs only layer 2 (agent file tools), which is what this section describes.
+
+This is a **Phase 1** posture (the "mounts + write-gate" phase of `docs/superpowers/specs/2026-07-21-extension-authoring-security-design.md` §5-6, §17): the approval ledger itself still lives in OPFS (unpinned), there is no hash-pinning of approved extension bundles, no capability manifest/scoping, and no `/reload`. Those are later phases (2-4) of that spec and are **not** implemented yet — do not read the write-gate described here as "unapproved code cannot run"; it only prevents an *unapproved* write through the agent's ordinary file tools from landing without a round-trip through the approval sheet.
+
+---
+
 ## Approval Policy: `approval_policy.rs`
 
 The approval system implements a token-based `request → grant → check` model.
