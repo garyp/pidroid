@@ -5,8 +5,10 @@
 // `$HOME/Android/Sdk/platform-tools/adb devices`). An earlier revision (which
 // asserted a bespoke `.msg-cache-miss` element) passed on an x86_64 emulator;
 // this revision asserts the A2UI-rendered notice text instead (the notice is
-// now an extension-owned A2UI widget, not a core React component) and is
-// typechecked but NOT yet re-run on-device — re-run it via `npm run test:android` (or
+// now an extension-owned A2UI widget, not a core React component) and has been
+// re-run and confirmed passing on an x86_64 emulator (the on-device DOM shows
+// "⚠ cache miss — 25k tokens (~$0.02) reprocessed · context changed above the
+// cached prefix"). Re-run it via `npm run test:android` (or
 // `npx vitest run --config vitest.android.config.ts tests/android/cache-miss-notice.spec.ts`)
 // wherever an emulator is available.
 //
