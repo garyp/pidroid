@@ -249,6 +249,35 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(switched.cwd).toBe("/project");
   });
 
+  it("session_switched carries the pre-existing name of a session loaded via rebind", async () => {
+    // Regression test: switching into a session that was already named (e.g.
+    // renamed in a prior visit) must surface that name immediately via
+    // session_switched, not rely on session_info_changed — upstream only
+    // fires that event when a name is *set*, not when a named session is
+    // loaded/switched into. Without this, the Chat header shows "(untitled)"
+    // for a session that clearly has a title in the Sessions list.
+    const { port1, port2 } = createInMemoryChannel();
+
+    const namedSession = makeFakeSession({
+      sessionFile: "/sessions/named.jsonl",
+      sessionId: "sess-named-1",
+      sessionName: "My Renamed Session",
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const client = new PiRpcClient(port1 as any);
+    const events: PiRpcEvent[] = [];
+    client.subscribe((e) => events.push(e));
+
+    await runtime._triggerRebind(namedSession);
+
+    const switched = events.filter((e) => e.type === "session_switched").at(-1) as any;
+    expect(switched).toBeDefined();
+    expect(switched.name).toBe("My Renamed Session");
+    expect(client.getLastSessionName()).toBe("My Renamed Session");
+  });
+
   it("translates compaction_start and compaction_end events to Pi RPC events", async () => {
     const { port1, port2 } = createInMemoryChannel();
 

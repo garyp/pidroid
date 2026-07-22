@@ -746,6 +746,7 @@ export function createPiRpcServer(
     sessionPath: currentSession.sessionFile,
     sessionId: currentSession.sessionId ?? "(unknown)",
     cwd,
+    name: currentSession.sessionName,
   });
 
   // Rebuild the in-memory surface state from the session's persisted entries.
@@ -816,6 +817,7 @@ export function createPiRpcServer(
       sessionPath: currentSession.sessionFile,
       sessionId: currentSession.sessionId ?? "(unknown)",
       cwd,
+      name: currentSession.sessionName,
     });
     // Rebuild surfaces from the new session's history so that any display:true
     // custom messages that were persisted before the switch are re-materialized.

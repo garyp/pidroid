@@ -875,7 +875,10 @@ function handleEvent(
       // immediately after to repopulate from the new session's stored messages.
       setMessages([]);
       setIsStreaming(false);
-      setSessionName(undefined);
+      // event.name is the newly-active session's stored display name (or
+      // undefined if unnamed) — authoritative even when the session was
+      // already named before this switch (see PiRpcEvent doc comment).
+      setSessionName(event.name);
       setQueueCount(0);
       setIsCompacting(false);
       setThinkingLevel(undefined);
