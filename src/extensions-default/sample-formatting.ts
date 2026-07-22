@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Surface } from "../agent/widgets/surface";
-import type { Widget, CustomMessageLite } from "../agent/widgets/widget";
+import type { Widget } from "../agent/widgets/widget";
+import type { PiDroidExtensionAPI } from "../agent/widgets/extension-api";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import {
   Button,
@@ -13,23 +14,6 @@ import {
   formatNumber,
   openUrl,
 } from "../agent/widgets/tree";
-
-interface PiDroidFormattingExt {
-  registerMessageRenderer(
-    customType: string,
-    factory: (message: CustomMessageLite, surface: Surface) => Widget,
-  ): void;
-  registerCommand(
-    name: string,
-    def: { description: string; handler: (args: unknown, ctx: unknown) => Promise<void> },
-  ): void;
-  sendMessage(message: {
-    customType: string;
-    content: string;
-    display: boolean;
-    details?: unknown;
-  }): void;
-}
 
 class FormattingWidget implements Widget {
   render(surface: Surface): void {
@@ -60,7 +44,7 @@ class FormattingWidget implements Widget {
 }
 
 export function sampleFormattingFactory(pi: ExtensionAPI): void {
-  const piX = pi as unknown as PiDroidFormattingExt;
+  const piX = pi as unknown as PiDroidExtensionAPI;
 
   piX.registerMessageRenderer("formatting", (_message, _surface) => {
     return new FormattingWidget();

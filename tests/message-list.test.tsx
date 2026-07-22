@@ -51,18 +51,6 @@ describe("MessageList", () => {
     expect(screen.getByRole("list")).toBeDefined();
   });
 
-  it("renders a cache_miss_notice entry via CacheMissNoticeCard", () => {
-    render(
-      <MessageList
-        entries={[
-          { id: "cm1", kind: "cache_miss_notice", missedTokens: 8000, missedCost: 0.03, idleMs: 100, modelChanged: false },
-        ]}
-      />,
-    );
-    const el = document.querySelector(".msg-cache-miss");
-    expect(el?.textContent).toMatch(/cache miss/i);
-  });
-
   it("passes tool_call images through to the rendered tool card", () => {
     render(
       <MessageList

@@ -91,7 +91,6 @@ function makeMockClient(overrides: Partial<{
     setThinkingLevel: vi.fn().mockResolvedValue(undefined),
     setAutoCompaction: vi.fn().mockResolvedValue(undefined),
     setAutoRetry: vi.fn().mockResolvedValue(undefined),
-    setShowCacheMissNotices: vi.fn().mockResolvedValue(undefined),
     send: vi.fn().mockResolvedValue(undefined),
     loginProvider: vi.fn().mockResolvedValue({ ok: true, provider: "anthropic" }),
     logoutProvider: vi.fn().mockResolvedValue(undefined),

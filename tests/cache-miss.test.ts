@@ -7,7 +7,7 @@ import {
   SIGNIFICANT_MISS_TOKENS,
   type ModelPriceSource,
   type CacheMiss,
-} from "../src/agent/cache-miss";
+} from "../src/extensions-default/cache-miss";
 
 // Minimal fixture builders — only the fields the detector reads.
 function asstMsg(opts: {

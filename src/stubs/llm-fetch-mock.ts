@@ -153,7 +153,8 @@ function * anthropicThinkingStream(thinkingText: string, replyText: string): Gen
 // cacheWriteTokens to drive real prompt-cache-miss detection (Task 6):
 // a turn that writes to cache (cacheWriteTokens>0) followed by a turn that
 // reprocesses tokens instead of reading them from cache (cacheReadTokens=0,
-// high inputTokens) triggers a real cache_miss_notice event.
+// high inputTokens) triggers a real cache-miss notice (the cache-miss-notices
+// extension detects it at message_end and pi.appendEntry()s a notice).
 function * anthropicCacheStream(
   replyText: string,
   cacheReadTokens: number,

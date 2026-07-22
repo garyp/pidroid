@@ -1,32 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Surface } from "../agent/widgets/surface";
 import type { CustomMessageLite, Widget } from "../agent/widgets/widget";
+import type { PiDroidExtensionAPI } from "../agent/widgets/extension-api";
 import { ProgressWidget } from "../agent/widgets/progress-widget";
 import { Column, Image } from "../agent/widgets/tree";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 
-// PiDroid augments ExtensionAPI with registerMessageRenderer (2-arg version)
-// and pi.ui toolkit. Cast through unknown to avoid conflicting with the
-// upstream 3-arg MessageRenderer<T> signature (which is TUI-specific).
-interface PiDroidProgressExt {
-  registerMessageRenderer(
-    customType: string,
-    factory: (message: CustomMessageLite, surface: Surface) => Widget,
-  ): void;
-  registerCommand(
-    name: string,
-    def: { description: string; handler: (args: unknown, ctx: unknown) => Promise<void> },
-  ): void;
-  sendMessage(message: {
-    customType: string;
-    content: string;
-    display: boolean;
-    details?: unknown;
-  }): void;
-}
-
 export function sampleProgressFactory(pi: ExtensionAPI): void {
-  const piX = pi as unknown as PiDroidProgressExt;
+  const piX = pi as unknown as PiDroidExtensionAPI;
 
   // Closure-captured widget instance so the /progress command can drive it
   // after materialize() runs. Reset on each new /progress invocation.

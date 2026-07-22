@@ -1,35 +1,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { A2uiActionMessage } from "../ui/a2ui/protocol";
 import type { Surface } from "../agent/widgets/surface";
-import type { WidgetFactory, OverlayFactory, SlotWidget } from "../agent/widgets/slot-runtime";
+import type { WidgetFactory, SlotWidget } from "../agent/widgets/slot-runtime";
+import type { PiDroidExtensionAPI, PiDroidCommandContext } from "../agent/widgets/extension-api";
 import { Column, Text, Button } from "../agent/widgets/tree";
 import { CardWidget } from "../agent/widgets/card-widget";
-
-interface PiDroidSlotExt {
-  registerCommand(
-    name: string,
-    def: { description: string; handler: (args: unknown, ctx: PiDroidSlotCtx) => Promise<void> },
-  ): void;
-}
-
-interface PiDroidSlotCtx {
-  ui: {
-    setWidget(
-      key: string,
-      factory: WidgetFactory | undefined,
-      options?: { position?: "aboveEditor" | "belowEditor" | "sidebar" },
-    ): void;
-    setHeader(factory: WidgetFactory | undefined): void;
-    setFooter(factory: WidgetFactory | undefined): void;
-    custom<T>(
-      factory: OverlayFactory<T>,
-      options?: {
-        overlay?: boolean;
-        overlayOptions?: { width?: string | number; maxHeight?: string | number };
-      },
-    ): Promise<T>;
-  };
-}
 
 function makeCounterFactory(label: string): WidgetFactory {
   return (surface: Surface): SlotWidget => {
@@ -85,11 +60,11 @@ function makeSidebarFactory(): WidgetFactory {
 }
 
 export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
-  const piX = pi as unknown as PiDroidSlotExt;
+  const piX = pi as unknown as PiDroidExtensionAPI;
 
   piX.registerCommand("slot-demo", {
     description: "Demo slot widget: /slot-demo [above|below|header|footer|sidebar|card|clear]",
-    handler: async (args: unknown, ctx: PiDroidSlotCtx) => {
+    handler: async (args: unknown, ctx: PiDroidCommandContext) => {
       const arg = typeof args === "string" ? args.trim() : "";
 
       if (arg === "above" || arg === "") {
@@ -130,14 +105,14 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
 
   piX.registerCommand("set-sidebar", {
     description: "Demo sidebar slot widget (narrow viewport toggle)",
-    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+    handler: async (_args: unknown, ctx: PiDroidCommandContext) => {
       ctx.ui.setWidget("sidebar-main", makeCounterFactory("Sidebar"), { position: "sidebar" });
     },
   });
 
   piX.registerCommand("overlay-demo", {
     description: "Demo overlay: shows a modal with Confirm / Cancel buttons",
-    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+    handler: async (_args: unknown, ctx: PiDroidCommandContext) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
         (surface: Surface, done): SlotWidget => {
           surface.create(
@@ -165,7 +140,7 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
 
   piX.registerCommand("overlay-wide", {
     description: "Demo overlay with custom width (600px) via OverlayOptions",
-    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+    handler: async (_args: unknown, ctx: PiDroidCommandContext) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
         (surface: Surface, done): SlotWidget => {
           surface.create(
@@ -193,7 +168,7 @@ export function sampleSlotWidgetFactory(pi: ExtensionAPI): void {
 
   piX.registerCommand("overlay-default", {
     description: "Demo overlay using default OverlayOptions dimensions",
-    handler: async (_args: unknown, ctx: PiDroidSlotCtx) => {
+    handler: async (_args: unknown, ctx: PiDroidCommandContext) => {
       const result = await ctx.ui.custom<"confirmed" | "cancelled">(
         (surface: Surface, done): SlotWidget => {
           surface.create(

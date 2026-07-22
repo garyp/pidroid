@@ -6,14 +6,20 @@
  * no renderer is registered, so messages are never silently lost.
  */
 import { getMessageRenderer } from "../message-renderer-registry";
+import { surfaceIdForEntry } from "../a2ui/protocol";
+import { A2uiSurfaceContainer } from "./A2uiSurfaceContainer";
 
 interface CustomMessageProps {
   entryId: string;
   type: string;
   data: unknown;
+  hasSurface?: boolean;
 }
 
-export function CustomMessage({ entryId, type, data }: CustomMessageProps) {
+export function CustomMessage({ entryId, type, data, hasSurface }: CustomMessageProps) {
+  if (hasSurface) {
+    return <A2uiSurfaceContainer surfaceId={surfaceIdForEntry(entryId)} />;
+  }
   const renderer = getMessageRenderer(type);
   if (renderer) {
     return <>{renderer(data, entryId)}</>;

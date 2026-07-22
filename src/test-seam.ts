@@ -61,9 +61,6 @@ window.__pidroidTest = {
   fireAgentSettled: () => {
     console.warn("[test-seam] fireAgentSettled called before client was ready");
   },
-  fireCacheMissNotice: (_fields) => {
-    console.warn("[test-seam] fireCacheMissNotice called before client was ready");
-  },
   fireAgentStart: () => {
     console.warn("[test-seam] fireAgentStart called before client was ready");
   },

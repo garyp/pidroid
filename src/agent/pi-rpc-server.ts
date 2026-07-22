@@ -26,7 +26,6 @@ import { pathParts } from "../stubs/opfs-paths";
 import { stripFrontmatter } from "./frontmatter";
 import { walkFsTree } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
-import { detectCacheMiss, isSignificantMiss } from "./cache-miss";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
@@ -324,12 +323,24 @@ export function createPiRpcServer(
     const original = sm["appendCustomEntry"] as (customType: string, data?: unknown) => string;
     function patched(this: unknown, customType: string, data?: unknown): string {
       const entryId = original.call(this, customType, data);
+      syncRenderers();
+      const hasSurface = surfaceRuntime.hasRenderer(customType);
       sendEvent(port, {
         type: "custom_entry_appended",
         entryId,
         customType,
         data: data ?? null,
+        hasSurface,
       });
+      if (hasSurface) {
+        surfaceRuntime.materialize({
+          entryId,
+          customType,
+          display: true,
+          content: "",
+          details: data ?? null,
+        });
+      }
       return entryId;
     }
     (patched as { __pidroidPatched?: boolean }).__pidroidPatched = true;
@@ -498,41 +509,12 @@ export function createPiRpcServer(
         break;
       }
 
-      case "message_end": {
-        const endedMsg = (event as { message?: { role?: string } }).message;
+      case "message_end":
         if (currentAssistantMsgId !== undefined) {
           sendEvent(port, { type: "message_end", messageId: currentAssistantMsgId });
           currentAssistantMsgId = undefined;
         }
-        // Prompt-cache-miss notice (0.80.10 upstream parity: detectCacheMiss is
-        // called at message_end, where getEntries() does NOT yet contain this
-        // message and event.message is the finalized AssistantMessage). Gated on
-        // the showCacheMissNotices setting, worker-side, exactly like upstream's
-        // maybeShowCacheMissNotice.
-        if (
-          endedMsg?.role === "assistant" &&
-          currentSession.modelRuntime &&
-          currentSession.settingsManager.getShowCacheMissNotices() &&
-          (endedMsg as { stopReason?: string }).stopReason !== "aborted" &&
-          (endedMsg as { stopReason?: string }).stopReason !== "error"
-        ) {
-          const miss = detectCacheMiss(
-            currentSession.sessionManager.getEntries(),
-            endedMsg as import("@earendil-works/pi-ai").AssistantMessage,
-            currentSession.modelRuntime,
-          );
-          if (miss && isSignificantMiss(miss)) {
-            sendEvent(port, {
-              type: "cache_miss_notice",
-              missedTokens: miss.missedTokens,
-              missedCost: miss.missedCost,
-              idleMs: miss.idleMs,
-              modelChanged: miss.modelChanged,
-            });
-          }
-        }
         break;
-      }
 
       case "tool_execution_start":
         sendEvent(port, {
@@ -1164,10 +1146,6 @@ export function createPiRpcServer(
         currentSession.setAutoRetryEnabled(command.enabled);
         return ack();
 
-      case "set_show_cache_miss_notices":
-        currentSession.settingsManager.setShowCacheMissNotices(command.enabled);
-        return ack();
-
       case "abort_retry":
         currentSession.abortRetry();
         return ack();
@@ -1206,7 +1184,6 @@ export function createPiRpcServer(
           defaultThinkingLevel: sm.getDefaultThinkingLevel(),
           autoCompaction: sm.getCompactionEnabled(),
           autoRetry: sm.getRetryEnabled(),
-          showCacheMissNotices: sm.getShowCacheMissNotices(),
         };
         return ackResult(result);
       }
