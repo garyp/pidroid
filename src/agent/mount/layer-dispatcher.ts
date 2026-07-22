@@ -13,6 +13,9 @@ import type { MountSnapshot, DirEntry, FileStats } from "./types";
 import { layer2FromEntry } from "./layer-policy";
 import type { JsDriverRegistry } from "./js-driver-registry";
 import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
+import { sha256Hex } from "../extension-hash";
+
+const EXT_BUNDLE_RE = /^\/home\/user\/\.pi\/resources\/extensions\/([^/]+)\.js$/;
 
 export class LayerDispatcher {
   constructor(
@@ -20,6 +23,7 @@ export class LayerDispatcher {
     private jsDrivers: JsDriverRegistry,
     private invokeFn: typeof TauriInvoke,
     private ensureApproved: (action: string, target: string) => Promise<void>,
+    private recordExtensionPin: (name: string, hash: string, capabilities: string[]) => Promise<void> = async () => {},
   ) {}
 
   async readFile(path: string): Promise<Uint8Array> {
@@ -69,6 +73,12 @@ export class LayerDispatcher {
     if (!decision.write) this.denyWrite(entry.prefix);
     if (decision.requiresApproval) {
       await this.ensureApproved(scopeForPrefix(entry.prefix), path);
+    }
+    const extMatch = decision.requiresApproval ? EXT_BUNDLE_RE.exec(path) : null;
+    if (extMatch) {
+      const name = extMatch[1]!;
+      const hash = await sha256Hex(new TextDecoder().decode(content));
+      await this.recordExtensionPin(name, hash, []);
     }
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kindString(entry), entry.prefix);
