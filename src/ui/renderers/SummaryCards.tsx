@@ -104,7 +104,7 @@ export interface CacheMissNoticeCardProps {
 }
 
 function cacheMissReason(idleMs: number, modelChanged: boolean): string {
-  if (idleMs > CACHE_TTL_MS) return "cache expired";
+  if (idleMs >= CACHE_TTL_MS) return "cache expired";
   if (modelChanged) return "model changed";
   return "context changed above the cached prefix";
 }
@@ -115,7 +115,7 @@ function formatTokens(n: number): string {
 
 /** Low-emphasis, single-line cache-miss notice. Mirrors the compaction card's muted style. */
 export function CacheMissNoticeCard({ missedTokens, missedCost, idleMs, modelChanged }: CacheMissNoticeCardProps) {
-  const cost = missedCost > 0 ? ` (~$${missedCost.toFixed(2)})` : "";
+  const cost = missedCost >= 0.01 ? ` (~$${missedCost.toFixed(2)})` : "";
   return (
     <div
       className="msg-cache-miss"

@@ -141,3 +141,14 @@ export function detectCacheMiss(
 ): CacheMiss | undefined {
   return detectMiss(scan(entries, models).prev, message, models);
 }
+
+/** Display thresholds for a "significant" miss — ported from
+ * interactive-mode.js addCacheMissNotice (0.80.10), NOT cache-stats.js.
+ * cache-stats counts every miss above the noise floor for accounting; a miss
+ * only SURFACES as a notice when it's large in tokens OR dollars. Re-verify on pi bump. */
+export const SIGNIFICANT_MISS_TOKENS = 20_000;
+export const SIGNIFICANT_MISS_COST = 0.1;
+/** True when a counted miss is large enough to surface as a user-facing notice. */
+export function isSignificantMiss(miss: CacheMiss): boolean {
+  return miss.missedTokens >= SIGNIFICANT_MISS_TOKENS || miss.missedCost >= SIGNIFICANT_MISS_COST;
+}

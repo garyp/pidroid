@@ -2,8 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   detectCacheMiss,
   computeCacheWaste,
+  isSignificantMiss,
   CACHE_TTL_MS,
+  SIGNIFICANT_MISS_TOKENS,
   type ModelPriceSource,
+  type CacheMiss,
 } from "../src/agent/cache-miss";
 
 // Minimal fixture builders — only the fields the detector reads.
@@ -116,5 +119,27 @@ describe("computeCacheWaste + ported constants (drift documentation)", () => {
     const totals = computeCacheWaste([msgEntry(t1, "e1"), msgEntry(t2, "e2")], noPrices);
     expect(totals.missCount).toBe(1);
     expect(totals.missedTokens).toBe(9500);
+  });
+});
+
+describe("isSignificantMiss (display threshold, ported from interactive-mode.js)", () => {
+  function miss(overrides: Partial<CacheMiss>): CacheMiss {
+    return { missedTokens: 0, missedCost: 0, idleMs: 0, modelChanged: false, ...overrides };
+  }
+
+  it("documents the ported constant (fails visibly if the port changes it)", () => {
+    expect(SIGNIFICANT_MISS_TOKENS).toBe(20_000);
+  });
+
+  it("is significant when missedTokens is at/above the token threshold", () => {
+    expect(isSignificantMiss(miss({ missedTokens: 25_000, missedCost: 0 }))).toBe(true);
+  });
+
+  it("is NOT significant when below both thresholds", () => {
+    expect(isSignificantMiss(miss({ missedTokens: 9_500, missedCost: 0 }))).toBe(false);
+  });
+
+  it("is significant when missedCost is at/above the dollar threshold, even with fewer tokens", () => {
+    expect(isSignificantMiss(miss({ missedTokens: 5_000, missedCost: 0.1 }))).toBe(true);
   });
 });

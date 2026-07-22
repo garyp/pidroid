@@ -33,15 +33,16 @@ test.describe("cache-miss notice", () => {
   test("emits a notice on a real two-turn cache miss, and the setting suppresses it", async ({ page }) => {
     await page.goto("/");
     await waitForWorkerBoot(page);
-    // Turn 1 writes to cache (cacheWrite=5000, promptTokens=10000, reportedCache
-    // becomes true). Turn 2 reprocesses tokens instead of reading from cache
-    // (cacheRead=0, input=9500) → missedTokens = min(10000,9500) - 0 = 9500,
-    // above the 1024-token noise floor → a real cache_miss_notice fires.
-    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:5000:5000:0:primed]");
+    // Turn 1 writes to cache (input=10000, cacheWrite=15000, promptTokens=25000,
+    // reportedCache becomes true). Turn 2 reprocesses tokens instead of reading
+    // from cache (cacheRead=0, input=25000) → missedTokens = min(25000,25000) - 0
+    // = 25000, above the 20,000-token significant-miss threshold → a real
+    // cache_miss_notice fires.
+    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:10000:15000:0:primed]");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.locator(".msg-assistant").last()).toContainText("primed", { timeout: 10_000 });
 
-    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:9500:0:0:reprocessed]");
+    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:25000:0:0:reprocessed]");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.locator(".msg-assistant").last()).toContainText("reprocessed", { timeout: 10_000 });
     await expect(page.locator(".msg-cache-miss")).toHaveCount(1, { timeout: 10_000 });
@@ -64,7 +65,7 @@ test.describe("cache-miss notice", () => {
     await page.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(page.locator(".msg-cache-miss")).toHaveCount(0);
 
-    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:9500:0:0:again]");
+    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:0:25000:0:0:again]");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.locator(".msg-assistant").last()).toContainText("again", { timeout: 10_000 });
     // The setting is off, so this cache-miss-worthy turn must NOT produce a notice.

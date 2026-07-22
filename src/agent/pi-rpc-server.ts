@@ -25,7 +25,7 @@ import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../
 import { stripFrontmatter } from "./frontmatter";
 import { walkFsTree } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
-import { detectCacheMiss } from "./cache-miss";
+import { detectCacheMiss, isSignificantMiss } from "./cache-miss";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
   CurrentSettingsResult,
@@ -511,14 +511,16 @@ export function createPiRpcServer(
         if (
           endedMsg?.role === "assistant" &&
           currentSession.modelRuntime &&
-          currentSession.settingsManager.getShowCacheMissNotices()
+          currentSession.settingsManager.getShowCacheMissNotices() &&
+          (endedMsg as { stopReason?: string }).stopReason !== "aborted" &&
+          (endedMsg as { stopReason?: string }).stopReason !== "error"
         ) {
           const miss = detectCacheMiss(
             currentSession.sessionManager.getEntries(),
             endedMsg as import("@earendil-works/pi-ai").AssistantMessage,
             currentSession.modelRuntime,
           );
-          if (miss) {
+          if (miss && isSignificantMiss(miss)) {
             sendEvent(port, {
               type: "cache_miss_notice",
               missedTokens: miss.missedTokens,

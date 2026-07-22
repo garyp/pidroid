@@ -21,10 +21,12 @@
 //
 // Two-turn MOCK_CACHE sequence (src/stubs/llm-fetch-mock.ts sentinel format:
 // [MOCK_CACHE:cacheRead:input:cacheWrite:reasoning:reply]):
-//   Turn 1: [MOCK_CACHE:0:5000:5000:0:primed]      — writes to cache.
-//   Turn 2: [MOCK_CACHE:0:9500:0:0:reprocessed]    — reprocesses instead of
-//           reading from cache (cacheRead=0, input=9500) -> missedTokens well
-//           above the noise floor -> a real cache_miss_notice fires.
+//   Turn 1: [MOCK_CACHE:0:10000:15000:0:primed]     — writes to cache
+//           (promptTokens = 10000 + 15000 = 25000).
+//   Turn 2: [MOCK_CACHE:0:25000:0:0:reprocessed]    — reprocesses instead of
+//           reading from cache (cacheRead=0, input=25000) -> missedTokens =
+//           min(25000,25000) - 0 = 25000, above the 20,000-token
+//           significant-miss threshold -> a real cache_miss_notice fires.
 //
 // Boot + credential/model seeding mirrors session-resume.spec.ts and
 // copy-message.spec.ts: a freshly-cleared app has no stored credential and no
@@ -177,7 +179,7 @@ describe("cache-miss notice (Android)", () => {
         cdpPort,
         "page",
         `(async () => {
-          await window.__pidroidTest.sendPrompt(${JSON.stringify("[MOCK_CACHE:0:5000:5000:0:primed]")});
+          await window.__pidroidTest.sendPrompt(${JSON.stringify("[MOCK_CACHE:0:10000:15000:0:primed]")});
         })()`,
       );
       await waitFor(
@@ -186,7 +188,7 @@ describe("cache-miss notice (Android)", () => {
           const txt = (await evaluateInTarget(
             p,
             "page",
-            "document.querySelector('.msg-assistant:last-of-type')?.textContent ?? ''",
+            "[...document.querySelectorAll('.msg-assistant')].at(-1)?.textContent ?? ''",
           )) as string;
           return txt.includes("primed") ? txt : undefined;
         },
@@ -198,7 +200,7 @@ describe("cache-miss notice (Android)", () => {
         cdpPort,
         "page",
         `(async () => {
-          await window.__pidroidTest.sendPrompt(${JSON.stringify("[MOCK_CACHE:0:9500:0:0:reprocessed]")});
+          await window.__pidroidTest.sendPrompt(${JSON.stringify("[MOCK_CACHE:0:25000:0:0:reprocessed]")});
         })()`,
       );
       await waitFor(
@@ -207,7 +209,7 @@ describe("cache-miss notice (Android)", () => {
           const txt = (await evaluateInTarget(
             p,
             "page",
-            "document.querySelector('.msg-assistant:last-of-type')?.textContent ?? ''",
+            "[...document.querySelectorAll('.msg-assistant')].at(-1)?.textContent ?? ''",
           )) as string;
           return txt.includes("reprocessed") ? txt : undefined;
         },
