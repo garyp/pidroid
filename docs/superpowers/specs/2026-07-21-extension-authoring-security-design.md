@@ -320,3 +320,23 @@ Enforce in the **layer-2 dispatch path**, not an `OpfsDriver` wrapper. The `Opfs
 ### 17.7 `/reload` mid-session safety (closes § 15.4)
 
 `/reload` **guards against an active turn**: if a turn is in flight it does not re-bind; it returns a "busy — try again when idle" message. Re-bind (re-run `loadExtensionsAsync` + renderer re-bind) happens only while the session is idle, which is already the safe path the per-session-rebuild flow uses.
+
+---
+
+## 18. Integration notes: PR #67 (OPFS handle-priming separation)
+
+PR #67 (merged to main after Phase 1) changed the OPFS priming model. Phase 1 was rebased onto it (clean rebase; the only fixup was adding the now-required `MountPolicy.policy` field to #67's new test fixtures). The new model **must** be respected by Phases 2–4:
+
+**The new contract.** The boot walk (`initOPFSStub` → `populateShadow`) no longer pre-opens sync handles — it only populates the shadow tree. Every synchronous OPFS read of a file that may have been written in a **previous** session must be preceded by an explicit `await primeSyncHandle(pathParts(absPath))`, or the read throws `"OPFS handle not primed"` and emits the `OPFS_NOT_PRIMED_MARKER` canary (`src/agent/fs-drivers/opfs.ts`). **Android and E2E tests assert that canary is absent across a normal boot/resume cycle** — any new un-primed read is caught even when a caller swallows the throw. `pathParts` is now exported from `src/stubs/opfs-paths.ts` (do not re-add local copies).
+
+**Phase 1 alignment (already correct).** `AsyncOpfsDriver` (the layer-2 face of an OPFS mount) already primes on-demand before every read/write, so the write-gate path never trips the canary. #67 *validates* that design rather than breaking it.
+
+**Phase 2 (Rust-owned pinned ledger + hash pinning) — adjustments:**
+- `OPFSResourceLoader.loadExtensionsAsync` now calls `await primeSyncHandle(pathParts(extensionPath))` **before** `readFileSync(extensionPath)` in the user-bundle branch (and `primeResourceHandles()` for skills/prompts/themes/AGENTS.md). Phase 2's SHA-256 verification should be inserted **right after that already-primed read** — hash the `source` string that was just read; **no additional priming is required**, and no second read of the bundle should be introduced (a separate verify pass would need its own prime).
+- Moving the approval ledger out of OPFS into Rust (§ 8) **removes** the JS-side OPFS read of `.approvals.json`, eliminating one priming concern rather than adding one.
+- Use the exported `pathParts`; do not reintroduce a local helper.
+
+**Phase 4 (`/reload`) — adjustments:**
+- `/reload` re-runs `loadExtensionsAsync`, which now primes both the resource tree (`primeResourceHandles()`) and each bundle handle itself. `/reload` therefore needs **no extra priming logic** — the loader handles prior-session files. A bundle just written this session via the layer-2 write-gate is already primed by `AsyncOpfsDriver.writeFile`, and the loader's re-prime is idempotent.
+
+**Phase 3 (capabilities) — minor:** #67 added a test-seam-gated built-in extension (`test-image-tool`, active only under `PIDROID_TEST_SEAM=1`). Built-in factories are trusted and carry no capability manifest, so the manifest/`wrapPiForExtension` capability work is unaffected; just ensure the empty-manifest default path does not misclassify built-ins.
