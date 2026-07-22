@@ -16,7 +16,7 @@ Phase 3 capability scoping is a **guardrail against honest-but-buggy and naive-m
 
 - **Phase 3 of 4** (spec §7, §10.1, §17.2-17.4). Capability *vocabulary* is fixed (below); do not invent new capabilities. `/reload` is Phase 4.
 - **Capability vocabulary (fixed):** `events:current-session` (implicit default, always granted), `sessions:all`, `network`, `ui`, `register-tool`, `register-command`. Unknown capability strings in a manifest are ignored (dropped), not errors.
-- **Built-ins are trusted → FULL capabilities.** The loader's built-in factory loop passes the FULL set; only the user `.js` loop scopes by the pin's capabilities. Built-in behavior must be **byte-for-byte unchanged** (they use the whole surface). A test that a default extension still works is load-bearing.
+- **Built-ins declare minimal capabilities and are scoped by the SAME mechanism (dogfood).** There is NO `FULL`/bypass path. Each built-in registration carries a `capabilities` array (Task 4b table); the loader scopes a built-in exactly like a user bundle. A built-in that uses a capability it did not declare breaks **loudly** — that is the dogfood validation. A test that every default extension still loads and works under its declared caps is load-bearing. (`permission-gate` is NOT a pi-registered extension — it's invoked directly from `src/agent/gate-tool-def.ts` against a locally-injected UI, never through the `pi`/`ctx` surface — so it is **outside** the capability model; do not give it a manifest or a grant.)
 - **Loader scopes from `pin.capabilities` (Rust-anchored), not a re-parse.** The manifest is parsed once at write time (dispatcher) into the pin; the hash-pin guarantees the loaded bundle's manifest matches. The loader uses `checkPin`'s returned `capabilities`. (The default `events:current-session` is applied at scoping time, so an empty pin array = default-only.)
 - **`ctx.ui` (runtime dialogs) is gated by `ui`; `pi.ui.*` (pure A2UI tree builders added by the wrapper) is ALWAYS available** — they are different objects (spec §17.4). Do not gate the tree builders.
 - **Loud failures.** A capability violation by honest code must throw a clear, named error (naming the extension + missing capability), not a bare `undefined is not a function` where avoidable.
@@ -44,20 +44,39 @@ export type Capability =
   | "events:current-session" | "sessions:all" | "network" | "ui" | "register-tool" | "register-command";
 export const ALL_CAPABILITIES: readonly Capability[];
 export const DEFAULT_CAPABILITIES: readonly Capability[]; // ["events:current-session"]
-/** Sentinel meaning "trusted, all capabilities" — used for built-ins. */
-export const FULL: unique symbol; export type CapabilityGrant = Set<Capability> | typeof FULL;
+export type CapabilityGrant = Set<Capability>;  // NO FULL sentinel — built-ins declare caps too
 /** Parse the leading `/* @pidroid-manifest {json} *​/` block. Missing/malformed → []. Unknown caps dropped. */
 export function parseCapabilityManifest(source: string): { name?: string; capabilities: Capability[] };
 /** Wrap a runner-minted ctx to gate ctx.ui (needs `ui`) and cross-session command methods (need `sessions:all`). */
 export function scopeCtx<C extends object>(ctx: C, grant: CapabilityGrant): C;
+/** Build the effective grant (declared caps ∪ the implicit default). */
+export function toGrant(declared: readonly Capability[]): CapabilityGrant; // new Set([...declared, ...DEFAULT_CAPABILITIES])
 ```
 
 ```ts
-// src/agent/extension-host.ts (changed signature)
+// src/agent/extension-host.ts (changed signature — grant is REQUIRED now, no default)
 export function wrapPiForExtension(
   extensionName: string, raw: ExtensionAPI, deps: ExtensionHostDeps, grant: CapabilityGrant,
 ): ExtensionAPI;
 ```
+
+**Built-in capability declarations** (Task 4b — every built-in scoped by exactly these; `permission-gate` excluded, not a pi extension):
+
+| Built-in | declared `capabilities` |
+|---|---|
+| `mobile-defaults` | `[]` |
+| `undo-redo` | `["ui", "register-command"]` |
+| `todo` | `["ui", "register-tool", "register-command"]` |
+| `web-fetch` | `["register-tool"]` |
+| `anthropic-oauth` | `["network"]` |
+| `sample-checklist` | `["ui", "register-command"]` |
+| `sample-progress` | `["ui", "register-command"]` |
+| `sample-form` | `["ui", "register-command"]` |
+| `sample-formatting` | `["ui", "register-command"]` |
+| `sample-slot-widget` | `["ui", "register-command"]` |
+| `test-image` (seam-only) | `["register-tool"]` |
+
+(No built-in needs `sessions:all`. Verify each declaration against the extension's real usage during Task 4b — an under-declaration will break that extension, which the default-extensions test must catch.)
 
 Manifest example (a leading block comment; must appear before the factory code):
 ```js
@@ -204,8 +223,7 @@ git commit -m "Record declared capabilities into the extension pin at write-appr
 
 **Files:** Modify `src/agent/extension-capabilities.ts` (add `scopeCtx`); Test `tests/extension-capabilities.test.ts` (extend).
 
-**Interfaces:** Produces `scopeCtx(ctx, grant)`. Returns a Proxy over `ctx` that:
-- `grant === FULL` → returns `ctx` unchanged (built-ins, zero overhead).
+**Interfaces:** Produces `scopeCtx(ctx, grant)` and finalizes the grant type. **Also in this task:** remove the interim `FULL` sentinel from `extension-capabilities.ts` (Task 1 shipped it), change `export type CapabilityGrant = Set<Capability>`, and add `export function toGrant(declared: readonly Capability[]): Set<Capability> { return new Set([...declared, ...DEFAULT_CAPABILITIES]); }`. `scopeCtx` returns a Proxy over `ctx` that:
 - `get "ui"` → if grant lacks `ui`, return a **throwing proxy** whose any method access throws `"extension used ctx.ui.<m> without the 'ui' capability"`; else the real `ctx.ui`.
 - `get` of a cross-session command method (`newSession`/`fork`/`navigateTree`/`switchSession`) → if grant lacks `sessions:all`, return a function that throws `"...without the 'sessions:all' capability"`; else the real method (bound).
 - any other `get` → `Reflect.get` (bound if a function). `ctx.sessionManager` passes through (ReadonlySessionManager is current-session-scoped by type).
@@ -214,7 +232,7 @@ git commit -m "Record declared capabilities into the extension pin at write-appr
   - `scopeCtx(ctx, new Set(["ui"]))`.ui.confirm() === "real"; `.switchSession()` throws /sessions:all/.
   - `scopeCtx(ctx, new Set())`.ui.confirm() throws /ui/; `.sessionManager.getEntries()` deep-equals `[1]` (current-session read always allowed); `.switchSession()` throws /sessions:all/; `.cwd === "/"`.
   - `scopeCtx(ctx, new Set(["sessions:all"]))`.switchSession() === "switched".
-  - `scopeCtx(ctx, FULL) === ctx` (identity).
+  - `toGrant(["ui"])` equals `new Set(["ui", "events:current-session"])` (default folded in).
 
 - [ ] **Step 2: Run to verify it fails** — FAIL (scopeCtx missing).
 
@@ -230,7 +248,6 @@ function throwingUi(): unknown {
 }
 
 export function scopeCtx<C extends object>(ctx: C, grant: CapabilityGrant): C {
-  if (grant === FULL) return ctx;
   const has = (c: Capability) => grant.has(c);
   return new Proxy(ctx, {
     get(target, prop, receiver) {
@@ -260,13 +277,13 @@ git commit -m "Add scopeCtx: capability-gated ctx wrapper"
 
 **Files:** Modify `src/agent/extension-host.ts`; Test `tests/extension-host-capabilities.test.ts`.
 
-**Interfaces:** Consumes `scopeCtx`, `CapabilityGrant`, `FULL`, `Capability` (Tasks 1,3). New 4th param `grant: CapabilityGrant`. When `grant === FULL`, behavior is IDENTICAL to today (built-ins). Otherwise:
+**Interfaces:** Consumes `scopeCtx`, `CapabilityGrant` (`Set<Capability>`), `Capability` (Tasks 1,3). New REQUIRED 4th param `grant: CapabilityGrant` (no default; built-ins and user bundles both pass a real Set). Always scope:
 - Gate `pi.*` action methods: `registerTool`→`register-tool`, `registerCommand`→`register-command`, `registerProvider`/`unregisterProvider`→`network`, `registerShortcut`/`registerMessageRenderer`/`registerEntryRenderer`→`ui`. A gated-out method is replaced with a stub throwing `"extension '<name>' called <method> without the '<cap>' capability"`.
 - Intercept handler-registration methods so the runner-minted ctx is scoped: wrap `on(ev, h)` → `raw.on(ev, (e, ctx) => h(e, scopeCtx(ctx, grant)))`; wrap `registerCommand(name, opts)` → scope `opts.handler`'s 2nd arg; wrap `registerTool(def)` → scope `def.execute`'s ctx (last arg); wrap `registerShortcut(key, opts)` → scope `opts.handler`'s arg. (Do this only when the method is granted; `on` is always granted.)
 - Keep the existing `registerMessageRenderer` override + `pi.ui` tree-builder additions (but `registerMessageRenderer` now also requires `ui` — if not granted, the stub throws).
 
 - [ ] **Step 1: Write failing tests** — `tests/extension-host-capabilities.test.ts`. Build a fake `raw` ExtensionAPI recording calls (`on`, `registerTool`, `registerCommand`, `registerProvider`, `registerShortcut`). Assert:
-  - FULL grant: all methods pass through; calling `registerTool`/`registerCommand`/`registerProvider` reaches `raw` (built-in parity).
+  - `new Set(["register-tool","register-command","network","ui"])`: those methods all reach `raw` (a fully-declared extension works).
   - `new Set(["register-command"])`: `wrapped.registerCommand(...)` reaches `raw`; `wrapped.registerTool(...)` throws /register-tool/; `wrapped.registerProvider(...)` throws /network/.
   - `on` handler ctx is scoped: register an `on` handler, invoke the handler `raw` received with a fake ctx `{ switchSession: () => "x" }`, assert the extension's handler saw a ctx whose `switchSession()` throws /sessions:all/ (grant without sessions:all), or returns "x" (grant with sessions:all).
   - `pi.ui.Text` (tree builder) is present regardless of grant (not gated).
@@ -284,32 +301,30 @@ const METHOD_CAP: Record<string, Capability> = {
   registerShortcut: "ui", registerEntryRenderer: "ui", // registerMessageRenderer handled below
 };
 
-export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI, deps: ExtensionHostDeps, grant: CapabilityGrant = FULL): ExtensionAPI {
+export function wrapPiForExtension(extensionName: string, raw: ExtensionAPI, deps: ExtensionHostDeps, grant: CapabilityGrant): ExtensionAPI {
   const wrapped = /* existing shallow copy */;
   const denied = (method: string, cap: Capability) => () => {
     throw new Error(`extension '${extensionName}' called ${method} without the '${cap}' capability`);
   };
-  const granted = (cap: Capability) => grant === FULL || grant.has(cap);
+  const granted = (cap: Capability) => grant.has(cap);
 
-  if (grant !== FULL) {
-    for (const [method, cap] of Object.entries(METHOD_CAP)) {
-      if (typeof (raw as any)[method] === "function" && !granted(cap)) wrapped[method] = denied(method, cap);
-    }
-    // Intercept handler-registration to scope ctx (only when granted; `on` always granted).
-    wrapped["on"] = (ev: unknown, h: (e: unknown, ctx: object) => unknown) =>
-      (raw as any).on(ev, (e: unknown, ctx: object) => h(e, scopeCtx(ctx, grant)));
-    if (granted("register-command")) {
-      wrapped["registerCommand"] = (name: string, opts: any) =>
-        (raw as any).registerCommand(name, { ...opts, handler: (args: string, ctx: object) => opts.handler(args, scopeCtx(ctx, grant)) });
-    }
-    if (granted("register-tool")) {
-      wrapped["registerTool"] = (def: any) =>
-        (raw as any).registerTool({ ...def, execute: (...a: any[]) => def.execute(...a.slice(0, -1), scopeCtx(a[a.length - 1], grant)) });
-    }
-    if (granted("ui")) {
-      wrapped["registerShortcut"] = (key: unknown, opts: any) =>
-        (raw as any).registerShortcut(key, { ...opts, handler: (ctx: object) => opts.handler(scopeCtx(ctx, grant)) });
-    }
+  for (const [method, cap] of Object.entries(METHOD_CAP)) {
+    if (typeof (raw as any)[method] === "function" && !granted(cap)) wrapped[method] = denied(method, cap);
+  }
+  // Intercept handler-registration to scope ctx (`on` always allowed via the events:current-session default).
+  wrapped["on"] = (ev: unknown, h: (e: unknown, ctx: object) => unknown) =>
+    (raw as any).on(ev, (e: unknown, ctx: object) => h(e, scopeCtx(ctx, grant)));
+  if (granted("register-command")) {
+    wrapped["registerCommand"] = (name: string, opts: any) =>
+      (raw as any).registerCommand(name, { ...opts, handler: (args: string, ctx: object) => opts.handler(args, scopeCtx(ctx, grant)) });
+  }
+  if (granted("register-tool")) {
+    wrapped["registerTool"] = (def: any) =>
+      (raw as any).registerTool({ ...def, execute: (...a: any[]) => def.execute(...a.slice(0, -1), scopeCtx(a[a.length - 1], grant)) });
+  }
+  if (granted("ui")) {
+    wrapped["registerShortcut"] = (key: unknown, opts: any) =>
+      (raw as any).registerShortcut(key, { ...opts, handler: (ctx: object) => opts.handler(scopeCtx(ctx, grant)) });
   }
   // existing registerMessageRenderer override — wrap so it throws when !granted("ui"):
   wrapped["registerMessageRenderer"] = granted("ui")
@@ -328,7 +343,33 @@ Verify against the real `ExtensionAPI` signatures (arg positions: `registerTool(
 
 ```bash
 git add src/agent/extension-host.ts tests/extension-host-capabilities.test.ts
-git commit -m "Capability-scope wrapPiForExtension (built-ins keep FULL grant)"
+git commit -m "Capability-scope wrapPiForExtension (grant is a required Set)"
+```
+
+---
+
+### Task 4b: Built-in extensions declare their capabilities (dogfood)
+
+**Files:** Modify `src/agent/opfs-resource-loader.ts` (`BuiltInExtension` type), `src/agent/worker.ts` (the built-in list). Test: `tests/default-extensions-capabilities.test.ts` + the existing default-extensions journey/unit tests must stay green.
+
+**Interfaces:** Consumes `Capability` (Task 1). Add `capabilities: readonly Capability[]` to the `BuiltInExtension` type. Each entry in worker.ts's built-in list declares its minimal caps per the **Interfaces** table above. The loader (Task 6) will pass `toGrant(builtin.capabilities)` into `wrapPiForExtension`.
+
+The declarations (verify each against the extension's real usage — an under-declaration breaks that extension, which the tests below must catch):
+`mobile-defaults: []`, `undo-redo: ["ui","register-command"]`, `todo: ["ui","register-tool","register-command"]`, `web-fetch: ["register-tool"]`, `anthropic-oauth: ["network"]`, `sample-checklist / sample-progress / sample-form / sample-formatting / sample-slot-widget: ["ui","register-command"]`, `test-image: ["register-tool"]`. (`permission-gate` is NOT in this list — it's not a pi extension.)
+
+- [ ] **Step 1: Add the field** — add `capabilities: readonly Capability[]` to `BuiltInExtension` (import `Capability` from `./extension-capabilities`). This will make every existing built-in registration in worker.ts a type error until they declare — that is intended.
+
+- [ ] **Step 2: Declare caps in worker.ts** — add the `capabilities` array to each built-in entry per the table.
+
+- [ ] **Step 3: Write the dogfood test** — `tests/default-extensions-capabilities.test.ts`: for each built-in, assert its declared `capabilities` is a subset of `ALL_CAPABILITIES`, and (the load-bearing check) that loading the built-in under `toGrant(its caps)` does not throw a capability error when it registers its tools/commands/renderers. Model the loading harness on an existing default-extension test (`tests/*default-extensions*` or `tests/worker-extension-session-replacement.test.ts`). If fully invoking a built-in's handlers in the node env is impractical, at minimum assert the wrapped `pi` it receives has its declared registration methods present (not the throwing stub) and its undeclared ones stubbed.
+
+- [ ] **Step 4: Run** — `npm run build` (the `BuiltInExtension` field forces every declaration) + `npm test` (default-extensions tests green — a mis-declared built-in fails here, which is the dogfood working).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/agent/opfs-resource-loader.ts src/agent/worker.ts tests/default-extensions-capabilities.test.ts
+git commit -m "Built-in extensions declare minimal capabilities (dogfood)"
 ```
 
 ---
@@ -365,9 +406,9 @@ git commit -m "Shadow ambient worker globals in the user-bundle CJS shim"
 
 **Files:** Modify `src/agent/opfs-resource-loader.ts`; Test build + suite.
 
-**Interfaces:** Built-in factory loop → `wrapPiForExtension(name, rawPi, deps, FULL)`. User `.js` loop → compute `grant = new Set<Capability>([...pin.capabilities as Capability[], ...DEFAULT_CAPABILITIES])` and pass it as the 4th arg. `pin` is the `checkPin` result already in hand (Task 4 of Phase 2). Import `FULL`, `DEFAULT_CAPABILITIES`, `Capability` from `../extension-capabilities` (path is `./extension-capabilities` from the loader).
+**Interfaces:** Built-in factory loop → `wrapPiForExtension(name, rawPi, deps, toGrant(builtin.capabilities))`. User `.js` loop → `wrapPiForExtension(extensionName, rawPi, deps, toGrant(pin.capabilities as Capability[]))`. Both paths use the SAME `toGrant(declared)` (declared ∪ default) — dogfood: built-ins go through the identical scoping. `pin` is the `checkPin` result already in hand. Import `toGrant`, `Capability` from `./extension-capabilities`.
 
-- [ ] **Step 1: Implement** — update both `wrapPiForExtension(...)` call sites (built-in `:151`, user `:203`). For the user site, build the grant from `pin.capabilities` ∪ defaults. Ensure `checkPin`'s returned `capabilities` is the value used (it flows from the Rust pin, populated by Task 2).
+- [ ] **Step 1: Implement** — update both `wrapPiForExtension(...)` call sites (built-in `:151`, user `:203`). Built-in site passes `toGrant(builtin.capabilities)` (the declaration added in Task 4b); user site passes `toGrant(pin.capabilities)` (populated from the manifest by Task 2, flowing through the Rust pin). No `FULL` anywhere.
 
 - [ ] **Step 2: Verify build + suite** — `npm run build && npm test`. Fix any test that constructed `wrapPiForExtension` with 3 args and now needs a grant (default param is `FULL`, so most compile; a test asserting user-bundle scoping should pass an explicit Set).
 
@@ -437,8 +478,9 @@ git push -u origin claude/extension-authoring-security-l2rqy4
 ## Self-Review notes
 
 - **Spec coverage (§14 Phase-3 slice):** manifest parsing (Task 1) ✓; `wrapPiForExtension` capability scoping (Tasks 3-4) ✓; global shadowing §10.1 (Task 5) ✓; capabilities recorded on the pin (Task 2, closing Phase-2's `[]`) ✓.
-- **Built-in parity:** FULL grant is a passthrough (Tasks 3-4 return ctx/pi unchanged); Task 6 passes FULL to the built-in loop; Task 4 Step 4 asserts parity. The 12 default extensions must behave exactly as before.
-- **Rust-anchored caps:** loader scopes from `pin.capabilities` (Rust-owned, hash-guaranteed to match the source manifest), not a load-time re-parse — one parse at write (Task 2).
+- **Built-ins dogfood the model:** each built-in declares minimal caps (Task 4b) and is scoped by the SAME `toGrant`→`wrapPiForExtension` path as user bundles (Task 6) — no `FULL`/bypass. A mis-declared built-in breaks loudly (default-extensions test, Task 4b Step 3), which is the validation. `permission-gate` is excluded (invoked from `gate-tool-def.ts`, not a pi extension).
+- **Rust-anchored caps (user bundles):** loader scopes from `pin.capabilities` (Rust-owned, hash-guaranteed to match the source manifest), not a load-time re-parse — one parse at write (Task 2). Built-in caps come from their code-level declaration (Task 4b), not a pin.
+- **`FULL` removed:** the interim sentinel Task 1 shipped is deleted in Task 3; `CapabilityGrant = Set<Capability>` everywhere.
 - **Guardrail framing** honored in code comments (Task 5) + docs (Task 9); no "sandbox" claims.
 - **ctx-delivery crux** handled by intercepting the registration methods (Task 4), the only seam — the runner's `createContext` is vendored and not injectable.
 - **Type/name consistency:** `Capability` union ↔ manifest strings ↔ `METHOD_CAP`/`SESSIONS_ALL_METHODS`; `FULL` sentinel used by built-in loop; `scopeCtx(ctx, grant)` signature matches Task 4 call sites.
