@@ -10,6 +10,7 @@
 import { registerMessageRenderer } from "../message-renderer-registry";
 import { surfaceIdForEntry } from "../a2ui/protocol";
 import { A2uiSurfaceContainer } from "./A2uiSurfaceContainer";
+import { CacheMissNotice } from "./CacheMissNotice";
 
 registerMessageRenderer("checklist", (_data, entryId) => (
   <A2uiSurfaceContainer surfaceId={surfaceIdForEntry(entryId)} />
@@ -32,3 +33,5 @@ registerMessageRenderer("form", (_data, entryId) => (
 registerMessageRenderer("formatting", (_data, entryId) => (
   <A2uiSurfaceContainer surfaceId={surfaceIdForEntry(entryId)} />
 ));
+
+registerMessageRenderer("cache_miss_notice", (data, _entryId) => <CacheMissNotice data={data} />);
