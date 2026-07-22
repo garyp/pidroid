@@ -10,7 +10,8 @@
 //      sync handle is not yet primed, so SessionManager-style synchronous
 //      I/O on newly-created files doesn't crash.
 //   3. The boot helpers — `initOPFSStub` walks the OPFS root to populate the
-//      shadow tree and pre-open sync handles for every existing file.
+//      shadow tree. It does not pre-open sync handles; priming is done
+//      explicitly at each read site.
 //
 // All state is stored on `globalThis` via `__pidroid_opfs_*` keys so that
 // Vite's dep-optimiser (which may pre-bundle copies of this module into
@@ -190,9 +191,12 @@ export function shadowRemove(parts: string[]): void {
 // OPFS bootstrap
 // ---------------------------------------------------------------------------
 
-// TODO: parallelize handle priming with Promise.all in chunks of 16–32 once
-// we have realistic session counts to benchmark against. Today's serial scan
-// could be slow at scale.
+// Populates the in-memory shadow tree (directory hierarchy + file metadata)
+// for sync existence / listing / stat queries. It deliberately does NOT
+// pre-open sync handles: handle priming is the caller's responsibility via
+// explicit primeSyncHandle() calls at each read site, so this walk stays
+// near-constant regardless of file count. See
+// docs/superpowers/specs/2026-07-21-opfs-handle-priming-separation-design.md.
 async function populateShadow(
   dir: FileSystemDirectoryHandle,
   parts: string[]
@@ -206,8 +210,6 @@ async function populateShadow(
     if (handle.kind === "file") {
       const file = await (handle as FileSystemFileHandle).getFile();
       shadowSetFile(childParts, file.size, file.lastModified);
-      // Pre-open a sync handle so subsequent sync I/O finds it cached.
-      await _primeSyncHandle(childParts);
     } else {
       shadowEnsureDir(childParts);
       await populateShadow(handle as FileSystemDirectoryHandle, childParts);
@@ -219,8 +221,11 @@ async function populateShadow(
  * Async bootstrap — call once at worker startup before constructing
  * AgentSessionRuntime / SessionManager.
  *
- * Walks the OPFS root, populates the in-memory shadow tree, and pre-opens
- * sync handles for every existing file.  Safe to call in Node/vitest (no-op).
+ * Walks the OPFS root and populates the in-memory shadow tree for sync
+ * existence / listing / stat correctness.  It does NOT pre-open sync handles:
+ * callers must prime handles explicitly before reading a file that may have
+ * been written in a previous session (see the handle-priming-separation
+ * design doc).  Safe to call in Node/vitest (no-op).
  */
 export async function initOPFSStub(): Promise<void> {
   if (

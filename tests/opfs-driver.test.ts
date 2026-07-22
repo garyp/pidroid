@@ -384,6 +384,23 @@ describe("OpfsDriver (I/O ops with mocked OPFS pool)", () => {
     const fd = drv.openSync("readonly.jsonl", "r");
     expect(() => drv.writeSync(fd, "oops")).toThrow(/OPFS handle not primed/);
   });
+
+  // The boot walk no longer pre-opens sync handles (handle-priming
+  // separation). A file the walk recorded in the shadow tree — present for
+  // existsSync/statSync — has no pooled handle and no deferred writes, so a
+  // read of it MUST throw rather than silently succeed. This guards against
+  // reintroducing a walk-priming dependency.
+  it("readFileSync throws 'not primed' for a shadow-tree file that was never primed or written this session", async () => {
+    const { nodeFs, OpfsDriver: Drv } = await loadWithMock();
+    const drv = new Drv("/home/user/.pi");
+    nodeFs.mkdirSync("/home/user/.pi", { recursive: true });
+
+    const { shadowSetFile } = await import("../src/agent/fs-drivers/opfs-state");
+    shadowSetFile(["home", "user", ".pi", "prior.txt"], 12);
+
+    expect(drv.existsSync("prior.txt", ctx)).toBe(true);
+    expect(() => drv.readFileSync("prior.txt", ctx)).toThrow(/OPFS handle not primed/);
+  });
 });
 
 // ---------------------------------------------------------------------------

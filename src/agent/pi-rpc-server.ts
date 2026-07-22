@@ -1289,6 +1289,10 @@ export function createPiRpcServer(
         const { readFileSync } = await import("../stubs/node-fs");
         let raw: string;
         try {
+          // Prime the sync handle first — the boot walk no longer pre-opens
+          // handles, so a skill file persisted from a previous session would
+          // otherwise throw "OPFS handle not primed".
+          await primeSyncHandle(skill.filePath.replace(/^\/+/, "").split("/").filter(Boolean));
           raw = readFileSync(skill.filePath, { encoding: "utf-8" }) as string;
         } catch (err) {
           sendResponse(port, {
