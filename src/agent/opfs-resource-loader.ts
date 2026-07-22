@@ -48,7 +48,7 @@ import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 import { sha256Hex } from "./extension-hash";
-import { ALL_CAPABILITIES, toGrant, type Capability } from "./extension-capabilities";
+import { toGrant, type Capability } from "./extension-capabilities";
 
 // Ambient egress/OPFS-ish globals shadowed as `undefined` inside the
 // user-bundle `new Function(...)` CJS shim below (see loadExtensionsAsync).
@@ -67,14 +67,6 @@ const SHADOWED_GLOBALS = [
   "indexedDB",
   "caches",
 ] as const;
-
-// TODO(task-6): wrapPiForExtension's grant param is a required Set<Capability>
-// as of Task 4. Built-ins don't yet declare their own capabilities (Task 4b)
-// and user-bundle manifests aren't threaded through here yet (Task 6), so both
-// call sites below temporarily grant everything to preserve current behavior.
-// Task 6 replaces this with toGrant(builtin.capabilities) / toGrant(manifest
-// .capabilities) per extension.
-const TEMPORARY_FULL_GRANT = toGrant(ALL_CAPABILITIES);
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -98,8 +90,8 @@ export interface BuiltInExtension {
    * built-in registration must declare this — an under-declaration breaks
    * the extension at runtime (its pi.* methods get replaced with throwing
    * stubs), which tests/default-extensions-capabilities.test.ts catches.
-   * Task 6 threads this into wrapPiForExtension via toGrant(builtin.capabilities)
-   * (currently still TEMPORARY_FULL_GRANT below).
+   * Threaded into wrapPiForExtension via toGrant(builtin.capabilities) below
+   * (loadExtensionsAsync's built-in factory loop).
    */
   capabilities: readonly Capability[];
 }
@@ -181,10 +173,10 @@ export class OPFSResourceLoader implements ResourceLoader {
     const errors: LoadExtensionsResult["errors"] = [];
 
     // Built-in TypeScript factories: registered directly without the CJS eval shim.
-    for (const { name, factory } of this.builtInExtensions) {
+    for (const { name, factory, capabilities } of this.builtInExtensions) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps, TEMPORARY_FULL_GRANT));
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps, toGrant(capabilities)));
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, `builtin://${name}`);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
@@ -239,7 +231,8 @@ export class OPFSResourceLoader implements ResourceLoader {
             throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
           }
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps, TEMPORARY_FULL_GRANT));
+          const wrappedFactory: ExtensionFactory = (rawPi: any) =>
+            factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps, toGrant(pin.capabilities as Capability[])));
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
           extensions.push(ext as LoadExtensionsResult["extensions"][number]);

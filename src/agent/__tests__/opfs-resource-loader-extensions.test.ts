@@ -7,7 +7,7 @@
  * pulling in Node.js-only jiti/createRequire code.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import type { LoadExtensionsResult } from "@earendil-works/pi-coding-agent";
+import type { LoadExtensionsResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // ---------------------------------------------------------------------------
 // In-memory filesystem mock — mirrors the pattern in opfs-resource-loader.test.ts
@@ -82,6 +82,7 @@ vi.mock("@earendil-works/pi-coding-agent/dist/core/extensions/loader.js", () => 
 import { OPFSResourceLoader } from "../opfs-resource-loader";
 // @ts-ignore — deep subpath not in package exports map; Vite alias resolves it
 import * as extensionLoader from "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
+import { undoRedoFactory } from "../../extensions-default/undo-redo";
 
 // This suite predates pin verification (Task 4 of the Extension Authoring
 // Phase 2 plan) and exercises the CJS-eval / factory-shape / error-isolation
@@ -273,5 +274,157 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
 
     expect(result.extensions).toHaveLength(1);
     expect(result.errors).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 6: loader-level capability grant wiring.
+//
+// Every test above mocks loadExtensionFromFactory to just capture its args
+// (it never actually calls the wrappedFactory it's given), so none of them
+// exercise wrapPiForExtension's grant at all — a wrong/placeholder grant at
+// either call site in opfs-resource-loader.ts would sail through unnoticed.
+// tests/default-extensions-capabilities.test.ts (Task 4b) covers the grant
+// *shape* per built-in, but calls wrapPiForExtension directly — it never goes
+// through OPFSResourceLoader, so it can't catch a wiring bug at the call
+// sites themselves (e.g. passing the wrong extension's capabilities, or a
+// stale/placeholder grant).
+//
+// These tests make loadExtensionFromFactory actually invoke the wrapped
+// factory (as the real pi-coding-agent implementation does), then exercise a
+// UI-at-HANDLER-TIME (not registration-time) code path — undo-redo's /undo
+// command only touches ctx.ui inside its handler — through the loader's real
+// grant plumbing. This is exactly the shape of bug flagged in the Task 4b
+// review: registration-only tests can't catch an under-declaration that only
+// bites when a handler runs.
+// ---------------------------------------------------------------------------
+describe("OPFSResourceLoader — capability grant wiring (Task 6)", () => {
+  let mockLoadExt: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    resetMemFs();
+    mockLoadExt = vi.mocked(extensionLoader.loadExtensionFromFactory);
+    mockLoadExt.mockReset();
+  });
+
+  /** A raw pi stub that captures registerCommand calls, mirroring the real ExtensionAPI shape enough for undo-redo. */
+  function makeCapturingRawPi() {
+    return {
+      registerTool: vi.fn(),
+      registerCommand: vi.fn(),
+      registerProvider: vi.fn(),
+      unregisterProvider: vi.fn(),
+      registerShortcut: vi.fn(),
+      registerEntryRenderer: vi.fn(),
+      registerMessageRenderer: vi.fn(),
+      on: vi.fn(),
+      sendMessage: vi.fn(),
+      appendEntry: vi.fn(),
+    };
+  }
+
+  function findRegisterCommandHandler(
+    raw: ReturnType<typeof makeCapturingRawPi>,
+    commandName: string,
+  ): (args: string, ctx: { ui: { confirm: () => Promise<boolean> } }) => Promise<void> {
+    const call = raw.registerCommand.mock.calls.find((c) => c[0] === commandName)!;
+    return (call[1] as { handler: (args: string, ctx: { ui: { confirm: () => Promise<boolean> } }) => Promise<void> }).handler;
+  }
+
+  it("built-in loop: passes toGrant(builtin.capabilities) through the real loader, so a fully-declared built-in's ui-at-handler-time command runs cleanly end-to-end", async () => {
+    const raw = makeCapturingRawPi();
+    mockLoadExt.mockImplementation(async (factory: (pi: ExtensionAPI) => void, _cwd: string, _bus: unknown, _runtime: unknown, path: string) => {
+      factory(raw as never);
+      return fakeExtension(path);
+    });
+
+    const loader = new OPFSResourceLoader("/resources", undefined, [
+      { name: "undo-redo", factory: undoRedoFactory, capabilities: ["ui", "register-command"] },
+    ]);
+    const result = await loader.loadExtensionsAsync("/");
+    expect(result.errors).toHaveLength(0);
+
+    const undoHandler = findRegisterCommandHandler(raw, "undo");
+    await expect(undoHandler("", { ui: { confirm: async () => true } })).resolves.not.toThrow();
+    expect(raw.appendEntry).toHaveBeenCalledWith("undo_checkpoint", expect.anything());
+  });
+
+  it("built-in loop: under-declaring (omitting 'ui' from builtin.capabilities) makes the loader deny ctx.ui at handler time — proving the grant is NOT a full/placeholder grant", async () => {
+    const raw = makeCapturingRawPi();
+    mockLoadExt.mockImplementation(async (factory: (pi: ExtensionAPI) => void, _cwd: string, _bus: unknown, _runtime: unknown, path: string) => {
+      factory(raw as never);
+      return fakeExtension(path);
+    });
+
+    const loader = new OPFSResourceLoader("/resources", undefined, [
+      // Declares only register-command — omits "ui", which /undo needs at
+      // handler-invocation time (not registration time).
+      { name: "undo-redo", factory: undoRedoFactory, capabilities: ["register-command"] },
+    ]);
+    const result = await loader.loadExtensionsAsync("/");
+    expect(result.errors).toHaveLength(0); // registration itself doesn't touch ctx.ui
+
+    const undoHandler = findRegisterCommandHandler(raw, "undo");
+    await expect(undoHandler("", { ui: { confirm: async () => true } })).rejects.toThrow(/ui/);
+    expect(raw.appendEntry).not.toHaveBeenCalled();
+  });
+
+  it("user .js loop: passes toGrant(pin.capabilities) through the real loader — a bundle with a ui-at-handler-time command runs cleanly when the pin grants 'ui'", async () => {
+    memWriteFile(
+      "/resources/extensions/user-undo.js",
+      `module.exports = function(pi) {
+        pi.registerCommand("user-undo", {
+          description: "test",
+          handler: async (args, ctx) => { await ctx.ui.confirm("t", "m"); },
+        });
+      };`,
+    );
+    const raw = makeCapturingRawPi();
+    mockLoadExt.mockImplementation(async (factory: (pi: ExtensionAPI) => void, _cwd: string, _bus: unknown, _runtime: unknown, path: string) => {
+      factory(raw as never);
+      return fakeExtension(path);
+    });
+    const pinWithUi = async (): Promise<{ approved: boolean; capabilities: string[] }> => ({
+      approved: true,
+      capabilities: ["ui", "register-command"],
+    });
+
+    const loader = new OPFSResourceLoader("/resources", undefined, [], pinWithUi);
+    const result = await loader.loadExtensionsAsync("/");
+    expect(result.errors).toHaveLength(0);
+
+    const handler = findRegisterCommandHandler(raw, "user-undo");
+    const confirm = vi.fn().mockResolvedValue(true);
+    await expect(handler("", { ui: { confirm } })).resolves.not.toThrow();
+    expect(confirm).toHaveBeenCalled();
+  });
+
+  it("user .js loop: a pin that omits 'ui' from its capabilities makes the loader deny ctx.ui at handler time — proving pin.capabilities (not a full grant) is what's threaded through", async () => {
+    memWriteFile(
+      "/resources/extensions/user-undo.js",
+      `module.exports = function(pi) {
+        pi.registerCommand("user-undo", {
+          description: "test",
+          handler: async (args, ctx) => { await ctx.ui.confirm("t", "m"); },
+        });
+      };`,
+    );
+    const raw = makeCapturingRawPi();
+    mockLoadExt.mockImplementation(async (factory: (pi: ExtensionAPI) => void, _cwd: string, _bus: unknown, _runtime: unknown, path: string) => {
+      factory(raw as never);
+      return fakeExtension(path);
+    });
+    // Approved, but the pin's capability grant does not include "ui".
+    const pinWithoutUi = async (): Promise<{ approved: boolean; capabilities: string[] }> => ({
+      approved: true,
+      capabilities: ["register-command"],
+    });
+
+    const loader = new OPFSResourceLoader("/resources", undefined, [], pinWithoutUi);
+    const result = await loader.loadExtensionsAsync("/");
+    expect(result.errors).toHaveLength(0);
+
+    const handler = findRegisterCommandHandler(raw, "user-undo");
+    await expect(handler("", { ui: { confirm: async () => true } })).rejects.toThrow(/ui/);
   });
 });
