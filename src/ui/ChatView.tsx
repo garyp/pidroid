@@ -121,6 +121,7 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
         kind: "custom",
         type: msg["customType"],
         data: msg["details"] ?? null,
+        hasSurface: msg["hasSurface"] === true,
       });
     }
   }
@@ -951,6 +952,7 @@ function handleEvent(
           kind: "custom" as const,
           type: event.customType,
           data: event.details,
+          hasSurface: event.hasSurface,
         },
       ]);
       return;

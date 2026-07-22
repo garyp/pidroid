@@ -380,6 +380,8 @@ export function createPiRpcServer(
       details?: unknown,
     ): string {
       const entryId = original.call(this, customType, content, display, details);
+      syncRenderers();
+      const hasSurface = surfaceRuntime.hasRenderer(customType);
       sendEvent(port, {
         type: "custom_message_appended",
         entryId,
@@ -387,8 +389,8 @@ export function createPiRpcServer(
         content,
         display,
         details: details ?? null,
+        hasSurface,
       });
-      syncRenderers();
       if (display !== false) {
         surfaceRuntime.materialize({
           entryId,
@@ -1020,10 +1022,12 @@ export function createPiRpcServer(
           // synthetic ID when a display:false snapshot precedes it).
           const entry = displayTrueEntries[customMsgEntryIdx++];
           if (!entry) return msg;
-          // Attach the real entryId so messagesFromHistory can use it for
-          // surfaceIdForEntry(). This field is not part of the upstream
-          // CustomMessage type — it is a PiDroid-only annotation.
-          return { ...m, id: entry.id };
+          // Attach the real entryId (for surfaceIdForEntry) and whether this
+          // custom type has a registered widget factory, so the main thread can
+          // render the A2UI surface container on resume without a per-type core
+          // registration. hasRenderer is accurate here: materializeFromHistory()
+          // ran syncRenderers() at boot / session switch.
+          return { ...m, id: entry.id, hasSurface: surfaceRuntime.hasRenderer(entry.customType) };
         });
         return ackResult(annotated);
       }
