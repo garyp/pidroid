@@ -16,6 +16,21 @@
  *
  * The test runs on the real debug APK (not a browser stub), exercising the
  * actual Chromium WebView that ships on the emulator.
+ *
+ * Phase 2 added fail-closed extension pin enforcement (OPFSResourceLoader's
+ * checkPin, backed here by the REAL Rust ExtensionPinStore — not a mock).
+ * The seeded bundle must be pinned (name -> sha256(source), matching
+ * src/agent/extension-hash.ts) BEFORE the reboot below, or the loader
+ * refuses it as unpinned and none of the assertions in this file hold. The
+ * pin is recorded via a real `pin_extension` invoke computed in-page from
+ * the exact bundle text, mirroring tests/e2e/extension-loading.spec.ts's
+ * fix for the same Phase-2 regression. The Rust pin store persists to disk,
+ * so the pin recorded before the restart below is still there after it —
+ * this also exercises pin persistence across a real app restart.
+ *
+ * UNVERIFIED ON-DEVICE: authored without a local Android emulator available
+ * in this environment. Must be run in CI (or manually against an emulator)
+ * before being trusted.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -151,6 +166,36 @@ describe("android extension loading — new Function CSP check", () => {
         ['home', 'user', '.pi', 'resources', 'extensions', 'android-test-ext.js'],
         ${JSON.stringify(VALID_EXTENSION_JS)}
       )`,
+    );
+
+    // Pin it against the REAL Rust ExtensionPinStore (src-tauri/src/extension_pins.rs)
+    // via a real `pin_extension` invoke, computing the sha256 in-page with
+    // the same algorithm as src/agent/extension-hash.ts (Web Crypto SHA-256
+    // over UTF-8 bytes -> lowercase hex). Phase 2's fail-closed loader
+    // (OPFSResourceLoader's checkPin) refuses any unpinned bundle before
+    // eval, so without this the extension would never load. window.__TAURI_
+    // INTERNALS__ is only injected into the main document (see AGENTS.md's
+    // "Workers don't get __TAURI_INTERNALS__ on Android" gotcha), which is
+    // exactly the "page" CDP target used here. The Rust pin store persists
+    // to disk, so this pin recorded BEFORE the app restart below is still
+    // present after it — incidentally exercising pin persistence across a
+    // real process restart too.
+    await evaluateInTarget(
+      cdpPort,
+      "page",
+      `(async () => {
+        const encoded = new TextEncoder().encode(${JSON.stringify(VALID_EXTENSION_JS)});
+        const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
+        const hash = Array.from(new Uint8Array(hashBuffer))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        await window.__TAURI_INTERNALS__.invoke('pin_extension', {
+          name: 'android-test-ext',
+          hash,
+          capabilities: [],
+          approvedAtMs: Date.now(),
+        });
+      })()`,
     );
 
     // Restart the app so the worker boots with the extension file in OPFS.

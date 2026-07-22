@@ -10,8 +10,26 @@
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
+// Phase 2 added fail-closed extension pin enforcement (OPFSResourceLoader's
+// checkPin — see src/agent/opfs-resource-loader.ts): any user .js bundle
+// under /home/user/.pi/resources/extensions/ is refused before eval unless a
+// matching pin (name -> sha256(source)) exists in the pin store. The bundles
+// seeded below must therefore be pinned too, exactly as they would be after
+// a real approved write (LayerDispatcher.writeFile calls pin_extension — see
+// extension-pin.spec.ts's "approve+load" case). This intentionally mirrors
+// extension-pin.spec.ts's seedPin/hash mechanism: compute the hash in-page
+// with the same sha256Hex the loader uses, then invoke pin_extension through
+// the mocked Tauri IPC (window.__TAURI_INTERNALS__.invoke), which is backed
+// by the same Map that check_extension_pin reads from the worker side.
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Helper
+// Helpers
 // ---------------------------------------------------------------------------
 
 /**
@@ -30,6 +48,36 @@ async function seedOPFS(
       await window.__pidroidTest!.writeOPFS(p, c);
     },
     { p: parts, c: content },
+  );
+}
+
+/**
+ * Record a pin for `name` matching the sha256 of `content`, computed
+ * in-page with the same algorithm as src/agent/extension-hash.ts (Web
+ * Crypto SHA-256 over UTF-8 bytes -> lowercase hex), then recorded via the
+ * mocked Tauri IPC's pin_extension — bypassing the write-tool/approval UI,
+ * same mechanism as extension-pin.spec.ts's seedPin.
+ */
+async function seedPinForContent(
+  page: import("@playwright/test").Page,
+  name: string,
+  content: string,
+): Promise<void> {
+  await page.evaluate(
+    async ({ n, c }: { n: string; c: string }) => {
+      const encoded = new TextEncoder().encode(c);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", encoded);
+      const hash = Array.from(new Uint8Array(hashBuffer))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      await window.__TAURI_INTERNALS__!.invoke("pin_extension", {
+        name: n,
+        hash,
+        capabilities: [],
+        approvedAtMs: Date.now(),
+      });
+    },
+    { n: name, c: content },
   );
 }
 
@@ -68,6 +116,9 @@ test.describe("extension loading — real wire path", () => {
       timeout: 15_000,
     });
     await seedOPFS(page, ["home", "user", ".pi", "resources", "extensions", "test-ext.js"], VALID_EXTENSION_JS);
+    // Pin it so the fail-closed loader (Phase 2) approves it — see module
+    // docstring above.
+    await seedPinForContent(page, "test-ext", VALID_EXTENSION_JS);
 
     // Navigate away then back so the worker reboots with our seeded extension.
     await page.goto("about:blank");
@@ -104,6 +155,10 @@ test.describe("extension loading — real wire path", () => {
       ["home", "user", ".pi", "resources", "extensions", "bad-ext.js"],
       MALFORMED_EXTENSION_JS,
     );
+    // Pin it so the loader gets past the pin check and fails at `new
+    // Function` eval instead — the SyntaxError assertion below exercises
+    // that eval failure, not pin refusal.
+    await seedPinForContent(page, "bad-ext", MALFORMED_EXTENSION_JS);
 
     // Reboot so the worker loads the malformed extension.
     await page.goto("about:blank");
