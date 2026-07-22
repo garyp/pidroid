@@ -681,9 +681,11 @@ export function App() {
   // notification with the active session name. `update_agent_notification` is
   // a no-op on desktop, so no platform check is needed here.
   //
-  // `session_info_changed` carries the user-visible session name. We also reset
-  // on `session_switched` (before the new session's name arrives) to show
-  // "New session" while the incoming `session_info_changed` is in flight.
+  // `session_info_changed` carries the user-visible session name on a live
+  // rename. `session_switched` carries the newly-active session's stored name
+  // directly (see PiRpcEvent doc comment) — it is NOT always "New session":
+  // switching into a previously-named session must show that name right away,
+  // not fall back to a placeholder that only a later rename would replace.
   useEffect(() => {
     if (!client) return;
     return client.subscribe((ev) => {
@@ -691,8 +693,7 @@ export function App() {
         const sessionTitle = ev.name ?? "New session";
         void updateAgentNotification("PiDroid agent", sessionTitle);
       } else if (ev.type === "session_switched") {
-        // Optimistically show "New session" while the session name is loading.
-        void updateAgentNotification("PiDroid agent", "New session");
+        void updateAgentNotification("PiDroid agent", ev.name ?? "New session");
       }
     });
   }, [client]);
