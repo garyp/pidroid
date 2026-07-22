@@ -146,11 +146,25 @@ pub fn run() {
             // Plan B Task 3.2: layer-1 OPFS mount.  The actual driver lives
             // in JS (`src/agent/fs-drivers/opfs.ts`); Rust only records the
             // mapping so the snapshot tells the worker where to dispatch.
-            registry.register_js(
-                "/home/user/.pi",
-                "opfs",
-                crate::mount::Capabilities::READ_WRITE,
-            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            use crate::mount::MountPolicy;
+            registry.register_js_with_policy("/home/user/.pi", "opfs",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/resources", "opfs-resources",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/settings", "opfs-settings",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/models.json", "opfs-models",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_ONLY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/agent/sessions", "opfs-sessions",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/extensions", "opfs-ledger",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
 
