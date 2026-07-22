@@ -50,6 +50,24 @@ import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } 
 import { sha256Hex } from "./extension-hash";
 import { ALL_CAPABILITIES, toGrant, type Capability } from "./extension-capabilities";
 
+// Ambient egress/OPFS-ish globals shadowed as `undefined` inside the
+// user-bundle `new Function(...)` CJS shim below (see loadExtensionsAsync).
+// This is a GUARDRAIL, not a sandbox wall: a determined bundle can still
+// reach the real globalThis via `Function("return this")()` — shadowing
+// only removes the ambient identifier lookup for well-behaved code, it does
+// not block deliberate escape. See spec §10.1.
+const SHADOWED_GLOBALS = [
+  "navigator",
+  "self",
+  "globalThis",
+  "fetch",
+  "WebSocket",
+  "XMLHttpRequest",
+  "importScripts",
+  "indexedDB",
+  "caches",
+] as const;
+
 // TODO(task-6): wrapPiForExtension's grant param is a required Set<Capability>
 // as of Task 4. Built-ins don't yet declare their own capabilities (Task 4b)
 // and user-bundle manifests aren't threaded through here yet (Task 6), so both
@@ -204,10 +222,13 @@ export class OPFSResourceLoader implements ResourceLoader {
           }
           // Minimal CommonJS shim: extension bundles use `module.exports = factory`
           // or `exports.default = factory`. No require() support — bundles must be
-          // self-contained (single file, no dynamic imports).
+          // self-contained (single file, no dynamic imports). Ambient globals in
+          // SHADOWED_GLOBALS are shadowed as `undefined` params (guardrail, not a
+          // sandbox wall — see the SHADOWED_GLOBALS comment above; spec §10.1).
           const mod: { exports: unknown } = { exports: {} };
           // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
-          new Function("module", "exports", source)(mod, mod.exports);
+          const fn = new Function("module", "exports", ...SHADOWED_GLOBALS, source);
+          fn(mod, mod.exports, ...SHADOWED_GLOBALS.map(() => undefined));
           const factory: ExtensionFactory | null =
             typeof (mod.exports as { default?: unknown }).default === "function"
               ? ((mod.exports as { default: ExtensionFactory }).default)
