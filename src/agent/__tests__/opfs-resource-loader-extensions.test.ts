@@ -83,6 +83,18 @@ import { OPFSResourceLoader } from "../opfs-resource-loader";
 // @ts-ignore — deep subpath not in package exports map; Vite alias resolves it
 import * as extensionLoader from "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js";
 
+// This suite predates pin verification (Task 4 of the Extension Authoring
+// Phase 2 plan) and exercises the CJS-eval / factory-shape / error-isolation
+// logic in isolation from pinning. OPFSResourceLoader's default `checkPin` is
+// a fail-closed deny-all (see opfs-resource-loader.ts), so every test here
+// injects an approve-all fake to keep exercising the behaviour it actually
+// targets — Task 6 wires the real ledger-backed checkPin at the worker-boot
+// call site; approval itself is covered by tests/extension-pin-verify.test.ts.
+const approveAllPin = async (): Promise<{ approved: boolean; capabilities: string[] }> => ({
+  approved: true,
+  capabilities: [],
+});
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -121,7 +133,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
   });
 
   it("returns empty when /resources/extensions directory does not exist", async () => {
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
     expect(result.extensions).toHaveLength(0);
     expect(result.errors).toHaveLength(0);
@@ -132,7 +144,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
   it("returns empty when extensions directory exists but has no .js files", async () => {
     memMkdir("/resources/extensions");
     memWriteFile("/resources/extensions/README.md", "# Extensions");
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
     expect(result.extensions).toHaveLength(0);
     expect(result.errors).toHaveLength(0);
@@ -147,7 +159,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     const fake = fakeExtension("/resources/extensions/hello.js");
     mockLoadExt.mockResolvedValueOnce(fake);
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.extensions).toHaveLength(1);
@@ -173,7 +185,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     // never called for it
     mockLoadExt.mockResolvedValueOnce(fakeGood);
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.errors).toHaveLength(1);
@@ -187,7 +199,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     memWriteFile("/resources/extensions/broken.js", "module.exports = function(pi) {};");
     mockLoadExt.mockRejectedValueOnce(new Error("Factory init failed"));
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.errors).toHaveLength(1);
@@ -200,7 +212,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     memWriteFile("/resources/extensions/no-export.js", "var x = 42;");
     // mockLoadExt not called — error thrown before it
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.errors).toHaveLength(1);
@@ -222,7 +234,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
       .mockResolvedValueOnce(fakeAlpha)
       .mockResolvedValueOnce(fakeGamma);
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.extensions).toHaveLength(2);
@@ -235,7 +247,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     const fakeExt = fakeExtension("/resources/extensions/ext.js");
     mockLoadExt.mockResolvedValueOnce(fakeExt);
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
 
     // Before load, getExtensions() returns empty
     expect(loader.getExtensions().extensions).toHaveLength(0);
@@ -256,7 +268,7 @@ describe("OPFSResourceLoader.loadExtensionsAsync()", () => {
     const fakeEsm = fakeExtension("/resources/extensions/esm-style.js");
     mockLoadExt.mockResolvedValueOnce(fakeEsm);
 
-    const loader = new OPFSResourceLoader("/resources");
+    const loader = new OPFSResourceLoader("/resources", undefined, [], approveAllPin);
     const result = await loader.loadExtensionsAsync("/");
 
     expect(result.extensions).toHaveLength(1);

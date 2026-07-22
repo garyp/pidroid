@@ -259,3 +259,84 @@ Per the three-layer policy in [`docs/dev/test-infrastructure.md`](../../dev/test
 - **Journey:** install an extension, navigate away and back, confirm the new command is live (session-survival of the re-bound runner).
 
 Android tests must target the current emulator suite (the former bash-based Android target was retired along with the bash tool).
+
+---
+
+## 17. Resolutions (2026-07-21)
+
+Decisions closing the § 15 open questions and fixing the v1 build shape. These are binding for the implementation plans.
+
+### 17.1 Build phasing
+
+v1 ships as **four dependency-ordered phases**, each its own implementation plan → TDD → review → PR:
+
+1. **Mounts & write-gate.** Split `/home/user/.pi` into per-category sub-prefix mounts (§ 5); add per-mount `read` / `write` / `requiresApproval` attributes to the mount snapshot and layer policy (§ 6); enable **layer-2 dispatch to the JS `OpfsDriver`** (today layer 2 invokes Rust `fs_*` directly and Rust hard-refuses JS-only mounts, so the agent physically cannot reach OPFS — this phase adds the async JS-dispatch path); gate writes to the extensions mount with a worker-side approval sheet. Ledger stays where it is (OPFS) at end of this phase; pinning arrives in phase 2.
+2. **Rust-owned pinned ledger.** Move the approval ledger out of OPFS into Rust-owned state under `app_data_dir`, owned by `approval_policy.rs`, never JS-mounted (§ 8). An approval binds `(content hash, granted capabilities)`. `OPFSResourceLoader` verifies each bundle's hash at load and refuses unpinned/modified bundles.
+3. **Capabilities.** Manifest parsing (§ 17.3), `wrapPiForExtension` capability scoping (§ 17.4), and global shadowing (§ 10.1). Capability set is recorded on the phase-2 grant so the install sheet (phase 4) can show it.
+4. **Activation & provenance.** Implement `/reload` (§ 11) with a mid-turn guard (§ 17.5); the install/approval sheet surfaces requested capabilities + provenance labeling (§ 9).
+
+### 17.2 Manifest format (closes § 15.1 format)
+
+**Leading structured comment** in the single `.js` bundle, not a sidecar. Rationale: preserves upstream's write-one-file flow (the agent authors one bundle with its `write` tool), keeps the artifact self-contained, and the content hash (§ 8) covers the manifest automatically with no second file to pin. A sidecar would mean two writes to approve and a two-file hash. The block is a fixed marker followed by a JSON object, near the top of the file, e.g.:
+
+```js
+/* @pidroid-manifest
+{ "name": "memory", "capabilities": ["sessions:all", "network"] }
+*/
+```
+
+Parsing is a plain marker scan + `JSON.parse`; a missing/malformed manifest = empty manifest = default capabilities (§ 17.4).
+
+### 17.3 Capability vocabulary & `network` composition (closes § 15.1 vocabulary)
+
+Fixed v1 vocabulary:
+
+| Capability | Grants | Default? |
+|---|---|---|
+| `events:current-session` | `pi.on(...)` for the current session only | **yes** (implicit) |
+| `sessions:all` | `ctx.sessionManager` scoped to **all** sessions (cross-session history) | no |
+| `network` | host-provided fetch surface exists at all | no |
+| `ui` | `ctx.ui.confirm/select/input` dialog round-trips | no |
+| `register-tool` | `registerTool` | no |
+| `register-command` | `registerCommand` | no |
+
+**`network` composes with per-origin approval.** Declaring `network` only makes the fetch surface *present*; every origin still passes the existing per-origin `network_fetch` `ApprovalStore` gate at runtime (§ 4.1). Two gates: capability to have `fetch` at all, per-origin to reach a specific host. No blanket-network option.
+
+### 17.4 Capability → `ctx` mapping & empty-manifest default (closes § 15.5)
+
+- **Empty / missing manifest** = `events:current-session` only. `ctx.sessionManager` is present but scoped to the current session; no `network`, no `ui` dialogs, no `registerTool` / `registerCommand`. This makes broad history an opt-in, approved capability rather than an ambient default (§ 7.1).
+- `wrapPiForExtension` (already the wrap point) reads the parsed manifest and **places on `ctx` / `pi` only the declared members**; undeclared members are absent (honest-but-buggy code fails loudly — § 7.2). The A2UI tree builders on `pi.ui` (pure, non-privileged) stay unconditionally available; only the privileged `ctx.ui.*` dialog round-trips are gated by `ui`.
+
+### 17.5 Write-gate enforcement point (closes § 15.2)
+
+Enforce in the **layer-2 dispatch path**, not an `OpfsDriver` wrapper. The `OpfsDriver` instance is shared by layer 1 (pi's internal *session* sync writes, which must stay ungated) and layer 2 (the agent's file tools). A driver-level wrapper cannot distinguish the calling layer, so it would either gate layer-1 session writes (wrong) or need per-caller state. Approval is inherently a layer-2 (agent-tool) concern, so the per-mount `requiresApproval` check lives where layer-2 resolves the mount and dispatches to the JS driver — reached via the worker-side `withApproval` helper against the Rust `ApprovalStore`.
+
+### 17.6 Hash pinning mechanics (closes § 15.3)
+
+- **Algorithm:** SHA-256 (already used by `system-approvals.ts`; Web Crypto).
+- **Computed:** over the **exact bytes written** at approval time (phase 2's write-approval records `(sha256, capabilities)`); recomputed at load time by `OPFSResourceLoader` and compared byte-for-byte.
+- **Mismatch surfacing:** loud and per-extension — a hash-mismatch or missing-pin **skips that one bundle** and surfaces a visible error naming the extension and reason (tampered/unapproved). Never silent, never fails the whole reload.
+
+### 17.7 `/reload` mid-session safety (closes § 15.4)
+
+`/reload` **guards against an active turn**: if a turn is in flight it does not re-bind; it returns a "busy — try again when idle" message. Re-bind (re-run `loadExtensionsAsync` + renderer re-bind) happens only while the session is idle, which is already the safe path the per-session-rebuild flow uses.
+
+---
+
+## 18. Integration notes: PR #67 (OPFS handle-priming separation)
+
+PR #67 (merged to main after Phase 1) changed the OPFS priming model. Phase 1 was rebased onto it (clean rebase; the only fixup was adding the now-required `MountPolicy.policy` field to #67's new test fixtures). The new model **must** be respected by Phases 2–4:
+
+**The new contract.** The boot walk (`initOPFSStub` → `populateShadow`) no longer pre-opens sync handles — it only populates the shadow tree. Every synchronous OPFS read of a file that may have been written in a **previous** session must be preceded by an explicit `await primeSyncHandle(pathParts(absPath))`, or the read throws `"OPFS handle not primed"` and emits the `OPFS_NOT_PRIMED_MARKER` canary (`src/agent/fs-drivers/opfs.ts`). **Android and E2E tests assert that canary is absent across a normal boot/resume cycle** — any new un-primed read is caught even when a caller swallows the throw. `pathParts` is now exported from `src/stubs/opfs-paths.ts` (do not re-add local copies).
+
+**Phase 1 alignment (already correct).** `AsyncOpfsDriver` (the layer-2 face of an OPFS mount) already primes on-demand before every read/write, so the write-gate path never trips the canary. #67 *validates* that design rather than breaking it.
+
+**Phase 2 (Rust-owned pinned ledger + hash pinning) — adjustments:**
+- `OPFSResourceLoader.loadExtensionsAsync` now calls `await primeSyncHandle(pathParts(extensionPath))` **before** `readFileSync(extensionPath)` in the user-bundle branch (and `primeResourceHandles()` for skills/prompts/themes/AGENTS.md). Phase 2's SHA-256 verification should be inserted **right after that already-primed read** — hash the `source` string that was just read; **no additional priming is required**, and no second read of the bundle should be introduced (a separate verify pass would need its own prime).
+- Moving the approval ledger out of OPFS into Rust (§ 8) **removes** the JS-side OPFS read of `.approvals.json`, eliminating one priming concern rather than adding one.
+- Use the exported `pathParts`; do not reintroduce a local helper.
+
+**Phase 4 (`/reload`) — adjustments:**
+- `/reload` re-runs `loadExtensionsAsync`, which now primes both the resource tree (`primeResourceHandles()`) and each bundle handle itself. `/reload` therefore needs **no extra priming logic** — the loader handles prior-session files. A bundle just written this session via the layer-2 write-gate is already primed by `AsyncOpfsDriver.writeFile`, and the loader's re-prime is idempotent.
+
+**Phase 3 (capabilities) — minor:** #67 added a test-seam-gated built-in extension (`test-image-tool`, active only under `PIDROID_TEST_SEAM=1`). Built-in factories are trusted and carry no capability manifest, so the manifest/`wrapPiForExtension` capability work is unaffected; just ensure the empty-manifest default path does not misclassify built-ins.

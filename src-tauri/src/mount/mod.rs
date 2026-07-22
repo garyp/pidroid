@@ -11,7 +11,7 @@ mod path;
 mod registry;
 pub mod snapshot;
 pub mod drivers;
-pub use capabilities::Capabilities;
+pub use capabilities::{Capabilities, MountPolicy};
 pub use driver::{DirEntry, FileStats, FsCallContext, FsDriver};
 pub use error::FsError;
 pub use path::RelPath;

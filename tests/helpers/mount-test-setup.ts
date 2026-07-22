@@ -38,6 +38,7 @@ export const LEGACY_ROOT_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
   ],
   child_mounts: {},
@@ -56,22 +57,114 @@ export const PLAN_B_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/assets/pi-coding-agent",
       driver_kind: "bundled_resources",
       capabilities: { readable: true, writable: false },
+      policy: { layer2_read: true, layer2_write: false, requires_write_approval: false },
     },
     {
       prefix: "/",
       driver_kind: "sandbox",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
   ],
   child_mounts: {
     "/": [["home", "js"], ["assets", "bundled_resources"]],
     "/home": [["user", "js"]],
     "/home/user": [[".pi", "js"]],
+    "/assets": [["pi-coding-agent", "bundled_resources"]],
+  },
+};
+
+/**
+ * Snapshot mirroring the real Phase-1 mount split registered in
+ * `src-tauri/src/lib.rs` (`register_js_with_policy` calls under `setup()`):
+ * the single `/home/user/.pi` OPFS mount broken into per-category
+ * sub-mounts — sessions, models, ledger (extensions), resources, settings —
+ * plus the bundled-resources and root sandbox mounts.  Entries are sorted
+ * longest-prefix-first, matching `MountRegistry::freeze()`'s
+ * `sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()))` (`src-tauri/src/mount/registry.rs`),
+ * since `matchMount` picks the first entry whose prefix matches.
+ *
+ * `policy` fields mirror `capabilities` here (`layer2_read`/`layer2_write` ==
+ * `readable`/`writable`, `requires_write_approval: false`) — the exact
+ * layer-2 policy values don't matter for layer-1 dispatch tests, which only
+ * exercise `LAYER1_POLICY` (driver-kind allowlist) in `src/stubs/node-fs.ts`.
+ */
+export const SPLIT_SNAPSHOT: MountSnapshot = {
+  version: 1,
+  entries: [
+    {
+      prefix: "/home/user/.pi/agent/sessions",
+      driver_kind: "js",
+      js_driver_id: "opfs-sessions",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi/models.json",
+      driver_kind: "js",
+      js_driver_id: "opfs-models",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi/extensions",
+      driver_kind: "js",
+      js_driver_id: "opfs-ledger",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi/resources",
+      driver_kind: "js",
+      js_driver_id: "opfs-resources",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi/settings",
+      driver_kind: "js",
+      js_driver_id: "opfs-settings",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/assets/pi-coding-agent",
+      driver_kind: "bundled_resources",
+      capabilities: { readable: true, writable: false },
+      policy: { layer2_read: true, layer2_write: false, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi",
+      driver_kind: "js",
+      js_driver_id: "opfs",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+    {
+      prefix: "/",
+      driver_kind: "sandbox",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+  ],
+  child_mounts: {
+    "/": [["home", "js"], ["assets", "bundled_resources"]],
+    "/home": [["user", "js"]],
+    "/home/user": [[".pi", "js"]],
+    "/home/user/.pi": [
+      ["resources", "js"],
+      ["settings", "js"],
+      ["models.json", "js"],
+      ["agent", "js"],
+      ["extensions", "js"],
+    ],
+    "/home/user/.pi/agent": [["sessions", "js"]],
     "/assets": [["pi-coding-agent", "bundled_resources"]],
   },
 };
@@ -99,6 +192,26 @@ export function installSnapshot(
 ): void {
   setMountSnapshotForTests(snapshot);
   setJsDriverRegistry(drivers);
+}
+
+/**
+ * Install `SPLIT_SNAPSHOT` with a sync `OpfsDriver` registered per `js:opfs*`
+ * sub-mount id — mirrors `worker.ts` registering one `OpfsDriver` per JS
+ * mount entry from the (Rust-sourced) snapshot.  Lets tests exercise
+ * layer-1 dispatch across the full Phase-1 split without hand-rolling a
+ * registry each time.
+ */
+export function installSplitMounts(): void {
+  setMountSnapshotForTests(SPLIT_SNAPSHOT);
+  const registry = new JsDriverRegistry();
+  registry.registerSync("opfs", new OpfsDriver("/home/user/.pi"));
+  registry.registerSync("opfs-resources", new OpfsDriver("/home/user/.pi/resources"));
+  registry.registerSync("opfs-settings", new OpfsDriver("/home/user/.pi/settings"));
+  registry.registerSync("opfs-models", new OpfsDriver("/home/user/.pi/models.json"));
+  registry.registerSync("opfs-sessions", new OpfsDriver("/home/user/.pi/agent/sessions"));
+  registry.registerSync("opfs-ledger", new OpfsDriver("/home/user/.pi/extensions"));
+  registry.freeze();
+  setJsDriverRegistry(registry);
 }
 
 /**

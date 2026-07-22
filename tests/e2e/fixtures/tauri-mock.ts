@@ -26,9 +26,35 @@
 //                             A "/echo" URL path mirrors back the request's
 //                             body + Content-Type, for Blob/FormData
 //                             round-trip journeys.
+//   approval_enforce         — layer-2 write-approval gate (LayerDispatcher's
+//                             ensureApproved): mirrors Rust's ApprovalStore::check
+//                             via the general-purpose approval store below.
 //   approval_grant           — records the grant so a retried net_fetch for
-//                             that origin succeeds; approval_request/
-//                             approval_revoke are no-ops (unused by src/)
+//                             that origin succeeds, OR resolves a pending
+//                             approval_enforce token (write_extensions etc.);
+//                             approval_request/approval_revoke are no-ops
+//                             (unused by src/)
+//   pin_extension /
+//   check_extension_pin      — mirrors src-tauri/src/extension_pins.rs's
+//                             ExtensionPinStore: an in-mock Map<name,
+//                             {hash, capabilities}>. pin_extension upserts;
+//                             check_extension_pin returns
+//                             { approved: (pin exists && pin.hash === hash),
+//                             capabilities } — same fail-closed semantics as
+//                             the Rust store (unpinned name or mismatched
+//                             hash both refuse). LayerDispatcher.writeFile
+//                             calls pin_extension after an approved write to
+//                             /home/user/.pi/resources/extensions/*.js;
+//                             OPFSResourceLoader.loadExtensionsAsync calls
+//                             check_extension_pin before evaluating each
+//                             user-installed bundle.
+//   list_mounts              — the mount snapshot, including the Phase-1 split
+//                             of /home/user/.pi into per-category sub-mounts
+//                             (resources: read+write+approval, agent/sessions:
+//                             deny, settings: read+write+approval, etc.) so
+//                             LayerDispatcher's per-mount policy exercises the
+//                             same allow/deny logic the real Rust registry
+//                             produces.
 //   platform_info          — { platform: "test" }
 //
 // Channel-based streaming (llm_request) is NOT routed here — the worker
@@ -89,6 +115,77 @@ export const tauriMockInitScript = `
   const grantedFetchOrigins = new Set();
   const pendingFetchApprovals = new Map(); // token -> origin
   let nextApprovalTokenId = 1;
+
+  // ── General-purpose approval store (mirrors src-tauri/src/approval_policy.rs's
+  // ApprovalStore) ──────────────────────────────────────────────────────
+  // Backs \`approval_enforce\` (Task 12: the layer-2 LayerDispatcher's
+  // write-approval gate for scopes like "write_extensions"/"write_settings").
+  // Kept separate from the network_fetch-specific maps above so the existing
+  // net_fetch approval flows (which mint/resolve their own tokens directly,
+  // never going through approval_enforce) are untouched; approval_grant below
+  // checks both stores.
+  const pendingApprovals = new Map(); // token -> { action, target }
+  const grantedSessionApprovals = []; // { action, target }[] — never consumed
+  const grantedOnceApprovals = []; // { action, target }[] — consumed on first match
+  let nextGeneralApprovalTokenId = 1;
+
+  // ── Extension pin store (mirrors src-tauri/src/extension_pins.rs's
+  // ExtensionPinStore) ─────────────────────────────────────────────────────
+  // name -> { hash, capabilities }. Rust's ledger is a file on disk
+  // (app_data_dir/.extension-pins.json) that survives a real app restart, so
+  // — like strongholdStore above, and for the same reason — this is
+  // sessionStorage-backed rather than a bare in-memory Map: the tamper and
+  // unpinned E2E cases seed a pin (or deliberately don't) BEFORE a
+  // page.goto("about:blank") + page.goto("/") reboot (the E2E stand-in for a
+  // worker restart), and the pin must still be there afterwards for
+  // OPFSResourceLoader's post-reboot loadExtensionsAsync() call to check
+  // against. A bare closure Map would silently reset on that navigation and
+  // every bundle would read back as "unpinned" regardless of what the test
+  // seeded. sessionStorage scoping still keeps cross-test isolation, exactly
+  // like strongholdStore's.
+  const EXTENSION_PINS_SESSION_KEY = "__pidroidMockExtensionPins";
+  function loadExtensionPinsStore() {
+    try {
+      const raw = sessionStorage.getItem(EXTENSION_PINS_SESSION_KEY);
+      if (raw) return new Map(JSON.parse(raw));
+    } catch (e) {
+      console.warn("[tauri-mock] loadExtensionPinsStore: sessionStorage read failed, falling back to empty store", e);
+    }
+    return new Map();
+  }
+  function persistExtensionPinsStore() {
+    try {
+      sessionStorage.setItem(EXTENSION_PINS_SESSION_KEY, JSON.stringify(Array.from(extensionPins.entries())));
+    } catch (e) {
+      console.warn("[tauri-mock] persistExtensionPinsStore: sessionStorage write failed, pin will not survive reboot", e);
+    }
+  }
+  const extensionPins = loadExtensionPinsStore();
+
+  // Mirrors approval_policy.rs's free function \`matches\`: exact target match,
+  // "*" wildcard, or a granted target that is a strict path-prefix ancestor of
+  // the requested one (grant for ".../extensions" covers ".../extensions/x.js").
+  function approvalMatches(grant, requested) {
+    if (grant.action !== requested.action) return false;
+    if (grant.target === "*") return true;
+    return requested.target === grant.target || requested.target.startsWith(grant.target + "/");
+  }
+
+  // Mirrors approval_policy.rs's ApprovalStore::check. Throws the exact
+  // "NeedsApproval:<token>:<action>:<target>" wire format on a miss (consumed
+  // by src/lib/needs-approval.ts's parseNeedsApproval), same as approval_enforce.
+  function approvalEnforce(action, target) {
+    const scope = { action, target };
+    if (grantedSessionApprovals.some((g) => approvalMatches(g, scope))) return;
+    const onceIdx = grantedOnceApprovals.findIndex((g) => approvalMatches(g, scope));
+    if (onceIdx !== -1) {
+      grantedOnceApprovals.splice(onceIdx, 1);
+      return;
+    }
+    const token = "e2e-approval-token-" + nextGeneralApprovalTokenId++;
+    pendingApprovals.set(token, scope);
+    throw new Error(\`NeedsApproval:\${token}:\${action}:\${target}\`);
+  }
 
   // Pull-based streaming fetch state (net_fetch_open/read/abort). Mirrors the
   // Rust StreamRegistry: an open stream holds the canned body bytes and a
@@ -371,6 +468,15 @@ export const tauriMockInitScript = `
       }
       case "approval_request":
         return null;
+      case "approval_enforce": {
+        // Layer-2 write-approval gate (LayerDispatcher.ensureApproved). Mirrors
+        // Rust's approval_enforce command: returns null (Ok) on a granted scope,
+        // throws "NeedsApproval:..." otherwise. Only network_fetch's dedicated
+        // net_fetch_open path bypasses this — every other approval-gated action
+        // (write_extensions, write_settings, ...) routes through here.
+        approvalEnforce(args.action, args.target);
+        return null;
+      }
       case "approval_grant": {
         // Mirrors Rust's ApprovalStore::grant: resolve the pending token to
         // its origin and record the grant so a retried net_fetch succeeds.
@@ -380,25 +486,78 @@ export const tauriMockInitScript = `
         if (origin !== undefined) {
           pendingFetchApprovals.delete(args.token);
           grantedFetchOrigins.add(origin);
+          return null;
+        }
+        // General-purpose approval store (see above) — write_extensions,
+        // write_settings, etc. "once" is consumed on first matching check();
+        // "session"/"project" persist for the rest of this page's lifetime
+        // (Rust's Project == Session in Phase 3a; the mock mirrors that).
+        const scope = pendingApprovals.get(args.token);
+        if (scope !== undefined) {
+          pendingApprovals.delete(args.token);
+          if (args.lifetime === "once") grantedOnceApprovals.push(scope);
+          else grantedSessionApprovals.push(scope);
         }
         return null;
       }
       case "approval_revoke":
         return null;
+      case "pin_extension": {
+        // Mirrors ExtensionPinStore::pin: upsert (name -> {hash, capabilities}),
+        // last-write-wins, persisted so a later reboot still sees it.
+        extensionPins.set(args.name, { hash: args.hash, capabilities: args.capabilities ?? [] });
+        persistExtensionPinsStore();
+        return null;
+      }
+      case "check_extension_pin": {
+        // Mirrors ExtensionPinStore::check: approved iff a pin exists for this
+        // name AND its hash matches exactly — an unpinned name and a
+        // hash mismatch (tampered bytes) both refuse the same way.
+        const pin = extensionPins.get(args.name);
+        const approved = pin !== undefined && pin.hash === args.hash;
+        return { approved, capabilities: approved ? pin.capabilities : [] };
+      }
       case "list_mounts":
+        // Mirrors src-tauri/src/lib.rs's mount registrations (Phase-1 Task 4
+        // split of /home/user/.pi into per-category sub-mounts with their own
+        // layer-2 policy — see docs referenced in AGENTS.md). Entries are
+        // listed longest-prefix-first, matching FrozenMountRegistry::freeze's
+        // sort, since matchMount (src/agent/mount/path.ts) does a linear scan
+        // and returns the first prefix match.
         return {
           version: 1,
           entries: [
-            { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false } },
-            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true } },
-            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true } },
-            { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true } },
+            // /home/user/.pi/agent/sessions — conversation history: DENY (no
+            // agent read/write at all; Task 12's deny case).
+            { prefix: "/home/user/.pi/agent/sessions", driver_kind: "js", js_driver_id: "opfs-sessions", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/models.json", driver_kind: "js", js_driver_id: "opfs-models", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/extensions", driver_kind: "js", js_driver_id: "opfs-ledger", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            // /home/user/.pi/resources — extensions/skills/resources: allowed
+            // read+write, write gated behind approval_enforce (Task 12's allow
+            // case).
+            { prefix: "/home/user/.pi/resources", driver_kind: "js", js_driver_id: "opfs-resources", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: true } },
+            { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false }, policy: { layer2_read: true, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/settings", driver_kind: "js", js_driver_id: "opfs-settings", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: true } },
+            // Base /home/user/.pi mount: DENY by default — only its explicit
+            // sub-mounts above grant layer-2 access. Required by worker.ts's
+            // "mount snapshot missing js:opfs base entry" boot check.
+            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
+            { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
           ],
           child_mounts: {
             "/": [["assets", "bundled_resources"], ["home", "js"], ["tmp", "js"]],
             "/assets": [["pi-coding-agent", "bundled_resources"]],
             "/home": [["user", "js"]],
             "/home/user": [[".pi", "js"]],
+            "/home/user/.pi": [
+              ["agent", "js:opfs-sessions"],
+              ["models.json", "js:opfs-models"],
+              ["extensions", "js:opfs-ledger"],
+              ["resources", "js:opfs-resources"],
+              ["settings", "js:opfs-settings"],
+            ],
+            "/home/user/.pi/agent": [["sessions", "js:opfs-sessions"]],
           },
         };
       case "platform_info":

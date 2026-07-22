@@ -6,97 +6,106 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import { ExecutionEnvAdapter } from "../src/agent/execution-env-adapter";
-import { decodeBinaryEnvelope } from "../src/lib/binary-envelope";
+import type { LayerDispatcher } from "../src/agent/mount/layer-dispatcher";
 
 const mockInvoke = invoke as ReturnType<typeof vi.fn>;
 
+function makeFakeDispatcher() {
+  return {
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    exists: vi.fn(),
+    stat: vi.fn(),
+    readdir: vi.fn(),
+    mkdir: vi.fn(),
+  };
+}
+
 describe("ExecutionEnvAdapter Operations", () => {
+  let dispatcher: ReturnType<typeof makeFakeDispatcher>;
   let adapter: ExecutionEnvAdapter;
 
   beforeEach(() => {
     mockInvoke.mockReset();
-    adapter = new ExecutionEnvAdapter();
+    dispatcher = makeFakeDispatcher();
+    adapter = new ExecutionEnvAdapter(dispatcher as unknown as LayerDispatcher);
   });
 
   describe("readOps.readFile", () => {
-    it("calls fs_read_bytes with the absolute path unchanged", async () => {
-      mockInvoke.mockResolvedValue(new TextEncoder().encode("hello world").buffer);
+    it("returns the decoded bytes the dispatcher resolves, for the same path", async () => {
+      dispatcher.readFile.mockResolvedValue(new TextEncoder().encode("hello world"));
       const buf = await adapter.readOps.readFile("/src/foo.ts");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/src/foo.ts" });
+      expect(dispatcher.readFile).toHaveBeenCalledWith("/src/foo.ts");
       expect(buf.toString()).toBe("hello world");
     });
   });
 
   describe("readOps.access", () => {
     it("resolves when file exists", async () => {
-      mockInvoke.mockResolvedValue(true);
+      dispatcher.exists.mockResolvedValue(true);
       await expect(adapter.readOps.access("/src/foo.ts")).resolves.toBeUndefined();
     });
 
     it("rejects when file does not exist", async () => {
-      mockInvoke.mockResolvedValue(false);
+      dispatcher.exists.mockResolvedValue(false);
       await expect(adapter.readOps.access("/src/missing.ts")).rejects.toThrow("ENOENT");
     });
   });
 
   describe("writeOps.writeFile", () => {
-    it("calls fs_write_bytes with an envelope carrying path + content bytes", async () => {
-      mockInvoke.mockResolvedValue(undefined);
+    it("calls dispatcher.writeFile with the path and encoded content bytes", async () => {
+      dispatcher.writeFile.mockResolvedValue(undefined);
       await adapter.writeOps.writeFile("/out/bar.ts", "content");
-      expect(mockInvoke).toHaveBeenCalledTimes(1);
-      const [cmd, envelope] = mockInvoke.mock.calls[0] as [string, Uint8Array];
-      expect(cmd).toBe("fs_write_bytes");
-      const { meta, payload } = decodeBinaryEnvelope(envelope);
-      expect(meta).toEqual({ path: "/out/bar.ts" });
-      expect(new TextDecoder().decode(payload)).toBe("content");
+      expect(dispatcher.writeFile).toHaveBeenCalledTimes(1);
+      const [path, bytes] = dispatcher.writeFile.mock.calls[0] as [string, Uint8Array];
+      expect(path).toBe("/out/bar.ts");
+      expect(new TextDecoder().decode(bytes)).toBe("content");
     });
   });
 
   describe("editOps.readFile", () => {
-    it("mirrors readOps.readFile: calls fs_read_bytes with the absolute path", async () => {
-      mockInvoke.mockResolvedValue(new TextEncoder().encode("edit content").buffer);
+    it("mirrors readOps.readFile: returns dispatcher-decoded bytes for the same path", async () => {
+      dispatcher.readFile.mockResolvedValue(new TextEncoder().encode("edit content"));
       const buf = await adapter.editOps.readFile("/src/foo.ts");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_read_bytes", { path: "/src/foo.ts" });
+      expect(dispatcher.readFile).toHaveBeenCalledWith("/src/foo.ts");
       expect(buf.toString()).toBe("edit content");
     });
   });
 
   describe("editOps.writeFile", () => {
-    it("calls fs_write_bytes with an envelope carrying path + content bytes", async () => {
-      mockInvoke.mockResolvedValue(undefined);
+    it("calls dispatcher.writeFile with the path and encoded content bytes", async () => {
+      dispatcher.writeFile.mockResolvedValue(undefined);
       await adapter.editOps.writeFile("/out/bar.ts", "edited");
-      expect(mockInvoke).toHaveBeenCalledTimes(1);
-      const [cmd, envelope] = mockInvoke.mock.calls[0] as [string, Uint8Array];
-      expect(cmd).toBe("fs_write_bytes");
-      const { meta, payload } = decodeBinaryEnvelope(envelope);
-      expect(meta).toEqual({ path: "/out/bar.ts" });
-      expect(new TextDecoder().decode(payload)).toBe("edited");
+      expect(dispatcher.writeFile).toHaveBeenCalledTimes(1);
+      const [path, bytes] = dispatcher.writeFile.mock.calls[0] as [string, Uint8Array];
+      expect(path).toBe("/out/bar.ts");
+      expect(new TextDecoder().decode(bytes)).toBe("edited");
     });
   });
 
   describe("writeOps.mkdir", () => {
-    it("calls fs_mkdir", async () => {
-      mockInvoke.mockResolvedValue(undefined);
+    it("calls dispatcher.mkdir", async () => {
+      dispatcher.mkdir.mockResolvedValue(undefined);
       await adapter.writeOps.mkdir("/out/dir");
-      expect(mockInvoke).toHaveBeenCalledWith("fs_mkdir", { path: "/out/dir" });
+      expect(dispatcher.mkdir).toHaveBeenCalledWith("/out/dir");
     });
   });
 
   describe("grepOps.isDirectory", () => {
     it("returns true for directories", async () => {
-      mockInvoke.mockResolvedValue({ is_file: false, is_dir: true, size: 0, modified_ms: null });
+      dispatcher.stat.mockResolvedValue({ is_file: false, is_dir: true, size: 0, modified_ms: null });
       expect(await adapter.grepOps.isDirectory("/some/dir")).toBe(true);
     });
 
     it("returns false for files", async () => {
-      mockInvoke.mockResolvedValue({ is_file: true, is_dir: false, size: 42, modified_ms: null });
+      dispatcher.stat.mockResolvedValue({ is_file: true, is_dir: false, size: 42, modified_ms: null });
       expect(await adapter.grepOps.isDirectory("/some/file.ts")).toBe(false);
     });
   });
 
   describe("grepOps.readFile", () => {
     it("returns file content as string", async () => {
-      mockInvoke.mockResolvedValue(new TextEncoder().encode("line1\nline2").buffer);
+      dispatcher.readFile.mockResolvedValue(new TextEncoder().encode("line1\nline2"));
       const result = await adapter.grepOps.readFile("/src/foo.ts");
       expect(result).toBe("line1\nline2");
     });
@@ -104,7 +113,7 @@ describe("ExecutionEnvAdapter Operations", () => {
 
   describe("lsOps.readdir", () => {
     it("returns entry names", async () => {
-      mockInvoke.mockResolvedValue([
+      dispatcher.readdir.mockResolvedValue([
         { name: "a.ts", is_file: true, is_dir: false, size: 10 },
         { name: "b", is_file: false, is_dir: true, size: 0 },
       ]);
@@ -115,20 +124,23 @@ describe("ExecutionEnvAdapter Operations", () => {
 
   describe("lsOps.stat", () => {
     it("returns stat with isDirectory method", async () => {
-      mockInvoke.mockResolvedValue({ is_file: false, is_dir: true, size: 0, modified_ms: null });
+      dispatcher.stat.mockResolvedValue({ is_file: false, is_dir: true, size: 0, modified_ms: null });
       const s = await adapter.lsOps.stat("/some/dir");
       expect(s.isDirectory()).toBe(true);
     });
   });
 
   describe("findOps.exists", () => {
-    it("delegates to fs_exists", async () => {
-      mockInvoke.mockResolvedValue(true);
+    it("delegates to dispatcher.exists", async () => {
+      dispatcher.exists.mockResolvedValue(true);
       expect(await adapter.findOps.exists("/some/path")).toBe(true);
-      expect(mockInvoke).toHaveBeenCalledWith("fs_exists", { path: "/some/path" });
+      expect(dispatcher.exists).toHaveBeenCalledWith("/some/path");
     });
   });
 
+  // findOps.glob deliberately stays on `invoke` (read-only fs_readdir over the
+  // sandbox mount, unaffected by the OPFS mount split) — see the code comment
+  // in execution-env-adapter.ts. These cases keep mocking `invoke` directly.
   describe("findOps.glob", () => {
     it("returns matching files from a directory", async () => {
       mockInvoke.mockImplementation(async (cmd: string, args: any) => {

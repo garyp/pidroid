@@ -1,6 +1,7 @@
 mod approval_policy;
 mod binary_envelope;
 mod deep_link;
+mod extension_pins;
 mod external_url;
 mod fs_bridge;
 mod llm_request;
@@ -82,6 +83,10 @@ pub fn run() {
             approval_policy::approval_request,
             approval_policy::approval_grant,
             approval_policy::approval_revoke,
+            approval_policy::approval_enforce,
+            // extension_pins
+            extension_pins::pin_extension,
+            extension_pins::check_extension_pin,
             // platform_info
             platform_info::platform_info,
             // llm_request
@@ -146,13 +151,34 @@ pub fn run() {
             // Plan B Task 3.2: layer-1 OPFS mount.  The actual driver lives
             // in JS (`src/agent/fs-drivers/opfs.ts`); Rust only records the
             // mapping so the snapshot tells the worker where to dispatch.
-            registry.register_js(
-                "/home/user/.pi",
-                "opfs",
-                crate::mount::Capabilities::READ_WRITE,
-            ).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            use crate::mount::MountPolicy;
+            registry.register_js_with_policy("/home/user/.pi", "opfs",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/resources", "opfs-resources",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/settings", "opfs-settings",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/models.json", "opfs-models",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::READ_ONLY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/agent/sessions", "opfs-sessions",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            registry.register_js_with_policy("/home/user/.pi/extensions", "opfs-ledger",
+                crate::mount::Capabilities::READ_WRITE, MountPolicy::DENY)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
+
+            let pin_path = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?
+                .join(".extension-pins.json");
+            app.manage(crate::extension_pins::ExtensionPinStore::load(pin_path));
 
             Ok(())
         })
