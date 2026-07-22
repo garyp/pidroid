@@ -83,6 +83,26 @@ impl ExtensionPinStore {
     }
 }
 
+#[tauri::command]
+pub fn pin_extension(
+    store: tauri::State<ExtensionPinStore>,
+    name: String,
+    hash: String,
+    capabilities: Vec<String>,
+    approved_at_ms: i64,
+) -> Result<(), String> {
+    store.pin(&name, hash, capabilities, approved_at_ms)
+}
+
+#[tauri::command]
+pub fn check_extension_pin(
+    store: tauri::State<ExtensionPinStore>,
+    name: String,
+    hash: String,
+) -> PinCheckResult {
+    store.check(&name, &hash)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

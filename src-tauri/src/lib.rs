@@ -84,6 +84,9 @@ pub fn run() {
             approval_policy::approval_grant,
             approval_policy::approval_revoke,
             approval_policy::approval_enforce,
+            // extension_pins
+            extension_pins::pin_extension,
+            extension_pins::check_extension_pin,
             // platform_info
             platform_info::platform_info,
             // llm_request
@@ -169,6 +172,13 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
             let frozen = registry.freeze();
             app.manage(frozen);
+
+            let pin_path = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?
+                .join(".extension-pins.json");
+            app.manage(crate::extension_pins::ExtensionPinStore::load(pin_path));
 
             Ok(())
         })
