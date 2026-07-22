@@ -11,7 +11,11 @@
  * `pi.ui` toolkit that upstream has no type for. Extensions therefore
  * `pi as unknown as PiDroidExtensionAPI` to reach these shapes.
  *
- * `registerCommand`, `appendEntry`, `on`, etc. are inherited unchanged.
+ * The overrides below change only what PiDroid's runtime actually changes:
+ * `registerMessageRenderer` (widget-factory shape), `registerCommand` (only the
+ * handler's `ctx` is swapped to the slot-augmented PiDroidCommandContext),
+ * `sendMessage` (PiDroid's narrowed shape), and the added `ui` toolkit.
+ * `appendEntry`, `on`, etc. are inherited unchanged.
  *
  * Usage: `const piX = pi as unknown as PiDroidExtensionAPI;`
  */
