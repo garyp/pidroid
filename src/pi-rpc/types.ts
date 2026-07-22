@@ -390,8 +390,12 @@ export type PiRpcEvent =
   | { type: "session_info_changed"; name: string | undefined }
   // Mirrors AgentSessionEvent "thinking_level_changed"
   | { type: "thinking_level_changed"; level: ThinkingLevel }
-  // RPC-layer addition: emitted when the active session changes (new/switch/fork)
-  | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string }
+  // RPC-layer addition: emitted when the active session changes (new/switch/fork).
+  // `name` is the newly-active session's stored display name (or undefined if
+  // unnamed) — sourced directly from AgentSession.sessionName rather than
+  // waiting on session_info_changed, which upstream only fires when a name is
+  // *set*, not when a pre-named session is loaded/switched into.
+  | { type: "session_switched"; sessionPath: string | undefined; sessionId: string; cwd: string; name: string | undefined }
   // Emitted from the worker when a Stronghold write fails. The UI surfaces
   // this so users know their newly-entered credential wasn't actually
   // saved to disk.

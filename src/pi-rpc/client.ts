@@ -625,9 +625,10 @@ export class PiRpcClient {
     // SessionsView) can hydrate the active session path synchronously.
     if (event.type === "session_switched") {
       this._lastSessionSwitched = event as Extract<PiRpcEvent, { type: "session_switched" }>;
-      // A session switch clears any previously cached name; the new session
-      // hasn't emitted session_info_changed yet.
-      this._lastSessionName = undefined;
+      // session_switched carries the newly-active session's stored name
+      // directly (see PiRpcEvent doc comment) — no need to wait for a
+      // session_info_changed event, which upstream only fires on rename.
+      this._lastSessionName = this._lastSessionSwitched.name;
     }
     // Cache the latest session name so ChatView can hydrate on mount.
     if (event.type === "session_info_changed") {
@@ -677,10 +678,11 @@ export class PiRpcClient {
     return this._lastSessionSwitched?.sessionPath ?? undefined;
   }
 
-  /** Return the last-received session name from `session_info_changed`, or undefined
-   *  if no name has been set for the current session. Used by ChatView to hydrate
-   *  the header when it mounts after the name was set (e.g., while Sessions tab
-   *  was open). Cleared automatically on `session_switched`. */
+  /** Return the current session's display name, or undefined if unnamed.
+   *  Sourced from the most recent `session_switched` event (authoritative on
+   *  load/switch) and kept in sync by `session_info_changed` (fired on
+   *  rename). Used by ChatView to hydrate the header when it mounts after the
+   *  worker already switched sessions (e.g., while Sessions tab was open). */
   getLastSessionName(): string | undefined {
     return this._lastSessionName;
   }
