@@ -82,6 +82,7 @@ pub fn run() {
             approval_policy::approval_request,
             approval_policy::approval_grant,
             approval_policy::approval_revoke,
+            approval_policy::approval_enforce,
             // platform_info
             platform_info::platform_info,
             // llm_request

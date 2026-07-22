@@ -165,6 +165,15 @@ pub fn approval_revoke(
     store.revoke(&ApprovalScope { action, target });
 }
 
+#[tauri::command]
+pub fn approval_enforce(
+    store: State<ApprovalStore>,
+    action: String,
+    target: String,
+) -> Result<(), String> {
+    store.check(&ApprovalScope { action, target })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,5 +248,16 @@ mod tests {
         let store = ApprovalStore::new();
         let err = store.grant("not-a-real-token", ApprovalLifetime::Once).unwrap_err();
         assert!(err.contains("unknown approval token"));
+    }
+
+    #[test]
+    fn enforce_returns_needs_approval_then_ok_after_grant() {
+        let store = ApprovalStore::new();
+        let scope = ApprovalScope { action: "write_extensions".into(), target: "/home/user/.pi/resources/extensions/memory.js".into() };
+        let err = store.check(&scope).unwrap_err();
+        assert!(err.starts_with("NeedsApproval:"), "got {err}");
+        let token = err.split(':').nth(1).unwrap().to_string();
+        store.grant(&token, ApprovalLifetime::Session).unwrap();
+        assert!(store.check(&scope).is_ok());
     }
 }
