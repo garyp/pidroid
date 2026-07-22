@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useTapSelect } from "./useTapSelect";
 
 export interface SlashCommand {
   name: string;
@@ -37,6 +38,7 @@ export function SlashCommandDropdown({
   );
 
   const listRef = useRef<HTMLUListElement>(null);
+  const tapSelect = useTapSelect(onSelect);
 
   // Scroll the highlighted item into view when it changes.
   useEffect(() => {
@@ -58,6 +60,7 @@ export function SlashCommandDropdown({
       role="listbox"
       aria-label="Slash commands"
       aria-activedescendant={activeId}
+      {...tapSelect}
     >
       {filtered.map((cmd, i) => {
         const isActive = i === highlightedIndex;
@@ -67,13 +70,8 @@ export function SlashCommandDropdown({
             id={`slash-cmd-option-${i}`}
             role="option"
             aria-selected={isActive}
+            data-value={cmd.name}
             className={`slash-dropdown-item${isActive ? " active" : ""}`}
-            // Use pointer-down instead of click so a tap on mobile doesn't
-            // lose focus from the textarea before onSelect fires.
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onSelect(cmd.name);
-            }}
             onMouseEnter={() => onHighlightChange(i)}
           >
             <span className="slash-dropdown-name">{cmd.name}</span>
