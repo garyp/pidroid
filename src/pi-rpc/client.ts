@@ -456,6 +456,13 @@ export class PiRpcClient {
     });
   }
 
+  /** Subscribe to `cache_miss_notice` events (a significant prompt-cache miss on a turn). */
+  onCacheMissNotice(handler: (ev: Extract<PiRpcEvent, { type: "cache_miss_notice" }>) => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "cache_miss_notice") handler(ev);
+    });
+  }
+
   /** Subscribe to Stronghold persist-failure notifications from the worker. */
   onCredentialPersistFailed(handler: (message: string) => void): () => void {
     return this.subscribe((ev) => {
