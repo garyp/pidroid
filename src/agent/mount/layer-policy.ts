@@ -4,6 +4,31 @@
 // driver kinds it's willing to dispatch to. Drivers don't know about layers;
 // the policy lives entirely on the layer side.
 
+import type { MountSnapshotEntry } from "./types";
+
+export interface Layer2Decision {
+  read: boolean;
+  write: boolean;
+  requiresApproval: boolean;
+}
+
+/**
+ * Layer-2 (agent file-tool) decision for a mount. JS mounts carry an explicit
+ * per-mount policy (Rust never sees their traffic, so the worker enforces it).
+ * Rust mounts keep enforcing approval in fs_bridge.rs, so we never fire a
+ * second worker-side sheet for them.
+ */
+export function layer2FromEntry(entry: MountSnapshotEntry): Layer2Decision {
+  if (entry.driver_kind !== "js") {
+    return { read: true, write: entry.capabilities.writable, requiresApproval: false };
+  }
+  return {
+    read: entry.policy.layer2_read,
+    write: entry.policy.layer2_write,
+    requiresApproval: entry.policy.requires_write_approval,
+  };
+}
+
 export class LayerDispatchPolicy {
   public readonly allowedKinds: ReadonlySet<string>;
 
