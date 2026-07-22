@@ -276,7 +276,8 @@ async function init(): Promise<void> {
       async () => {
         await invoke("approval_enforce", { action, target });
       },
-      (method, params) => server!.requestUI(method, params),
+      (method, params) =>
+        server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
     );
   const layer2Dispatcher = new LayerDispatcher(mountSnapshot, jsDrivers, invoke, ensureApproved);
   const adapter = new ExecutionEnvAdapter(layer2Dispatcher);
