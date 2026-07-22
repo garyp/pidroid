@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseCapabilityManifest, ALL_CAPABILITIES } from "../src/agent/extension-capabilities";
+import { parseCapabilityManifest, ALL_CAPABILITIES, scopeCtx, toGrant } from "../src/agent/extension-capabilities";
 
 describe("parseCapabilityManifest", () => {
   it("parses a leading @pidroid-manifest block", () => {
@@ -23,5 +23,41 @@ describe("parseCapabilityManifest", () => {
   it("ALL_CAPABILITIES is the fixed vocabulary", () => {
     expect([...ALL_CAPABILITIES].sort()).toEqual(
       ["events:current-session","network","register-command","register-tool","sessions:all","ui"]);
+  });
+});
+
+function makeFakeCtx() {
+  return {
+    ui: { confirm: () => "real", notify: () => {} },
+    sessionManager: { getEntries: () => [1] },
+    switchSession: () => "switched",
+    cwd: "/",
+  };
+}
+
+describe("scopeCtx", () => {
+  it("grants ui access when 'ui' capability is present, but still gates sessions:all", () => {
+    const ctx = scopeCtx(makeFakeCtx(), new Set(["ui"]));
+    expect(ctx.ui.confirm()).toBe("real");
+    expect(() => ctx.switchSession()).toThrow(/sessions:all/);
+  });
+
+  it("throws on ui access without 'ui', allows current-session reads, gates sessions:all", () => {
+    const ctx = scopeCtx(makeFakeCtx(), new Set());
+    expect(() => ctx.ui.confirm()).toThrow(/ui/);
+    expect(ctx.sessionManager.getEntries()).toEqual([1]);
+    expect(() => ctx.switchSession()).toThrow(/sessions:all/);
+    expect(ctx.cwd).toBe("/");
+  });
+
+  it("grants cross-session methods when 'sessions:all' is present", () => {
+    const ctx = scopeCtx(makeFakeCtx(), new Set(["sessions:all"]));
+    expect(ctx.switchSession()).toBe("switched");
+  });
+});
+
+describe("toGrant", () => {
+  it("folds DEFAULT_CAPABILITIES into the declared set", () => {
+    expect(toGrant(["ui"])).toEqual(new Set(["ui", "events:current-session"]));
   });
 });

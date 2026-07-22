@@ -11,8 +11,11 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
 ];
 export const DEFAULT_CAPABILITIES: readonly Capability[] = ["events:current-session"];
 
-export const FULL: unique symbol = Symbol("full-capabilities");
-export type CapabilityGrant = Set<Capability> | typeof FULL;
+export type CapabilityGrant = Set<Capability>;
+
+export function toGrant(declared: readonly Capability[]): Set<Capability> {
+  return new Set([...declared, ...DEFAULT_CAPABILITIES]);
+}
 
 const CAP_SET = new Set<string>(ALL_CAPABILITIES);
 // A leading `/* @pidroid-manifest <json> */` block: whitespace, then the marker,
@@ -30,4 +33,26 @@ export function parseCapabilityManifest(source: string): { name?: string; capabi
     ? [...new Set(obj.capabilities.filter((c): c is Capability => typeof c === "string" && CAP_SET.has(c)))]
     : [];
   return { ...(typeof obj.name === "string" ? { name: obj.name } : {}), capabilities: caps };
+}
+
+const SESSIONS_ALL_METHODS = new Set(["newSession", "fork", "navigateTree", "switchSession"]);
+
+function throwingUi(): unknown {
+  return new Proxy({}, { get(_t, m) {
+    return () => { throw new Error(`extension used ctx.ui.${String(m)} without the 'ui' capability`); };
+  }});
+}
+
+export function scopeCtx<C extends object>(ctx: C, grant: CapabilityGrant): C {
+  const has = (c: Capability) => grant.has(c);
+  return new Proxy(ctx, {
+    get(target, prop, receiver) {
+      if (prop === "ui" && !has("ui")) return throwingUi();
+      if (typeof prop === "string" && SESSIONS_ALL_METHODS.has(prop) && !has("sessions:all")) {
+        return () => { throw new Error(`extension used ctx.${prop} without the 'sessions:all' capability`); };
+      }
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  }) as C;
 }
