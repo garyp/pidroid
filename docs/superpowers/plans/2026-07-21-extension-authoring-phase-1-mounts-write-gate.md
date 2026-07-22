@@ -8,6 +8,17 @@
 
 **Tech Stack:** Rust (Tauri 2.x, `MountRegistry`, `ApprovalStore`), TypeScript (worker realm, Vitest, Playwright, Android emulator suite).
 
+## Enforcement boundary — read before trusting the write-gate
+
+Phase 1's write-approval is a **guardrail on the honest tool path, NOT a boundary against a compromised worker.** Be precise about what it does and does not do, so nothing downstream over-trusts it:
+
+- **Rust owns the grant *state*.** `ApprovalStore` (Rust process memory) is unforgeable: the only path to "granted" is the user tapping approve → `approval_grant` in Rust. A worker cannot mint a grant.
+- **The worker owns the *check*.** `approval_enforce` is a command the worker *chooses* to call before an OPFS write. OPFS is a JS-only mount that Rust never sees (`fs_bridge` refuses those paths), so Rust cannot independently interpose. A fully compromised/injected worker can bypass the gate entirely by writing straight to OPFS via layer-1 `node-fs` or `navigator.storage`, never calling `approval_enforce`.
+- **What Phase 1 therefore binds:** the *honest authoring path* — a prompt-injected agent using its `write` file tool trips the approval sheet, so the user can decline. That is the realistic attacker (spec §8), but it is a UX/guardrail, matching spec §7.2 / §10.1 ("wrapper enforcement is a guardrail in v1, not a boundary").
+- **Where the Rust-enforced teeth live:** (1) the §4.1 fs-sandbox + egress allowlist cap blast radius no matter how a bundle is written; (2) **Phase 2's load-time hash-pin** verifies each bundle against the Rust-owned pinned ledger and refuses to load anything unpinned — the check a worker cannot forge. "Unapproved code cannot *run*" becomes true in Phase 2, not here.
+
+Do not describe Phase 1's write-gate as "enforced by Rust" in code comments or commit messages. It is worker-side enforcement of a Rust-owned decision — accurate framing is "worker-side gate against the Rust-owned approval ledger."
+
 ## Global Constraints
 
 - This is **Phase 1 of 4** for the spec `docs/superpowers/specs/2026-07-21-extension-authoring-security-design.md` (§17.1). Phase 1 ends with the mount split + layer-2 write-gate working; the ledger **stays in OPFS** (Rust-owned pinning is Phase 2), capabilities are Phase 3, and `/reload` is Phase 4.
