@@ -3,8 +3,8 @@
 // REQUIRES A REAL EMULATOR/DEVICE — like every tests/android/*.spec.ts, this
 // spec is not runnable in a sandbox without an Android SDK + running AVD (see
 // `$HOME/Android/Sdk/platform-tools/adb devices`). It was authored and
-// typechecked (`npm run build`) without device access; it has NOT been
-// executed on-device. Run it via `npm run test:android` (or
+// typechecked (`npm run build`) without device access, then verified on-device
+// (passes on an x86_64 emulator). Run it via `npm run test:android` (or
 // `npx vitest run --config vitest.android.config.ts tests/android/cache-miss-notice.spec.ts`)
 // wherever an emulator is available.
 //
