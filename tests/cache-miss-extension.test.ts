@@ -4,11 +4,13 @@ import { cacheMissNoticesFactory } from "../src/extensions-default/cache-miss-no
 function makePi() {
   let messageEndHandler: ((event: any, ctx: any) => void) | undefined;
   const appendEntry = vi.fn();
+  const registerMessageRenderer = vi.fn();
   const pi = {
     on: (event: string, handler: any) => { if (event === "message_end") messageEndHandler = handler; },
     appendEntry,
+    registerMessageRenderer,
   } as any;
-  return { pi, appendEntry, fire: (event: any, ctx: any) => messageEndHandler!(event, ctx) };
+  return { pi, appendEntry, registerMessageRenderer, fire: (event: any, ctx: any) => messageEndHandler!(event, ctx) };
 }
 function asst(input: number, cacheRead: number, cacheWrite: number, timestamp: number, stopReason = "stop") {
   return {
@@ -55,5 +57,22 @@ describe("cache-miss-notices extension", () => {
     const aborted = asst(25000, 0, 0, 2000, "aborted");
     fire({ type: "message_end", message: aborted }, ctxWith([prev]));
     expect(appendEntry).not.toHaveBeenCalled();
+  });
+
+  it("registers a widget factory that builds a cache-miss Text notice", () => {
+    let factory: any;
+    const pi = {
+      on: () => {},
+      appendEntry: () => {},
+      registerMessageRenderer: (type: string, f: any) => { if (type === "cache_miss_notice") factory = f; },
+    } as any;
+    cacheMissNoticesFactory(pi);
+    expect(factory).toBeDefined();
+    const created: any[] = [];
+    const surface = { create: (tree: any) => created.push(tree) } as any;
+    const widget = factory({ entryId: "e", customType: "cache_miss_notice", display: true, content: "", details: { missedTokens: 25000, missedCost: 0.12, idleMs: 100, modelChanged: false } }, surface);
+    widget.render(surface);
+    expect(JSON.stringify(created[0])).toMatch(/cache miss/i);
+    expect(JSON.stringify(created[0])).toMatch(/25k/);
   });
 });
