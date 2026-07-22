@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::mount::{Capabilities, FsDriver, FsError, RelPath};
+use crate::mount::{Capabilities, FsDriver, FsError, MountPolicy, RelPath};
 
 #[derive(Clone)]
 pub enum DriverHandle {
@@ -19,6 +19,7 @@ pub struct MountEntry {
     pub prefix: String,
     pub driver: DriverHandle,
     pub capabilities: Capabilities,
+    pub policy: MountPolicy,
 }
 
 pub struct MountRegistry {
@@ -32,14 +33,25 @@ impl MountRegistry {
 
     pub fn register(&mut self, prefix: &str, driver: Arc<dyn FsDriver>) -> Result<(), String> {
         let caps = driver.capabilities();
-        self.register_inner(prefix, DriverHandle::Rust(driver), caps)
+        let policy = default_policy(caps);
+        self.register_inner(prefix, DriverHandle::Rust(driver), caps, policy)
     }
 
     pub fn register_js(&mut self, prefix: &str, driver_id: &str, capabilities: Capabilities) -> Result<(), String> {
-        self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities)
+        let policy = default_policy(capabilities);
+        self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities, policy)
     }
 
-    fn register_inner(&mut self, prefix: &str, driver: DriverHandle, capabilities: Capabilities) -> Result<(), String> {
+    pub fn register_with_policy(&mut self, prefix: &str, driver: Arc<dyn FsDriver>, policy: MountPolicy) -> Result<(), String> {
+        let caps = driver.capabilities();
+        self.register_inner(prefix, DriverHandle::Rust(driver), caps, policy)
+    }
+
+    pub fn register_js_with_policy(&mut self, prefix: &str, driver_id: &str, capabilities: Capabilities, policy: MountPolicy) -> Result<(), String> {
+        self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities, policy)
+    }
+
+    fn register_inner(&mut self, prefix: &str, driver: DriverHandle, capabilities: Capabilities, policy: MountPolicy) -> Result<(), String> {
         let normalized = normalize_prefix(prefix)?;
         if self.entries.iter().any(|e| e.prefix == normalized) {
             return Err(format!("duplicate mount prefix: {normalized}"));
@@ -48,6 +60,7 @@ impl MountRegistry {
             prefix: normalized,
             driver,
             capabilities,
+            policy,
         });
         Ok(())
     }
@@ -65,6 +78,10 @@ impl MountRegistry {
 
 impl Default for MountRegistry {
     fn default() -> Self { Self::new() }
+}
+
+fn default_policy(caps: Capabilities) -> MountPolicy {
+    if caps.writable { MountPolicy::READ_WRITE_NO_APPROVAL } else { MountPolicy::READ_ONLY }
 }
 
 pub struct FrozenMountRegistry {
@@ -240,5 +257,24 @@ mod tests {
         r.register_js("/", "root", make_caps()).unwrap();
         let frozen = r.freeze();
         assert!(frozen.match_path("/a/../b").is_err());
+    }
+
+    #[test]
+    fn entry_carries_explicit_policy() {
+        let mut r = MountRegistry::new();
+        r.register_js_with_policy("/home/user/.pi/resources", "opfs-resources",
+            Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL).unwrap();
+        let frozen = r.freeze();
+        let (e, _) = frozen.match_path("/home/user/.pi/resources/extensions/x.js").unwrap();
+        assert!(e.policy.layer2_write && e.policy.requires_write_approval);
+    }
+
+    #[test]
+    fn default_policy_derived_from_capabilities() {
+        let mut r = MountRegistry::new();
+        r.register_js("/ro", "x", Capabilities::READ_ONLY).unwrap();
+        let frozen = r.freeze();
+        let (e, _) = frozen.match_path("/ro/a").unwrap();
+        assert!(e.policy.layer2_read && !e.policy.layer2_write);
     }
 }
