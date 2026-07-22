@@ -123,6 +123,8 @@ export type PiRpcCommand =
   // Phase 4a: Retry
   // AgentSession.setAutoRetryEnabled(enabled)
   | { id: string; type: "set_auto_retry"; enabled: boolean }
+  // SettingsManager.setShowCacheMissNotices(enabled)
+  | { id: string; type: "set_show_cache_miss_notices"; enabled: boolean }
   // AgentSession.abortRetry()
   | { id: string; type: "abort_retry" }
   // Phase 4a: Model
@@ -298,6 +300,7 @@ export interface CurrentSettingsResult {
   defaultThinkingLevel?: ThinkingLevel;
   autoCompaction?: boolean;
   autoRetry?: boolean;
+  showCacheMissNotices?: boolean;
 }
 
 /**

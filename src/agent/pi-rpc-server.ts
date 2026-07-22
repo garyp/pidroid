@@ -1161,6 +1161,10 @@ export function createPiRpcServer(
         currentSession.setAutoRetryEnabled(command.enabled);
         return ack();
 
+      case "set_show_cache_miss_notices":
+        currentSession.settingsManager.setShowCacheMissNotices(command.enabled);
+        return ack();
+
       case "abort_retry":
         currentSession.abortRetry();
         return ack();
@@ -1199,6 +1203,7 @@ export function createPiRpcServer(
           defaultThinkingLevel: sm.getDefaultThinkingLevel(),
           autoCompaction: sm.getCompactionEnabled(),
           autoRetry: sm.getRetryEnabled(),
+          showCacheMissNotices: sm.getShowCacheMissNotices(),
         };
         return ackResult(result);
       }

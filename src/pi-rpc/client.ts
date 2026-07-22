@@ -293,6 +293,11 @@ export class PiRpcClient {
     return this.send({ type: "set_auto_retry", enabled } as Omit<PiRpcCommand, "id">);
   }
 
+  /** SettingsManager.setShowCacheMissNotices(enabled) */
+  setShowCacheMissNotices(enabled: boolean): Promise<void> {
+    return this.send({ type: "set_show_cache_miss_notices", enabled } as Omit<PiRpcCommand, "id">);
+  }
+
   /** AgentSession.abortRetry() */
   abortRetry(): Promise<void> {
     return this.send({ type: "abort_retry" } as Omit<PiRpcCommand, "id">);

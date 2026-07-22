@@ -77,6 +77,7 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
       getDefaultThinkingLevel: vi.fn().mockReturnValue("medium"),
       getCompactionEnabled: vi.fn().mockReturnValue(true),
       getRetryEnabled: vi.fn().mockReturnValue(false),
+      getShowCacheMissNotices: vi.fn().mockReturnValue(true),
     },
     ...overrides,
   } as any;
@@ -647,6 +648,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       defaultThinkingLevel: "medium",
       autoCompaction: true,
       autoRetry: false,
+      showCacheMissNotices: true,
     });
   });
 
@@ -658,6 +660,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       getDefaultThinkingLevel: vi.fn().mockReturnValue("medium"),
       getCompactionEnabled: vi.fn().mockReturnValue(true),
       getRetryEnabled: vi.fn().mockReturnValue(true),
+      getShowCacheMissNotices: vi.fn().mockReturnValue(true),
     };
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
@@ -675,6 +678,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       getDefaultThinkingLevel: vi.fn().mockReturnValue(undefined),
       getCompactionEnabled: vi.fn().mockReturnValue(undefined),
       getRetryEnabled: vi.fn().mockReturnValue(undefined),
+      getShowCacheMissNotices: vi.fn().mockReturnValue(undefined),
     };
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
@@ -686,6 +690,7 @@ describe("pi-rpc-server (session lifecycle)", () => {
       defaultThinkingLevel: undefined,
       autoCompaction: undefined,
       autoRetry: undefined,
+      showCacheMissNotices: undefined,
     });
   });
 

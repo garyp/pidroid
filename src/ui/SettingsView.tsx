@@ -54,6 +54,7 @@ export function SettingsView({ client }: Props) {
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
   const [autoCompaction, setAutoCompaction] = useState<boolean>(false);
   const [autoRetry, setAutoRetry] = useState<boolean>(false);
+  const [showCacheMissNotices, setShowCacheMissNotices] = useState<boolean>(true);
   const [status, setStatus] = useState<string>("");
 
   // ── Google OAuth sign-in state ─────────────────────────────────────────────
@@ -121,6 +122,9 @@ export function SettingsView({ client }: Props) {
         }
         if (current.autoRetry !== undefined) {
           setAutoRetry(current.autoRetry);
+        }
+        if (current.showCacheMissNotices !== undefined) {
+          setShowCacheMissNotices(current.showCacheMissNotices);
         }
       } catch (err) {
         setStatus(`Failed to load settings: ${err instanceof Error ? err.message : String(err)}`);
@@ -335,6 +339,7 @@ export function SettingsView({ client }: Props) {
       await client.setThinkingLevel(thinkingLevel);
       await client.setAutoCompaction(autoCompaction);
       await client.setAutoRetry(autoRetry);
+      await client.setShowCacheMissNotices(showCacheMissNotices);
       setStatus("Saved.");
     } catch (err) {
       setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
@@ -545,6 +550,16 @@ export function SettingsView({ client }: Props) {
             onChange={(e) => setAutoRetry(e.target.checked)}
           />
           <span className="settings-hint">Automatically retry on transient LLM errors with backoff</span>
+        </div>
+        <div className="settings-row">
+          <label htmlFor="show-cache-miss-notices">Cache-miss notices</label>
+          <input
+            id="show-cache-miss-notices"
+            type="checkbox"
+            checked={showCacheMissNotices}
+            onChange={(e) => setShowCacheMissNotices(e.target.checked)}
+          />
+          <span className="settings-hint">Warn when a turn reprocessed tokens the prompt cache should have covered</span>
         </div>
       </section>
 
