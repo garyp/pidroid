@@ -32,6 +32,11 @@ import {
   Text,
 } from "../src/agent/widgets/tree";
 import { wrapPiForExtension } from "../src/agent/extension-host";
+import { ALL_CAPABILITIES, toGrant } from "../src/agent/extension-capabilities";
+
+// This suite is not about capability gating — grant everything so the
+// pre-existing pi.ui exposure assertions are unaffected.
+const FULL_GRANT = toGrant(ALL_CAPABILITIES);
 
 // ─── FunctionCallExpr type + call() ──────────────────────────────────────────
 
@@ -295,7 +300,7 @@ describe("extension-host Phase 5 exports", () => {
   const mockPi = { registerMessageRenderer: () => {}, ui: {} } as never;
 
   it("exposes call, formatDate, formatString, formatNumber, formatCurrency, pluralize, openUrl on wrapped.ui", () => {
-    const wrapped = wrapPiForExtension("test-ext", mockPi) as unknown as {
+    const wrapped = wrapPiForExtension("test-ext", mockPi, undefined, FULL_GRANT) as unknown as {
       ui: Record<string, unknown>;
     };
     const ui = wrapped.ui;
@@ -309,7 +314,7 @@ describe("extension-host Phase 5 exports", () => {
   });
 
   it("exposes boolean, arithmetic, comparison, and string helpers on wrapped.ui", () => {
-    const wrapped = wrapPiForExtension("test-ext", mockPi) as unknown as {
+    const wrapped = wrapPiForExtension("test-ext", mockPi, undefined, FULL_GRANT) as unknown as {
       ui: Record<string, unknown>;
     };
     const ui = wrapped.ui;

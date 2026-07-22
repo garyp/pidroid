@@ -10,6 +10,13 @@
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { wrapPiForExtension, resetRegisteredRenderers } from "../src/agent/extension-host";
+import { ALL_CAPABILITIES, toGrant } from "../src/agent/extension-capabilities";
+
+// This suite predates capability scoping (Task 4) and is not about gating —
+// grant everything so existing behavior (pass-through, renderer override,
+// pi.ui) is unaffected. Gating itself is covered by
+// tests/extension-host-capabilities.test.ts.
+const FULL_GRANT = toGrant(ALL_CAPABILITIES);
 
 function makeRawPi() {
   return {
@@ -31,14 +38,14 @@ describe("extension-host: wrapPiForExtension", () => {
 
   it("passes non-overridden methods through to raw pi", () => {
     const raw = makeRawPi();
-    const pi = wrapPiForExtension("todo", raw as never);
+    const pi = wrapPiForExtension("todo", raw as never, undefined, FULL_GRANT);
     (pi as unknown as { someOther: () => string }).someOther();
     expect(raw.someOther).toHaveBeenCalled();
   });
 
   it("sendMessage passes through to raw pi unchanged", () => {
     const raw = makeRawPi();
-    const pi = wrapPiForExtension("ext-x", raw as never);
+    const pi = wrapPiForExtension("ext-x", raw as never, undefined, FULL_GRANT);
     pi.sendMessage({ customType: "note", content: "hello", display: false });
     expect(raw.sendMessage).toHaveBeenCalledWith(
       { customType: "note", content: "hello", display: false },
@@ -47,7 +54,7 @@ describe("extension-host: wrapPiForExtension", () => {
 
   it("sendMessage passes through with details unchanged", () => {
     const raw = makeRawPi();
-    const pi = wrapPiForExtension("todo", raw as never);
+    const pi = wrapPiForExtension("todo", raw as never, undefined, FULL_GRANT);
     pi.sendMessage({
       customType: "checklist",
       content: "Todos:\n[ ] milk",
@@ -64,7 +71,7 @@ describe("extension-host: wrapPiForExtension", () => {
 
   it("registerMessageRenderer stores the factory without calling raw pi", () => {
     const raw = makeRawPi();
-    const pi = wrapPiForExtension("legacy-ext", raw as never);
+    const pi = wrapPiForExtension("legacy-ext", raw as never, undefined, FULL_GRANT);
     const factory = (() => undefined) as never;
     pi.registerMessageRenderer("widget", factory);
     expect(raw.registerMessageRenderer).not.toHaveBeenCalled();
@@ -73,7 +80,7 @@ describe("extension-host: wrapPiForExtension", () => {
 
   it("registerMessageRenderer warns on re-registration (last-write-wins)", () => {
     const raw = makeRawPi();
-    const pi = wrapPiForExtension("ext-a", raw as never);
+    const pi = wrapPiForExtension("ext-a", raw as never, undefined, FULL_GRANT);
     const f1 = (() => undefined) as never;
     const f2 = (() => undefined) as never;
     pi.registerMessageRenderer("widget", f1);
@@ -84,7 +91,7 @@ describe("extension-host: wrapPiForExtension", () => {
   it("pi.ui exposes tree builders and a history accessor", () => {
     const raw = makeRawPi();
     const history = [{ role: "custom", customType: "checklist" }];
-    const pi = wrapPiForExtension("ext-x", raw as never, { getHistory: () => history, registerCompactableType: () => {} });
+    const pi = wrapPiForExtension("ext-x", raw as never, { getHistory: () => history, registerCompactableType: () => {} }, FULL_GRANT);
     const ui = (pi as unknown as { ui: Record<string, unknown> }).ui;
     expect(typeof ui["Text"]).toBe("function");
     expect(typeof ui["Row"]).toBe("function");

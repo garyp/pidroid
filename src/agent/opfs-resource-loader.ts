@@ -48,6 +48,15 @@ import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 import { sha256Hex } from "./extension-hash";
+import { ALL_CAPABILITIES, toGrant } from "./extension-capabilities";
+
+// TODO(task-6): wrapPiForExtension's grant param is a required Set<Capability>
+// as of Task 4. Built-ins don't yet declare their own capabilities (Task 4b)
+// and user-bundle manifests aren't threaded through here yet (Task 6), so both
+// call sites below temporarily grant everything to preserve current behavior.
+// Task 6 replaces this with toGrant(builtin.capabilities) / toGrant(manifest
+// .capabilities) per extension.
+const TEMPORARY_FULL_GRANT = toGrant(ALL_CAPABILITIES);
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -148,7 +157,7 @@ export class OPFSResourceLoader implements ResourceLoader {
     for (const { name, factory } of this.builtInExtensions) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps));
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps, TEMPORARY_FULL_GRANT));
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, `builtin://${name}`);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
@@ -200,7 +209,7 @@ export class OPFSResourceLoader implements ResourceLoader {
             throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
           }
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
+          const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps, TEMPORARY_FULL_GRANT));
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
           extensions.push(ext as LoadExtensionsResult["extensions"][number]);
