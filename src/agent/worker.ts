@@ -48,7 +48,6 @@ import { llmFetch } from "./llm-fetch";
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
-import permissionGateSource from "../extensions-default/permission-gate.ts?raw";
 import type { GateConfirmRequest } from "../extensions-default/permission-gate";
 import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
@@ -107,10 +106,8 @@ import {
   PATH_MODELS_JSON,
   PATH_SETTINGS_GLOBAL,
   PATH_SETTINGS_PROJECT,
-  PATH_APPROVALS_JSON,
   pathParts,
 } from "../stubs/opfs-paths";
-import { writeSystemApprovals } from "./system-approvals";
 import { closeAllPooledHandles, getOpfsSessionDirHandle, opfsSessionDirParts } from "./opfs-fs-root";
 import { primeSessionHandles } from "./prime-session-handles";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
@@ -246,19 +243,12 @@ async function init(): Promise<void> {
   await initOPFSStub();
   const opfsInitMs = t() - t0OpfsInit;
 
-  // Step 4a: Pre-prime the OPFS sync handle for the system approvals ledger and
-  // write SHA-256 hashes for bundled system extensions so ResourceLoaderAdapter
-  // can load them without prompting the user. Best-effort: if the write fails
-  // (e.g. Rust write_approvals policy gate not yet approved), log and continue.
+  // Step 4a: (retired) The OPFS system-approvals ledger boot write used to run
+  // here — replaced by the Rust-backed extension pin store (checkPin /
+  // recordExtensionPin, wired into the dispatcher/resource loader below).
+  // approvalsMs is kept as a boot-breakdown field for continuity; it is now
+  // effectively zero since there is no work left in this phase.
   const t0Approvals = t();
-  await primeSyncHandle(pathParts(PATH_APPROVALS_JSON));
-  try {
-    await writeSystemApprovals(PATH_APPROVALS_JSON, [
-      { name: "permission-gate", source: permissionGateSource },
-    ]);
-  } catch (e) {
-    console.warn("[worker] writeSystemApprovals failed (non-fatal):", e);
-  }
   const approvalsMs = t() - t0Approvals;
 
   // Step 4b: Cache the bundled models.json (inlined via Vite `?raw`) into OPFS
@@ -279,7 +269,11 @@ async function init(): Promise<void> {
       (method, params) =>
         server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
     );
-  const layer2Dispatcher = new LayerDispatcher(mountSnapshot, jsDrivers, invoke, ensureApproved);
+  const recordExtensionPin = (name: string, hash: string, capabilities: string[]): Promise<void> =>
+    invoke("pin_extension", { name, hash, capabilities, approvedAtMs: Date.now() });
+  const checkPin = (name: string, hash: string): Promise<{ approved: boolean; capabilities: string[] }> =>
+    invoke("check_extension_pin", { name, hash });
+  const layer2Dispatcher = new LayerDispatcher(mountSnapshot, jsDrivers, invoke, ensureApproved, recordExtensionPin);
   const adapter = new ExecutionEnvAdapter(layer2Dispatcher);
 
   // The approval-gated network host (Rust streaming net_fetch commands wrapped
@@ -446,7 +440,7 @@ async function init(): Promise<void> {
     ...(import.meta.env.PIDROID_TEST_SEAM === "1"
       ? [{ name: "test-image", factory: testImageToolFactory as never }]
       : []),
-  ]);
+  ], checkPin);
   // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
   // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
   // /clear, switch, and fork rebuilds re-run the same load but off the boot path.
