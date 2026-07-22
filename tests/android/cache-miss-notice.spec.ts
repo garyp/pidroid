@@ -2,16 +2,19 @@
 //
 // REQUIRES A REAL EMULATOR/DEVICE — like every tests/android/*.spec.ts, this
 // spec is not runnable in a sandbox without an Android SDK + running AVD (see
-// `$HOME/Android/Sdk/platform-tools/adb devices`). It was authored and
-// typechecked (`npm run build`) without device access, then verified on-device
-// (passes on an x86_64 emulator). Run it via `npm run test:android` (or
+// `$HOME/Android/Sdk/platform-tools/adb devices`). An earlier revision (which
+// asserted a bespoke `.msg-cache-miss` element) passed on an x86_64 emulator;
+// this revision asserts the A2UI-rendered notice text instead (the notice is
+// now an extension-owned A2UI widget, not a core React component) and is
+// typechecked but NOT yet re-run on-device — re-run it via `npm run test:android` (or
 // `npx vitest run --config vitest.android.config.ts tests/android/cache-miss-notice.spec.ts`)
 // wherever an emulator is available.
 //
 // What it verifies: the built-in cache-miss-notices extension
 // (src/extensions-default/cache-miss-notices.ts) appends a `cache_miss_notice`
-// custom entry — rendered via the renderer registry as `.msg-cache-miss`, see
-// src/ui/renderers/CacheMissNotice.tsx — when a turn reprocesses tokens that a
+// custom entry (non-LLM-context); the extension registers an A2UI widget
+// factory, and the generic factory-gated custom-entry surface path renders it
+// as an A2UI Text notice — when a turn reprocesses tokens that a
 // prior turn had cached, detected at message_end by src/agent/cache-miss.ts's
 // detectCacheMiss. Always on; no user-facing toggle. This mirrors the real
 // two-turn path exercised in Playwright, but drives the real worker
@@ -148,7 +151,7 @@ describe("cache-miss notice (Android)", () => {
   });
 
   it(
-    "fires a real .msg-cache-miss notice end-to-end for a two-turn cache-miss sequence",
+    "renders a cache-miss notice (A2UI) end-to-end for a two-turn cache-miss sequence",
     async () => {
       const PROVIDER = "anthropic";
       const MODEL = "claude-haiku-4-5";
@@ -216,19 +219,22 @@ describe("cache-miss notice (Android)", () => {
         { timeoutMs: 30_000, pollMs: 500, label: "turn 2 assistant reply ('reprocessed')" },
       );
 
-      // ── On-device proof: the worker detector fired, the event crossed
-      // Pi RPC, and ChatView rendered the notice — under the real WebView. ──
+      // ── On-device proof: the worker detector fired, the extension appended a
+      // custom entry, the factory-gated surface materialized, and the A2UI
+      // widget rendered the notice text — under the real WebView. The notice is
+      // an A2UI-rendered Text line (no dedicated class), so scan the transcript
+      // container's text for it. ──
       const noticeText = await waitFor(
         cdpPort,
         async (p) => {
           const txt = (await evaluateInTarget(
             p,
             "page",
-            "document.querySelector('.msg-cache-miss')?.textContent ?? ''",
+            "(document.querySelector('.messages') ?? document.body)?.textContent ?? ''",
           )) as string;
-          return txt.length > 0 ? txt : undefined;
+          return /cache miss/i.test(txt) ? txt : undefined;
         },
-        { timeoutMs: 20_000, pollMs: 300, label: ".msg-cache-miss notice render" },
+        { timeoutMs: 20_000, pollMs: 300, label: "cache-miss notice (A2UI text) render" },
       );
 
       expect(noticeText).toMatch(/cache miss/i);
