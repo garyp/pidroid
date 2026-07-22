@@ -34,6 +34,20 @@
 //                             approval_enforce token (write_extensions etc.);
 //                             approval_request/approval_revoke are no-ops
 //                             (unused by src/)
+//   pin_extension /
+//   check_extension_pin      — mirrors src-tauri/src/extension_pins.rs's
+//                             ExtensionPinStore: an in-mock Map<name,
+//                             {hash, capabilities}>. pin_extension upserts;
+//                             check_extension_pin returns
+//                             { approved: (pin exists && pin.hash === hash),
+//                             capabilities } — same fail-closed semantics as
+//                             the Rust store (unpinned name or mismatched
+//                             hash both refuse). LayerDispatcher.writeFile
+//                             calls pin_extension after an approved write to
+//                             /home/user/.pi/resources/extensions/*.js;
+//                             OPFSResourceLoader.loadExtensionsAsync calls
+//                             check_extension_pin before evaluating each
+//                             user-installed bundle.
 //   list_mounts              — the mount snapshot, including the Phase-1 split
 //                             of /home/user/.pi into per-category sub-mounts
 //                             (resources: read+write+approval, agent/sessions:
@@ -114,6 +128,39 @@ export const tauriMockInitScript = `
   const grantedSessionApprovals = []; // { action, target }[] — never consumed
   const grantedOnceApprovals = []; // { action, target }[] — consumed on first match
   let nextGeneralApprovalTokenId = 1;
+
+  // ── Extension pin store (mirrors src-tauri/src/extension_pins.rs's
+  // ExtensionPinStore) ─────────────────────────────────────────────────────
+  // name -> { hash, capabilities }. Rust's ledger is a file on disk
+  // (app_data_dir/.extension-pins.json) that survives a real app restart, so
+  // — like strongholdStore above, and for the same reason — this is
+  // sessionStorage-backed rather than a bare in-memory Map: the tamper and
+  // unpinned E2E cases seed a pin (or deliberately don't) BEFORE a
+  // page.goto("about:blank") + page.goto("/") reboot (the E2E stand-in for a
+  // worker restart), and the pin must still be there afterwards for
+  // OPFSResourceLoader's post-reboot loadExtensionsAsync() call to check
+  // against. A bare closure Map would silently reset on that navigation and
+  // every bundle would read back as "unpinned" regardless of what the test
+  // seeded. sessionStorage scoping still keeps cross-test isolation, exactly
+  // like strongholdStore's.
+  const EXTENSION_PINS_SESSION_KEY = "__pidroidMockExtensionPins";
+  function loadExtensionPinsStore() {
+    try {
+      const raw = sessionStorage.getItem(EXTENSION_PINS_SESSION_KEY);
+      if (raw) return new Map(JSON.parse(raw));
+    } catch (e) {
+      console.warn("[tauri-mock] loadExtensionPinsStore: sessionStorage read failed, falling back to empty store", e);
+    }
+    return new Map();
+  }
+  function persistExtensionPinsStore() {
+    try {
+      sessionStorage.setItem(EXTENSION_PINS_SESSION_KEY, JSON.stringify(Array.from(extensionPins.entries())));
+    } catch (e) {
+      console.warn("[tauri-mock] persistExtensionPinsStore: sessionStorage write failed, pin will not survive reboot", e);
+    }
+  }
+  const extensionPins = loadExtensionPinsStore();
 
   // Mirrors approval_policy.rs's free function \`matches\`: exact target match,
   // "*" wildcard, or a granted target that is a strict path-prefix ancestor of
@@ -455,6 +502,21 @@ export const tauriMockInitScript = `
       }
       case "approval_revoke":
         return null;
+      case "pin_extension": {
+        // Mirrors ExtensionPinStore::pin: upsert (name -> {hash, capabilities}),
+        // last-write-wins, persisted so a later reboot still sees it.
+        extensionPins.set(args.name, { hash: args.hash, capabilities: args.capabilities ?? [] });
+        persistExtensionPinsStore();
+        return null;
+      }
+      case "check_extension_pin": {
+        // Mirrors ExtensionPinStore::check: approved iff a pin exists for this
+        // name AND its hash matches exactly — an unpinned name and a
+        // hash mismatch (tampered bytes) both refuse the same way.
+        const pin = extensionPins.get(args.name);
+        const approved = pin !== undefined && pin.hash === args.hash;
+        return { approved, capabilities: approved ? pin.capabilities : [] };
+      }
       case "list_mounts":
         // Mirrors src-tauri/src/lib.rs's mount registrations (Phase-1 Task 4
         // split of /home/user/.pi into per-category sub-mounts with their own
