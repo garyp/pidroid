@@ -19,7 +19,6 @@ import {
   subscribeDeepLink,
 } from "./lib/deep-link";
 import { cancelManualCodeCapture, resolveManualCodeCapture } from "./lib/oauth-interaction-bridge";
-import "./ui/renderers/builtins"; // side-effect: registers "checklist" renderer
 import { registerMessageRenderer } from "./ui/message-renderer-registry";
 import { setRpcClientForRenderers } from "./ui/renderers/rpc-client-holder";
 import { attachSurfaceStore, surfaceStore } from "./ui/a2ui/surface-store";
