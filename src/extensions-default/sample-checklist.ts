@@ -5,41 +5,17 @@ import {
 } from "@pidroid/widgets";
 import type {
   Surface,
-  CustomMessageLite,
   ChecklistItem,
 } from "@pidroid/widgets";
+import type { PiDroidExtensionAPI } from "../agent/widgets/extension-api";
 
 interface ChecklistMessageDetails {
   listId?: string;
   items?: ChecklistItem[];
 }
 
-// PiDroid augments ExtensionAPI with registerMessageRenderer (3-arg version)
-// and pi.ui toolkit. Cast through unknown to avoid conflicting with the
-// upstream 3-arg MessageRenderer<T> signature (which is TUI-specific).
-interface PiDroidChecklistExt {
-  registerMessageRenderer(
-    customType: string,
-    factory: (message: CustomMessageLite, surface: Surface) => ChecklistWidget,
-  ): void;
-  registerCommand(
-    name: string,
-    def: { description: string; handler: (args: unknown, ctx: unknown) => Promise<void> },
-  ): void;
-  sendMessage(message: {
-    customType: string;
-    content: string;
-    display: boolean;
-    details?: unknown;
-  }): void;
-  ui: {
-    history: () => unknown[];
-    registerCompactableType<T>(customType: string, keyFn: (details: T) => string): void;
-  };
-}
-
 export function sampleChecklistFactory(pi: ExtensionAPI): void {
-  const piX = pi as unknown as PiDroidChecklistExt;
+  const piX = pi as unknown as PiDroidExtensionAPI;
 
   // Register checklist as a compactable type so boot-time compaction removes
   // superseded display:false snapshots, keeping only the latest per listId.

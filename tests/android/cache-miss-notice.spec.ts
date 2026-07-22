@@ -15,7 +15,7 @@
 // custom entry (non-LLM-context); the extension registers an A2UI widget
 // factory, and the generic factory-gated custom-entry surface path renders it
 // as an A2UI Text notice — when a turn reprocesses tokens that a
-// prior turn had cached, detected at message_end by src/agent/cache-miss.ts's
+// prior turn had cached, detected at message_end by src/extensions-default/cache-miss.ts's
 // detectCacheMiss. Always on; no user-facing toggle. This mirrors the real
 // two-turn path exercised in Playwright, but drives the real worker
 // under the actual Tauri IPC / Android WebView (CSP, MessagePort, real fs

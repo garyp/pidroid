@@ -5,27 +5,18 @@
  * context custom entry, rendered as an A2UI surface via the widget factory
  * registered below (the visual lives here, not in core — see the generic
  * custom-entry surface path in pi-rpc-server.ts). Detection logic lives in
- * ../agent/cache-miss.ts.
+ * ./cache-miss.ts.
  *
  * Hook: message_end fires before the message is persisted, so
  * ctx.sessionManager.getEntries() does not yet contain it — the exact
  * precondition detectCacheMiss requires (mirrors upstream maybeShowCacheMissNotice).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { detectCacheMiss, isSignificantMiss, CACHE_TTL_MS, type CacheMiss, type ModelPriceSource } from "../agent/cache-miss";
+import { detectCacheMiss, isSignificantMiss, CACHE_TTL_MS, type CacheMiss, type ModelPriceSource } from "./cache-miss";
 import { Text } from "../agent/widgets/tree";
 import type { Widget, CustomMessageLite } from "../agent/widgets/widget";
 import type { Surface } from "../agent/widgets/surface";
-
-// Upstream ExtensionAPI does not type registerMessageRenderer with PiDroid's
-// (message, surface) => Widget factory shape; cast locally, mirroring
-// sample-formatting.ts.
-interface PiDroidExt {
-  registerMessageRenderer(
-    customType: string,
-    factory: (message: CustomMessageLite, surface: Surface) => Widget,
-  ): void;
-}
+import type { PiDroidExtensionAPI } from "../agent/widgets/extension-api";
 
 function noticeText(m: CacheMiss): string {
   const reason = m.idleMs >= CACHE_TTL_MS ? "cache expired" : m.modelChanged ? "model changed" : "context changed above the cached prefix";
@@ -45,7 +36,7 @@ class CacheMissWidget implements Widget {
 }
 
 export function cacheMissNoticesFactory(pi: ExtensionAPI): void {
-  const piX = pi as unknown as PiDroidExt;
+  const piX = pi as unknown as PiDroidExtensionAPI;
 
   // Widget factory: renders an appended cache_miss_notice custom entry as an
   // A2UI surface (see the factory-gated materialization in pi-rpc-server.ts).
