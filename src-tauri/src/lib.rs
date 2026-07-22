@@ -1,6 +1,7 @@
 mod approval_policy;
 mod binary_envelope;
 mod deep_link;
+mod extension_pins;
 mod external_url;
 mod fs_bridge;
 mod llm_request;
