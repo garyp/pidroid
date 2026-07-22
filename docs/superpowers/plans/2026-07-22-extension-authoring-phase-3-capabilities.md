@@ -67,7 +67,7 @@ export function wrapPiForExtension(
 | `mobile-defaults` | `[]` |
 | `undo-redo` | `["ui", "register-command"]` |
 | `todo` | `["ui", "register-tool", "register-command"]` |
-| `web-fetch` | `["register-tool"]` |
+| `web-fetch` | `["register-tool", "network"]` |
 | `anthropic-oauth` | `["network"]` |
 | `sample-checklist` | `["ui", "register-command"]` |
 | `sample-progress` | `["ui", "register-command"]` |
@@ -92,7 +92,7 @@ Capability → gated surface:
 | `events:current-session` (default) | `pi.on` handler registration is always allowed; `ctx.sessionManager` (current-session reads) available |
 | `sessions:all` | command-ctx `newSession`/`fork`/`navigateTree`/`switchSession` (cross-session/tree mutation) |
 | `ui` | `ctx.ui.*` dialog methods; `pi.registerShortcut`; `pi.registerMessageRenderer`/`registerEntryRenderer` |
-| `network` | `pi.registerProvider`/`unregisterProvider` |
+| `network` | `pi.registerProvider`/`unregisterProvider` **and** any host-injected fetch surface (e.g. web-fetch's `netFetch` factory dep — see Task 4b: the host injects it only for a built-in that declared `network`). An extension that performs network via a host-injected fetch MUST declare `network`. |
 | `register-tool` | `pi.registerTool` |
 | `register-command` | `pi.registerCommand` |
 
@@ -355,7 +355,9 @@ git commit -m "Capability-scope wrapPiForExtension (grant is a required Set)"
 **Interfaces:** Consumes `Capability` (Task 1). Add `capabilities: readonly Capability[]` to the `BuiltInExtension` type. Each entry in worker.ts's built-in list declares its minimal caps per the **Interfaces** table above. The loader (Task 6) will pass `toGrant(builtin.capabilities)` into `wrapPiForExtension`.
 
 The declarations (verify each against the extension's real usage — an under-declaration breaks that extension, which the tests below must catch):
-`mobile-defaults: []`, `undo-redo: ["ui","register-command"]`, `todo: ["ui","register-tool","register-command"]`, `web-fetch: ["register-tool"]`, `anthropic-oauth: ["network"]`, `sample-checklist / sample-progress / sample-form / sample-formatting / sample-slot-widget: ["ui","register-command"]`, `test-image: ["register-tool"]`. (`permission-gate` is NOT in this list — it's not a pi extension.)
+`mobile-defaults: []`, `undo-redo: ["ui","register-command"]`, `todo: ["ui","register-tool","register-command"]`, `web-fetch: ["register-tool","network"]`, `anthropic-oauth: ["network"]`, `sample-checklist / sample-progress / sample-form / sample-formatting / sample-slot-widget: ["ui","register-command"]`, `test-image: ["register-tool"]`. (`permission-gate` is NOT in this list — it's not a pi extension.)
+
+**Make web-fetch's `network` declaration load-bearing (Step 2b).** In `worker.ts`, web-fetch's factory currently gets `netFetch` injected unconditionally (`webFetchFactory({ netFetch: netHostApi.fetchBuffered })`). Change it so the host injects `netFetch` **only if** web-fetch's declared `capabilities` include `"network"` (e.g. compute the dep from the built-in entry's caps). This ties the declaration to the actual fetch surface: removing `network` from web-fetch's declaration removes its `netFetch`, breaking its tool — real dogfood, not cosmetic labeling. (The pi/ctx `network` gating — `registerProvider` — stays in `wrapPiForExtension`, Task 4; this step handles the separate factory-injected fetch surface.)
 
 - [ ] **Step 1: Add the field** — add `capabilities: readonly Capability[]` to `BuiltInExtension` (import `Capability` from `./extension-capabilities`). This will make every existing built-in registration in worker.ts a type error until they declare — that is intended.
 
