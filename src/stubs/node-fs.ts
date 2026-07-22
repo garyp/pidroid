@@ -118,11 +118,13 @@ function dispatch(path: string): Dispatched {
       `path under mount '${entry.prefix}' (kind ${kind}): no sync driver registered for ${entry.js_driver_id}`,
     );
   }
-  // The policy gate above limits us to "js:opfs", so the registered sync
-  // driver MUST be an OpfsDriver instance.  Cast accordingly — we want
-  // typed access to the OPFS-specific extras (appendFileSync, rmSync,
-  // realpathSyncOf, openSync/readSync/closeSync) plus the *Raw variants that
-  // accept Node-style options.
+  // The policy gate above limits us to the enumerated js:opfs* ids
+  // ("opfs", "opfs-resources", "opfs-settings", "opfs-models",
+  // "opfs-sessions", "opfs-ledger"), so the registered sync driver MUST be an
+  // OpfsDriver instance — worker.ts registers an OpfsDriver per JS mount
+  // entry. Cast accordingly — we want typed access to the OPFS-specific
+  // extras (appendFileSync, rmSync, realpathSyncOf, openSync/readSync/
+  // closeSync) plus the *Raw variants that accept Node-style options.
   return { driver: sync as OpfsDriver, rel };
 }
 
