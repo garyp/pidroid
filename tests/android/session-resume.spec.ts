@@ -62,6 +62,14 @@ async function adb(...args: string[]): Promise<string> {
   return stdout;
 }
 
+// Canary marker emitted by the OpfsDriver (src/agent/fs-drivers/opfs.ts) on any
+// "handle not primed" miss. In correct operation this NEVER appears — every read
+// of a prior-session file is primed first. It fires even when the throw is
+// swallowed by a caller's try/catch (e.g. upstream readSessionHeader), so its
+// presence across a boot/resume cycle means a priming regression degraded
+// silently. Keep in sync with OPFS_NOT_PRIMED_MARKER in opfs.ts.
+const OPFS_NOT_PRIMED_MARKER = "[pidroid] OPFS handle-not-primed miss";
+
 // ---------------------------------------------------------------------------
 // Boot helpers (mirror settings-persistence.spec.ts)
 // ---------------------------------------------------------------------------
@@ -334,6 +342,19 @@ describe("session resume across worker restart", () => {
           `Possible cause: prompt was not persisted before force-stop, or OPFS read failed. ` +
           `Check that the mock reply started with "${EXPECTED_REPLY_PREFIX}".`,
       ).toBeGreaterThanOrEqual(1);
+
+      // Assert 3 (priming canary): no "handle not primed" miss occurred across
+      // either boot. This catches a SWALLOWED regression — e.g. continueRecent's
+      // readSessionHeader miss returning null instead of crashing — that Asserts
+      // 1–2 would only catch if it happened to change the resumed session. A read
+      // path that primes incorrectly but degrades quietly still trips this.
+      const logAfterResume = await dumpLogcat();
+      expect(
+        logAfterResume.includes(OPFS_NOT_PRIMED_MARKER),
+        `OPFS "handle not primed" miss detected in logcat — a read hit an unprimed ` +
+          `handle. Even if session resume still passed, some read path skipped its ` +
+          `primeSyncHandle(). See AGENTS.md "OPFS sync-handle priming".`,
+      ).toBe(false);
     },
     // Two full boot cycles (90s budget each) + CDP overhead + polling + 500ms settle.
     // Realistic: ~40-50s total (two ~20-25s in-process boots). 300s is 6x headroom.
