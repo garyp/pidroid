@@ -20,8 +20,8 @@
  * models for that provider are preserved with the new endpoint" — the same
  * preservation applies when only `oauth` is provided).
  *
- * Mirrors the closed-over-deps factory shape used by `web-fetch.ts`
- * (`webFetchFactory(deps) => (pi: ExtensionAPI) => void`).
+ * Uses the closed-over-deps factory shape:
+ * `anthropicOAuthProviderFactory(deps) => (pi: ExtensionAPI) => void`.
  */
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { createAnthropicOAuthConfig, type CreateAnthropicOAuthConfigDeps } from "../oauth/anthropic-flow";
