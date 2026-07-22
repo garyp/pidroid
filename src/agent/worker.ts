@@ -101,6 +101,8 @@ import { drainWriteBuffer, initOPFSStub, primeSyncHandle, writeFileSync } from "
 import { loadMountSnapshot, getMountSnapshot } from "./mount/snapshot";
 import { JsDriverRegistry, setJsDriverRegistry } from "./mount/js-driver-registry";
 import { OpfsDriver } from "./fs-drivers/opfs";
+import { AsyncOpfsDriver } from "./fs-drivers/opfs-async";
+import { LayerDispatcher } from "./mount/layer-dispatcher";
 import {
   PATH_MODELS_JSON,
   PATH_SETTINGS_GLOBAL,
@@ -189,16 +191,21 @@ async function init(): Promise<void> {
   // DOM API directly).  Everything after this point may rely on the dispatcher.
   await loadMountSnapshot();
   const mountSnapshot = getMountSnapshot();
-  const opfsMountEntry = mountSnapshot.entries.find(
-    (e) => e.driver_kind === "js" && e.js_driver_id === "opfs",
+  const jsMountEntries = mountSnapshot.entries.filter(
+    (e) => e.driver_kind === "js" && e.js_driver_id,
   );
-  if (!opfsMountEntry) {
+  const baseOpfs = jsMountEntries.find((e) => e.js_driver_id === "opfs");
+  if (!baseOpfs) {
     throw new Error(
-      "mount snapshot missing js:opfs entry — Plan B requires /home/user/.pi mount registered in Rust setup",
+      "mount snapshot missing js:opfs base entry — Rust setup must register /home/user/.pi (id 'opfs')",
     );
   }
   const jsDrivers = new JsDriverRegistry();
-  jsDrivers.registerSync("opfs", new OpfsDriver(opfsMountEntry.prefix));
+  for (const e of jsMountEntries) {
+    const sync = new OpfsDriver(e.prefix);
+    jsDrivers.registerSync(e.js_driver_id!, sync);
+    jsDrivers.registerAsync(e.js_driver_id!, new AsyncOpfsDriver(e.prefix, sync));
+  }
   jsDrivers.freeze();
   setJsDriverRegistry(jsDrivers);
   const mountSnapshotMs = t() - t0MountSnapshot;
@@ -264,7 +271,15 @@ async function init(): Promise<void> {
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
-  const adapter = new ExecutionEnvAdapter();
+  const ensureApproved = (action: string, target: string): Promise<void> =>
+    withApproval(
+      async () => {
+        await invoke("approval_enforce", { action, target });
+      },
+      (method, params) => server!.requestUI(method, params),
+    );
+  const layer2Dispatcher = new LayerDispatcher(mountSnapshot, jsDrivers, invoke, ensureApproved);
+  const adapter = new ExecutionEnvAdapter(layer2Dispatcher);
 
   // The approval-gated network host (Rust streaming net_fetch commands wrapped
   // in withApproval). Built once and shared by two surfaces: the `javascript`
