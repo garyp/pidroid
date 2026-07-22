@@ -53,7 +53,16 @@ import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 // extension-loading.spec.ts's VALID_EXTENSION_JS: OPFSResourceLoader evaluates
 // bundles via `new Function("module", "exports", source)(mod, mod.exports)`,
 // so the factory must be assigned to module.exports.
+//
+// The leading manifest comment declares the "register-command" capability
+// this bundle uses (Phase 3 capability scoping — see
+// src/agent/extension-capabilities.ts): without a matching capability grant
+// on the recorded pin, pi.registerCommand throws instead of registering. The
+// pinExtension() call in Leg 1 below passes the matching capability that
+// actually grants it; the manifest keeps this fixture honest about what it
+// needs.
 const PROBE_EXTENSION_V1 = `
+/* @pidroid-manifest {"capabilities":["register-command"]} */
 module.exports = function(pi) {
   pi.registerCommand("probe-cmd", {
     description: "Pin round-trip probe extension",
@@ -193,7 +202,12 @@ async function writeExtensionBundle(port: number, filename: string, content: str
  * document — exactly the "page" CDP target used here (see AGENTS.md's
  * "Workers don't get __TAURI_INTERNALS__ on Android" gotcha).
  */
-async function pinExtension(port: number, name: string, content: string): Promise<void> {
+async function pinExtension(
+  port: number,
+  name: string,
+  content: string,
+  capabilities: string[] = [],
+): Promise<void> {
   await evaluateInTarget(
     port,
     "page",
@@ -206,7 +220,7 @@ async function pinExtension(port: number, name: string, content: string): Promis
       await window.__TAURI_INTERNALS__.invoke('pin_extension', {
         name: ${JSON.stringify(name)},
         hash,
-        capabilities: [],
+        capabilities: ${JSON.stringify(capabilities)},
         approvedAtMs: Date.now(),
       });
     })()`,
@@ -317,7 +331,7 @@ describe("extension pin (Android): round-trip, tamper refusal, restart persisten
 
       const probeContent = PROBE_EXTENSION_V1;
       await writeExtensionBundle(port, "probe.js", probeContent);
-      await pinExtension(port, "probe", probeContent);
+      await pinExtension(port, "probe", probeContent, ["register-command"]);
 
       // Reload (restart, NOT clear data) so OPFSResourceLoader.loadExtensionsAsync
       // reruns at boot and consults the real ExtensionPinStore for the bundle

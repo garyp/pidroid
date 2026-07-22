@@ -51,7 +51,16 @@ import { SEAM_WIRED_EXPR } from "./fixtures/page-scripts";
 // A minimal valid extension that registers one command via the CommonJS shim.
 // OPFSResourceLoader calls: new Function("module", "exports", source)(mod, mod.exports)
 // The factory must be assigned to module.exports.
+//
+// The leading manifest comment declares the "register-command" capability
+// this bundle uses (Phase 3 capability scoping — see
+// src/agent/extension-capabilities.ts): without a matching capability grant
+// on the recorded pin, pi.registerCommand throws instead of registering. The
+// pin_extension invoke below is what actually grants it (the manifest just
+// keeps this fixture honest about what it needs, mirroring
+// tests/e2e/extension-loading.spec.ts's fix for the same Phase-3 regression).
 const VALID_EXTENSION_JS = `
+/* @pidroid-manifest {"capabilities":["register-command"]} */
 module.exports = function(pi) {
   pi.registerCommand("android-test-cmd", {
     description: "Extension loaded on Android WebView",
@@ -192,7 +201,7 @@ describe("android extension loading — new Function CSP check", () => {
         await window.__TAURI_INTERNALS__.invoke('pin_extension', {
           name: 'android-test-ext',
           hash,
-          capabilities: [],
+          capabilities: ['register-command'],
           approvedAtMs: Date.now(),
         });
       })()`,

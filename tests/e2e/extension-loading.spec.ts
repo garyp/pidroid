@@ -62,9 +62,10 @@ async function seedPinForContent(
   page: import("@playwright/test").Page,
   name: string,
   content: string,
+  capabilities: string[] = [],
 ): Promise<void> {
   await page.evaluate(
-    async ({ n, c }: { n: string; c: string }) => {
+    async ({ n, c, caps }: { n: string; c: string; caps: string[] }) => {
       const encoded = new TextEncoder().encode(c);
       const hashBuffer = await crypto.subtle.digest("SHA-256", encoded);
       const hash = Array.from(new Uint8Array(hashBuffer))
@@ -73,18 +74,26 @@ async function seedPinForContent(
       await window.__TAURI_INTERNALS__!.invoke("pin_extension", {
         name: n,
         hash,
-        capabilities: [],
+        capabilities: caps,
         approvedAtMs: Date.now(),
       });
     },
-    { n: name, c: content },
+    { n: name, c: content, caps: capabilities },
   );
 }
 
 // A minimal, valid extension bundle that registers one command.
 // Uses the CommonJS shim expected by OPFSResourceLoader:
 //   new Function("module", "exports", source)(mod, mod.exports)
+// The leading manifest comment declares the "register-command" capability
+// this bundle actually uses (Phase 3 capability scoping — see
+// src/agent/extension-capabilities.ts): without a matching capability grant,
+// pi.registerCommand throws instead of registering. The pin recorded below
+// (seedPinForContent's `capabilities` arg) is what the loader actually
+// consults, but the manifest keeps this fixture honest about what it needs,
+// matching how a real approved write would parse it.
 const VALID_EXTENSION_JS = `
+/* @pidroid-manifest {"capabilities":["register-command"]} */
 module.exports = function(pi) {
   pi.registerCommand("test-cmd", {
     description: "A test extension command",
@@ -117,8 +126,9 @@ test.describe("extension loading — real wire path", () => {
     });
     await seedOPFS(page, ["home", "user", ".pi", "resources", "extensions", "test-ext.js"], VALID_EXTENSION_JS);
     // Pin it so the fail-closed loader (Phase 2) approves it — see module
-    // docstring above.
-    await seedPinForContent(page, "test-ext", VALID_EXTENSION_JS);
+    // docstring above. Carries "register-command" (Phase 3 capability
+    // scoping) since this bundle calls pi.registerCommand.
+    await seedPinForContent(page, "test-ext", VALID_EXTENSION_JS, ["register-command"]);
 
     // Navigate away then back so the worker reboots with our seeded extension.
     await page.goto("about:blank");
