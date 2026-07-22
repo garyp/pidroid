@@ -9,6 +9,7 @@ import { CompactionSummaryCard, BranchSummaryCard, CacheMissNoticeCard } from ".
 import { SkillInvocationMessage } from "./renderers/SkillInvocationMessage";
 import { CustomMessage } from "./renderers/CustomMessage";
 import { InlineImage } from "./renderers/InlineImage";
+import type { ToolResultImage } from "./tool-result-images";
 
 // ---------------------------------------------------------------------------
 // ChatEntry discriminated union — entry kinds from design spec §5.1
@@ -18,7 +19,7 @@ export type ChatEntry =
   | { id: string; kind: "user"; text: string }
   | { id: string; kind: "assistant"; text: string; complete: boolean; isError?: boolean }
   | { id: string; kind: "thinking"; text: string; complete: boolean; level: number; collapsed: boolean }
-  | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string; stdout?: string; stderr?: string; returnValue?: string; streaming?: boolean }
+  | { id: string; kind: "tool_call"; toolName: string; input: string; output?: string; status: "pending" | "ok" | "error"; collapsed: boolean; renderCall?: string; renderResult?: string; stdout?: string; stderr?: string; returnValue?: string; streaming?: boolean; images?: ToolResultImage[] }
   | { id: string; kind: "diff"; before: string; after: string; path?: string }
   | {
       id: string;
@@ -119,6 +120,7 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
           stderr={entry.stderr}
           returnValue={entry.returnValue}
           streaming={entry.streaming}
+          images={entry.images}
         />
       );
     case "diff":

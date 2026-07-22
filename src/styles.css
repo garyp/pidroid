@@ -287,6 +287,9 @@ html, body, #root {
   border-radius: 4px;
   max-height: 220px;
   overflow-y: auto;
+  /* Allow native vertical touch-scrolling; selection is decided in JS by
+     movement distance between pointerdown and pointerup (see useTapSelect). */
+  touch-action: pan-y;
   z-index: 100;
   box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.4);
 }
@@ -300,6 +303,9 @@ html, body, #root {
   padding: 6px 12px;
   cursor: pointer;
   line-height: 1.4;
+  /* Selection is a tap/click, not a text drag — avoid the browser
+     highlighting item text during a scroll drag or mouse-down. */
+  user-select: none;
 }
 
 .slash-dropdown-item.active,

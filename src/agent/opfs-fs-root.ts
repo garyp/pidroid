@@ -209,13 +209,22 @@ export const primeSyncHandle: (parts: string[]) => Promise<void> = isOpfsEnv
  * The directory is created if it does not exist (create: true on every segment).
  * In non-OPFS environments the returned promise rejects with NOT_AVAILABLE_MSG.
  */
+/**
+ * OPFS path-parts for the directory where SessionManager stores session JSONL
+ * files for `cwd` — the single source of the `safePath` computation shared by
+ * `getOpfsSessionDirHandle` and the boot-time session-handle priming. Mirrors
+ * upstream `getDefaultSessionDirPath` (see the doc comment above).
+ */
+export function opfsSessionDirParts(cwd: string = "/"): string[] {
+  const safePrefix = cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
+  const safePath = `--${safePrefix}--`;
+  return ["home", "user", ".pi", "agent", "sessions", safePath];
+}
+
 async function _getOpfsSessionDirHandle(
   cwd: string = "/"
 ): Promise<FileSystemDirectoryHandle> {
-  const safePrefix = cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-");
-  const safePath = `--${safePrefix}--`;
-  const parts = ["home", "user", ".pi", "agent", "sessions", safePath];
-  return _resolveDir(parts);
+  return _resolveDir(opfsSessionDirParts(cwd));
 }
 
 export const getOpfsSessionDirHandle: (

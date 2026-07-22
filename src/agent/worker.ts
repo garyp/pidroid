@@ -59,6 +59,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
+import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -105,9 +106,11 @@ import {
   PATH_SETTINGS_GLOBAL,
   PATH_SETTINGS_PROJECT,
   PATH_APPROVALS_JSON,
+  pathParts,
 } from "../stubs/opfs-paths";
 import { writeSystemApprovals } from "./system-approvals";
-import { closeAllPooledHandles, getOpfsSessionDirHandle } from "./opfs-fs-root";
+import { closeAllPooledHandles, getOpfsSessionDirHandle, opfsSessionDirParts } from "./opfs-fs-root";
+import { primeSessionHandles } from "./prime-session-handles";
 import { OPFSResourceLoader } from "./opfs-resource-loader";
 import { OPFSSettingsStorage } from "./opfs-settings-storage";
 import { assertNever } from "./worker-test-types";
@@ -172,11 +175,6 @@ const ui = {
 
 function t(): number {
   return performance.now();
-}
-
-// Convert absolute path "/a/b/c" to ["a", "b", "c"] for primeSyncHandle.
-function pathParts(path: string): string[] {
-  return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
 async function init(): Promise<void> {
@@ -429,6 +427,9 @@ async function init(): Promise<void> {
     { name: "sample-form", factory: sampleFormFactory as never },
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
     { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
+    ...(import.meta.env.PIDROID_TEST_SEAM === "1"
+      ? [{ name: "test-image", factory: testImageToolFactory as never }]
+      : []),
   ]);
   // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
   // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
@@ -505,6 +506,16 @@ async function init(): Promise<void> {
   // We must prime the *resumed* file path, which may differ from a fresh
   // create() path, so we read getSessionFile() after continueRecent() resolves.
   const t0SessionManager = t();
+  // Prime the OPFS sync handles for every persisted session JSONL file BEFORE
+  // continueRecent() runs. continueRecent → findMostRecentSession reads each
+  // session file's header synchronously (openSync + readSync via
+  // readSessionHeader) to select the most recent session for this cwd. The boot
+  // walk no longer pre-opens handles, so an un-primed prior-session file would
+  // throw "OPFS handle not primed"; upstream swallows it, drops the session, and
+  // continueRecent falls back to create() — a fresh session ID on every restart
+  // (the Bug-4 regression). Prime here so the resumed session survives.
+  const sessionsDir = `/${opfsSessionDirParts(VIRTUAL_CWD).join("/")}`;
+  await primeSessionHandles(sessionsDir);
   const sessionManager = SessionManager.continueRecent(VIRTUAL_CWD);
   const initialSessionFile = sessionManager.getSessionFile();
   if (initialSessionFile) {

@@ -38,6 +38,31 @@ import type { Capabilities, DirEntry, FileStats, FsCallContext } from "../mount/
 // Helpers
 // ---------------------------------------------------------------------------
 
+// Canary marker for a "handle not primed" miss. Emitted (via console.error)
+// alongside the throw at every unprimed sync-read/write site, so a miss is
+// visible in logs/logcat even when a caller SWALLOWS the throw. That is not
+// hypothetical: upstream `SessionManager.readSessionHeader()` wraps its read in
+// try/catch and returns null on a miss, which is exactly how the boot-walk
+// priming separation silently dropped session resume (a swallowed miss, not a
+// crash). Android/e2e tests assert this marker is absent across a normal
+// boot/resume cycle — a swallowed regression trips the canary even though the
+// behaviour degrades quietly. Keep this string in sync with any test that
+// greps for it (tests/android/session-resume.spec.ts).
+export const OPFS_NOT_PRIMED_MARKER = "[pidroid] OPFS handle-not-primed miss";
+
+/**
+ * Emit the not-primed canary and return the message to throw. A miss NEVER
+ * happens in correct operation — every read of a prior-session file must be
+ * preceded by primeSyncHandle() (see AGENTS.md "OPFS sync-handle priming" and
+ * docs/superpowers/specs/2026-07-21-opfs-handle-priming-separation-design.md).
+ */
+function notPrimed(syscall: string, key: string): string {
+  const msg = `${syscall}: OPFS handle not primed for "${key}" — call primeSyncHandle() first`;
+  // Loud even if the throw below is caught: the canary is the whole point.
+  console.error(`${OPFS_NOT_PRIMED_MARKER}: ${syscall} "${key}"`);
+  return msg;
+}
+
 /** Split an absolute path into path-parts, skipping leading "/" and empties. */
 function splitPath(p: string): string[] {
   let s = p;
@@ -296,9 +321,7 @@ export class OpfsDriver implements JsFsDriverSync {
     if (!entry) throw new Error(`readSync: invalid fd ${fd}`);
     const handle = getCachedSyncHandle(entry.parts);
     if (!handle) {
-      throw new Error(
-        `readSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`,
-      );
+      throw new Error(notPrimed("readSync", entry.parts.join("/")));
     }
     const readAt = position !== null ? position : entry.pos;
     const size = handle.getSize();
@@ -334,9 +357,7 @@ export class OpfsDriver implements JsFsDriverSync {
     const handle = getCachedSyncHandle(entry.parts);
     if (!handle) {
       if (!entry.openedForWrite) {
-        throw new Error(
-          `writeSync: OPFS handle not primed for "${entry.parts.join("/")}" — call primeSyncHandle() first`,
-        );
+        throw new Error(notPrimed("writeSync", entry.parts.join("/")));
       }
       const key = entry.parts.join("/");
       deferredWrites.push({ mode: "append", key, parts: entry.parts, data: new Uint8Array(buf) });
@@ -405,9 +426,7 @@ export class OpfsDriver implements JsFsDriverSync {
           ? new TextDecoder(encoding === "utf8" || encoding === "utf-8" ? "utf-8" : encoding).decode(content)
           : Buffer.from(content);
       }
-      throw new Error(
-        `readFileSync: OPFS handle not primed for "${path}" — call primeSyncHandle() first`,
-      );
+      throw new Error(notPrimed("readFileSync", path));
     }
     const size = handle.getSize();
     const buf = new Uint8Array(size);

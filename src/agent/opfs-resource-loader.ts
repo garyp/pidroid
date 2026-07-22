@@ -43,8 +43,8 @@ import { loadThemeFromPath } from "@earendil-works/pi-coding-agent/dist/modes/in
 // Infer it from the ResourceLoader interface so we stay type-safe without an
 // internal import that may break across package versions.
 type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
-import { existsSync, readFileSync, readdirSync } from "../stubs/node-fs";
-import { PATH_RESOURCES_DIR } from "../stubs/opfs-paths";
+import { existsSync, readFileSync, readdirSync, primeSyncHandle } from "../stubs/node-fs";
+import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 
@@ -67,6 +67,17 @@ export interface BuiltInExtension {
   factory: ExtensionFactory;
 }
 
+/**
+ * PRECONDITION — OPFS handle priming. The synchronous getters (`getSkills`,
+ * `getPrompts`, `getThemes`, `getAgentsFiles`) read resource files via the
+ * OPFS-backed sync `fs` stub, which requires the file's sync handle to already
+ * be primed. The boot walk no longer pre-opens handles, so `loadExtensionsAsync`
+ * (async) primes the whole resource tree via `primeResourceHandles()` before the
+ * getters run. Callers MUST invoke `loadExtensionsAsync` before any sync getter;
+ * calling a getter on a prior-session file without that will throw
+ * "OPFS handle not primed". The worker session factory guarantees this ordering.
+ * See docs/superpowers/specs/2026-07-21-opfs-handle-priming-separation-design.md.
+ */
 export class OPFSResourceLoader implements ResourceLoader {
   constructor(
     private readonly root: string = PATH_RESOURCES_DIR,
@@ -102,6 +113,14 @@ export class OPFSResourceLoader implements ResourceLoader {
     // otherwise trip the "last-write-wins" warning below for every renderer
     // registered by a previous call.
     resetRegisteredRenderers();
+    // Prime the OPFS sync handles for every resource file the synchronous
+    // getters (getSkills / getPrompts / getThemes / getAgentsFiles) will read.
+    // The boot walk no longer pre-opens handles, so a resource written in a
+    // previous session must be primed here (loadExtensionsAsync is async and
+    // runs at boot and on every session replacement) or the sync getters throw
+    // "OPFS handle not primed". See
+    // docs/superpowers/specs/2026-07-21-opfs-handle-priming-separation-design.md.
+    await this.primeResourceHandles();
     const runtime = createExtensionRuntime();
     // No-op EventBus shim — the real bus is bound by ExtensionRunner.bindCore().
     const noopBus: { emit: () => void; on: () => () => void } = {
@@ -132,6 +151,10 @@ export class OPFSResourceLoader implements ResourceLoader {
         if (!entry.endsWith(".js")) continue;
         const extensionPath = `${dir}/${entry}`;
         try {
+          // Prime the sync handle before the read — the boot walk no longer
+          // pre-opens handles, so a bundle written in a previous session would
+          // otherwise throw "OPFS handle not primed".
+          await primeSyncHandle(pathParts(extensionPath));
           const source = readFileSync(extensionPath, { encoding: "utf-8" }) as string;
           // Minimal CommonJS shim: extension bundles use `module.exports = factory`
           // or `exports.default = factory`. No require() support — bundles must be
@@ -163,6 +186,48 @@ export class OPFSResourceLoader implements ResourceLoader {
 
     this._extensionsResult = { extensions, errors, runtime };
     return this._extensionsResult;
+  }
+
+  /**
+   * Pre-open the OPFS sync handles for every resource file that the
+   * synchronous getters read: skills/<name>/SKILL.md, prompts/*.md,
+   * themes/*.json, and AGENTS.md. Called from loadExtensionsAsync (async),
+   * which runs at boot and on every session replacement, so the sync getters
+   * that follow find pooled handles for files persisted from earlier sessions.
+   *
+   * Uses only the shadow-tree enumeration (existsSync / readdirSync) that the
+   * boot walk populated, so it primes exactly the files that exist without
+   * itself performing any read.
+   */
+  private async primeResourceHandles(): Promise<void> {
+    const skillsDir = `${this.root}/skills`;
+    if (existsSync(skillsDir)) {
+      for (const entry of readdirSync(skillsDir)) {
+        const skillFile = `${skillsDir}/${entry}/SKILL.md`;
+        if (existsSync(skillFile)) await primeSyncHandle(pathParts(skillFile));
+      }
+    }
+
+    const promptsDir = `${this.root}/prompts`;
+    if (existsSync(promptsDir)) {
+      for (const entry of readdirSync(promptsDir)) {
+        if (!entry.endsWith(".md")) continue;
+        const filePath = `${promptsDir}/${entry}`;
+        if (existsSync(filePath)) await primeSyncHandle(pathParts(filePath));
+      }
+    }
+
+    const themesDir = `${this.root}/themes`;
+    if (existsSync(themesDir)) {
+      for (const entry of readdirSync(themesDir)) {
+        if (!entry.endsWith(".json")) continue;
+        const filePath = `${themesDir}/${entry}`;
+        if (existsSync(filePath)) await primeSyncHandle(pathParts(filePath));
+      }
+    }
+
+    const agentsFile = `${this.root}/AGENTS.md`;
+    if (existsSync(agentsFile)) await primeSyncHandle(pathParts(agentsFile));
   }
 
   getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] } {

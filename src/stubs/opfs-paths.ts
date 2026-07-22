@@ -19,3 +19,14 @@ export const PATH_EXTENSIONS_DIR = `${PATH_RESOURCES_DIR}/extensions`;
 export function extensionBundlePath(name: string): string {
   return `${PATH_EXTENSIONS_DIR}/${name}.js`;
 }
+
+/**
+ * Convert an absolute OPFS path ("/a/b/c") to path-parts (["a", "b", "c"]) for
+ * primeSyncHandle / the OPFS sync-handle pool. Leading slashes and empty
+ * segments are dropped. Canonical home for what used to be duplicated as a
+ * local helper in worker.ts / opfs-resource-loader.ts and inline in
+ * pi-rpc-server.ts.
+ */
+export function pathParts(path: string): string[] {
+  return path.replace(/^\/+/, "").split("/").filter(Boolean);
+}

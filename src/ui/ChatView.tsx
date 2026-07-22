@@ -13,6 +13,7 @@ import { WorkingIndicator } from "./WorkingIndicator";
 import { WidgetSlot, type Widget } from "./WidgetSlot";
 import { SlotPanel } from "./renderers/SlotPanel";
 import { slotSurfaceStore } from "./a2ui/slot-surface-store";
+import { extractToolResultImages, extractHistoryImages } from "./tool-result-images";
 
 // ---------------------------------------------------------------------------
 // History reconstruction
@@ -99,7 +100,13 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
       const e = idx !== undefined ? entries[idx] : undefined;
       if (e && e.kind === "tool_call") {
         const isError = msg["isError"] === true;
-        entries[idx!] = { ...e, output: extractHistoryText(msg["content"]), status: isError ? "error" : "ok" };
+        const histImages = extractHistoryImages(msg["content"]);
+        entries[idx!] = {
+          ...e,
+          output: extractHistoryText(msg["content"]),
+          status: isError ? "error" : "ok",
+          ...(histImages ? { images: histImages } : {}),
+        };
       }
     } else if (role === "custom" && msg["display"] !== false && typeof msg["customType"] === "string") {
       // Use the real entryId if the server annotated the message with one
@@ -822,6 +829,7 @@ function handleEvent(
       if (execEndEntryId === undefined) return;
       const newStatus = event.isError ? ("error" as const) : ("ok" as const);
       const outputText = extractToolResultText(event.result);
+      const resultImages = extractToolResultImages(event.result);
       // The javascript tool attaches structured stdout/stderr/return-value
       // details to its successful result — render those distinctly. On the
       // error path the tool throws (no details), and the thrown message
@@ -843,6 +851,7 @@ function handleEvent(
                 stderr: details.stderr,
                 returnValue: details.returnValue,
                 ...(outputText !== undefined ? { output: outputText } : {}),
+                ...(resultImages ? { images: resultImages } : {}),
               };
             }
             return {
@@ -853,6 +862,7 @@ function handleEvent(
               stderr: undefined,
               returnValue: undefined,
               ...(outputText !== undefined ? { output: outputText } : {}),
+              ...(resultImages ? { images: resultImages } : {}),
             };
           }
           return m;

@@ -22,6 +22,7 @@ import type { SurfaceSlot } from "../pi-rpc/types";
 import type { A2uiWireMessage } from "../ui/a2ui/protocol";
 import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
+import { pathParts } from "../stubs/opfs-paths";
 import { stripFrontmatter } from "./frontmatter";
 import { walkFsTree } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
@@ -1063,7 +1064,7 @@ export function createPiRpcServer(
         // create a fresh empty file and readFileSync would see empty bytes.
         // Priming first ensures exportToJsonl's writeFileSync goes straight to
         // the handle, not into the deferred buffer.
-        await primeSyncHandle(opfsIntermediatePath.replace(/^\/+/, "").split("/").filter(Boolean));
+        await primeSyncHandle(pathParts(opfsIntermediatePath));
 
         // Write the JSONL into OPFS via the upstream export call.
         currentSession.exportToJsonl(opfsIntermediatePath);
@@ -1323,6 +1324,12 @@ export function createPiRpcServer(
         const { readFileSync } = await import("../stubs/node-fs");
         let raw: string;
         try {
+          // Defensive re-prime before the read. In practice getSkills() above
+          // already reads every SKILL.md (so a reachable skill's handle is
+          // primed by boot's primeResourceHandles), but the boot walk no longer
+          // pre-opens handles, so priming here keeps this read self-sufficient
+          // rather than relying on that ordering.
+          await primeSyncHandle(pathParts(skill.filePath));
           raw = readFileSync(skill.filePath, { encoding: "utf-8" }) as string;
         } catch (err) {
           sendResponse(port, {

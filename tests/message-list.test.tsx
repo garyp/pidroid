@@ -62,4 +62,24 @@ describe("MessageList", () => {
     const el = document.querySelector(".msg-cache-miss");
     expect(el?.textContent).toMatch(/cache miss/i);
   });
+
+  it("passes tool_call images through to the rendered tool card", () => {
+    render(
+      <MessageList
+        entries={[
+          {
+            id: "t1",
+            kind: "tool_call",
+            toolName: "test_image",
+            input: "{}",
+            status: "ok",
+            collapsed: false,
+            images: [{ data: "CCCC", mimeType: "image/png" }],
+          },
+        ]}
+      />,
+    );
+    const img = document.querySelector(".msg-tool-call img") as HTMLImageElement | null;
+    expect(img?.getAttribute("src")).toBe("data:image/png;base64,CCCC");
+  });
 });

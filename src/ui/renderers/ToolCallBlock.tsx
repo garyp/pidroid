@@ -1,6 +1,8 @@
 import type React from "react";
 import { TruncatedText } from "../TruncatedText";
 import { getLanguageForPath } from "../syntax/highlight";
+import { InlineImage } from "./InlineImage";
+import type { ToolResultImage } from "../tool-result-images";
 
 const STATUS_COLOUR: Record<"pending" | "ok" | "error", string> = {
   pending: "var(--tool-pending)",
@@ -92,6 +94,8 @@ interface ToolCallBlockProps {
   returnValue?: string;
   /** True while the tool is still producing output (drives the live "…" indicator). */
   streaming?: boolean;
+  /** Image content parts returned by the tool, rendered inline when expanded. */
+  images?: ToolResultImage[];
 }
 
 /** A single labeled output channel (stdout/stderr/return value), collapsed when long. */
@@ -161,6 +165,7 @@ export function ToolCallBlock({
   stderr,
   returnValue,
   streaming,
+  images,
 }: ToolCallBlockProps) {
   const colour = STATUS_COLOUR[status];
   const contentId = "toolcall-body-" + toolName + "-" + status;
@@ -171,6 +176,7 @@ export function ToolCallBlock({
   const readPath = toolName === "read" ? filePathFromInput(input) : null;
   const outputLanguage = readPath ? getLanguageForPath(readPath) : undefined;
   const structuredOutput = renderStructuredOutput({ stdout, stderr, returnValue });
+  const hasImages = images !== undefined && images.length > 0;
 
   return (
     <div
@@ -226,11 +232,22 @@ export function ToolCallBlock({
           <div className="tool-input">
             {renderCall !== undefined ? renderCall : renderToolInput(toolName, input)}
           </div>
-          {(output !== undefined || renderResult !== undefined || structuredOutput !== null) && (
+          {(output !== undefined || renderResult !== undefined || structuredOutput !== null || hasImages) && (
             <div
               className="tool-output"
               style={{ marginTop: "4px", borderTop: "1px solid var(--border)", paddingTop: "4px" }}
             >
+              {hasImages && (
+                <div className="tool-output-images">
+                  {images!.map((img, i) => (
+                    <InlineImage
+                      key={i}
+                      src={`data:${img.mimeType};base64,${img.data}`}
+                      alt={`${toolName} output image ${i + 1}`}
+                    />
+                  ))}
+                </div>
+              )}
               {renderResult !== undefined ? (
                 renderResult
               ) : structuredOutput !== null ? (
