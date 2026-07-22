@@ -1,9 +1,11 @@
 /**
- * SummaryCards.tsx — CompactionSummaryCard and BranchSummaryCard
+ * SummaryCards.tsx — CompactionSummaryCard, BranchSummaryCard, CacheMissNoticeCard
  *
  * Design spec §5.1: visual cards for compaction summaries and branch summaries
  * displayed inline in the message scroll history.
  */
+
+import { CACHE_TTL_MS } from "../../agent/cache-miss";
 
 interface CompactionSummaryCardProps {
   summary: string;
@@ -90,6 +92,44 @@ export function BranchSummaryCard({ branchName, summary }: BranchSummaryCardProp
     >
       <div style={{ fontWeight: 600, marginBottom: "2px" }}>⎇ {branchName}</div>
       <div>{summary}</div>
+    </div>
+  );
+}
+
+export interface CacheMissNoticeCardProps {
+  missedTokens: number;
+  missedCost: number;
+  idleMs: number;
+  modelChanged: boolean;
+}
+
+function cacheMissReason(idleMs: number, modelChanged: boolean): string {
+  if (idleMs >= CACHE_TTL_MS) return "cache expired";
+  if (modelChanged) return "model changed";
+  return "context changed above the cached prefix";
+}
+
+function formatTokens(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`;
+}
+
+/** Low-emphasis, single-line cache-miss notice. Mirrors the compaction card's muted style. */
+export function CacheMissNoticeCard({ missedTokens, missedCost, idleMs, modelChanged }: CacheMissNoticeCardProps) {
+  const cost = missedCost >= 0.01 ? ` (~$${missedCost.toFixed(2)})` : "";
+  return (
+    <div
+      className="msg-cache-miss"
+      style={{
+        color: "var(--fg-dim)",
+        fontFamily: "monospace",
+        fontSize: "0.8em",
+        fontStyle: "italic",
+        padding: "2px 8px",
+        margin: "2px 0",
+        borderLeft: "2px solid var(--tool-pending, var(--border))",
+      }}
+    >
+      ⚠ cache miss — {formatTokens(missedTokens)} tokens{cost} reprocessed · {cacheMissReason(idleMs, modelChanged)}
     </div>
   );
 }

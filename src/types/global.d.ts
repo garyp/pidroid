@@ -285,6 +285,12 @@ declare global {
        * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
        */
       fireAgentStart: () => void;
+      fireCacheMissNotice: (fields: {
+        missedTokens: number;
+        missedCost: number;
+        idleMs: number;
+        modelChanged: boolean;
+      }) => void;
       /**
        * Invoke the `fs_read_bytes` Tauri command and return the file contents as a
        * string. Used by E2E tests to verify mount registry reads (e.g. bundled

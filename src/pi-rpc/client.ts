@@ -293,6 +293,11 @@ export class PiRpcClient {
     return this.send({ type: "set_auto_retry", enabled } as Omit<PiRpcCommand, "id">);
   }
 
+  /** SettingsManager.setShowCacheMissNotices(enabled) */
+  setShowCacheMissNotices(enabled: boolean): Promise<void> {
+    return this.send({ type: "set_show_cache_miss_notices", enabled } as Omit<PiRpcCommand, "id">);
+  }
+
   /** AgentSession.abortRetry() */
   abortRetry(): Promise<void> {
     return this.send({ type: "abort_retry" } as Omit<PiRpcCommand, "id">);
@@ -453,6 +458,13 @@ export class PiRpcClient {
   onSettled(handler: () => void): () => void {
     return this.subscribe((ev) => {
       if (ev.type === "agent_settled") handler();
+    });
+  }
+
+  /** Subscribe to `cache_miss_notice` events (a significant prompt-cache miss on a turn). */
+  onCacheMissNotice(handler: (ev: Extract<PiRpcEvent, { type: "cache_miss_notice" }>) => void): () => void {
+    return this.subscribe((ev) => {
+      if (ev.type === "cache_miss_notice") handler(ev);
     });
   }
 

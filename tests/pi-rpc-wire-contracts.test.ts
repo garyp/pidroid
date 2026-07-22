@@ -146,6 +146,7 @@ function makeFakeSession(overrides: Record<string, unknown> = {}) {
       getDefaultThinkingLevel: vi.fn().mockReturnValue("low"),
       getCompactionEnabled: vi.fn().mockReturnValue(true),
       getRetryEnabled: vi.fn().mockReturnValue(false),
+      getShowCacheMissNotices: vi.fn().mockReturnValue(true),
     },
     ...overrides,
   } as any;
@@ -222,6 +223,7 @@ describe("get_current_settings — CurrentSettingsResult wire shape", () => {
     expect(typeof result.defaultThinkingLevel).toBe("string");
     expect(typeof result.autoCompaction).toBe("boolean");
     expect(typeof result.autoRetry).toBe("boolean");
+    expect(typeof result.showCacheMissNotices).toBe("boolean");
   });
 
   it("maps getDefaultModel() to defaultModel field (not raw id)", async () => {
@@ -274,6 +276,15 @@ describe("get_current_settings — CurrentSettingsResult wire shape", () => {
     expect(result.autoRetry).toBe(false);
   });
 
+  it("maps getShowCacheMissNotices() to the showCacheMissNotices field", async () => {
+    const session = makeFakeSession();
+    (session.settingsManager.getShowCacheMissNotices as ReturnType<typeof vi.fn>).mockReturnValue(false);
+
+    const { client } = setupServerClient(session);
+    const result = await client.getCurrentSettings();
+    expect(result.showCacheMissNotices).toBe(false);
+  });
+
   it("result does not contain unexpected upstream fields", async () => {
     const session = makeFakeSession();
     const { client } = setupServerClient(session);
@@ -282,7 +293,7 @@ describe("get_current_settings — CurrentSettingsResult wire shape", () => {
 
     // The handler must not pass through any other SettingsManager properties.
     const allowedKeys = new Set<string>(
-      ["defaultModel", "defaultProvider", "defaultThinkingLevel", "autoCompaction", "autoRetry"],
+      ["defaultModel", "defaultProvider", "defaultThinkingLevel", "autoCompaction", "autoRetry", "showCacheMissNotices"],
     );
     for (const key of Object.keys(result)) {
       expect(allowedKeys.has(key), `unexpected field on wire: ${key}`).toBe(true);

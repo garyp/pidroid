@@ -143,17 +143,22 @@ function * anthropicThinkingStream(thinkingText: string, replyText: string): Gen
 
 // SENTINEL-BASED CACHE/REASONING TOKEN SCRIPTING
 // ====================================
-// Prompt format: [MOCK_CACHE:<cacheReadTokens>:<inputTokens>:<reasoningTokens>:<replyText>]
-// Emits usage with cache_read_input_tokens / (a synthetic) input token count
-// and an output_tokens_details.thinking_tokens reasoning breakdown, mirroring
-// the real Anthropic SSE shape parsed by pi-ai's anthropic-messages.js (see
-// its message_start / message_delta usage handling). Used to drive
-// WireSessionStats.cacheReadTokens/inputTokens/reasoningTokens end-to-end for
-// the footer cache-hit readout (Task 8).
+// Prompt format: [MOCK_CACHE:<cacheReadTokens>:<inputTokens>:<cacheWriteTokens>:<reasoningTokens>:<replyText>]
+// Emits usage with cache_read_input_tokens / cache_creation_input_tokens / (a
+// synthetic) input token count and an output_tokens_details.thinking_tokens
+// reasoning breakdown, mirroring the real Anthropic SSE shape parsed by
+// pi-ai's anthropic-messages.js (see its message_start / message_delta usage
+// handling). Used to drive WireSessionStats.cacheReadTokens/inputTokens/
+// reasoningTokens end-to-end for the footer cache-hit readout (Task 8), and
+// cacheWriteTokens to drive real prompt-cache-miss detection (Task 6):
+// a turn that writes to cache (cacheWriteTokens>0) followed by a turn that
+// reprocesses tokens instead of reading them from cache (cacheReadTokens=0,
+// high inputTokens) triggers a real cache_miss_notice event.
 function * anthropicCacheStream(
   replyText: string,
   cacheReadTokens: number,
   inputTokens: number,
+  cacheWriteTokens: number,
   reasoningTokens: number,
 ): Generator<Uint8Array> {
   const messageId = `msg_mock_${Math.random().toString(36).slice(2, 10)}`;
@@ -171,7 +176,7 @@ function * anthropicCacheStream(
         input_tokens: inputTokens,
         output_tokens: 0,
         cache_read_input_tokens: cacheReadTokens,
-        cache_creation_input_tokens: 0,
+        cache_creation_input_tokens: cacheWriteTokens,
       },
     },
   });
@@ -350,13 +355,16 @@ export async function llmFetch(_url: string, init: RequestInit = {}): Promise<Re
   // which naturally ends the agentic loop.
   const sentinelMatch = userText.match(/^\[MOCK_TOOL_USE:(\w+):(.+)\]$/s);
   const thinkingMatch = userText.match(/^\[MOCK_THINKING:([^:]+):(.+)\]$/s);
-  const cacheMatch = userText.match(/^\[MOCK_CACHE:(\d+):(\d+):(\d+):(.+)\]$/s);
+  const cacheMatch = userText.match(/^\[MOCK_CACHE:(\d+):(\d+):(\d+):(\d+):(.+)\]$/s);
   let chunks: Uint8Array[];
   if (cacheMatch) {
     const cacheReadTokens = Number(cacheMatch[1]);
     const inputTokens = Number(cacheMatch[2]);
-    const reasoningTokens = Number(cacheMatch[3]);
-    chunks = [...anthropicCacheStream(cacheMatch[4]!, cacheReadTokens, inputTokens, reasoningTokens)];
+    const cacheWriteTokens = Number(cacheMatch[3]);
+    const reasoningTokens = Number(cacheMatch[4]);
+    chunks = [
+      ...anthropicCacheStream(cacheMatch[5]!, cacheReadTokens, inputTokens, cacheWriteTokens, reasoningTokens),
+    ];
   } else if (thinkingMatch) {
     chunks = [...anthropicThinkingStream(thinkingMatch[1]!, thinkingMatch[2]!)];
   } else if (sentinelMatch && !hasToolResult(requestBody)) {

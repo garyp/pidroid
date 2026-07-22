@@ -14,7 +14,7 @@ test.describe("Footer cache-hit readout", () => {
 
     // cacheReadTokens=80, inputTokens=20, reasoningTokens=5
     // → hit rate = round(100 * 80 / (80 + 20)) = 80%
-    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:80:20:5:Hello from cache test]");
+    await page.getByPlaceholder(/Type a message/).fill("[MOCK_CACHE:80:20:0:5:Hello from cache test]");
     await page.getByRole("button", { name: "Send" }).click();
 
     await expect(page.locator(".msg-assistant")).toContainText("Hello from cache test", {

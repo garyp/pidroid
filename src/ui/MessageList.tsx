@@ -5,7 +5,7 @@ import { AssistantMessage } from "./renderers/AssistantMessage";
 import { ThinkingBlock } from "./renderers/ThinkingBlock";
 import { ToolCallBlock } from "./renderers/ToolCallBlock";
 import { DiffBlock } from "./renderers/DiffBlock";
-import { CompactionSummaryCard, BranchSummaryCard } from "./renderers/SummaryCards";
+import { CompactionSummaryCard, BranchSummaryCard, CacheMissNoticeCard } from "./renderers/SummaryCards";
 import { SkillInvocationMessage } from "./renderers/SkillInvocationMessage";
 import { CustomMessage } from "./renderers/CustomMessage";
 import { InlineImage } from "./renderers/InlineImage";
@@ -31,6 +31,7 @@ export type ChatEntry =
       willRetry?: boolean;
     }
   | { id: string; kind: "branch_summary"; branchName: string; summary: string }
+  | { id: string; kind: "cache_miss_notice"; missedTokens: number; missedCost: number; idleMs: number; modelChanged: boolean }
   | { id: string; kind: "skill_invocation"; skillName: string; argsText?: string }
   | { id: string; kind: "custom"; type: string; data: unknown }
   | { id: string; kind: "image"; src: string; alt?: string };
@@ -136,6 +137,15 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
       );
     case "branch_summary":
       return <BranchSummaryCard branchName={entry.branchName} summary={entry.summary} />;
+    case "cache_miss_notice":
+      return (
+        <CacheMissNoticeCard
+          missedTokens={entry.missedTokens}
+          missedCost={entry.missedCost}
+          idleMs={entry.idleMs}
+          modelChanged={entry.modelChanged}
+        />
+      );
     case "skill_invocation":
       return <SkillInvocationMessage skillName={entry.skillName} argsText={entry.argsText} />;
     case "custom":
