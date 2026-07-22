@@ -405,6 +405,7 @@ export type PiRpcEvent =
       entryId: string;
       customType: string;
       data: unknown;
+      hasSurface?: boolean;
     }
   // Emitted from the worker when an A2UI surface operation is produced
   // (e.g. createSurface, updateComponents, updateDataModel, deleteSurface).

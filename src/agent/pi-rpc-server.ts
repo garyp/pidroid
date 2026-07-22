@@ -323,12 +323,24 @@ export function createPiRpcServer(
     const original = sm["appendCustomEntry"] as (customType: string, data?: unknown) => string;
     function patched(this: unknown, customType: string, data?: unknown): string {
       const entryId = original.call(this, customType, data);
+      syncRenderers();
+      const hasSurface = surfaceRuntime.hasRenderer(customType);
       sendEvent(port, {
         type: "custom_entry_appended",
         entryId,
         customType,
         data: data ?? null,
+        hasSurface,
       });
+      if (hasSurface) {
+        surfaceRuntime.materialize({
+          entryId,
+          customType,
+          display: true,
+          content: "",
+          details: data ?? null,
+        });
+      }
       return entryId;
     }
     (patched as { __pidroidPatched?: boolean }).__pidroidPatched = true;

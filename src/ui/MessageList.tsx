@@ -32,7 +32,7 @@ export type ChatEntry =
     }
   | { id: string; kind: "branch_summary"; branchName: string; summary: string }
   | { id: string; kind: "skill_invocation"; skillName: string; argsText?: string }
-  | { id: string; kind: "custom"; type: string; data: unknown }
+  | { id: string; kind: "custom"; type: string; data: unknown; hasSurface?: boolean }
   | { id: string; kind: "image"; src: string; alt?: string };
 
 // ---------------------------------------------------------------------------
@@ -139,7 +139,9 @@ function renderEntry(entry: ChatEntry, onToggleThinking?: (id: string) => void, 
     case "skill_invocation":
       return <SkillInvocationMessage skillName={entry.skillName} argsText={entry.argsText} />;
     case "custom":
-      return <CustomMessage entryId={entry.id} type={entry.type} data={entry.data} />;
+      return (
+        <CustomMessage entryId={entry.id} type={entry.type} data={entry.data} hasSurface={entry.hasSurface} />
+      );
     case "image":
       return <InlineImage src={entry.src} alt={entry.alt} />;
     default: {
