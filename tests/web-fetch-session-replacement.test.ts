@@ -82,8 +82,12 @@ describe("real web_fetch tool across a real session replacement", () => {
   const netHostApi = createNetHostApi({ invoke: invoke as never, requestUI, withApproval });
 
   async function boot() {
-    const resourceLoader = new OPFSResourceLoader(undefined, undefined, [
-      { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
+    // web-fetch now calls pi.fetch (present only when the `network`
+    // capability is granted — see wrapPiForExtension), so netFetch is wired
+    // through extensionDeps here rather than as a webFetchFactory dep.
+    const extensionDeps = { getHistory: () => [], registerCompactableType: () => {}, netFetch: netHostApi.fetchBuffered };
+    const resourceLoader = new OPFSResourceLoader(undefined, extensionDeps, [
+      { name: "web-fetch", factory: webFetchFactory() as never, capabilities: ["register-tool", "network"] },
     ]);
     // Deliberately the OLD (pre-fix) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);

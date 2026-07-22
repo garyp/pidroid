@@ -1,14 +1,18 @@
 /**
  * web-fetch — web_fetch tool, backed by the Rust streaming net_fetch commands.
  *
- * The transport and enforcement both live in Rust now: an injected `netFetch`
- * capability (net-host-api's `fetchBuffered`) drains the
- * `net_fetch_open`/`net_fetch_read`/`net_fetch_abort` streaming path through
- * `withApproval`, so every request is gated per-origin by the same
- * `ApprovalStore` that gates the `javascript` tool's `fetch()` and filesystem
- * writes. This extension no longer shells out to curl (the bash/WASI subsystem
- * is retired) and no longer runs its own scheme check or domain allowlist —
- * Rust owns all of that:
+ * The transport and enforcement both live in Rust now: `pi.fetch` (the
+ * host-mediated buffered fetch exposed by wrapPiForExtension when the
+ * `network` capability is granted — net-host-api's `fetchBuffered` under the
+ * hood) drains the `net_fetch_open`/`net_fetch_read`/`net_fetch_abort`
+ * streaming path through `withApproval`, so every request is gated per-origin
+ * by the same `ApprovalStore` that gates the `javascript` tool's `fetch()` and
+ * filesystem writes. This extension declares the `network` capability (see
+ * worker.ts's built-in list) to get `pi.fetch` at all — dogfooding the same
+ * capability gate a user-authored extension would go through. This extension
+ * no longer shells out to curl (the bash/WASI subsystem is retired) and no
+ * longer runs its own scheme check or domain allowlist — Rust owns all of
+ * that:
  *   - non-`http(s)` schemes and unparseable URLs are rejected in net_fetch_open
  *     (surface here as an error result),
  *   - the approval prompt is the per-origin platform-approval sheet
@@ -39,10 +43,14 @@ interface WebFetchParams {
   url: string;
 }
 
-export interface WebFetchDeps {
-  /** Issues a request by draining the streaming net_fetch path (approval-gated). */
-  netFetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>;
-}
+// pi.fetch is only present on the ExtensionAPI passed in when the `network`
+// capability is granted (wrapPiForExtension). Narrow ExtensionAPI's plain
+// (no-`fetch`) type with the field this extension actually needs; declaring
+// the `network` capability in worker.ts's built-in list is what makes it
+// exist at runtime.
+type ExtensionAPIWithFetch = ExtensionAPI & {
+  fetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>;
+};
 
 /**
  * Structured metadata for the UI/logs. Per pi's `AgentToolResult` contract only
@@ -110,7 +118,7 @@ function headerValue(headers: Array<[string, string]>, name: string): string | u
   return headers.find(([k]) => k.toLowerCase() === lower)?.[1];
 }
 
-export function webFetchFactory(deps: WebFetchDeps) {
+export function webFetchFactory() {
   return (pi: ExtensionAPI): void => {
     pi.registerTool({
       name: "web_fetch",
@@ -137,7 +145,7 @@ export function webFetchFactory(deps: WebFetchDeps) {
 
         let res: JsFetchResult;
         try {
-          res = await deps.netFetch({ url, method: "GET", headers: [], hasBody: false });
+          res = await (pi as ExtensionAPIWithFetch).fetch({ url, method: "GET", headers: [], hasBody: false });
         } catch (err) {
           // Transport failure, a bad scheme/URL rejected by Rust, or a denied
           // approval (withApproval exhausts its retry budget → throws).

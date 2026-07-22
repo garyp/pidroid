@@ -48,7 +48,7 @@ import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 import { sha256Hex } from "./extension-hash";
-import { ALL_CAPABILITIES, toGrant } from "./extension-capabilities";
+import { ALL_CAPABILITIES, toGrant, type Capability } from "./extension-capabilities";
 
 // TODO(task-6): wrapPiForExtension's grant param is a required Set<Capability>
 // as of Task 4. Built-ins don't yet declare their own capabilities (Task 4b)
@@ -75,6 +75,15 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
 export interface BuiltInExtension {
   name: string;
   factory: ExtensionFactory;
+  /**
+   * Minimal set of capabilities this built-in needs (Task 4b dogfood). Every
+   * built-in registration must declare this — an under-declaration breaks
+   * the extension at runtime (its pi.* methods get replaced with throwing
+   * stubs), which tests/default-extensions-capabilities.test.ts catches.
+   * Task 6 threads this into wrapPiForExtension via toGrant(builtin.capabilities)
+   * (currently still TEMPORARY_FULL_GRANT below).
+   */
+  capabilities: readonly Capability[];
 }
 
 /**
