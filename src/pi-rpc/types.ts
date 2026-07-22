@@ -435,6 +435,7 @@ export type PiRpcEvent =
       content: string | unknown[];
       display: boolean;
       details: unknown;
+      hasSurface?: boolean;
     }
   // Emitted near the end of worker init() with a phase-by-phase breakdown of
   // how long each boot step took. All times are milliseconds.

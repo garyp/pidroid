@@ -19,6 +19,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
+import { wrapPiForExtension, resetRegisteredRenderers } from "../src/agent/extension-host";
 
 // ---------------------------------------------------------------------------
 // node-fs stub mock
@@ -132,6 +133,7 @@ function flushMicrotasks(): Promise<void> {
 describe("pi-rpc-server: custom_message_appended", () => {
   beforeEach(() => {
     entryIdCounter = 0;
+    resetRegisteredRenderers();
   });
 
   it("emits custom_message_appended when appendCustomMessageEntry is called on the session manager", async () => {
@@ -318,5 +320,61 @@ describe("pi-rpc-server: custom_message_appended", () => {
       display: true,
       details: { x: 42 },
     });
+  });
+
+  it("sets hasSurface:true on custom_message_appended when a widget factory is registered for the type", async () => {
+    // Register a widget factory for "checklist" into the module-level renderer
+    // registry that the server's syncRenderers() pulls from. A stub Widget is
+    // enough — hasRenderer() only checks the map has the key.
+    const wrapped = wrapPiForExtension("test", {} as never);
+    (wrapped as unknown as {
+      registerMessageRenderer: (t: string, f: () => { render(): void; onAction(): void }) => void;
+    }).registerMessageRenderer("checklist", () => ({ render() {}, onAction() {} }));
+
+    const { port1: serverPort, port2: clientPort } = createInMemoryChannel();
+    const session = makeFakeSession();
+    const runtime = makeFakeRuntime(session);
+    const receivedEvents: PiRpcEvent[] = [];
+    clientPort.onmessage = ({ data }) => {
+      if (data && typeof data === "object" && "type" in (data as object)) {
+        receivedEvents.push(data as PiRpcEvent);
+      }
+    };
+
+    createPiRpcServer({ port: serverPort, runtime });
+    await flushMicrotasks();
+
+    session.sessionManager.appendCustomMessageEntry("checklist", "", true, { items: [] });
+    await flushMicrotasks();
+
+    const ev = receivedEvents.find((e) => e.type === "custom_message_appended") as Extract<
+      PiRpcEvent,
+      { type: "custom_message_appended" }
+    >;
+    expect(ev.hasSurface).toBe(true);
+  });
+
+  it("sets hasSurface:false on custom_message_appended when no factory is registered for the type", async () => {
+    const { port1: serverPort, port2: clientPort } = createInMemoryChannel();
+    const session = makeFakeSession();
+    const runtime = makeFakeRuntime(session);
+    const receivedEvents: PiRpcEvent[] = [];
+    clientPort.onmessage = ({ data }) => {
+      if (data && typeof data === "object" && "type" in (data as object)) {
+        receivedEvents.push(data as PiRpcEvent);
+      }
+    };
+
+    createPiRpcServer({ port: serverPort, runtime });
+    await flushMicrotasks();
+
+    session.sessionManager.appendCustomMessageEntry("no_factory_type", "", true, {});
+    await flushMicrotasks();
+
+    const ev = receivedEvents.find((e) => e.type === "custom_message_appended") as Extract<
+      PiRpcEvent,
+      { type: "custom_message_appended" }
+    >;
+    expect(ev.hasSurface).toBe(false);
   });
 });

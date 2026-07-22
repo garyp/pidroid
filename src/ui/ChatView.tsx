@@ -948,6 +948,7 @@ function handleEvent(
           kind: "custom" as const,
           type: event.customType,
           data: event.details,
+          hasSurface: event.hasSurface,
         },
       ]);
       return;

@@ -380,6 +380,8 @@ export function createPiRpcServer(
       details?: unknown,
     ): string {
       const entryId = original.call(this, customType, content, display, details);
+      syncRenderers();
+      const hasSurface = surfaceRuntime.hasRenderer(customType);
       sendEvent(port, {
         type: "custom_message_appended",
         entryId,
@@ -387,8 +389,8 @@ export function createPiRpcServer(
         content,
         display,
         details: details ?? null,
+        hasSurface,
       });
-      syncRenderers();
       if (display !== false) {
         surfaceRuntime.materialize({
           entryId,
