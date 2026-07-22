@@ -121,6 +121,7 @@ export function messagesFromHistory(raw: unknown[]): ChatEntry[] {
         kind: "custom",
         type: msg["customType"],
         data: msg["details"] ?? null,
+        hasSurface: msg["hasSurface"] === true,
       });
     }
   }

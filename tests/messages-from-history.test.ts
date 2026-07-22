@@ -209,6 +209,29 @@ describe("messagesFromHistory", () => {
     expect(entries[0]!.id).toBe("hist-0-0");
   });
 
+  it("carries the server-annotated hasSurface flag onto the custom entry", () => {
+    const entries = messagesFromHistory([
+      {
+        role: "custom",
+        customType: "checklist",
+        display: true,
+        id: "msg-entry-7",
+        hasSurface: true,
+        details: { listId: "L1", items: [] },
+      },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "custom", type: "checklist", hasSurface: true });
+  });
+
+  it("sets hasSurface:false on the custom entry when the server did not annotate a surface", () => {
+    const entries = messagesFromHistory([
+      { role: "custom", customType: "plain_note", display: true, details: {} },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "custom", type: "plain_note", hasSurface: false });
+  });
+
   it("skips role:custom message when display is false", () => {
     const entries = messagesFromHistory([
       { role: "custom", customType: "internal", display: false, details: {} },
