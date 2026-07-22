@@ -226,6 +226,7 @@ describe("OpfsDriver (I/O ops with mocked OPFS pool)", () => {
           driver_kind: "js",
           js_driver_id: "opfs",
           capabilities: { readable: true, writable: true },
+          policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
         },
       ],
       child_mounts: {},

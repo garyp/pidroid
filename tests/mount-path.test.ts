@@ -6,8 +6,8 @@ import type { MountSnapshot } from "../src/agent/mount/types";
 const SNAPSHOT: MountSnapshot = {
   version: 1,
   entries: [
-    { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true } },
-    { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true } },
+    { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
+    { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
   ],
   child_mounts: { "/home/user": [[".pi", "js:opfs"]] },
 };

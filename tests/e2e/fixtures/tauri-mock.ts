@@ -389,10 +389,10 @@ export const tauriMockInitScript = `
         return {
           version: 1,
           entries: [
-            { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false } },
-            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true } },
-            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true } },
-            { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true } },
+            { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false }, policy: { layer2_read: true, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
+            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
+            { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
           ],
           child_mounts: {
             "/": [["assets", "bundled_resources"], ["home", "js"], ["tmp", "js"]],

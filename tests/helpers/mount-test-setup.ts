@@ -38,6 +38,7 @@ export const LEGACY_ROOT_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
   ],
   child_mounts: {},
@@ -56,16 +57,19 @@ export const PLAN_B_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/assets/pi-coding-agent",
       driver_kind: "bundled_resources",
       capabilities: { readable: true, writable: false },
+      policy: { layer2_read: true, layer2_write: false, requires_write_approval: false },
     },
     {
       prefix: "/",
       driver_kind: "sandbox",
       capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
   ],
   child_mounts: {

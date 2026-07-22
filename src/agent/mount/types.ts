@@ -8,6 +8,12 @@ export interface Capabilities {
   writable: boolean;
 }
 
+export interface MountPolicy {
+  layer2_read: boolean;
+  layer2_write: boolean;
+  requires_write_approval: boolean;
+}
+
 export interface MountSnapshotEntry {
   prefix: string;
   // Rust driver kinds: "sandbox", "bundled_resources", etc.
@@ -15,6 +21,7 @@ export interface MountSnapshotEntry {
   driver_kind: string;
   js_driver_id?: string;
   capabilities: Capabilities;
+  policy: MountPolicy;
 }
 
 export interface MountSnapshot {
