@@ -25,10 +25,33 @@ import { getJsDriverRegistry } from "../agent/mount/js-driver-registry";
 import { LayerDispatchPolicy } from "../agent/mount/layer-policy";
 import { OpfsDriver, type StatResult } from "../agent/fs-drivers/opfs";
 
-// Layer-1 v1 policy: only js:opfs is allowed.  Anything else (sandbox,
-// bundled_resources, js:memfs, etc.) is denied here — callers should use the
-// agent's read tool (layer 2) for those mounts.
-const LAYER1_POLICY = LayerDispatchPolicy.fromList("opfs-stub", ["js:opfs"]);
+// Layer-1 v1 policy: only the OPFS-backed mounts under /home/user/.pi are
+// allowed.  Anything else (sandbox, bundled_resources, js:memfs, etc.) is
+// denied here — callers should use the agent's read tool (layer 2) for those
+// mounts.
+//
+// The Extension Authoring Phase-1 mount split (src-tauri/src/lib.rs) broke
+// the single "/home/user/.pi" (id "opfs") mount into per-category sub-mounts
+// — "opfs-resources", "opfs-settings", "opfs-models", "opfs-sessions",
+// "opfs-ledger" — each carrying its own layer-2 policy for the AGENT's file
+// tools. That split is layer-2-only: worker boot itself (writing
+// PATH_MODELS_JSON, PATH_APPROVALS_JSON) and pi-coding-agent's own
+// SessionManager (agent/sessions JSONL I/O) are layer-1 callers, trusted
+// system code that must keep working regardless of the agent-facing policy —
+// see the Phase-1 plan's "Layer-1 preserved ... layer-1 writes still
+// resolve" invariant. All are still OpfsDriver instances (worker.ts registers
+// a sync+async driver per JS mount entry), so allowing every js:opfs* id here
+// does not add access. Only listing the exact known ids (not a wildcard
+// prefix) so a future new sub-mount doesn't silently get layer-1 access
+// without an explicit decision.
+const LAYER1_POLICY = LayerDispatchPolicy.fromList("opfs-stub", [
+  "js:opfs",
+  "js:opfs-resources",
+  "js:opfs-settings",
+  "js:opfs-models",
+  "js:opfs-sessions",
+  "js:opfs-ledger",
+]);
 
 // Re-export the boot helpers from their new home.  These are NOT
 // dispatcher-routed — they operate on the global OPFS state and are called
