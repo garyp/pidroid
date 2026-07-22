@@ -273,4 +273,29 @@ describe("messagesFromHistory", () => {
     expect(entries[4]).toMatchObject({ kind: "assistant", text: "Found 2 items." });
     expect(entries[5]).toMatchObject({ kind: "custom", type: "checklist" });
   });
+
+  it("attaches tool-result images to the tool_call entry on history replay", () => {
+    const raw = [
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "tc1", name: "test_image", arguments: {} }],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        isError: false,
+        content: [
+          { type: "text", text: "rendered chart" },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      },
+    ];
+    const entries = messagesFromHistory(raw);
+    const tool = entries.find((e) => e.kind === "tool_call");
+    expect(tool?.kind).toBe("tool_call");
+    if (tool?.kind !== "tool_call") throw new Error("expected a tool_call entry");
+    expect(tool.images).toEqual([{ data: "AAAA", mimeType: "image/png" }]);
+    expect(tool.output).toBe("rendered chart");
+    expect(tool.status).toBe("ok");
+  });
 });

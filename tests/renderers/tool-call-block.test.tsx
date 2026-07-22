@@ -217,4 +217,52 @@ describe("ToolCallBlock", () => {
     expect(container.querySelector(".tool-stdout")).toBeNull();
     expect(container.querySelector(".tool-output")?.textContent).toContain("file.txt");
   });
+
+  it("renders tool-result images via InlineImage when expanded", () => {
+    render(
+      <ToolCallBlock
+        toolName="test_image"
+        input="{}"
+        output="done"
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+        images={[{ data: "AAAA", mimeType: "image/png" }]}
+      />,
+    );
+    const img = document.querySelector(".msg-tool-call img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("does not render images when collapsed", () => {
+    render(
+      <ToolCallBlock
+        toolName="test_image"
+        input="{}"
+        output="done"
+        status="ok"
+        collapsed={true}
+        onToggle={() => {}}
+        images={[{ data: "AAAA", mimeType: "image/png" }]}
+      />,
+    );
+    expect(document.querySelector(".msg-tool-call img")).toBeNull();
+  });
+
+  it("renders an image-only result (no text output) when expanded", () => {
+    render(
+      <ToolCallBlock
+        toolName="test_image"
+        input="{}"
+        status="ok"
+        collapsed={false}
+        onToggle={() => {}}
+        images={[{ data: "BBBB", mimeType: "image/jpeg" }]}
+      />,
+    );
+    const img = document.querySelector(".msg-tool-call img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toBe("data:image/jpeg;base64,BBBB");
+  });
 });

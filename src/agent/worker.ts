@@ -59,6 +59,7 @@ import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
 import { sampleFormattingFactory } from "../extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
+import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -429,6 +430,9 @@ async function init(): Promise<void> {
     { name: "sample-form", factory: sampleFormFactory as never },
     { name: "sample-formatting", factory: sampleFormattingFactory as never },
     { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
+    ...(import.meta.env.PIDROID_TEST_SEAM === "1"
+      ? [{ name: "test-image", factory: testImageToolFactory as never }]
+      : []),
   ]);
   // Set by the factory's loadExtensionsAsync() call below. Only the FIRST
   // (boot-time) duration feeds worker_boot_breakdown's resourceLoaderMs — later
