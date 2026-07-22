@@ -147,6 +147,11 @@ export class OpfsDriver implements JsFsDriverSync {
     return [...this.basePathParts, ...splitPath(rel)];
   }
 
+  /** Absolute OPFS path-parts for `rel` (public: used by AsyncOpfsDriver + priming). */
+  absoluteParts(rel: string): string[] {
+    return this.pathParts(rel);
+  }
+
   /** Absolute path string (used for error messages). */
   private fullPath(rel: string): string {
     if (this.mountPrefix === "/") return rel === "" ? "/" : `/${splitPath(rel).join("/")}`;
