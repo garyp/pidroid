@@ -54,6 +54,7 @@ import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
 import { todoFactory } from "../extensions-default/todo";
 import { webFetchFactory } from "../extensions-default/web-fetch";
+import { cacheMissNoticesFactory } from "../extensions-default/cache-miss-notices";
 import { sampleChecklistFactory } from "../extensions-default/sample-checklist";
 import { sampleProgressFactory } from "../extensions-default/sample-progress";
 import { sampleFormFactory } from "../extensions-default/sample-form";
@@ -401,6 +402,7 @@ async function init(): Promise<void> {
     { name: "undo-redo", factory: undoRedoFactory as never },
     { name: "todo", factory: todoFactory as never },
     { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
+    { name: "cache-miss-notices", factory: cacheMissNoticesFactory as never },
     // Registers PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
     // subscription sign-in) via pi-coding-agent's DOCUMENTED
     // `pi.registerProvider()` extension-factory path (see
