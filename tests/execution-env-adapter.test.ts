@@ -142,59 +142,69 @@ describe("ExecutionEnvAdapter Operations", () => {
   // sandbox mount, unaffected by the OPFS mount split) — see the code comment
   // in execution-env-adapter.ts. These cases keep mocking `invoke` directly.
   describe("findOps.glob", () => {
+    // glob walks via the layer-2 dispatcher (like ls/read/grep), NOT raw invoke,
+    // so it honors per-mount policy and can traverse readable mounts.
+    function dirsFrom(map: Record<string, Array<{ name: string; is_dir: boolean }>>) {
+      dispatcher.readdir.mockImplementation(async (path: string) =>
+        (map[path] ?? []).map((e) => ({ ...e, is_file: !e.is_dir, size: 0 })),
+      );
+    }
+
     it("returns matching files from a directory", async () => {
-      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "fs_readdir" && args.path === "/") {
-          return [
-            { name: "foo.ts", is_dir: false },
-            { name: "bar.js", is_dir: false },
-          ];
-        }
-        return [];
-      });
+      dirsFrom({ "/": [
+        { name: "foo.ts", is_dir: false },
+        { name: "bar.js", is_dir: false },
+      ] });
       const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
       expect(results).toEqual(["/foo.ts"]);
     });
 
+    it("walks via the dispatcher, not raw fs_readdir invoke", async () => {
+      dirsFrom({ "/": [{ name: "foo.ts", is_dir: false }] });
+      await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
+      expect(dispatcher.readdir).toHaveBeenCalled();
+      expect(mockInvoke).not.toHaveBeenCalledWith("fs_readdir", expect.anything());
+    });
+
     it("recurses into subdirectories", async () => {
-      mockInvoke.mockImplementation(async (cmd: string, args: any) => {
-        if (cmd === "fs_readdir" && args.path === "/") {
-          return [{ name: "src", is_dir: true }];
-        }
-        if (cmd === "fs_readdir" && args.path === "/src") {
-          return [{ name: "index.ts", is_dir: false }];
-        }
-        return [];
+      dirsFrom({
+        "/": [{ name: "src", is_dir: true }],
+        "/src": [{ name: "index.ts", is_dir: false }],
       });
       const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
       expect(results).toEqual(["/src/index.ts"]);
     });
 
-    it("respects the limit", async () => {
-      mockInvoke.mockImplementation(async (cmd: string) => {
-        if (cmd === "fs_readdir") {
+    it("prunes a subtree the dispatcher denies by layer-2 policy instead of aborting", async () => {
+      dispatcher.readdir.mockImplementation(async (path: string) => {
+        if (path === "/") {
           return [
-            { name: "a.ts", is_dir: false },
-            { name: "b.ts", is_dir: false },
-            { name: "c.ts", is_dir: false },
+            { name: "ok", is_dir: true, is_file: false, size: 0 },
+            { name: "secret", is_dir: true, is_file: false, size: 0 },
           ];
         }
-        return [];
+        if (path === "/ok") return [{ name: "hit.ts", is_dir: false, is_file: true, size: 0 }];
+        throw new Error("path under mount '/secret' is not readable by the agent file tools (denied by layer-2 policy)");
       });
+      const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 10 });
+      expect(results).toEqual(["/ok/hit.ts"]);
+    });
+
+    it("respects the limit", async () => {
+      dirsFrom({ "/": [
+        { name: "a.ts", is_dir: false },
+        { name: "b.ts", is_dir: false },
+        { name: "c.ts", is_dir: false },
+      ] });
       const results = await adapter.findOps.glob("*.ts", "/", { ignore: [], limit: 2 });
       expect(results.length).toBe(2);
     });
 
     it("applies ignore patterns", async () => {
-      mockInvoke.mockImplementation(async (cmd: string) => {
-        if (cmd === "fs_readdir") {
-          return [
-            { name: "foo.ts", is_dir: false },
-            { name: "foo.test.ts", is_dir: false },
-          ];
-        }
-        return [];
-      });
+      dirsFrom({ "/": [
+        { name: "foo.ts", is_dir: false },
+        { name: "foo.test.ts", is_dir: false },
+      ] });
       const results = await adapter.findOps.glob("*.ts", "/", { ignore: ["*.test.ts"], limit: 10 });
       expect(results).toEqual(["/foo.ts"]);
     });

@@ -14,7 +14,7 @@
 // ./guest/fs.ts).
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { resolve as posixResolve } from "path-browserify";
-import { VIRTUAL_CWD, walkFsTree } from "../execution-env-adapter";
+import { VIRTUAL_CWD, walkFsTree, invokeReaddir } from "../execution-env-adapter";
 import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
 import type { JsDirEntry, JsHostApi, JsStatResult } from "./types";
 
@@ -59,7 +59,9 @@ export function createFsHostApi(
       await invoke("fs_mkdir", { path: resolvePath(path) });
     },
 
+    // Layer 3 (js tool) stays on the raw fs_bridge readdir — OPFS-excluded at
+    // the Rust boundary, consistent with this tool's other fs.* methods.
     glob: (pattern, cwd) =>
-      walkFsTree(invoke, { cwd: resolvePath(cwd ?? VIRTUAL_CWD), pattern, limit: GLOB_RESULT_LIMIT }),
+      walkFsTree(invokeReaddir(invoke), { cwd: resolvePath(cwd ?? VIRTUAL_CWD), pattern, limit: GLOB_RESULT_LIMIT }),
   };
 }

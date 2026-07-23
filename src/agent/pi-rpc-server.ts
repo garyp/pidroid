@@ -24,7 +24,7 @@ import type { CustomMessageLite } from "./widgets/widget";
 import { drainWriteBuffer, readFileSync, unlinkSync, primeSyncHandle } from "../stubs/node-fs";
 import { pathParts } from "../stubs/opfs-paths";
 import { stripFrontmatter } from "./frontmatter";
-import { walkFsTree } from "./execution-env-adapter";
+import { walkFsTree, invokeReaddir } from "./execution-env-adapter";
 import { compactHistory, type CompactionRegistration } from "./session-compactor";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type {
@@ -1205,7 +1205,7 @@ export function createPiRpcServer(
         const limit = command.maxResults ?? 20;
         if (safeQuery.length === 0) return ackResult({ files: [] });
         try {
-          const matches = await walkFsTree(invoke, {
+          const matches = await walkFsTree(invokeReaddir(invoke), {
             cwd,
             pattern: `*${safeQuery}*`,
             limit,

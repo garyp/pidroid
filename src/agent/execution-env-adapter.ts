@@ -48,23 +48,41 @@ export interface WalkFsTreeOptions {
   ignore?: readonly string[];
 }
 
+/** Directory-listing function the walker calls per directory. */
+export type WalkReaddir = (path: string) => Promise<ReadonlyArray<{ name: string; is_dir: boolean }>>;
+
 /**
- * Shared recursive fs_bridge walk-and-match, used by findOps.glob below and
- * by js-engine/host-api.ts's fs.glob. Takes `invokeFn` rather than closing
- * over the module-level `invoke` so both callers (one Tauri-direct, one
- * dependency-injected for testability) can supply their own.
+ * Raw fs_bridge readdir. For callers that intentionally walk the Rust-served
+ * namespace directly (the composer's `@file` autocomplete, and the QuickJS
+ * javascript tool, which is layer-3 and stays OPFS-excluded at the Rust
+ * boundary) rather than through the layer-2 dispatcher.
  */
-export async function walkFsTree(invokeFn: typeof invoke, opts: WalkFsTreeOptions): Promise<string[]> {
+export function invokeReaddir(invokeFn: typeof invoke): WalkReaddir {
+  return (path) => invokeFn<Array<{ name: string; is_dir: boolean }>>("fs_readdir", { path });
+}
+
+/** A subtree the caller may not read is pruned mid-walk rather than aborting. */
+function isWalkPrunableError(err: unknown): boolean {
+  return isFsNotFoundError(err) || String(err).toLowerCase().includes("denied by layer-2 policy");
+}
+
+/**
+ * Shared recursive walk-and-match. Takes a `readdir` function so each caller
+ * supplies the access path that matches its layer: `findOps.glob` passes the
+ * layer-2 dispatcher's readdir (per-mount policy, same as ls/read/grep), while
+ * the js tool and the `@file` autocomplete pass a raw fs_bridge readdir.
+ */
+export async function walkFsTree(readdir: WalkReaddir, opts: WalkFsTreeOptions): Promise<string[]> {
   const { cwd, pattern, limit, ignore = [] } = opts;
   const results: string[] = [];
 
   const walk = async (dirPath: string): Promise<void> => {
     if (results.length >= limit) return;
-    let entries: Array<{ name: string; is_dir: boolean }>;
+    let entries: ReadonlyArray<{ name: string; is_dir: boolean }>;
     try {
-      entries = await invokeFn("fs_readdir", { path: tauriPath(dirPath) });
+      entries = await readdir(tauriPath(dirPath));
     } catch (err) {
-      if (isFsNotFoundError(err)) return;
+      if (isWalkPrunableError(err)) return;
       throw err;
     }
     for (const entry of entries) {
@@ -143,9 +161,10 @@ export class ExecutionEnvAdapter {
 
   readonly findOps: FindOperations = {
     exists: (absolutePath) => this.dispatcher.exists(tauriPath(absolutePath)),
-    // glob stays on invoke: read-only fs_readdir over the sandbox mount,
-    // unaffected by the OPFS mount split. See Phase-1 plan Task 10.
+    // glob walks via the layer-2 dispatcher, exactly like readOps/lsOps/grepOps,
+    // so it honors per-mount policy and can traverse any mount the agent may
+    // read (not just the sandbox). Denied subtrees are pruned mid-walk.
     glob: (pattern, cwd, options) =>
-      walkFsTree(invoke, { cwd, pattern, limit: options.limit, ignore: options.ignore }),
+      walkFsTree((p) => this.dispatcher.readdir(p), { cwd, pattern, limit: options.limit, ignore: options.ignore }),
   };
 }
