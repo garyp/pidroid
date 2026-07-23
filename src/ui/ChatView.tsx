@@ -518,10 +518,17 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
         .map(([key, text]) => ({ key, text }))
     : [];
 
+  // The Sessions list (SessionTree.tsx) shows a synthetic label for any
+  // session with no explicit stored name: the first user message, truncated
+  // to 40 chars. The header mirrors that fallback here so a session that
+  // already reads as titled in the Sessions list doesn't look "(untitled)"
+  // just because it was never explicitly renamed via /name.
+  const firstMessageTitle = messages.find((m) => m.kind === "user")?.text.slice(0, 40);
+
   return (
     <div className="chat" data-agent-settled={isSettled}>
       <Header
-        title={extensionTitle ?? sessionName}
+        title={extensionTitle ?? sessionName ?? firstMessageTitle}
         model={model}
         thinkingLevel={thinkingLevel}
       />

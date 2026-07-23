@@ -200,6 +200,51 @@ test.describe("session lifecycle journey", () => {
     });
   });
 
+  test("switching to a never-renamed session shows its auto-derived title, not (untitled)", async ({ page }) => {
+    // Regression test: the Sessions list (SessionTree.tsx) shows a synthetic
+    // label for sessions with no explicit stored name — the first user
+    // message, truncated to 40 chars. The Chat header never mirrored that
+    // fallback, so a session that clearly has a "name" in the Sessions list
+    // (because it has message content) still read as "(untitled)" once
+    // opened, purely because nobody ever ran the explicit rename action.
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    const textarea = page.getByPlaceholder(/Type a message/);
+    const firstMessage = "content for auto-derived title test, never renamed";
+    await textarea.fill(firstMessage);
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: content for auto-derived title test/)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // Create a second session (also unnamed) so switching back is a real
+    // session_switched, not a no-op.
+    await page.getByRole("button", { name: "Sessions", exact: true }).click();
+    await page.getByRole("button", { name: /New session/ }).click();
+    await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
+    await expect(textarea).toBeEnabled({ timeout: 5_000 });
+    await textarea.fill("second session content");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: second session content/)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // Switch back to the first (never-renamed) session.
+    await page.getByRole("button", { name: "Sessions", exact: true }).click();
+    await expect(page.locator(".session-row")).toHaveCount(2, { timeout: 5_000 });
+    await page.locator(".session-row[data-active='false']").first()
+      .locator(".session-row-label").click();
+
+    // The header must show the auto-derived title (first ~40 chars of the
+    // first message) — not "(untitled)".
+    await expect(page.locator(".chat-header")).toContainText(
+      firstMessage.slice(0, 40),
+      { timeout: 5_000 },
+    );
+    await expect(page.locator(".chat-header")).not.toContainText("(untitled)");
+  });
+
   test("forking (cloning) the active session creates a new independent session", async ({
     page,
   }) => {
