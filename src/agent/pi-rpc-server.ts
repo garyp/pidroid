@@ -39,6 +39,7 @@ import type {
   PiRpcEvent,
   PiRpcResponse,
   RefreshModelsResult,
+  ReloadExtensionsResult,
   RequestPlatformApprovalParams,
   WireSessionStats,
   SkillContentResult,
@@ -933,6 +934,37 @@ export function createPiRpcServer(
           command.cwdOverride ? { cwdOverride: command.cwdOverride } : undefined,
         );
         return ack();
+      }
+
+      case "reload_extensions": {
+        // Mid-turn guard (spec §17.7). Upstream's TUI guards on isStreaming ||
+        // isCompacting; isIdle is the documented superset (also retry + queued
+        // continuations). Never reload while a run is in flight.
+        if (!currentSession.isIdle) {
+          return ackResult({ status: "busy" } satisfies ReloadExtensionsResult);
+        }
+        // Flush any bundle written this session so the re-read sees it.
+        await drainWriteBuffer();
+        // Upstream in-place reload: emits session_shutdown(reason:"reload"),
+        // re-reads resources via resourceLoader.reload() (now non-empty, Task
+        // 2), swaps the extension runner, re-emits session_start(reason:
+        // "reload"). Same session object; history preserved. beforeSessionStart
+        // re-syncs PiDroid's renderer map so session_start handlers that append
+        // surfaces render with the fresh renderers.
+        await currentSession.reload({ beforeSessionStart: () => syncRenderers() });
+        // Re-materialize surfaces from history with the (possibly changed)
+        // renderers, matching the post-rebind path used by switch/new/fork.
+        materializeFromHistory(currentSession);
+        // Loud, per-extension refusal surfacing (spec §17.6): the reload path
+        // does not re-emit loader errors on its own.
+        const reloadErrors = (options.resourceLoader?.getExtensions().errors ?? []).map((e) => ({
+          source: e.path,
+          message: e.error,
+        }));
+        for (const e of reloadErrors) {
+          sendEvent(port, { type: "extension_error", source: e.source, message: e.message });
+        }
+        return ackResult({ status: "reloaded", errors: reloadErrors } satisfies ReloadExtensionsResult);
       }
 
       case "fork": {
