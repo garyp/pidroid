@@ -13,19 +13,23 @@ export interface Layer2Decision {
 }
 
 /**
- * Layer-2 (agent file-tool) decision for a mount. JS mounts carry an explicit
- * per-mount policy (Rust never sees their traffic, so the worker enforces it).
- * Rust mounts keep enforcing approval in fs_bridge.rs, so we never fire a
- * second worker-side sheet for them.
+ * Layer-2 (agent file-tool) decision for a mount. The read/write decision is
+ * derived purely from the mount's per-mount policy (`layer2_read`/
+ * `layer2_write`) — never from the driver kind or capabilities. This is the
+ * per-mount-policy model (design § 6 "Per-mount policies, not per-kind"); the
+ * Rust boundary (`fs_bridge.rs`) enforces the same policy independently for the
+ * mounts it serves.
+ *
+ * `requiresApproval` is intentionally gated on the mount being worker-served
+ * (a js driver): that is an enforcement-*location* detail, not an access
+ * decision. Rust-served mounts run their write-approval check inside
+ * `fs_bridge.rs`, so firing a second sheet in the worker would double-prompt.
  */
 export function layer2FromEntry(entry: MountSnapshotEntry): Layer2Decision {
-  if (entry.driver_kind !== "js") {
-    return { read: true, write: entry.capabilities.writable, requiresApproval: false };
-  }
   return {
     read: entry.policy.layer2_read,
     write: entry.policy.layer2_write,
-    requiresApproval: entry.policy.requires_write_approval,
+    requiresApproval: entry.driver_kind === "js" && entry.policy.requires_write_approval,
   };
 }
 

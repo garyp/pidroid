@@ -52,7 +52,8 @@ test("write to /assets/pi-coding-agent/* is rejected with read-only error", asyn
     }
   });
 
-  // The Rust BundledResourcesDriver returns FsError::ReadOnly which displays
-  // as "mount is read-only". The mock mirrors this exact string.
-  expect(err).toMatch(/read-only|ReadOnly/);
+  // The bundled-docs mount is layer2_write:false, so the Rust boundary rejects
+  // the write by per-mount policy (ensure_layer2_write in fs_bridge.rs) before
+  // the read-only driver is reached. The mock mirrors that message.
+  expect(err).toMatch(/not writable|read-only|ReadOnly/);
 });

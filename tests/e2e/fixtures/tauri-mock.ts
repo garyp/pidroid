@@ -390,7 +390,12 @@ export const tauriMockInitScript = `
         // args IS the raw envelope Uint8Array
         const { meta, payload } = decodeEnvelopeInline(args);
         const wPath = String(meta.path ?? "");
-        if (wPath.startsWith("/assets/pi-coding-agent/")) throw new Error("mount is read-only");
+        // Mirrors the Rust boundary: the bundled-docs mount is layer2_write:false,
+        // so fs_write_bytes is rejected by per-mount policy (ensure_layer2_write)
+        // before it ever reaches the read-only driver. See fs_bridge.rs.
+        if (wPath.startsWith("/assets/pi-coding-agent/")) {
+          throw new Error("path under mount '/assets/pi-coding-agent' is not writable (layer2_write denied by policy)");
+        }
         fsFiles.set(wPath, payload);
         return null;
       }

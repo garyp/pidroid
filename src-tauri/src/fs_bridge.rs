@@ -36,6 +36,31 @@ fn synthetic_dir_entry(name: String) -> DirEntry {
     DirEntry { name, is_file: false, is_dir: true, size: 0 }
 }
 
+// ── Per-mount policy enforcement at the Rust boundary ───────────────────────
+//
+// Access control is keyed on the matched mount's per-mount policy
+// (`layer2_read`/`layer2_write`), never on driver kind (design § 6). The worker
+// enforces the same policy for js-served mounts; here we enforce it for every
+// mount the registry matches so the Rust boundary is an independent gate for
+// the paths it serves (defense in depth) — every fs_bridge caller (agent tools,
+// the find/glob walker, the QuickJS javascript tool) is validated the same way.
+
+fn ensure_layer2_read(entry: &crate::mount::MountEntry) -> Result<(), String> {
+    if entry.policy.layer2_read {
+        Ok(())
+    } else {
+        Err(format!("path under mount '{}' is not readable (layer2_read denied by policy)", entry.prefix))
+    }
+}
+
+fn ensure_layer2_write(entry: &crate::mount::MountEntry) -> Result<(), String> {
+    if entry.policy.layer2_write {
+        Ok(())
+    } else {
+        Err(format!("path under mount '{}' is not writable (layer2_write denied by policy)", entry.prefix))
+    }
+}
+
 /// Union `synthetic` child-directory names into `entries`; a mount-derived
 /// directory wins over a same-named underlying entry.
 fn merge_synthetic_dirs(mut entries: Vec<DirEntry>, synthetic: Vec<String>) -> Vec<DirEntry> {
@@ -156,6 +181,7 @@ pub fn fs_read_bytes(
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => d
             .read_file(&rel, &crate::mount::FsCallContext::default())
@@ -182,6 +208,7 @@ pub fn fs_write_bytes(
     let (meta, content) = parse_write_bytes_envelope(&raw)?;
     enforce_approval(&store, &meta.path)?;
     let (entry, rel) = registry.match_path(&meta.path).map_err(|e| e.to_string())?;
+    ensure_layer2_write(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => d
             .write_file(&rel, content, &crate::mount::FsCallContext::default())
@@ -200,6 +227,7 @@ pub fn fs_mkdir(
 ) -> Result<(), String> {
     enforce_approval(&store, &path)?;
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_write(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
             d.mkdir(&rel, &crate::mount::FsCallContext::default())
@@ -217,6 +245,7 @@ pub fn fs_readdir(
     path: String,
 ) -> Result<Vec<DirEntry>, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
             let synthetic = registry.synthetic_child_dirs(&path);
@@ -250,6 +279,7 @@ pub fn fs_stat(
     path: String,
 ) -> Result<FileStats, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
             match d.stat(&rel, &crate::mount::FsCallContext::default()) {
@@ -295,6 +325,7 @@ pub fn fs_exists(
     path: String,
 ) -> Result<bool, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
             // A path with a readable child mount underneath exists as a directory.
@@ -376,6 +407,28 @@ mod tests {
     use super::*;
     use std::fs;
     use crate::approval_policy::{ApprovalLifetime, ApprovalScope, ApprovalStore};
+
+    #[test]
+    fn ensure_layer2_helpers_honor_per_mount_policy() {
+        use crate::mount::{Capabilities, MountPolicy, MountRegistry};
+        let mut r = MountRegistry::new();
+        r.register_js_with_policy("/denied", "opfs", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
+        r.register_js_with_policy("/ro", "opfs", Capabilities::READ_WRITE, MountPolicy::READ_ONLY).unwrap();
+        r.register_js_with_policy("/rw", "opfs", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_NO_APPROVAL).unwrap();
+        let frozen = r.freeze();
+        let (denied, _) = frozen.match_path("/denied/x").unwrap();
+        let (ro, _) = frozen.match_path("/ro/x").unwrap();
+        let (rw, _) = frozen.match_path("/rw/x").unwrap();
+        // DENY: neither read nor write.
+        assert!(ensure_layer2_read(denied).is_err());
+        assert!(ensure_layer2_write(denied).is_err());
+        // READ_ONLY: read ok, write denied.
+        assert!(ensure_layer2_read(ro).is_ok());
+        assert!(ensure_layer2_write(ro).is_err());
+        // READ_WRITE: both ok.
+        assert!(ensure_layer2_read(rw).is_ok());
+        assert!(ensure_layer2_write(rw).is_ok());
+    }
 
     #[test]
     fn merge_synthetic_dirs_appends_and_marks_directories() {
