@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, ReloadExtensionsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -431,6 +431,15 @@ export class PiRpcClient {
   /** Sign out of an OAuth-capable provider — `ModelRuntime.logout(provider)`. */
   logoutProvider(provider: string): Promise<void> {
     return this.send({ type: "logout_provider", provider } as Omit<PiRpcCommand, "id">);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Extension authoring
+  // ---------------------------------------------------------------------------
+
+  /** Reload all loaded extensions. */
+  reloadExtensions(): Promise<ReloadExtensionsResult> {
+    return this.sendWithResult<ReloadExtensionsResult>({ type: "reload_extensions" } as Omit<PiRpcCommand, "id">);
   }
 
   /**
