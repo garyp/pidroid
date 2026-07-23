@@ -1,8 +1,9 @@
 // src/agent/mount/layer-policy.ts
 //
-// Per-layer dispatch policy. Each layer (1, 2, 3) carries an allowlist of
-// driver kinds it's willing to dispatch to. Drivers don't know about layers;
-// the policy lives entirely on the layer side.
+// The layer-2 (agent file-tool) access decision for a mount, derived from the
+// mount's per-mount policy. Access control is keyed on policy fields, never on
+// driver kind (design § 6). The old per-kind allowlist (LayerDispatchPolicy /
+// layer2V1 / layer3V1) was removed once every layer moved to per-mount policy.
 
 import type { MountSnapshotEntry } from "./types";
 
@@ -31,30 +32,4 @@ export function layer2FromEntry(entry: MountSnapshotEntry): Layer2Decision {
     write: entry.policy.layer2_write,
     requiresApproval: entry.driver_kind === "js" && entry.policy.requires_write_approval,
   };
-}
-
-export class LayerDispatchPolicy {
-  public readonly allowedKinds: ReadonlySet<string>;
-
-  constructor(
-    public readonly layerName: string,
-    kinds: readonly string[],
-  ) {
-    this.allowedKinds = new Set(kinds);
-  }
-
-  static fromList(layerName: string, kinds: readonly string[]): LayerDispatchPolicy {
-    return new LayerDispatchPolicy(layerName, kinds);
-  }
-
-  /** v1 layer-2 (agent read-tool) policy. Excludes js:opfs (see spec § 7.4). */
-  static layer2V1(): LayerDispatchPolicy {
-    return LayerDispatchPolicy.fromList("agent read-tool", [
-      "sandbox", "bundled_resources", "js:memfs",
-    ]);
-  }
-
-  allows(driverKind: string): boolean {
-    return this.allowedKinds.has(driverKind);
-  }
 }
