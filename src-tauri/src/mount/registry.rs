@@ -69,9 +69,11 @@ impl MountRegistry {
         // Sort by prefix length descending so longest-prefix-match is a linear scan.
         self.entries.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
         let child_mounts = compute_child_mounts(&self.entries);
+        let readable_child_dirs = compute_readable_child_dirs(&self.entries);
         Arc::new(FrozenMountRegistry {
             entries: self.entries,
             child_mounts,
+            readable_child_dirs,
         })
     }
 }
@@ -88,12 +90,29 @@ pub struct FrozenMountRegistry {
     entries: Vec<MountEntry>,
     /// parent_path → list of (immediate_child_segment, child_driver_kind_string)
     child_mounts: HashMap<String, Vec<(String, String)>>,
+    /// parent_path → immediate-child directory segments that lead to a
+    /// layer-2-readable mount without crossing a denied mount. This is the
+    /// synthetic-parent overlay the fs_bridge read commands union in so the
+    /// agent's tools (and the js tool) can discover mounts like
+    /// `/assets/pi-coding-agent` by listing. See fs_bridge.rs.
+    readable_child_dirs: HashMap<String, Vec<String>>,
 }
 
 impl FrozenMountRegistry {
     pub fn entries(&self) -> &[MountEntry] { &self.entries }
 
     pub fn child_mounts(&self) -> &HashMap<String, Vec<(String, String)>> { &self.child_mounts }
+
+    /// Synthetic child-directory names to overlay when listing `path`: child
+    /// mounts the agent may read (`layer2_read`) and can reach by walking
+    /// (no denied mount in between). Empty when `path` is not such a parent or
+    /// is not a normalizable path.
+    pub fn synthetic_child_dirs(&self, path: &str) -> Vec<String> {
+        match normalize_path(path) {
+            Ok(p) => self.readable_child_dirs.get(&p).cloned().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
 
     /// Longest-prefix-match. Returns (matched entry, relative path within mount).
     pub fn match_path(&self, path: &str) -> Result<(&MountEntry, RelPath), FsError> {
@@ -192,6 +211,55 @@ fn compute_child_mounts(entries: &[MountEntry]) -> HashMap<String, Vec<(String, 
     out
 }
 
+/// Build the synthetic-parent overlay index used by the fs_bridge read
+/// commands. For each layer-2-readable mount, register its ancestor directory
+/// segments so a caller listing an ancestor sees the path toward the mount —
+/// but only when the descent from that ancestor into the mount does not cross a
+/// **denied** (`!layer2_read`) mount. That gate keeps a readable mount buried
+/// under a denied base (e.g. `resources` under a DENY `/home/user/.pi`) from
+/// being advertised at a level from which it can't actually be walked, and
+/// keeps deny-list mounts (sessions, ledger) invisible. Filtering is by
+/// **per-mount policy**, not driver kind (design § 6 "Per-mount policies, not
+/// per-kind").
+fn compute_readable_child_dirs(entries: &[MountEntry]) -> HashMap<String, Vec<String>> {
+    let readable_by_prefix: HashMap<&str, bool> = entries
+        .iter()
+        .map(|e| (e.prefix.as_str(), e.policy.layer2_read))
+        .collect();
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for m in entries {
+        if !m.policy.layer2_read {
+            continue;
+        }
+        let parts: Vec<&str> = m.prefix.split('/').filter(|p| !p.is_empty()).collect();
+        // Root mount ("/") has no ancestors to surface.
+        for depth in 0..parts.len() {
+            // Descent from the depth-th ancestor into `m` passes through the
+            // prefixes at (depth+1)..=len-1 (len is `m` itself, readable by the
+            // outer guard). If any of those is a registered denied mount, this
+            // ancestor cannot list its way to `m`, so do not advertise here.
+            let blocked = ((depth + 1)..parts.len()).any(|q_depth| {
+                let q = format!("/{}", parts[..q_depth].join("/"));
+                matches!(readable_by_prefix.get(q.as_str()), Some(false))
+            });
+            if blocked {
+                continue;
+            }
+            let parent = if depth == 0 {
+                "/".to_string()
+            } else {
+                format!("/{}", parts[..depth].join("/"))
+            };
+            let child_seg = parts[depth].to_string();
+            let bucket = out.entry(parent).or_default();
+            if !bucket.contains(&child_seg) {
+                bucket.push(child_seg);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,35 +319,48 @@ mod tests {
         assert_eq!(cm.get("/home/user").unwrap()[0].0, ".pi");
     }
 
-    #[test]
-    fn child_mounts_carry_driver_kind_for_layer_filtering() {
-        // The layer-2 synthetic-parent overlay (src/agent/mount/layer-dispatcher.ts)
-        // filters child mounts by their driver-kind string: bundled_resources is
-        // shown to the agent, js:opfs is hidden. Pin the exact strings the JS
-        // filter keys on, using the real drivers registered in lib.rs.
+    /// Mirrors the production mount table (lib.rs): a read-only bundled-docs
+    /// mount, plus the sensitivity-split OPFS mounts under a DENY /home/user/.pi
+    /// base (some readable, some denied). Exercises the readable-child-dirs
+    /// overlay that fs_bridge unions into readdir/stat/exists.
+    fn production_like_registry() -> Arc<FrozenMountRegistry> {
         let mut r = MountRegistry::new();
-        r.register(
-            "/assets/pi-coding-agent",
-            Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
-        )
-        .unwrap();
-        r.register_js_with_policy(
-            "/home/user/.pi",
-            "opfs",
-            Capabilities::READ_WRITE,
-            crate::mount::MountPolicy::DENY,
-        )
-        .unwrap();
-        let frozen = r.freeze();
-        let root = frozen.child_mounts().get("/").unwrap();
-        assert!(
-            root.iter().any(|(seg, kind)| seg == "assets" && kind == "bundled_resources"),
-            "docs mount must surface as ('assets', 'bundled_resources'); got {root:?}",
-        );
-        assert!(
-            root.iter().any(|(seg, kind)| seg == "home" && kind == "js:opfs"),
-            "opfs mount must surface as ('home', 'js:opfs') so layer-2 hides it; got {root:?}",
-        );
+        r.register_js_with_policy("/", "sandbox", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_NO_APPROVAL).unwrap();
+        r.register_js_with_policy("/assets/pi-coding-agent", "bundled_resources", Capabilities::READ_ONLY, MountPolicy::READ_ONLY).unwrap();
+        r.register_js_with_policy("/home/user/.pi", "opfs", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
+        r.register_js_with_policy("/home/user/.pi/resources", "opfs-resources", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL).unwrap();
+        r.register_js_with_policy("/home/user/.pi/settings", "opfs-settings", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL).unwrap();
+        r.register_js_with_policy("/home/user/.pi/agent/sessions", "opfs-sessions", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
+        r.freeze()
+    }
+
+    #[test]
+    fn readable_child_dirs_surfaces_bundled_docs_at_root() {
+        let frozen = production_like_registry();
+        assert_eq!(frozen.synthetic_child_dirs("/"), vec!["assets".to_string()]);
+        assert_eq!(frozen.synthetic_child_dirs("/assets"), vec!["pi-coding-agent".to_string()]);
+    }
+
+    #[test]
+    fn readable_child_dirs_does_not_surface_readable_mounts_behind_a_denied_base() {
+        // `resources`/`settings` are layer2-readable, but they live under the DENY
+        // /home/user/.pi base which blocks listing — so they must not be advertised
+        // at "/" or "/home"/"/home/user" (which would be a dead-end walk), and the
+        // DENY base itself must never appear.
+        let frozen = production_like_registry();
+        assert!(frozen.synthetic_child_dirs("/").iter().all(|s| s != "home"));
+        assert!(frozen.synthetic_child_dirs("/home").is_empty());
+        assert!(frozen.synthetic_child_dirs("/home/user").is_empty());
+    }
+
+    #[test]
+    fn readable_child_dirs_omits_denied_sibling_mounts() {
+        // Directly under the (unreachable) .pi base, only readable sub-mounts are
+        // listed; conversation history (DENY) is not — filtered by layer2_read.
+        let frozen = production_like_registry();
+        let mut under_pi = frozen.synthetic_child_dirs("/home/user/.pi");
+        under_pi.sort();
+        assert_eq!(under_pi, vec!["resources".to_string(), "settings".to_string()]);
     }
 
     #[test]

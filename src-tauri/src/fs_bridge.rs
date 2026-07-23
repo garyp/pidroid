@@ -20,6 +20,34 @@ pub struct FileStats {
     pub modified_ms: Option<u64>,
 }
 
+// ── Synthetic parent-directory overlay ──────────────────────────────────────
+//
+// A path can be a strict parent of one or more mounts without being a mount (or
+// a real directory) itself — e.g. `/assets` sits above the `/assets/pi-coding-agent`
+// bundled-docs mount but has no backing directory in the sandbox. Without an
+// overlay, `readdir("/")` returns only the sandbox workspace and the docs mount
+// is undiscoverable. These helpers let the read commands union in the
+// registry's `synthetic_child_dirs` (already filtered by per-mount `layer2_read`
+// policy), so EVERY consumer of the fs_bridge read commands — the agent's file
+// tools, the find/glob walker, and the QuickJS `javascript` tool — discovers
+// mounts uniformly, with no per-tool logic. See spec § 3.5.
+
+fn synthetic_dir_entry(name: String) -> DirEntry {
+    DirEntry { name, is_file: false, is_dir: true, size: 0 }
+}
+
+/// Union `synthetic` child-directory names into `entries`; a mount-derived
+/// directory wins over a same-named underlying entry.
+fn merge_synthetic_dirs(mut entries: Vec<DirEntry>, synthetic: Vec<String>) -> Vec<DirEntry> {
+    if synthetic.is_empty() {
+        return entries;
+    }
+    let names: std::collections::HashSet<&str> = synthetic.iter().map(String::as_str).collect();
+    entries.retain(|e| !names.contains(e.name.as_str()));
+    entries.extend(synthetic.into_iter().map(synthetic_dir_entry));
+    entries
+}
+
 // Must stay in sync with SandboxDriver::new() in mount/drivers/sandbox.rs.
 fn sandbox_root(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("app data dir missing").join("workspace")
@@ -191,14 +219,24 @@ pub fn fs_readdir(
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
-            let entries = d.readdir(&rel, &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())?;
-            Ok(entries.into_iter().map(|e| DirEntry {
-                name: e.name,
-                is_file: e.is_file,
-                is_dir: e.is_dir,
-                size: e.size,
-            }).collect())
+            let synthetic = registry.synthetic_child_dirs(&path);
+            match d.readdir(&rel, &crate::mount::FsCallContext::default()) {
+                Ok(entries) => {
+                    let mapped = entries.into_iter().map(|e| DirEntry {
+                        name: e.name,
+                        is_file: e.is_file,
+                        is_dir: e.is_dir,
+                        size: e.size,
+                    }).collect();
+                    Ok(merge_synthetic_dirs(mapped, synthetic))
+                }
+                // A synthetic parent has no backing directory, so the underlying
+                // readdir is NotFound; return just the synthetic children.
+                Err(crate::mount::FsError::NotFound) if !synthetic.is_empty() => {
+                    Ok(synthetic.into_iter().map(synthetic_dir_entry).collect())
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         crate::mount::DriverHandle::Js { .. } => {
             Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
@@ -214,14 +252,20 @@ pub fn fs_stat(
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
-            let s = d.stat(&rel, &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())?;
-            Ok(FileStats {
-                is_file: s.is_file,
-                is_dir: s.is_dir,
-                size: s.size,
-                modified_ms: s.modified_ms,
-            })
+            match d.stat(&rel, &crate::mount::FsCallContext::default()) {
+                Ok(s) => Ok(FileStats {
+                    is_file: s.is_file,
+                    is_dir: s.is_dir,
+                    size: s.size,
+                    modified_ms: s.modified_ms,
+                }),
+                // A synthetic parent directory presents as a directory even
+                // though nothing backs it in the underlying mount.
+                Err(crate::mount::FsError::NotFound) if !registry.synthetic_child_dirs(&path).is_empty() => {
+                    Ok(FileStats { is_file: false, is_dir: true, size: 0, modified_ms: None })
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         crate::mount::DriverHandle::Js { .. } => {
             Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
@@ -253,6 +297,10 @@ pub fn fs_exists(
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
+            // A path with a readable child mount underneath exists as a directory.
+            if !registry.synthetic_child_dirs(&path).is_empty() {
+                return Ok(true);
+            }
             d.exists(&rel, &crate::mount::FsCallContext::default())
                 .map_err(|e| e.to_string())
         }
@@ -328,6 +376,34 @@ mod tests {
     use super::*;
     use std::fs;
     use crate::approval_policy::{ApprovalLifetime, ApprovalScope, ApprovalStore};
+
+    #[test]
+    fn merge_synthetic_dirs_appends_and_marks_directories() {
+        let underlying = vec![DirEntry { name: "notes.txt".into(), is_file: true, is_dir: false, size: 3 }];
+        let merged = merge_synthetic_dirs(underlying, vec!["assets".into()]);
+        let assets = merged.iter().find(|e| e.name == "assets").expect("synthetic entry present");
+        assert!(assets.is_dir && !assets.is_file);
+        assert!(merged.iter().any(|e| e.name == "notes.txt"));
+    }
+
+    #[test]
+    fn merge_synthetic_dirs_dedupes_with_mount_winning() {
+        // A real workspace file named the same as a child mount is shadowed by
+        // the mount-derived directory.
+        let underlying = vec![DirEntry { name: "assets".into(), is_file: true, is_dir: false, size: 9 }];
+        let merged = merge_synthetic_dirs(underlying, vec!["assets".into()]);
+        let assets: Vec<_> = merged.iter().filter(|e| e.name == "assets").collect();
+        assert_eq!(assets.len(), 1);
+        assert!(assets[0].is_dir);
+    }
+
+    #[test]
+    fn merge_synthetic_dirs_is_identity_without_synthetic() {
+        let underlying = vec![DirEntry { name: "a".into(), is_file: true, is_dir: false, size: 1 }];
+        let merged = merge_synthetic_dirs(underlying, vec![]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "a");
+    }
 
     #[test]
     fn classify_path_returns_action_for_sensitive_paths() {
