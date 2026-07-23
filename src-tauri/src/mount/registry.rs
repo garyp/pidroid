@@ -252,6 +252,37 @@ mod tests {
     }
 
     #[test]
+    fn child_mounts_carry_driver_kind_for_layer_filtering() {
+        // The layer-2 synthetic-parent overlay (src/agent/mount/layer-dispatcher.ts)
+        // filters child mounts by their driver-kind string: bundled_resources is
+        // shown to the agent, js:opfs is hidden. Pin the exact strings the JS
+        // filter keys on, using the real drivers registered in lib.rs.
+        let mut r = MountRegistry::new();
+        r.register(
+            "/assets/pi-coding-agent",
+            Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
+        )
+        .unwrap();
+        r.register_js_with_policy(
+            "/home/user/.pi",
+            "opfs",
+            Capabilities::READ_WRITE,
+            crate::mount::MountPolicy::DENY,
+        )
+        .unwrap();
+        let frozen = r.freeze();
+        let root = frozen.child_mounts().get("/").unwrap();
+        assert!(
+            root.iter().any(|(seg, kind)| seg == "assets" && kind == "bundled_resources"),
+            "docs mount must surface as ('assets', 'bundled_resources'); got {root:?}",
+        );
+        assert!(
+            root.iter().any(|(seg, kind)| seg == "home" && kind == "js:opfs"),
+            "opfs mount must surface as ('home', 'js:opfs') so layer-2 hides it; got {root:?}",
+        );
+    }
+
+    #[test]
     fn match_path_rejects_dot_dot() {
         let mut r = MountRegistry::new();
         r.register_js("/", "root", make_caps()).unwrap();

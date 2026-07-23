@@ -112,3 +112,102 @@ describe("LayerDispatcher (layer 2)", () => {
     ).rejects.toThrow(/not writable.*denied by layer-2 policy/);
   });
 });
+
+// Mirrors the production mount table: the bundled-resources docs mount lives at
+// /assets/pi-coding-agent, the OPFS home tree at /home/user/.pi. `child_mounts`
+// is what Rust's compute_child_mounts ships in the snapshot (parent → [(segment,
+// driver_kind_string)]).
+const SNAPSHOT_WITH_CHILDREN: MountSnapshot = {
+  version: 1,
+  entries: [
+    {
+      prefix: "/assets/pi-coding-agent",
+      driver_kind: "bundled_resources",
+      capabilities: { readable: true, writable: false },
+      policy: { layer2_read: true, layer2_write: false, requires_write_approval: false },
+    },
+    {
+      prefix: "/home/user/.pi",
+      driver_kind: "js",
+      js_driver_id: "opfs",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: false, layer2_write: false, requires_write_approval: false },
+    },
+    {
+      prefix: "/",
+      driver_kind: "sandbox",
+      capabilities: { readable: true, writable: true },
+      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+    },
+  ],
+  child_mounts: {
+    "/": [["assets", "bundled_resources"], ["home", "js:opfs"]],
+    "/assets": [["pi-coding-agent", "bundled_resources"]],
+    "/home": [["user", "js:opfs"]],
+    "/home/user": [[".pi", "js:opfs"]],
+  },
+};
+
+describe("LayerDispatcher synthetic parent directories (layer 2)", () => {
+  it("overlays the bundled-resources mount as a synthetic 'assets' entry when listing '/'", async () => {
+    const reg = new JsDriverRegistry();
+    // Sandbox workspace is empty on a fresh install.
+    const invokeMock = vi.fn().mockResolvedValue([]);
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    const entries = await d.readdir("/");
+    const assets = entries.find((e) => e.name === "assets");
+    expect(assets).toBeDefined();
+    expect(assets!.is_dir).toBe(true);
+  });
+
+  it("hides js:opfs child mounts from the agent when listing '/' (confidentiality)", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi.fn().mockResolvedValue([]);
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    const names = (await d.readdir("/")).map((e) => e.name);
+    expect(names).not.toContain("home");
+  });
+
+  it("returns the synthetic child of '/assets' even though no such sandbox dir exists (underlying NotFound)", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi.fn().mockRejectedValue(new Error("not found"));
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    const names = (await d.readdir("/assets")).map((e) => e.name);
+    expect(names).toEqual(["pi-coding-agent"]);
+  });
+
+  it("stats a synthetic parent as a directory so the ls tool does not skip it", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi.fn();
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    const st = await d.stat("/assets");
+    expect(st.is_dir).toBe(true);
+    expect(st.is_file).toBe(false);
+  });
+
+  it("reports exists() true for a synthetic parent backed by an allowed child mount", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi.fn();
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    expect(await d.exists("/assets")).toBe(true);
+  });
+
+  it("reports exists() false for a parent whose only child mount is a denied js:opfs kind", async () => {
+    const reg = new JsDriverRegistry();
+    // fs_exists over the sandbox returns false (no physical /home dir).
+    const invokeMock = vi.fn().mockResolvedValue(false);
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    expect(await d.exists("/home")).toBe(false);
+  });
+
+  it("dedupes a synthetic child against a same-named underlying entry, mount wins as a directory", async () => {
+    const reg = new JsDriverRegistry();
+    const invokeMock = vi
+      .fn()
+      .mockResolvedValue([{ name: "assets", is_file: true, is_dir: false, size: 5 }]);
+    const d = new LayerDispatcher(SNAPSHOT_WITH_CHILDREN, reg, invokeMock as any, noopApproved());
+    const assets = (await d.readdir("/")).filter((e) => e.name === "assets");
+    expect(assets).toHaveLength(1);
+    expect(assets[0]!.is_dir).toBe(true);
+  });
+});
