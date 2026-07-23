@@ -250,7 +250,19 @@ interface DiagnosticsViewProps {
 export function DiagnosticsView({ client }: DiagnosticsViewProps) {
   const [results, setResults] = useState<ProbeResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>([]);
+  // Seed from a snapshot of already-buffered boot-time errors via a lazy
+  // useState initializer (pure, side-effect-free) rather than
+  // `client.onExtensionError`'s replay-via-callback loop. The initializer is
+  // safe to run twice under React StrictMode's dev-only double-invocation
+  // (the second run's result is simply discarded); a replay loop that calls
+  // setState from inside an effect body is NOT — it would append the same
+  // buffered events twice. See the doc comment on
+  // PiRpcClient.onExtensionError / getBufferedExtensionErrors.
+  const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>(() =>
+    client
+      ? client.getBufferedExtensionErrors().map((e) => ({ ...e, time: Date.now() }))
+      : [],
+  );
   const [expandedErrors, setExpandedErrors] = useState<Set<number>>(new Set());
 
   useEffect(() => {
@@ -265,8 +277,13 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
 
   useEffect(() => {
     if (!client) return;
-    return client.onExtensionError((source, message) => {
-      setExtensionErrors((prev) => [...prev, { source, message, time: Date.now() }]);
+    // Live-only: the initial (already-buffered) errors were already seeded
+    // above via the lazy useState initializer, so this subscription only
+    // needs to append NEW errors that arrive after mount.
+    return client.subscribe((ev) => {
+      if (ev.type === "extension_error") {
+        setExtensionErrors((prev) => [...prev, { source: ev.source, message: ev.message, time: Date.now() }]);
+      }
     });
   }, [client]);
 

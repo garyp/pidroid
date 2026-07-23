@@ -306,6 +306,13 @@ export function App() {
             // sendPrompt — entry point for session-resume tests. Routes through
             // the production `prompt` Pi RPC command (same path ChatView uses).
             window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
+            // reloadExtensions — calls the production reload_extensions Pi RPC
+            // command directly, the same method ChatView's /reload dispatch
+            // calls. See the type declaration in src/types/global.d.ts for why
+            // this is needed (Editor is disabled while isStreaming, so the
+            // busy-path E2E scenario can't race a real in-flight turn via
+            // literal keystrokes).
+            window.__pidroidTest.reloadExtensions = () => rpcClient.reloadExtensions();
             // getMessages — retrieve messages from the current session via Pi RPC.
             window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
             // fireCompactionEnd — simulate a compaction_end wire event (Task 9). A real
@@ -492,6 +499,13 @@ export function App() {
         // sendPrompt — entry point for session-resume tests. Routes through the
         // production `prompt` Pi RPC command (same path ChatView uses).
         window.__pidroidTest.sendPrompt = (message) => rpcClient.sendPrompt(message);
+        // reloadExtensions — calls the production reload_extensions Pi RPC
+        // command directly, the same method ChatView's /reload dispatch
+        // calls. See the type declaration in src/types/global.d.ts for why
+        // this is needed (Editor is disabled while isStreaming, so the
+        // busy-path E2E scenario can't race a real in-flight turn via literal
+        // keystrokes).
+        window.__pidroidTest.reloadExtensions = () => rpcClient.reloadExtensions();
         // getMessages — retrieve messages from the current session via Pi RPC.
         window.__pidroidTest.getMessages = () => rpcClient.getMessages<unknown[]>();
         // fireCompactionEnd — simulate a compaction_end wire event (Task 9). See the
