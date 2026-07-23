@@ -82,6 +82,24 @@ describe("routeSlashCommand — /clear", () => {
 });
 
 // ---------------------------------------------------------------------------
+// routeSlashCommand — /reload
+// ---------------------------------------------------------------------------
+
+describe("routeSlashCommand — /reload", () => {
+  it("routes /reload to reload_extensions", () => {
+    expect(routeSlashCommand("/reload", [])).toEqual({ type: "reload_extensions" });
+  });
+
+  it("routes /reload with trailing whitespace", () => {
+    expect(routeSlashCommand("/reload   ", [])).toEqual({ type: "reload_extensions" });
+  });
+
+  it("does not match /reloadfoo", () => {
+    expect(routeSlashCommand("/reloadfoo", [])).not.toEqual({ type: "reload_extensions" });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // routeSlashCommand — /skill:
 // ---------------------------------------------------------------------------
 

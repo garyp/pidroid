@@ -82,4 +82,20 @@ describe("ApprovalSheet", () => {
     fireEvent.click(button);
     expect(onDecide).toHaveBeenCalledWith("project");
   });
+
+  it("renders the requested capabilities under a 'Requested capabilities' row when provided", () => {
+    renderSheet({ capabilities: ["ui", "network"] });
+    expect(screen.getByText("Requested capabilities")).toBeDefined();
+    expect(screen.getByText("ui, network")).toBeDefined();
+  });
+
+  it("does not render a 'Requested capabilities' row when capabilities is omitted", () => {
+    renderSheet();
+    expect(screen.queryByText("Requested capabilities")).toBeNull();
+  });
+
+  it("does not render a 'Requested capabilities' row when capabilities is empty", () => {
+    renderSheet({ capabilities: [] });
+    expect(screen.queryByText("Requested capabilities")).toBeNull();
+  });
 });

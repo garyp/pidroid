@@ -71,4 +71,18 @@ describe("withApproval end-to-end", () => {
     expect(calls).toBe(2);
     server.dispose();
   });
+
+  it("threads capabilities into the approval request params", async () => {
+    let calls = 0;
+    const requestUI = vi.fn().mockResolvedValue({ token: "t", lifetime: "once" });
+    const fn = vi.fn(async () => {
+      if (calls++ === 0) throw new Error("NeedsApproval:t:write_extensions:resources/extensions/foo.js");
+      return "ok";
+    });
+    const out = await withApproval(fn, requestUI, ["ui", "network"]);
+    expect(out).toBe("ok");
+    expect(requestUI).toHaveBeenCalledWith("request_platform_approval", expect.objectContaining({
+      action: "write_extensions", target: "resources/extensions/foo.js", capabilities: ["ui", "network"],
+    }));
+  });
 });

@@ -230,6 +230,21 @@ declare global {
        */
       sendPrompt: (message: string) => Promise<void>;
       /**
+       * Call the production `reload_extensions` Pi RPC command directly — the
+       * same `client.reloadExtensions()` method ChatView's `/reload` dispatch
+       * calls. The seam is the entry point, not a bypass.
+       *
+       * Used by extension-reload.spec.ts's busy-path scenario: the Editor's
+       * textarea is `disabled` while `isStreaming` is true, so a genuine
+       * in-flight turn cannot be raced against `/reload` through literal
+       * keystrokes — the seam calls the same RPC method a real caller
+       * (another surface, a future automation) could reach concurrently,
+       * exercising the real worker-side `currentSession.isIdle` guard.
+       *
+       * Only available when PIDROID_TEST_SEAM=1 and PiRpcClient is wired up.
+       */
+      reloadExtensions: () => Promise<import("../pi-rpc/types").ReloadExtensionsResult>;
+      /**
        * Return the session ID received on the most recent `session_switched` event.
        * Set by App.tsx whenever a session_switched event arrives, so it is always
        * current after the worker boots.

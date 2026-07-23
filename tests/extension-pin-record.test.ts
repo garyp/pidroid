@@ -160,4 +160,25 @@ module.exports=()=>{}`;
     expect(recordExtensionPin).toHaveBeenCalledTimes(1);
     expect(recordExtensionPin).toHaveBeenCalledWith("nomanifest", expectedHash, []);
   });
+
+  it("calls ensureApproved with the parsed capabilities, and records the pin only after approval resolves", async () => {
+    const { d, ensureApproved, recordExtensionPin, order } = buildDispatcher();
+    const path = "/home/user/.pi/resources/extensions/memdb.js";
+    const manifestSource = `/* @pidroid-manifest {"capabilities":["ui","network"]} */
+module.exports=()=>{}`;
+    const content = new TextEncoder().encode(manifestSource);
+
+    await d.writeFile(path, content);
+
+    expect(ensureApproved).toHaveBeenCalledTimes(1);
+    const [action, target, caps] = (ensureApproved.mock.calls as unknown[][])[0] as [string, string, string[]];
+    expect(action).toBe("write_extensions");
+    expect(target).toBe(path);
+    expect(new Set(caps)).toEqual(new Set(["ui", "network"]));
+
+    expect(recordExtensionPin).toHaveBeenCalledTimes(1);
+    // Ordering invariant: approval must happen before the pin is recorded —
+    // never pin content the user has not approved.
+    expect(order.indexOf("approve")).toBeLessThan(order.indexOf("pin"));
+  });
 });

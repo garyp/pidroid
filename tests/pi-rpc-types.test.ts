@@ -153,3 +153,46 @@ describe("PiRpcClient — extension_error subscription", () => {
     expect(received).toEqual([{ source: "/seam/ext.js", message: "injected" }]);
   });
 });
+
+describe("PiRpcClient — getBufferedExtensionErrors", () => {
+  it("returns an empty array before any extension_error event has arrived", () => {
+    const { port } = makeFakePort();
+    const client = new PiRpcClient(port);
+    expect(client.getBufferedExtensionErrors()).toEqual([]);
+  });
+
+  it("returns every buffered event, and is safe to call repeatedly without side effects", () => {
+    const { port, deliver } = makeFakePort();
+    const client = new PiRpcClient(port);
+    deliver({ type: "extension_error", source: "/ext/a.js", message: "bad a" });
+    deliver({ type: "extension_error", source: "/ext/b.js", message: "bad b" });
+
+    // Calling it twice in a row (simulating React StrictMode double-invoking
+    // a `useState` lazy initializer) must return the same snapshot both
+    // times, with no accumulation and no effect on the underlying buffer —
+    // this is exactly the property DiagnosticsView's initializer relies on
+    // to avoid the double-invoke duplication that `onExtensionError`'s
+    // replay-via-callback loop is NOT safe against (see its doc comment).
+    const first = client.getBufferedExtensionErrors();
+    const second = client.getBufferedExtensionErrors();
+    expect(first).toEqual([
+      { source: "/ext/a.js", message: "bad a" },
+      { source: "/ext/b.js", message: "bad b" },
+    ]);
+    expect(second).toEqual(first);
+  });
+
+  it("does not include events delivered after the snapshot was taken", () => {
+    const { port, deliver } = makeFakePort();
+    const client = new PiRpcClient(port);
+    deliver({ type: "extension_error", source: "/ext/a.js", message: "bad a" });
+    const snapshot = client.getBufferedExtensionErrors();
+    deliver({ type: "extension_error", source: "/ext/b.js", message: "bad b" });
+    // The earlier snapshot is a copy, not a live view.
+    expect(snapshot).toEqual([{ source: "/ext/a.js", message: "bad a" }]);
+    expect(client.getBufferedExtensionErrors()).toEqual([
+      { source: "/ext/a.js", message: "bad a" },
+      { source: "/ext/b.js", message: "bad b" },
+    ]);
+  });
+});

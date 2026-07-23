@@ -209,6 +209,13 @@ window.__pidroidTest = {
   sendPrompt: (_message: string) => {
     return Promise.reject(new Error("[test-seam] sendPrompt called before PiRpcClient was ready"));
   },
+  // reloadExtensions is replaced by App.tsx with a worker-routed version once
+  // PiRpcClient is constructed. It calls the production `reload_extensions`
+  // Pi RPC command directly — the same method ChatView's `/reload` dispatch
+  // calls.
+  reloadExtensions: () => {
+    return Promise.reject(new Error("[test-seam] reloadExtensions called before PiRpcClient was ready"));
+  },
   // getSessionId returns the sessionId from the most recent session_switched event.
   // Replaced by App.tsx after the first session_switched event is received.
   getSessionId: (): string | null => null,

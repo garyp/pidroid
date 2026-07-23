@@ -26,6 +26,8 @@ export type SlashCommandAction =
   | { type: "run_skill"; skillName: string; argsText: string; originalText: string }
   /** Pass through to sendPrompt unchanged. */
   | { type: "send_prompt"; text: string }
+  /** Reload extensions and re-bind the current session (no RPC-level args). */
+  | { type: "reload_extensions" }
   /** Input did not start with "/" — call the normal prompt path. */
   | { type: "not_a_command" };
 
@@ -63,6 +65,10 @@ export function routeSlashCommand(
 
   if (commandToken === "/clear") {
     return { type: "new_session" };
+  }
+
+  if (commandToken === "/reload") {
+    return { type: "reload_extensions" };
   }
 
   if (commandToken.startsWith("/skill:")) {
