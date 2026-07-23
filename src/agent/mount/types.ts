@@ -9,6 +9,14 @@ export interface Capabilities {
 }
 
 export interface MountPolicy {
+  // Layer 1 = pi-coding-agent's trusted internal sync I/O (node-fs stub). Set at
+  // registration: true for JS/OPFS mounts (which layer 1 serves), false for
+  // Rust-backed mounts. Access control is keyed on these per-mount fields, never
+  // on driver kind (design § 6). Real snapshots (from Rust list_mounts) always
+  // carry them; optional here so test fixtures may omit them for mounts layer 1
+  // never touches (a missing value reads as denied — see node-fs.ts dispatch).
+  layer1_read?: boolean;
+  layer1_write?: boolean;
   layer2_read: boolean;
   layer2_write: boolean;
   requires_write_approval: boolean;

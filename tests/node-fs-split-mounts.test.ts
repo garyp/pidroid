@@ -1,15 +1,14 @@
 // tests/node-fs-split-mounts.test.ts
 //
-// Regression guard for the Phase-1 mount-split bug fixed in
-// `src/stubs/node-fs.ts`'s `LAYER1_POLICY`: after Extension Authoring
-// Phase-1 broke the single "/home/user/.pi" (js:opfs) mount into six
-// per-category sub-mounts (js:opfs-resources, js:opfs-settings,
-// js:opfs-models, js:opfs-sessions, js:opfs-ledger, plus the original
-// js:opfs), the layer-1 sync dispatcher's driver-kind allowlist still only
-// listed "js:opfs" — so pi-coding-agent's own trusted I/O (SessionManager
-// writing JSONL session files, worker boot writing models.json /
-// approvals.json) started throwing "not accessible from sync layer 1" for
-// every sub-mount except the original root.
+// Regression guard for the Phase-1 mount-split bug in `src/stubs/node-fs.ts`:
+// pi-coding-agent's own trusted I/O (SessionManager writing JSONL session
+// files, worker boot writing models.json / approvals.json) must resolve at
+// layer 1 for every OPFS sub-mount (js:opfs-resources, js:opfs-settings,
+// js:opfs-models, js:opfs-sessions, js:opfs-ledger, plus the original js:opfs).
+//
+// Layer-1 access is now keyed on each mount's per-mount `layer1_read`/
+// `layer1_write` policy (true for the JS/OPFS mounts, absent → denied for the
+// Rust-backed sandbox/bundled mounts), replacing the old driver-kind allowlist.
 //
 // This is exactly the worker-boot/persistence-cycle bug shape AGENTS.md
 // calls out as needing a matching unit test — it was previously covered
@@ -152,5 +151,19 @@ describe("layer-1 dispatch across the Phase-1 mount split", () => {
       }
       expect(caught).toBeUndefined();
     }
+  });
+
+  it("denies layer-1 access to the Rust-backed mounts by per-mount policy", async () => {
+    // The sandbox (/) and bundled_resources (/assets/...) mounts omit layer1_*
+    // in the snapshot → node-fs reads them as layer-1-denied. This is the
+    // per-mount-policy replacement for the old driver-kind allowlist.
+    const nodeFs = await loadWithSplitMounts();
+    expect(() => nodeFs.readFileSync("/etc/passwd")).toThrow(/layer1_read denied by policy/);
+    expect(() => nodeFs.readFileSync("/assets/pi-coding-agent/README.md")).toThrow(
+      /layer1_read denied by policy/,
+    );
+    expect(() => nodeFs.writeFileSync("/some/sandbox/file", "x")).toThrow(
+      /layer1_write denied by policy/,
+    );
   });
 });

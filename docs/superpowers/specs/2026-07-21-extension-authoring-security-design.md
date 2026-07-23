@@ -4,6 +4,7 @@
 
 **Date:** 2026-07-21
 **Status:** Draft
+**Amended (2026-07-23):** The "QuickJS `javascript` tool is OPFS-excluded / layer 3" framing in §3 and §10.2–10.3 is **superseded** for the *tool*: the `javascript` tool now shares the agent's layer-2 file access (backed by the same `LayerDispatcher`). The QuickJS **engine** remains the intended isolation primitive for untrusted *extensions* (v2, §10.3), which will inject a narrower capability at that call site. See `docs/superpowers/decisions/2026-07-23-js-tool-layer2-fs-access.md`.
 
 ---
 

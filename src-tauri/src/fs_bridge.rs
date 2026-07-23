@@ -20,6 +20,59 @@ pub struct FileStats {
     pub modified_ms: Option<u64>,
 }
 
+// ── Synthetic parent-directory overlay ──────────────────────────────────────
+//
+// A path can be a strict parent of one or more mounts without being a mount (or
+// a real directory) itself — e.g. `/assets` sits above the `/assets/pi-coding-agent`
+// bundled-docs mount but has no backing directory in the sandbox. Without an
+// overlay, `readdir("/")` returns only the sandbox workspace and the docs mount
+// is undiscoverable. These helpers let the read commands union in the
+// registry's `synthetic_child_dirs` (already filtered by per-mount `layer2_read`
+// policy), so EVERY consumer of the fs_bridge read commands — the agent's file
+// tools, the find/glob walker, and the QuickJS `javascript` tool — discovers
+// mounts uniformly, with no per-tool logic. See spec § 3.5.
+
+fn synthetic_dir_entry(name: String) -> DirEntry {
+    DirEntry { name, is_file: false, is_dir: true, size: 0 }
+}
+
+// ── Per-mount policy enforcement at the Rust boundary ───────────────────────
+//
+// Access control is keyed on the matched mount's per-mount policy
+// (`layer2_read`/`layer2_write`), never on driver kind (design § 6). The worker
+// enforces the same policy for js-served mounts; here we enforce it for every
+// mount the registry matches so the Rust boundary is an independent gate for
+// the paths it serves (defense in depth) — every fs_bridge caller (agent tools,
+// the find/glob walker, the QuickJS javascript tool) is validated the same way.
+
+fn ensure_layer2_read(entry: &crate::mount::MountEntry) -> Result<(), String> {
+    if entry.policy.layer2_read {
+        Ok(())
+    } else {
+        Err(format!("path under mount '{}' is not readable (layer2_read denied by policy)", entry.prefix))
+    }
+}
+
+fn ensure_layer2_write(entry: &crate::mount::MountEntry) -> Result<(), String> {
+    if entry.policy.layer2_write {
+        Ok(())
+    } else {
+        Err(format!("path under mount '{}' is not writable (layer2_write denied by policy)", entry.prefix))
+    }
+}
+
+/// Union `synthetic` child-directory names into `entries`; a mount-derived
+/// directory wins over a same-named underlying entry.
+fn merge_synthetic_dirs(mut entries: Vec<DirEntry>, synthetic: Vec<String>) -> Vec<DirEntry> {
+    if synthetic.is_empty() {
+        return entries;
+    }
+    let names: std::collections::HashSet<&str> = synthetic.iter().map(String::as_str).collect();
+    entries.retain(|e| !names.contains(e.name.as_str()));
+    entries.extend(synthetic.into_iter().map(synthetic_dir_entry));
+    entries
+}
+
 // Must stay in sync with SandboxDriver::new() in mount/drivers/sandbox.rs.
 fn sandbox_root(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("app data dir missing").join("workspace")
@@ -128,6 +181,7 @@ pub fn fs_read_bytes(
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => d
             .read_file(&rel, &crate::mount::FsCallContext::default())
@@ -154,6 +208,7 @@ pub fn fs_write_bytes(
     let (meta, content) = parse_write_bytes_envelope(&raw)?;
     enforce_approval(&store, &meta.path)?;
     let (entry, rel) = registry.match_path(&meta.path).map_err(|e| e.to_string())?;
+    ensure_layer2_write(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => d
             .write_file(&rel, content, &crate::mount::FsCallContext::default())
@@ -172,6 +227,7 @@ pub fn fs_mkdir(
 ) -> Result<(), String> {
     enforce_approval(&store, &path)?;
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_write(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
             d.mkdir(&rel, &crate::mount::FsCallContext::default())
@@ -189,16 +245,27 @@ pub fn fs_readdir(
     path: String,
 ) -> Result<Vec<DirEntry>, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
-            let entries = d.readdir(&rel, &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())?;
-            Ok(entries.into_iter().map(|e| DirEntry {
-                name: e.name,
-                is_file: e.is_file,
-                is_dir: e.is_dir,
-                size: e.size,
-            }).collect())
+            let synthetic = registry.synthetic_child_dirs(&path);
+            match d.readdir(&rel, &crate::mount::FsCallContext::default()) {
+                Ok(entries) => {
+                    let mapped = entries.into_iter().map(|e| DirEntry {
+                        name: e.name,
+                        is_file: e.is_file,
+                        is_dir: e.is_dir,
+                        size: e.size,
+                    }).collect();
+                    Ok(merge_synthetic_dirs(mapped, synthetic))
+                }
+                // A synthetic parent has no backing directory, so the underlying
+                // readdir is NotFound; return just the synthetic children.
+                Err(crate::mount::FsError::NotFound) if !synthetic.is_empty() => {
+                    Ok(synthetic.into_iter().map(synthetic_dir_entry).collect())
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         crate::mount::DriverHandle::Js { .. } => {
             Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
@@ -212,16 +279,23 @@ pub fn fs_stat(
     path: String,
 ) -> Result<FileStats, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
-            let s = d.stat(&rel, &crate::mount::FsCallContext::default())
-                .map_err(|e| e.to_string())?;
-            Ok(FileStats {
-                is_file: s.is_file,
-                is_dir: s.is_dir,
-                size: s.size,
-                modified_ms: s.modified_ms,
-            })
+            match d.stat(&rel, &crate::mount::FsCallContext::default()) {
+                Ok(s) => Ok(FileStats {
+                    is_file: s.is_file,
+                    is_dir: s.is_dir,
+                    size: s.size,
+                    modified_ms: s.modified_ms,
+                }),
+                // A synthetic parent directory presents as a directory even
+                // though nothing backs it in the underlying mount.
+                Err(crate::mount::FsError::NotFound) if !registry.synthetic_child_dirs(&path).is_empty() => {
+                    Ok(FileStats { is_file: false, is_dir: true, size: 0, modified_ms: None })
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         crate::mount::DriverHandle::Js { .. } => {
             Err(format!("path under JS-only mount '{}'; this Rust command cannot serve it", entry.prefix))
@@ -251,8 +325,13 @@ pub fn fs_exists(
     path: String,
 ) -> Result<bool, String> {
     let (entry, rel) = registry.match_path(&path).map_err(|e| e.to_string())?;
+    ensure_layer2_read(entry)?;
     match &entry.driver {
         crate::mount::DriverHandle::Rust(d) => {
+            // A path with a readable child mount underneath exists as a directory.
+            if !registry.synthetic_child_dirs(&path).is_empty() {
+                return Ok(true);
+            }
             d.exists(&rel, &crate::mount::FsCallContext::default())
                 .map_err(|e| e.to_string())
         }
@@ -328,6 +407,56 @@ mod tests {
     use super::*;
     use std::fs;
     use crate::approval_policy::{ApprovalLifetime, ApprovalScope, ApprovalStore};
+
+    #[test]
+    fn ensure_layer2_helpers_honor_per_mount_policy() {
+        use crate::mount::{Capabilities, MountPolicy, MountRegistry};
+        let mut r = MountRegistry::new();
+        r.register_js_with_policy("/denied", "opfs", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
+        r.register_js_with_policy("/ro", "opfs", Capabilities::READ_WRITE, MountPolicy::READ_ONLY).unwrap();
+        r.register_js_with_policy("/rw", "opfs", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_NO_APPROVAL).unwrap();
+        let frozen = r.freeze();
+        let (denied, _) = frozen.match_path("/denied/x").unwrap();
+        let (ro, _) = frozen.match_path("/ro/x").unwrap();
+        let (rw, _) = frozen.match_path("/rw/x").unwrap();
+        // DENY: neither read nor write.
+        assert!(ensure_layer2_read(denied).is_err());
+        assert!(ensure_layer2_write(denied).is_err());
+        // READ_ONLY: read ok, write denied.
+        assert!(ensure_layer2_read(ro).is_ok());
+        assert!(ensure_layer2_write(ro).is_err());
+        // READ_WRITE: both ok.
+        assert!(ensure_layer2_read(rw).is_ok());
+        assert!(ensure_layer2_write(rw).is_ok());
+    }
+
+    #[test]
+    fn merge_synthetic_dirs_appends_and_marks_directories() {
+        let underlying = vec![DirEntry { name: "notes.txt".into(), is_file: true, is_dir: false, size: 3 }];
+        let merged = merge_synthetic_dirs(underlying, vec!["assets".into()]);
+        let assets = merged.iter().find(|e| e.name == "assets").expect("synthetic entry present");
+        assert!(assets.is_dir && !assets.is_file);
+        assert!(merged.iter().any(|e| e.name == "notes.txt"));
+    }
+
+    #[test]
+    fn merge_synthetic_dirs_dedupes_with_mount_winning() {
+        // A real workspace file named the same as a child mount is shadowed by
+        // the mount-derived directory.
+        let underlying = vec![DirEntry { name: "assets".into(), is_file: true, is_dir: false, size: 9 }];
+        let merged = merge_synthetic_dirs(underlying, vec!["assets".into()]);
+        let assets: Vec<_> = merged.iter().filter(|e| e.name == "assets").collect();
+        assert_eq!(assets.len(), 1);
+        assert!(assets[0].is_dir);
+    }
+
+    #[test]
+    fn merge_synthetic_dirs_is_identity_without_synthetic() {
+        let underlying = vec![DirEntry { name: "a".into(), is_file: true, is_dir: false, size: 1 }];
+        let merged = merge_synthetic_dirs(underlying, vec![]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "a");
+    }
 
     #[test]
     fn classify_path_returns_action_for_sensitive_paths() {

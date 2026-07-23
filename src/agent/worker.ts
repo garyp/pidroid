@@ -295,8 +295,8 @@ async function init(): Promise<void> {
   });
 
   // javascript tool (Phase 1): one JsEngineManager for the worker, backed by
-  // the same fs_bridge Tauri commands (and Rust-side enforce_approval gating)
-  // as the coding tools above. spawnJsEngineWorker/terminateJsEngineWorker are
+  // the same layer-2 dispatcher (per-mount policy + write-approval gate) as the
+  // coding tools above. spawnJsEngineWorker/terminateJsEngineWorker are
   // the nested-worker-ban workaround (Android WebView 148), plus a real
   // hard-kill for the watchdog.
   const jsEngineManager = new JsEngineManager({
@@ -315,7 +315,9 @@ async function init(): Promise<void> {
       };
     },
     host: {
-      ...createFsHostApi(invoke),
+      // Same layer-2 dispatcher the agent's file tools use, so the js tool has
+      // the same per-mount file access as the agent itself.
+      ...createFsHostApi(layer2Dispatcher),
       ...netHostApi,
     },
   });
