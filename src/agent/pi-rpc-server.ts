@@ -1255,6 +1255,7 @@ export function createPiRpcServer(
         const builtins: SlashCommandInfo[] = [
           { name: "/help", description: "Show available commands", source: "builtin" },
           { name: "/clear", description: "Clear the chat history", source: "builtin" },
+          { name: "/reload", description: "Reload extensions and re-bind the current session", source: "builtin" },
         ];
 
         // Skill commands: one entry per skill that has model invocation enabled.

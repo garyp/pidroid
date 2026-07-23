@@ -388,6 +388,23 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
           return;
         }
 
+        case "reload_extensions": {
+          try {
+            const result = await client.reloadExtensions();
+            const text =
+              result.status === "busy"
+                ? "⚠ Busy — try again when the agent is idle."
+                : result.errors.length === 0
+                  ? "✓ Extensions reloaded."
+                  : `⚠ Extensions reloaded — ${result.errors.length} skipped:\n` +
+                    result.errors.map((e) => `• ${e.source}: ${e.message}`).join("\n");
+            appendAssistantMessage(text);
+          } catch (err) {
+            appendAssistantMessage(`/reload error: ${String(err)}`, true);
+          }
+          return;
+        }
+
         case "send_prompt":
           // Extension commands — fall through to the regular prompt path below.
           break;
