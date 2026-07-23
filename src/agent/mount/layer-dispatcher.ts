@@ -14,6 +14,7 @@ import { layer2FromEntry } from "./layer-policy";
 import type { JsDriverRegistry } from "./js-driver-registry";
 import { encodeBinaryEnvelope, invokeResultToBytes, wrapBinaryInvokeBody } from "../../lib/binary-envelope";
 import { sha256Hex } from "../extension-hash";
+import { parseCapabilityManifest } from "../extension-capabilities";
 
 const EXT_BUNDLE_RE = /^\/home\/user\/\.pi\/resources\/extensions\/([^/]+)\.js$/;
 
@@ -77,8 +78,10 @@ export class LayerDispatcher {
     const extMatch = decision.requiresApproval ? EXT_BUNDLE_RE.exec(path) : null;
     if (extMatch) {
       const name = extMatch[1]!;
-      const hash = await sha256Hex(new TextDecoder().decode(content));
-      await this.recordExtensionPin(name, hash, []);
+      const decoded = new TextDecoder().decode(content);
+      const hash = await sha256Hex(decoded);
+      const caps = parseCapabilityManifest(decoded).capabilities;
+      await this.recordExtensionPin(name, hash, caps);
     }
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kindString(entry), entry.prefix);

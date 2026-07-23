@@ -61,6 +61,7 @@ import { sampleFormattingFactory } from "../extensions-default/sample-formatting
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
 import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
+import type { Capability } from "./extension-capabilities";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
@@ -369,6 +370,12 @@ async function init(): Promise<void> {
   const compactionRegistrations: CompactionRegistration[] = [];
   const extDeps = {
     getHistory: (): unknown[] => [],
+    // Host-mediated buffered fetch, exposed to extensions as `pi.fetch` when
+    // the `network` capability is granted (see wrapPiForExtension). Shared
+    // with the `javascript` tool's guest fetch() and (until the web-fetch
+    // migration) the web_fetch extension's own netFetch dep — same instance,
+    // same per-origin ApprovalStore gate.
+    netFetch: netHostApi.fetchBuffered,
     registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
       // Dedupe by customType (last-write-wins). The factory re-runs
       // loadExtensionsAsync on every session (re)build, so extensions
@@ -408,11 +415,14 @@ async function init(): Promise<void> {
   // relying on pi.ui injection. User-installed extensions continue to use the
   // OPFS CJS bundle path.
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
-    { name: "mobile-defaults", factory: mobileDefaultsFactory as never },
-    { name: "undo-redo", factory: undoRedoFactory as never },
-    { name: "todo", factory: todoFactory as never },
-    { name: "web-fetch", factory: webFetchFactory({ netFetch: netHostApi.fetchBuffered }) as never },
-    { name: "cache-miss-notices", factory: cacheMissNoticesFactory as never },
+    { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
+    { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
+    { name: "todo", factory: todoFactory as never, capabilities: ["ui", "register-tool", "register-command"] },
+    { name: "web-fetch", factory: webFetchFactory() as never, capabilities: ["register-tool", "network"] },
+    // cache-miss-notices registers an A2UI message renderer (ui) and listens on
+    // message_end (events:current-session, the implicit default); appendEntry +
+    // sessionManager reads are current-session and ungated. So: ui only.
+    { name: "cache-miss-notices", factory: cacheMissNoticesFactory as never, capabilities: ["ui"] },
     // Registers PiDroid's custom Anthropic OAuth flow (Claude Pro/Max
     // subscription sign-in) via pi-coding-agent's DOCUMENTED
     // `pi.registerProvider()` extension-factory path (see
@@ -433,14 +443,15 @@ async function init(): Promise<void> {
         refresh: refreshAnthropicToken,
         pkce: generatePkcePair,
       }) as never,
+      capabilities: ["network"],
     },
-    { name: "sample-checklist", factory: sampleChecklistFactory as never },
-    { name: "sample-progress", factory: sampleProgressFactory as never },
-    { name: "sample-form", factory: sampleFormFactory as never },
-    { name: "sample-formatting", factory: sampleFormattingFactory as never },
-    { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never },
+    { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
+    { name: "sample-progress", factory: sampleProgressFactory as never, capabilities: ["ui", "register-command"] },
+    { name: "sample-form", factory: sampleFormFactory as never, capabilities: ["ui", "register-command"] },
+    { name: "sample-formatting", factory: sampleFormattingFactory as never, capabilities: ["ui", "register-command"] },
+    { name: "sample-slot-widget", factory: sampleSlotWidgetFactory as never, capabilities: ["ui", "register-command"] },
     ...(import.meta.env.PIDROID_TEST_SEAM === "1"
-      ? [{ name: "test-image", factory: testImageToolFactory as never }]
+      ? [{ name: "test-image", factory: testImageToolFactory as never, capabilities: ["register-tool"] as Capability[] }]
       : []),
   ], checkPin);
   // Set by the factory's loadExtensionsAsync() call below. Only the FIRST

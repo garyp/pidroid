@@ -48,6 +48,25 @@ import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
 import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
 import { sha256Hex } from "./extension-hash";
+import { toGrant, type Capability } from "./extension-capabilities";
+
+// Ambient egress/OPFS-ish globals shadowed as `undefined` inside the
+// user-bundle `new Function(...)` CJS shim below (see loadExtensionsAsync).
+// This is a GUARDRAIL, not a sandbox wall: a determined bundle can still
+// reach the real globalThis via `Function("return this")()` — shadowing
+// only removes the ambient identifier lookup for well-behaved code, it does
+// not block deliberate escape. See spec §10.1.
+const SHADOWED_GLOBALS = [
+  "navigator",
+  "self",
+  "globalThis",
+  "fetch",
+  "WebSocket",
+  "XMLHttpRequest",
+  "importScripts",
+  "indexedDB",
+  "caches",
+] as const;
 
 // ResourceExtensionPaths is not re-exported from the main package entry.
 // Extract it from the ResourceLoader interface directly.
@@ -66,6 +85,15 @@ type ResourceExtensionPaths = Parameters<ResourceLoader["extendResources"]>[0];
 export interface BuiltInExtension {
   name: string;
   factory: ExtensionFactory;
+  /**
+   * Minimal set of capabilities this built-in needs (Task 4b dogfood). Every
+   * built-in registration must declare this — an under-declaration breaks
+   * the extension at runtime (its pi.* methods get replaced with throwing
+   * stubs), which tests/default-extensions-capabilities.test.ts catches.
+   * Threaded into wrapPiForExtension via toGrant(builtin.capabilities) below
+   * (loadExtensionsAsync's built-in factory loop).
+   */
+  capabilities: readonly Capability[];
 }
 
 /**
@@ -145,10 +173,10 @@ export class OPFSResourceLoader implements ResourceLoader {
     const errors: LoadExtensionsResult["errors"] = [];
 
     // Built-in TypeScript factories: registered directly without the CJS eval shim.
-    for (const { name, factory } of this.builtInExtensions) {
+    for (const { name, factory, capabilities } of this.builtInExtensions) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps));
+        const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(name, rawPi, this.extensionDeps, toGrant(capabilities)));
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, `builtin://${name}`);
         extensions.push(ext as LoadExtensionsResult["extensions"][number]);
@@ -186,10 +214,13 @@ export class OPFSResourceLoader implements ResourceLoader {
           }
           // Minimal CommonJS shim: extension bundles use `module.exports = factory`
           // or `exports.default = factory`. No require() support — bundles must be
-          // self-contained (single file, no dynamic imports).
+          // self-contained (single file, no dynamic imports). Ambient globals in
+          // SHADOWED_GLOBALS are shadowed as `undefined` params (guardrail, not a
+          // sandbox wall — see the SHADOWED_GLOBALS comment above; spec §10.1).
           const mod: { exports: unknown } = { exports: {} };
           // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func
-          new Function("module", "exports", source)(mod, mod.exports);
+          const fn = new Function("module", "exports", ...SHADOWED_GLOBALS, source);
+          fn(mod, mod.exports, ...SHADOWED_GLOBALS.map(() => undefined));
           const factory: ExtensionFactory | null =
             typeof (mod.exports as { default?: unknown }).default === "function"
               ? ((mod.exports as { default: ExtensionFactory }).default)
@@ -200,7 +231,8 @@ export class OPFSResourceLoader implements ResourceLoader {
             throw new Error("Extension does not export a factory function (expected module.exports = fn or exports.default = fn)");
           }
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const wrappedFactory: ExtensionFactory = (rawPi: any) => factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps));
+          const wrappedFactory: ExtensionFactory = (rawPi: any) =>
+            factory(wrapPiForExtension(extensionName, rawPi, this.extensionDeps, toGrant(pin.capabilities as Capability[])));
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const ext = await (loadExtensionFromFactory as any)(wrappedFactory, cwd, noopBus, runtime, extensionPath);
           extensions.push(ext as LoadExtensionsResult["extensions"][number]);

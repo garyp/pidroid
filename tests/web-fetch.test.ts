@@ -3,8 +3,9 @@ import { webFetchFactory } from "../src/extensions-default/web-fetch";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { JsFetchRequestMeta, JsFetchResult } from "../src/agent/js-engine/types";
 
-// web_fetch is now backed by net-host-api's `fetchBuffered` (an injected
-// `netFetch` capability that drains the streaming net_fetch commands), NOT by
+// web_fetch is now backed by `pi.fetch` — the host-mediated buffered fetch
+// (net-host-api's `fetchBuffered` under the hood) that wrapPiForExtension
+// exposes when the `network` capability is granted — NOT by
 // pi.exec("curl") + ctx.ui.select. Per-origin approval is enforced inside
 // fetchBuffered/withApproval (at the open), so this extension no longer prompts
 // on its own — it just issues a GET and formats the Response. The response
@@ -38,8 +39,11 @@ function build(netFetch: (req: JsFetchRequestMeta) => Promise<JsFetchResult>) {
     registerTool: vi.fn((def: { name: string; execute: ExecuteFn }) => {
       tools[def.name] = def.execute;
     }),
+    // Fake pi.fetch — what wrapPiForExtension exposes when `network` is
+    // granted. web-fetch calls this directly now (no injected `netFetch` dep).
+    fetch: netFetch,
   };
-  webFetchFactory({ netFetch })(pi as never);
+  webFetchFactory()(pi as never);
   return { pi, tools };
 }
 

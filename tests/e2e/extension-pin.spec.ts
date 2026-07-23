@@ -94,7 +94,18 @@ async function seedPin(
   );
 }
 
+// Leading manifest comment declares the "register-command" capability this
+// bundle uses (Phase 3 capability scoping — see
+// src/agent/extension-capabilities.ts): without a matching grant,
+// pi.registerCommand throws instead of registering. The "approve+load" case
+// below writes this through the real write tool, so LayerDispatcher.writeFile
+// parses this manifest and records the pin with these capabilities itself
+// (src/agent/mount/layer-dispatcher.ts) — no test-side capability plumbing
+// needed there. The "tamper" case seeds a deliberately wrong hash regardless
+// of capabilities, so the manifest is inert for that case (the bundle is
+// refused before eval either way).
 const PROBE_EXTENSION_JS = `
+/* @pidroid-manifest {"capabilities":["register-command"]} */
 module.exports = function(pi) {
   pi.registerCommand("probe-cmd", {
     description: "A test extension command for pin round-trip",
@@ -103,6 +114,9 @@ module.exports = function(pi) {
 };
 `.trim();
 
+// No pin is ever recorded for this bundle (that's the point of the
+// "unpinned" case), so it's refused before eval regardless of capabilities —
+// no manifest needed.
 const ORPHAN_EXTENSION_JS = `
 module.exports = function(pi) {
   pi.registerCommand("orphan-cmd", {

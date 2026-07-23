@@ -135,8 +135,8 @@ describe("worker extension registration survives session replacement", () => {
 
   it("reproduces the bug: a resourceLoader loaded ONCE and reused breaks pi.sendMessage-calling tools after a session replacement", async () => {
     const resourceLoader = new OPFSResourceLoader(undefined, undefined, [
-      { name: "web-fetch-like", factory: webFetchLikeFactory as never },
-      { name: "todo-like", factory: todoLikeFactory as never },
+      { name: "web-fetch-like", factory: webFetchLikeFactory as never, capabilities: ["register-tool"] },
+      { name: "todo-like", factory: todoLikeFactory as never, capabilities: ["register-tool"] },
     ]);
     // The OLD (buggy) pattern: load once, outside the factory.
     await resourceLoader.loadExtensionsAsync(cwd);
@@ -174,8 +174,8 @@ describe("worker extension registration survives session replacement", () => {
 
   it("fix: reloading extensions inside the factory keeps pi.sendMessage-calling tools working after a session replacement", async () => {
     const resourceLoader = new OPFSResourceLoader(undefined, undefined, [
-      { name: "web-fetch-like", factory: webFetchLikeFactory as never },
-      { name: "todo-like", factory: todoLikeFactory as never },
+      { name: "web-fetch-like", factory: webFetchLikeFactory as never, capabilities: ["register-tool"] },
+      { name: "todo-like", factory: todoLikeFactory as never, capabilities: ["register-tool"] },
     ]);
 
     const settingsManager = SettingsManager.create(cwd, agentDir);
