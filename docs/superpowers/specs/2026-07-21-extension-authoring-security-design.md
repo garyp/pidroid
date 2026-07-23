@@ -341,3 +341,11 @@ PR #67 (merged to main after Phase 1) changed the OPFS priming model. Phase 1 wa
 - `/reload` re-runs `loadExtensionsAsync`, which now primes both the resource tree (`primeResourceHandles()`) and each bundle handle itself. `/reload` therefore needs **no extra priming logic** — the loader handles prior-session files. A bundle just written this session via the layer-2 write-gate is already primed by `AsyncOpfsDriver.writeFile`, and the loader's re-prime is idempotent.
 
 **Phase 3 (capabilities) — minor:** #67 added a test-seam-gated built-in extension (`test-image-tool`, active only under `PIDROID_TEST_SEAM=1`). Built-in factories are trusted and carry no capability manifest, so the manifest/`wrapPiForExtension` capability work is unaffected; just ensure the empty-manifest default path does not misclassify built-ins.
+
+---
+
+## 19. Implementation status (2026-07-23)
+
+**Delivered:** §11 `/reload` (the activation step of the install flow) and §17.1 phase 4's capabilities-on-the-approval-sheet, following upstream's own reload path — the worker calls `AgentSession.reload({ beforeSessionStart })` verbatim (the same call `handleReloadCommand` makes), guarded on the mid-turn safety rule from §17.5/§17.7, with per-extension load refusals re-emitted rather than swallowed. `OPFSResourceLoader.reload()` (previously a no-op) now re-reads through the same Phase 2 pin check and Phase 3 capability scoping as any other load — no new enforcement path was added for reload. The write-approval sheet now displays a bundle's declared capabilities (parsed pre-approval) as UX transparency; no Rust change accompanies this, since the pin already records capabilities and the loader already enforces them (§ 8, § 17.4).
+
+**Deferred to Phase 4b:** §9 provenance labeling (agent-authored vs. user-authored extension content on the approval sheet). Not started in this phase.

@@ -388,6 +388,32 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
           return;
         }
 
+        case "reload_extensions": {
+          try {
+            const result = await client.reloadExtensions();
+            const text =
+              result.status === "busy"
+                ? "⚠ Busy — try again when the agent is idle."
+                : result.errors.length === 0
+                  ? "✓ Extensions reloaded."
+                  : `⚠ Extensions reloaded — ${result.errors.length} skipped:\n` +
+                    result.errors.map((e) => `• ${e.source}: ${e.message}`).join("\n");
+            appendAssistantMessage(text);
+            // A successful in-place reload swaps the extension runner without
+            // firing session_switched (that event is for actual session
+            // replacement, not reload) — the only other place slashCommandInfos
+            // is refreshed. Without this, a newly-reloaded extension's command
+            // would be invisible to the dropdown and to routeSlashCommand's
+            // "known command" check until the next session change.
+            if (result.status === "reloaded") {
+              void fetchCommands();
+            }
+          } catch (err) {
+            appendAssistantMessage(`/reload error: ${String(err)}`, true);
+          }
+          return;
+        }
+
         case "send_prompt":
           // Extension commands — fall through to the regular prompt path below.
           break;

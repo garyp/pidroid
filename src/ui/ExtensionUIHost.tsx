@@ -121,6 +121,7 @@ export function ExtensionUIHost({ client, onSetTitle, onSetWorkingMessage, onSet
           description={params.description}
           action={params.action}
           target={params.target}
+          capabilities={params.capabilities}
           onDecide={async (decision) => pop(await handlePlatformApproval(params, decision))}
         />
       );

@@ -118,7 +118,9 @@ describe("LayerDispatcher per-mount layer-2 policy", () => {
     await d.writeFile(path, content);
 
     expect(ensureApproved).toHaveBeenCalledTimes(1);
-    expect(ensureApproved).toHaveBeenCalledWith("write_extensions", path);
+    // Third arg is the parsed manifest capabilities (undefined here: this path
+    // is not an extension bundle, so no manifest is parsed).
+    expect(ensureApproved).toHaveBeenCalledWith("write_extensions", path, undefined);
     expect(driver.writeFile).toHaveBeenCalledTimes(1);
     expect(driver.writeFile).toHaveBeenCalledWith("foo.txt", content, {});
     expect(order).toEqual(["approve", "dispatch"]);

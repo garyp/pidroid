@@ -194,6 +194,8 @@ export type PiRpcCommand =
   | { id: string; type: "login_provider"; provider: string }
   // Sign out of an OAuth-capable provider. Routes through ModelRuntime.logout(provider).
   | { id: string; type: "logout_provider"; provider: string }
+  // Extension authoring: reload all loaded extensions
+  | { id: string; type: "reload_extensions" }
 ;
 
 /**
@@ -242,6 +244,13 @@ export interface LoginProviderResult {
   ok: true;
   provider: string;
 }
+
+/**
+ * Result shape for `reload_extensions`.
+ */
+export type ReloadExtensionsResult =
+  | { status: "busy" }
+  | { status: "reloaded"; errors: Array<{ source: string; message: string }> };
 
 /**
  * Structural mirror of @earendil-works/pi-coding-agent SlashCommandInfo.
@@ -519,6 +528,8 @@ export interface RequestPlatformApprovalParams {
   target: string;
   /** A free-form sentence the UI can show as-is. */
   description: string;
+  /** Declared capabilities parsed from the bundle manifest (display-only; not enforced here). */
+  capabilities?: string[];
 }
 
 /**

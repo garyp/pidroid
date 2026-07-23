@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, ReloadExtensionsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -433,6 +433,15 @@ export class PiRpcClient {
     return this.send({ type: "logout_provider", provider } as Omit<PiRpcCommand, "id">);
   }
 
+  // ---------------------------------------------------------------------------
+  // Extension authoring
+  // ---------------------------------------------------------------------------
+
+  /** Reload all loaded extensions. */
+  reloadExtensions(): Promise<ReloadExtensionsResult> {
+    return this.sendWithResult<ReloadExtensionsResult>({ type: "reload_extensions" } as Omit<PiRpcCommand, "id">);
+  }
+
   /**
    * Current settled/idle signal — true once the agent is fully idle
    * (agent_settled received, or no turn has started yet), false from
@@ -469,12 +478,39 @@ export class PiRpcClient {
   onExtensionError(handler: (source: string, message: string) => void): () => void {
     // Replay buffered events before wiring up the live subscription so the
     // handler sees errors emitted before this call.
+    //
+    // NOTE: this replay is a side effect (it calls `handler` immediately), so
+    // it is NOT safe to invoke from inside a React effect body that may be
+    // double-invoked (React StrictMode's dev-only mount→cleanup→mount, which
+    // this repo's E2E suite runs under — see playwright.config.ts's `vite`
+    // dev-server webServer). Calling `onExtensionError` twice in quick
+    // succession (as StrictMode's double-invoke does) replays the SAME
+    // buffered events twice, duplicating them in any caller that accumulates
+    // via appending setState calls (e.g. DiagnosticsView used to). Callers
+    // that need a duplicate-safe initial snapshot should read
+    // `getBufferedExtensionErrors()` from a `useState` lazy initializer
+    // instead (safe under double-invoke by React's own contract) and use
+    // `subscribe()` directly for the live-only stream — see DiagnosticsView.
     for (const ev of this._extensionErrorBuffer) {
       handler(ev.source, ev.message);
     }
     return this.subscribe((ev) => {
       if (ev.type === "extension_error") handler(ev.source, ev.message);
     });
+  }
+
+  /**
+   * Return a snapshot of the currently-buffered `extension_error` events
+   * (source/message pairs only — the buffer itself carries no timestamp).
+   * Pure and side-effect-free, so it is safe to call from a `useState` lazy
+   * initializer even under React StrictMode's double-invocation of that
+   * initializer (the second call's result is simply discarded — see
+   * DiagnosticsView, which uses this instead of `onExtensionError`'s replay
+   * loop for its initial state precisely to avoid the double-invoke
+   * duplication `onExtensionError` warns about above).
+   */
+  getBufferedExtensionErrors(): Array<{ source: string; message: string }> {
+    return this._extensionErrorBuffer.map((ev) => ({ source: ev.source, message: ev.message }));
   }
 
   // ---------------------------------------------------------------------------

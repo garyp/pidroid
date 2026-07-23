@@ -263,13 +263,14 @@ async function init(): Promise<void> {
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
-  const ensureApproved = (action: string, target: string): Promise<void> =>
+  const ensureApproved = (action: string, target: string, capabilities?: string[]): Promise<void> =>
     withApproval(
       async () => {
         await invoke("approval_enforce", { action, target });
       },
       (method, params) =>
         server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
+      capabilities,
     );
   const recordExtensionPin = (name: string, hash: string, capabilities: string[]): Promise<void> =>
     invoke("pin_extension", { name, hash, capabilities, approvedAtMs: Date.now() });
@@ -765,16 +766,24 @@ if (import.meta.env.PIDROID_TEST_SEAM === "1") {
                 replyError("[worker-test] writeResource: content must be a string");
                 return;
               }
-              // Write directly using async OPFS DOM API (no sync handle pool needed).
-              let dir: FileSystemDirectoryHandle = await navigator.storage.getDirectory();
-              for (const part of parts.slice(0, -1)) {
-                dir = await dir.getDirectoryHandle(part, { create: true });
-              }
-              const fileName = parts[parts.length - 1]!;
-              const fileHandle = await dir.getFileHandle(fileName, { create: true });
-              const writable = await fileHandle.createWritable();
-              await writable.write(new TextEncoder().encode(content));
-              await writable.close();
+              // Write through the SAME code path a real extension install
+              // takes in production: the agent write tool → LayerDispatcher →
+              // AsyncOpfsDriver.writeFile primes the sync handle, then calls
+              // OpfsDriver.writeFileSyncRaw. We mirror that exactly here —
+              // primeSyncHandle (creates the dir chain + file, pools the handle),
+              // then writeFileSync (dispatches to the mount's OpfsDriver, writes
+              // the bytes AND updates the in-memory shadow tree).
+              //
+              // The shadow-tree update is the whole point: existsSync/readdirSync
+              // (used by OPFSResourceLoader and elsewhere) answer from the shadow
+              // tree, so a file must be recorded there to be visible to a
+              // mid-session /reload. A raw navigator.storage write persists to
+              // OPFS but bypasses the shadow tree, diverging from production and
+              // hiding the install from the resource loader — the Android
+              // extension-reload regression this seam previously masked.
+              const absPath = "/" + parts.join("/");
+              await primeSyncHandle(parts);
+              writeFileSync(absPath, content);
               reply();
               break;
             }
