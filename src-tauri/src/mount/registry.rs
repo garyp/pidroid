@@ -51,11 +51,19 @@ impl MountRegistry {
         self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities, policy)
     }
 
-    fn register_inner(&mut self, prefix: &str, driver: DriverHandle, capabilities: Capabilities, policy: MountPolicy) -> Result<(), String> {
+    fn register_inner(&mut self, prefix: &str, driver: DriverHandle, capabilities: Capabilities, mut policy: MountPolicy) -> Result<(), String> {
         let normalized = normalize_prefix(prefix)?;
         if self.entries.iter().any(|e| e.prefix == normalized) {
             return Err(format!("duplicate mount prefix: {normalized}"));
         }
+        // Layer 1 (pi-coding-agent's trusted internal sync I/O) serves exactly
+        // the JS/OPFS mounts and cannot serve Rust-backed mounts (no sync path).
+        // Record that as per-mount policy so node-fs.ts reads it from the mount
+        // table rather than hardcoding a driver-kind allowlist. This is a
+        // dispatch capability, not agent-facing access control.
+        let js = matches!(driver, DriverHandle::Js { .. });
+        policy.layer1_read = js;
+        policy.layer1_write = js;
         self.entries.push(MountEntry {
             prefix: normalized,
             driver,
@@ -332,6 +340,28 @@ mod tests {
         r.register_js_with_policy("/home/user/.pi/settings", "opfs-settings", Capabilities::READ_WRITE, MountPolicy::READ_WRITE_APPROVAL).unwrap();
         r.register_js_with_policy("/home/user/.pi/agent/sessions", "opfs-sessions", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
         r.freeze()
+    }
+
+    #[test]
+    fn registration_sets_layer1_policy_from_driver() {
+        // Layer 1 (trusted internal sync I/O) serves the JS/OPFS mounts and not
+        // the Rust-backed ones, recorded as per-mount policy at registration.
+        let mut r = MountRegistry::new();
+        r.register(
+            "/assets/pi-coding-agent",
+            Arc::new(crate::mount::BundledResourcesDriver::pi_coding_agent()),
+        )
+        .unwrap();
+        r.register_js_with_policy("/home/user/.pi", "opfs", Capabilities::READ_WRITE, MountPolicy::DENY).unwrap();
+        let frozen = r.freeze();
+        let (rust_mount, _) = frozen.match_path("/assets/pi-coding-agent/README.md").unwrap();
+        let (js_mount, _) = frozen.match_path("/home/user/.pi/x").unwrap();
+        // Rust-backed mount: layer 1 cannot serve it.
+        assert!(!rust_mount.policy.layer1_read && !rust_mount.policy.layer1_write);
+        // JS/OPFS mount: layer 1 serves it even though layer 2 is DENY — layer 1
+        // access is independent of the agent-facing layer-2 policy.
+        assert!(js_mount.policy.layer1_read && js_mount.policy.layer1_write);
+        assert!(!js_mount.policy.layer2_read && !js_mount.policy.layer2_write);
     }
 
     #[test]

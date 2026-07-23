@@ -22,36 +22,17 @@ import { Buffer } from "buffer";
 import { matchMount } from "../agent/mount/path";
 import { getMountSnapshot } from "../agent/mount/snapshot";
 import { getJsDriverRegistry } from "../agent/mount/js-driver-registry";
-import { LayerDispatchPolicy } from "../agent/mount/layer-policy";
 import { OpfsDriver, type StatResult } from "../agent/fs-drivers/opfs";
 
-// Layer-1 v1 policy: only the OPFS-backed mounts under /home/user/.pi are
-// allowed.  Anything else (sandbox, bundled_resources, js:memfs, etc.) is
-// denied here — callers should use the agent's read tool (layer 2) for those
-// mounts.
-//
-// The Extension Authoring Phase-1 mount split (src-tauri/src/lib.rs) broke
-// the single "/home/user/.pi" (id "opfs") mount into per-category sub-mounts
-// — "opfs-resources", "opfs-settings", "opfs-models", "opfs-sessions",
-// "opfs-ledger" — each carrying its own layer-2 policy for the AGENT's file
-// tools. That split is layer-2-only: worker boot itself (writing
-// PATH_MODELS_JSON, PATH_APPROVALS_JSON) and pi-coding-agent's own
-// SessionManager (agent/sessions JSONL I/O) are layer-1 callers, trusted
-// system code that must keep working regardless of the agent-facing policy —
-// see the Phase-1 plan's "Layer-1 preserved ... layer-1 writes still
-// resolve" invariant. All are still OpfsDriver instances (worker.ts registers
-// a sync+async driver per JS mount entry), so allowing every js:opfs* id here
-// does not add access. Only listing the exact known ids (not a wildcard
-// prefix) so a future new sub-mount doesn't silently get layer-1 access
-// without an explicit decision.
-const LAYER1_POLICY = LayerDispatchPolicy.fromList("opfs-stub", [
-  "js:opfs",
-  "js:opfs-resources",
-  "js:opfs-settings",
-  "js:opfs-models",
-  "js:opfs-sessions",
-  "js:opfs-ledger",
-]);
+// Layer-1 access control is keyed on each mount's per-mount policy
+// (`layer1_read`/`layer1_write`), NOT on a driver-kind allowlist (design § 6).
+// Layer 1 is pi-coding-agent's trusted internal sync I/O: worker boot (writing
+// PATH_MODELS_JSON, PATH_APPROVALS_JSON) and SessionManager (agent/sessions
+// JSONL I/O). Those must keep working regardless of the agent-facing (layer-2)
+// policy — the mount table therefore carries separate `layer1_*` fields, set at
+// registration to true for the JS/OPFS mounts layer 1 serves and false for the
+// Rust-backed mounts it cannot (see MountRegistry::register_inner). node-fs
+// reads them from the snapshot rather than hardcoding which mounts exist.
 
 // Re-export the boot helpers from their new home.  These are NOT
 // dispatcher-routed — they operate on the global OPFS state and are called
@@ -91,7 +72,9 @@ function getPreInitDriver(): OpfsDriver {
  * Falls back to a root-prefix OpfsDriver when the mount snapshot or driver
  * registry is not yet loaded (i.e. during module evaluation before init()).
  */
-function dispatch(path: string): Dispatched {
+type Layer1Mode = "read" | "write";
+
+function dispatch(path: string, mode: Layer1Mode = "read"): Dispatched {
   let snapshot;
   try {
     snapshot = getMountSnapshot();
@@ -101,21 +84,21 @@ function dispatch(path: string): Dispatched {
     return { driver: getPreInitDriver(), rel: path.startsWith("/") ? path.slice(1) : path };
   }
   const { entry, rel } = matchMount(path, snapshot);
-  const kind = entry.driver_kind === "js" ? `js:${entry.js_driver_id}` : entry.driver_kind;
-  if (!LAYER1_POLICY.allows(kind)) {
+  const allowed = mode === "write" ? entry.policy.layer1_write : entry.policy.layer1_read;
+  if (!allowed) {
     throw new Error(
-      `path under mount '${entry.prefix}' (kind ${kind}) is not accessible from sync layer 1 — use the read tool to access this path`,
+      `path under mount '${entry.prefix}' is not ${mode === "write" ? "writable" : "readable"} from sync layer 1 (layer1_${mode} denied by policy) — use the read tool to access this path`,
     );
   }
   if (entry.driver_kind !== "js" || !entry.js_driver_id) {
     throw new Error(
-      `path under mount '${entry.prefix}' (kind ${kind}) cannot be served by sync layer 1: no sync interface available`,
+      `path under mount '${entry.prefix}' cannot be served by sync layer 1: no sync interface available`,
     );
   }
   const sync = getJsDriverRegistry().getSync(entry.js_driver_id);
   if (!sync) {
     throw new Error(
-      `path under mount '${entry.prefix}' (kind ${kind}): no sync driver registered for ${entry.js_driver_id}`,
+      `path under mount '${entry.prefix}': no sync driver registered for ${entry.js_driver_id}`,
     );
   }
   // The policy gate above limits us to the enumerated js:opfs* ids
@@ -180,7 +163,7 @@ export function writeFileSync(
     getOpfsDriver().writeSync(path, data);
     return;
   }
-  const { driver, rel } = dispatch(path);
+  const { driver, rel } = dispatch(path, "write");
   driver.writeFileSyncRaw(rel, data);
 }
 
@@ -189,7 +172,7 @@ export function appendFileSync(
   data: string | Uint8Array,
   _options?: WriteFileOptions,
 ): void {
-  const { driver, rel } = dispatch(path);
+  const { driver, rel } = dispatch(path, "write");
   driver.appendFileSync(rel, data);
 }
 
@@ -235,12 +218,12 @@ export function mkdirSync(
   path: string,
   options?: { recursive?: boolean; mode?: number } | number,
 ): void {
-  const { driver, rel } = dispatch(path);
+  const { driver, rel } = dispatch(path, "write");
   driver.mkdirSyncRaw(rel, options);
 }
 
 export function unlinkSync(path: string): void {
-  const { driver, rel } = dispatch(path);
+  const { driver, rel } = dispatch(path, "write");
   driver.unlinkSyncRaw(rel);
 }
 
@@ -248,7 +231,7 @@ export function rmSync(
   path: string,
   options?: { recursive?: boolean; force?: boolean },
 ): void {
-  const { driver, rel } = dispatch(path);
+  const { driver, rel } = dispatch(path, "write");
   driver.rmSync(rel, options);
 }
 

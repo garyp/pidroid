@@ -534,20 +534,20 @@ export const tauriMockInitScript = `
           entries: [
             // /home/user/.pi/agent/sessions — conversation history: DENY (no
             // agent read/write at all; Task 12's deny case).
-            { prefix: "/home/user/.pi/agent/sessions", driver_kind: "js", js_driver_id: "opfs-sessions", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
-            { prefix: "/home/user/.pi/models.json", driver_kind: "js", js_driver_id: "opfs-models", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: false, requires_write_approval: false } },
-            { prefix: "/home/user/.pi/extensions", driver_kind: "js", js_driver_id: "opfs-ledger", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/agent/sessions", driver_kind: "js", js_driver_id: "opfs-sessions", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/models.json", driver_kind: "js", js_driver_id: "opfs-models", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/home/user/.pi/extensions", driver_kind: "js", js_driver_id: "opfs-ledger", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: false, layer2_write: false, requires_write_approval: false } },
             // /home/user/.pi/resources — extensions/skills/resources: allowed
             // read+write, write gated behind approval_enforce (Task 12's allow
             // case).
-            { prefix: "/home/user/.pi/resources", driver_kind: "js", js_driver_id: "opfs-resources", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: true } },
+            { prefix: "/home/user/.pi/resources", driver_kind: "js", js_driver_id: "opfs-resources", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: true } },
             { prefix: "/assets/pi-coding-agent", driver_kind: "bundled_resources", capabilities: { readable: true, writable: false }, policy: { layer2_read: true, layer2_write: false, requires_write_approval: false } },
-            { prefix: "/home/user/.pi/settings", driver_kind: "js", js_driver_id: "opfs-settings", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: true } },
+            { prefix: "/home/user/.pi/settings", driver_kind: "js", js_driver_id: "opfs-settings", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: true } },
             // Base /home/user/.pi mount: DENY by default — only its explicit
             // sub-mounts above grant layer-2 access. Required by worker.ts's
             // "mount snapshot missing js:opfs base entry" boot check.
-            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: false, layer2_write: false, requires_write_approval: false } },
-            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
+            { prefix: "/home/user/.pi", driver_kind: "js", js_driver_id: "opfs", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: false, layer2_write: false, requires_write_approval: false } },
+            { prefix: "/tmp", driver_kind: "js", js_driver_id: "memfs", capabilities: { readable: true, writable: true }, policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false } },
             { prefix: "/", driver_kind: "sandbox", capabilities: { readable: true, writable: true }, policy: { layer2_read: true, layer2_write: true, requires_write_approval: false } },
           ],
           child_mounts: {

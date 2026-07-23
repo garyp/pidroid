@@ -38,7 +38,7 @@ export const LEGACY_ROOT_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
   ],
   child_mounts: {},
@@ -57,7 +57,7 @@ export const PLAN_B_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/assets/pi-coding-agent",
@@ -90,10 +90,10 @@ export const PLAN_B_SNAPSHOT: MountSnapshot = {
  * `sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()))` (`src-tauri/src/mount/registry.rs`),
  * since `matchMount` picks the first entry whose prefix matches.
  *
- * `policy` fields mirror `capabilities` here (`layer2_read`/`layer2_write` ==
- * `readable`/`writable`, `requires_write_approval: false`) — the exact
- * layer-2 policy values don't matter for layer-1 dispatch tests, which only
- * exercise `LAYER1_POLICY` (driver-kind allowlist) in `src/stubs/node-fs.ts`.
+ * The JS/OPFS entries carry `layer1_read`/`layer1_write: true` (layer 1 serves
+ * them); the sandbox and bundled_resources entries omit the `layer1_*` fields,
+ * which `src/stubs/node-fs.ts` reads as layer-1-denied — the per-mount policy
+ * that replaced the old driver-kind allowlist.
  */
 export const SPLIT_SNAPSHOT: MountSnapshot = {
   version: 1,
@@ -103,35 +103,35 @@ export const SPLIT_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs-sessions",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/home/user/.pi/models.json",
       driver_kind: "js",
       js_driver_id: "opfs-models",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/home/user/.pi/extensions",
       driver_kind: "js",
       js_driver_id: "opfs-ledger",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/home/user/.pi/resources",
       driver_kind: "js",
       js_driver_id: "opfs-resources",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/home/user/.pi/settings",
       driver_kind: "js",
       js_driver_id: "opfs-settings",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/assets/pi-coding-agent",
@@ -144,7 +144,7 @@ export const SPLIT_SNAPSHOT: MountSnapshot = {
       driver_kind: "js",
       js_driver_id: "opfs",
       capabilities: { readable: true, writable: true },
-      policy: { layer2_read: true, layer2_write: true, requires_write_approval: false },
+      policy: { layer1_read: true, layer1_write: true, layer2_read: true, layer2_write: true, requires_write_approval: false },
     },
     {
       prefix: "/",
