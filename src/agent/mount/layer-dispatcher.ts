@@ -23,7 +23,7 @@ export class LayerDispatcher {
     private snapshot: MountSnapshot,
     private jsDrivers: JsDriverRegistry,
     private invokeFn: typeof TauriInvoke,
-    private ensureApproved: (action: string, target: string) => Promise<void>,
+    private ensureApproved: (action: string, target: string, capabilities?: string[]) => Promise<void>,
     private recordExtensionPin: (name: string, hash: string, capabilities: string[]) => Promise<void> = async () => {},
   ) {}
 
@@ -72,17 +72,28 @@ export class LayerDispatcher {
   async writeFile(path: string, content: Uint8Array): Promise<void> {
     const { entry, rel, decision } = this.decide(path);
     if (!decision.write) this.denyWrite(entry.prefix);
-    if (decision.requiresApproval) {
-      await this.ensureApproved(scopeForPrefix(entry.prefix), path);
-    }
+
+    // Parse the manifest up front (from bytes we already hold) so the approval
+    // sheet can show the requested capabilities. Parsing is not a trust
+    // decision — the pin below is still recorded only AFTER approval.
     const extMatch = decision.requiresApproval ? EXT_BUNDLE_RE.exec(path) : null;
+    let extInfo: { name: string; hash: string; caps: string[] } | null = null;
     if (extMatch) {
-      const name = extMatch[1]!;
       const decoded = new TextDecoder().decode(content);
-      const hash = await sha256Hex(decoded);
-      const caps = parseCapabilityManifest(decoded).capabilities;
-      await this.recordExtensionPin(name, hash, caps);
+      extInfo = {
+        name: extMatch[1]!,
+        hash: await sha256Hex(decoded),
+        caps: parseCapabilityManifest(decoded).capabilities,
+      };
     }
+
+    if (decision.requiresApproval) {
+      await this.ensureApproved(scopeForPrefix(entry.prefix), path, extInfo?.caps);
+    }
+    if (extInfo) {
+      await this.recordExtensionPin(extInfo.name, extInfo.hash, extInfo.caps);
+    }
+
     if (entry.driver_kind === "js") {
       const drv = this.requireAsyncDriver(entry.js_driver_id!, kindString(entry), entry.prefix);
       return drv.writeFile(rel, content, {});

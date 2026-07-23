@@ -528,6 +528,8 @@ export interface RequestPlatformApprovalParams {
   target: string;
   /** A free-form sentence the UI can show as-is. */
   description: string;
+  /** Declared capabilities parsed from the bundle manifest (display-only; not enforced here). */
+  capabilities?: string[];
 }
 
 /**

@@ -13,6 +13,8 @@ interface Props {
   action: string;
   /** Path / URL / command / code / etc. */
   target: string;
+  /** Declared capabilities from the bundle manifest, shown to the user when present. */
+  capabilities?: string[];
   /** Hide the "Always for this project" button when the caller doesn't support it. */
   hideProject?: boolean;
   onDecide: (decision: ApprovalSheetDecision) => void;
@@ -29,7 +31,7 @@ const BUTTON_STYLE: CSSProperties = {
   fontSize: "0.9em",
 };
 
-export function ApprovalSheet({ title, description, action, target, hideProject, onDecide }: Props) {
+export function ApprovalSheet({ title, description, action, target, capabilities, hideProject, onDecide }: Props) {
   const [busy, setBusy] = useState(false);
   function decide(d: ApprovalSheetDecision) {
     setBusy(true);
@@ -112,6 +114,12 @@ export function ApprovalSheet({ title, description, action, target, hideProject,
                 <TruncatedText text={target} />
               </div>
             </dd>
+            {capabilities && capabilities.length > 0 && (
+              <>
+                <dt style={{ fontWeight: "bold" }}>Requested capabilities</dt>
+                <dd className="approval-capabilities" style={{ margin: "2px 0 10px" }}>{capabilities.join(", ")}</dd>
+              </>
+            )}
           </dl>
         </div>
 

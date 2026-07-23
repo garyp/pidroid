@@ -263,13 +263,14 @@ async function init(): Promise<void> {
   writeFileSync(MODELS_JSON_PATH, modelsJsonContent);
   const modelsJsonMs = t() - t0ModelsJson;
 
-  const ensureApproved = (action: string, target: string): Promise<void> =>
+  const ensureApproved = (action: string, target: string, capabilities?: string[]): Promise<void> =>
     withApproval(
       async () => {
         await invoke("approval_enforce", { action, target });
       },
       (method, params) =>
         server!.requestUI<{ token: string; lifetime: "once" | "session" | "project" }>(method, params),
+      capabilities,
     );
   const recordExtensionPin = (name: string, hash: string, capabilities: string[]): Promise<void> =>
     invoke("pin_extension", { name, hash, capabilities, approvedAtMs: Date.now() });

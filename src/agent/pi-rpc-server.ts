@@ -1613,6 +1613,7 @@ export function notifyCredentialPersistFailed(server: PiRpcServer, err: unknown)
 export async function withApproval<T>(
   fn: () => Promise<T>,
   requestUI: (method: "request_platform_approval", params: RequestPlatformApprovalParams) => Promise<{ token: string; lifetime: "once" | "session" | "project" }>,
+  capabilities?: string[],
 ): Promise<T> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -1625,6 +1626,7 @@ export async function withApproval<T>(
         action: parsed.action,
         target: parsed.target,
         description: describeAction(parsed.action, parsed.target),
+        ...(capabilities && capabilities.length > 0 ? { capabilities } : {}),
       });
     }
   }
