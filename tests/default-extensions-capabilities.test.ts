@@ -30,6 +30,7 @@ import { sampleProgressFactory } from "../src/extensions-default/sample-progress
 import { sampleFormFactory } from "../src/extensions-default/sample-form";
 import { sampleFormattingFactory } from "../src/extensions-default/sample-formatting";
 import { sampleSlotWidgetFactory } from "../src/extensions-default/sample-slot-widget";
+import { cacheMissNoticesFactory } from "../src/extensions-default/cache-miss-notices";
 import { testImageToolFactory } from "../src/extensions-default/test-image-tool";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
@@ -48,6 +49,7 @@ const DECLARED: Record<string, readonly Capability[]> = {
   "sample-form": ["ui", "register-command"],
   "sample-formatting": ["ui", "register-command"],
   "sample-slot-widget": ["ui", "register-command"],
+  "cache-miss-notices": ["ui"],
   "test-image": ["register-tool"],
 };
 
@@ -97,6 +99,9 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
     { name: "sample-progress", factory: sampleProgressFactory },
     { name: "sample-form", factory: sampleFormFactory },
     { name: "sample-formatting", factory: sampleFormattingFactory },
+    // cache-miss-notices: registerMessageRenderer (ui) + on("message_end")
+    // (events default) at registration — both allowed under its declared grant.
+    { name: "cache-miss-notices", factory: cacheMissNoticesFactory },
   ];
 
   for (const { name, factory } of registerOnly) {
@@ -148,6 +153,15 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       expect(() => factoriesByName[name]!(pi)).toThrow(/ui/);
     });
   }
+
+  it("cache-miss-notices: under-declaring (dropping ui) breaks registration", () => {
+    // registerMessageRenderer is ui-gated and called unconditionally at
+    // registration, so dropping ui makes the factory throw immediately.
+    resetRegisteredRenderers();
+    const raw = makeCapturingRawPi();
+    const pi = wrapPiForExtension("cache-miss-notices", raw as never, NO_DEPS, new Set<Capability>([]));
+    expect(() => cacheMissNoticesFactory(pi)).toThrow(/ui/);
+  });
 
   it("anthropic-oauth: under-declaring (dropping network) breaks registration", () => {
     const raw = makeCapturingRawPi();

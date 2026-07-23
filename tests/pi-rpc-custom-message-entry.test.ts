@@ -20,6 +20,7 @@ import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { wrapPiForExtension, resetRegisteredRenderers } from "../src/agent/extension-host";
+import type { Capability } from "../src/agent/extension-capabilities";
 
 // ---------------------------------------------------------------------------
 // node-fs stub mock
@@ -326,7 +327,14 @@ describe("pi-rpc-server: custom_message_appended", () => {
     // Register a widget factory for "checklist" into the module-level renderer
     // registry that the server's syncRenderers() pulls from. A stub Widget is
     // enough — hasRenderer() only checks the map has the key.
-    const wrapped = wrapPiForExtension("test", {} as never);
+    // registerMessageRenderer is now ui-gated (Phase 3 capability scoping), so
+    // the wrapper needs deps + a grant that includes "ui".
+    const wrapped = wrapPiForExtension(
+      "test",
+      {} as never,
+      { getHistory: () => [], registerCompactableType: () => {} },
+      new Set<Capability>(["ui"]),
+    );
     (wrapped as unknown as {
       registerMessageRenderer: (t: string, f: () => { render(): void; onAction(): void }) => void;
     }).registerMessageRenderer("checklist", () => ({ render() {}, onAction() {} }));
