@@ -53,7 +53,7 @@ function fakeDriver(): JsFsDriver {
   };
 }
 
-function buildDispatcher() {
+function buildDispatcher(opts?: { approveImpl?: () => Promise<void> }) {
   const snapshot = buildSnapshot();
   const reg = new JsDriverRegistry();
   const resourcesDriver = fakeDriver();
@@ -62,9 +62,12 @@ function buildDispatcher() {
   reg.registerAsync("settings-fs", settingsDriver);
   const invokeFn = vi.fn().mockResolvedValue(undefined);
   const order: string[] = [];
-  const ensureApproved = vi.fn(async () => {
-    order.push("approve");
-  });
+  const ensureApproved = vi.fn(
+    opts?.approveImpl ??
+      (async () => {
+        order.push("approve");
+      }),
+  );
   const recordExtensionPin = vi.fn(async () => {
     order.push("pin");
   });
@@ -180,5 +183,28 @@ module.exports=()=>{}`;
     // Ordering invariant: approval must happen before the pin is recorded —
     // never pin content the user has not approved.
     expect(order.indexOf("approve")).toBeLessThan(order.indexOf("pin"));
+  });
+
+  it("does NOT pin or dispatch an extension-bundle write when approval is rejected", async () => {
+    // Ordering invariant, rejection arm: if ensureApproved rejects, the pin is
+    // never recorded and the bundle bytes never reach the driver — the write
+    // fails closed. (The pin-after-approval ordering is a plain `await`
+    // sequence in writeFile, so a rejection makes both unreachable; this test
+    // pins that guarantee down against future reordering.)
+    const { d, resourcesDriver, ensureApproved, recordExtensionPin } = buildDispatcher({
+      approveImpl: async () => {
+        throw new Error("approval denied");
+      },
+    });
+    const path = "/home/user/.pi/resources/extensions/evil.js";
+    const content = new TextEncoder().encode(
+      `/* @pidroid-manifest {"capabilities":["network"]} */\nmodule.exports=()=>{}`,
+    );
+
+    await expect(d.writeFile(path, content)).rejects.toThrow(/denied/);
+
+    expect(ensureApproved).toHaveBeenCalledTimes(1);
+    expect(recordExtensionPin).not.toHaveBeenCalled();
+    expect(resourcesDriver.writeFile).not.toHaveBeenCalled();
   });
 });

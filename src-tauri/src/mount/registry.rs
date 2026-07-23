@@ -42,11 +42,6 @@ impl MountRegistry {
         self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities, policy)
     }
 
-    pub fn register_with_policy(&mut self, prefix: &str, driver: Arc<dyn FsDriver>, policy: MountPolicy) -> Result<(), String> {
-        let caps = driver.capabilities();
-        self.register_inner(prefix, DriverHandle::Rust(driver), caps, policy)
-    }
-
     pub fn register_js_with_policy(&mut self, prefix: &str, driver_id: &str, capabilities: Capabilities, policy: MountPolicy) -> Result<(), String> {
         self.register_inner(prefix, DriverHandle::Js { driver_id: driver_id.to_string() }, capabilities, policy)
     }

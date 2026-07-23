@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PiRpcClient } from "../pi-rpc/client";
 
 export type ProbeStatus = "pass" | "fail" | "info";
@@ -250,19 +250,10 @@ interface DiagnosticsViewProps {
 export function DiagnosticsView({ client }: DiagnosticsViewProps) {
   const [results, setResults] = useState<ProbeResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Seed from a snapshot of already-buffered boot-time errors via a lazy
-  // useState initializer (pure, side-effect-free) rather than
-  // `client.onExtensionError`'s replay-via-callback loop. The initializer is
-  // safe to run twice under React StrictMode's dev-only double-invocation
-  // (the second run's result is simply discarded); a replay loop that calls
-  // setState from inside an effect body is NOT — it would append the same
-  // buffered events twice. See the doc comment on
-  // PiRpcClient.onExtensionError / getBufferedExtensionErrors.
-  const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>(() =>
-    client
-      ? client.getBufferedExtensionErrors().map((e) => ({ ...e, time: Date.now() }))
-      : [],
-  );
+  const [extensionErrors, setExtensionErrors] = useState<ExtensionErrorEntry[]>([]);
+  // Guards the one-time seed of already-buffered boot-time errors (below)
+  // against React StrictMode's dev-only mount→cleanup→mount double effect run.
+  const seededExtensionErrorsRef = useRef(false);
   const [expandedErrors, setExpandedErrors] = useState<Set<number>>(new Set());
 
   useEffect(() => {
@@ -277,9 +268,19 @@ export function DiagnosticsView({ client }: DiagnosticsViewProps) {
 
   useEffect(() => {
     if (!client) return;
-    // Live-only: the initial (already-buffered) errors were already seeded
-    // above via the lazy useState initializer, so this subscription only
-    // needs to append NEW errors that arrive after mount.
+    // Seed the already-buffered boot-time errors and subscribe to live ones in
+    // the SAME synchronous tick. Because the seed read and the subscribe happen
+    // with no `await`/yield between them, no `extension_error` (delivered as a
+    // separate postMessage macrotask) can slip through the gap: everything up
+    // to now is captured by the seed, everything after by the subscription —
+    // no loss, no double-count. The ref makes the seed one-time so StrictMode's
+    // dev-only mount→cleanup→mount doesn't append the buffered errors twice
+    // (state persists across the remount; re-subscribing after the cleanup's
+    // unsubscribe is still correct).
+    if (!seededExtensionErrorsRef.current) {
+      seededExtensionErrorsRef.current = true;
+      setExtensionErrors(client.getBufferedExtensionErrors().map((e) => ({ ...e, time: Date.now() })));
+    }
     return client.subscribe((ev) => {
       if (ev.type === "extension_error") {
         setExtensionErrors((prev) => [...prev, { source: ev.source, message: ev.message, time: Date.now() }]);
