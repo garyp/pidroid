@@ -128,6 +128,7 @@ export class OPFSResourceLoader implements ResourceLoader {
   ) {}
 
   private _extensionsResult: LoadExtensionsResult | null = null;
+  private _lastCwd: string | null = null;
 
   getExtensions(): LoadExtensionsResult {
     // Returns the last result from loadExtensionsAsync(), or an empty result on
@@ -151,6 +152,7 @@ export class OPFSResourceLoader implements ResourceLoader {
    * (pi.sendMessage, pi.appendEntry, pi.exec, ...) outside registration time.
    */
   async loadExtensionsAsync(cwd: string): Promise<LoadExtensionsResult> {
+    this._lastCwd = cwd;
     // Re-registering the same builtin/user extensions on this call would
     // otherwise trip the "last-write-wins" warning below for every renderer
     // registered by a previous call.
@@ -439,7 +441,18 @@ export class OPFSResourceLoader implements ResourceLoader {
     // Phase 5 can layer dynamic path extension on top if needed.
   }
 
+  /**
+   * Re-read extensions from OPFS, matching upstream ResourceLoader.reload().
+   * Upstream's Node loader re-reads its resource dirs on reload; ours re-runs
+   * loadExtensionsAsync for the last-loaded cwd so AgentSession.reload()'s
+   * in-place extension-runner swap rebuilds from a FRESH extension list (fresh
+   * ExtensionRuntime, renderers reset, pins re-checked). A no-op here would
+   * leave the runner rebuilding from the stale cached result. Before the first
+   * load no cwd is known, so it is a safe no-op.
+   */
   async reload(): Promise<void> {
-    // No-op: loader is stateless; each getter reads from OPFS on demand.
+    if (this._lastCwd !== null) {
+      await this.loadExtensionsAsync(this._lastCwd);
+    }
   }
 }
