@@ -127,10 +127,19 @@ class LlmEngineHost(private val appContext: Context) {
      * passed `checkIsAlive()` from reaching JNI afterwards.
      *
      * A plain monitor rather than a coroutine mutex because it must be takeable
-     * from `requestNativeCancelAll`, which is a normal function called off the IPC
-     * thread. Every critical section is a single JNI call, so the blocking is
-     * bounded and short. Lock ordering is one-way — [lock] holders may take this
-     * monitor, never the reverse — so the two cannot deadlock.
+     * from `requestNativeCancelAll`, which is a normal (non-suspending) function.
+     * Lock ordering is one-way — [lock] holders may take this monitor, never the
+     * reverse — so the two cannot deadlock.
+     *
+     * **How long it can be held is unmeasured, and is not "short".** Each critical
+     * section is a single JNI call, but that call is a native *destructor*:
+     * `nativeDeleteConversation` may or may not wait for an in-flight decode
+     * (undocumented upstream — see the plugin's task report, risk #2b), and
+     * `nativeDeleteEngine` frees a multi-hundred-megabyte resident model. So a
+     * thread that waits on this monitor can be parked for an unknown,
+     * potentially very visible interval. **Never wait on it from the Android
+     * main/UI thread** — that is an ANR, on precisely the "stop" path the
+     * lock-free cancel design exists to keep responsive.
      */
     private val nativeLifecycle = Any()
 
@@ -216,6 +225,10 @@ class LlmEngineHost(private val appContext: Context) {
                 // engine we are about to drop is the difference between a clean
                 // retry and a leaked native engine.
                 if (candidate.isInitialized()) {
+                    // Deliberately outside `nativeLifecycle`: this engine was never
+                    // published to the `engine` field and owns no conversation, so
+                    // no cancel can be racing it. (Noted because risk #2a's triage
+                    // step is "find a close() that bypasses the monitor".)
                     runCatching { candidate.close() }
                 }
                 continue
@@ -256,6 +269,11 @@ class LlmEngineHost(private val appContext: Context) {
      *
      * The caller is still expected to cancel the coroutine `Job` as well — this
      * only unblocks the native side.
+     *
+     * **Blocking. Must not be called from the Android main/UI thread**: it waits
+     * on [nativeLifecycle], which a concurrent teardown can hold across a native
+     * destructor of unmeasured duration. `LocalLlmPlugin` hops both this and
+     * [requestNativeCancelAll] onto a dedicated thread for exactly this reason.
      */
     fun requestNativeCancel(requestId: String) {
         if (activeRequestId != requestId) return
@@ -270,6 +288,8 @@ class LlmEngineHost(private val appContext: Context) {
      * `nativeSendMessageAsync` runs on its own native thread, so a cancelled
      * collector leaves the decode running, and the `unload()` that follows would
      * then close a `Conversation`/`Engine` the native side is still using.
+     *
+     * **Blocking — same UI-thread prohibition as [requestNativeCancel].**
      */
     fun requestNativeCancelAll() {
         // Both the isAlive check and the JNI call must be inside the monitor —

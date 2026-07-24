@@ -25,13 +25,14 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,29 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
 
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    /**
+     * Where native-cancel requests run.
+     *
+     * `@Command` bodies execute on the Android **main/UI thread** — wry registers
+     * its MainPipe callback on `ThreadLooper::for_thread()` from the Activity's
+     * thread, and `PluginManager.dispatchPluginMessage` then calls
+     * `plugin.invoke(invoke)` synchronously with no thread hop. So a `@Command`
+     * that calls `LlmEngineHost.requestNativeCancel*` directly would wait on the
+     * host's `nativeLifecycle` monitor *on the UI thread*, and a teardown holding
+     * that monitor across `nativeDeleteConversation`/`nativeDeleteEngine` (a
+     * multi-hundred-MB free, duration unmeasured) turns "stop" into an ANR — the
+     * exact opposite of what the lock-free cancel design is for.
+     *
+     * Single-threaded so concurrent cancels serialize here instead of piling up
+     * threads against the monitor, and daemon so a stuck native destructor can
+     * never keep the process alive. Ordering is still enforced by the monitor;
+     * this only decides *who waits*. Submission is non-blocking, so in the common
+     * case (monitor free) the native cancel is delivered essentially immediately.
+     */
+    private val nativeCancelExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "local-llm-cancel").apply { isDaemon = true }
+    }
+
     // -----------------------------------------------------------------------
     // Commands
     // -----------------------------------------------------------------------
@@ -140,9 +164,8 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
     @Command
     fun loadModel(invoke: Invoke) {
         val args = invoke.parseArgs(LoadModelArgs::class.java)
-        if (rejectIfShutDown(invoke)) return
         cancelAllJobs()
-        scope.launch {
+        launchSettling(invoke) {
             try {
                 val activeBackend = host.load(args.modelPath, args.backend, args.cacheDir)
                 invoke.resolve(JSObject().put("activeBackend", activeBackend))
@@ -167,15 +190,9 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         val channel = args.onEvent
         val request = args.toHostRequest()
 
-        if (!scope.isActive) {
-            // No coroutine will ever run, so the terminal event has to be
-            // synthesized here or the caller waits forever.
-            channel.send(errorEvent("plugin has been destroyed"))
-            invoke.resolve()
-            return
-        }
-
+        val started = AtomicBoolean(false)
         val job = scope.launch {
+            started.set(true)
             try {
                 host.generate(request) { event -> channel.send(event.toJSObject()) }
             } catch (cancelled: CancellationException) {
@@ -183,8 +200,12 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
                 // than in the host so it also covers cancellation that happens
                 // before the host's body ever runs (e.g. while it is still
                 // waiting for the engine lock). `Channel.send` is not a
-                // suspending call, so it works fine from a cancelled coroutine.
-                channel.send(errorEvent("cancelled"))
+                // suspending call, so it works fine from a cancelled coroutine —
+                // but it does cross JNI, so it gets the same runCatching as the
+                // Throwable arm below: a throw here would escape into
+                // scope.launch, which has no CoroutineExceptionHandler.
+                runCatching { channel.send(errorEvent("cancelled")) }
+                    .onFailure { Log.w(TAG, "could not deliver cancelled event", it) }
             } catch (t: Throwable) {
                 // The host already terminates the stream for its own failures —
                 // but it does so by calling `emit`, which crosses JNI via
@@ -203,33 +224,46 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // sharing a requestId would otherwise be able to interleave and leave the
         // losing job unregistered (so uncancellable) while both write one channel.
         jobs.put(request.requestId, job)?.cancel()
-        job.invokeOnCompletion { jobs.remove(request.requestId, job) }
+        job.invokeOnCompletion {
+            jobs.remove(request.requestId, job)
+            // Same exact-rather-than-racy shutdown guard as `launchSettling`, but
+            // this command's failure channel is the event stream, not the invoke:
+            // if the body provably never ran, nothing has terminated the stream,
+            // so the caller would wait forever.
+            if (!started.get()) {
+                runCatching { channel.send(errorEvent("plugin has been destroyed")) }
+            }
+        }
 
         invoke.resolve()
     }
 
+    /**
+     * Fire-and-forget: resolves as soon as the cancel has been *requested*, not
+     * once the generation has stopped. The generation's own terminal `error`
+     * event on `onEvent` is what tells the caller it actually ended.
+     */
     @Command
     fun cancelGeneration(invoke: Invoke) {
         val args = invoke.parseArgs(CancelGenerationArgs::class.java)
-        // Native side first: cancelProcess() unblocks the JNI callback so the
-        // collector actually unwinds. Cancelling only the Job would leave the
-        // native decode running to completion. The host ignores the call unless
-        // this really is the request it is generating.
-        host.requestNativeCancel(args.requestId)
+        // Native cancel submitted before the Job is cancelled, preserving the
+        // original intent: cancelProcess() unblocks the JNI callback so the
+        // collector unwinds, whereas cancelling only the Job would leave the
+        // native decode running to completion. It is submitted rather than called
+        // because this runs on the UI thread — see [nativeCancelExecutor]. The
+        // host ignores it unless this really is the request it is generating.
+        submitNativeCancel { host.requestNativeCancel(args.requestId) }
         jobs.remove(args.requestId)?.cancel()
-        // Synchronous: cancellation must not queue behind the generation it is
-        // trying to stop, and both calls above are non-blocking.
         invoke.resolve()
     }
 
     @Command
     fun unloadModel(invoke: Invoke) {
-        if (rejectIfShutDown(invoke)) return
         // Cancel first, then unload: `host.unload()` waits on the same lock a
         // running generation holds, so without this it would block until the
         // generation finished on its own.
         cancelAllJobs()
-        scope.launch {
+        launchSettling(invoke) {
             try {
                 host.unload()
                 invoke.resolve()
@@ -277,25 +311,37 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * own.
      */
     override fun onDestroy(activity: AppCompatActivity) {
+        // Runs on the UI thread, so nothing here may block: cancelAllJobs only
+        // *submits* the native cancel, and the unload is dispatched.
         cancelAllJobs()
         scope.cancel()
-        // Off the main thread and on a live scope. Ordering works out on its
-        // own: the cancelled generations release the engine lock as they unwind,
-        // then unload() acquires it and closes the engine.
+        // Off the main thread and on a live scope. Ordering works out on its own:
+        // the cancelled generations release the engine lock as they unwind, then
+        // unload() acquires it and closes the engine.
         teardownScope.launch { runCatching { host.unload() } }
+        // shutdown(), not shutdownNow(): the cancel submitted just above must
+        // still run — it is what lets the native decode wind down before that
+        // unload closes the conversation. Non-blocking (no awaitTermination), and
+        // the worker is a daemon, so a wedged native destructor cannot hold the
+        // process open.
+        runCatching { nativeCancelExecutor.shutdown() }
     }
 
     /**
      * Stops every generation, native side included.
      *
-     * The `requestNativeCancelAll()` is not optional: `Job.cancel()` only
-     * unwinds the Kotlin collector, while LiteRT-LM's decode continues on its own
-     * native thread. Both callers ([unloadModel] and [onDestroy]) go on to close
-     * the conversation and engine, which must not happen underneath a live
+     * The `requestNativeCancelAll()` is not optional: `Job.cancel()` only unwinds
+     * the Kotlin collector, while LiteRT-LM's decode continues on its own native
+     * thread. All three callers ([loadModel], [unloadModel], [onDestroy]) go on to
+     * close the conversation and engine, which must not happen underneath a live
      * native generation.
+     *
+     * Non-blocking: the native cancel is *submitted* to [nativeCancelExecutor],
+     * so this is safe to call from the UI thread. It is submitted before the jobs
+     * are cancelled so the native side still gets the earlier start it wants.
      */
     private fun cancelAllJobs() {
-        host.requestNativeCancelAll()
+        submitNativeCancel { host.requestNativeCancelAll() }
         for (job in jobs.values) {
             job.cancel()
         }
@@ -303,17 +349,44 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Rejects and returns true if [onDestroy] has already cancelled [scope].
+     * Hands a blocking native-cancel call to [nativeCancelExecutor].
      *
-     * Without this a command that dispatches onto a dead scope never runs its
-     * body, so `invoke` is neither resolved nor rejected and the JS promise hangs
-     * for the lifetime of the process. `generate` handles the same case inline
-     * because its failure channel is the event stream, not the invoke.
+     * `runCatching` covers `RejectedExecutionException` after [onDestroy] has shut
+     * the executor down, and keeps any native throw from escaping the executor
+     * thread (where it would reach the default uncaught-exception handler).
      */
-    private fun rejectIfShutDown(invoke: Invoke): Boolean {
-        if (scope.isActive) return false
-        invoke.reject("plugin has been destroyed")
-        return true
+    private fun submitNativeCancel(action: () -> Unit) {
+        runCatching {
+            nativeCancelExecutor.execute {
+                runCatching(action).onFailure { Log.w(TAG, "native cancel failed", it) }
+            }
+        }.onFailure { Log.w(TAG, "could not submit native cancel", it) }
+    }
+
+    /**
+     * Launches [body] on [scope] and guarantees `invoke` gets settled even if the
+     * coroutine never runs.
+     *
+     * A bare `scope.isActive` pre-check would be check-then-act: [onDestroy] can
+     * cancel the scope between the check and the `launch`, after which the body
+     * never executes and nothing ever resolves or rejects `invoke` — the JS
+     * promise then hangs for the life of the process. Testing `started` from the
+     * completion handler is exact instead of racy: it is set as the coroutine's
+     * first statement, so "not started" means the body provably never ran and
+     * cannot have settled `invoke` itself. On an already-cancelled scope
+     * `invokeOnCompletion` fires synchronously, so the rejection is immediate.
+     */
+    private fun launchSettling(invoke: Invoke, body: suspend () -> Unit) {
+        val started = AtomicBoolean(false)
+        val job = scope.launch {
+            started.set(true)
+            body()
+        }
+        job.invokeOnCompletion {
+            if (!started.get()) {
+                runCatching { invoke.reject("plugin has been destroyed") }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
