@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The GPU backend of LiteRT-LM links against vendor OpenCL libraries that are
+    not part of the NDK's public API surface, so Android's namespace isolation
+    for native libraries (API 28+) blocks dlopen() unless the app declares them.
+    LiteRT-LM's own Kotlin getting-started guide states this verbatim:
+
+      "On Android, to use the GPU backend, the app needs to request the
+       depending native libraries explicitly by adding the following to your
+       AndroidManifest.xml inside the <application> tag"
+
+        <uses-native-library android:name="libvndksupport.so" android:required="false"/>
+        <uses-native-library android:name="libOpenCL.so" android:required="false"/>
+
+    Source: google-ai-edge/LiteRT-LM, tag v0.14.0,
+    docs/api/kotlin/getting_started.md § "2. Initialize the Engine".
+
+    Both are required="false": on devices without an OpenCL driver the entries
+    are simply unsatisfied instead of making the app uninstallable, and
+    LlmEngineHost.load() falls back from "gpu" to "cpu" when Engine.initialize()
+    then fails. This is also why the x86_64 emulator (no OpenCL) is expected to
+    land on the CPU backend rather than error out.
+
+    Declared here rather than in the consuming app's manifest so the plugin
+    stays self-contained: AGP's manifest merger folds these <application>
+    children into the app manifest automatically. The NPU backend needs no
+    manifest entry — it is pointed at a directory instead, via
+    Backend.NPU(nativeLibraryDir = ...).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+    </application>
+</manifest>
