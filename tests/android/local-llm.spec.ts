@@ -200,6 +200,15 @@ function assertEventShape(e: unknown): asserts e is LlmEventLike {
  * chunks instead of the grand total) rather than treating the red as a
  * real regression. See the same triage note in task-5-report.md's
  * EMULATOR RUN INSTRUCTIONS pass-criteria section.
+ *
+ * LIKELIEST FALSE-POSITIVE SITE (fix round 2, re-reviewer observation): the
+ * "generate: incremental text_delta events..." test's short, closed-ended
+ * prompt ("Reply with exactly: pidroid") is the call in this file MOST
+ * likely to produce very few chunks whose last one is a large fraction of
+ * the total — e.g. two chunks of similar size trip a false positive far more
+ * easily than the long, multi-chunk streams in the long-generation stress
+ * test. If that specific test is the one that goes red on this check,
+ * treat it as the tuning candidate before anything else.
  */
 function assertDeltasLookIncremental(deltaTexts: string[]): void {
   if (deltaTexts.length < 2) return; // nothing to compare a single chunk against
@@ -338,6 +347,97 @@ function makeGenerateToCompletionScript(opts: {
     await new Promise((r) => setTimeout(r, 200));
   }
   return JSON.stringify({ events, timedOut: !events.some(isTerminal) });
+})()
+`.trim();
+}
+
+/**
+ * Like makeGenerateToCompletionScript, but bounds the call's total
+ * wall-clock cost even if the model NEVER reaches a natural terminal event
+ * on its own — which is a real risk for the open-ended/long-form prompts
+ * this is used for (fix round 2, design-risk fix): `maxTokens` is
+ * documented-ignored by the plugin (`LlmEngineHost.kt` / the plugin
+ * README's "Deliberate gaps"), and `EngineConfig.maxNumTokens` caps the
+ * whole KV-cache size, not per-request output length — so a small,
+ * non-tool-tuned model asked for a "long, detailed story" or to "count to
+ * N" can in principle ramble past any prompt-side ask without ever emitting
+ * EOS. Hard-gating "reached done within deadlineMs" would therefore make a
+ * CAPABILITY fact (this model didn't stop) look like a PLUMBING failure,
+ * and would leave the call's true worst-case wall-clock time unbounded
+ * except by vitest's own generic (undiagnostic) test timeout.
+ *
+ * Behaviour: waits up to `deadlineMs` for a natural terminal (done/error)
+ * event, same as the plain version. If the deadline expires without one,
+ * falls back to `cancelGeneration()` and waits a further, SHORT, bounded
+ * `postCancelSettleMs` for the cancel's own terminal event — then takes one
+ * more brief quiet-window snapshot to check nothing arrives after it. This
+ * doubles as extra task-4 risk-#14 coverage (cancel must still stop an
+ * open-ended, still-running decode) and caps the call's total wall-clock
+ * cost at roughly `deadlineMs + postCancelSettleMs + 2s`, independent of
+ * model behaviour — which is what lets the OUTER `it(...)` timeout stay a
+ * fixed, comfortably-bounded number instead of depending on whether this
+ * particular model happens to emit EOS.
+ *
+ * The caller is expected to treat `reachedNaturalTerminal: false` as a
+ * CAPABILITY-tier soft observation (log it, don't fail on it), while still
+ * hard-asserting `terminalReachedAfterCancel` and an empty
+ * `eventsAfterTerminal` in that branch — those two are genuine plumbing
+ * facts (cancel must work) regardless of why the fallback was needed.
+ */
+function makeStreamWithForcedCancelFallbackScript(opts: {
+  guestJsUrl: string;
+  requestId: string;
+  text: string;
+  systemPrompt?: string;
+  deadlineMs: number;
+  postCancelSettleMs: number;
+}): string {
+  const request = {
+    requestId: opts.requestId,
+    messages: [{ role: "user", text: opts.text }],
+    ...(opts.systemPrompt ? { systemPrompt: opts.systemPrompt } : {}),
+  };
+  return `
+(async () => {
+  ${importAndCollect(opts.guestJsUrl)}
+  const events = [];
+  await mod.generate(${JSON.stringify(request)}, (e) => events.push(e));
+  const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
+
+  const deadline = Date.now() + ${opts.deadlineMs};
+  while (!events.some(isTerminal) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const reachedNaturalTerminal = events.some(isTerminal);
+
+  let forcedCancel = false;
+  let terminalReachedAfterCancel = null;
+  let eventsAfterTerminal = [];
+  if (!reachedNaturalTerminal) {
+    forcedCancel = true;
+    await mod.cancelGeneration(${JSON.stringify(opts.requestId)});
+    const cancelDeadline = Date.now() + ${opts.postCancelSettleMs};
+    while (!events.some(isTerminal) && Date.now() < cancelDeadline) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    terminalReachedAfterCancel = events.some(isTerminal);
+    if (terminalReachedAfterCancel) {
+      // Brief quiet window so a decode that ignored the cancel (the exact
+      // risk-#14 regression this doubles as coverage for) has a chance to
+      // leak an extra event before we snapshot "events after terminal".
+      await new Promise((r) => setTimeout(r, 2000));
+      const terminalIdx = events.findIndex(isTerminal);
+      eventsAfterTerminal = events.slice(terminalIdx + 1);
+    }
+  }
+
+  return JSON.stringify({
+    events,
+    reachedNaturalTerminal,
+    forcedCancel,
+    terminalReachedAfterCancel,
+    eventsAfterTerminal,
+  });
 })()
 `.trim();
 }
@@ -656,7 +756,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
               parametersJsonSchema: '{"type":"object","properties":{}}',
             },
           ],
-          deadlineMs: 150_000,
+          deadlineMs: 90_000,
         }),
       )) as string;
       const plumbing = JSON.parse(plumbingRaw) as { events: LlmEventLike[]; timedOut: boolean };
@@ -752,14 +852,33 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         ).toBeDefined();
       }
     },
-    240_000,
+    // Outer-vs-internal budget (fix round 2): this test makes TWO
+    // evaluateInTarget calls in sequence, each with its own internal
+    // polling deadline that evaluateInTarget itself does not bound —
+    // (a) the plumbing check (deadlineMs 90_000) and (b) the round-trip
+    // check, whose script waits up to its OWN deadlineMs (90_000) TWICE
+    // sequentially (once for the tool-nudged call, again for the
+    // toolResult follow-up only if a tool call happened) — so (b)'s
+    // worst case alone is 180_000. Worst-case total: 90_000 + 180_000 =
+    // 270_000. The outer gate below must exceed that plus round-trip/JSON
+    // overhead, or a slow-but-healthy run dies as a generic "Test timed
+    // out" instead of this test's own diagnostic messages.
+    360_000,
   );
 
   it(
     "long generation stress test: no dropped/reordered text_delta chunks (PLUMBING, task-4 " +
       "risks #11/#12), plus a best-effort counting-compliance check (CAPABILITY-DEPENDENT)",
     async () => {
-      // --- Phase 1: PLUMBING (hard gate, model-agnostic) ---
+      // Shared bound for both phases' forced-cancel fallback — see
+      // makeStreamWithForcedCancelFallbackScript's doc comment. Kept short
+      // relative to deadlineMs: cancelGeneration itself must resolve <2s
+      // (risk #13) and its terminal event should follow promptly, so 15s is
+      // generous margin, not a tight budget.
+      const postCancelSettleMs = 15_000;
+      const phaseDeadlineMs = 240_000;
+
+      // --- Phase 1: mostly PLUMBING (hard gate, model-agnostic) ---
       //
       // An open-ended creative prompt, deliberately NOT a precise-formatting
       // task like "count 1..40" or "call this tool". Any functioning causal
@@ -768,13 +887,25 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       // escalation — will happily keep producing tokens for this; small
       // instruct models are frequently BAD at precise short/structured
       // output but perfectly willing to ramble at length on an open prompt.
-      // That's what lets everything in this phase be genuinely
-      // capability-independent: a failure here means the PLUGIN is broken,
-      // not that "this model isn't smart enough."
+      // That's what lets the wire-shape/no-gap/incremental-chunk checks
+      // below be genuinely capability-independent: a failure THERE means
+      // the PLUGIN is broken, not that "this model isn't smart enough."
+      //
+      // What is NOT capability-independent (fix round 2 design-risk fix):
+      // whether the model reaches a natural "done" AT ALL within the
+      // deadline. `maxTokens` is documented-ignored by the plugin and
+      // `EngineConfig.maxNumTokens` bounds KV-cache size, not output length
+      // — so a small, non-tool-tuned model can in principle ramble on an
+      // open-ended prompt without ever emitting EOS. Hard-gating "reached
+      // done in time" would turn that capability fact into a false plumbing
+      // failure. makeStreamWithForcedCancelFallbackScript handles this: if
+      // the deadline expires, it force-cancels and reports that separately,
+      // which is treated as CAPABILITY-tier soft below — the cancel itself
+      // working is still a hard, and bonus risk-#14, assertion.
       const streamRaw = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeGenerateToCompletionScript({
+        makeStreamWithForcedCancelFallbackScript({
           guestJsUrl: GUEST_JS_URL,
           requestId: "long-stream-1",
           text: "Write a long, detailed story about a robot exploring an overgrown garden.",
@@ -782,28 +913,62 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           // default model (SmolLM-135M-Instruct) decodes much faster than
           // the originally-planned Qwen3-0.6B — raise this back if you
           // escalate via PIDROID_LOCAL_LLM_MODEL_REPO.
-          deadlineMs: 240_000,
+          deadlineMs: phaseDeadlineMs,
+          postCancelSettleMs,
         }),
       )) as string;
-      const { events: streamEvents, timedOut: streamTimedOut } = JSON.parse(streamRaw) as {
+      const streamResult = JSON.parse(streamRaw) as {
         events: LlmEventLike[];
-        timedOut: boolean;
+        reachedNaturalTerminal: boolean;
+        forcedCancel: boolean;
+        terminalReachedAfterCancel: boolean | null;
+        eventsAfterTerminal: LlmEventLike[];
       };
 
-      expect(
-        streamTimedOut,
-        `open-ended generation did not complete in time; events=${JSON.stringify(streamEvents).slice(0, 2000)}`,
-      ).toBe(false);
-      for (const e of streamEvents) assertEventShape(e);
-      expect(terminalEvent(streamEvents)?.type).toBe("done");
+      // HARD, PLUMBING: wire shapes for whatever arrived, regardless of
+      // whether the stream ended naturally or via the forced-cancel
+      // fallback.
+      for (const e of streamResult.events) assertEventShape(e);
 
-      const streamDeltaTexts = streamEvents.filter((e) => e.type === "text_delta").map((e) => e.text as string);
+      const streamDeltaTexts = streamResult.events
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.text as string);
       expect(
         streamDeltaTexts.length,
         "expected at least some text_delta output from an open-ended prompt — zero output from a " +
           "loaded model is an engine-level failure, not a capability gap",
       ).toBeGreaterThan(0);
       assertDeltasLookIncremental(streamDeltaTexts);
+
+      if (streamResult.reachedNaturalTerminal) {
+        expect(terminalEvent(streamResult.events)?.type).toBe("done");
+      } else {
+        // CAPABILITY-tier soft observation, not a plumbing failure by
+        // itself — see the design-risk comment above this call.
+        console.warn(
+          `[local-llm.spec.ts] CAPABILITY OBSERVATION (not necessarily a plumbing failure): the ` +
+            `configured model did not reach a natural "done" within ${phaseDeadlineMs}ms on an ` +
+            `open-ended prompt, so a cancelGeneration() fallback was used instead. Expected/tolerated: ` +
+            `maxTokens is documented-ignored (see the plugin README's "Deliberate gaps"), so a small ` +
+            `model can ramble past any deadline without emitting EOS. This is only a real problem if ` +
+            `the hard assertions immediately below (the fallback cancel actually working) also fail.`,
+        );
+
+        // HARD, and bonus task-4 risk-#14 coverage: the forced cancel must
+        // still produce a terminal event, and nothing may arrive after it.
+        // If either of these fails, it's a genuine plumbing regression
+        // (an unstoppable decode), not a capability gap.
+        expect(
+          streamResult.terminalReachedAfterCancel,
+          "cancelGeneration() fallback must still produce a terminal event within the post-cancel " +
+            "settle window — false here means the decode may be unstoppable (task-4 risk #14), a real " +
+            "plumbing failure regardless of model capability",
+        ).toBe(true);
+        expect(
+          streamResult.eventsAfterTerminal,
+          "no event may arrive after the forced-cancel's terminal event (task-4 risk #14)",
+        ).toEqual([]);
+      }
 
       // Informational only: whether this run actually stress-tested the
       // 64-element trySend buffer (task-4 risk #12) at all. Not a hard gate
@@ -830,7 +995,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       // `usage` itself is best-effort (risk #10) and the chunks-per-token
       // ratio isn't guaranteed 1:1 (a chunk may bundle more than one token),
       // so this is a loud diagnostic, not a hard assertion.
-      const streamUsage = streamEvents.find((e) => e.type === "usage");
+      const streamUsage = streamResult.events.find((e) => e.type === "usage");
       if (streamUsage) {
         const completionTokens = streamUsage.completionTokens as number;
         if (completionTokens > 0) {
@@ -850,46 +1015,73 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       // --- Phase 2: CAPABILITY-DEPENDENT (best-effort, never a hard gate) ---
       //
       // Counting to N is a precise-formatting instruction-following task,
-      // substantially harder than phase 1's open-ended prompt. A miss here
-      // is expected/tolerated on SmolLM-135M-Instruct (the default) and is
-      // NOT, by itself, evidence of a plumbing regression — phase 1 above
-      // already covers that. If you need real content-level confirmation of
-      // risk #12 (not just the model-agnostic ratio heuristic above),
-      // escalate to Qwen3-0.6B via PIDROID_LOCAL_LLM_MODEL_REPO, which is
-      // more likely (though still not guaranteed) to comply. Never silently
-      // skipped: a miss is always logged loudly (console.error) with the
-      // full actual reply, even though it does not fail the test.
+      // substantially harder than phase 1's open-ended prompt, AND shares
+      // phase 1's same "may never emit EOS" risk — so this also uses the
+      // forced-cancel fallback script, with the identical PLUMBING-vs-
+      // CAPABILITY split for "reached done naturally." A miss on the
+      // counting CONTENT (not the termination path) is expected/tolerated
+      // on SmolLM-135M-Instruct (the default) and is NOT, by itself,
+      // evidence of a plumbing regression — phase 1 above already covers
+      // that. If you need real content-level confirmation of risk #12 (not
+      // just the model-agnostic ratio heuristic above), escalate to
+      // Qwen3-0.6B via PIDROID_LOCAL_LLM_MODEL_REPO, which is more likely
+      // (though still not guaranteed) to comply. Never silently skipped: a
+      // miss is always logged loudly (console.error) with the full actual
+      // reply, even though it does not fail the test.
       const upTo = 40;
       const countingRaw = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeGenerateToCompletionScript({
+        makeStreamWithForcedCancelFallbackScript({
           guestJsUrl: GUEST_JS_URL,
           requestId: "counting-1",
           text: `Count from 1 to ${upTo}. Write each number on its own line, digits only, nothing else.`,
           systemPrompt: "You are a terse assistant that follows formatting instructions exactly.",
-          deadlineMs: 240_000,
+          deadlineMs: phaseDeadlineMs,
+          postCancelSettleMs,
         }),
       )) as string;
-      const { events: countingEvents, timedOut: countingTimedOut } = JSON.parse(countingRaw) as {
+      const countingResult = JSON.parse(countingRaw) as {
         events: LlmEventLike[];
-        timedOut: boolean;
+        reachedNaturalTerminal: boolean;
+        forcedCancel: boolean;
+        terminalReachedAfterCancel: boolean | null;
+        eventsAfterTerminal: LlmEventLike[];
       };
 
-      // The PLUMBING half of this second call is still a hard gate — a
-      // generation that never terminates, or whose chunks look cumulative,
-      // is a real regression on ANY prompt, capability-dependent or not.
-      expect(
-        countingTimedOut,
-        `counting generation did not complete in time; events=${JSON.stringify(countingEvents).slice(0, 2000)}`,
-      ).toBe(false);
-      for (const e of countingEvents) assertEventShape(e);
-      expect(terminalEvent(countingEvents)?.type).toBe("done");
-      assertDeltasLookIncremental(countingEvents.filter((e) => e.type === "text_delta").map((e) => e.text as string));
+      // The PLUMBING half of this second call is still a hard gate — wire
+      // shapes and the incremental-chunk check apply to whatever arrived,
+      // regardless of prompt or termination path.
+      for (const e of countingResult.events) assertEventShape(e);
+      assertDeltasLookIncremental(
+        countingResult.events.filter((e) => e.type === "text_delta").map((e) => e.text as string),
+      );
 
-      // ONLY this content-level check is soft.
+      if (countingResult.reachedNaturalTerminal) {
+        expect(terminalEvent(countingResult.events)?.type).toBe("done");
+      } else {
+        console.warn(
+          `[local-llm.spec.ts] CAPABILITY OBSERVATION (not necessarily a plumbing failure): the ` +
+            `configured model did not reach a natural "done" within ${phaseDeadlineMs}ms while counting ` +
+            `1..${upTo}, so a cancelGeneration() fallback was used. Same tolerated cause as phase 1 ` +
+            `above (maxTokens is documented-ignored).`,
+        );
+        expect(
+          countingResult.terminalReachedAfterCancel,
+          "cancelGeneration() fallback must still produce a terminal event (task-4 risk #14) — a real " +
+            "plumbing failure regardless of counting compliance",
+        ).toBe(true);
+        expect(countingResult.eventsAfterTerminal, "no event may arrive after the forced-cancel's terminal event").toEqual(
+          [],
+        );
+      }
+
+      // ONLY this content-level check is soft — including when the
+      // fallback had to cancel a still-rambling generation, in which case a
+      // partial/incomplete count is expected and this will simply (and
+      // correctly) log a miss rather than pass or fail silently.
       try {
-        assertCountingSequencePresent(concatenatedText(countingEvents), upTo);
+        assertCountingSequencePresent(concatenatedText(countingResult.events), upTo);
       } catch (err) {
         console.error(
           `[local-llm.spec.ts] CAPABILITY GAP (not a plumbing failure): the configured model did not ` +
@@ -900,7 +1092,14 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         );
       }
     },
-    300_000,
+    // Outer-vs-internal budget (fix round 2): each phase now has a HARD
+    // wall-clock ceiling of deadlineMs + postCancelSettleMs (+ ~2s quiet
+    // window) thanks to the forced-cancel fallback, i.e. ~257s per phase
+    // worst case, run sequentially = ~514s, plus evaluateInTarget/JSON
+    // overhead. The outer gate must exceed that comfortably, or a
+    // slow-but-healthy run (or a model that never emits EOS) dies as a
+    // generic "Test timed out" instead of this test's own diagnostics.
+    600_000,
   );
 
   it(
@@ -1084,11 +1283,23 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         "cancel-then-unload must never produce an ANR (task-4 risk #13) — see logcat above",
       ).toBe(false);
     },
-    // Reduced from an earlier 600_000 now that the default model
-    // (SmolLM-135M-Instruct) is much faster to decode/reload than the
-    // originally-planned Qwen3-0.6B — raise this back if you escalate via
+    // Outer-vs-internal budget (fix round 2 recheck): this test's only
+    // open-ended internal wait is firstDeltasTimeoutMs (60_000, phase 1,
+    // bounded) plus freshDeadlineMs (90_000, phase 2's post-cancel
+    // generation — same short "Reply with exactly: pidroid" shape as the
+    // basic-generate test, not the open-ended/counting prompts that needed
+    // fix round 2's forced-cancel-fallback treatment, so a plain bounded
+    // wait is still appropriate here). Everything else (unloadModel,
+    // loadModel, status, the Node-side settle sleep + adb CPU sampling,
+    // dumpLogcat) is either already hard-bounded by its own assertion
+    // (unloadMs < 15_000) or a fast one-shot call. Worst case sums to
+    // roughly 60_000 + 3_000 + 90_000 + 15_000 + ~60_000 (generous reload
+    // margin) + overhead ≈ 230-245s; reduced from an earlier 600_000 (sized
+    // for Qwen3-0.6B) but kept at a healthier margin than a bare
+    // sum-plus-a-little, per the same "recheck every test" pass that fixed
+    // tests 3 and 4's undersized gates. Raise this back if you escalate via
     // PIDROID_LOCAL_LLM_MODEL_REPO.
-    300_000,
+    360_000,
   );
 
   it(
