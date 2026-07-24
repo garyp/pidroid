@@ -34,6 +34,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 bytes = "1"
 url = "2"
 tauri-plugin-file-downloader = { path = "plugins/tauri-plugin-file-downloader" }
+tauri-plugin-local-llm = { path = "plugins/tauri-plugin-local-llm" }
 # Used only on Android: JNI bindings for the AgentService IPC bridge.
 # jni is already a transitive dependency (via wry); we declare it directly
 # here so we can use it in service_ipc.rs without relying on re-export paths.
@@ -54,5 +55,5 @@ tempfile = "3"
 tauri-plugin-stronghold = { path = "vendor/tauri-plugin-stronghold" }
 
 [workspace]
-members = ["plugins/tauri-plugin-file-downloader"]
+members = ["plugins/tauri-plugin-file-downloader", "plugins/tauri-plugin-local-llm"]
 

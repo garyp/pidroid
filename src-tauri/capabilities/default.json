@@ -10,6 +10,7 @@
     "opener:allow-open-url",
     "stronghold:default",
     "stronghold:allow-remove-store-record",
-    "file-downloader:default"
+    "file-downloader:default",
+    "local-llm:default"
   ]
 }

@@ -3160,6 +3160,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-deep-link",
  "tauri-plugin-file-downloader",
+ "tauri-plugin-local-llm",
  "tauri-plugin-opener",
  "tauri-plugin-stronghold",
  "tempfile",
@@ -4640,6 +4641,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "tauri-plugin-local-llm"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
  "thiserror 1.0.69",

@@ -362,6 +362,13 @@ const plainAliases: AliasOptions = {
         __dirname,
         "src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts",
       ),
+      // Guest-js bindings for the self-contained local-llm Tauri plugin
+      // (src-tauri/plugins/tauri-plugin-local-llm) — mirrors the
+      // @pidroid/plugin-file-downloader alias pattern above.
+      "@pidroid/plugin-local-llm": resolve(
+        __dirname,
+        "src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts",
+      ),
 };
 
 

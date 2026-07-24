@@ -17,7 +17,8 @@
     "resolveJsonModule": true,
     "paths": {
       "@pidroid/widgets": ["./src/agent/widgets/index.ts"],
-      "@pidroid/plugin-file-downloader": ["./src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts"]
+      "@pidroid/plugin-file-downloader": ["./src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts"],
+      "@pidroid/plugin-local-llm": ["./src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts"]
     }
   },
   "include": ["src", "tests"],
