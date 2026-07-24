@@ -30,6 +30,21 @@ calling so the agentic loop works offline.
    mobile-plugin mechanism (Rust crate + bundled Kotlin library module, manifest
    merge, Maven deps in the plugin's own `build.gradle.kts`) applies cleanly.
    The shadow dir stays for the existing Activity/Service files.
+
+   **Plugin self-containment (future standalone release).** Each plugin is an
+   independent unit inside this repo, structured for later extraction into a
+   standalone project:
+   - Own workspace crate under `src-tauri/plugins/<name>/` with the standard
+     Tauri plugin layout: Rust core, `android/` as an independent Gradle
+     library project (wired into the generated app by Tauri's build system,
+     not by the shadow-dir sync), `guest-js/` for the typed JS bindings, own
+     `permissions/` definitions, own README.
+   - No coupling to PiDroid in either direction: the app depends on each
+     plugin's public Rust/JS API only, and plugin Kotlin uses
+     `applicationContext` only — no references to PiDroid's Activity/Service
+     classes or Gradle-generated types.
+   - Anything PiDroid-specific (model catalog, Settings UI, worker provider,
+     service-IPC allowlisting) lives in the app, never in a plugin.
 3. **Downloads use Android `DownloadManager`** behind the downloader plugin.
    OS-managed: survives app death (no foreground-service dependency), resumes
    interrupted transfers automatically (servers must support ranges; Hugging
