@@ -12,8 +12,22 @@
 // REAL MODEL, NEVER A FAKE FIXTURE. `loadModel` calls into an actual
 // LiteRT-LM `Engine.initialize()`; a synthetic file would fail immediately
 // and prove nothing about the concurrency/streaming work this spec exists to
-// check. The model is litert-community/Qwen3-0.6B, cached at
-// $HOME/.cache/pidroid-test-models by global-setup.ts's
+// check.
+//
+// MODEL CHOICE (fix round 1, plan-owner decision): the default test model is
+// the smallest real litert-community SmolLM-class instruct conversion
+// (~135M params, ~100-140 MB — see MODEL_REPO in global-setup.ts), chosen
+// over the originally-planned Qwen3-0.6B to keep the CI download size down.
+// Qwen3-0.6B remains the documented ESCALATION PATH — set
+// PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B (and, if needed,
+// PIDROID_LOCAL_LLM_MODEL_FILENAME) before running this suite if SmolLM
+// proves too unreliable for whatever you're investigating (most likely:
+// tool-calling coverage — see the TOOL-CALLING/CAPABILITY note below). The
+// exact SmolLM repo id is an educated guess, not independently verified —
+// see the MODEL CHOICE comment in global-setup.ts and task-5-report.md for
+// both candidate ids and why.
+//
+// Cached at $HOME/.cache/pidroid-test-models by global-setup.ts's
 // ensureLocalLlmModelCached() (see that file for why the exact filename and
 // sha256 could not be hardcoded as source constants from this implementation
 // sandbox — huggingface.co is unreachable from here — and how the pinning
@@ -27,28 +41,38 @@
 // before any test ran. See pushModelToDevice()'s doc comment in
 // global-setup.ts.
 //
-// TIMEOUTS: generous throughout. `Engine.initialize()` is documented at up
-// to ~10 s; the emulator's x86_64 CPU backend is the only one that can come
-// up (no NPU/GPU in emulation — see task-4 report risk #4), and a CPU decode
-// of even a 0.6B model on emulated hardware can take from several seconds to
-// several minutes depending on the host machine. Tune the `it(...)` timeout
-// arguments below if a real run needs more headroom; they're independent of
-// vitest.android.config.ts's global 180_000 default.
+// TIMEOUTS: generous throughout, but reduced from this spec's first draft
+// (which was sized for Qwen3-0.6B) now that the default is the much smaller
+// SmolLM-135M-Instruct — a smaller download/push and a materially faster CPU
+// decode. `Engine.initialize()` is documented at up to ~10 s; the emulator's
+// x86_64 CPU backend is the only one that can come up (no NPU/GPU in
+// emulation — see task-4 report risk #4). These numbers are still untested
+// estimates, not measured — tune the `it(...)` timeout arguments below if a
+// real run needs more headroom, and if you escalate to Qwen3-0.6B via the
+// env overrides above, budget MORE time everywhere (especially the
+// `beforeAll` push and the long-generation tests) than what's set here.
+// Timeouts are independent of vitest.android.config.ts's global 180_000
+// default.
 //
-// TOOL-CALLING: per the brief and task-4 report risk #6, a 0.6B model may not
-// reliably emit tool calls even with prompt nudging and
-// `enableConversationConstrainedDecoding` (which LlmEngineHost.kt already
-// enables automatically whenever a request declares tools). Rather than
-// asserting the model complies, the tool-call test is split into (a) a
-// deterministic, model-behaviour-independent PLUMBING check — declaring a
-// tool set must not break generation (task-4 risks #7/#8: `ToolException`
-// from `tool(openApiTool)`, and Jackson deserialization of the nested
-// `List<LlmToolDeclArg>`) — and (b) a best-effort round-trip that validates
-// the tool_call wire shape and exercises the toolResult fast path WHEN the
-// model complies, but does not fail the suite when it doesn't. This is the
-// "relax to a plumbing-level assertion" option the brief explicitly permits;
-// see that test's comments for exactly what is and isn't asserted. No event
-// is ever synthesized or faked.
+// CAPABILITY vs PLUMBING (fix round 1, plan-owner decision): a ~135M
+// instruct model may not reliably follow multi-step formatting instructions
+// ("count 1..40") or ever emit a tool call, more so than the originally
+// planned 0.6B model. Every assertion in this file is therefore labelled as
+// one of:
+//   - PLUMBING: must hold on ANY configured model (SmolLM default or Qwen
+//     escalation) — event wire shapes, no-events-after-terminal, the
+//     stale-cancel no-op guard, the incremental-vs-cumulative chunk
+//     heuristic, a generation reaching a terminal event at all. A failure
+//     here is a real regression regardless of which model is configured.
+//   - CAPABILITY-DEPENDENT: depends on the configured model's instruction-
+//     following or tool-use skill (counting compliance, tool-call
+//     emission). A failure here is evidence about the CURRENT MODEL, not
+//     necessarily the plugin — see each such assertion's own comment for
+//     what a failure specifically means on SmolLM vs. on the Qwen
+//     escalation, and never fails the suite silently: every capability gap
+//     is logged loudly (console.error/console.warn) even when tolerated.
+// No event is ever synthesized or faked to make a capability-dependent
+// check pass.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -153,17 +177,44 @@ function assertEventShape(e: unknown): asserts e is LlmEventLike {
  * concatenation. That is a content-agnostic signature of the bug: under
  * genuine incremental streaming with >=2 chunks, the last chunk is just the
  * final fragment and is comfortably shorter than the whole.
+ *
+ * CAVEAT — the 0.6 threshold below is a HEURISTIC, not an empirically
+ * validated constant: it has never been run against a real LiteRT-LM
+ * stream. A legitimately incremental stream that happens to end with one
+ * unusually large trailing flush (e.g. the engine batches its last few
+ * tokens, or emits a long final sentence as one chunk) could trip a false
+ * positive here.
+ *
+ * IF THIS FAILS ON THE FIRST REAL DEVICE RUN: do not assume a regression —
+ * TUNE THE THRESHOLD FIRST. The failure message prints the full
+ * chunk-length sequence; inspect it:
+ *   - Cumulative (real bug): lengths grow roughly monotonically across the
+ *     WHOLE sequence (e.g. `[1, 2, 3, 4, ..., N]`) — each chunk contains
+ *     everything the previous one did, plus a little more.
+ *   - Incremental with a large trailing flush (false positive): lengths are
+ *     small and roughly flat/noisy for most of the sequence, with only the
+ *     last one or two entries standing out as unusually large (e.g.
+ *     `[3, 2, 4, 3, 2, 3, 41]`).
+ * If the printed sequence looks like the second case, raise the 0.6
+ * multiplier (and/or compare the last chunk against the sum of the OTHER
+ * chunks instead of the grand total) rather than treating the red as a
+ * real regression. See the same triage note in task-5-report.md's
+ * EMULATOR RUN INSTRUCTIONS pass-criteria section.
  */
 function assertDeltasLookIncremental(deltaTexts: string[]): void {
   if (deltaTexts.length < 2) return; // nothing to compare a single chunk against
-  const concatenatedLength = deltaTexts.join("").length;
-  const lastLength = deltaTexts[deltaTexts.length - 1].length;
+  const lengths = deltaTexts.map((t) => t.length);
+  const concatenatedLength = lengths.reduce((a, b) => a + b, 0);
+  const lastLength = lengths[lengths.length - 1];
   expect(
     lastLength,
     `text_delta chunks look CUMULATIVE, not incremental: the last chunk alone ` +
       `(${lastLength} chars) is implausibly close to the naive concatenation of all ` +
       `${deltaTexts.length} chunks (${concatenatedLength} chars). Each delta must carry ` +
-      `only the NEW text — see LlmEngineHost.kt's runGeneration comment and task-4 report risk #11.`,
+      `only the NEW text — see LlmEngineHost.kt's runGeneration comment and task-4 report risk #11. ` +
+      `TUNE THE THRESHOLD FIRST if this looks like a false positive (see this function's doc ` +
+      `comment) — do not assume a regression. Chunk-length sequence (in emission order): ` +
+      `[${lengths.join(", ")}]`,
   ).toBeLessThan(Math.max(1, concatenatedLength) * 0.6);
 }
 
@@ -187,8 +238,10 @@ function assertCountingSequencePresent(text: string, upTo: number): void {
     const idx = match!.index;
     expect(
       idx,
-      `number ${n} appeared before number ${n - 1} in the reply — possible dropped, duplicated, ` +
-        `or reordered text_delta chunk (task-4 report risks #11/#12). Full reply:\n${text}`,
+      `number ${n} appeared before number ${n - 1} in the reply — possible dropped or reordered ` +
+        `text_delta chunk (task-4 report risks #11/#12). This check finds each number's FIRST ` +
+        `occurrence in position order; it does not, by itself, detect a duplicated chunk whose ` +
+        `repeated text doesn't disturb that order. Full reply:\n${text}`,
     ).toBeGreaterThan(lastIndex);
     lastIndex = idx;
   }
@@ -517,7 +570,9 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       },
       { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket" },
     );
-  }, 900_000); // generous: first-ever run may still be downloading/pushing a large model file
+  }, 600_000); // generous: first-ever run may still be downloading/pushing the model file (reduced
+  // from an earlier 900_000 now that the default model is the much smaller SmolLM-135M-Instruct
+  // rather than Qwen3-0.6B — raise this back if you escalate via PIDROID_LOCAL_LLM_MODEL_REPO)
 
   afterAll(async () => {
     await forceStopApp();
@@ -534,7 +589,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       const { result } = JSON.parse(raw) as { result: { activeBackend: string } };
       expect(result.activeBackend).toBe("cpu");
     },
-    120_000,
+    90_000,
   );
 
   it(
@@ -547,7 +602,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           guestJsUrl: GUEST_JS_URL,
           requestId: "simple-1",
           text: "Reply with exactly: pidroid",
-          deadlineMs: 150_000,
+          deadlineMs: 90_000,
         }),
       )) as string;
       const { events, timedOut } = JSON.parse(raw) as { events: LlmEventLike[]; timedOut: boolean };
@@ -574,12 +629,13 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         expect(usage.completionTokens as number).toBeGreaterThanOrEqual(0);
       }
     },
-    180_000,
+    120_000,
   );
 
   it(
-    "tools: declaring a tool set does not break generation (plumbing, task-4 risks #7/#8); " +
-      "tool-call round-trip when the 0.6B model complies (task-4 risk #6, not asserted as required)",
+    "tools: declaring a tool set does not break generation (PLUMBING, task-4 risks #7/#8); " +
+      "tool-call round-trip when the configured model complies (CAPABILITY-DEPENDENT, task-4 risk #6, " +
+      "not asserted as required)",
     async () => {
       // (a) Deterministic plumbing check: tools declared, but the prompt
       // doesn't ask for one. This exercises Jackson deserialization of the
@@ -616,10 +672,24 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           `${JSON.stringify(plumbingTerminal)}`,
       ).toBe("done");
 
-      // (b) Best-effort round trip. Nudges the model to call get_time; only
-      // if it actually does do we validate the tool_call shape and drive
-      // the toolResult follow-up (the prefix-delta fast path). Never fakes
-      // a tool_call — see this file's header comment.
+      // (b) CAPABILITY-DEPENDENT best-effort round trip. Nudges the model to
+      // call get_time; only if it actually does do we validate the
+      // tool_call shape and drive the toolResult follow-up (the
+      // prefix-delta fast path). Never fakes a tool_call — see this file's
+      // header comment.
+      //
+      // Escalation guidance: SmolLM-135M-Instruct (the default — see
+      // MODEL_REPO in global-setup.ts) is NOT a tool-tuned model and is
+      // expected to rarely or never comply here, more so than the
+      // originally-planned Qwen3-0.6B (which itself wasn't guaranteed to,
+      // per task-4 report risk #6). A miss here on SmolLM is close to
+      // certain and NOT worth chasing. If you specifically need real
+      // tool-call coverage, escalate via
+      // PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B (see this
+      // file's header comment) — and if even Qwen doesn't reliably comply,
+      // that points at LiteRT-LM's own tool-calling recommendation
+      // (FunctionGemma/Gemma3 builds, per docs/api/kotlin/getting_started.md
+      // — out of scope for this spec to switch to).
       const roundTripRaw = (await evaluateInTarget(
         cdpPort,
         "page",
@@ -627,7 +697,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           guestJsUrl: GUEST_JS_URL,
           requestId1: "tools-roundtrip-1",
           requestId2: "tools-roundtrip-2",
-          deadlineMs: 150_000,
+          deadlineMs: 90_000,
         }),
       )) as string;
       const roundTrip = JSON.parse(roundTripRaw) as {
@@ -661,14 +731,18 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           "toolResult follow-up (prefix-delta fast path) should produce at least one text_delta",
         ).toBe(true);
       } else {
-        // Documented, non-fatal model-compliance gap (task-4 report risk
-        // #6) — NOT a plumbing failure, which check (a) above already rules
-        // out. Do not fake the event; just record that this run's model did
-        // not call the tool for this prompt.
+        // CAPABILITY GAP, not a plumbing failure — check (a) above already
+        // rules that out. Do not fake the event; just record loudly (never
+        // a silent pass) that this run's configured model did not call the
+        // tool for this prompt. See the escalation guidance above this
+        // script's construction for what to do if real tool-call coverage
+        // is actually needed.
         console.warn(
-          "[local-llm.spec.ts] the 0.6B model did not emit a tool_call for the nudged prompt. " +
-            "This is a documented, tolerated model-compliance gap (task-4 report risk #6), not a " +
-            "plumbing failure — see the deterministic check earlier in this test.",
+          "[local-llm.spec.ts] CAPABILITY GAP (not a plumbing failure): the configured model did not " +
+            "emit a tool_call for the nudged prompt. Expected/tolerated on SmolLM-135M-Instruct (the " +
+            "default — not a tool-tuned model); escalate via PIDROID_LOCAL_LLM_MODEL_REPO if you need " +
+            "real tool-call coverage — see this test's comments above. See the deterministic plumbing " +
+            "check earlier in this test for what WOULD indicate a real regression.",
         );
         const firstTerminal = terminalEvent(roundTrip.firstEvents);
         expect(
@@ -678,15 +752,115 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         ).toBeDefined();
       }
     },
-    360_000,
+    240_000,
   );
 
   it(
-    "long deterministic generation: no dropped, duplicated, or reordered text_delta chunks " +
-      "(task-4 risks #11/#12)",
+    "long generation stress test: no dropped/reordered text_delta chunks (PLUMBING, task-4 " +
+      "risks #11/#12), plus a best-effort counting-compliance check (CAPABILITY-DEPENDENT)",
     async () => {
+      // --- Phase 1: PLUMBING (hard gate, model-agnostic) ---
+      //
+      // An open-ended creative prompt, deliberately NOT a precise-formatting
+      // task like "count 1..40" or "call this tool". Any functioning causal
+      // LM — regardless of instruction-following skill, and regardless of
+      // whether the configured model is SmolLM-135M-Instruct or the Qwen
+      // escalation — will happily keep producing tokens for this; small
+      // instruct models are frequently BAD at precise short/structured
+      // output but perfectly willing to ramble at length on an open prompt.
+      // That's what lets everything in this phase be genuinely
+      // capability-independent: a failure here means the PLUGIN is broken,
+      // not that "this model isn't smart enough."
+      const streamRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeGenerateToCompletionScript({
+          guestJsUrl: GUEST_JS_URL,
+          requestId: "long-stream-1",
+          text: "Write a long, detailed story about a robot exploring an overgrown garden.",
+          // Generous, but reduced from an earlier 600_000 now that the
+          // default model (SmolLM-135M-Instruct) decodes much faster than
+          // the originally-planned Qwen3-0.6B — raise this back if you
+          // escalate via PIDROID_LOCAL_LLM_MODEL_REPO.
+          deadlineMs: 240_000,
+        }),
+      )) as string;
+      const { events: streamEvents, timedOut: streamTimedOut } = JSON.parse(streamRaw) as {
+        events: LlmEventLike[];
+        timedOut: boolean;
+      };
+
+      expect(
+        streamTimedOut,
+        `open-ended generation did not complete in time; events=${JSON.stringify(streamEvents).slice(0, 2000)}`,
+      ).toBe(false);
+      for (const e of streamEvents) assertEventShape(e);
+      expect(terminalEvent(streamEvents)?.type).toBe("done");
+
+      const streamDeltaTexts = streamEvents.filter((e) => e.type === "text_delta").map((e) => e.text as string);
+      expect(
+        streamDeltaTexts.length,
+        "expected at least some text_delta output from an open-ended prompt — zero output from a " +
+          "loaded model is an engine-level failure, not a capability gap",
+      ).toBeGreaterThan(0);
+      assertDeltasLookIncremental(streamDeltaTexts);
+
+      // Informational only: whether this run actually stress-tested the
+      // 64-element trySend buffer (task-4 risk #12) at all. Not a hard gate
+      // — forcing a small model past 64 chunks without depending on
+      // instruction-following ("write AT LEAST N words" is itself a
+      // following-instructions task) isn't guaranteed, so a short count here
+      // just means this specific run didn't exercise that edge, not that
+      // anything is wrong.
+      if (streamDeltaTexts.length < 64) {
+        console.warn(
+          `[local-llm.spec.ts] this run only produced ${streamDeltaTexts.length} text_delta chunks — ` +
+            "fewer than the 64-element trySend buffer (task-4 risk #12), so this run did not stress-test " +
+            "that specific overflow scenario. Not a failure; re-run or escalate to a larger/chattier " +
+            "model (PIDROID_LOCAL_LLM_MODEL_REPO) if you specifically need to exercise it.",
+        );
+      }
+
+      // Soft, best-effort, MODEL-AGNOSTIC gap heuristic (task-4 risk #12):
+      // if a `usage` event arrived, cross-check the number of text_delta
+      // events we actually received against the turn's completionTokens
+      // (the KV-cache growth this turn — a raw engine-reported token count,
+      // not dependent on what the model said). A wholesale chunk-drop would
+      // show up as a low ratio here regardless of content. Soft because
+      // `usage` itself is best-effort (risk #10) and the chunks-per-token
+      // ratio isn't guaranteed 1:1 (a chunk may bundle more than one token),
+      // so this is a loud diagnostic, not a hard assertion.
+      const streamUsage = streamEvents.find((e) => e.type === "usage");
+      if (streamUsage) {
+        const completionTokens = streamUsage.completionTokens as number;
+        if (completionTokens > 0) {
+          const ratio = streamDeltaTexts.length / completionTokens;
+          if (ratio < 0.3) {
+            console.error(
+              `[local-llm.spec.ts] POSSIBLE DROPPED text_delta CHUNKS (task-4 risk #12, model-agnostic ` +
+                `signal): received only ${streamDeltaTexts.length} text_delta events for a turn that grew ` +
+                `the KV cache by ${completionTokens} tokens (ratio ${ratio.toFixed(2)}). This does not ` +
+                `depend on model content — investigate the 64-element trySend buffer in ` +
+                `Conversation.sendMessageAsync / LlmEngineHost.kt.`,
+            );
+          }
+        }
+      }
+
+      // --- Phase 2: CAPABILITY-DEPENDENT (best-effort, never a hard gate) ---
+      //
+      // Counting to N is a precise-formatting instruction-following task,
+      // substantially harder than phase 1's open-ended prompt. A miss here
+      // is expected/tolerated on SmolLM-135M-Instruct (the default) and is
+      // NOT, by itself, evidence of a plumbing regression — phase 1 above
+      // already covers that. If you need real content-level confirmation of
+      // risk #12 (not just the model-agnostic ratio heuristic above),
+      // escalate to Qwen3-0.6B via PIDROID_LOCAL_LLM_MODEL_REPO, which is
+      // more likely (though still not guaranteed) to comply. Never silently
+      // skipped: a miss is always logged loudly (console.error) with the
+      // full actual reply, even though it does not fail the test.
       const upTo = 40;
-      const raw = (await evaluateInTarget(
+      const countingRaw = (await evaluateInTarget(
         cdpPort,
         "page",
         makeGenerateToCompletionScript({
@@ -694,27 +868,39 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           requestId: "counting-1",
           text: `Count from 1 to ${upTo}. Write each number on its own line, digits only, nothing else.`,
           systemPrompt: "You are a terse assistant that follows formatting instructions exactly.",
-          // Generous: an emulated CPU decode of dozens of tokens can be slow.
-          deadlineMs: 600_000,
+          deadlineMs: 240_000,
         }),
       )) as string;
-      const { events, timedOut } = JSON.parse(raw) as { events: LlmEventLike[]; timedOut: boolean };
+      const { events: countingEvents, timedOut: countingTimedOut } = JSON.parse(countingRaw) as {
+        events: LlmEventLike[];
+        timedOut: boolean;
+      };
 
+      // The PLUMBING half of this second call is still a hard gate — a
+      // generation that never terminates, or whose chunks look cumulative,
+      // is a real regression on ANY prompt, capability-dependent or not.
       expect(
-        timedOut,
-        `counting generation did not complete in time (tune the deadline/prompt if this model is ` +
-          `too slow or too verbose on the target hardware); events=${JSON.stringify(events).slice(0, 2000)}`,
+        countingTimedOut,
+        `counting generation did not complete in time; events=${JSON.stringify(countingEvents).slice(0, 2000)}`,
       ).toBe(false);
-      for (const e of events) assertEventShape(e);
-      expect(terminalEvent(events)?.type).toBe("done");
+      for (const e of countingEvents) assertEventShape(e);
+      expect(terminalEvent(countingEvents)?.type).toBe("done");
+      assertDeltasLookIncremental(countingEvents.filter((e) => e.type === "text_delta").map((e) => e.text as string));
 
-      const deltaTexts = events.filter((e) => e.type === "text_delta").map((e) => e.text as string);
-      assertDeltasLookIncremental(deltaTexts);
-
-      const text = concatenatedText(events);
-      assertCountingSequencePresent(text, upTo);
+      // ONLY this content-level check is soft.
+      try {
+        assertCountingSequencePresent(concatenatedText(countingEvents), upTo);
+      } catch (err) {
+        console.error(
+          `[local-llm.spec.ts] CAPABILITY GAP (not a plumbing failure): the configured model did not ` +
+            `reliably count 1..${upTo} in order (task-4 risk #12's content-level probe). Tolerated on ` +
+            `SmolLM-135M-Instruct; see phase 1's model-agnostic ratio heuristic above for the check that ` +
+            `still gates on ANY model. Escalate via PIDROID_LOCAL_LLM_MODEL_REPO for a model more likely ` +
+            `to comply. Assertion detail: ${String(err)}`,
+        );
+      }
     },
-    600_000,
+    300_000,
   );
 
   it(
@@ -727,18 +913,27 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       await clearLogcat();
 
       // Phase 1 (in-page): start a long generation, wait for a handful of
-      // deltas, then cancel it.
+      // deltas, then cancel it. PLUMBING test — this only needs SOME tokens
+      // streaming for a while so there's something to reliably cancel
+      // mid-stream; it does not need (and deliberately does not use) a
+      // precise-formatting task like counting, so this is capability-
+      // independent regardless of which model is configured. An open-ended
+      // creative prompt is at least as likely (if not more so, per task-4
+      // risk #12's phase-1 comment above) to keep a small instruct model
+      // generating for a while as a "count to N" prompt would be.
       const phase1Raw = (await evaluateInTarget(
         cdpPort,
         "page",
         makeCancelPhase1Script({
           guestJsUrl: GUEST_JS_URL,
           requestId: staleRequestId,
-          // A long, open-ended count all but guarantees the generation is
-          // still running when we cancel it after only a handful of deltas.
-          prompt: "Count from 1 to 300. Write each number on its own line, digits only, nothing else.",
+          prompt: "Write a very long, detailed story about a robot exploring an overgrown garden.",
           minDeltasBeforeCancel: 3,
-          firstDeltasTimeoutMs: 120_000,
+          // Reduced from an earlier 120_000 now that the default model
+          // (SmolLM-135M-Instruct) starts decoding much faster than the
+          // originally-planned Qwen3-0.6B — raise this back if you
+          // escalate via PIDROID_LOCAL_LLM_MODEL_REPO.
+          firstDeltasTimeoutMs: 60_000,
         }),
       )) as string;
       const phase1 = JSON.parse(phase1Raw) as {
@@ -789,7 +984,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           staleRequestId,
           freshRequestId,
           modelPath: devicePath,
-          freshDeadlineMs: 150_000,
+          freshDeadlineMs: 90_000,
         }),
       )) as string;
       const phase2 = JSON.parse(phase2Raw) as {
@@ -889,7 +1084,11 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         "cancel-then-unload must never produce an ANR (task-4 risk #13) — see logcat above",
       ).toBe(false);
     },
-    600_000,
+    // Reduced from an earlier 600_000 now that the default model
+    // (SmolLM-135M-Instruct) is much faster to decode/reload than the
+    // originally-planned Qwen3-0.6B — raise this back if you escalate via
+    // PIDROID_LOCAL_LLM_MODEL_REPO.
+    300_000,
   );
 
   it(
@@ -907,7 +1106,10 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
   // Deliberately not awaited to completion — fire and let it run in the
   // background page context while the next evaluate() probes status().
   mod.generate(
-    { requestId: "status-probe-1", messages: [{ role: "user", text: "Count from 1 to 200, one per line." }] },
+    {
+      requestId: "status-probe-1",
+      messages: [{ role: "user", text: "Write a very long, detailed story about a robot exploring an overgrown garden." }],
+    },
     (e) => window.__localLlmStatusProbeEvents.push(e),
   );
   return JSON.stringify({ started: true });

@@ -61,16 +61,34 @@ async function ensureDownloadFixture(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Local LLM (tauri-plugin-local-llm) model provisioning — Task 5.
 //
-// A REAL tiny .litertlm model (litert-community/Qwen3-0.6B), never a fake
-// fixture: local-llm.spec.ts drives the actual LiteRT-LM engine, and a
-// synthetic file would fail `Engine.initialize()` immediately rather than
-// exercising anything the spec is meant to catch.
+// A REAL tiny .litertlm model, never a fake fixture: local-llm.spec.ts drives
+// the actual LiteRT-LM engine, and a synthetic file would fail
+// `Engine.initialize()` immediately rather than exercising anything the spec
+// is meant to catch.
 //
-// This section only manages the HOST-SIDE cache
-// ($HOME/.cache/pidroid-test-models). The `adb push` onto the device
-// deliberately does NOT happen here — see pushModelToDevice()'s doc comment
-// for why it must run from local-llm.spec.ts's own beforeAll instead, after
-// that spec's own clearAppData() call.
+// MODEL CHOICE (fix round 1, plan-owner decision): defaults to the smallest
+// real litert-community SmolLM-class instruct conversion (~135M params,
+// ~100-140 MB) rather than Qwen3-0.6B, to keep the CI download size down.
+// Qwen3-0.6B is the documented ESCALATION PATH if SmolLM proves too
+// unreliable on-device (e.g. for tool-calling coverage) — see
+// PIDROID_LOCAL_LLM_MODEL_REPO below and task-5-report.md's run instructions.
+//
+// CAVEAT — the exact repo id below is an EDUCATED GUESS, not a verified
+// fact: huggingface.co is proxy-blocked in this sandbox (see the next
+// comment block), so the litert-community org's file listing could not be
+// browsed to confirm which SmolLM conversion actually exists there or what
+// it's named. Two candidate ids are plausible from public knowledge of the
+// HuggingFaceTB/SmolLM2 family:
+//   - "litert-community/SmolLM2-135M-Instruct" (chosen as the default — the
+//     "2" generation is the more recent, more likely one a community
+//     converter would target)
+//   - "litert-community/SmolLM-135M-Instruct" (no "2" — the secondary
+//     candidate if the primary 404s)
+// If the default 404s, this fails LOUDLY with a message naming
+// PIDROID_LOCAL_LLM_MODEL_REPO so the emulator-session owner (who has real
+// HF access) can repoint to whichever id is correct, or straight to the
+// Qwen3-0.6B escalation, without editing code. See both candidates recorded
+// again in task-5-report.md.
 //
 // IMPLEMENTATION NOTE ON THE PINNED SHA256 (read before touching this file):
 // This sandbox's egress proxy denies huggingface.co outright — confirmed
@@ -95,18 +113,34 @@ async function ensureDownloadFixture(): Promise<void> {
 // maintainer with real HF access can upgrade past the trust-on-first-download
 // case at any time by deleting the sidecar and re-running once, or by
 // exporting PIDROID_LOCAL_LLM_MODEL_FILENAME to force a specific file.
-const MODEL_REPO = "litert-community/Qwen3-0.6B";
+// NOTE: that env var is only consulted on the network path — a valid
+// existing cache + sidecar is used as-is and the override is silently
+// skipped; delete the sidecar (see MODEL_META_PATH) first if you need a
+// different file than what's already cached.
+const MODEL_REPO = process.env.PIDROID_LOCAL_LLM_MODEL_REPO ?? "litert-community/SmolLM2-135M-Instruct";
 export const MODEL_CACHE_DIR = resolve(process.env.HOME ?? "/root", ".cache/pidroid-test-models");
-const MODEL_META_PATH = resolve(MODEL_CACHE_DIR, "qwen3-0.6b.meta.json");
+
+/** Sidecar filename derived from MODEL_REPO (slashes → double-underscore) rather
+ * than a hardcoded name: PIDROID_LOCAL_LLM_MODEL_REPO switches the whole cache
+ * identity, so a differently-repo'd override (e.g. escalating to Qwen3-0.6B)
+ * automatically gets its OWN sidecar instead of colliding with — or being
+ * mistaken for — a cache entry pinned under a different repo. */
+const MODEL_META_PATH = resolve(MODEL_CACHE_DIR, `${MODEL_REPO.replace(/\//g, "__")}.meta.json`);
 
 /** Android package under test — matches PACKAGE in helpers/emulator.ts (not exported there). */
 const APP_PACKAGE = "app.pidroid";
 
+/** Slug used for the on-device subdirectory — see DEVICE_MODEL_DIR. */
+const MODEL_SLUG = MODEL_REPO.split("/").pop()!.toLowerCase();
+
 /** Where the model lands on-device, under the app's own external-files downloads root
  * (matches tauri-plugin-file-downloader's `getExternalFilesDir(null)/downloads` convention —
  * see DownloaderPlugin.kt — so a pushed model looks exactly like one the
- * file-downloader plugin would have fetched for real). */
-const DEVICE_MODEL_DIR = `/storage/emulated/0/Android/data/${APP_PACKAGE}/files/downloads/models/qwen3-0.6b`;
+ * file-downloader plugin would have fetched for real). Derived from MODEL_REPO
+ * (via MODEL_SLUG) for the same reason as MODEL_META_PATH: an escalation to a
+ * different repo lands in its own subdirectory instead of overwriting the
+ * previous model's files. */
+const DEVICE_MODEL_DIR = `/storage/emulated/0/Android/data/${APP_PACKAGE}/files/downloads/models/${MODEL_SLUG}`;
 
 interface ModelMeta {
   filename: string;
@@ -160,6 +194,14 @@ async function sha256File(path: string): Promise<string> {
   return createHash("sha256").update(await readFile(path)).digest("hex");
 }
 
+/**
+ * Only consulted on the NETWORK path (see ensureLocalLlmModelCached): if a
+ * valid cache + sidecar meta already exists on disk, this function — and
+ * therefore PIDROID_LOCAL_LLM_MODEL_FILENAME — is never reached at all. To
+ * force a different file when one is already cached, delete
+ * MODEL_META_PATH (or the whole MODEL_CACHE_DIR) first so the network path
+ * runs again.
+ */
 function pickModelFilename(info: HfModelInfo): string {
   const override = process.env.PIDROID_LOCAL_LLM_MODEL_FILENAME;
   if (override) return override;
@@ -184,15 +226,20 @@ function pickModelFilename(info: HfModelInfo): string {
 }
 
 /**
- * Ensures the real Qwen3-0.6B .litertlm model is cached at MODEL_CACHE_DIR,
- * verified by sha256. Fast path (already cached, sidecar meta present, hash
- * still matches) does zero network I/O — this is what keeps repeated
+ * Ensures the real .litertlm model (MODEL_REPO — SmolLM2-135M-Instruct by
+ * default, escalatable to Qwen3-0.6B or any other repo via
+ * PIDROID_LOCAL_LLM_MODEL_REPO) is cached at MODEL_CACHE_DIR, verified by
+ * sha256. Fast path (already cached, sidecar meta present, hash still
+ * matches) does zero network I/O — this is what keeps repeated
  * `npm run test:android` runs cheap once the cache is warm.
  *
  * Throws with a clear, actionable message if the model cannot be provisioned
- * (not cached and Hugging Face unreachable, or a corrupt/mismatched download).
- * Callers that want a non-fatal "best effort" (global-setup warming the
- * cache for the whole suite) must catch and log; local-llm.spec.ts's own
+ * (not cached and Hugging Face unreachable — including a 404 on a guessed
+ * repo id that turns out not to exist — or a corrupt/mismatched download).
+ * Every such message names PIDROID_LOCAL_LLM_MODEL_REPO explicitly so the
+ * fix is always "set this env var to the right repo id," never a code
+ * change. Callers that want a non-fatal "best effort" (global-setup warming
+ * the cache for the whole suite) must catch and log; local-llm.spec.ts's own
  * beforeAll lets it propagate so the failure is attributed to that spec.
  */
 export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
@@ -216,13 +263,28 @@ export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
     const res = await fetch(`https://huggingface.co/api/models/${MODEL_REPO}`, {
       signal: AbortSignal.timeout(20_000),
     });
+    if (res.status === 404) {
+      // The repo id itself is an educated guess (see the big comment block
+      // above this section) — a 404 most likely means it's wrong, not that
+      // the network is down. Say so explicitly rather than folding this
+      // into the generic "unreachable" message below.
+      throw new Error(
+        `HTTP 404 for repo "${MODEL_REPO}" — this repo id was a best-effort guess (see the ` +
+          `MODEL CHOICE comment above MODEL_REPO in this file) and most likely does not exist. ` +
+          `Set PIDROID_LOCAL_LLM_MODEL_REPO to the correct litert-community SmolLM repo id (see ` +
+          `task-5-report.md for both candidate ids), or to "litert-community/Qwen3-0.6B" to use ` +
+          `the documented Qwen escalation path instead (pair with ` +
+          `PIDROID_LOCAL_LLM_MODEL_FILENAME if that repo also needs a specific file picked).`,
+      );
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     info = (await res.json()) as HfModelInfo;
   } catch (err) {
     throw new Error(
-      `local-llm model is not cached at ${MODEL_CACHE_DIR} and Hugging Face is unreachable ` +
-        `from this machine (${String(err)}). Either run this once with network access to ` +
-        `huggingface.co, or pre-populate the cache manually: download a .litertlm file from ` +
+      `local-llm model is not cached at ${MODEL_CACHE_DIR} and could not be provisioned from ` +
+        `Hugging Face repo "${MODEL_REPO}" (${String(err)}). Either run this once with network ` +
+        `access to huggingface.co, set PIDROID_LOCAL_LLM_MODEL_REPO if "${MODEL_REPO}" is the ` +
+        `wrong repo id, or pre-populate the cache manually: download a .litertlm file from ` +
         `https://huggingface.co/${MODEL_REPO} into ${MODEL_CACHE_DIR}/<filename> and write ` +
         `${MODEL_META_PATH} as {"filename": "<filename>", "sha256": "<sha256 of that file>"}.`,
     );
@@ -240,6 +302,13 @@ export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
       "--fail",
       "--retry",
       "2",
+      // Bounded so a stalled connection fails with OUR clear, actionable
+      // error (thrown below by the caller when this rejects) instead of
+      // hanging until vitest's own hook/test timeout kills the whole run
+      // with a much less informative message. 30 min is generous for even
+      // a slow link downloading a few hundred MB.
+      "--max-time",
+      "1800",
       "-o",
       destPath,
       `https://huggingface.co/${MODEL_REPO}/resolve/main/${filename}`,
@@ -277,6 +346,17 @@ function shouldProvisionLocalLlmModel(): boolean {
   if (specArgs.length === 0) return true; // no file filter → full suite
   return specArgs.some((a) => a.includes("local-llm"));
 }
+
+// KNOWN EDGE CASE, accepted rather than tightened: `vitest run -t "<pattern>"
+// --config vitest.android.config.ts` with no `.spec.ts` file argument also
+// falls into the "no file filter → full suite" branch above and provisions
+// the model, even if `<pattern>` only matches tests in an unrelated spec.
+// Narrowing this precisely would require knowing which files a name pattern
+// resolves to, which needs vitest's own test-collection pass — not
+// something a cheap process.argv scan can determine. The direction this
+// falls in is the safe one (an unrelated `-t` run pays an unnecessary
+// provisioning attempt rather than a local-llm-targeted `-t` run silently
+// skipping it), so this is left as documented behavior rather than "fixed".
 
 /**
  * Pushes the cached model onto the device, at the path local-llm.spec.ts
