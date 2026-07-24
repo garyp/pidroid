@@ -3,9 +3,9 @@
  * first user message is persisted as its stored name (via setSessionName,
  * the same mechanism as an explicit rename), truncated to 40 chars — so
  * every consumer (Chat header, Android notification, exports) can just read
- * sessionName going forward without re-deriving a label on every read (the
- * derive-on-read fallback in SessionTree.tsx/ChatView.tsx stays in place as
- * a safety net for sessions created before this feature existed).
+ * sessionName going forward. There is no derive-on-read fallback anywhere:
+ * a session created before this feature existed simply shows "(untitled)"
+ * like any other unnamed session.
  */
 import { describe, expect, it, vi } from "vitest";
 import { createPiRpcServer } from "../src/agent/pi-rpc-server";
