@@ -9,6 +9,7 @@
     "opener:default",
     "opener:allow-open-url",
     "stronghold:default",
-    "stronghold:allow-remove-store-record"
+    "stronghold:allow-remove-store-record",
+    "file-downloader:default"
   ]
 }

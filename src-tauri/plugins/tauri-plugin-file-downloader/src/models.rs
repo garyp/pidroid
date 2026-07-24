@@ -1,0 +1,54 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartDownloadRequest {
+    pub url: String,
+    pub relative_path: String,
+    pub headers: Option<std::collections::HashMap<String, String>>,
+    pub allow_metered: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEvent {
+    pub download_id: i64,
+    pub status: String, // "running" | "paused" | "complete" | "failed"
+    pub bytes_downloaded: i64,
+    pub total_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absolute_path: Option<String>,
+}
+
+/// Same shape as `DownloadEvent` minus `reason` — one entry in `listDownloads()`'s
+/// result. Kept as its own type (rather than reusing `DownloadEvent`) so the
+/// wire shape can't silently grow a `reason` field call sites don't expect.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEntry {
+    pub download_id: i64,
+    pub status: String,
+    pub bytes_downloaded: i64,
+    pub total_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absolute_path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartDownloadResponse {
+    pub download_id: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Sha256Response {
+    pub hex: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsRootResponse {
+    pub path: String,
+}

@@ -355,6 +355,13 @@ const plainAliases: AliasOptions = {
       // Worker-side widget library alias — extensions import via "@pidroid/widgets"
       // instead of deep relative paths. Resolves to the barrel export.
       "@pidroid/widgets": resolve(__dirname, "src/agent/widgets/index.ts"),
+      // Guest-js bindings for the self-contained file-downloader Tauri plugin
+      // (src-tauri/plugins/tauri-plugin-file-downloader) — mirrors the
+      // @pidroid/widgets alias pattern above.
+      "@pidroid/plugin-file-downloader": resolve(
+        __dirname,
+        "src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts",
+      ),
 };
 
 
