@@ -28,6 +28,14 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Required for `Plugin.onDestroy(activity: AppCompatActivity)`. The
+    // `:tauri-android` project declares appcompat with `implementation`, not `api`,
+    // so it is NOT exported to plugin modules — every plugin that overrides an
+    // Activity-typed Plugin callback must declare it itself. Confirmed by the first
+    // real compile: "Unresolved reference: AppCompatActivity" at the onDestroy
+    // override. Same version and coordinate the vendored sibling plugins use
+    // (tauri-plugin-deep-link 2.4.9's android/build.gradle.kts).
+    implementation("androidx.appcompat:appcompat:1.6.0")
     // Provides app.tauri.annotation.*, app.tauri.plugin.* (Plugin, Invoke,
     // Channel, JSObject, ...). Every other Tauri Android plugin under this
     // repo's dependency tree (deep-link, opener) declares the identical

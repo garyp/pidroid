@@ -48,28 +48,31 @@ android {
         // No published litertlm-android version avoids this: even the oldest
         // (0.8.0) is mv = [2, 2, 0].
         //
-        // This flag is a PARTIAL mitigation and may well not be enough. It
-        // suppresses the metadata *version* gate; it does not make a 1.9
-        // frontend able to model 2.x declarations. Two things in particular are
-        // outside its reach, and both are expected rather than hypothetical:
+        // VERIFIED SUFFICIENT (2026-07-24, `npm run test:android:build`): KGP
+        // 1.9.25 compiled the whole LiteRT-LM surface this module uses with zero
+        // errors and zero warnings, D8 dexed litertlm's Java-21 class files, and
+        // com/google/ai/edge/litertlm/Engine landed in the APK dex.
         //
-        //   - kotlin-stdlib resolves to >= 2.0.0 on this module's compile
-        //     classpath no matter what we exclude. litertlm brings
-        //     kotlinx-coroutines-android:1.9.0 at compile scope, whose POM
-        //     declares kotlin-stdlib:2.0.0, so Gradle's conflict resolution
-        //     picks that over the Kotlin plugin's own 1.9.25 stdlib.
-        //   - `Engine`'s metadata names `kotlin.AutoCloseable` — a 2.0+ stdlib
-        //     type — in a supertype position (visible in the class's @Metadata
-        //     d2 array), so merely resolving `Engine` reaches into that stdlib.
+        // Two things were expected to defeat the flag and did not. Recorded so
+        // nobody "re-fixes" them:
         //
-        // So an error naming kotlin-stdlib or kotlin.AutoCloseable is NOT
-        // "the flag half-worked"; it is the unambiguous signal to stop trying to
-        // patch around it and raise the project's Kotlin version to >= 2.3.0.
-        // There is no supported hook for that today — see the plugin README
-        // ("Toolchain requirement") for the two real options and their costs.
+        //   - kotlin-stdlib does resolve to >= 2.0.0 here regardless of what we
+        //     exclude (litertlm brings kotlinx-coroutines-android:1.9.0, whose
+        //     POM declares kotlin-stdlib:2.0.0, and that wins Gradle's conflict
+        //     resolution over the Kotlin plugin's own 1.9.25 stdlib) — but the
+        //     1.9.25 frontend read it fine, because this flag covers the stdlib
+        //     too.
+        //   - `Engine`'s metadata names `kotlin.AutoCloseable`, a 2.0+ stdlib
+        //     type, in a supertype position (visible in the class's @Metadata d2
+        //     array) — resolving `Engine` through it did not fail.
         //
-        // Harmless once the project is on Kotlin >= 2.3: the flag becomes a
-        // no-op rather than an error.
+        // So do NOT raise the project's Kotlin version on this plugin's account.
+        // If a future litertlm bump does defeat the flag, the escape hatch is a
+        // KGP bump to >= 2.3.0; there is no supported hook for that, so see the
+        // plugin README ("Toolchain") for the two options and their costs.
+        //
+        // Harmless if the project ever does move to Kotlin >= 2.3: the flag
+        // becomes a no-op rather than an error.
         // ---------------------------------------------------------------
         freeCompilerArgs = freeCompilerArgs + listOf("-Xskip-metadata-version-check")
     }
@@ -77,6 +80,15 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+
+    // Required for `Plugin.onDestroy(activity: AppCompatActivity)`. The
+    // `:tauri-android` project declares appcompat with `implementation`, not `api`,
+    // so it is NOT exported to plugin modules — every plugin that overrides an
+    // Activity-typed Plugin callback must declare it itself. Confirmed by the first
+    // real compile: "Unresolved reference: AppCompatActivity" at the onDestroy
+    // override. Same version and coordinate the vendored sibling plugins use
+    // (tauri-plugin-deep-link 2.4.9's android/build.gradle.kts).
+    implementation("androidx.appcompat:appcompat:1.6.0")
 
     // 1.9.0, not the 1.8.1 the file-downloader module declares: litertlm-android
     // depends on kotlinx-coroutines-android:1.9.0 at compile scope, so 1.9.0 is
