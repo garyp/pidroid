@@ -105,7 +105,7 @@ data class HostStatus(
  * All state-mutating entry points ([load], [generate], [unload]) serialize on
  * [lock]: a `Conversation` holds a native KV cache and cannot service two
  * generations at once, and swapping the engine underneath a running generation
- * would use-after-free the native handle. [requestNativeCancel] and [status]
+ * would use-after-free the native handle. [captureNativeCancel] and [status]
  * deliberately do *not* take the lock — they must stay responsive while a
  * generation holds it, so the fields they read are `@Volatile`.
  */
@@ -118,7 +118,7 @@ class LlmEngineHost(private val appContext: Context) {
      * `Conversation.close()`, `Engine.close()` — against each other.
      *
      * [lock] cannot do this job: cancellation is deliberately lock-free (it must
-     * not queue behind the generation it is stopping), so `requestNativeCancelAll`
+     * not queue behind the generation it is stopping), so the cancel closure
      * runs concurrently with the cancelled generation's own teardown. Without a
      * second, non-suspending mutex the two interleave as
      * `isAlive` → (other thread closes) → `nativeConversationCancelProcess` on a
@@ -127,7 +127,7 @@ class LlmEngineHost(private val appContext: Context) {
      * passed `checkIsAlive()` from reaching JNI afterwards.
      *
      * A plain monitor rather than a coroutine mutex because it must be takeable
-     * from `requestNativeCancelAll`, which is a normal (non-suspending) function.
+     * from the cancel closure, which is a normal (non-suspending) function.
      * Lock ordering is one-way — [lock] holders may take this monitor, never the
      * reverse — so the two cannot deadlock.
      *
@@ -150,7 +150,7 @@ class LlmEngineHost(private val appContext: Context) {
 
     /**
      * The request currently being generated, or null. Read without [lock] by
-     * [requestNativeCancel] so a cancel cannot be blocked by the generation it
+     * [captureNativeCancel] so a cancel cannot be blocked by the generation it
      * is trying to stop.
      */
     @Volatile private var activeRequestId: String? = null
@@ -252,52 +252,62 @@ class LlmEngineHost(private val appContext: Context) {
     )
 
     /**
-     * Asks the native layer to abandon the in-flight generation, but only if it
-     * is the one identified by [requestId].
+     * Two-phase native cancel: **decide now, block later.**
      *
-     * The id check matters: generations are serialized on [lock], so cancelling
-     * a request that is still *queued* must not interrupt the unrelated one that
-     * happens to be running. Cancelling that queued request's `Job` is enough.
+     * Returns a closure that asks the native layer to abandon the generation that
+     * is running *at the moment of this call*, or null if there is nothing to
+     * cancel. Capturing is cheap and lock-free (volatile reads only), so it is
+     * safe from the Android main/UI thread; the returned closure takes
+     * [nativeLifecycle] and must therefore run somewhere that may block.
      *
-     * Intentionally lock-free: the generation coroutine holds [lock] for its
-     * whole duration, so anything that waits for the lock cannot cancel it.
-     * `Conversation.cancelProcess()` is the upstream-sanctioned way to interrupt
-     * a running `sendMessageAsync` (Conversation.kt, v0.14.0); it surfaces to
-     * the collector as a `CancellationException` because
-     * `JniMessageCallbackImpl.onError` maps native status code 1
-     * (`StatusCode::kCancelled`) to one.
+     * The split is what makes cancellation correct, and it exists because of a
+     * specific bug. Deciding *inside* the blocking call meant the decision was
+     * made after the caller had already cancelled the coroutine `Job`; by then the
+     * generation's own teardown had nulled [conversation] and cleared
+     * [activeRequestId], so the cancel silently evaluated to "nothing to do" and
+     * the native decode kept running against a handle the teardown had just freed.
+     * Pinning the target here means a racing teardown cannot invalidate the
+     * decision — and the caller can invoke the closure *before* it cancels the
+     * `Job`, which is the ordering that actually stops the decode.
      *
-     * The caller is still expected to cancel the coroutine `Job` as well — this
-     * only unblocks the native side.
+     * @param requestId when non-null, cancel only if this is the request currently
+     *   generating. Generations serialize on [lock], so cancelling a request that
+     *   is still *queued* must not interrupt the unrelated one that is running —
+     *   cancelling the queued request's `Job` is enough. Pass null for teardown
+     *   paths that mean "stop whatever is running".
      *
-     * **Blocking. Must not be called from the Android main/UI thread**: it waits
-     * on [nativeLifecycle], which a concurrent teardown can hold across a native
-     * destructor of unmeasured duration. `LocalLlmPlugin` hops both this and
-     * [requestNativeCancelAll] onto a dedicated thread for exactly this reason.
+     * Cancelling only the coroutine `Job` is never sufficient:
+     * `nativeSendMessageAsync` runs on its own native thread, so a cancelled
+     * collector leaves the decode running and the teardown that follows would
+     * close a `Conversation`/`Engine` the native side is still using.
+     * `Conversation.cancelProcess()` is the upstream-sanctioned interrupt
+     * (Conversation.kt:405, v0.14.0); it surfaces to the collector as a
+     * `CancellationException` because `JniMessageCallbackImpl.onError` maps native
+     * status code 1 (`StatusCode::kCancelled`) to one.
      */
-    fun requestNativeCancel(requestId: String) {
-        if (activeRequestId != requestId) return
-        requestNativeCancelAll()
+    fun captureNativeCancel(requestId: String? = null): (() -> Unit)? {
+        if (requestId != null && activeRequestId != requestId) return null
+        val captured = conversation ?: return null
+        return { cancelCaptured(captured) }
     }
 
     /**
-     * Unconditional variant of [requestNativeCancel], for teardown paths
-     * ("stop whatever is running", not "stop this request").
+     * Blocking half of [captureNativeCancel].
      *
-     * Cancelling only the coroutine `Job` is not enough on those paths:
-     * `nativeSendMessageAsync` runs on its own native thread, so a cancelled
-     * collector leaves the decode running, and the `unload()` that follows would
-     * then close a `Conversation`/`Engine` the native side is still using.
-     *
-     * **Blocking — same UI-thread prohibition as [requestNativeCancel].**
+     * Safe to run even if [captured] was closed after it was captured, which is
+     * the whole point of holding a reference rather than re-reading the field.
+     * Upstream's `cancelProcess()` calls `checkIsAlive()` (a `check(isAlive)`) at
+     * Conversation.kt:406 *before* it dereferences `handle` at :407, and `close()`
+     * flips `_isAlive` via `compareAndSet` at :480 *before*
+     * `nativeDeleteConversation` at :481. So a cancel on a closed conversation
+     * raises `IllegalStateException` in Kotlin and never reaches JNI with a freed
+     * handle. [nativeLifecycle] then closes the remaining gap: it stops `isAlive`
+     * from flipping between that check and the JNI call.
      */
-    fun requestNativeCancelAll() {
-        // Both the isAlive check and the JNI call must be inside the monitor —
-        // see [nativeLifecycle]. Checking outside it is exactly the race.
+    private fun cancelCaptured(captured: Conversation) {
         synchronized(nativeLifecycle) {
-            val active = conversation ?: return
-            if (!active.isAlive) return
-            runCatching { active.cancelProcess() }
+            if (!captured.isAlive) return
+            runCatching { captured.cancelProcess() }
                 .onFailure { Log.w(TAG, "cancelProcess() failed", it) }
         }
     }

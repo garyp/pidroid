@@ -124,17 +124,22 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * its MainPipe callback on `ThreadLooper::for_thread()` from the Activity's
      * thread, and `PluginManager.dispatchPluginMessage` then calls
      * `plugin.invoke(invoke)` synchronously with no thread hop. So a `@Command`
-     * that calls `LlmEngineHost.requestNativeCancel*` directly would wait on the
-     * host's `nativeLifecycle` monitor *on the UI thread*, and a teardown holding
-     * that monitor across `nativeDeleteConversation`/`nativeDeleteEngine` (a
-     * multi-hundred-MB free, duration unmeasured) turns "stop" into an ANR — the
-     * exact opposite of what the lock-free cancel design is for.
+     * that invoked `LlmEngineHost.captureNativeCancel`'s closure directly would
+     * wait on the host's `nativeLifecycle` monitor *on the UI thread*, and a
+     * teardown holding that monitor across
+     * `nativeDeleteConversation`/`nativeDeleteEngine` (a multi-hundred-MB free,
+     * duration unmeasured) turns "stop" into an ANR — the exact opposite of what
+     * the lock-free cancel design is for.
      *
      * Single-threaded so concurrent cancels serialize here instead of piling up
      * threads against the monitor, and daemon so a stuck native destructor can
      * never keep the process alive. Ordering is still enforced by the monitor;
      * this only decides *who waits*. Submission is non-blocking, so in the common
      * case (monitor free) the native cancel is delivered essentially immediately.
+     *
+     * Tasks submitted here also carry the *Kotlin* cancellation that must follow
+     * the native cancel (`Job.cancel()`, and in [onDestroy] `scope.cancel()`), so
+     * that the two happen in a guaranteed order — see [stopAllGenerations].
      */
     private val nativeCancelExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "local-llm-cancel").apply { isDaemon = true }
@@ -164,7 +169,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
     @Command
     fun loadModel(invoke: Invoke) {
         val args = invoke.parseArgs(LoadModelArgs::class.java)
-        cancelAllJobs()
+        stopAllGenerations()
         launchSettling(invoke) {
             try {
                 val activeBackend = host.load(args.modelPath, args.backend, args.cacheDir)
@@ -246,14 +251,29 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
     @Command
     fun cancelGeneration(invoke: Invoke) {
         val args = invoke.parseArgs(CancelGenerationArgs::class.java)
-        // Native cancel submitted before the Job is cancelled, preserving the
-        // original intent: cancelProcess() unblocks the JNI callback so the
-        // collector unwinds, whereas cancelling only the Job would leave the
-        // native decode running to completion. It is submitted rather than called
-        // because this runs on the UI thread — see [nativeCancelExecutor]. The
-        // host ignores it unless this really is the request it is generating.
-        submitNativeCancel { host.requestNativeCancel(args.requestId) }
-        jobs.remove(args.requestId)?.cancel()
+        val requestId = args.requestId
+
+        // Phase 1, here on the UI thread: decide *what* to stop. Both reads are
+        // cheap and lock-free. Capturing now is what stops the racing teardown
+        // from invalidating the decision — see LlmEngineHost.captureNativeCancel.
+        val nativeCancel = host.captureNativeCancel(requestId)
+        val job = jobs[requestId]
+
+        // Phase 2, off-thread: stop it, native side first. Both steps live in the
+        // SAME task because only that gives ordering in *execution* order —
+        // submitting the native cancel and then cancelling the Job inline here
+        // would let the Job's teardown free the conversation before the queued
+        // native cancel ever ran.
+        submitNativeCancel {
+            nativeCancel?.invoke()
+            if (job != null) {
+                // Two-arg remove so a newer generation that reused this
+                // requestId keeps its registration; cancelling the job we
+                // captured is still correct either way.
+                jobs.remove(requestId, job)
+                job.cancel()
+            }
+        }
         invoke.resolve()
     }
 
@@ -262,7 +282,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // Cancel first, then unload: `host.unload()` waits on the same lock a
         // running generation holds, so without this it would block until the
         // generation finished on its own.
-        cancelAllJobs()
+        stopAllGenerations()
         launchSettling(invoke) {
             try {
                 host.unload()
@@ -311,41 +331,63 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * own.
      */
     override fun onDestroy(activity: AppCompatActivity) {
-        // Runs on the UI thread, so nothing here may block: cancelAllJobs only
-        // *submits* the native cancel, and the unload is dispatched.
-        cancelAllJobs()
-        scope.cancel()
-        // Off the main thread and on a live scope. Ordering works out on its own:
-        // the cancelled generations release the engine lock as they unwind, then
-        // unload() acquires it and closes the engine.
-        teardownScope.launch { runCatching { host.unload() } }
-        // shutdown(), not shutdownNow(): the cancel submitted just above must
-        // still run — it is what lets the native decode wind down before that
-        // unload closes the conversation. Non-blocking (no awaitTermination), and
-        // the worker is a daemon, so a wedged native destructor cannot hold the
-        // process open.
+        // Runs on the UI thread, so nothing here may block.
+        //
+        // `scope.cancel()` and the unload are inside the `then` block, not called
+        // here, for the same reason `Job.cancel()` is: they take effect inline,
+        // so calling them here would cancel the generations — and let their
+        // teardown free the conversation — before the queued native cancel had a
+        // chance to run. That is exactly the inversion this round fixes; the
+        // teardown path had it too.
+        stopAllGenerations {
+            scope.cancel()
+            // teardownScope, not `scope`: `scope` has just been cancelled. Ordering
+            // works out on its own from here — the cancelled generations release
+            // the engine lock as they unwind, then unload() acquires it and closes
+            // the engine.
+            teardownScope.launch { runCatching { host.unload() } }
+        }
+        // shutdown(), not shutdownNow(): the task submitted just above must still
+        // run — it now carries the entire teardown, not just the native cancel.
+        // Non-blocking (no awaitTermination), and the worker is a daemon, so a
+        // wedged native destructor cannot hold the process open.
         runCatching { nativeCancelExecutor.shutdown() }
     }
 
     /**
-     * Stops every generation, native side included.
+     * Stops every generation, native side first, then runs [then] on the cancel
+     * thread.
      *
-     * The `requestNativeCancelAll()` is not optional: `Job.cancel()` only unwinds
-     * the Kotlin collector, while LiteRT-LM's decode continues on its own native
-     * thread. All three callers ([loadModel], [unloadModel], [onDestroy]) go on to
-     * close the conversation and engine, which must not happen underneath a live
-     * native generation.
+     * The native cancel is not optional: `Job.cancel()` only unwinds the Kotlin
+     * collector, while LiteRT-LM's decode continues on its own native thread. All
+     * three callers ([loadModel], [unloadModel], [onDestroy]) go on to close the
+     * conversation and engine, which must not happen underneath a live native
+     * generation.
      *
-     * Non-blocking: the native cancel is *submitted* to [nativeCancelExecutor],
-     * so this is safe to call from the UI thread. It is submitted before the jobs
-     * are cancelled so the native side still gets the earlier start it wants.
+     * Non-blocking for the caller — everything that can block is inside the
+     * submitted task — so this is safe to call from the UI thread. The ordering
+     * that matters (native cancel, *then* Kotlin cancellation, *then* [then]) is
+     * sequential inside that one task; it cannot be achieved by ordering the
+     * submissions, because `Job.cancel()`/`scope.cancel()` take effect inline
+     * while a submitted task still has to be scheduled.
+     *
+     * @param then extra teardown that must not run until the generations have been
+     *   told to stop — [onDestroy] uses it for `scope.cancel()` and the unload.
      */
-    private fun cancelAllJobs() {
-        submitNativeCancel { host.requestNativeCancelAll() }
-        for (job in jobs.values) {
-            job.cancel()
-        }
+    private fun stopAllGenerations(then: () -> Unit = {}) {
+        // Phase 1 (this thread, lock-free): pin the target and the job set.
+        val nativeCancel = host.captureNativeCancel()
+        val snapshot = jobs.values.toList()
         jobs.clear()
+
+        // Phase 2 (cancel thread): stop, in order.
+        submitNativeCancel {
+            nativeCancel?.invoke()
+            for (job in snapshot) {
+                job.cancel()
+            }
+            then()
+        }
     }
 
     /**
