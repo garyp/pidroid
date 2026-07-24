@@ -70,4 +70,22 @@ if (typeof g.process === "undefined") {
   } as unknown as NodeJS.Process;
 }
 
+// Point pi-coding-agent's package dir at the bundled-resources mount.
+//
+// pi derives the docs/README/examples paths it embeds in the system prompt from
+// `getPackageDir()` (getDocsPath() = `<packageDir>/docs`, etc.), and
+// `getPackageDir()` reads `process.env.PI_PACKAGE_DIR` first — its documented
+// relocation hook. The bundled docs are served at `/assets/pi-coding-agent`, so
+// without this the getters fall back to walking the bundle `__dirname` and the
+// system prompt tells the agent the docs live at a path that doesn't exist in
+// the sandbox (it then has to hunt for them). This is pi's own override
+// mechanism; it also relocates the other package-relative getters (themes,
+// package.json, …) consistently under the mount. Must be set before any
+// pi-coding-agent module evaluates — this shim is imported first in every entry
+// point (worker.ts, main.tsx).
+if (g.process) {
+  g.process.env = g.process.env ?? ({} as NodeJS.ProcessEnv);
+  g.process.env.PI_PACKAGE_DIR = "/assets/pi-coding-agent";
+}
+
 export {};

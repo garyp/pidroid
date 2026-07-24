@@ -336,9 +336,10 @@ const plainAliases: AliasOptions = {
       "@earendil-works/pi-tui": stub("pi-tui"),
       "@earendil-works/pi-ai/oauth": stub("pi-ai-oauth"),
       "extract-zip": stub("empty"),
-      // Override pi-coding-agent's config.js to point its docs/examples/README
-      // getters at the /assets/pi-coding-agent mount. See spec § 6.3.
-      "@earendil-works/pi-coding-agent/dist/config.js": stub("pi-coding-agent-config"),
+      // NOTE: pi-coding-agent's docs/README/examples system-prompt paths are NOT
+      // overridden here. They derive from getPackageDir(), which we relocate to
+      // the /assets/pi-coding-agent mount via process.env.PI_PACKAGE_DIR (pi's
+      // own hook) in src/stubs/process-shim.ts. See spec § 6.3.
       // loadExtensionFromFactory is exported from the core/extensions subpath
       // but not in the package exports map. Alias the internal path so Vite
       // can resolve it without failing the exports-map check.
