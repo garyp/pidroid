@@ -15,6 +15,7 @@ package app.pidroid.plugins.localllm
 
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------
@@ -123,10 +125,23 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * `activeBackend` that actually initialized. Upstream documents
      * `Engine.initialize()` at up to ~10 s, hence the dispatch off the IPC
      * thread.
+     *
+     * In-flight generations are cancelled first, for the same reason
+     * [unloadModel] does it — and here it is a correctness requirement rather
+     * than just responsiveness. `LlmEngineHost.load` unloads the previous engine
+     * before its first attempt, so leaving a generation running would leave it
+     * decoding against an engine that is about to be closed; and since `load`
+     * queues on the same mutex the generation holds, the JS promise would
+     * otherwise hang for the whole remaining decode with no timeout.
+     *
+     * Callers should note that a rejected `loadModel` leaves *no* model loaded,
+     * not the previous one — see `LlmEngineHost.load`'s "not atomic" note.
      */
     @Command
     fun loadModel(invoke: Invoke) {
         val args = invoke.parseArgs(LoadModelArgs::class.java)
+        if (rejectIfShutDown(invoke)) return
+        cancelAllJobs()
         scope.launch {
             try {
                 val activeBackend = host.load(args.modelPath, args.backend, args.cacheDir)
@@ -152,9 +167,13 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         val channel = args.onEvent
         val request = args.toHostRequest()
 
-        // Replacing an in-flight job for the same requestId would leave two
-        // coroutines writing one channel; cancel the old one first.
-        jobs.remove(request.requestId)?.cancel()
+        if (!scope.isActive) {
+            // No coroutine will ever run, so the terminal event has to be
+            // synthesized here or the caller waits forever.
+            channel.send(errorEvent("plugin has been destroyed"))
+            invoke.resolve()
+            return
+        }
 
         val job = scope.launch {
             try {
@@ -166,9 +185,24 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
                 // waiting for the engine lock). `Channel.send` is not a
                 // suspending call, so it works fine from a cancelled coroutine.
                 channel.send(errorEvent("cancelled"))
+            } catch (t: Throwable) {
+                // The host already terminates the stream for its own failures —
+                // but it does so by calling `emit`, which crosses JNI via
+                // `Channel.send`. If *that* throws, the exception escapes into
+                // `scope.launch`, which has no CoroutineExceptionHandler, so
+                // Android's default handler takes the whole process down and the
+                // caller never gets a terminal event. Nothing below is allowed to
+                // throw further, hence the runCatching.
+                Log.e(TAG, "generate failed outside the host's error path", t)
+                runCatching { channel.send(errorEvent(describe(t))) }
+                    .onFailure { Log.e(TAG, "could not deliver terminal error event", it) }
             }
         }
-        jobs[request.requestId] = job
+
+        // Atomic swap rather than remove-then-put: two concurrent generate calls
+        // sharing a requestId would otherwise be able to interleave and leave the
+        // losing job unregistered (so uncancellable) while both write one channel.
+        jobs.put(request.requestId, job)?.cancel()
         job.invokeOnCompletion { jobs.remove(request.requestId, job) }
 
         invoke.resolve()
@@ -190,6 +224,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
 
     @Command
     fun unloadModel(invoke: Invoke) {
+        if (rejectIfShutDown(invoke)) return
         // Cancel first, then unload: `host.unload()` waits on the same lock a
         // running generation holds, so without this it would block until the
         // generation finished on its own.
@@ -267,6 +302,20 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         jobs.clear()
     }
 
+    /**
+     * Rejects and returns true if [onDestroy] has already cancelled [scope].
+     *
+     * Without this a command that dispatches onto a dead scope never runs its
+     * body, so `invoke` is neither resolved nor rejected and the JS promise hangs
+     * for the lifetime of the process. `generate` handles the same case inline
+     * because its failure channel is the event stream, not the invoke.
+     */
+    private fun rejectIfShutDown(invoke: Invoke): Boolean {
+        if (scope.isActive) return false
+        invoke.reject("plugin has been destroyed")
+        return true
+    }
+
     // -----------------------------------------------------------------------
     // Wire mapping
     // -----------------------------------------------------------------------
@@ -329,4 +378,8 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
 
     private fun describe(t: Throwable): String =
         t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.name
+
+    private companion object {
+        private const val TAG = "LocalLlm"
+    }
 }

@@ -113,6 +113,27 @@ class LlmEngineHost(private val appContext: Context) {
 
     private val lock = Mutex()
 
+    /**
+     * Guards the *native lifecycle* JNI calls — `Conversation.cancelProcess()`,
+     * `Conversation.close()`, `Engine.close()` — against each other.
+     *
+     * [lock] cannot do this job: cancellation is deliberately lock-free (it must
+     * not queue behind the generation it is stopping), so `requestNativeCancelAll`
+     * runs concurrently with the cancelled generation's own teardown. Without a
+     * second, non-suspending mutex the two interleave as
+     * `isAlive` → (other thread closes) → `nativeConversationCancelProcess` on a
+     * freed handle: `Conversation.close()`'s `compareAndSet` makes the *Kotlin*
+     * state transition atomic, but nothing stops a `cancelProcess()` that already
+     * passed `checkIsAlive()` from reaching JNI afterwards.
+     *
+     * A plain monitor rather than a coroutine mutex because it must be takeable
+     * from `requestNativeCancelAll`, which is a normal function called off the IPC
+     * thread. Every critical section is a single JNI call, so the blocking is
+     * bounded and short. Lock ordering is one-way — [lock] holders may take this
+     * monitor, never the reverse — so the two cannot deadlock.
+     */
+    private val nativeLifecycle = Any()
+
     @Volatile private var engine: Engine? = null
     @Volatile private var conversation: Conversation? = null
     @Volatile private var modelPathValue: String? = null
@@ -157,6 +178,15 @@ class LlmEngineHost(private val appContext: Context) {
      * fails, so a failed instance can neither be retried nor closed
      * (`Engine.close()` itself throws when not initialized — hence the
      * `isInitialized()` guard below). Engine.kt, v0.14.0.
+     *
+     * **Not atomic.** The previously loaded model is unloaded up front, before the
+     * first attempt, so a `load` that fails on *every* backend leaves the host
+     * with no model at all rather than restoring the old one — `status()` will
+     * report `loaded = false` after a failed load that followed a successful one.
+     * Callers must treat a `load` rejection as "there is now no model", not as
+     * "nothing changed". Unloading first is deliberate: two engines with a model
+     * each resident simultaneously is the fastest route to an OOM on the devices
+     * this targets.
      *
      * Blocking and slow (upstream documents up to ~10 s); callers must not run
      * it on the main thread.
@@ -242,33 +272,44 @@ class LlmEngineHost(private val appContext: Context) {
      * then close a `Conversation`/`Engine` the native side is still using.
      */
     fun requestNativeCancelAll() {
-        val active = conversation ?: return
-        if (!active.isAlive) return
-        runCatching { active.cancelProcess() }
-            .onFailure { Log.w(TAG, "cancelProcess() failed", it) }
+        // Both the isAlive check and the JNI call must be inside the monitor —
+        // see [nativeLifecycle]. Checking outside it is exactly the race.
+        synchronized(nativeLifecycle) {
+            val active = conversation ?: return
+            if (!active.isAlive) return
+            runCatching { active.cancelProcess() }
+                .onFailure { Log.w(TAG, "cancelProcess() failed", it) }
+        }
     }
 
     private fun unloadLocked() {
         discardConversationLocked()
-        engine?.let { existing ->
-            if (existing.isInitialized()) {
-                runCatching { existing.close() }
-                    .onFailure { Log.w(TAG, "Engine.close() failed", it) }
+        // Under [nativeLifecycle] for the same reason as the conversation close:
+        // a concurrent cancelProcess() targets a conversation owned by this
+        // engine, so deleting the engine must not overlap it.
+        synchronized(nativeLifecycle) {
+            engine?.let { existing ->
+                if (existing.isInitialized()) {
+                    runCatching { existing.close() }
+                        .onFailure { Log.w(TAG, "Engine.close() failed", it) }
+                }
             }
+            engine = null
         }
-        engine = null
         activeBackendValue = null
         modelPathValue = null
     }
 
     private fun discardConversationLocked() {
-        conversation?.let { existing ->
-            if (existing.isAlive) {
-                runCatching { existing.close() }
-                    .onFailure { Log.w(TAG, "Conversation.close() failed", it) }
+        synchronized(nativeLifecycle) {
+            conversation?.let { existing ->
+                if (existing.isAlive) {
+                    runCatching { existing.close() }
+                        .onFailure { Log.w(TAG, "Conversation.close() failed", it) }
+                }
             }
+            conversation = null
         }
-        conversation = null
         ingested = emptyList()
         signature = null
     }
@@ -333,6 +374,21 @@ class LlmEngineHost(private val appContext: Context) {
         val tokensBefore = runCatching { active.getTokenCount() }.getOrNull()
         var toolCallSeq = 0
 
+        // Two upstream behaviours this loop depends on, neither statically
+        // verifiable — both are Task 5 assertions:
+        //
+        //  1. Chunks are INCREMENTAL, not cumulative. Each chunk's text is
+        //     forwarded as its own `text_delta`, so if the native layer ever sent
+        //     the whole response so far per chunk, the caller would see the reply
+        //     duplicated with growing prefixes rather than an error. Upstream's own
+        //     TUI sample (`sendMessageAsync(readln()).collect { print(it) }` in
+        //     docs/api/kotlin/getting_started.md and example/Main.kt) only reads
+        //     correctly under incremental semantics.
+        //  2. No chunk is dropped. `Conversation.sendMessageAsync`'s `callbackFlow`
+        //     publishes with `trySend` and ignores the result
+        //     (`val unused = trySend(message)`, Conversation.kt), into a buffer of
+        //     the default 64. A decode that outruns this collector therefore drops
+        //     deltas *silently* — no exception, just missing text.
         active.sendMessageAsync(plan.outgoing).collect { chunk ->
             // Upstream's jsonToMessage keeps only Content.Text entries, so this
             // filter is exhaustive in practice; written defensively anyway
@@ -363,9 +419,12 @@ class LlmEngineHost(private val appContext: Context) {
 
         // Commit only on success. `plan.ingestedAfterSend` describes what we
         // *fed* the engine; the engine also appended its own answer, which the
-        // caller will send back as an assistant message next turn — hence the
-        // trailing marker.
-        ingested = plan.ingestedAfterSend + IngestedEntry.EngineTurn
+        // caller will send back as assistant message(s) next turn — hence the
+        // trailing marker, bounded by how many wire messages that answer can
+        // legitimately become: one per tool call, or one for a text-only turn.
+        // Over-counting here would reintroduce the unbounded-skip bug the bound
+        // exists to prevent, so this must never be padded "just in case".
+        ingested = plan.ingestedAfterSend + IngestedEntry.EngineTurn(maxOf(1, toolCallSeq))
         emitUsage(active, tokensBefore, emit)
         emit(HostEvent.Done)
     }
@@ -394,7 +453,22 @@ class LlmEngineHost(private val appContext: Context) {
      */
     private sealed class IngestedEntry {
         data class Exact(val key: String) : IngestedEntry()
-        object EngineTurn : IngestedEntry()
+
+        /**
+         * A turn the engine produced, spanning at most [maxAssistantMessages]
+         * consecutive assistant messages on the wire.
+         *
+         * The bound is load-bearing, not an optimization. Role-only matching with
+         * no cap would let *any* run of assistant messages at this position be
+         * skipped — including one the caller inserted that the engine never saw
+         * (`[U1, A_engine, A_injected, U2]` would send only `U2` and the model
+         * would never be shown `A_injected`). That is precisely the silently-wrong
+         * context that content hashing exists to prevent, so consumption is capped
+         * at what the engine actually emitted: one message per tool call, or one
+         * for a text-only turn. Anything beyond the cap stays in the delta, which
+         * then fails to be expressible as a single send and forces a replay.
+         */
+        data class EngineTurn(val maxAssistantMessages: Int) : IngestedEntry()
     }
 
     private data class ConversationSignature(
@@ -408,12 +482,13 @@ class LlmEngineHost(private val appContext: Context) {
      *
      * Walks the ingested prefix against [messages] with two cursors rather than
      * one shared index, because the two are not necessarily the same length: an
-     * [IngestedEntry.EngineTurn] consumes *all* consecutive assistant messages at
-     * its position, since one engine turn can come back re-serialized as several
-     * wire messages — the flat `LlmMessage` shape carries at most one tool call,
-     * so a turn with parallel tool calls arrives as one assistant message per
-     * call. Matching them one-for-one would push every parallel-tool-call turn
-     * onto the slow path for no reason.
+     * [IngestedEntry.EngineTurn] can consume several consecutive assistant
+     * messages, since one engine turn comes back re-serialized as one wire message
+     * per tool call — the flat `LlmMessage` shape carries at most one. Matching
+     * them one-for-one would push every parallel-tool-call turn onto the slow path
+     * for no reason. Consumption is capped at
+     * [IngestedEntry.EngineTurn.maxAssistantMessages]; see that KDoc for why the
+     * cap is a correctness requirement rather than a tuning knob.
      *
      * Returns null — meaning "rebuild" — if there is no live conversation, if it
      * was built from a different config, if [messages] is not an extension of the
@@ -435,9 +510,15 @@ class LlmEngineHost(private val appContext: Context) {
                 }
                 is IngestedEntry.EngineTurn -> {
                     if (messages[cursor].role != ROLE_ASSISTANT) return null
-                    do {
+                    var consumed = 0
+                    while (
+                        consumed < entry.maxAssistantMessages &&
+                        cursor < messages.size &&
+                        messages[cursor].role == ROLE_ASSISTANT
+                    ) {
                         cursor++
-                    } while (cursor < messages.size && messages[cursor].role == ROLE_ASSISTANT)
+                        consumed++
+                    }
                 }
             }
         }
@@ -463,9 +544,13 @@ class LlmEngineHost(private val appContext: Context) {
      * generating, but `Session` is the raw API: no prompt templating, no roles
      * and no tool support, so it cannot host a tool-calling agent loop.)
      *
-     * Mutates [conversation]/[signature]/[ingested]; a caller that then fails
-     * must `discardConversationLocked()`, which `generate` does on every
-     * non-success path.
+     * Side effects: replaces [conversation] and [signature], and clears [ingested]
+     * (via `discardConversationLocked`). It deliberately does *not* pre-populate
+     * [ingested] with the replayed prefix — that is committed by [runGeneration]
+     * only once the flow completes, so any failure in between leaves a fresh
+     * conversation described by an empty prefix, which `generate`'s outer catch
+     * then discards outright. Both states are consistent; neither can be read as a
+     * prefix the conversation does not hold.
      */
     private fun rebuildPlan(
         activeEngine: Engine,
@@ -577,7 +662,7 @@ class LlmEngineHost(private val appContext: Context) {
             systemInstruction = request.systemPrompt
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { Contents.of(it) },
-            initialMessages = history.map { historyMessage(it) },
+            initialMessages = historyMessages(history),
             tools = toolDescriptions.map { tool(openApiTool(it)) },
             samplerConfig = samplerConfig(request.temperature),
             // pi-ai executes tools; LiteRT-LM must hand the calls back instead
@@ -606,7 +691,38 @@ class LlmEngineHost(private val appContext: Context) {
         )
     }
 
-    /** A history entry replayed via `ConversationConfig.initialMessages`. */
+    /**
+     * Replays a history as `ConversationConfig.initialMessages`.
+     *
+     * Runs of consecutive `toolResult` messages are folded into a single
+     * `Message.tool` with one `Content.ToolResponse` per result, because that is
+     * exactly what the append path sends for the same messages
+     * ([outgoingMessage]). Mapping them 1:1 instead would make a rebuilt
+     * conversation render a *different* prompt from an appended one for the same
+     * history — and since the whole point of the rebuild path is to reproduce the
+     * fast path's context, that divergence would show up as "the model behaves
+     * differently after a replay", which is close to unfalsifiable in a test.
+     */
+    private fun historyMessages(history: List<HostMessage>): List<Message> {
+        val out = mutableListOf<Message>()
+        var i = 0
+        while (i < history.size) {
+            if (history[i].role == ROLE_TOOL_RESULT) {
+                val run = mutableListOf<Content>()
+                while (i < history.size && history[i].role == ROLE_TOOL_RESULT) {
+                    run.add(toolResponse(history[i]))
+                    i++
+                }
+                out.add(Message.tool(Contents.of(run)))
+            } else {
+                out.add(historyMessage(history[i]))
+                i++
+            }
+        }
+        return out
+    }
+
+    /** A single non-`toolResult` history entry. See [historyMessages]. */
     private fun historyMessage(message: HostMessage): Message = when (message.role) {
         ROLE_ASSISTANT -> Message.model(
             contents = Contents.of(textContents(message)),
@@ -717,7 +833,10 @@ class LlmEngineHost(private val appContext: Context) {
         val after = runCatching { active.getTokenCount() }.getOrNull() ?: return
         emit(
             HostEvent.Usage(
-                promptTokens = before,
+                // Both clamped: the wire type is u32 on the Rust side, so a
+                // negative would fail deserialization and kill the stream over
+                // what is only a telemetry event.
+                promptTokens = before.coerceAtLeast(0),
                 completionTokens = (after - before).coerceAtLeast(0),
             )
         )

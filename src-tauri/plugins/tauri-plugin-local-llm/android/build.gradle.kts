@@ -46,13 +46,27 @@ android {
         //   metadata is 2.3.0, expected version is 1.9.0.
         //
         // No published litertlm-android version avoids this: even the oldest
-        // (0.8.0) is mv = [2, 2, 0]. So the options are (a) tell this module's
-        // compiler to skip the check, or (b) raise the whole project's Kotlin
-        // version. (a) is module-local and is what we do here; if it turns out
-        // the 1.9 frontend still cannot model litertlm's declarations, do (b):
-        // bump kotlin-gradle-plugin to >= 2.3.0 in the generated root
-        // build.gradle.kts (patch it from scripts/sync-android-sources.sh, which
-        // already runs after `tauri android init` and before every build).
+        // (0.8.0) is mv = [2, 2, 0].
+        //
+        // This flag is a PARTIAL mitigation and may well not be enough. It
+        // suppresses the metadata *version* gate; it does not make a 1.9
+        // frontend able to model 2.x declarations. Two things in particular are
+        // outside its reach, and both are expected rather than hypothetical:
+        //
+        //   - kotlin-stdlib resolves to >= 2.0.0 on this module's compile
+        //     classpath no matter what we exclude. litertlm brings
+        //     kotlinx-coroutines-android:1.9.0 at compile scope, whose POM
+        //     declares kotlin-stdlib:2.0.0, so Gradle's conflict resolution
+        //     picks that over the Kotlin plugin's own 1.9.25 stdlib.
+        //   - `Engine`'s metadata names `kotlin.AutoCloseable` — a 2.0+ stdlib
+        //     type — in a supertype position (visible in the class's @Metadata
+        //     d2 array), so merely resolving `Engine` reaches into that stdlib.
+        //
+        // So an error naming kotlin-stdlib or kotlin.AutoCloseable is NOT
+        // "the flag half-worked"; it is the unambiguous signal to stop trying to
+        // patch around it and raise the project's Kotlin version to >= 2.3.0.
+        // There is no supported hook for that today — see the plugin README
+        // ("Toolchain requirement") for the two real options and their costs.
         //
         // Harmless once the project is on Kotlin >= 2.3: the flag becomes a
         // no-op rather than an error.
@@ -63,7 +77,12 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // 1.9.0, not the 1.8.1 the file-downloader module declares: litertlm-android
+    // depends on kotlinx-coroutines-android:1.9.0 at compile scope, so 1.9.0 is
+    // what Gradle resolves for this module either way. Declaring 1.8.1 here would
+    // be a version this module never actually compiles or runs against.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // LiteRT-LM Kotlin engine. Pinned exactly (no `latest.release`) so a
     // Google Maven publish can never silently change the API this module is
@@ -79,14 +98,18 @@ dependencies {
     //   No armeabi-v7a — 32-bit ARM devices cannot run this plugin, and the
     //   x86_64 emulator CAN (which is what the Task 5 emulator spec relies on).
     //
-    // kotlin-reflect is excluded on purpose. litertlm pulls it in
-    // (compile-scope in its POM) only for the `ToolSet`/`@Tool` reflection
-    // path (`ReflectionTool`, Tool.kt) — this module never calls
-    // `tool(toolSet)`, only `tool(openApiTool)`, which is pure JSON and touches
-    // no reflection. Keeping it out also stops its transitive
-    // `kotlin-stdlib:2.2.21` from winning Gradle's version conflict against
-    // the Kotlin plugin's own stdlib and breaking compilation of *every*
-    // module (see the jvmTarget block above for the toolchain story).
+    // kotlin-reflect is excluded on purpose, but NOT as a toolchain workaround —
+    // it does not keep a 2.x kotlin-stdlib off the compile classpath, because
+    // coroutines-android:1.9.0 drags one in regardless (see the jvmTarget block
+    // above). The reason is narrower: litertlm declares kotlin-reflect at compile
+    // scope only for the `ToolSet`/`@Tool` reflection path (`ReflectionTool`,
+    // Tool.kt), and this module never calls `tool(toolSet)` — only
+    // `tool(openApiTool)`, which is pure JSON and touches no reflection. So this
+    // drops ~1.5 MB of unreachable code from the APK.
+    //
+    // Safe because nothing on the OpenApiTool path loads `ReflectionTool`:
+    // `tool(OpenApiTool)` builds its own anonymous `InternalJsonTool`, and
+    // `ToolManager`/`ToolProvider` reference only that interface.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.14.0") {
         exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect")
     }
