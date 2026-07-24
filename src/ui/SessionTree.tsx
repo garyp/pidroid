@@ -118,10 +118,11 @@ function TreeNodeRow({
   const displayDepth = Math.min(depth, MAX_DEPTH);
   const paddingLeft = 4 + displayDepth * 16;
 
-  const label =
-    session.name ||
-    (session.firstMessage ? session.firstMessage.slice(0, 40) : null) ||
-    session.id.slice(0, 8);
+  // Sessions get a real stored name from their first message (see the
+  // prompt handler's auto-title in pi-rpc-server.ts). This is only a
+  // fallback for sessions created before that feature existed — no
+  // derive-on-read logic here, just "(untitled)" like the Chat header.
+  const label = session.name || "(untitled)";
 
   const menuOpen = openMenuPath === session.path;
 

@@ -201,12 +201,11 @@ test.describe("session lifecycle journey", () => {
   });
 
   test("switching to a never-renamed session shows its auto-derived title, not (untitled)", async ({ page }) => {
-    // Regression test: the Sessions list (SessionTree.tsx) shows a synthetic
-    // label for sessions with no explicit stored name — the first user
-    // message, truncated to 40 chars. The Chat header never mirrored that
-    // fallback, so a session that clearly has a "name" in the Sessions list
-    // (because it has message content) still read as "(untitled)" once
-    // opened, purely because nobody ever ran the explicit rename action.
+    // Regression test: the first user message is persisted as the session's
+    // real stored name (pi-rpc-server.ts's prompt handler, truncated to 40
+    // chars) as soon as it's sent — no explicit rename needed, and no
+    // derive-on-read logic anywhere. Switching to such a session must show
+    // that name in the Chat header, not "(untitled)".
     await page.goto("/");
     await waitForWorkerBoot(page);
 
