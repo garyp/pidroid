@@ -18,6 +18,7 @@ import android.app.DownloadManager
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -115,16 +117,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
         val id = downloadManager.enqueue(request)
         startWatching(id, args.onEvent)
-
-        // NOTE: JSObject().put(...) returns the *org.json.JSONObject*
-        // supertype (JSObject doesn't override put()'s return type), which
-        // Kotlin won't implicitly narrow back to JSObject — so `.put()` must
-        // be a separate statement against a JSObject-typed variable, not
-        // chained into the constructor call. Same pattern in
-        // getDownloadsRoot() below.
-        val response = JSObject()
-        response.put("downloadId", id)
-        invoke.resolve(response)
+        invoke.resolve(JSObject().put("downloadId", id))
     }
 
     @Command
@@ -163,9 +156,23 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun getDownloadsRoot(invoke: Invoke) {
-        val response = JSObject()
-        response.put("path", root.absolutePath)
-        invoke.resolve(response)
+        invoke.resolve(JSObject().put("path", root.absolutePath))
+    }
+
+    /**
+     * Tauri's Android core calls this on the outgoing `Plugin` instance when
+     * the hosting `Activity` is destroyed (e.g. a configuration change like
+     * rotation recreates the `Activity`, which recreates every `@TauriPlugin`
+     * with it — see `Plugin.kt`'s `triggerOnDestroy`, which calls this
+     * overload before the deprecated no-arg one). Without this override,
+     * `scope` (backed by a `SupervisorJob`, so cancelling one watcher can't
+     * cancel it) is never cancelled: every in-flight 200ms poll loop keeps
+     * running forever on the orphaned plugin instance, leaking a coroutine
+     * per active download until process death.
+     */
+    override fun onDestroy(activity: AppCompatActivity) {
+        scope.cancel()
+        watchers.clear()
     }
 
     // -------------------------------------------------------------------
@@ -209,7 +216,11 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         downloadManager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val entry = cursorToEntry(cursor)
-            val reason = if (entry.status == "failed") {
+            // COLUMN_REASON is populated by DownloadManager for both terminal
+            // failures (ERROR_*) and non-terminal pauses (PAUSED_*, e.g.
+            // "waiting for wifi") — reasonToString() maps both families, so
+            // both statuses need to read the column.
+            val reason = if (entry.status == "failed" || entry.status == "paused") {
                 val idx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
                 if (idx >= 0) reasonToString(cursor.getInt(idx)) else null
             } else {
