@@ -276,6 +276,14 @@ class LlmEngineHost(private val appContext: Context) {
      *   cancelling the queued request's `Job` is enough. Pass null for teardown
      *   paths that mean "stop whatever is running".
      *
+     * When [requestId] is non-null it is captured *into* the closure and
+     * re-checked against [activeRequestId] at execution time (see
+     * [cancelCaptured]): the closure can be arbitrarily delayed on the cancel
+     * executor, during which the target can finish naturally — leaving the
+     * conversation alive — and a later, unrelated generation can start on it via
+     * the append fast path. An isAlive check alone would let the stale closure
+     * kill that later generation.
+     *
      * Cancelling only the coroutine `Job` is never sufficient:
      * `nativeSendMessageAsync` runs on its own native thread, so a cancelled
      * collector leaves the decode running and the teardown that follows would
@@ -288,7 +296,7 @@ class LlmEngineHost(private val appContext: Context) {
     fun captureNativeCancel(requestId: String? = null): (() -> Unit)? {
         if (requestId != null && activeRequestId != requestId) return null
         val captured = conversation ?: return null
-        return { cancelCaptured(captured) }
+        return { cancelCaptured(captured, requestId) }
     }
 
     /**
@@ -303,10 +311,44 @@ class LlmEngineHost(private val appContext: Context) {
      * raises `IllegalStateException` in Kotlin and never reaches JNI with a freed
      * handle. [nativeLifecycle] then closes the remaining gap: it stops `isAlive`
      * from flipping between that check and the JNI call.
+     *
+     * When [targetRequestId] is non-null, `cancelProcess()` additionally requires
+     * `activeRequestId == targetRequestId` at execution time. The equality must be
+     * *strict* — "target or null" would be wrong in both directions:
+     *
+     *  - Strict equality never misses a cancel that is needed. [generate] sets
+     *    [activeRequestId] as the first statement inside [lock] and clears it only
+     *    in its `finally`, still under the lock — so while the target's decode is
+     *    live, [activeRequestId] still equals the target (by the time it is
+     *    cleared, the flow has completed, the native cancel was already delivered
+     *    by the same executor task that will cancel the `Job`, or the catch has
+     *    closed the conversation and the isAlive check screens it).
+     *  - Allowing null would reopen the stale-kill race in a narrower window:
+     *    `activeRequestId == null` means [lock] may be free, so a new generation
+     *    can acquire it and reach `sendMessageAsync` concurrently — [generate]
+     *    never takes [nativeLifecycle], so nothing orders this closure's
+     *    `cancelProcess()` against that decode's start. Reading `null` and then
+     *    firing could land the cancel on the new generation. Strict equality has
+     *    no such window: `activeRequestId == target` pins the target as the
+     *    current [lock] holder, so no other generation's decode can be live or
+     *    start before the JNI call lands (and if the target is already idle
+     *    between decode-end and `finally`, `cancelProcess()` on an idle live
+     *    conversation is documented upstream as a no-op, Conversation.kt:400).
+     *
+     * When [targetRequestId] is null (the teardown/all variant), cancelling
+     * whatever is active on [captured] *is* the intent: every all-variant caller
+     * (loadModel, unloadModel, onDestroy) goes on to destroy this conversation's
+     * engine, so even a generation that started after capture is one the caller
+     * means to end — it gets a clean terminal `error("cancelled")` via the
+     * plugin's CancellationException arm. Generations on a *successor*
+     * conversation (rebuild or reload) are protected by the captured reference
+     * itself: the successor is a different object and [captured] is closed by
+     * then, so the isAlive check screens the stale closure.
      */
-    private fun cancelCaptured(captured: Conversation) {
+    private fun cancelCaptured(captured: Conversation, targetRequestId: String?) {
         synchronized(nativeLifecycle) {
             if (!captured.isAlive) return
+            if (targetRequestId != null && activeRequestId != targetRequestId) return
             runCatching { captured.cancelProcess() }
                 .onFailure { Log.w(TAG, "cancelProcess() failed", it) }
         }

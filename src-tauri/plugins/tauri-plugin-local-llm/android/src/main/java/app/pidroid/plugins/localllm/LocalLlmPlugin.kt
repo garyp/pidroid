@@ -228,6 +228,16 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // Atomic swap rather than remove-then-put: two concurrent generate calls
         // sharing a requestId would otherwise be able to interleave and leave the
         // losing job unregistered (so uncancellable) while both write one channel.
+        //
+        // Unique requestIds per generate call are the CALLER's contract. This
+        // swap is only a last-resort defence: it cancels the displaced Job
+        // without a preceding native cancel (the round-3 ordering cannot be
+        // provided here — with a reused id, LlmEngineHost's id-keyed cancel
+        // guard cannot distinguish the displaced generation from this new one,
+        // so a targeted native cancel could kill the wrong request). A caller
+        // that reuses a live requestId therefore risks its displaced decode
+        // running on natively until it completes or the conversation is torn
+        // down; do not "fix" this here — fix the caller.
         jobs.put(request.requestId, job)?.cancel()
         job.invokeOnCompletion {
             jobs.remove(request.requestId, job)
@@ -339,12 +349,24 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // teardown free the conversation — before the queued native cancel had a
         // chance to run. That is exactly the inversion this round fixes; the
         // teardown path had it too.
-        stopAllGenerations {
+        val submitted = stopAllGenerations {
             scope.cancel()
             // teardownScope, not `scope`: `scope` has just been cancelled. Ordering
             // works out on its own from here — the cancelled generations release
             // the engine lock as they unwind, then unload() acquires it and closes
             // the engine.
+            teardownScope.launch { runCatching { host.unload() } }
+        }
+        if (!submitted) {
+            // The executor refused the task, so the `then` block above will never
+            // run and the teardown would otherwise be silently skipped, leaking
+            // the engine. Only reachable if the executor is already shut down —
+            // i.e. onDestroy already ran once — so the generations were already
+            // stopped by that earlier pass and the native-cancel-first ordering
+            // is moot here; both fallback calls are idempotent and non-blocking
+            // (safe on the UI thread: cancel() only signals, and the unload is
+            // dispatched, not awaited).
+            scope.cancel()
             teardownScope.launch { runCatching { host.unload() } }
         }
         // shutdown(), not shutdownNow(): the task submitted just above must still
@@ -373,15 +395,19 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      *
      * @param then extra teardown that must not run until the generations have been
      *   told to stop — [onDestroy] uses it for `scope.cancel()` and the unload.
+     * @return whether the task was accepted by the executor. False only after the
+     *   executor has been shut down ([onDestroy]), in which case *nothing* in the
+     *   task — including [then] — will ever run; [onDestroy] uses this to fall
+     *   back rather than silently skip its teardown.
      */
-    private fun stopAllGenerations(then: () -> Unit = {}) {
+    private fun stopAllGenerations(then: () -> Unit = {}): Boolean {
         // Phase 1 (this thread, lock-free): pin the target and the job set.
         val nativeCancel = host.captureNativeCancel()
         val snapshot = jobs.values.toList()
         jobs.clear()
 
         // Phase 2 (cancel thread): stop, in order.
-        submitNativeCancel {
+        return submitNativeCancel {
             nativeCancel?.invoke()
             for (job in snapshot) {
                 job.cancel()
@@ -396,14 +422,16 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * `runCatching` covers `RejectedExecutionException` after [onDestroy] has shut
      * the executor down, and keeps any native throw from escaping the executor
      * thread (where it would reach the default uncaught-exception handler).
+     *
+     * @return true if the task was accepted (it will run, on the cancel thread);
+     *   false if submission failed, meaning [action] will never execute.
      */
-    private fun submitNativeCancel(action: () -> Unit) {
+    private fun submitNativeCancel(action: () -> Unit): Boolean =
         runCatching {
             nativeCancelExecutor.execute {
                 runCatching(action).onFailure { Log.w(TAG, "native cancel failed", it) }
             }
-        }.onFailure { Log.w(TAG, "could not submit native cancel", it) }
-    }
+        }.onFailure { Log.w(TAG, "could not submit native cancel", it) }.isSuccess
 
     /**
      * Launches [body] on [scope] and guarantees `invoke` gets settled even if the
