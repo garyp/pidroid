@@ -251,6 +251,16 @@ export function ChatView({ client, extensionTitle, extensionWorkingMessage, exte
     try {
       const stats = await client.sendGetSessionStats();
       setSessionStats(stats);
+      // Self-heal the header title from this pull-based endpoint, which always
+      // reflects the live session's actual name. session_switched/session_info_changed
+      // are push events cached per PiRpcClient instance — a fresh UI (new
+      // PiRpcClient) that reconnects to an already-running session (e.g. the
+      // Android foreground service keeps the worker alive across Activity
+      // recreation) never receives a fresh push for that bind, so the header
+      // would otherwise be stuck reading a cache that was never populated.
+      // sendGetSessionStats() runs on every mount and every 2s regardless,
+      // so this closes that gap without depending on event delivery at all.
+      setSessionName(stats.sessionName);
     } catch (err) {
       // Fail softly — footer shows "initialising…" until stats arrive.
       console.warn("[pidroid] get_session_stats failed:", err);

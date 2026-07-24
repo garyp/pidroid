@@ -40,6 +40,7 @@ function makeFakeSession() {
     subscribe: vi.fn().mockReturnValue(() => {}),
     prompt: vi.fn().mockResolvedValue(undefined),
     abort: vi.fn().mockResolvedValue(undefined),
+    setSessionName: vi.fn(),
     modelRuntime: { getModel: vi.fn().mockReturnValue(undefined) },
     extensionRunner: { onError: vi.fn().mockReturnValue(() => {}) },
     settingsManager: {
