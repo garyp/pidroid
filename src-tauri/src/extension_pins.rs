@@ -18,8 +18,11 @@ pub struct ExtensionPin {
     pub approved_at_ms: i64,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 struct LedgerFile {
+    /// Schema-version stamp written to the ledger file (always `1` today).
+    /// Not yet read back — it exists as a forward-compat marker so a future
+    /// format change can migrate old ledgers instead of silently mis-parsing.
     version: u32,
     pins: HashMap<String, ExtensionPin>,
 }
