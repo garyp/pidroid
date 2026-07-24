@@ -22,6 +22,11 @@ tests/**/*.js
 # Vendored WPT fixtures are hand-fetched conformance test sources, not
 # tsc -b build output — un-ignore them.
 !tests/wpt/**/*.js
+
+# Generated on demand by tests/android/global-setup.ts (crypto.randomBytes) —
+# not deterministic content worth committing, and would bloat the repo.
+tests/android/fixtures/*.bin
+
 vite.config.js
 vite.config.d.ts
 vitest.config.js

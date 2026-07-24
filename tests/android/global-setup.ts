@@ -6,6 +6,11 @@
 //     the served bundle.
 //   - adb reverse tcp:1420 → 1420 so the emulator's WebView can reach
 //     the host's Vite server at http://localhost:1420.
+//   - Generate tests/android/fixtures/download-1mb.bin once (if missing) —
+//     the file-downloader spec fetches it through Vite's `/@fs/<abs-path>`
+//     raw-file serving (no vite.config.ts change needed; Vite serves any
+//     file under the project root that way by default) and compares its
+//     downloaded sha256 against a host-side hash of this same file.
 //   - Tear it all down at the end of the suite.
 //
 // The debug-mode APK (built with `tauri android build --debug`) expects a
@@ -15,6 +20,10 @@
 
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import {
   adbBin,
   forceStopApp,
@@ -27,6 +36,27 @@ import {
 const exec = promisify(execFile);
 
 const PORT = 1420;
+
+/** Absolute path to the 1 MB download fixture — also used by file-downloader.spec.ts. */
+export const DOWNLOAD_FIXTURE_PATH = resolve(
+  process.cwd(),
+  "tests/android/fixtures/download-1mb.bin",
+);
+
+/**
+ * Write a deterministic-per-run-but-not-committed ~1 MB fixture once. Not
+ * committed (see .gitignore) — regenerated here on demand so a fresh
+ * checkout doesn't need a binary blob in git history. Content doesn't need
+ * to be reproducible across runs (the spec always hashes whatever is on
+ * disk right before it downloads it), so plain crypto.randomBytes is fine
+ * and — being high-entropy — makes any truncation/corruption bug in the
+ * download path immediately visible as a hash mismatch.
+ */
+async function ensureDownloadFixture(): Promise<void> {
+  if (existsSync(DOWNLOAD_FIXTURE_PATH)) return;
+  await mkdir(dirname(DOWNLOAD_FIXTURE_PATH), { recursive: true });
+  await writeFile(DOWNLOAD_FIXTURE_PATH, randomBytes(1_000_000));
+}
 
 let viteProc: ReturnType<typeof spawn> | undefined;
 
@@ -46,6 +76,12 @@ async function waitForServer(url: string, timeoutMs = 30_000): Promise<void> {
 
 export async function setup(): Promise<void> {
   const adb = adbBin();
+
+  // 0. Generate the file-downloader spec's 1 MB fixture once, before Vite
+  //    starts (nothing depends on ordering relative to Vite here — it's a
+  //    plain file on disk Vite will pick up on request regardless of when
+  //    it was written).
+  await ensureDownloadFixture();
 
   // 1. Spawn `vite` directly (not via `npm run dev` which spawns under bash;
   //    we want fine-grained control over the lifetime). PIDROID_MOCK_LLM=1
