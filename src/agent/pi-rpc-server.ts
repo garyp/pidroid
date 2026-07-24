@@ -868,6 +868,18 @@ export function createPiRpcServer(
             promptImages = rawImages;
           }
         }
+        // Auto-title: persist the session's first user message as its stored
+        // name (truncated to 40 chars, matching the label SessionTree.tsx
+        // already synthesized on every read). Persisting it for real here
+        // means every consumer (Chat header, Android notification, exports)
+        // can just read sessionName going forward without re-deriving it.
+        // Gated on messages.length === 0 (not just sessionName === undefined)
+        // so resuming an old, already-multi-turn session that predates this
+        // feature never gets retroactively renamed from a later message.
+        if (currentSession.sessionName === undefined && currentSession.messages.length === 0) {
+          const trimmed = command.message.trim();
+          if (trimmed) currentSession.setSessionName(trimmed.slice(0, 40));
+        }
         await currentSession.prompt(command.message, promptImages ? { images: promptImages } : undefined);
         return;
       }
