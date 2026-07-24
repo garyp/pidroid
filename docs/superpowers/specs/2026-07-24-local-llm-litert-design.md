@@ -176,8 +176,11 @@ Per the three-layer policy (+ journey layer):
    download → verify → load → model selectable; failure and resume states.
 3. **Android emulator:** plugin plumbing spec — downloader round-trip against
    the local dev server (small file, progress events, cancel); local-llm
-   `loadModel`/`generate` against the smallest CPU model (Qwen3-0.6B or a test
-   fixture) asserting a streamed completion and a tool-call round-trip.
+   `loadModel`/`generate` against a **tiny but real `.litertlm` model** on the
+   CPU backend (smallest available, e.g. Qwen3-0.6B — never a fake fixture),
+   asserting a streamed completion and a tool-call round-trip. The model file
+   is downloaded once on the host, cached, and pushed to the emulator via
+   `adb` in global setup so CI runs don't re-download it.
    **Carve-out:** the emulator has no NPU and unreliable GPU — NPU/GPU backend
    verification is manual on the Pixel 10 Pro and recorded in the PR
    description, not CI-gated.
