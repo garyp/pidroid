@@ -234,6 +234,27 @@ session pushed onto this branch):
 - **`6cda9cf`** (`build(android): move to K2 (KGP 2.4.10) so litert-lm generate() works on-device`) — the on-device run reached a real `generate()` call and hit exactly the runtime metadata-skew failure Task 4's report predicted as an escape hatch (`NoSuchMethodError: SendChannel.close$default`, thrown from `Conversation$JniMessageCallbackImpl.onDone`): Kotlin 1.9 + `-Xskip-metadata-version-check` compiles litert-lm 0.14.0 cleanly but cannot supply the coroutines-1.11.0 runtime ABI it calls into at completion time. **The escape hatch was taken, not merely documented**: `scripts/sync-android-sources.sh` now bumps the generated root `build.gradle.kts` to `kotlin-gradle-plugin:2.4.10` and K2-patches the three third-party Gradle modules (`:tauri-android`, `tauri-plugin-deep-link`, `tauri-plugin-opener`) that don't yet build under K2 upstream. This **supersedes** the original "compile-time compatibility settled in-sandbox via `-Xskip-metadata-version-check`, KGP bump is a documented-but-unneeded escape hatch" framing recorded during implementation — the hatch is now the shipped mechanism, and the runsheet/plugin README wording has been updated to match (see `docs/architecture/local-llm.md` and `src-tauri/plugins/tauri-plugin-local-llm/README.md`'s "Toolchain" sections).
 - **`280a5f2`** and **`3b5807a`** — device-run-informed test fixes: driving plugin guest-js via an injected esbuild bundle instead of a cross-origin `import()` (Android WebView rejects the latter), and tolerating in-flight pipeline tokens in the `cancelGeneration` assertion (observed real streaming behaviour the original heuristic didn't account for). Both are evidence the device/emulator session actually exercised `tests/android/local-llm.spec.ts` and `tests/android/file-downloader.spec.ts`, not just compiled them.
 
+**Shipped-vs-sketched drifts (recorded 2026-07-25, final whole-branch review).**
+Three places where the delivered surface differs from this spec's interface
+sketches, none of them behavioural regressions, all recorded here so a future
+reader compares against reality rather than the sketch. (a) `listDownloads()`
+rows carry **`absolutePath`, not `relativePath`**, and Android only populates it
+for *complete* rows (`DownloaderPlugin.kt`'s `cursorToEntry` reads
+`COLUMN_LOCAL_URI`, which is meaningless mid-download) — so `absolutePath`
+cannot be the reattach key for an in-flight download. The mechanism that
+actually survives an app restart is Task 9's `downloadId` → catalog-entry
+mapping persisted in `localStorage` by `LocalModelSection.tsx`, with the
+`absolutePath`-to-expected-path comparison kept only as a fallback for entries
+with no persisted mapping. (b) `loadModel`'s **`visionBackend?` parameter was not
+shipped**: it is deferred with multimodal support, which v1 does not have (the
+catalog registers text-only models — `input: ["text"]` in
+`local-model-provider.ts`), so there is nothing for a second backend selector to
+apply to yet. (c) The catalog **ships Gemma 4 E2B only, not E4B** — the E4B
+artifact was not pinnable from any implementation sandbox (`huggingface.co`
+proxy-blocked, same cause as item 3's TPU-Gemma omission above, which is already
+recorded), and `scripts/pin-local-models.mjs`'s `CATALOG_REPOS` sync test means
+adding it must happen in both places at pin time.
+
 **Emulator spec status:** both device-dependent specs (`file-downloader.spec.ts`,
 `local-llm.spec.ts`) have been exercised in the user's device session, evidenced by
 the fix commits above; a formal, full-suite-green confirmation of both specs still

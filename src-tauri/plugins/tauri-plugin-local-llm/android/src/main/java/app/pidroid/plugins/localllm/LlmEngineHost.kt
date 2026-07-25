@@ -1097,8 +1097,29 @@ class LlmEngineHost(private val appContext: Context) {
         private const val SPEC_DECODING_OFF = "off"
 
         /**
-         * Field separator for [messageKey]. U+0001 cannot appear in JSON string
-         * payloads unescaped, so it cannot be forged by message content.
+         * Field separator for [messageKey].
+         *
+         * U+0001 cannot appear *unescaped* in a JSON string, but it can
+         * certainly appear in one as a "backslash-u-0001" escape (spelled out
+         * rather than written literally: Kotlin does not process unicode
+         * escapes inside comments, but Java's lexer does, and this file's
+         * conventions should not depend on that difference) -- and by the time
+         * [messageKey] runs these fields are already-deserialized Kotlin
+         * Strings, so message content genuinely CAN contain this character.
+         * The separator is therefore only a cheap guard against *accidental*
+         * field-boundary aliasing (a `text` that happens to end exactly where
+         * the next field begins), not something content is unable to produce.
+         *
+         * What the comparison actually rests on is that [messageKey] does not
+         * compare the separated body at all: it folds it into
+         * `role:length:hashCode`. The length pins total content size and the
+         * hash pins its arrangement, so two genuinely different messages
+         * colliding takes a 32-bit String.hashCode collision at an identical
+         * length. That is a change-detection fingerprint, not a cryptographic
+         * commitment -- proportionate here because both sides of the
+         * comparison are conversation history this app's own worker produced,
+         * and the failure mode of a collision is a wrong prefix-delta
+         * decision, which [rebuildPlan] already exists to absorb.
          */
         private const val SEP = '\u0001'
 
