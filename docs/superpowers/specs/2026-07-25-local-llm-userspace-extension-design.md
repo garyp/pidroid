@@ -1,6 +1,6 @@
 # Local-LLM userspace extension — design
 
-**Status:** Draft for review (2026-07-25)
+**Status:** Reviewed — open decisions D1–D4 resolved 2026-07-25 (see "Open decisions"). Ready to phase.
 **Depends on:** the on-device LLM feature (`2026-07-24-local-llm-litert-design.md`, PR #79) and its `register-provider` capability split.
 **Scope:** Turn the built-in `pidroid-local` provider into a *user-installable* extension, and generalize the capability + transport model so any extension — first- or third-party — can register a local or remote provider under least privilege. No LiteRT-LM / plugin changes; this is entirely about the JS extension surface (`extension-host.ts`), the capability vocabulary, and packaging.
 
@@ -77,15 +77,15 @@ requestModelDownload(modelId: string): Promise<{ status: "already-present" | "st
 
 It does **not** grant the downloader plugin. It routes to an app-side handler that: looks up `modelId` in the catalog, checks whether the file is already present, and otherwise surfaces a **user consent** step (a prompt or a deep-link into Settings → Local model) before any bytes move — a model is a multi-hundred-MB, possibly-gated download; a userspace extension must not trigger it silently. Progress/lifecycle stays in the Settings UI (unchanged); the extension only learns the coarse outcome.
 
-**Open decision D1:** extension-initiated download with an in-context consent prompt, vs. always deep-linking to Settings and letting the user start it there. The latter is simpler and harder to abuse; the former is smoother. Recommendation: deep-link for v1 (`status: "denied"` if the user doesn't act), in-context prompt later.
+**Decision D1 (resolved 2026-07-25 → deep-link):** always deep-link to Settings → Local model and let the user start the download there; `requestModelDownload` returns `already-present` / `started` / `denied` (`denied` if the user doesn't act). A userspace extension can never move bytes on its own. In-context consent prompt is deferred to a later iteration.
 
 ## Catalog bundling
 
 A userspace extension can't import `src/local-llm/catalog.ts` (app code). It **bundles its own catalog** (static JSON compiled into the OPFS CJS bundle) — which is correct: a third-party local-model extension ships *its* models. Consequences:
 
 - The extension declares its models to `registerProvider` from its bundled data; the download/verify pin metadata (url/sha256/size) travels with it.
-- `pi.requestModelDownload(modelId)` needs the app to know that `modelId`'s URL/hash. **Open decision D2:** does the extension *pass* the download descriptor (url, sha256, size, headers-needed) into `requestModelDownload`, or does the app own a registry the extension can only reference by id? Passing the descriptor is flexible but means the app downloads an extension-supplied URL — acceptable because the download is user-consented and sha256-verified, and the file only ever feeds the local engine (never executed). Recommendation: extension passes a signed-by-nothing descriptor; app shows the origin host in the consent prompt and pins the sha256. This keeps the app catalog (`src/local-llm/`) as PiDroid's *own* shipped models while letting third parties bring their own.
-- PiDroid's own shipped local model: **open decision D3** — does it remain an app-bundled system extension (simplest; keeps the app catalog + Settings tightly integrated), or convert to the first consumer of the userspace path (dogfoods the new surface)? Recommendation: keep PiDroid's default as a system extension for the tight Settings integration, and treat the userspace path as the *third-party* surface — the capability/bridge work is what a third party needs; converting our own default is optional and can follow.
+- `pi.requestModelDownload(modelId)` needs the app to know that `modelId`'s URL/hash. **Decision D2 (resolved 2026-07-25 → extension passes the descriptor):** the extension passes a signed-by-nothing download descriptor (url, sha256, size, headers-needed) into `requestModelDownload`. The app shows the origin host in the consent prompt and pins the sha256 before writing. The app downloads an extension-supplied URL — acceptable because the download is user-consented and sha256-verified, and the file only ever feeds the local engine (never executed). This keeps the app catalog (`src/local-llm/`) as PiDroid's *own* shipped models while letting third parties bring their own; it is not a gatekeeper for what a third party may ship.
+- PiDroid's own shipped local model: **Decision D3 (resolved 2026-07-25 → convert to the userspace path):** our default becomes the first consumer of the new surface — an ordinary `register-local-provider` extension (declarative local form, per D4), not an app-bundled system extension. This dogfoods the third-party path (one path for everyone, no built-in/userspace split) at the cost of more churn on a shipping feature. **This aligns the spec with Phase 3 as written** ("make PiDroid's default provider use it") and removes the earlier internal inconsistency where this bullet had recommended keeping it a system extension.
 
 ## Security analysis
 
@@ -96,16 +96,19 @@ A userspace extension can't import `src/local-llm/catalog.ts` (app code). It **b
 
 ## Phasing
 
-1. **Capability vocabulary** — `register-local-provider` / `register-remote-provider` replace `register-provider`; structural gating in `registerProvider` (local capability ⇒ reject HTTP markers + built-in/other-id override; remote capability ⇒ allow). Re-declare the two built-ins. Extend the dogfood test both directions. (Supersedes PR #79's interim single-capability guard.)
-2. **`local-llm` capability + `pi.localLlm` bridge** — host-side, model-id-addressed, mirroring `pi.fetch` injection.
-3. **Declarative local form** — `{ localModel: id }` config path with a runtime-supplied `streamSimple` (relocate Task 7 adapters into it); make PiDroid's default provider use it (holds only `register-local-provider`).
-4. **`request-download` capability + `pi.requestModelDownload`** — app-mediated consented download by catalog id/descriptor.
-5. **Userspace packaging proof** — a test/example third-party local-model extension as an OPFS CJS bundle, driven through the existing pin/approval/reload pipeline, proving no injected privilege is required. Journey + capability tests.
+Ordering reflects the resolved decisions: D4=a makes the **declarative** form the only transport we ship now, so the imperative `local-llm` bridge is deferred; D3=b puts our own default on the declarative path, so Phase 3 is on the critical path, not optional.
+
+1. **Capability vocabulary** — `register-local-provider` / `register-remote-provider` replace `register-provider`; structural gating in `registerProvider` (local capability ⇒ reject HTTP markers + built-in/other-id override; remote capability ⇒ allow). Re-declare the built-ins (`local-model-provider` → `["register-local-provider"]` once it is declarative, per Phase 3). Extend the dogfood test both directions. (Supersedes PR #79's interim single-capability guard.) The `local-llm` capability string is designed but **not** wired here — it ships with the deferred bridge below.
+2. **Declarative local form** — `{ localModel: id }` config path with a runtime-supplied `streamSimple` (relocate Task 7 adapters into it); convert PiDroid's default provider onto it (holds only `register-local-provider`), per D3=b. This is the dogfood consumer of the userspace path.
+3. **`request-download` capability + `pi.requestModelDownload`** — app-mediated, extension-passed descriptor (D2=a), deep-link-to-Settings consent (D1=a). Coarse `already-present`/`started`/`denied` status only.
+4. **Userspace packaging proof** — a test/example third-party local-model extension as an OPFS CJS bundle, driven through the existing pin/approval/reload pipeline, proving no injected privilege is required. Journey + capability tests.
+
+**Deferred (D4=a — until a real custom-loop use case appears):** the **`local-llm` capability + `pi.localLlm` bridge** (host-side, model-id-addressed, mirroring `pi.fetch` injection) and the *custom* local `streamSimple` form. Nothing on the critical path needs the imperative bridge, so we don't build or secure it until a consumer does.
 
 Each phase is independently shippable and testable (unit + Playwright; Android for anything touching worker/extension-host per AGENTS.md).
 
-## Open decisions (resolve before/with implementation)
-- **D1** download consent: deep-link-to-Settings (recommended v1) vs in-context prompt.
-- **D2** catalog descriptor: extension-passed download descriptor (recommended) vs app-owned registry referenced by id.
-- **D3** PiDroid's own default: stays a system extension (recommended) vs converts to the userspace path.
-- **D4** declarative vs custom for third parties: do we expose *both* the declarative `localModel` form and the imperative `pi.localLlm`, or start with only one? Recommendation: ship declarative first (least privilege, covers the common case), add `pi.localLlm` when a real custom-loop use case appears.
+## Open decisions — resolved 2026-07-25
+- **D1** download consent → **deep-link-to-Settings** (v1). `requestModelDownload` returns a coarse status; an extension never moves bytes on its own. In-context prompt deferred.
+- **D2** catalog descriptor → **extension-passed download descriptor**. App shows the origin host in the consent prompt and pins the sha256; `src/local-llm/` stays PiDroid's own catalog, not a gatekeeper.
+- **D3** PiDroid's own default → **converts to the userspace path** (declarative `register-local-provider` extension). Full dogfood, one path for everyone; aligns the spec with Phase 3 as written.
+- **D4** declarative vs custom → **declarative only for now**. Ship the `{ localModel: id }` form; defer the `local-llm` capability + `pi.localLlm` imperative bridge (and the custom `streamSimple` local form) until a real custom-loop use case appears. Composes with D3=b, which puts our default on the declarative path.
