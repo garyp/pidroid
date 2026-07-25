@@ -143,6 +143,55 @@ function clearVerifiedFlag(entry: { id: string; sha256: string }): void {
   }
 }
 
+/**
+ * Fix round 1 (CRITICAL, coordinator review): the Kotlin downloader
+ * (`DownloaderPlugin.kt`'s `cursorToEntry`) only populates `absolutePath` on
+ * a `listDownloads()` row when `status == "complete"` — the wire type is
+ * `Option<String>`, always `None` for `running`/`paused`/`failed` rows. That
+ * means the boot-time reconstruction can NEVER correlate an in-flight or
+ * failed download back to its catalog entry by `absolutePath` alone (the
+ * running/paused/failed branches that used to try that were dead code: no
+ * row ever matches). The fix is this persisted `entry.id -> downloadId`
+ * mapping, written once `startDownload()` resolves with a real id and read
+ * back on mount — `listDownloads()` rows always carry `downloadId`
+ * regardless of status, so looking a row up BY id (not by path) works for
+ * every status. Cleared whenever a download reaches a terminal state
+ * (complete, failed-after-notice-shown, cancelled, deleted) so a finished
+ * download doesn't keep re-triggering the reattach path forever.
+ */
+function activeDownloadStorageKey(entryId: string): string {
+  return `pidroid:localModel:activeDownload:${entryId}`;
+}
+
+function readActiveDownloadId(entryId: string): number | null {
+  try {
+    const raw = localStorage.getItem(activeDownloadStorageKey(entryId));
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveDownloadId(entryId: string, downloadId: number): void {
+  try {
+    localStorage.setItem(activeDownloadStorageKey(entryId), String(downloadId));
+  } catch {
+    // Best-effort — a missing mapping just means a future mount can't
+    // reattach this in-flight download; the row will look idle until the
+    // user retries. No worse than the pre-fix behavior for every entry.
+  }
+}
+
+function clearActiveDownloadId(entryId: string): void {
+  try {
+    localStorage.removeItem(activeDownloadStorageKey(entryId));
+  } catch {
+    // Best-effort, see writeActiveDownloadId.
+  }
+}
+
 export function LocalModelSection() {
   /** null = probing, false = confirmed unsupported (desktop), true = confirmed Android. */
   const [platformSupported, setPlatformSupported] = useState<boolean | null>(null);
@@ -205,6 +254,11 @@ export function LocalModelSection() {
         },
       }));
     } else if (event.status === "complete") {
+      // Terminal from the DownloadManager's perspective — clear the
+      // reattach mapping regardless of what the sha256 check below finds;
+      // any further JS-side verification bookkeeping is not a "download
+      // in flight" anymore.
+      clearActiveDownloadId(entry.id);
       if (!event.absolutePath) {
         setEntryStates((prev) => ({
           ...prev,
@@ -215,11 +269,29 @@ export function LocalModelSection() {
       setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "verifying", downloadId: event.downloadId } }));
       void verifyDownloadedFile(entry, event.downloadId, event.absolutePath);
     } else if (event.status === "failed") {
+      // Terminal — clear the mapping once the failure notice is shown so a
+      // future mount doesn't try to reattach a dead download; retrying
+      // means clicking Download again, which writes a fresh mapping.
+      clearActiveDownloadId(entry.id);
       setEntryStates((prev) => ({
         ...prev,
         [entry.id]: { status: "idle", notice: event.reason ? `Download failed: ${event.reason}` : "Download failed" },
       }));
     }
+  }
+
+  /** Resolves the ready/verifying state for a `listDownloads()` row whose
+   * status is "complete" — shared by both reconstruction paths in `boot()`
+   * below (the persisted-mapping lookup and the absolutePath-based fallback
+   * for entries with no persisted mapping). Kicks off a one-time sha256
+   * check when the row hasn't been verified in a previous session yet. */
+  function resolveCompletedState(entry: PinnedModelEntry, downloadId: number, absolutePath: string): EntryRuntimeState {
+    const verifiedPath = readVerifiedAbsolutePath(entry);
+    if (verifiedPath === absolutePath) {
+      return { status: "ready", downloadId, absolutePath };
+    }
+    void verifyDownloadedFile(entry, downloadId, absolutePath);
+    return { status: "verifying", downloadId };
   }
 
   useEffect(() => {
@@ -262,31 +334,66 @@ export function LocalModelSection() {
       const nextStates: Record<string, EntryRuntimeState> = {};
       for (const entry of LOCAL_MODEL_CATALOG) {
         if (!isPinned(entry)) continue;
-        const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry)) : null;
-        const match = expectedPath ? downloads.find((d) => d.absolutePath === expectedPath) : undefined;
-        if (!match) continue;
 
-        if (match.status === "complete" && match.absolutePath) {
-          const verifiedPath = readVerifiedAbsolutePath(entry);
-          if (verifiedPath === match.absolutePath) {
-            nextStates[entry.id] = { status: "ready", downloadId: match.downloadId, absolutePath: match.absolutePath };
-          } else {
-            nextStates[entry.id] = { status: "verifying", downloadId: match.downloadId };
-            void verifyDownloadedFile(entry, match.downloadId, match.absolutePath);
+        // Primary path: look up this entry's persisted downloadId (fix
+        // round 1 — see activeDownloadStorageKey's doc comment). Rows from
+        // listDownloads() always carry downloadId regardless of status, so
+        // this is the only reliable way to reattach a running/paused/failed
+        // download — absolutePath is only ever populated by the Kotlin side
+        // once status is "complete".
+        const activeId = readActiveDownloadId(entry.id);
+        if (activeId !== null) {
+          const row = downloads.find((d) => d.downloadId === activeId);
+          if (!row) {
+            // The id no longer resolves to any row (removed elsewhere,
+            // stale mapping) — drop it and fall through to the
+            // absolutePath-based fallback below.
+            clearActiveDownloadId(entry.id);
+          } else if (row.status === "running" || row.status === "paused") {
+            nextStates[entry.id] = {
+              status: "downloading",
+              downloadId: row.downloadId,
+              bytesDownloaded: row.bytesDownloaded,
+              totalBytes: row.totalBytes,
+            };
+            watchDownload(row.downloadId, (event) => {
+              // Guard against a StrictMode double-invoked effect (or a real
+              // unmount) resolving after this run was torn down — without
+              // this, a stale reattach could setState on a superseded/gone
+              // component instance.
+              if (cancelled) return;
+              handleDownloadEvent(entry, event);
+            }).catch(() => {
+              // Best-effort re-attach — if it fails the row just stays at
+              // the last-known progress from listDownloads() until a
+              // manual retry.
+            });
+            continue;
+          } else if (row.status === "failed") {
+            clearActiveDownloadId(entry.id);
+            nextStates[entry.id] = { status: "idle", notice: "Download failed" };
+            continue;
+          } else if (row.status === "complete" && row.absolutePath) {
+            clearActiveDownloadId(entry.id);
+            nextStates[entry.id] = resolveCompletedState(entry, row.downloadId, row.absolutePath);
+            continue;
           }
-        } else if (match.status === "running" || match.status === "paused") {
-          nextStates[entry.id] = {
-            status: "downloading",
-            downloadId: match.downloadId,
-            bytesDownloaded: match.bytesDownloaded,
-            totalBytes: match.totalBytes,
-          };
-          watchDownload(match.downloadId, (event) => handleDownloadEvent(entry, event)).catch(() => {
-            // Best-effort re-attach — if it fails the row just stays at the
-            // last-known progress from listDownloads() until a manual retry.
-          });
-        } else if (match.status === "failed") {
-          nextStates[entry.id] = { status: "idle", notice: "Download failed" };
+        }
+
+        // Fallback: no persisted mapping (or it just resolved to nothing) —
+        // reconcile a READY/verifying state via absolutePath, which is the
+        // only field Kotlin populates for a "complete" row. This is what
+        // lets a download that completed in a previous session (mapping
+        // long since cleared) still show up as ready/verifying on a fresh
+        // mount.
+        if (!nextStates[entry.id]) {
+          const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry)) : null;
+          const match = expectedPath
+            ? downloads.find((d) => d.status === "complete" && d.absolutePath === expectedPath)
+            : undefined;
+          if (match && match.absolutePath) {
+            nextStates[entry.id] = resolveCompletedState(entry, match.downloadId, match.absolutePath);
+          }
         }
       }
       if (!cancelled && Object.keys(nextStates).length > 0) {
@@ -339,6 +446,13 @@ export function LocalModelSection() {
         { url: entry.url, relativePath: modelRelativePath(entry), headers, allowMetered: false },
         (event) => handleDownloadEvent(entry, event),
       );
+      // Persist the reattach mapping now that a real downloadId exists —
+      // fix round 1 (CRITICAL): this is what makes a later mount able to
+      // find this download by id (listDownloads() rows carry downloadId
+      // regardless of status, unlike absolutePath which Kotlin only fills
+      // in once complete). Cleared on any terminal event — see
+      // handleDownloadEvent/handleCancel/handleDelete.
+      writeActiveDownloadId(entry.id, downloadId);
       // Only fill in the real downloadId if no wire event has already
       // replaced the placeholder state with authoritative progress — never
       // regress bytesDownloaded back to 0 if one has.
@@ -362,9 +476,19 @@ export function LocalModelSection() {
     if (!current || current.status !== "downloading" || current.downloadId === PENDING_DOWNLOAD_ID) return;
     try {
       await cancelDownload(current.downloadId);
-    } catch {
-      // Best-effort — still revert the row to idle below.
+    } catch (err) {
+      // Fix round 1 (IMPORTANT): a failed native cancel must NOT be
+      // silently treated as success — the download is presumably still
+      // running. Stay in "downloading" (keep the mapping so a remount can
+      // still reattach) and surface the failure so the user can retry the
+      // cancel, consistent with every other fallible call path here.
+      setEntryStates((prev) => ({
+        ...prev,
+        [entry.id]: { ...current, notice: `Cancel failed: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+      return;
     }
+    clearActiveDownloadId(entry.id);
     setEntryStates((prev) => ({ ...prev, [entry.id]: IDLE_STATE }));
   }
 
@@ -386,6 +510,11 @@ export function LocalModelSection() {
       return;
     }
     clearVerifiedFlag(entry);
+    // Defensive — the mapping should already be gone by the time an entry
+    // reaches "ready" (cleared on the "complete" event/row), but clear it
+    // unconditionally so a stale mapping can never resurrect a deleted
+    // download on a future mount.
+    clearActiveDownloadId(entry.id);
     setEntryStates((prev) => ({ ...prev, [entry.id]: IDLE_STATE }));
   }
 
