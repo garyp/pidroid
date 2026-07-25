@@ -507,7 +507,7 @@ async function init(): Promise<void> {
     // Fresh extension registration for THIS session (initial boot and every
     // later /clear, switch, or fork) — see the comment above resourceLoader.
     const t0ExtLoad = t();
-    const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(cwd);
+    const { errors: extErrors, runtime: extRuntime } = await resourceLoader.loadExtensionsAsync(cwd);
     if (!resourceLoaderMsCaptured) {
       resourceLoaderMs = t() - t0ExtLoad;
       resourceLoaderMsCaptured = true;
@@ -515,6 +515,35 @@ async function init(): Promise<void> {
     if (extErrors.length > 0) {
       console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
     }
+    // Drain extension-registered custom model providers (built-ins that call
+    // `pi.registerProvider()`, e.g. anthropic-oauth-provider.ts,
+    // local-model-provider.ts) into `modelRuntime` BEFORE resolving the
+    // session's active model below. `pi.registerProvider()` only PUSHES onto
+    // `extRuntime.pendingProviderRegistrations` (see
+    // node_modules/@earendil-works/pi-coding-agent's extensions/loader.js) —
+    // the registration only reaches `modelRuntime` once something drains that
+    // queue. Upstream's own `createAgentSessionServices()` does this drain
+    // right here (same point in its own boot sequence); PiDroid hand-rolls the
+    // rest of that function's job but had been skipping this step, relying
+    // instead on AgentSession's LATER internal ExtensionRunner binding (inside
+    // `createAgentSessionFromServices` below) to drain it — which happens
+    // AFTER `sessionModel` is already resolved and passed in as a hard
+    // override. Net effect without this drain: a persisted default
+    // provider/model that only an extension registers (`pidroid-local`) is
+    // invisible to the `modelRuntime.getModel()` lookup a few lines down on
+    // EVERY session (re)creation — initial boot, worker restart, /clear,
+    // switch, fork — silently falling back to the hardcoded `defaultModel`
+    // instead. Clearing the queue afterward (matching upstream) makes the
+    // later ExtensionRunner drain a no-op rather than a harmless duplicate.
+    for (const { name, config, extensionPath } of extRuntime.pendingProviderRegistrations) {
+      try {
+        modelRuntime.registerProvider(name, config);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[pidroid] extension "${extensionPath}" provider registration error: ${message}`);
+      }
+    }
+    extRuntime.pendingProviderRegistrations = [];
     const sm = SettingsManager.fromStorage(settingsStorage);
     const services: AgentSessionServices = {
       cwd,

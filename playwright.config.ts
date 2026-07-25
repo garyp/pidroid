@@ -52,16 +52,19 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"], launchOptions },
-      // Exclude the assistant-scrub spec (leak-key server) and
-      // local-model-settings/local-model-journey (local-model server, needs
-      // PIDROID_E2E=1 — see LOCAL_MODEL_PORT's comment below; the journey
-      // spec would otherwise ALSO match this project's default testMatch and
-      // run twice, once against a server with no PIDROID_E2E, where it times
-      // out waiting for a catalog row that doesn't exist).
+      // Exclude the assistant-scrub spec (leak-key server) and every
+      // local-model-* spec (local-model server, needs PIDROID_E2E=1 — see
+      // LOCAL_MODEL_PORT's comment below; these would otherwise ALSO match
+      // this project's default testMatch and run twice, once against a
+      // server with no PIDROID_E2E, where they time out waiting for a
+      // catalog row that doesn't exist).
       testIgnore: [
         /assistant-scrub\.spec\.ts/,
         /local-model-settings\.spec\.ts/,
         /local-model-journey\.spec\.ts/,
+        /local-model-session-journey\.spec\.ts/,
+        /local-model-agent-settled\.spec\.ts/,
+        /local-model-multi-turn-chat\.spec\.ts/,
       ],
     },
     {
@@ -84,7 +87,19 @@ export default defineConfig({
       // local-model-settings.spec.ts and local-model-journey.spec.ts (Task 11's
       // cross-tab Settings -> Chat journey) target this project — see
       // LOCAL_MODEL_PORT's comment above for why it needs its own server.
-      testMatch: [/local-model-settings\.spec\.ts/, /local-model-journey\.spec\.ts/],
+      // local-model-session-journey / local-model-agent-settled /
+      // local-model-multi-turn-chat re-target session-persistence-journey,
+      // session-lifecycle-journey, agent-settled, and core-chat-journey onto
+      // the same pidroid-local seam (see each spec's own doc comment) and
+      // need the identical PIDROID_E2E=1 catalog, so they belong on this
+      // project too.
+      testMatch: [
+        /local-model-settings\.spec\.ts/,
+        /local-model-journey\.spec\.ts/,
+        /local-model-session-journey\.spec\.ts/,
+        /local-model-agent-settled\.spec\.ts/,
+        /local-model-multi-turn-chat\.spec\.ts/,
+      ],
     },
   ],
   webServer: [
