@@ -66,12 +66,19 @@
 //                             one-shot cancel_download failure, set the
 //                             local-llm|status() payload) — see that block's
 //                             doc comment below for the full API and the
-//                             Channel-handling rationale. Only
-//                             plugin:local-llm|status is mocked; load_model/
-//                             generate/cancel_generation/unload_model are
-//                             not reached by anything this suite exercises
-//                             (LocalModelSection never loads/generates — see
-//                             its own doc comment).
+//                             Channel-handling rationale.
+//   plugin:local-llm|load_model/
+//   generate/cancel_generation/
+//   unload_model             — Task 11: local-model-provider.ts's streamSimple
+//                             calls these directly (see
+//                             src/extensions-default/local-model-provider.ts).
+//                             load_model always succeeds with a canned
+//                             backend result; generate() is scripted per-call
+//                             via window.__pidroidLocalModelMock.emitGenerateEvent
+//                             (see that block's doc comment); cancel_generation/
+//                             unload_model are no-ops (not exercised by any
+//                             journey yet — no test aborts a local-model
+//                             generation).
 //
 // Channel-based streaming (llm_request) is NOT routed here — the worker
 // reaches its LLM through llm-fetch-mock.ts (Vite alias) instead, so the
@@ -155,6 +162,32 @@ export const tauriMockInitScript = `
   const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
   let mockLocalLlmStatus = { loaded: false };
 
+  // ── plugin:local-llm generate/load_model (Task 11 — cross-tab local-model
+  // chat journey, tests/e2e/local-model-journey.spec.ts) ──────────────────
+  // load_model always succeeds with a canned backend result (streamSimple's
+  // ensureModelLoaded doesn't check the download actually completed — see
+  // local-model-provider.ts — so this stays simple and unconditional).
+  //
+  // generate() is scripted like startDownload/watchDownload above: the real
+  // Channel instance arrives as args.onEvent, and the invoke() promise is
+  // deliberately left PENDING (not resolved synchronously) until the test
+  // calls emitGenerateEvent() with a terminal "done"/"error" event — this
+  // mirrors the real Kotlin host, whose generate() invoke only resolves once
+  // the native stream is exhausted, and lets a test drive each LlmEvent one
+  // at a time (so intermediate DOM state — a partial streamed message — is
+  // deterministically observable between calls, not a race against a
+  // synchronous burst of events). mockGenerateCalls records each call's
+  // request payload (onEvent stripped, since a Channel instance isn't
+  // structured-clone/JSON-safe across page.evaluate) in invocation order, so
+  // a test can assert the SECOND generate() call's messages include the
+  // toolResult produced by a tool the first call's tool_call event triggered.
+  let nextGenerateCallIndex = 0;
+  const mockGenerateCalls = []; // recorded { requestId, messages, systemPrompt?, tools?, ... } — no onEvent
+  const mockGenerateChannels = new Map(); // callIndex -> Channel (has .onmessage) OR "__CHANNEL__:<id>" string marker
+  const mockGenerateResolvers = new Map(); // callIndex -> resolve() for that call's invoke() promise
+  const mockGenerateChannelNextIndex = new Map(); // callIndex -> next Channel message ordering index (string-marker path only)
+  let mockLoadModelResult = { activeBackend: "gpu", supportsSpeculativeDecoding: false };
+
   window.__pidroidLocalModelMock = {
     // Seeds list_downloads()'s return value — used by the restart-reattach
     // journey to simulate an in-flight download surviving an app restart.
@@ -191,6 +224,74 @@ export const tauriMockInitScript = `
     // tests never have to hardcode/guess it.
     getLastDownloadId() {
       return nextMockDownloadId - 1;
+    },
+    // Overrides load_model()'s canned resolution (default: gpu backend, no
+    // speculative decoding) — not asserted on by the journey today but kept
+    // scriptable for parity with the other plugin mocks.
+    setLoadModelResult(result) {
+      mockLoadModelResult = result;
+    },
+    // Returns every plugin:local-llm|generate() call's request payload so far,
+    // in invocation order (index 0 = first call). Each entry is the exact
+    // LocalLlmRequest the provider sent (requestId/messages/systemPrompt/
+    // tools/maxTokens/temperature), with \`onEvent\` stripped.
+    getGenerateCalls() {
+      return mockGenerateCalls.map((c) => ({ ...c }));
+    },
+    getGenerateCallCount() {
+      return mockGenerateCalls.length;
+    },
+    // Fires an LlmEvent on the Channel registered for the callIndex-th
+    // generate() invocation (0-based, in invocation order). A "done"/"error"
+    // event also resolves that call's invoke() promise, matching the real
+    // Kotlin host settling generate() only once the stream is exhausted.
+    //
+    // Unlike start_download/watch_download (invoked directly from the MAIN
+    // THREAD by LocalModelSection.tsx, so args.onEvent there is the real
+    // Channel instance — see the doc comment above), generate() is invoked
+    // from INSIDE THE WORKER by local-model-provider.ts's streamSimple.
+    // worker-tauri-proxy.ts serializes that Channel via its toJSON() into a
+    // "__CHANNEL__:<workerId>" string marker before it ever reaches this
+    // page's invoke(); worker-tauri-host.ts's rewriteChannelMarkers then
+    // re-registers a NEW callback on the main thread (this mock's own
+    // transformCallback below) and rewrites the marker to
+    // "__CHANNEL__:<mainId>" — so by the time it lands in the
+    // plugin:local-llm|generate case, args.onEvent is that STRING marker, not
+    // a Channel object. Delivering an event therefore means calling this
+    // mock's own runCallback(mainId, event) (which posts the event back to
+    // the worker, where the worker-side Channel's real .onmessage dispatches
+    // it) — not channel.onmessage(event) directly.
+    emitGenerateEvent(callIndex, event) {
+      const channel = mockGenerateChannels.get(callIndex);
+      if (channel === undefined) throw new Error("[tauri-mock] no generate channel registered for call index " + callIndex);
+      if (typeof channel === "string") {
+        // [0-9]+, not \d+: this regex is embedded inside the OUTER template
+        // literal (tauriMockInitScript) — a bare \d here is consumed by the
+        // outer template's own escape processing before this script is ever
+        // parsed as JS, silently degrading to a literal "d" (the same class
+        // of bug the \` backtick-escaping elsewhere in this file guards
+        // against) — [0-9] sidesteps needing a backslash escape at all.
+        const match = /^__CHANNEL__:([0-9]+)$/.exec(channel);
+        if (!match) throw new Error("[tauri-mock] unrecognized onEvent channel marker: " + channel);
+        // Real @tauri-apps/api Channel instances expect an ORDERED wrapper —
+        // { index, message } (see node_modules/@tauri-apps/api/core.js's
+        // Channel constructor) — not the raw event. index just needs to
+        // match Channel's internal expectation of "next index == 0, 1, 2...";
+        // since each mock generate() call gets its own fresh channel/index
+        // sequence and emitGenerateEvent is always called in order for a
+        // given callIndex, a per-call counter starting at 0 satisfies it.
+        const nextIndex = mockGenerateChannelNextIndex.get(callIndex) ?? 0;
+        mockGenerateChannelNextIndex.set(callIndex, nextIndex + 1);
+        runCallback(Number(match[1]), { index: nextIndex, message: event });
+      } else {
+        channel.onmessage(event);
+      }
+      if (event.type === "done" || event.type === "error") {
+        const resolve = mockGenerateResolvers.get(callIndex);
+        resolve?.();
+        mockGenerateResolvers.delete(callIndex);
+        mockGenerateChannels.delete(callIndex);
+      }
     },
   };
 
@@ -694,6 +795,26 @@ export const tauriMockInitScript = `
         return { path: mockDownloadsRoot };
       case "plugin:local-llm|status":
         return mockLocalLlmStatus;
+      case "plugin:local-llm|load_model":
+        return mockLoadModelResult;
+      case "plugin:local-llm|generate": {
+        // args is { ...LocalLlmRequest, onEvent: Channel }. Strip onEvent
+        // before recording — a real Channel instance isn't JSON-safe across
+        // page.evaluate(), and getGenerateCalls() must return plain data.
+        const { onEvent, ...request } = args;
+        const callIndex = nextGenerateCallIndex++;
+        mockGenerateCalls.push(request);
+        mockGenerateChannels.set(callIndex, onEvent);
+        // Deliberately never resolves here — see the scripting doc comment
+        // above window.__pidroidLocalModelMock's declaration. The test
+        // resolves it by calling emitGenerateEvent(callIndex, {type:"done"|"error", ...}).
+        return new Promise((resolve) => {
+          mockGenerateResolvers.set(callIndex, resolve);
+        });
+      }
+      case "plugin:local-llm|cancel_generation":
+      case "plugin:local-llm|unload_model":
+        return null;
       // ── Phase 6 Task 5d: AgentService commands ─────────────────────────────
       // On desktop and in E2E tests there is no foreground AgentService, so
       // get_agent_service_status always reports not-running. start_agent_service,

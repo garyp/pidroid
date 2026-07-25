@@ -369,6 +369,26 @@ declare global {
       /** Returns the most recently assigned start_download() downloadId
        * (nextMockDownloadId - 1), so tests never have to hardcode/guess it. */
       getLastDownloadId: () => number;
+      /**
+       * Task 11 (tests/e2e/local-model-journey.spec.ts): scripts
+       * `plugin:local-llm|load_model`/`generate` responses. See
+       * tauri-mock.ts's doc comment above these mock state declarations for
+       * the full Channel-handling rationale.
+       */
+      setLoadModelResult: (result: {
+        activeBackend: "npu" | "gpu" | "cpu";
+        supportsSpeculativeDecoding?: boolean;
+      }) => void;
+      /** Every `plugin:local-llm|generate()` call's request payload so far,
+       * in invocation order (`onEvent` stripped). */
+      getGenerateCalls: () => Array<import("@pidroid/plugin-local-llm").LocalLlmRequest>;
+      getGenerateCallCount: () => number;
+      /** Fires an LlmEvent on the callIndex-th generate() call's Channel.
+       * A "done"/"error" event also resolves that call's invoke() promise. */
+      emitGenerateEvent: (
+        callIndex: number,
+        event: import("@pidroid/plugin-local-llm").LlmEvent,
+      ) => void;
     };
   }
 }

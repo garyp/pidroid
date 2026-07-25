@@ -73,9 +73,10 @@ export default defineConfig({
         baseURL: `http://localhost:${LOCAL_MODEL_PORT}`,
         launchOptions,
       },
-      // Only local-model-settings.spec.ts targets this project — see
+      // local-model-settings.spec.ts and local-model-journey.spec.ts (Task 11's
+      // cross-tab Settings -> Chat journey) target this project — see
       // LOCAL_MODEL_PORT's comment above for why it needs its own server.
-      testMatch: /local-model-settings\.spec\.ts/,
+      testMatch: [/local-model-settings\.spec\.ts/, /local-model-journey\.spec\.ts/],
     },
   ],
   webServer: [
