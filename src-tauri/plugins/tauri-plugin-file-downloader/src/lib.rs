@@ -6,6 +6,7 @@ use tauri::{
 };
 
 mod models;
+mod paths;
 mod sha256;
 
 #[cfg(desktop)]
@@ -64,6 +65,12 @@ async fn start_download<R: Runtime>(
     allow_metered: Option<bool>,
     on_event: Channel<DownloadEvent>,
 ) -> std::result::Result<StartDownloadResponse, String> {
+    // Containment check BEFORE dispatch, so it applies to every platform impl
+    // (the Android side joins this straight onto its downloads root — see
+    // `DownloaderPlugin.kt`'s `File(root, args.relativePath)`, which carries
+    // its own belt-and-braces canonical-prefix check for when the plugin is
+    // extracted and used standalone).
+    paths::validate_relative_path(&relative_path)?;
     let payload = StartDownloadRequest { url, relative_path, headers, allow_metered };
     app.file_downloader()
         .start_download(payload, on_event)
@@ -108,15 +115,39 @@ async fn remove_download<R: Runtime>(
         .map_err(Into::into)
 }
 
-/// Pure local-filesystem hashing — identical on every platform, so unlike
-/// the other commands this never touches the desktop/mobile `FileDownloader`
-/// split.
+/// Hashes a file inside the downloads root.
+///
+/// The hashing itself is pure local filesystem work, identical on every
+/// platform. The **containment check is not**: this command exists to verify
+/// downloaded artifacts (`LocalModelSection.tsx` compares the hash of a
+/// just-completed download against `catalog-data.json`'s pinned `sha256`), and
+/// hashing an arbitrary absolute path would make it a content-hash/existence
+/// oracle for any file the app process can read — a way around the Rust-side
+/// fs sandbox that `docs/architecture/security.md` describes for every other
+/// file-reading path in the app.
+///
+/// The root is obtained from the platform `FileDownloader` (desktop:
+/// `app_data_dir/downloads`; Android: a JNI hop to `DownloaderPlugin.kt`'s
+/// `getDownloadsRoot`, which is the only place that knows
+/// `getExternalFilesDir(null)/downloads`) rather than recomputed here, so
+/// there is exactly ONE root-resolution mechanism per platform and no
+/// duplicated Android path logic in Rust. `absolutePath` stays the argument —
+/// the guest-js signature is unchanged, so `LocalModelSection.tsx`, the E2E
+/// mocks and `tests/android/file-downloader.spec.ts` (which hashes the
+/// `absolutePath` DownloadManager reports, always inside the root) all keep
+/// working as-is.
 #[tauri::command]
 async fn sha256<R: Runtime>(
-    _app: AppHandle<R>,
+    app: AppHandle<R>,
     absolute_path: String,
 ) -> std::result::Result<Sha256Response, String> {
-    self::sha256::sha256_file(&absolute_path).map(|hex| Sha256Response { hex })
+    let root = app
+        .file_downloader()
+        .get_downloads_root()
+        .map_err(String::from)?
+        .path;
+    let path = paths::ensure_within_root(&root, &absolute_path)?;
+    self::sha256::sha256_file(&path.to_string_lossy()).map(|hex| Sha256Response { hex })
 }
 
 #[tauri::command]

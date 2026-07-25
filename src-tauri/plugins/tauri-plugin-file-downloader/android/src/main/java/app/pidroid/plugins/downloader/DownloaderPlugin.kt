@@ -106,7 +106,30 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun startDownload(invoke: Invoke) {
         val args = invoke.parseArgs(StartDownloadArgs::class.java)
+
+        // Containment check. The Rust command (`start_download` in
+        // src/lib.rs) already rejects absolute paths and `..` components
+        // before dispatching here, and that is the check every PiDroid caller
+        // actually passes through. This one is deliberate duplication: this
+        // plugin module is documented as standalone-extractable (see the file
+        // header — no PiDroid-specific imports), so it must not depend on a
+        // caller-side check for the containment of a path it turns into a
+        // DownloadManager destination. Canonical-prefix rather than a string
+        // test on the raw input: canonicalPath resolves `..`, `.` AND
+        // symlinks, and it works on a path that does not exist yet. It can
+        // throw IOException, which fails CLOSED: PluginManager.kt wraps every
+        // command dispatch in `catch (e: Exception) -> invoke.reject(...)`, so
+        // an unresolvable path rejects the download rather than proceeding.
         val dest = File(root, args.relativePath)
+        val rootCanonical = root.canonicalPath
+        val destCanonical = dest.canonicalPath
+        if (destCanonical != rootCanonical &&
+            !destCanonical.startsWith(rootCanonical + File.separator)
+        ) {
+            invoke.reject("invalid relativePath: resolves outside the downloads root")
+            return
+        }
+
         dest.parentFile?.mkdirs()
 
         val request = DownloadManager.Request(Uri.parse(args.url))
@@ -138,16 +161,29 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolveObject(entries)
     }
 
+    // cancelDownload and removeDownload are intentionally the same operation.
+    // DownloadManager has no separate "abort but keep the row" call:
+    // `DownloadManager.remove(id)` both stops an in-flight download AND
+    // deletes its row plus any partial file, so it is the correct
+    // implementation of each. Two commands rather than one because the two
+    // wire-level intents differ for the CALLER (stop this running download vs.
+    // forget this finished one), and the guest-js/Rust surface is a
+    // 1:1 mirror of that; keeping both names means neither caller has to know
+    // they collapse to one Android primitive.
+    // Block bodies, not `= removeById(invoke)`: Tauri's PluginManager
+    // discovers commands reflectively by name/signature, so an unambiguous
+    // `void (Invoke)` shape is worth the two extra lines.
     @Command
     fun cancelDownload(invoke: Invoke) {
-        val args = invoke.parseArgs(DownloadIdArgs::class.java)
-        stopWatching(args.downloadId)
-        downloadManager.remove(args.downloadId)
-        invoke.resolve()
+        removeById(invoke)
     }
 
     @Command
     fun removeDownload(invoke: Invoke) {
+        removeById(invoke)
+    }
+
+    private fun removeById(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadIdArgs::class.java)
         stopWatching(args.downloadId)
         downloadManager.remove(args.downloadId)
