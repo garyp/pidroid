@@ -60,6 +60,25 @@
 //   get_store_record, save_store_record, remove_store_record,
 //   save_secret, remove_secret, execute_procedure
 //
+// Plugin commands (plugin "file-downloader") — Task 1, ACL granted via
+// `file-downloader:default` in capabilities/default.json:
+//   start_download, watch_download, list_downloads, cancel_download,
+//   remove_download, sha256, get_downloads_root
+//
+// Plugin commands (plugin "local-llm") — Task 3, ACL granted via
+// `local-llm:default` in capabilities/default.json:
+//   load_model, generate, cancel_generation, unload_model, status
+//
+// Both plugins dispatch through the exact same mechanism as "stronghold"
+// above — `webview.on_message()` on the real Wry "main" WebView, no
+// service-plugin-specific code path — so nothing in this file changed to
+// add them; only the ACL entries (Tasks 1/3) and the Task 8 provider
+// extension (`src/extensions-default/local-model-provider.ts`) that calls
+// them via `invoke()` are new. `generate`/`start_download`/`watch_download`
+// carry a `Channel` (`onEvent`) argument like `llm_request` above; channel
+// events flow back over the same direct-dispatch responder path as any
+// other command result.
+//
 // Any unregistered command is rejected by the invoke handler with an error.
 //
 // # Result delivery

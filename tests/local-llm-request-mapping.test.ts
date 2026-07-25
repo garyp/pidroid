@@ -92,6 +92,18 @@ describe("toLocalLlmRequest — basic shape", () => {
     expect("maxTokens" in request).toBe(false);
   });
 
+  // Task 8 design-note 3: pi-ai's SimpleStreamOptions carries `temperature?`
+  // and the wire type already has a slot for it — route it through.
+  it("passes temperature through when given", () => {
+    const request = toLocalLlmRequest(context(), { requestId: "req-1", temperature: 0.7 });
+    expect(request.temperature).toBe(0.7);
+  });
+
+  it("omits temperature when not given", () => {
+    const request = toLocalLlmRequest(context(), OPTS);
+    expect("temperature" in request).toBe(false);
+  });
+
   it("empty context maps to an empty messages array with no tools/systemPrompt", () => {
     const request = toLocalLlmRequest(context(), OPTS);
     expect(request).toEqual({ requestId: "req-1", messages: [] });

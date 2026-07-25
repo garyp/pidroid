@@ -1,0 +1,337 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Context } from "@earendil-works/pi-ai";
+import type { LocalModelEntry } from "../src/local-llm/catalog";
+
+// --- Mock @tauri-apps/api/core: minimal Channel (mirrors tests/llm-fetch.test.ts's
+// FakeChannel exactly — no-arg constructor, caller-assigned `onmessage`) + a
+// vi.fn() invoke placeholder. The provider factory takes `invoke` via DI
+// (see local-model-provider.ts's doc comment), so tests never use this
+// module's `invoke` export directly — only `Channel` matters here.
+vi.mock("@tauri-apps/api/core", async () => {
+  class FakeChannel<T> {
+    onmessage: ((data: T) => void) | undefined;
+  }
+  return {
+    invoke: vi.fn(),
+    Channel: FakeChannel,
+  };
+});
+
+// --- Mock the catalog: the real catalog-data.json ships fully unpinned (see
+// src/local-llm/catalog.ts's module doc comment — huggingface.co is
+// proxy-blocked in this sandbox), so a "happy path" generate test needs a
+// synthetic PINNED entry. Keep every other export (isPinned, modelRelativePath,
+// the LocalModelEntry type) real — only LOCAL_MODEL_CATALOG's contents are
+// swapped, via importOriginal (same partial-mock pattern as
+// tests/worker-boot-model-resume.test.ts).
+// vi.mock factories are hoisted above the file's top-level const
+// declarations, so the fixtures they close over must be created via
+// vi.hoisted() rather than plain module-scope consts.
+const { PINNED_ENTRY, UNPINNED_ENTRY } = vi.hoisted(() => {
+  const pinned: LocalModelEntry = {
+    id: "fixture-pinned",
+    name: "Fixture Pinned Model",
+    hfRepo: "litert-community/Fixture-Pinned",
+    url: "https://huggingface.co/litert-community/Fixture-Pinned/resolve/main/fixture.litertlm",
+    fileName: "fixture.litertlm",
+    sizeBytes: 123456,
+    sha256: "a".repeat(64),
+    pinned: true,
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["cpu"],
+    contextWindow: 8192,
+  };
+  const unpinned: LocalModelEntry = {
+    id: "fixture-unpinned",
+    name: "Fixture Unpinned Model",
+    hfRepo: "litert-community/Fixture-Unpinned",
+    url: null,
+    fileName: null,
+    sizeBytes: null,
+    sha256: null,
+    pinned: false,
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["cpu"],
+    contextWindow: 8192,
+  };
+  return { PINNED_ENTRY: pinned, UNPINNED_ENTRY: unpinned };
+});
+
+vi.mock("../src/local-llm/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/local-llm/catalog")>();
+  return {
+    ...actual,
+    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, UNPINNED_ENTRY],
+  };
+});
+
+import { Channel } from "@tauri-apps/api/core";
+import {
+  localModelProviderFactory,
+  LOCAL_LLM_PROVIDER_ID,
+  LOCAL_LLM_API,
+  DOWNLOAD_FIRST_MESSAGE,
+  DESKTOP_UNSUPPORTED_MESSAGE,
+} from "../src/extensions-default/local-model-provider";
+import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { LlmEvent, LocalLlmRequest } from "@pidroid/plugin-local-llm";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Minimal capturing fake of `ExtensionAPI` — the factory only calls
+ * `registerProvider`. */
+function makeFakePi(): { registerProvider: ReturnType<typeof vi.fn>; config: ProviderConfig | undefined } {
+  const state: { registerProvider: ReturnType<typeof vi.fn>; config: ProviderConfig | undefined } = {
+    registerProvider: vi.fn(),
+    config: undefined,
+  };
+  state.registerProvider.mockImplementation((_name: string, config: ProviderConfig) => {
+    state.config = config;
+  });
+  return state;
+}
+
+function emptyContext(): Context {
+  return { messages: [] };
+}
+
+/** A minimal `Model<any>` — the fields `event-adapter.ts`'s
+ * `pumpEventsToStream` reads directly (`api`, `provider`, `id`) plus `cost`,
+ * which pi-ai's `calculateCost` dereferences unconditionally on every
+ * "usage" event (`model.cost.tiers`, `model.cost.input`, etc.) — a fixture
+ * missing `cost` entirely would crash there, not in code this test is
+ * meant to exercise. */
+function makeModel(id: string): any {
+  return {
+    id,
+    provider: LOCAL_LLM_PROVIDER_ID,
+    api: LOCAL_LLM_API,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+}
+
+/** Drains an AssistantMessageEventStream's async iterator into a plain array. */
+async function collectEvents(stream: AsyncIterable<unknown>): Promise<unknown[]> {
+  const events: unknown[] = [];
+  for await (const event of stream) {
+    events.push(event);
+  }
+  return events;
+}
+
+describe("localModelProviderFactory", () => {
+  it("registers the pidroid-local provider with one models[] entry per catalog item", () => {
+    const invoke = vi.fn();
+    const pi = makeFakePi();
+
+    localModelProviderFactory({ invoke })(pi as any);
+
+    expect(pi.registerProvider).toHaveBeenCalledTimes(1);
+    expect(pi.registerProvider).toHaveBeenCalledWith(LOCAL_LLM_PROVIDER_ID, expect.any(Object));
+    expect(pi.config?.api).toBe(LOCAL_LLM_API);
+    expect(pi.config?.streamSimple).toBeInstanceOf(Function);
+    // Unpinned entries ARE registered (brief: "so they appear in the picker").
+    expect(pi.config?.models).toEqual([
+      expect.objectContaining({ id: "fixture-pinned", name: "Fixture Pinned Model", contextWindow: 8192 }),
+      expect.objectContaining({ id: "fixture-unpinned", name: "Fixture Unpinned Model", contextWindow: 8192 }),
+    ]);
+    for (const model of pi.config?.models ?? []) {
+      expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    }
+  });
+
+  it("streamSimple: lazy-loads the model then generates, yielding adapted events", async () => {
+    const invoke = vi.fn();
+    let capturedLoadArgs: any;
+    let capturedGenerateArgs: any;
+    let channel: Channel<LlmEvent> | undefined;
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") {
+        return { path: "/data/downloads" };
+      }
+      if (cmd === "plugin:local-llm|load_model") {
+        capturedLoadArgs = args;
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        capturedGenerateArgs = args;
+        channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => {
+          channel!.onmessage!({ type: "text_delta", text: "hi" });
+          channel!.onmessage!({ type: "usage", promptTokens: 3, completionTokens: 1 });
+          channel!.onmessage!({ type: "done" });
+        });
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
+    const events = await collectEvents(stream as any);
+
+    // loadModel invoked with the composed path + backend "auto".
+    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" });
+
+    // generate invoked with a well-formed LocalLlmRequest.
+    const request = capturedGenerateArgs as LocalLlmRequest & { onEvent: unknown };
+    expect(typeof request.requestId).toBe("string");
+    expect(request.requestId.length).toBeGreaterThan(0);
+    expect(request.messages).toEqual([]);
+
+    // Adapted events flowed through: start, text_start, text_delta, text_end, done.
+    const types = events.map((e) => (e as { type: string }).type);
+    expect(types).toEqual(["start", "text_start", "text_delta", "text_end", "done"]);
+    const done = events[events.length - 1] as { type: "done"; message: { content: unknown[] } };
+    expect(done.message.content).toEqual([{ type: "text", text: "hi" }]);
+  });
+
+  it("only invokes load_model on the FIRST generate call for a given model; a second call for the same model skips it", async () => {
+    const invoke = vi.fn();
+    let loadCalls = 0;
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        loadCalls++;
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+
+    expect(loadCalls).toBe(1);
+  });
+
+  it("unpinned entry: yields a readable download-first error WITHOUT calling invoke at all", async () => {
+    const invoke = vi.fn();
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const events = await collectEvents(streamSimple(makeModel("fixture-unpinned"), emptyContext(), undefined) as any);
+
+    expect(invoke).not.toHaveBeenCalled();
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; error: { errorMessage?: string } }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.error.errorMessage).toBe(DOWNLOAD_FIRST_MESSAGE);
+  });
+
+  it("rejection path: UNSUPPORTED_PLATFORM invoke rejection maps to the desktop-unsupported message", async () => {
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        throw new Error("UNSUPPORTED_PLATFORM: local-llm is Android-only in v1");
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; error: { errorMessage?: string } }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.error.errorMessage).toBe(DESKTOP_UNSUPPORTED_MESSAGE);
+  });
+
+  it("rejection path: any other invoke rejection (e.g. missing model file on disk) maps to the download-first message", async () => {
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        throw new Error("native engine: file not found");
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; error: { errorMessage?: string } }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.error.errorMessage).toBe(DOWNLOAD_FIRST_MESSAGE);
+  });
+
+  it("abort: signal firing mid-generate invokes cancel_generation with the SAME requestId minted for generate", async () => {
+    const invoke = vi.fn();
+    let capturedRequestId: string | undefined;
+    let capturedCancelRequestId: string | undefined;
+    let resolveGenerate!: () => void;
+    const generateSettled = new Promise<void>((resolve) => {
+      resolveGenerate = resolve;
+    });
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") return { activeBackend: "cpu" };
+      if (cmd === "plugin:local-llm|cancel_generation") {
+        capturedCancelRequestId = args.requestId;
+        return undefined;
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        capturedRequestId = args.requestId;
+        // Hangs until the test resolves it (simulating an in-flight generation).
+        await generateSettled;
+        const channel = args.onEvent as Channel<LlmEvent>;
+        channel.onmessage!({ type: "error", message: "aborted by caller" });
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const controller = new AbortController();
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal });
+
+    // Let the async IIFE reach the generate() invoke call before aborting.
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort();
+    // Let the abort listener's invoke() microtask run.
+    await Promise.resolve();
+
+    expect(capturedCancelRequestId).toBe(capturedRequestId);
+
+    resolveGenerate();
+    const events = await collectEvents(stream as any);
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; reason: string }
+      | undefined;
+    // signal.aborted was true by the time the wire "error" event arrived, so
+    // event-adapter.ts labels it "aborted" rather than "error".
+    expect(errorEvent?.reason).toBe("aborted");
+  });
+});

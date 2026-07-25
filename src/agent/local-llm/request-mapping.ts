@@ -120,6 +120,14 @@ export const ATTACHMENT_OMITTED_MARKER = "[attachment omitted]";
 export interface ToLocalLlmRequestOptions {
   requestId: string;
   maxTokens?: number;
+  /**
+   * Routed straight onto `LocalLlmRequest.temperature` (Task 8's mandatory
+   * design-note 3: pi-ai's `SimpleStreamOptions` carries `temperature?`, and
+   * the wire type already has a slot for it — only omitted here when the
+   * caller didn't pass one, matching the `maxTokens`/`systemPrompt`/`tools`
+   * present-only-when-defined convention above.
+   */
+  temperature?: number;
 }
 
 export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptions): LocalLlmRequest {
@@ -153,6 +161,9 @@ export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptio
   }
   if (opts.maxTokens !== undefined) {
     request.maxTokens = opts.maxTokens;
+  }
+  if (opts.temperature !== undefined) {
+    request.temperature = opts.temperature;
   }
   return request;
 }

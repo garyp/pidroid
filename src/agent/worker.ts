@@ -61,6 +61,7 @@ import { sampleFormattingFactory } from "../extensions-default/sample-formatting
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
 import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
+import { localModelProviderFactory } from "../extensions-default/local-model-provider";
 import type { Capability } from "./extension-capabilities";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -447,6 +448,27 @@ async function init(): Promise<void> {
         pkce: generatePkcePair,
       }) as never,
       capabilities: ["network"],
+    },
+    // Registers PiDroid's on-device LiteRT-LM models (`pidroid-local`
+    // provider) via the same DOCUMENTED `pi.registerProvider()`
+    // extension-factory path as anthropic-oauth above, this time using the
+    // "Custom Streaming API" (`streamSimple`) rather than `oauth` — see
+    // `src/extensions-default/local-model-provider.ts`'s doc comment for the
+    // full design writeup (api-string choice, settle-on-reject contract,
+    // requestId uniqueness, temperature routing).
+    //
+    // `capabilities: []`: this extension never touches the worker's `fetch`
+    // shim, OPFS, or any other capability-gated host API — its entire
+    // transport is Tauri `invoke()` calls (`plugin:local-llm|*`,
+    // `plugin:file-downloader|*`) through the SAME proxied
+    // `@tauri-apps/api/core` `invoke` the worker already imports above (see
+    // the top-of-file comment on `worker-tauri-proxy`), not `fetch` — so
+    // there is nothing here for the `network` capability (which gates the
+    // `fetch` shim) to grant.
+    {
+      name: "local-model-provider",
+      factory: localModelProviderFactory({ invoke }) as never,
+      capabilities: [],
     },
     { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
     { name: "sample-progress", factory: sampleProgressFactory as never, capabilities: ["ui", "register-command"] },
