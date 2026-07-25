@@ -457,18 +457,25 @@ async function init(): Promise<void> {
     // full design writeup (api-string choice, settle-on-reject contract,
     // requestId uniqueness, temperature routing).
     //
-    // `capabilities: []`: this extension never touches the worker's `fetch`
-    // shim, OPFS, or any other capability-gated host API — its entire
-    // transport is Tauri `invoke()` calls (`plugin:local-llm|*`,
-    // `plugin:file-downloader|*`) through the SAME proxied
-    // `@tauri-apps/api/core` `invoke` the worker already imports above (see
-    // the top-of-file comment on `worker-tauri-proxy`), not `fetch` — so
-    // there is nothing here for the `network` capability (which gates the
-    // `fetch` shim) to grant.
+    // `capabilities: ["network"]`: NOT because this extension uses `pi.fetch`
+    // (it never does — its entire transport is Tauri `invoke()` calls,
+    // `plugin:local-llm|*` / `plugin:file-downloader|*`, through the SAME
+    // proxied `@tauri-apps/api/core` `invoke` the worker already imports
+    // above; see the top-of-file comment on `worker-tauri-proxy`). It's
+    // required because `wrapPiForExtension`'s `METHOD_CAP` table
+    // (`extension-host.ts`) gates `pi.registerProvider`/`unregisterProvider`
+    // themselves behind `network`, unconditionally, regardless of whether the
+    // provider's own streamSimple implementation touches the fetch shim —
+    // same reason `anthropic-oauth-provider` below declares it. Omitting this
+    // makes every `pi.registerProvider()` call throw "called registerProvider
+    // without the 'network' capability" at extension-load time in every
+    // environment (production, E2E, unit tests) — this bit 4 Playwright specs
+    // (`extension-loading.spec.ts`, `extension-reload.spec.ts`) that assert on
+    // a clean/reload-clean extension set.
     {
       name: "local-model-provider",
       factory: localModelProviderFactory({ invoke }) as never,
-      capabilities: [],
+      capabilities: ["network"],
     },
     { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
     { name: "sample-progress", factory: sampleProgressFactory as never, capabilities: ["ui", "register-command"] },

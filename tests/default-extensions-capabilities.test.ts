@@ -25,6 +25,7 @@ import { undoRedoFactory } from "../src/extensions-default/undo-redo";
 import { todoFactory } from "../src/extensions-default/todo";
 import { webFetchFactory } from "../src/extensions-default/web-fetch";
 import { anthropicOAuthProviderFactory } from "../src/extensions-default/anthropic-oauth-provider";
+import { localModelProviderFactory } from "../src/extensions-default/local-model-provider";
 import { sampleChecklistFactory } from "../src/extensions-default/sample-checklist";
 import { sampleProgressFactory } from "../src/extensions-default/sample-progress";
 import { sampleFormFactory } from "../src/extensions-default/sample-form";
@@ -44,6 +45,7 @@ const DECLARED: Record<string, readonly Capability[]> = {
   todo: ["ui", "register-tool", "register-command"],
   "web-fetch": ["register-tool", "network"],
   "anthropic-oauth": ["network"],
+  "local-model-provider": ["network"],
   "sample-checklist": ["ui", "register-command"],
   "sample-progress": ["ui", "register-command"],
   "sample-form": ["ui", "register-command"],
@@ -102,6 +104,20 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
     // cache-miss-notices: registerMessageRenderer (ui) + on("message_end")
     // (events default) at registration — both allowed under its declared grant.
     { name: "cache-miss-notices", factory: cacheMissNoticesFactory },
+    // local-model-provider: pi.registerProvider() unconditionally at the top
+    // of the factory (see local-model-provider.ts) — same "network"-gated
+    // shape as anthropic-oauth above, even though it never touches pi.fetch
+    // (its transport is Tauri invoke(), not the fetch shim). `invoke` is
+    // never called at registration time, so a stub that throws if invoked is
+    // fine here.
+    {
+      name: "local-model-provider",
+      factory: localModelProviderFactory({
+        invoke: (() => {
+          throw new Error("invoke should not be called at registration time");
+        }) as never,
+      }),
+    },
   ];
 
   for (const { name, factory } of registerOnly) {
@@ -171,6 +187,17 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       pkce: async () => ({ verifier: "v", challenge: "c" }),
     });
     const pi = wrapPiForExtension("anthropic-oauth", raw as never, NO_DEPS, new Set<Capability>([]));
+    expect(() => factory(pi)).toThrow(/network/);
+  });
+
+  it("local-model-provider: under-declaring (dropping network) breaks registration", () => {
+    const raw = makeCapturingRawPi();
+    const factory = localModelProviderFactory({
+      invoke: (() => {
+        throw new Error("invoke should not be called at registration time");
+      }) as never,
+    });
+    const pi = wrapPiForExtension("local-model-provider", raw as never, NO_DEPS, new Set<Capability>([]));
     expect(() => factory(pi)).toThrow(/network/);
   });
 
