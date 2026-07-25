@@ -9,6 +9,7 @@ import type { PiRpcClient } from "../pi-rpc/client";
 import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
 import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
+import { LocalModelSection } from "./LocalModelSection";
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
@@ -447,6 +448,11 @@ export function SettingsView({ client }: Props) {
             </span>
           </div>
         )}
+      </section>
+
+      <section>
+        <h3>Local model</h3>
+        <LocalModelSection />
       </section>
 
       <section>
