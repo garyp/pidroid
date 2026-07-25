@@ -223,6 +223,8 @@ pending, not resolved here.
 
 3. **TPU-optimized Gemma 4 (Pixel 10) artifact — location unconfirmable from this sandbox; catalog ships without it, per the spec's own fallback.** `huggingface.co` was proxy-blocked in every implementation-sandbox session that touched this (Task 4, Task 5, Task 6), so the exact HF repo id/gating state for the flagship TPU-optimized build could not be verified, and per this section's own item-3 language ("if its location can't be confirmed, ship without it") Task 6's catalog (`src/local-llm/catalog.ts` / `AUTHORED_MODELS`) omits it. A test (`CATALOG_REPOS stays in sync with the app catalog`) already asserts `scripts/pin-local-models.mjs`'s `CATALOG_REPOS` and the app catalog stay 1:1, so adding this entry to one without the other fails loudly — revisit both together at pin time, once the artifact's real repo id is known.
 
+   **`litertlm-android`'s minSdk against PiDroid's — RESOLVED (Task 2/4).** `litertlm-android:0.14.0`'s own AAR manifest declares `minSdkVersion 23`; both plugin modules (`src-tauri/plugins/tauri-plugin-file-downloader/android/build.gradle.kts`, `src-tauri/plugins/tauri-plugin-local-llm/android/build.gradle.kts`) set `minSdk = 24`, which is `>=` the AAR's floor, so no compatibility gap exists. The local-llm module's `build.gradle.kts` carries a comment recording this reasoning inline.
+
 4. **Prefill/decode throughput per backend on the Pixel 10 Pro — PENDING the user's device session.** No representative-agentic-prompt timing exists yet (long system prompt + tools, per backend). Record NPU/GPU/CPU numbers there to set the default model recommendation.
 
 **Additional device-session findings, evidenced by pushed commits** (not run by this

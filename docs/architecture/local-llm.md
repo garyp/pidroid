@@ -29,10 +29,13 @@ touches PiDroid or generated types at all.
 repositories: own workspace crate, standard plugin layout (Rust core, `android/`, `guest-js/`,
 `permissions/`, README), and Kotlin that uses `applicationContext` only — never a reference to
 `MainActivity`/`AgentService` or a Gradle-generated type. Anything PiDroid-specific (the model
-catalog, Settings UI, the worker provider, service-IPC allowlisting) lives in the app, never in a
-plugin. Both plugin commands are added to the service-IPC allowlist (`service_ipc.rs`) so they
-keep working when the worker is hosted in the foreground-service WebView (`applicationContext`,
-not the Activity, is exactly what makes that safe — see `docs/architecture/foreground-service.md`).
+catalog, Settings UI, the worker provider, capability grants) lives in the app, never in a
+plugin. Both plugins' commands are ACL-granted via `file-downloader:default` / `local-llm:default`
+in `src-tauri/capabilities/default.json` — `service_ipc.rs` documents the mechanism (the service
+WebView's direct-Rust-dispatch path, which honors the same registered command handler and ACL as
+the main WebView) but is not itself where the grant lives. This is what keeps both plugins working
+when the worker is hosted in the foreground-service WebView (`applicationContext`, not the
+Activity, is exactly what makes that safe — see `docs/architecture/foreground-service.md`).
 
 ### K2 (KGP 2.4.10) is required, at runtime, for the local-llm plugin
 
