@@ -198,6 +198,17 @@ export interface PiRpcServerOptions {
    * persisted" contract for every other optional field.
    */
   settingsStorage?: AppSettingsStorage;
+  /**
+   * Invalidates `local-model-provider.ts`'s currently-active session
+   * `loadedModelId` tracking. Called on every
+   * `set_prefer_hardware_accelerated_models` command — see that provider's
+   * `resetLoadedModel` doc comment for the exact cross-realm staleness gap
+   * this closes (the Settings toggle's redownload flow calls
+   * `plugin:local-llm|unload_model` from the main thread, which this
+   * worker-side RPC handler has no other way to observe). Optional so
+   * tests/harnesses that don't wire a local-model provider still work.
+   */
+  resetLocalModelLoad?: () => void;
 }
 
 let nextMessageId = 1;
@@ -1231,6 +1242,7 @@ export function createPiRpcServer(
           );
         }
         options.settingsStorage.setPreferHardwareModels(command.enabled);
+        options.resetLocalModelLoad?.();
         return ack();
 
       // ── Phase 4a: Model ────────────────────────────────────────────────────

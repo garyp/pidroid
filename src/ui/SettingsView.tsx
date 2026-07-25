@@ -452,7 +452,7 @@ export function SettingsView({ client }: Props) {
 
       <section>
         <h3>Local model</h3>
-        <LocalModelSection />
+        <LocalModelSection client={client} />
       </section>
 
       <section>

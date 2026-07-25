@@ -758,4 +758,29 @@ describe("pi-rpc-server (session lifecycle)", () => {
     );
   });
 
+  // Task 7 (per-SoC model selection): the toggle's redownload flow issues a
+  // cross-realm `plugin:local-llm|unload_model` invoke the worker has no
+  // other way to observe (see local-model-provider.ts's `resetLoadedModel`
+  // doc comment) — this handler is the reset's only wiring point.
+  it("set_prefer_hardware_accelerated_models calls resetLocalModelLoad when configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    const resetLocalModelLoad = vi.fn();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage, resetLocalModelLoad });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setPreferHardwareAcceleratedModels(true);
+
+    expect(resetLocalModelLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it("set_prefer_hardware_accelerated_models does not throw when resetLocalModelLoad is not configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage });
+    const client = new PiRpcClient(port1 as any);
+
+    await expect(client.setPreferHardwareAcceleratedModels(true)).resolves.toBeUndefined();
+  });
+
 });
