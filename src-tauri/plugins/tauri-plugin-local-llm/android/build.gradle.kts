@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -26,55 +28,23 @@ android {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
     }
-    kotlinOptions {
-        jvmTarget = "1.8"
+}
 
-        // ---------------------------------------------------------------
-        // TOOLCHAIN MISMATCH MITIGATION — read before removing.
+kotlin {
+    compilerOptions {
+        // K2 (KGP 2.4) removed the String-typed `kotlinOptions.jvmTarget` DSL;
+        // this is its replacement. 1.8 matches `compileOptions` above and the
+        // app / sibling-plugin modules, avoiding an inter-module bytecode mismatch.
         //
-        // litertlm-android's classes are compiled by Kotlin 2.3.x: every class
-        // in the 0.14.0 AAR carries `@Metadata(mv = [2, 3, 0])` (verified with
-        // `javap -v` against the published AAR's classes.jar). Tauri's
-        // generated Android project pins an OLDER Kotlin Gradle plugin —
-        // `classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.25")` in
-        // the root build.gradle.kts produced from tauri-cli's
-        // templates/mobile/android/build.gradle.kts — and a Kotlin 1.9
-        // compiler refuses to read 2.x metadata:
-        //
-        //   error: class 'com/google/ai/edge/litertlm/Engine' was compiled with
-        //   an incompatible version of Kotlin. The binary version of its
-        //   metadata is 2.3.0, expected version is 1.9.0.
-        //
-        // No published litertlm-android version avoids this: even the oldest
-        // (0.8.0) is mv = [2, 2, 0].
-        //
-        // VERIFIED SUFFICIENT (2026-07-24, `npm run test:android:build`): KGP
-        // 1.9.25 compiled the whole LiteRT-LM surface this module uses with zero
-        // errors and zero warnings, D8 dexed litertlm's Java-21 class files, and
-        // com/google/ai/edge/litertlm/Engine landed in the APK dex.
-        //
-        // Two things were expected to defeat the flag and did not. Recorded so
-        // nobody "re-fixes" them:
-        //
-        //   - kotlin-stdlib does resolve to >= 2.0.0 here regardless of what we
-        //     exclude (litertlm brings kotlinx-coroutines-android:1.9.0, whose
-        //     POM declares kotlin-stdlib:2.0.0, and that wins Gradle's conflict
-        //     resolution over the Kotlin plugin's own 1.9.25 stdlib) — but the
-        //     1.9.25 frontend read it fine, because this flag covers the stdlib
-        //     too.
-        //   - `Engine`'s metadata names `kotlin.AutoCloseable`, a 2.0+ stdlib
-        //     type, in a supertype position (visible in the class's @Metadata d2
-        //     array) — resolving `Engine` through it did not fail.
-        //
-        // So do NOT raise the project's Kotlin version on this plugin's account.
-        // If a future litertlm bump does defeat the flag, the escape hatch is a
-        // KGP bump to >= 2.3.0; there is no supported hook for that, so see the
-        // plugin README ("Toolchain") for the two options and their costs.
-        //
-        // Harmless if the project ever does move to Kotlin >= 2.3: the flag
-        // becomes a no-op rather than an error.
-        // ---------------------------------------------------------------
-        freeCompilerArgs = freeCompilerArgs + listOf("-Xskip-metadata-version-check")
+        // No -Xskip-metadata-version-check anywhere (deliberately): the project is
+        // on K2 (KGP 2.4, pinned in scripts/sync-android-sources.sh), so litert-lm
+        // 0.14.0's Kotlin-2.3 metadata (`@Metadata(mv = [2, 3, 0])`) and the
+        // K2-built coroutines 1.11.0 / kotlin-stdlib are read natively. That flag
+        // used to live here as a KGP-1.9.25 workaround; it only ever suppressed
+        // the compile-time version gate and never fixed the runtime ABI mismatch
+        // (litert-lm's `SendChannel.close$default` call — see the coroutines
+        // dependency comment below) that ultimately forced the K2 move.
+        jvmTarget = JvmTarget.JVM_1_8
     }
 }
 
@@ -90,11 +60,30 @@ dependencies {
     // (tauri-plugin-deep-link 2.4.9's android/build.gradle.kts).
     implementation("androidx.appcompat:appcompat:1.6.0")
 
-    // 1.9.0, not the 1.8.1 the file-downloader module declares: litertlm-android
-    // depends on kotlinx-coroutines-android:1.9.0 at compile scope, so 1.9.0 is
-    // what Gradle resolves for this module either way. Declaring 1.8.1 here would
-    // be a version this module never actually compiles or runs against.
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // 1.11.0, NOT litertlm's declared 1.9.0 — a RUNTIME ABI requirement, verified
+    // on-device (an emulator `generate` crashed without it):
+    //
+    //   java.lang.NoSuchMethodError: No static method close$default(
+    //     Lkotlinx/coroutines/channels/SendChannel;Ljava/lang/Throwable;ILjava/lang/Object;)Z
+    //     in class Lkotlinx/coroutines/channels/SendChannel;
+    //     at com.google.ai.edge.litertlm.Conversation$JniMessageCallbackImpl.onDone(Conversation.kt:384)
+    //
+    // litert-lm 0.14.0 is compiled with Kotlin 2.3, which emits the default-arg
+    // synthetic for an interface method as a STATIC METHOD ON THE INTERFACE
+    // (`invokestatic InterfaceMethod SendChannel.close$default`). coroutines
+    // <= 1.10.2 were built with older Kotlin and place `close$default` in
+    // `SendChannel$DefaultImpls` instead, so litert-lm's call resolves to nothing
+    // and the process dies the moment a generation completes. coroutines 1.11.0
+    // is the first release built with K2 in `-Xjvm-default=all-compatibility`
+    // mode: `close$default` exists BOTH on the interface (what litert-lm needs)
+    // AND in `DefaultImpls` (so older-Kotlin callers on the merged classpath —
+    // file-downloader, androidx — keep resolving). Verified with `javap`.
+    //
+    // Requires the project on K2 (the KGP bump in scripts/sync-android-sources.sh):
+    // 1.11.0's transitive kotlin-stdlib carries Kotlin-2.2 metadata a 1.9 compiler
+    // can't model. The app depends on this plugin, so 1.11.0 wins Gradle's
+    // highest-version resolution for the whole APK at runtime.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // LiteRT-LM Kotlin engine. Pinned exactly (no `latest.release`) so a
     // Google Maven publish can never silently change the API this module is

@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -87,11 +88,18 @@ android {
             )
         }
     }
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        // K2 (KGP 2.4) removed the String-typed `kotlinOptions.jvmTarget` DSL;
+        // this is its replacement. Kept at 1.8 to match `compileOptions` above
+        // and the plugin modules, avoiding an inter-module bytecode-version
+        // mismatch.
+        jvmTarget = JvmTarget.JVM_1_8
     }
 }
 
