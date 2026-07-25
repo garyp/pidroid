@@ -108,3 +108,18 @@ pub struct StatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_speculative_decoding: Option<bool>,
 }
+
+/// Device SoC identifiers used for per-SoC model selection. Fields are
+/// serialized as explicit `null` (no `skip_serializing_if`) rather than
+/// omitted, matching the guest-js `string | null` (not optional) typing —
+/// unlike `StatusResponse`'s optional fields, callers always get all four
+/// keys back, whether from the real Android implementation or the desktop
+/// stub.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSocResponse {
+    pub soc_manufacturer: Option<String>,
+    pub soc_model: Option<String>,
+    pub hardware: Option<String>,
+    pub board: Option<String>,
+}

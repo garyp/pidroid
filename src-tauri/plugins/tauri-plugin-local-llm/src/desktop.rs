@@ -50,4 +50,17 @@ impl<R: Runtime> LocalLlm<R> {
             supports_speculative_decoding: None,
         })
     }
+
+    /// Real on desktop (like `status`) — SoC identifiers are an Android-only
+    /// concept, so this always reports all-null, letting per-SoC
+    /// model-selection logic fall back to a portable default without
+    /// special-casing the platform.
+    pub fn get_device_soc(&self) -> Result<DeviceSocResponse> {
+        Ok(DeviceSocResponse {
+            soc_manufacturer: None,
+            soc_model: None,
+            hardware: None,
+            board: None,
+        })
+    }
 }

@@ -69,3 +69,8 @@ export const status = () =>
     /** Whether the loaded model carries an MTP head. Absent if no model is loaded or introspection failed. */
     supportsSpeculativeDecoding?: boolean;
   }>("plugin:local-llm|status");
+
+export const getDeviceSoc = () =>
+  invoke<{ socManufacturer: string | null; socModel: string | null; hardware: string | null; board: string | null }>(
+    "plugin:local-llm|get_device_soc",
+  );
