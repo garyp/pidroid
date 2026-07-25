@@ -27,7 +27,7 @@ vi.mock("@tauri-apps/api/core", async () => {
 // vi.mock factories are hoisted above the file's top-level const
 // declarations, so the fixtures they close over must be created via
 // vi.hoisted() rather than plain module-scope consts.
-const { PINNED_ENTRY, UNPINNED_ENTRY } = vi.hoisted(() => {
+const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
   const pinned: LocalModelEntry = {
     id: "fixture-pinned",
     name: "Fixture Pinned Model",
@@ -41,6 +41,23 @@ const { PINNED_ENTRY, UNPINNED_ENTRY } = vi.hoisted(() => {
     toolCalling: true,
     backends: ["cpu"],
     contextWindow: 8192,
+  };
+  // A second pinned fixture — needed to prove the reload-on-model-switch
+  // path (`loadedModelId !== entry.id`) actually fires; a catalog with only
+  // ONE pinned entry can never exercise it (fix round 1, finding 2).
+  const pinnedB: LocalModelEntry = {
+    id: "fixture-pinned-b",
+    name: "Fixture Pinned Model B",
+    hfRepo: "litert-community/Fixture-Pinned-B",
+    url: "https://huggingface.co/litert-community/Fixture-Pinned-B/resolve/main/fixture-b.litertlm",
+    fileName: "fixture-b.litertlm",
+    sizeBytes: 654321,
+    sha256: "b".repeat(64),
+    pinned: true,
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["cpu"],
+    contextWindow: 4096,
   };
   const unpinned: LocalModelEntry = {
     id: "fixture-unpinned",
@@ -56,14 +73,14 @@ const { PINNED_ENTRY, UNPINNED_ENTRY } = vi.hoisted(() => {
     backends: ["cpu"],
     contextWindow: 8192,
   };
-  return { PINNED_ENTRY: pinned, UNPINNED_ENTRY: unpinned };
+  return { PINNED_ENTRY: pinned, PINNED_ENTRY_B: pinnedB, UNPINNED_ENTRY: unpinned };
 });
 
 vi.mock("../src/local-llm/catalog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/local-llm/catalog")>();
   return {
     ...actual,
-    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, UNPINNED_ENTRY],
+    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY],
   };
 });
 
@@ -137,6 +154,7 @@ describe("localModelProviderFactory", () => {
     // Unpinned entries ARE registered (brief: "so they appear in the picker").
     expect(pi.config?.models).toEqual([
       expect.objectContaining({ id: "fixture-pinned", name: "Fixture Pinned Model", contextWindow: 8192 }),
+      expect.objectContaining({ id: "fixture-pinned-b", name: "Fixture Pinned Model B", contextWindow: 4096 }),
       expect.objectContaining({ id: "fixture-unpinned", name: "Fixture Unpinned Model", contextWindow: 8192 }),
     ]);
     for (const model of pi.config?.models ?? []) {
@@ -220,6 +238,112 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toBe(1);
+  });
+
+  it("reloads on model switch: A -> B -> A each invoke load_model again with the right path (fix round 1, finding 2)", async () => {
+    // The Kotlin host's load_model unloads whatever engine was previously
+    // active, so the JS-side `loadedModelId` tracking a single scalar (not
+    // a per-model cache) must trigger a fresh load_model call every time
+    // the requested model id differs from the currently-loaded one —
+    // including switching BACK to a model that was already loaded once.
+    const invoke = vi.fn();
+    const loadCalls: unknown[] = [];
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        loadCalls.push(args);
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    await collectEvents(streamSimple(makeModel("fixture-pinned-b"), emptyContext(), undefined) as any);
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+
+    expect(loadCalls).toEqual([
+      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned-b/fixture-b.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
+    ]);
+  });
+
+  it("abort while model load is still in flight: generate is NEVER invoked; stream settles with reason \"aborted\" (fix round 1, finding 1)", async () => {
+    const invoke = vi.fn();
+    let resolveLoad!: (value: { activeBackend: string }) => void;
+    const loadPending = new Promise<{ activeBackend: string }>((resolve) => {
+      resolveLoad = resolve;
+    });
+    let generateInvoked = false;
+
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") return loadPending;
+      if (cmd === "plugin:local-llm|generate") {
+        generateInvoked = true;
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const controller = new AbortController();
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal });
+
+    // Let the async IIFE reach (and start awaiting) ensureModelLoaded's
+    // load_model invoke, which is hung on `loadPending`.
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort();
+    // Now let the load resolve — streamSimple must re-check the (now
+    // aborted) signal immediately afterward and skip generate entirely.
+    resolveLoad({ activeBackend: "cpu" });
+
+    const events = await collectEvents(stream as any);
+
+    expect(generateInvoked).toBe(false);
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; reason: string }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.reason).toBe("aborted");
+  });
+
+  it("abort BEFORE streamSimple even starts (signal already aborted): load_model is never invoked either", async () => {
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string) => {
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const controller = new AbortController();
+    controller.abort();
+    const events = await collectEvents(
+      streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal }) as any,
+    );
+
+    expect(invoke).not.toHaveBeenCalled();
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; reason: string }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.reason).toBe("aborted");
   });
 
   it("unpinned entry: yields a readable download-first error WITHOUT calling invoke at all", async () => {

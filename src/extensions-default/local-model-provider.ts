@@ -65,6 +65,25 @@
  *    ids from `requestId`, and `cancelGeneration` keys cancellation on it).
  *    `options.signal` is wired to `plugin:local-llm|cancel_generation`.
  * ---------------------------------------------------------------------------
+ * FIX ROUND 1 (review of the initial implementation):
+ *
+ * A. Abort during (or immediately after) the lazy `load_model` call used to
+ *    fall through to `generate` unconditionally — `cancelOnAbort` was wired
+ *    up but calling it while `load_model` was still in flight is a no-op
+ *    (`LlmEngineHost.kt`'s cancellation keys off a `requestId` that the
+ *    native side has never seen yet, since `generate` hadn't been invoked).
+ *    Model load is the multi-second operation users are most likely to
+ *    cancel, so `streamSimple` now checks `options?.signal?.aborted` TWICE:
+ *    before calling `ensureModelLoaded` at all (skip the load entirely), and
+ *    again right after it resolves, before the `generate` invoke. Either
+ *    check short-circuits through the SAME settle-on-reject path as any
+ *    other failure (`handleEvent({ type: "error", ... })`) — not a separate
+ *    settle mechanism — so `event-adapter.ts`'s own `signal?.aborted` check
+ *    still does the "aborted" vs. "error" `stopReason` discrimination.
+ *
+ * B. Hand-rolled `invoke()` calls, not the guest-js exports: see the doc
+ *    comment directly above `ensureModelLoaded`/the `generate` call site.
+ * ---------------------------------------------------------------------------
  */
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Channel } from "@tauri-apps/api/core";
@@ -109,6 +128,15 @@ export const DOWNLOAD_FIRST_MESSAGE = "Download this model in Settings → Local
 export const DESKTOP_UNSUPPORTED_MESSAGE = "On-device models require Android";
 
 const UNSUPPORTED_PLATFORM_PREFIX = "UNSUPPORTED_PLATFORM";
+
+/** Surfaced when `options.signal` was already aborted before (or during)
+ * the lazy model load, i.e. before `generate` was ever invoked — see fix
+ * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
+ * `signal?.aborted` itself when handling this event, so it labels the
+ * resulting `AssistantMessageEvent`'s `stopReason` `"aborted"` rather than
+ * `"error"` even though the message text is the same shape as any other
+ * error event. */
+const ABORTED_MESSAGE = "Generation cancelled";
 
 /** Placeholder `baseUrl` — `streamSimple` intercepts every request for this
  * provider (see `provider-composer.js`'s `model.api === extension.api`
@@ -157,11 +185,31 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
     // fresh worker always re-loads on its first generate.
     let loadedModelId: string | null = null;
 
-    /** Lazily loads `entry`'s model file into the native engine — only when
+    /**
+     * Lazily loads `entry`'s model file into the native engine — only when
      * it isn't already the active model (first generate, or a model
-     * switch). Only ever called for a PINNED entry (checked by the caller);
-     * an unpinned entry has no known `fileName` and short-circuits before
-     * this is reached. */
+     * switch: the Kotlin host's `load_model` unloads whatever engine was
+     * previously loaded, so switching back to a prior model must reload it
+     * too — `loadedModelId` tracking a single scalar, not a cache/set, is
+     * intentional and matches that one-engine-at-a-time reality). Only ever
+     * called for a PINNED entry (checked by the caller); an unpinned entry
+     * has no known `fileName` and short-circuits before this is reached.
+     *
+     * Calls `plugin:file-downloader|get_downloads_root` and
+     * `plugin:local-llm|load_model` directly via `deps.invoke` rather than
+     * the guest-js `getDownloadsRoot()`/`loadModel()` exports
+     * (`@pidroid/plugin-file-downloader`, `@pidroid/plugin-local-llm`)
+     * those modules provide: the guest-js helpers import `invoke` directly
+     * from `@tauri-apps/api/core` at module scope (no DI seam), so they
+     * can't be swapped for a scripted test double the way `deps.invoke` can
+     * (see the `InvokeFn`/`net-host-api.ts` precedent in the file's top doc
+     * comment). This hand-rolls the same command names/argument shapes —
+     * `"plugin:file-downloader|get_downloads_root"`,
+     * `"plugin:local-llm|load_model"` with `{ modelPath, backend }` — as a
+     * DUPLICATE of the contract already defined in those guest-js files;
+     * keep the two in sync if either command's name or argument shape ever
+     * changes.
+     */
     async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
       if (loadedModelId === entry.id) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
@@ -207,19 +255,43 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
 
         let cancelOnAbort: (() => void) | undefined;
         try {
+          // Fix round 1 (A): if the caller already aborted before we even
+          // started, don't touch invoke() at all — skip the (potentially
+          // multi-second) model load entirely and settle immediately.
+          // `handleEvent` reads `options?.signal` itself (captured when
+          // `pumpEventsToStream` was constructed above), so it correctly
+          // labels this "aborted" rather than "error".
+          if (options?.signal?.aborted) {
+            handleEvent({ type: "error", message: ABORTED_MESSAGE });
+            return;
+          }
+
           await ensureModelLoaded(entry);
+
+          // Fix round 1 (A): re-check immediately after the load resolves.
+          // `generate` has NOT been invoked yet at this point, so the
+          // native side has never seen `requestId` — calling
+          // `cancel_generation` here would be a no-op (nothing to cancel),
+          // not a real cancellation. Short-circuit through the same
+          // settle-on-reject path instead of firing a cancel for a
+          // generation that never started.
+          if (options?.signal?.aborted) {
+            handleEvent({ type: "error", message: ABORTED_MESSAGE });
+            return;
+          }
 
           if (options?.signal) {
             cancelOnAbort = () => {
               void deps.invoke("plugin:local-llm|cancel_generation", { requestId });
             };
-            if (options.signal.aborted) {
-              cancelOnAbort();
-            } else {
-              options.signal.addEventListener("abort", cancelOnAbort, { once: true });
-            }
+            options.signal.addEventListener("abort", cancelOnAbort, { once: true });
           }
 
+          // Hand-rolled invoke + Channel, not the guest-js `generate()`
+          // export — same DI-testability rationale as `ensureModelLoaded`'s
+          // doc comment above; this duplicates
+          // `"plugin:local-llm|generate"`'s command name/argument shape
+          // from `@pidroid/plugin-local-llm`'s guest-js.
           const channel = new Channel<LlmEvent>();
           channel.onmessage = handleEvent;
           await deps.invoke("plugin:local-llm|generate", { ...request, onEvent: channel });
