@@ -8,7 +8,15 @@ import {
   type LocalModelEntry,
   type LocalModelVariant,
 } from "../src/local-llm/catalog";
-import { CATALOG_REPOS, selectModelFile, isHardwareSpecific, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
+import {
+  CATALOG_REPOS,
+  selectModelFile,
+  isHardwareSpecific,
+  buildPinnedRecord,
+  mergeCatalogData,
+  parseVariant,
+  selectModelFileVariants,
+} from "../scripts/pin-local-models.mjs";
 
 // A well-formed repo id look like "owner/name" — non-empty segments, no
 // leading/trailing/internal extra slashes.
@@ -323,5 +331,26 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
     const once = mergeCatalogData(before, "qwen3-0.6b", record);
     const twice = mergeCatalogData(once, "qwen3-0.6b", record);
     expect(twice).toEqual(once);
+  });
+
+  it("parseVariant maps SoC/vendor filenames; returns null for portable/web", () => {
+    expect(parseVariant("gemma-4-E2B-it_Google_Tensor_G5.litertlm")).toEqual({ vendor: "google", soc: "google-tensor-g5" });
+    expect(parseVariant("gemma-4-E2B-it_qualcomm_sm8750.litertlm")).toEqual({ vendor: "qualcomm", soc: "qualcomm-sm8750" });
+    expect(parseVariant("gemma-4-E2B-it_qualcomm_qcs8275.litertlm")).toEqual({ vendor: "qualcomm", soc: "qualcomm-qcs8275" });
+    expect(parseVariant("gemma-4-E2B-it_intel_PTL.litertlm")).toEqual({ vendor: "intel", soc: "intel-ptl" });
+    expect(parseVariant("Qwen3-0.6B.mediatek.mt6993.litertlm")).toEqual({ vendor: "mediatek", soc: "mediatek-mt6993" });
+    expect(parseVariant("Qwen3-0.6B.litertlm")).toBeNull();
+    expect(parseVariant("gemma-4-E2B-it-web.litertlm")).toBeNull();
+  });
+
+  it("selectModelFileVariants pins one variant per hardware build", () => {
+    const tree = [
+      { type: "file", path: "M.litertlm", size: 600 },
+      { type: "file", path: "M_Google_Tensor_G5.litertlm", size: 700, lfs: { oid: "a".repeat(64), size: 700, pointerSize: 1 } },
+      { type: "file", path: "M-web.litertlm", size: 500 },
+    ];
+    const variants = selectModelFileVariants(tree);
+    expect(variants.map((v) => v.soc)).toEqual(["google-tensor-g5"]);
+    expect(variants[0]).toMatchObject({ vendor: "google", fileName: "M_Google_Tensor_G5.litertlm", pinned: true, sha256: "a".repeat(64) });
   });
 });

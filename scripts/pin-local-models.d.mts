@@ -9,8 +9,8 @@
 // pin-local-models.mjs — TypeScript only checks that call SITES match
 // these signatures, not that the .mjs actually exports them this way. If
 // you add/rename/retype an export in pin-local-models.mjs (CATALOG_REPOS,
-// isHardwareSpecific, selectModelFile, buildPinnedRecord, mergeCatalogData),
-// you MUST update
+// isHardwareSpecific, selectModelFile, buildPinnedRecord, mergeCatalogData,
+// parseVariant, selectModelFileVariants), you MUST update
 // the matching declaration here by hand in the same change, or `tsc` will
 // happily typecheck against a stale/wrong shape. tests/local-llm-catalog.test.ts
 // importing and exercising every one of these functions is the runtime
@@ -46,8 +46,18 @@ export function selectModelFile(treeEntries: HfTreeEntry[]): HfTreeEntry;
 
 export function buildPinnedRecord(hfRepo: string, entry: HfTreeEntry): PinnedRecord;
 
+export function parseVariant(fileName: string): { vendor: string; soc: string } | null;
+
+export interface VariantRecord extends PinnedRecord {
+  vendor: string;
+  soc: string;
+  backends: string[];
+}
+
+export function selectModelFileVariants(treeEntries: HfTreeEntry[], hfRepo?: string): VariantRecord[];
+
 export function mergeCatalogData(
   existing: Record<string, unknown>,
   id: string,
-  record: PinnedRecord,
+  record: PinnedRecord | (PinnedRecord & { variants: VariantRecord[] }),
 ): Record<string, unknown>;

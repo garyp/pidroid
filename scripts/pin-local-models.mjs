@@ -129,6 +129,61 @@ export function buildPinnedRecord(hfRepo, entry) {
   };
 }
 
+// Vendor token -> family, matched by exact family word or SoC-code shape
+// (mt6993, qcs8275, sm8750, ptl, lnl, tensor). Shares the shape vocabulary
+// with HARDWARE_TARGET_TOKEN above but returns which vendor family a token
+// belongs to, not just "is this hardware-specific".
+function vendorFromToken(token) {
+  const s = token.toLowerCase();
+  if (s === "google" || s === "tensor") return "google";
+  if (s === "qualcomm" || s === "snapdragon" || /^qcs\d+$/.test(s) || /^sm\d{4,}$/.test(s)) return "qualcomm";
+  if (s === "mediatek" || /^mt\d{3,}$/.test(s)) return "mediatek";
+  if (s === "intel" || s === "ptl" || s === "lnl") return "intel";
+  return null;
+}
+
+/**
+ * Parse a hardware-specific `.litertlm` filename into `{vendor, soc}`, or
+ * `null` for a portable/web build (no recognized vendor/SoC token anywhere
+ * in the name). `soc` is every filename token from the first recognized
+ * vendor/SoC-shaped token through the end of the name, lowercased and
+ * joined with "-" — e.g. "..._Google_Tensor_G5" -> "google-tensor-g5",
+ * "..._qualcomm_sm8750" -> "qualcomm-sm8750", ".mediatek.mt6993" ->
+ * "mediatek-mt6993".
+ */
+export function parseVariant(fileName) {
+  const base = fileName.replace(/\.litertlm$/i, "");
+  const tokens = base.split(/[._-]/).filter(Boolean);
+  const firstIdx = tokens.findIndex((t) => vendorFromToken(t) !== null);
+  if (firstIdx === -1) return null; // portable or web/wasm — no vendor/SoC token
+  const vendor = vendorFromToken(tokens[firstIdx]);
+  const soc = tokens
+    .slice(firstIdx)
+    .map((t) => t.toLowerCase())
+    .join("-");
+  return { vendor, soc };
+}
+
+/**
+ * All hardware-specific `.litertlm` builds in a tree, as pinned variant
+ * records (one per recognized SoC build; portable and web/wasm builds are
+ * excluded). `hfRepo` is forwarded to `buildPinnedRecord` to compose each
+ * variant's download `url`.
+ */
+export function selectModelFileVariants(treeEntries, hfRepo = "") {
+  const out = [];
+  for (const entry of treeEntries) {
+    if (entry.type !== "file" || typeof entry.path !== "string" || !entry.path.endsWith(".litertlm")) continue;
+    const name = entry.path.split("/").pop();
+    if (!isHardwareSpecific(name)) continue; // excludes the portable build
+    const parsed = parseVariant(name);
+    if (!parsed) continue; // e.g. a "-web"/wasm build: hardware-flagged but no vendor/SoC token
+    const rec = buildPinnedRecord(hfRepo, entry);
+    out.push({ vendor: parsed.vendor, soc: parsed.soc, backends: ["npu", "gpu", "cpu"], ...rec });
+  }
+  return out.sort((a, b) => a.soc.localeCompare(b.soc));
+}
+
 /**
  * Pure merge: returns a NEW catalog-data object with `id`'s record replaced
  * by `record`, leaving every other id untouched. Never mutates `existing`.
@@ -160,8 +215,12 @@ async function main() {
     const tree = await fetchTree(hfRepo, token);
     const selected = selectModelFile(tree);
     const record = buildPinnedRecord(hfRepo, selected);
-    data = mergeCatalogData(data, id, record);
+    const variants = selectModelFileVariants(tree, hfRepo);
+    data = mergeCatalogData(data, id, { ...record, variants });
     console.log(`  -> ${record.fileName} (${record.sizeBytes} bytes, sha256 ${record.sha256})`);
+    if (variants.length > 0) {
+      console.log(`  -> variants: ${variants.map((v) => v.soc).join(", ")}`);
+    }
   }
 
   await writeFile(CATALOG_DATA_PATH, JSON.stringify(data, null, 2) + "\n", "utf-8");
