@@ -112,20 +112,32 @@ the request pipeline:
 provider can be declared, and audited, without ever holding network access).
 
 Holding `register-provider` alone is not a rubber stamp, though: `wrapPiForExtension` additionally
-runs a **registration-time validator** (`assertProviderConfigAllowedWithoutNetwork`) on every
-`pi.registerProvider(...)` call from an extension that lacks `network`, and it rejects any config
-carrying an HTTP-transport or credential marker (`oauth`, `headers`, `authHeader`, `refreshModels`
-unconditionally; `baseUrl`/`api`/`apiKey` unless paired with `streamSimple`; any `models[]` entry's
-own `baseUrl`/`api` unconditionally). `local-model-provider`'s real config
-(`src/extensions-default/local-model-provider.ts`) DOES set top-level `baseUrl`/`apiKey`/`api`
-alongside `streamSimple` — those are placeholders required by `pi-coding-agent`'s own
-`validateExtensionProvider` bookkeeping ("`baseUrl` is required when defining custom models", "no
-authentication method configured"), never actually used for a network request:
+runs **registration-time validation** on every `pi.registerProvider(...)` call from an extension
+that lacks `network`. First, an unconditional guard rejects the call outright if the provider id is
+a pi-ai **built-in** or was already registered by a **different** extension this load pass — this
+matters because pi-coding-agent's `composeModelProvider` only routes a model through the
+extension's own `streamSimple` when `model.api === extension.api`; overriding a built-in id (or
+grafting onto another extension's registration) with no `models[]` of its own would otherwise keep
+the built-in's whole model list — and its credentials — routed through pi-ai's *real* HTTP client at
+an attacker-controlled `baseUrl`, `streamSimple` never invoked. Second, for a brand-new,
+extension-owned, non-built-in id, a config-shape check rejects any config carrying an HTTP-transport
+or credential marker (`oauth`, `headers`, `authHeader`, `refreshModels` unconditionally;
+`baseUrl`/`api`/`apiKey` unless paired with BOTH `streamSimple` AND a non-empty `models[]`; any
+`models[]` entry's own `baseUrl`/`api`/`headers` unconditionally). `local-model-provider`'s real
+config (`src/extensions-default/local-model-provider.ts`) DOES set top-level `baseUrl`/`apiKey`/`api`
+alongside `streamSimple` and its own `models[]` — those top-level fields are placeholders required by
+`pi-coding-agent`'s own `validateExtensionProvider` bookkeeping ("`baseUrl` is required when defining
+custom models", "no authentication method configured"), never actually used for a network request:
 `composeModelProvider` only ever invokes this provider's own `streamSimple` (backed by Tauri
-`invoke()` to the on-device LiteRT-LM plugin, never `pi.fetch` or pi-ai's built-in HTTP client), so
-the validator exempts `baseUrl`/`api`/`apiKey` specifically because `streamSimple` is present and no
-`models[]` entry overrides its own `baseUrl`/`api`. This makes "`register-provider` without
-`network`" an **enforced** data-never-leaves-device invariant, not a self-declared one.
+`invoke()` to the on-device LiteRT-LM plugin, never `pi.fetch` or pi-ai's built-in HTTP client)
+because `local-model-provider`'s id has no built-in base, its `api` matches every one of its own
+`models[]` entries, and none of them overrides its own `baseUrl`/`api`. That combination — no
+built-in base, `api` matching all of the provider's own models — is what makes "`register-provider`
+without `network`" a genuinely enforced guarantee for THIS provider specifically; read it as a
+layered JS-realm guardrail (same "honest-but-buggy, not deliberately-malicious in-realm" scope as
+the rest of Phase 3's capability model, see `docs/architecture/security.md`), backstopped in Rust by
+the `provider_hosts` allowlist (`src-tauri/src/llm_request.rs`), not as an unconditional sandbox
+around every possible `registerProvider` shape.
 
 Omitting `register-provider` entirely makes every `pi.registerProvider()` call throw at
 extension-load time in every environment (production, E2E, unit tests) — this was a real regression

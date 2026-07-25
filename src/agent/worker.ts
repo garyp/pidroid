@@ -63,7 +63,7 @@ import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { localModelProviderFactory } from "../extensions-default/local-model-provider";
 import type { Capability } from "./extension-capabilities";
-import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { getBuiltinModel, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -124,6 +124,15 @@ import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types"
 const workerSelf = self as unknown as RpcPort;
 
 const defaultModel = getBuiltinModel("anthropic", "claude-haiku-4-5");
+
+// The pi-ai built-in provider id set, computed once (cheap: `Object.keys()`
+// over the generated model catalog, no provider construction). Threaded into
+// wrapPiForExtension (via extDeps.builtinProviderIds below) so a network-less
+// extension's registerProvider call can be rejected outright when it targets
+// a built-in id like "anthropic" — see extension-host.ts's registerProvider
+// registration-time guard for why overriding a built-in id must be an
+// unconditional reject rather than config-shape-dependent.
+const BUILTIN_PROVIDER_IDS = new Set<string>(getBuiltinProviders());
 
 // Virtual agent dir — services don't actually read it since we provide them
 // all via the services object; this path just satisfies the AgentSessionServices shape.
@@ -380,6 +389,7 @@ async function init(): Promise<void> {
     // migration) the web_fetch extension's own netFetch dep — same instance,
     // same per-origin ApprovalStore gate.
     netFetch: netHostApi.fetchBuffered,
+    builtinProviderIds: BUILTIN_PROVIDER_IDS,
     registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
       // Dedupe by customType (last-write-wins). The factory re-runs
       // loadExtensionsAsync on every session (re)build, so extensions
