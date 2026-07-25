@@ -400,10 +400,52 @@ export async function pushModelToDevice(hostPath: string, filename: string): Pro
 }
 
 let viteProc: ReturnType<typeof spawn> | undefined;
+let viteExited = false;
+
+/**
+ * Kill the Vite dev server AND everything it spawned (its esbuild service
+ * child), reliably.
+ *
+ * The subtlety that used to leave stale servers holding port 1420: we spawn
+ * Vite in its own process group (detached:true below), so a plain
+ * `viteProc.kill()` would signal only the group LEADER and orphan the esbuild
+ * child. Signalling the negative pid delivers SIGKILL to the whole group.
+ * (The earlier `spawn("npx", ["vite", ...])` form was worse still: `npx` ran
+ * vite as a child, so killing the npx pid orphaned vite itself — the stale
+ * `vite --port 1420` processes that then silently served later runs via
+ * --strictPort's connect-to-whatever's-there behaviour.)
+ */
+function killViteTree(): void {
+  const proc = viteProc;
+  viteProc = undefined;
+  if (!proc || proc.pid === undefined || proc.exitCode !== null) return;
+  try {
+    process.kill(-proc.pid, "SIGKILL");
+  } catch {
+    // Not a group leader (shouldn't happen with detached:true) or already
+    // gone — fall back to a direct kill so we never silently leak it.
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      /* already dead */
+    }
+  }
+}
 
 async function waitForServer(url: string, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    // Fail fast (and loudly) if our own Vite died before serving — otherwise
+    // `fetch` below could succeed against a STALE dev server another run/worktree
+    // left on the port (our `--strictPort` Vite bails when the port is taken),
+    // and the whole suite would silently run against the wrong server.
+    if (viteExited) {
+      throw new Error(
+        `Vite exited before serving ${url} — port ${PORT} is likely already held by a ` +
+          `stale dev server (from another run or worktree). --strictPort makes our Vite ` +
+          `bail instead of picking another port. Check with: ss -tlnp | grep :${PORT}`,
+      );
+    }
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(1_000) });
       if (r.ok) return;
@@ -450,19 +492,27 @@ export async function setup(): Promise<void> {
   //    (large deterministic body + same-origin redirect) that
   //    javascript-fetch.spec.ts's on-device streaming/abort/redirect specs
   //    fetch through the adb-reverse loopback below.
-  viteProc = spawn("npx", ["vite", "--port", String(PORT), "--strictPort"], {
+  // Spawn the real Vite binary directly (node <vite bin>), NOT `npx vite`: npx
+  // runs vite as a child process, so a SIGKILL to the npx pid orphans vite and
+  // it keeps holding the port. detached:true also puts vite and the esbuild
+  // service it spawns in their own process group, so killViteTree() can take
+  // the whole tree down by negative pid (see its doc comment).
+  const viteBin = resolve(process.cwd(), "node_modules/vite/bin/vite.js");
+  viteProc = spawn(process.execPath, [viteBin, "--port", String(PORT), "--strictPort"], {
     cwd: process.cwd(),
     env: { ...process.env, PIDROID_MOCK_LLM: "1", PIDROID_TEST_SEAM: "1", PIDROID_TEST_FIXTURES: "1" },
     stdio: "ignore",
-    detached: false,
+    detached: true,
+  });
+  viteProc.once("exit", () => {
+    viteExited = true;
   });
 
   // Register signal handlers so Vite is killed even on Ctrl-C or crash —
   // without this the process holds port 1420 and the next run dies with
   // --strictPort. Also remove the adb reverse mapping.
   const cleanup = () => {
-    viteProc?.kill("SIGKILL");
-    viteProc = undefined;
+    killViteTree();
     void exec(adbBin(), ["reverse", "--remove", "tcp:1420"]).catch(() => {});
   };
   process.once("SIGINT", cleanup);
@@ -525,10 +575,7 @@ export async function setup(): Promise<void> {
 }
 
 export async function teardown(): Promise<void> {
-  if (viteProc) {
-    viteProc.kill("SIGKILL");
-    viteProc = undefined;
-  }
+  killViteTree();
   try {
     await exec(adbBin(), ["reverse", "--remove", "tcp:1420"]);
   } catch {
