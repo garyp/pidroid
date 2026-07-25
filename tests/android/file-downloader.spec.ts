@@ -276,4 +276,118 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     },
     30_000,
   );
+
+  // Run-sheet fix-wave item #2: the Rust `validate_relative_path` guard is
+  // unit-tested and the Kotlin canonical-prefix guard in DownloaderPlugin.kt is
+  // compile-verified only — this closes the on-device gap by driving the real
+  // plugin. A relativePath that escapes the downloads root must be rejected
+  // before any DownloadManager row is created.
+  it(
+    "start_download rejects a relativePath that escapes the downloads root",
+    async () => {
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const attempt = async (relativePath) => {
+    try {
+      const r = await mod.startDownload(
+        { url: ${JSON.stringify(FIXTURE_URL)}, relativePath },
+        () => {},
+      );
+      return { relativePath, rejected: false, downloadId: r && r.downloadId };
+    } catch (e) {
+      return { relativePath, rejected: true, message: String((e && e.message) || e) };
+    }
+  };
+  const results = [];
+  for (const p of ["../escaped.bin", "a/../../escaped.bin", "/data/local/tmp/escaped.bin"]) {
+    results.push(await attempt(p));
+  }
+  return JSON.stringify({ results });
+})()
+`.trim(),
+      )) as string;
+      const { results } = JSON.parse(raw) as {
+        results: Array<{ relativePath: string; rejected: boolean; message?: string; downloadId?: number }>;
+      };
+      for (const r of results) {
+        expect(
+          r.rejected,
+          `startDownload(${JSON.stringify(r.relativePath)}) must be rejected by the path-containment guard, ` +
+            `not turned into a DownloadManager row (id ${r.downloadId}); got ${JSON.stringify(r)}`,
+        ).toBe(true);
+        expect(
+          r.message ?? "",
+          `rejection should name the containment violation; got ${JSON.stringify(r)}`,
+        ).toMatch(/relativePath|\.\.|absolute|outside|invalid/i);
+      }
+    },
+    30_000,
+  );
+
+  // Run-sheet fix-wave item #3: confirm the sha256 command constrains its path
+  // to the downloads root on-device, and record WHICH containment layer fires.
+  // `ensure_within_root` (paths.rs) runs lexical checks (absolute / no ".." /
+  // starts_with(root)) BEFORE a best-effort canonical check that only runs when
+  // both paths canonicalize (i.e. exist) — which Android FUSE-backed external
+  // storage may not do. Realistic escapes are therefore caught by the lexical
+  // layer; we assert rejection strictly and log the messages so the run-sheet
+  // can record the live layer.
+  it(
+    "sha256 constrains its path to the downloads root (lexical containment layer is live)",
+    async () => {
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const root = (await mod.getDownloadsRoot()).path;
+  const attempt = async (absolutePath) => {
+    try {
+      const r = await mod.sha256(absolutePath);
+      return { absolutePath, rejected: false, hex: r && r.hex };
+    } catch (e) {
+      return { absolutePath, rejected: true, message: String((e && e.message) || e) };
+    }
+  };
+  const results = [
+    await attempt("/data/local/tmp/pidroid-escape-probe.bin"), // absolute, not under root -> starts_with check
+    await attempt(root + "/../pidroid-escape-probe.bin"),      // ".." escaping root -> component check
+  ];
+  return JSON.stringify({ root, results });
+})()
+`.trim(),
+      )) as string;
+      const parsed = JSON.parse(raw) as {
+        root: string;
+        results: Array<{ absolutePath: string; rejected: boolean; message?: string; hex?: string }>;
+      };
+      // Security property: sha256 must not be a content-hash oracle for files
+      // outside the downloads root (see paths.rs's doc comment on the fs-sandbox
+      // bypass this closes).
+      for (const r of parsed.results) {
+        expect(
+          r.rejected,
+          `sha256(${JSON.stringify(r.absolutePath)}) must be rejected — it must not hash files outside ` +
+            `the downloads root ${JSON.stringify(parsed.root)}; got ${JSON.stringify(r)}`,
+        ).toBe(true);
+      }
+      // #3 finding: which layer fired. Both realistic escapes are caught by the
+      // LEXICAL checks (starts_with / ".." component) before canonicalization,
+      // confirming the lexical layer is the live guard on-device. Logged for the
+      // run-sheet; asserted loosely so exact wording drift doesn't flake.
+      // eslint-disable-next-line no-console
+      console.log(`[file-downloader.spec] sha256 downloads root: ${parsed.root}`);
+      for (const r of parsed.results) {
+        // eslint-disable-next-line no-console
+        console.log(`[file-downloader.spec] sha256 containment rejection: ${JSON.stringify(r)}`);
+        expect(r.message ?? "").toMatch(/outside|root|\.\.|invalid|absolute/i);
+      }
+    },
+    30_000,
+  );
 });

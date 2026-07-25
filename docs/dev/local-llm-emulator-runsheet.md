@@ -37,13 +37,13 @@ reflected in `requiresHfToken`.
 item 3) — its exact HF location is unconfirmed; the catalog ships without it per the spec's own
 fallback. If/when it's confirmed, add it to `AUTHORED_MODELS` and `CATALOG_REPOS` together.
 
-## Remaining: formal full-suite confirmation
+## DONE: formal full-suite confirmation
 
-`tests/android/file-downloader.spec.ts` and `tests/android/local-llm.spec.ts` have been exercised
-in the user's device/emulator session — evidenced by the fix commits that session pushed
-(`280a5f2`, `3b5807a`, `6cda9cf`; see the spec's validation log) — but a clean, full-suite-green
-run of `npm run test:android` covering both specs together has not yet been explicitly confirmed.
-Run it once more end to end and record the result in the spec's validation log or progress.md.
+Confirmed 2026-07-25 (x86_64 emulator, CPU backend): a clean full `npm run test:android` (K2 build
++ install + all specs) is **green — 28 spec files / 90 tests**, covering both
+`tests/android/file-downloader.spec.ts` (4 tests, incl. the new path-containment cases below) and
+`tests/android/local-llm.spec.ts` (6 tests: loadModel/generate/tools/long-generation/cancel/status).
+Model provisioning against huggingface.co (SmolLM2-135M-Instruct) works in this session.
 
 ## Remaining: spec §Validation items 2 and 4 (Pixel 10 Pro hardware, manual)
 
@@ -122,3 +122,35 @@ Three more items for the device-capable session, from the post-review security/c
 - one Android re-run at commit `64d8a54` or later — the `register-provider` capability split touches `src/agent/extension-host.ts`/`worker.ts` (AGENTS.md mandatory list) and landed after the green run; targeted subset: `tests/android/extension-capabilities.spec.ts` + `tests/android/boot.spec.ts`;
 - Pixel 10 Pro hardware items (spec Validation items 2 and 4: NPU/GPU backend + throughput; plugin dispatch with the main Activity destroyed);
 - optional: the `relativePath: "../escaped.bin"` rejection spec (item 2 above).
+
+## Status update (2026-07-25, automated emulator session)
+
+Resolves most of the "Still open" list above (x86_64 emulator, CPU backend):
+
+- **Part 0 pin — DONE, with a script fix.** `npm run pin-local-models`'s "largest `.litertlm`"
+  rule pinned hardware-vendor artifacts (`Qwen3-0.6B.mediatek.mt6993`, `gemma-4-E2B-it_qualcomm_qcs8275`)
+  that won't load on a Pixel Tensor TPU or the CPU emulator. Fixed `selectModelFile` to exclude
+  hardware/target-specific builds (`isHardwareSpecific`) and pin the largest PORTABLE one; pinned
+  `Qwen3-0.6B.litertlm` / `qwen3_8b_channelwise_int8_float32kv.litertlm` / `gemma-4-E2B-it.litertlm`
+  with unit coverage. **Open follow-up:** preferring a per-SoC build on matching hardware (e.g.
+  `gemma-4-E2B-it_Google_Tensor_G5.litertlm` on a Pixel — that also confirms spec Validation-item-3's
+  "unconfirmed" TPU-Gemma location) is a runtime device-selection feature the single-artifact catalog
+  doesn't model yet; not built.
+- **`64d8a54`+ Android re-run — DONE.** Full `test:android` is green at HEAD (well past `64d8a54`):
+  28 files / 90 tests, including `extension-capabilities.spec.ts` and `boot.spec.ts`.
+- **`relativePath: "../escaped.bin"` rejection spec (item 2) — DONE.** Added to
+  `file-downloader.spec.ts`: `start_download` rejects `../escaped.bin`, `a/../../escaped.bin`, and an
+  absolute path; a companion `sha256` case rejects out-of-root and `..` paths.
+- **sha256 containment layer (item 3) — DONE.** On-device, the LEXICAL layer of `ensure_within_root`
+  fires for realistic escapes: `/data/local/tmp/...` → *"is outside the downloads root"*
+  (`starts_with`), `<root>/../...` → *"must not contain a '..' component"*. The canonical check is
+  best-effort (only runs when both paths canonicalize/exist) and isn't reached for these — so the
+  lexical layer is the live guard.
+- **Cancel latency (fix-wave item 1) — re-run post-`1311c90`.** `local-llm.spec.ts` cancel is green
+  6/6; a prompt cancel delivers a small bounded number of already-in-flight tokens before ceasing
+  (the assertion now tolerates that; the hard runaway guards — `error` terminal, nothing after it —
+  stay strict).
+
+**Still genuinely blocked (need Pixel 10 Pro hardware):** spec Validation items 2 (plugin dispatch
+with the main Activity destroyed) and 4 (per-backend NPU/GPU throughput), and real NPU/GPU/TPU
+`activeBackend` init — the emulator is CPU-only.

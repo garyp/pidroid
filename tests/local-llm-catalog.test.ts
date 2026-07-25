@@ -236,19 +236,19 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
     // it is NOT the largest overall (regression guard for the old "largest
     // overall" rule that pinned a MediaTek/Qualcomm artifact).
     const tree = [
-      { type: "file", path: "Model.litertlm", size: 600_000_000, lfs: { oid: "a".repeat(64), size: 600_000_000 } },
-      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 1_200_000_000, lfs: { oid: "d".repeat(64), size: 1_200_000_000 } },
-      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 1_100_000_000, lfs: { oid: "e".repeat(64), size: 1_100_000_000 } },
-      { type: "file", path: "Model_Google_Tensor_G5.litertlm", size: 1_050_000_000, lfs: { oid: "f".repeat(64), size: 1_050_000_000 } },
-      { type: "file", path: "Model-web.litertlm", size: 500_000_000, lfs: { oid: "0".repeat(64), size: 500_000_000 } },
+      { type: "file", path: "Model.litertlm", size: 600_000_000 },
+      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 1_200_000_000 },
+      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 1_100_000_000 },
+      { type: "file", path: "Model_Google_Tensor_G5.litertlm", size: 1_050_000_000 },
+      { type: "file", path: "Model-web.litertlm", size: 500_000_000 },
     ];
     expect(selectModelFile(tree).path).toBe("Model.litertlm");
   });
 
   it("selectModelFile falls back to the largest overall when every candidate is hardware-specific", () => {
     const tree = [
-      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 800_000_000, lfs: { oid: "e".repeat(64), size: 800_000_000 } },
-      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 900_000_000, lfs: { oid: "d".repeat(64), size: 900_000_000 } },
+      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 800_000_000 },
+      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 900_000_000 },
     ];
     expect(selectModelFile(tree).path).toBe("Model.mediatek.mt6993.litertlm");
   });
