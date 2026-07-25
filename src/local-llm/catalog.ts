@@ -116,6 +116,17 @@ interface AuthoredModelEntry {
   contextWindow: number;
 }
 
+// contextWindow: 32768 on all three entries below is a documented
+// PLACEHOLDER, not independently verified per repo — it's Qwen3's published
+// native context length, reused for the Gemma entry too since no
+// repo-specific figure was available without querying huggingface.co (this
+// sandbox is proxy-blocked; see the module doc comment above). It's a
+// display/registration value only (Task 8/9), not load-bearing for
+// correctness, but the pin-run session (docs/dev/local-llm-emulator-runsheet.md
+// "Part 0") should cross-check each repo's actual model card on
+// huggingface.co and correct this field by hand if it's wrong — the
+// `npm run pin-local-models` script does NOT touch this field, only the four
+// network-derived ones in catalog-data.json.
 export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3-0.6b",
@@ -124,7 +135,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     requiresHfToken: false,
     toolCalling: true,
     backends: ["gpu", "cpu"],
-    contextWindow: 32768,
+    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
   {
     id: "qwen3-8b",
@@ -133,7 +144,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     requiresHfToken: false,
     toolCalling: true,
     backends: ["gpu", "cpu"],
-    contextWindow: 32768,
+    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
   {
     id: "gemma-4-e2b-it",
@@ -142,7 +153,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     requiresHfToken: false,
     toolCalling: true,
     backends: ["gpu", "cpu"],
-    contextWindow: 32768,
+    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
 ];
 

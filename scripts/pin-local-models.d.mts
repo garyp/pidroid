@@ -4,6 +4,17 @@
 // functions under TS strict mode without pulling `scripts/` into the
 // compiled program (tsconfig.json's `include` is intentionally just
 // ["src", "tests"]).
+//
+// MAINTENANCE: there is no build step or codegen tying this file to
+// pin-local-models.mjs — TypeScript only checks that call SITES match
+// these signatures, not that the .mjs actually exports them this way. If
+// you add/rename/retype an export in pin-local-models.mjs (CATALOG_REPOS,
+// selectModelFile, buildPinnedRecord, mergeCatalogData), you MUST update
+// the matching declaration here by hand in the same change, or `tsc` will
+// happily typecheck against a stale/wrong shape. tests/local-llm-catalog.test.ts
+// importing and exercising every one of these functions is the runtime
+// safety net that would catch an outright missing export; it will NOT catch
+// a signature that's merely typed wrong here.
 
 export interface CatalogRepoEntry {
   id: string;

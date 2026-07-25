@@ -31,6 +31,22 @@ function makePinnedFixture(overrides: Partial<LocalModelEntry> = {}): LocalModel
   };
 }
 
+/**
+ * Shared "this pinned entry has real, well-formed network fields" assertion
+ * block — the single source of truth used both against the real catalog's
+ * pinned entries (a no-op today: the catalog ships fully unpinned) and
+ * directly against fixtures below. Extracted so the fixture tests provably
+ * exercise the SAME check the catalog loop runs, rather than a parallel
+ * copy that could silently drift from it. Takes the narrow shape it needs
+ * (not a full LocalModelEntry) so it can be called with either a real
+ * isPinned()-narrowed catalog entry or a plain fixture object.
+ */
+function assertPinnedEntryShape(entry: Pick<LocalModelEntry, "url" | "sha256" | "sizeBytes">): void {
+  expect(entry.url).toMatch(/^https:\/\/huggingface\.co\//);
+  expect(entry.sha256).toMatch(SHA256_RE);
+  expect(entry.sizeBytes).toBeGreaterThan(0);
+}
+
 describe("LOCAL_MODEL_CATALOG — structure (always enforced, pinned or not)", () => {
   it("has at least one entry", () => {
     expect(LOCAL_MODEL_CATALOG.length).toBeGreaterThan(0);
@@ -98,11 +114,36 @@ describe("LOCAL_MODEL_CATALOG — pinned/unpinned network-field consistency", ()
     // Ships unpinned today (huggingface.co proxy-blocked at authoring time —
     // see catalog.ts's module doc comment) — this loop is a no-op until
     // `npm run pin-local-models` runs, at which point it starts enforcing.
+    // The block below is proven to actually enforce something (not dead
+    // code) by the fixture-driven "assertPinnedEntryShape" tests below,
+    // which call the exact same helper directly.
     for (const entry of pinnedEntries) {
-      expect(entry.url).toMatch(/^https:\/\/huggingface\.co\//);
-      expect(entry.sha256).toMatch(SHA256_RE);
-      expect(entry.sizeBytes).toBeGreaterThan(0);
+      assertPinnedEntryShape(entry);
     }
+  });
+
+  it("assertPinnedEntryShape accepts a well-formed pinned fixture (proves the strictness path works pre-pinning)", () => {
+    expect(() => assertPinnedEntryShape(makePinnedFixture())).not.toThrow();
+  });
+
+  it("assertPinnedEntryShape rejects a non-huggingface.co URL", () => {
+    const entry = makePinnedFixture({ url: "https://example.com/litert-community/Fixture-Model/model.litertlm" });
+    expect(() => assertPinnedEntryShape(entry)).toThrow();
+  });
+
+  it("assertPinnedEntryShape rejects a malformed sha256 (wrong length, non-hex, or non-canonical case)", () => {
+    expect(() => assertPinnedEntryShape(makePinnedFixture({ sha256: "a".repeat(63) }))).toThrow(); // 63 chars, too short
+    expect(() => assertPinnedEntryShape(makePinnedFixture({ sha256: "z".repeat(64) }))).toThrow(); // non-hex char
+    // Uppercase is rejected too: buildPinnedRecord always lowercases the LFS
+    // oid before storing it (see pin-local-models.mjs), so the catalog's
+    // canonical form is lowercase-only — SHA256_RE is deliberately
+    // case-sensitive to catch a future accidental uppercase write.
+    expect(() => assertPinnedEntryShape(makePinnedFixture({ sha256: "A".repeat(64) }))).toThrow();
+  });
+
+  it("assertPinnedEntryShape rejects a non-positive sizeBytes", () => {
+    expect(() => assertPinnedEntryShape(makePinnedFixture({ sizeBytes: 0 }))).toThrow();
+    expect(() => assertPinnedEntryShape(makePinnedFixture({ sizeBytes: -1 }))).toThrow();
   });
 });
 
