@@ -22,7 +22,7 @@ describe("parseCapabilityManifest", () => {
   });
   it("ALL_CAPABILITIES is the fixed vocabulary", () => {
     expect([...ALL_CAPABILITIES].sort()).toEqual(
-      ["events:current-session","network","register-command","register-tool","sessions:all","ui"]);
+      ["events:current-session","network","register-command","register-provider","register-tool","sessions:all","ui"]);
   });
 });
 

@@ -14,6 +14,19 @@
  * The capability table below mirrors worker.ts's built-in list (Task 4b Step
  * 2). If worker.ts's declarations ever drift from this table, keep them in
  * sync — this file is the executable spec for what each built-in needs.
+ *
+ * Extended for the register-provider/network split: "register-provider"
+ * (src/agent/extension-capabilities.ts) gates pi.registerProvider/
+ * unregisterProvider on its own now, separate from "network". A
+ * registration-time validator in wrapPiForExtension
+ * (assertProviderConfigAllowedWithoutNetwork, src/agent/extension-host.ts)
+ * additionally rejects any registerProvider config carrying an
+ * HTTP-transport marker when the caller lacks "network" — this is what makes
+ * "register-provider without network" an ENFORCED data-never-leaves-device
+ * invariant rather than a self-declared one. See the "registerProvider
+ * capability split" describe block below for the dedicated invariant tests,
+ * and local-model-provider's/anthropic-oauth's under/over-declaring cases
+ * further down for the dogfood direction on real built-ins.
  */
 import { describe, it, expect, vi } from "vitest";
 import type { Mock } from "vitest";
@@ -44,8 +57,8 @@ const DECLARED: Record<string, readonly Capability[]> = {
   "undo-redo": ["ui", "register-command"],
   todo: ["ui", "register-tool", "register-command"],
   "web-fetch": ["register-tool", "network"],
-  "anthropic-oauth": ["network"],
-  "local-model-provider": ["network"],
+  "anthropic-oauth": ["register-provider", "network"],
+  "local-model-provider": ["register-provider"],
   "sample-checklist": ["ui", "register-command"],
   "sample-progress": ["ui", "register-command"],
   "sample-form": ["ui", "register-command"],
@@ -179,7 +192,7 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
     expect(() => cacheMissNoticesFactory(pi)).toThrow(/ui/);
   });
 
-  it("anthropic-oauth: under-declaring (dropping network) breaks registration", () => {
+  it("anthropic-oauth: under-declaring (dropping register-provider entirely) breaks registration", () => {
     const raw = makeCapturingRawPi();
     const factory = anthropicOAuthProviderFactory({
       exchange: async () => ({ access: "a", refresh: "r", expires: 0 }),
@@ -187,10 +200,30 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       pkce: async () => ({ verifier: "v", challenge: "c" }),
     });
     const pi = wrapPiForExtension("anthropic-oauth", raw as never, NO_DEPS, new Set<Capability>([]));
+    expect(() => factory(pi)).toThrow(/register-provider/);
+  });
+
+  // Task 4d's dogfood direction: anthropic-oauth's REAL config carries an
+  // `oauth` marker (its OAuth login/refresh + Bearer-token Messages-API
+  // traffic genuinely leaves the device), so registering it while holding
+  // `register-provider` but NOT `network` must throw naming "network" —
+  // this is the registration-time validator
+  // (assertProviderConfigAllowedWithoutNetwork in extension-host.ts) doing
+  // its job on a real built-in, not a synthetic config. This is what makes
+  // dropping `network` from anthropic-oauth's declared set (over-narrowing)
+  // a loud, caught failure rather than a silent under-grant.
+  it("anthropic-oauth: dropping only 'network' (keeping register-provider) still throws, naming 'network'", () => {
+    const raw = makeCapturingRawPi();
+    const factory = anthropicOAuthProviderFactory({
+      exchange: async () => ({ access: "a", refresh: "r", expires: 0 }),
+      refresh: async () => ({ access: "a", expires: 0 }),
+      pkce: async () => ({ verifier: "v", challenge: "c" }),
+    });
+    const pi = wrapPiForExtension("anthropic-oauth", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
     expect(() => factory(pi)).toThrow(/network/);
   });
 
-  it("local-model-provider: under-declaring (dropping network) breaks registration", () => {
+  it("local-model-provider: under-declaring (dropping register-provider) breaks registration, naming 'register-provider'", () => {
     const raw = makeCapturingRawPi();
     const factory = localModelProviderFactory({
       invoke: (() => {
@@ -198,7 +231,28 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       }) as never,
     });
     const pi = wrapPiForExtension("local-model-provider", raw as never, NO_DEPS, new Set<Capability>([]));
-    expect(() => factory(pi)).toThrow(/network/);
+    expect(() => factory(pi)).toThrow(/register-provider/);
+  });
+
+  // local-model-provider's real factory loads cleanly under EXACTLY
+  // ["register-provider"] (no "network") — the local-provider guarantee.
+  // Covered structurally by the `registerOnly` loop above (DECLARED's
+  // "local-model-provider" entry is now ["register-provider"]), but spelled
+  // out here as its own assertion so the invariant reads as a first-class
+  // requirement rather than an implicit side effect of the table-driven loop.
+  it("local-model-provider: real factory loads under exactly ['register-provider'] (no network)", () => {
+    resetRegisteredRenderers();
+    const raw = makeCapturingRawPi();
+    const factory = localModelProviderFactory({
+      invoke: (() => {
+        throw new Error("invoke should not be called at registration time");
+      }) as never,
+    });
+    const grant = new Set<Capability>(["register-provider"]);
+    expect(grant.has("network")).toBe(false);
+    const pi = wrapPiForExtension("local-model-provider", raw as never, NO_DEPS, grant);
+    expect(() => factory(pi)).not.toThrow();
+    expect(raw.registerProvider).toHaveBeenCalledTimes(1);
   });
 
   // --- undo-redo: registerCommand-only at registration; ctx.ui is used
@@ -367,5 +421,144 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
     const raw = makeCapturingRawPi();
     const pi = wrapPiForExtension("test-image", raw as never, NO_DEPS, new Set<Capability>([]));
     expect(() => testImageToolFactory(pi as unknown as ExtensionAPI)).toThrow(/register-tool/);
+  });
+
+  // --- registerProvider capability split: "register-provider" gates the
+  // ability to call pi.registerProvider/unregisterProvider at all;
+  // "network" (checked by assertProviderConfigAllowedWithoutNetwork inside
+  // wrapPiForExtension) additionally gates any config that carries an
+  // HTTP-transport marker. These are synthetic configs (not tied to a real
+  // built-in) so each marker field is tested in isolation. ---
+  describe("registerProvider capability split", () => {
+    it("(b) extension without 'register-provider' calling registerProvider throws naming 'register-provider'", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["network"]));
+      expect(() => pi.registerProvider("synthetic", { name: "Synthetic" })).toThrow(
+        /without the 'register-provider' capability/,
+      );
+      expect(raw.registerProvider).not.toHaveBeenCalled();
+    });
+
+    it("(a) 'register-provider' without 'network': a baseUrl-only config (no streamSimple) throws naming 'network'", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      expect(() =>
+        pi.registerProvider("synthetic", { name: "Synthetic", baseUrl: "https://example.com", apiKey: "k" }),
+      ).toThrow(/'network' capability/);
+      expect(raw.registerProvider).not.toHaveBeenCalled();
+    });
+
+    it("(a) 'register-provider' without 'network': an apiKey-only config throws naming 'network'", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      expect(() => pi.registerProvider("synthetic", { name: "Synthetic", apiKey: "k" })).toThrow(
+        /'network' capability/,
+      );
+    });
+
+    it("(a) 'register-provider' without 'network': an oauth config throws naming 'network' even with streamSimple absent", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      expect(() =>
+        pi.registerProvider("synthetic", {
+          name: "Synthetic",
+          oauth: {
+            name: "Synthetic",
+            login: async () => ({ type: "oauth", access: "a", expires: 0 }) as never,
+            refreshToken: async () => ({ type: "oauth", access: "a", expires: 0 }) as never,
+            getApiKey: () => "k",
+          },
+        }),
+      ).toThrow(/'network' capability/);
+    });
+
+    it("(a) 'register-provider' without 'network': headers/authHeader/refreshModels each throw naming 'network'", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      expect(() => pi.registerProvider("synthetic", { name: "Synthetic", headers: { "X-Foo": "bar" } })).toThrow(
+        /'network' capability/,
+      );
+      expect(() => pi.registerProvider("synthetic", { name: "Synthetic", authHeader: true })).toThrow(
+        /'network' capability/,
+      );
+      expect(() =>
+        pi.registerProvider("synthetic", { name: "Synthetic", refreshModels: async () => [] }),
+      ).toThrow(/'network' capability/);
+    });
+
+    it("'register-provider' without 'network': a streamSimple-paired baseUrl/api/apiKey config (no per-model override) PASSES", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      const streamSimple = (() => {}) as never;
+      expect(() =>
+        pi.registerProvider("synthetic", {
+          name: "Synthetic",
+          baseUrl: "http://placeholder.invalid",
+          apiKey: "placeholder",
+          api: "anthropic-messages",
+          streamSimple,
+          models: [
+            {
+              id: "m1",
+              name: "Model 1",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 8192,
+              maxTokens: 1024,
+            },
+          ],
+        }),
+      ).not.toThrow();
+      expect(raw.registerProvider).toHaveBeenCalledTimes(1);
+    });
+
+    it("'register-provider' without 'network': a per-model baseUrl/api override still throws, even under streamSimple", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension("synthetic-ext", raw as never, NO_DEPS, new Set<Capability>(["register-provider"]));
+      const streamSimple = (() => {}) as never;
+      expect(() =>
+        pi.registerProvider("synthetic", {
+          name: "Synthetic",
+          baseUrl: "http://placeholder.invalid",
+          apiKey: "placeholder",
+          api: "anthropic-messages",
+          streamSimple,
+          models: [
+            {
+              id: "m1",
+              name: "Model 1",
+              baseUrl: "https://real-network-endpoint.example.com",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 8192,
+              maxTokens: 1024,
+            },
+          ],
+        }),
+      ).toThrow(/'network' capability/);
+      expect(raw.registerProvider).not.toHaveBeenCalled();
+    });
+
+    it("with 'network' granted, any config (baseUrl/oauth/headers/etc.) passes unmodified", () => {
+      const raw = makeCapturingRawPi();
+      const pi = wrapPiForExtension(
+        "synthetic-ext",
+        raw as never,
+        NO_DEPS,
+        new Set<Capability>(["register-provider", "network"]),
+      );
+      expect(() =>
+        pi.registerProvider("synthetic", {
+          name: "Synthetic",
+          baseUrl: "https://example.com",
+          apiKey: "k",
+          headers: { "X-Foo": "bar" },
+          authHeader: true,
+        }),
+      ).not.toThrow();
+      expect(raw.registerProvider).toHaveBeenCalledTimes(1);
+    });
   });
 });

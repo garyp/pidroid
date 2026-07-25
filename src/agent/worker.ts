@@ -440,6 +440,18 @@ async function init(): Promise<void> {
     // its `sk-ant-oat` Bearer sniff) are inherited via
     // `composeModelProvider`'s `base` — see the doc's "Override Existing
     // Provider" section.
+    //
+    // `capabilities: ["register-provider", "network"]`: `register-provider`
+    // is required for any `pi.registerProvider()` call at all
+    // (`extension-host.ts`'s `METHOD_CAP`); `network` is required IN
+    // ADDITION because this provider's `oauth` config is exactly the
+    // network-transport marker `wrapPiForExtension`'s registration-time
+    // validator (`assertProviderConfigAllowedWithoutNetwork`) rejects for any
+    // extension that lacks `network` — a real OAuth login/refresh round-trip
+    // and Bearer-token Anthropic Messages-API traffic both leave the device.
+    // Dropping `network` here makes registration throw naming "network" (see
+    // `tests/default-extensions-capabilities.test.ts`'s dogfood case for this
+    // extension).
     {
       name: "anthropic-oauth",
       factory: anthropicOAuthProviderFactory({
@@ -447,7 +459,7 @@ async function init(): Promise<void> {
         refresh: refreshAnthropicToken,
         pkce: generatePkcePair,
       }) as never,
-      capabilities: ["network"],
+      capabilities: ["register-provider", "network"],
     },
     // Registers PiDroid's on-device LiteRT-LM models (`pidroid-local`
     // provider) via the same DOCUMENTED `pi.registerProvider()`
@@ -457,25 +469,39 @@ async function init(): Promise<void> {
     // full design writeup (api-string choice, settle-on-reject contract,
     // requestId uniqueness, temperature routing).
     //
-    // `capabilities: ["network"]`: NOT because this extension uses `pi.fetch`
-    // (it never does — its entire transport is Tauri `invoke()` calls,
+    // `capabilities: ["register-provider"]` — NO `network`. `register-provider`
+    // is required for `pi.registerProvider()` to be callable at all
+    // (`extension-host.ts`'s `METHOD_CAP`), but this extension's data never
+    // leaves the device: its entire transport is Tauri `invoke()` calls,
     // `plugin:local-llm|*` / `plugin:file-downloader|*`, through the SAME
     // proxied `@tauri-apps/api/core` `invoke` the worker already imports
-    // above; see the top-of-file comment on `worker-tauri-proxy`). It's
-    // required because `wrapPiForExtension`'s `METHOD_CAP` table
-    // (`extension-host.ts`) gates `pi.registerProvider`/`unregisterProvider`
-    // themselves behind `network`, unconditionally, regardless of whether the
-    // provider's own streamSimple implementation touches the fetch shim —
-    // same reason `anthropic-oauth-provider` below declares it. Omitting this
-    // makes every `pi.registerProvider()` call throw "called registerProvider
-    // without the 'network' capability" at extension-load time in every
-    // environment (production, E2E, unit tests) — this bit 4 Playwright specs
-    // (`extension-loading.spec.ts`, `extension-reload.spec.ts`) that assert on
-    // a clean/reload-clean extension set.
+    // above (see the top-of-file comment on `worker-tauri-proxy`) — never
+    // `pi.fetch`, never pi-ai's own HTTP client. That is now an ENFORCED
+    // guarantee, not a self-declared one: `wrapPiForExtension`'s
+    // registration-time validator
+    // (`assertProviderConfigAllowedWithoutNetwork`) rejects any
+    // `pi.registerProvider()` config carrying an HTTP-transport marker
+    // (`oauth`/`headers`/`authHeader`/`refreshModels` unconditionally,
+    // `baseUrl`/`api`/`apiKey` unless paired with `streamSimple`, and any
+    // `models[]` entry's own `baseUrl`/`api` always) UNLESS the extension
+    // also holds `network`. This extension's config below sets
+    // `baseUrl`/`apiKey`/`api` alongside `streamSimple` purely to satisfy
+    // pi-coding-agent's own `validateExtensionProvider` bookkeeping
+    // requirements (a placeholder `baseUrl` because `models` is defined, and
+    // an `apiKey` to pass its "no authentication method configured" check) —
+    // `composeModelProvider` never routes any of this catalog's models
+    // through pi-ai's built-in HTTP client, only through `streamSimple`, so
+    // the validator exempts them precisely because `streamSimple` is
+    // present and no `models[]` entry overrides its own `baseUrl`/`api`. If
+    // this extension ever starts using `pi.fetch` or a real per-model
+    // `baseUrl`/`api` override, `network` must be added back — the
+    // validator (and `tests/default-extensions-capabilities.test.ts`'s
+    // dogfood suite) will catch the omission loudly at registration time
+    // rather than silently under-granting.
     {
       name: "local-model-provider",
       factory: localModelProviderFactory({ invoke }) as never,
-      capabilities: ["network"],
+      capabilities: ["register-provider"],
     },
     { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
     { name: "sample-progress", factory: sampleProgressFactory as never, capabilities: ["ui", "register-command"] },

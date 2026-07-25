@@ -102,17 +102,38 @@ the request pipeline:
   entry is registered regardless of pinned/downloaded state, so unpinned/undownloaded models are
   visible but fail generation readably rather than being hidden.
 
-### The `network` capability, for a reason that has nothing to do with `fetch`
+### `register-provider`, not `network` — the local-provider guarantee
 
-`local-model-provider` declares `capabilities: ["network"]` in `worker.ts` even though it never
-calls `pi.fetch`. This is **not** `pi-coding-agent`'s own gating — it's PiDroid's own
-extension-capability layer (`extension-host.ts`'s `wrapPiForExtension`/`METHOD_CAP` table, see
-`docs/architecture/security.md`), which gates `pi.registerProvider`/`unregisterProvider`
-**themselves** behind `network`, unconditionally, regardless of what the registered provider's
-`streamSimple` implementation actually touches. Omitting the capability makes every
-`pi.registerProvider()` call throw at extension-load time in every environment (production, E2E,
-unit tests) — this was a real regression caught by `tests/default-extensions-capabilities.test.ts`'s
-dogfood suite and 4 previously-red Playwright specs.
+`local-model-provider` declares `capabilities: ["register-provider"]` in `worker.ts`, deliberately
+**without** `network`. This is PiDroid's own extension-capability layer (`extension-host.ts`'s
+`wrapPiForExtension`/`METHOD_CAP` table, see `docs/architecture/security.md`), not
+`pi-coding-agent`'s own gating: `pi.registerProvider`/`unregisterProvider` are gated by their own
+`register-provider` capability (split out from `network` specifically so a local, on-device
+provider can be declared, and audited, without ever holding network access).
+
+Holding `register-provider` alone is not a rubber stamp, though: `wrapPiForExtension` additionally
+runs a **registration-time validator** (`assertProviderConfigAllowedWithoutNetwork`) on every
+`pi.registerProvider(...)` call from an extension that lacks `network`, and it rejects any config
+carrying an HTTP-transport or credential marker (`oauth`, `headers`, `authHeader`, `refreshModels`
+unconditionally; `baseUrl`/`api`/`apiKey` unless paired with `streamSimple`; any `models[]` entry's
+own `baseUrl`/`api` unconditionally). `local-model-provider`'s real config
+(`src/extensions-default/local-model-provider.ts`) DOES set top-level `baseUrl`/`apiKey`/`api`
+alongside `streamSimple` — those are placeholders required by `pi-coding-agent`'s own
+`validateExtensionProvider` bookkeeping ("`baseUrl` is required when defining custom models", "no
+authentication method configured"), never actually used for a network request:
+`composeModelProvider` only ever invokes this provider's own `streamSimple` (backed by Tauri
+`invoke()` to the on-device LiteRT-LM plugin, never `pi.fetch` or pi-ai's built-in HTTP client), so
+the validator exempts `baseUrl`/`api`/`apiKey` specifically because `streamSimple` is present and no
+`models[]` entry overrides its own `baseUrl`/`api`. This makes "`register-provider` without
+`network`" an **enforced** data-never-leaves-device invariant, not a self-declared one.
+
+Omitting `register-provider` entirely makes every `pi.registerProvider()` call throw at
+extension-load time in every environment (production, E2E, unit tests) — this was a real regression
+caught by `tests/default-extensions-capabilities.test.ts`'s dogfood suite and 4 previously-red
+Playwright specs when the two capabilities were still unified under `network`. `anthropic-oauth`,
+by contrast, declares `["register-provider", "network"]`: its `oauth` config is exactly the marker
+the validator rejects for a `network`-less caller, since a real OAuth login/refresh round-trip and
+Bearer-token Anthropic Messages-API traffic genuinely leave the device.
 
 ---
 

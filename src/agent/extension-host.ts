@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { MessageRendererFactory } from "./widgets/widget";
 import { Text, Row, Column, Button, List, bind, Card, Image, Icon, Divider, ProgressBar, CheckBox, TextField, ChoicePicker, DateTimeInput, Slider, call, formatDate, formatString, formatNumber, formatCurrency, pluralize, openUrl, and, or, not, add, subtract, multiply, divide, equals, notEquals, greaterThan, lessThan, contains, startsWith, endsWith } from "./widgets/tree";
 import { scopeCtx, type Capability, type CapabilityGrant } from "./extension-capabilities";
@@ -24,11 +24,88 @@ const messageRenderers = new Map<string, MessageRendererFactory>();
 const METHOD_CAP: Record<string, Capability> = {
   registerTool: "register-tool",
   registerCommand: "register-command",
-  registerProvider: "network",
-  unregisterProvider: "network",
+  registerProvider: "register-provider",
+  unregisterProvider: "register-provider",
   registerShortcut: "ui",
   registerEntryRenderer: "ui",
 };
+
+// --- registerProvider registration-time validation -------------------------
+//
+// `register-provider` (above) gates the *ability* to call
+// pi.registerProvider/unregisterProvider at all. It does not, on its own,
+// distinguish a LOCAL provider (data never leaves the device — its transport
+// is something other than pi-ai's built-in HTTP client, e.g. a custom
+// `streamSimple` backed by Tauri `invoke()`) from a NETWORK-backed one (pi-ai
+// makes real HTTP requests on the extension's behalf). That distinction is
+// enforced here: an extension holding `register-provider` but NOT `network`
+// may only register configs that carry no HTTP-transport marker.
+//
+// Fields enumerated from `ProviderConfig`/`ProviderModelConfig`
+// (`@earendil-works/pi-coding-agent`'s `dist/core/extensions/types.d.ts`,
+// structurally identical to `dist/core/provider-composer.d.ts`'s internal
+// `ProviderConfigInput`):
+//
+// - `oauth`, `headers`, `authHeader`, `refreshModels` ALWAYS imply pi-ai's
+//   own HTTP transport (an OAuth login/refresh round-trip, custom request
+//   headers, an Authorization-header injection, or a live model-list refetch
+//   respectively) — gated unconditionally, `streamSimple` or not.
+// - `baseUrl`, `api`, `apiKey` (top-level) are HTTP-transport markers ONLY
+//   when `streamSimple` is absent. When `streamSimple` IS present,
+//   `validateExtensionProvider`/`composeModelProvider`
+//   (`provider-composer.js`) require a placeholder `baseUrl` (its "baseUrl
+//   is required when defining custom models" check) and an `apiKey`/`oauth`
+//   (its "no authentication method configured" check) purely to satisfy
+//   library bookkeeping — `composeModelProvider` only ever invokes the
+//   extension's own `streamSimple` for a model whose `api` matches the
+//   provider's `api`, never pi-ai's built-in HTTP client. So a
+//   `streamSimple`-paired `baseUrl`/`api`/`apiKey` never actually causes an
+//   HTTP request; it's exempt from the gate.
+// - A `models[]` entry's own `baseUrl`/`api` is gated UNCONDITIONALLY, even
+//   under `streamSimple`: it diverts exactly that model away from the
+//   provider's `streamSimple` implementation onto pi-ai's built-in HTTP
+//   client (`composeModelProvider` only calls `streamSimple` when
+//   `model.api === extension.api`), so it is a real per-model escape hatch
+//   into network transport that the top-level exemption must not cover.
+//
+// This is a GUARDRAIL against honest-but-buggy config, not a sandbox: an
+// extension's own `streamSimple` body could still call `fetch` directly if
+// it could reach it (it can't, on the worker's shadowed globals) or reach
+// Tauri's network commands directly (Rust's `provider_hosts` allowlist is
+// the actual backstop there — see docs/architecture/security.md).
+const ALWAYS_NETWORK_MARKERS = ["oauth", "headers", "authHeader", "refreshModels"] as const;
+const STREAM_SIMPLE_EXEMPT_MARKERS = ["baseUrl", "api", "apiKey"] as const;
+
+function assertProviderConfigAllowedWithoutNetwork(
+  extensionName: string,
+  providerId: string,
+  config: ProviderConfig,
+): void {
+  const fail = (field: string): never => {
+    throw new Error(
+      `extension '${extensionName}' called registerProvider("${providerId}", ...) with "${field}" set, ` +
+        `which requires the 'network' capability (a local-only provider must rely solely on 'streamSimple' ` +
+        `with no HTTP-transport fields)`,
+    );
+  };
+
+  for (const field of ALWAYS_NETWORK_MARKERS) {
+    if (config[field] !== undefined) fail(field);
+  }
+
+  const hasStreamSimple = typeof config.streamSimple === "function";
+  if (!hasStreamSimple) {
+    for (const field of STREAM_SIMPLE_EXEMPT_MARKERS) {
+      if (config[field] !== undefined) fail(field);
+    }
+  }
+
+  for (const model of config.models ?? []) {
+    const m = model as ProviderModelConfig;
+    if (m.baseUrl !== undefined) fail("models[].baseUrl");
+    if (m.api !== undefined) fail("models[].api");
+  }
+}
 
 export function wrapPiForExtension(
   extensionName: string,
@@ -84,6 +161,20 @@ export function wrapPiForExtension(
           return def.execute(...args.slice(0, -1), scopeCtx(ctx as object, grant));
         },
       });
+  }
+
+  if (granted("register-provider")) {
+    // Registration-time validation: an extension holding `register-provider`
+    // but not `network` may only register configs with no HTTP-transport
+    // marker (see assertProviderConfigAllowedWithoutNetwork's doc comment
+    // above). When `network` IS granted, every config passes unmodified —
+    // the extension is trusted with real HTTP transport already.
+    wrapped["registerProvider"] = (name: string, config: ProviderConfig) => {
+      if (!granted("network")) {
+        assertProviderConfigAllowedWithoutNetwork(extensionName, name, config);
+      }
+      return rawAny["registerProvider"]?.(name, config);
+    };
   }
 
   if (granted("ui")) {

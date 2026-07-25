@@ -4,10 +4,12 @@
 // bundles. GUARDRAIL, not a sandbox (spec §7.2, §10.1): honest-but-buggy code
 // fails loudly; the real boundary is Rust (fs sandbox + egress) and hash-pin.
 export type Capability =
-  | "events:current-session" | "sessions:all" | "network" | "ui" | "register-tool" | "register-command";
+  | "events:current-session" | "sessions:all" | "network" | "ui" | "register-tool" | "register-command"
+  | "register-provider";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "events:current-session", "sessions:all", "network", "ui", "register-tool", "register-command",
+  "register-provider",
 ];
 export const DEFAULT_CAPABILITIES: readonly Capability[] = ["events:current-session"];
 
