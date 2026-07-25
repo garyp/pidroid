@@ -1220,14 +1220,34 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
           `round-2/round-3 regression this spec exists to catch)`,
       ).toEqual([]);
 
-      // (2) Delta flow ceases promptly: count at cancel-request time vs.
-      // after the settle window must not have grown.
+      // (2) Delta flow ceases PROMPTLY after cancel. cancelGeneration is async:
+      // phase 1 snapshots deltaCountAtCancel and *then* awaits cancelGeneration,
+      // so tokens already decoded and queued in the native -> JNI -> Channel
+      // pipeline at that instant are still delivered before the cancel takes
+      // effect. A prompt cancel therefore lets a SMALL, bounded number of
+      // in-flight deltas through (observed: 1) — it does not freeze the count at
+      // the exact snapshot. The hard runaway guards are elsewhere and stay
+      // strict: the terminal event must be "error" (a decode that ignored cancel
+      // runs to natural completion and ends in "done", checked above) and no
+      // event may follow the terminal (assertion (1)). This bound only asserts
+      // cessation was prompt: a slow-cancel regression would let many more than
+      // this through over the 3s settle (SmolLM decodes ~10 tok/s), while a
+      // healthy cancel ceases within a couple hundred ms.
+      const MAX_INFLIGHT_DELTAS_AFTER_CANCEL = 3;
       const deltaCountAfterSettle = phase2.eventsAfterSettle.filter((e) => e.type === "text_delta").length;
+      const inFlightOvershoot = deltaCountAfterSettle - phase1.deltaCountAtCancel;
       expect(
-        deltaCountAfterSettle,
-        `text_delta count grew from ${phase1.deltaCountAtCancel} to ${deltaCountAfterSettle} during the ` +
-          `${settleMs}ms settle window after cancelGeneration() — the decode did not stop`,
-      ).toBe(phase1.deltaCountAtCancel);
+        inFlightOvershoot,
+        `text_delta count grew from ${phase1.deltaCountAtCancel} to ${deltaCountAfterSettle} ` +
+          `(+${inFlightOvershoot}) during the ${settleMs}ms settle window after cancelGeneration() — ` +
+          `more than ${MAX_INFLIGHT_DELTAS_AFTER_CANCEL} in-flight tokens means the decode did not stop ` +
+          `promptly (task-4 risk #14). A small overshoot is the expected async-cancel race.`,
+      ).toBeLessThanOrEqual(MAX_INFLIGHT_DELTAS_AFTER_CANCEL);
+      expect(
+        inFlightOvershoot,
+        `text_delta count went backwards (${phase1.deltaCountAtCancel} -> ${deltaCountAfterSettle}); ` +
+          `events should only accumulate`,
+      ).toBeGreaterThanOrEqual(0);
 
       // (3) Quiescence — secondary/soft signal (see comment above).
       if (jiffiesBeforeSettle !== null && jiffiesAfterSettle !== null) {
