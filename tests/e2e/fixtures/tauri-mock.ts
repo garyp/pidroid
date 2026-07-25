@@ -169,14 +169,20 @@ export const tauriMockInitScript = `
   // local-model-provider.ts — so this stays simple and unconditional).
   //
   // generate() is scripted like startDownload/watchDownload above: the real
-  // Channel instance arrives as args.onEvent, and the invoke() promise is
-  // deliberately left PENDING (not resolved synchronously) until the test
-  // calls emitGenerateEvent() with a terminal "done"/"error" event — this
-  // mirrors the real Kotlin host, whose generate() invoke only resolves once
-  // the native stream is exhausted, and lets a test drive each LlmEvent one
-  // at a time (so intermediate DOM state — a partial streamed message — is
-  // deterministically observable between calls, not a race against a
-  // synchronous burst of events). mockGenerateCalls records each call's
+  // Channel instance arrives as args.onEvent, and the invoke() promise
+  // resolves IMMEDIATELY — matching the real Kotlin host, whose generate
+  // command calls invoke.resolve() as soon as the decode coroutine has been
+  // *launched* ("Resolves immediately: generate's result is the event
+  // stream, not a return value" — LocalLlmPlugin.kt's KDoc). An earlier
+  // version of this mock left the promise PENDING until a terminal
+  // done/error event arrived, with a comment claiming that mirrored the
+  // Kotlin host; that was factually wrong and it encoded an inverted
+  // contract that hid the C1 mid-decode-abort bug (see the whole-branch
+  // review and tests/local-model-provider.test.ts's mid-decode-abort tests).
+  // Resolving immediately costs the specs nothing: each LlmEvent is still
+  // driven one at a time by emitGenerateEvent(), so intermediate DOM state
+  // (a partial streamed message) stays deterministically observable between
+  // calls rather than racing a synchronous burst. mockGenerateCalls records each call's
   // request payload (onEvent stripped, since a Channel instance isn't
   // structured-clone/JSON-safe across page.evaluate) in invocation order, so
   // a test can assert the SECOND generate() call's messages include the
@@ -184,7 +190,6 @@ export const tauriMockInitScript = `
   let nextGenerateCallIndex = 0;
   const mockGenerateCalls = []; // recorded { requestId, messages, systemPrompt?, tools?, ... } — no onEvent
   const mockGenerateChannels = new Map(); // callIndex -> Channel (has .onmessage) OR "__CHANNEL__:<id>" string marker
-  const mockGenerateResolvers = new Map(); // callIndex -> resolve() for that call's invoke() promise
   const mockGenerateChannelNextIndex = new Map(); // callIndex -> next Channel message ordering index (string-marker path only)
   let mockLoadModelResult = { activeBackend: "gpu", supportsSpeculativeDecoding: false };
 
@@ -287,9 +292,9 @@ export const tauriMockInitScript = `
         channel.onmessage(event);
       }
       if (event.type === "done" || event.type === "error") {
-        const resolve = mockGenerateResolvers.get(callIndex);
-        resolve?.();
-        mockGenerateResolvers.delete(callIndex);
+        // The invoke() promise for this call resolved long ago (immediately,
+        // like the Kotlin host); the terminal event only ends the STREAM, so
+        // all there is to do here is drop the channel registration.
         mockGenerateChannels.delete(callIndex);
       }
     },
@@ -786,6 +791,22 @@ export const tauriMockInitScript = `
         return null;
       }
       case "plugin:file-downloader|sha256": {
+        // Mirrors the Rust command's downloads-root containment check
+        // (ensure_within_root in tauri-plugin-file-downloader/src/paths.rs):
+        // sha256 is for verifying downloaded artifacts, not a general
+        // content-hash oracle. Kept faithful here on purpose — a mock more
+        // permissive than production is how a caller composing an
+        // out-of-root path would pass E2E and fail on device.
+        const p = String(args.absolutePath);
+        // No regex: this code lives inside the OUTER template literal, whose
+        // escape processing would eat a backslash before the regex is ever
+        // parsed as JS (the same trap the [0-9]-not-backslash-d comment in
+        // emitGenerateEvent above documents).
+        let rootPrefix = mockDownloadsRoot;
+        while (rootPrefix.endsWith("/")) rootPrefix = rootPrefix.slice(0, -1);
+        if (p !== rootPrefix && !p.startsWith(rootPrefix + "/")) {
+          throw new Error("path " + p + " is outside the downloads root " + rootPrefix);
+        }
         const hex = mockSha256ByPath.get(args.absolutePath);
         // No registered value: fall back to a hash that can never match a
         // real catalog sha256 — see setSha256's doc comment above.
@@ -805,12 +826,12 @@ export const tauriMockInitScript = `
         const callIndex = nextGenerateCallIndex++;
         mockGenerateCalls.push(request);
         mockGenerateChannels.set(callIndex, onEvent);
-        // Deliberately never resolves here — see the scripting doc comment
-        // above window.__pidroidLocalModelMock's declaration. The test
-        // resolves it by calling emitGenerateEvent(callIndex, {type:"done"|"error", ...}).
-        return new Promise((resolve) => {
-          mockGenerateResolvers.set(callIndex, resolve);
-        });
+        // Resolves IMMEDIATELY, exactly like the Kotlin host — see the
+        // scripting doc comment above window.__pidroidLocalModelMock's
+        // declaration. The decode is now "running"; the test drives its
+        // events (and terminates the stream) via
+        // emitGenerateEvent(callIndex, ...).
+        return null;
       }
       case "plugin:local-llm|cancel_generation":
       case "plugin:local-llm|unload_model":

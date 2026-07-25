@@ -84,6 +84,18 @@
  * B. Hand-rolled `invoke()` calls, not the guest-js exports: see the doc
  *    comment directly above `ensureModelLoaded`/the `generate` call site.
  * ---------------------------------------------------------------------------
+ * FIX ROUND 2 (whole-branch review, finding C1):
+ *
+ * C. The abort listener's lifetime is bounded by the STREAM, not by the
+ *    `generate` invoke. `LocalLlmPlugin.kt`'s `generate` resolves its
+ *    `Invoke` as soon as the decode coroutine is *launched*, so detaching
+ *    the listener in a `finally` around `await invoke(...)` (as the original
+ *    implementation did) left the listener attached for roughly one IPC
+ *    round-trip — never for the multi-second decode a user actually presses
+ *    Stop during. `onWireEvent` now detaches on the terminal `done`/`error`
+ *    wire event instead; the invoke's rejection path detaches through that
+ *    same funnel. See `onWireEvent`'s own doc comment at the call site.
+ * ---------------------------------------------------------------------------
  */
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { Channel } from "@tauri-apps/api/core";
@@ -254,6 +266,52 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
         });
 
         let cancelOnAbort: (() => void) | undefined;
+
+        /** Idempotent detach of `cancelOnAbort`. Safe to call when the
+         * listener was never attached (pre-`generate` short-circuits) and
+         * safe to call twice (the listener itself is `{ once: true }`). */
+        const detachAbortListener = (): void => {
+          if (!cancelOnAbort) return;
+          options?.signal?.removeEventListener("abort", cancelOnAbort);
+          cancelOnAbort = undefined;
+        };
+
+        /**
+         * Fix round 2 (C1): the SINGLE funnel every wire event passes
+         * through, and the only place the abort listener is detached on the
+         * success path.
+         *
+         * The listener must stay attached until the STREAM settles, not
+         * until the `generate` invoke resolves. `LocalLlmPlugin.kt`'s
+         * `generate` command resolves its `Invoke` IMMEDIATELY (`invoke
+         * .resolve()` at the very end of the command body, after merely
+         * *launching* the decode coroutine — its own KDoc says so: "Resolves
+         * immediately: `generate`'s result is the event stream, not a return
+         * value"). So `await deps.invoke(...)` below settles after roughly
+         * one IPC round-trip, while the real multi-second decode has barely
+         * begun. Detaching there — as this code originally did, in a
+         * `finally` — meant a user pressing Stop mid-decode fired an `abort`
+         * event with no listener attached, so `cancel_generation` (whose
+         * only production caller is that listener) was never invoked: the
+         * native decode ran to completion and the next message queued behind
+         * it on the host's engine mutex.
+         *
+         * Terminal `done`/`error` wire events are the real end of the
+         * stream (see `event-adapter.ts`'s `settled` flag and
+         * `LocalLlmPlugin.kt`'s guarantee that every launched generation
+         * emits exactly one of them — including its `CancellationException`
+         * arm and the `invokeOnCompletion` "plugin has been destroyed"
+         * fallback), so detaching on them keeps the listener alive for
+         * exactly the window in which `cancel_generation` can do something,
+         * and no longer.
+         */
+        const onWireEvent = (event: LlmEvent): void => {
+          if (event.type === "done" || event.type === "error") {
+            detachAbortListener();
+          }
+          handleEvent(event);
+        };
+
         try {
           // Fix round 1 (A): if the caller already aborted before we even
           // started, don't touch invoke() at all — skip the (potentially
@@ -262,7 +320,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
           // `pumpEventsToStream` was constructed above), so it correctly
           // labels this "aborted" rather than "error".
           if (options?.signal?.aborted) {
-            handleEvent({ type: "error", message: ABORTED_MESSAGE });
+            onWireEvent({ type: "error", message: ABORTED_MESSAGE });
             return;
           }
 
@@ -276,7 +334,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
           // settle-on-reject path instead of firing a cancel for a
           // generation that never started.
           if (options?.signal?.aborted) {
-            handleEvent({ type: "error", message: ABORTED_MESSAGE });
+            onWireEvent({ type: "error", message: ABORTED_MESSAGE });
             return;
           }
 
@@ -293,19 +351,22 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
           // `"plugin:local-llm|generate"`'s command name/argument shape
           // from `@pidroid/plugin-local-llm`'s guest-js.
           const channel = new Channel<LlmEvent>();
-          channel.onmessage = handleEvent;
+          channel.onmessage = onWireEvent;
           await deps.invoke("plugin:local-llm|generate", { ...request, onEvent: channel });
+          // Deliberately NOTHING here: this invoke resolving means the
+          // decode has been *launched*, not finished (see `onWireEvent`'s
+          // doc comment). The abort listener stays attached; the terminal
+          // wire event detaches it.
         } catch (err) {
           // Settle-on-reject (design decision 2): nothing else will ever
-          // resolve `stream` if we don't call handleEvent here — the
+          // resolve `stream` if we don't call the handler here — the
           // `settled` guard in pumpEventsToStream makes this safe to call
           // even if a wire "error"/"done" event already settled the stream
-          // moments before the invoke() promise itself rejected.
-          handleEvent({ type: "error", message: toReadableStreamError(err) });
-        } finally {
-          if (options?.signal && cancelOnAbort) {
-            options.signal.removeEventListener("abort", cancelOnAbort);
-          }
+          // moments before the invoke() promise itself rejected. Routing it
+          // through `onWireEvent` also detaches the abort listener: a
+          // genuine invoke REJECTION is the one case where the invoke
+          // settling really does mean no stream is coming.
+          onWireEvent({ type: "error", message: toReadableStreamError(err) });
         }
       })();
 

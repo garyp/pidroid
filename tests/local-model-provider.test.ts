@@ -406,32 +406,78 @@ describe("localModelProviderFactory", () => {
     expect(errorEvent!.error.errorMessage).toBe(DOWNLOAD_FIRST_MESSAGE);
   });
 
-  it("abort: signal firing mid-generate invokes cancel_generation with the SAME requestId minted for generate", async () => {
-    const invoke = vi.fn();
+  // -----------------------------------------------------------------------
+  // Mid-decode abort, under PRODUCTION timing (fix round 2, finding C1).
+  //
+  // `LocalLlmPlugin.kt`'s `generate` command calls `invoke.resolve()` right
+  // after *launching* the decode coroutine — its KDoc: "Resolves immediately:
+  // `generate`'s result is the event stream, not a return value". So the
+  // mocks below must resolve the generate invoke IMMEDIATELY and drive the
+  // wire events through the captured Channel afterwards. The previous
+  // version of these tests had the mock `await` a test-controlled promise
+  // before returning, which made the invoke promise stand in for the whole
+  // decode and therefore validated an INVERTED contract: it passed with the
+  // abort listener detached in a `finally` around the invoke — exactly the
+  // bug it was supposed to catch.
+  // -----------------------------------------------------------------------
+
+  /** Drains the ENTIRE microtask queue by yielding to a macrotask.
+   *
+   * Deliberately not `await Promise.resolve()` a couple of times: these tests
+   * must prove the abort listener survives the point at which the async IIFE
+   * in `streamSimple` has *resumed past* `await deps.invoke(generate)`. How
+   * many microtask turns that takes is an implementation detail of the
+   * awaited mock chain, and guessing too few turns silently makes the test
+   * vacuous — a mutation that re-introduces the C1 detach-after-invoke bug
+   * still passes, because the abort then races ahead of the detach. A
+   * `setTimeout` yield gives a hard guarantee instead of a guess. */
+  const flushMicrotasks = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  /** Shared scaffolding for the two mid-decode-abort tests: a mock whose
+   * `generate` resolves immediately (production timing) while exposing the
+   * Channel so the test can drive wire events on its own schedule. */
+  function makeImmediateGenerateInvoke() {
+    const cancelCalls: string[] = [];
     let capturedRequestId: string | undefined;
-    let capturedCancelRequestId: string | undefined;
-    let resolveGenerate!: () => void;
-    const generateSettled = new Promise<void>((resolve) => {
-      resolveGenerate = resolve;
+    let channel: Channel<LlmEvent> | undefined;
+    let markGenerateInvoked!: () => void;
+    const generateInvoked = new Promise<void>((resolve) => {
+      markGenerateInvoked = resolve;
     });
 
+    const invoke = vi.fn();
     invoke.mockImplementation(async (cmd: string, args: any) => {
       if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
       if (cmd === "plugin:local-llm|load_model") return { activeBackend: "cpu" };
       if (cmd === "plugin:local-llm|cancel_generation") {
-        capturedCancelRequestId = args.requestId;
+        cancelCalls.push(args.requestId);
         return undefined;
       }
       if (cmd === "plugin:local-llm|generate") {
         capturedRequestId = args.requestId;
-        // Hangs until the test resolves it (simulating an in-flight generation).
-        await generateSettled;
-        const channel = args.onEvent as Channel<LlmEvent>;
-        channel.onmessage!({ type: "error", message: "aborted by caller" });
+        channel = args.onEvent as Channel<LlmEvent>;
+        markGenerateInvoked();
+        // Immediately, like the Kotlin host: the decode is now RUNNING and
+        // its events will arrive on `channel` later.
         return undefined;
       }
       throw new Error(`unexpected invoke: ${cmd}`);
     });
+
+    return {
+      invoke,
+      cancelCalls,
+      generateInvoked,
+      getRequestId: () => capturedRequestId,
+      emit: (event: LlmEvent) => {
+        if (!channel?.onmessage) throw new Error("generate channel not captured yet");
+        channel.onmessage(event);
+      },
+    };
+  }
+
+  it("abort AFTER generate's invoke resolved but BEFORE any terminal event invokes cancel_generation with the SAME requestId (fix round 2, C1)", async () => {
+    const { invoke, cancelCalls, generateInvoked, getRequestId, emit } = makeImmediateGenerateInvoke();
 
     const pi = makeFakePi();
     localModelProviderFactory({ invoke })(pi as any);
@@ -440,16 +486,26 @@ describe("localModelProviderFactory", () => {
     const controller = new AbortController();
     const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal });
 
-    // Let the async IIFE reach the generate() invoke call before aborting.
-    await Promise.resolve();
-    await Promise.resolve();
+    await generateInvoked;
+    // Let the IIFE resume past `await deps.invoke(generate)` — the exact
+    // point the old `finally` detached the listener at.
+    await flushMicrotasks();
+
+    // The native decode is mid-flight: a partial token has already streamed.
+    emit({ type: "text_delta", text: "par" });
+
+    // User presses Stop. This is the real-world moment the listener MUST
+    // still be attached for.
     controller.abort();
     // Let the abort listener's invoke() microtask run.
     await Promise.resolve();
 
-    expect(capturedCancelRequestId).toBe(capturedRequestId);
+    expect(cancelCalls).toEqual([getRequestId()]);
 
-    resolveGenerate();
+    // The Kotlin host's cancellation path terminates the stream with an
+    // error event (LocalLlmPlugin.kt's CancellationException arm).
+    emit({ type: "error", message: "cancelled" });
+
     const events = await collectEvents(stream as any);
     const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
       | { type: "error"; reason: string }
@@ -457,5 +513,32 @@ describe("localModelProviderFactory", () => {
     // signal.aborted was true by the time the wire "error" event arrived, so
     // event-adapter.ts labels it "aborted" rather than "error".
     expect(errorEvent?.reason).toBe("aborted");
+  });
+
+  it("abort AFTER the stream already settled does NOT invoke cancel_generation (listener detaches on the terminal event)", async () => {
+    const { invoke, cancelCalls, generateInvoked, emit } = makeImmediateGenerateInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const controller = new AbortController();
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal });
+
+    await generateInvoked;
+    await flushMicrotasks();
+
+    emit({ type: "text_delta", text: "done thinking" });
+    emit({ type: "done" });
+
+    const events = await collectEvents(stream as any);
+    expect((events[events.length - 1] as { type: string }).type).toBe("done");
+
+    // A late abort (e.g. the agent loop tearing down its controller after the
+    // turn completed) must not fire a cancel for a generation that already
+    // finished — the terminal event detached the listener.
+    controller.abort();
+    await Promise.resolve();
+    expect(cancelCalls).toEqual([]);
   });
 });

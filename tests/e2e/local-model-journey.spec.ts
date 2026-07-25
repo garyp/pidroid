@@ -26,9 +26,10 @@
  *   plugin:local-llm|load_model  — always succeeds with a canned backend.
  *   plugin:local-llm|generate    — scriptable per-call via
  *     window.__pidroidLocalModelMock.emitGenerateEvent(callIndex, event); the
- *     invoke() promise is left pending until a "done"/"error" event is
- *     emitted for that call (mirrors the real Kotlin host settling generate()
- *     only once the native stream is exhausted), and each call's request
+ *     invoke() promise resolves immediately (mirroring the real Kotlin host,
+ *     which resolves as soon as the decode coroutine is LAUNCHED — see
+ *     LocalLlmPlugin.kt's `generate` KDoc), and the stream is terminated by
+ *     emitting a "done"/"error" event for that call. Each call's request
  *     payload is recorded (getGenerateCalls()) so the tool round-trip step
  *     can assert the SECOND call's messages carry the toolResult produced by
  *     the FIRST call's tool_call.
