@@ -15,15 +15,21 @@
 // `node:fs`, `node:path`, `node:url`). Idempotent: re-running against
 // unchanged upstream repos produces byte-identical output.
 //
-// Selection rule (documented per Task 6 brief step 2): for each repo, list
-// files via the HF "tree" API (which — unlike the plain model-info API —
-// includes file size and, for Git-LFS-tracked files, the LFS blob's sha256
-// under `lfs.oid`) and pick the LARGEST `.litertlm` file. Rationale: these
-// repos publish multiple quantization/precision variants of the same model;
-// the largest is the highest-fidelity/least-quantized `.litertlm` build,
-// which is the one PiDroid wants to offer by default. If a repo ever needs a
-// different variant, override by editing CATALOG_REPOS or re-running with a
-// narrower selection rule — this is intentionally simple, not clever.
+// Selection rule: for each repo, list files via the HF "tree" API (which —
+// unlike the plain model-info API — includes file size and, for Git-LFS-tracked
+// files, the LFS blob's sha256 under `lfs.oid`), DISCARD hardware/target-
+// specific builds, then pick the LARGEST of the remaining PORTABLE `.litertlm`
+// files. Rationale: these repos publish both a portable build and several
+// SoC/NPU/GPU-tuned or web/wasm variants (`*.mediatek.*`, `*_qualcomm_*`,
+// `*_intel_*`, `*_Google_Tensor_*`, `*-web`, ...). A hardware-specific build
+// only loads on its target — e.g. a MediaTek build won't run on a Pixel's
+// Tensor TPU or the CPU emulator — so it is NOT a safe single default; picking
+// the plain "largest overall" (the original rule) pinned exactly those wrong
+// artifacts. Among the portable builds, the largest is still the highest-
+// fidelity/least-quantized one, which is what PiDroid offers by default.
+// Per-device variant selection, if ever wanted, belongs in a separate layer,
+// not this single pinned default. Override by editing CATALOG_REPOS if a repo
+// needs a specific variant.
 //
 // sha256 caveat: HF's LFS metadata's `oid` IS the sha256 of the file for the
 // default (sha256-keyed) LFS backend, which is what huggingface.co uses —
@@ -52,10 +58,30 @@ export const CATALOG_REPOS = [
   { id: "gemma-4-e2b-it", hfRepo: "litert-community/gemma-4-E2B-it-litert-lm", requiresHfToken: false },
 ];
 
+// A `.litertlm` filename token (split on `.` `_` `-`) that marks the build as
+// tuned for a specific SoC/NPU/GPU or the web/wasm runtime rather than being a
+// portable default. Matched whole-token + case-insensitively so it never trips
+// on a substring inside a legitimate model name (e.g. it must NOT match "e2b",
+// "8b", "int8"). SoC codes are matched by shape (mt6993, qcs8275, sm8750).
+const HARDWARE_TARGET_TOKEN =
+  /^(?:mediatek|mt\d{3,}|qualcomm|snapdragon|qcs\d+|sm\d{4,}|intel|ptl|lnl|tensor|exynos|samsung|apple|coreml|ane|hexagon|adreno|mali|npu|dsp|tpu|web)$/i;
+
+/**
+ * True if `fileName` looks like a hardware/target-specific `.litertlm` build
+ * (MediaTek/Qualcomm/Intel/Google-Tensor/web/...), i.e. NOT a portable default.
+ */
+export function isHardwareSpecific(fileName) {
+  const base = fileName.replace(/\.litertlm$/i, "");
+  return base.split(/[._-]/).some((token) => HARDWARE_TARGET_TOKEN.test(token));
+}
+
 /**
  * Pure selection rule: given a Hugging Face "tree" API response body (array
- * of `{type, path, size, lfs?}` entries), return the largest `.litertlm`
- * file entry. Throws if none is found.
+ * of `{type, path, size, lfs?}` entries), return the largest PORTABLE
+ * `.litertlm` file entry (hardware/target-specific builds excluded — see
+ * `isHardwareSpecific` and the module header). Falls back to the largest
+ * overall (with a warning) only if every candidate looks hardware-specific.
+ * Throws if there is no `.litertlm` file at all.
  */
 export function selectModelFile(treeEntries) {
   const candidates = treeEntries.filter(
@@ -64,7 +90,15 @@ export function selectModelFile(treeEntries) {
   if (candidates.length === 0) {
     throw new Error("selectModelFile: no .litertlm file found in tree listing");
   }
-  return candidates.reduce((largest, entry) => ((entry.size ?? 0) > (largest.size ?? 0) ? entry : largest));
+  const portable = candidates.filter((entry) => !isHardwareSpecific(path.basename(entry.path)));
+  if (portable.length === 0) {
+    console.warn(
+      `selectModelFile: all ${candidates.length} .litertlm candidates look hardware/target-specific; ` +
+        `falling back to the largest overall — review the repo's file list and the HARDWARE_TARGET_TOKEN set.`,
+    );
+  }
+  const pool = portable.length > 0 ? portable : candidates;
+  return pool.reduce((largest, entry) => ((entry.size ?? 0) > (largest.size ?? 0) ? entry : largest));
 }
 
 /**

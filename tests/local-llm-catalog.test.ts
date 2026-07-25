@@ -6,7 +6,7 @@ import {
   modelRelativePath,
   type LocalModelEntry,
 } from "../src/local-llm/catalog";
-import { CATALOG_REPOS, selectModelFile, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
+import { CATALOG_REPOS, selectModelFile, isHardwareSpecific, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
 
 // A well-formed repo id look like "owner/name" — non-empty segments, no
 // leading/trailing/internal extra slashes.
@@ -228,6 +228,44 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
 
   it("selectModelFile throws when no .litertlm file is present", () => {
     expect(() => selectModelFile([{ type: "file", path: "README.md", size: 512 }])).toThrow();
+  });
+
+  it("selectModelFile skips hardware/target-specific builds and picks the largest PORTABLE one", () => {
+    // Mirrors litert-community/Qwen3-0.6B & gemma-4-E2B-it: a portable default
+    // plus larger SoC/NPU/web variants. The portable build must win even though
+    // it is NOT the largest overall (regression guard for the old "largest
+    // overall" rule that pinned a MediaTek/Qualcomm artifact).
+    const tree = [
+      { type: "file", path: "Model.litertlm", size: 600_000_000, lfs: { oid: "a".repeat(64), size: 600_000_000 } },
+      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 1_200_000_000, lfs: { oid: "d".repeat(64), size: 1_200_000_000 } },
+      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 1_100_000_000, lfs: { oid: "e".repeat(64), size: 1_100_000_000 } },
+      { type: "file", path: "Model_Google_Tensor_G5.litertlm", size: 1_050_000_000, lfs: { oid: "f".repeat(64), size: 1_050_000_000 } },
+      { type: "file", path: "Model-web.litertlm", size: 500_000_000, lfs: { oid: "0".repeat(64), size: 500_000_000 } },
+    ];
+    expect(selectModelFile(tree).path).toBe("Model.litertlm");
+  });
+
+  it("selectModelFile falls back to the largest overall when every candidate is hardware-specific", () => {
+    const tree = [
+      { type: "file", path: "Model_qualcomm_qcs8275.litertlm", size: 800_000_000, lfs: { oid: "e".repeat(64), size: 800_000_000 } },
+      { type: "file", path: "Model.mediatek.mt6993.litertlm", size: 900_000_000, lfs: { oid: "d".repeat(64), size: 900_000_000 } },
+    ];
+    expect(selectModelFile(tree).path).toBe("Model.mediatek.mt6993.litertlm");
+  });
+
+  it("isHardwareSpecific flags SoC/NPU/web builds but not portable or quantized ones", () => {
+    // Portable / quantization-only names (must NOT be flagged):
+    expect(isHardwareSpecific("Qwen3-0.6B.litertlm")).toBe(false);
+    expect(isHardwareSpecific("qwen3_0_6b_mixed_int4.litertlm")).toBe(false);
+    expect(isHardwareSpecific("qwen3_8b_channelwise_int8_float32kv.litertlm")).toBe(false);
+    expect(isHardwareSpecific("gemma-4-E2B-it.litertlm")).toBe(false);
+    // Hardware/target-specific (must be flagged):
+    expect(isHardwareSpecific("Qwen3-0.6B.mediatek.mt6993.litertlm")).toBe(true);
+    expect(isHardwareSpecific("gemma-4-E2B-it_qualcomm_qcs8275.litertlm")).toBe(true);
+    expect(isHardwareSpecific("gemma-4-E2B-it_qualcomm_sm8750.litertlm")).toBe(true);
+    expect(isHardwareSpecific("gemma-4-E2B-it_intel_PTL.litertlm")).toBe(true);
+    expect(isHardwareSpecific("gemma-4-E2B-it_Google_Tensor_G5.litertlm")).toBe(true);
+    expect(isHardwareSpecific("gemma-4-E2B-it-web.litertlm")).toBe(true);
   });
 
   it("buildPinnedRecord builds the expected catalog-data.json record shape", () => {
