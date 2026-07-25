@@ -718,4 +718,44 @@ describe("pi-rpc-server (session lifecycle)", () => {
     });
   });
 
+  // ── preferHardwareAcceleratedModels (global app preference) ────────────────
+  // Unlike autoRetry/autoCompaction (AgentSession-scoped, read off
+  // currentSession.settingsManager), this setting is persisted via the RPC
+  // server's `settingsStorage` option directly — it must round-trip with no
+  // dependency on the session's settingsManager at all.
+
+  function makeFakeSettingsStorage() {
+    let value = false;
+    return {
+      getPreferHardwareModels: vi.fn(() => value),
+      setPreferHardwareModels: vi.fn((enabled: boolean) => {
+        value = enabled;
+      }),
+    };
+  }
+
+  it("persists preferHardwareAcceleratedModels and defaults to false", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage });
+    const client = new PiRpcClient(port1 as any);
+
+    expect((await client.getCurrentSettings()).preferHardwareAcceleratedModels ?? false).toBe(false);
+
+    await client.setPreferHardwareAcceleratedModels(true);
+
+    expect(settingsStorage.setPreferHardwareModels).toHaveBeenCalledWith(true);
+    expect((await client.getCurrentSettings()).preferHardwareAcceleratedModels).toBe(true);
+  });
+
+  it("set_prefer_hardware_accelerated_models throws when settingsStorage is not configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await expect(client.setPreferHardwareAcceleratedModels(true)).rejects.toThrow(
+      /settingsStorage not configured/,
+    );
+  });
+
 });

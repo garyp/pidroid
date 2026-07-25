@@ -705,6 +705,7 @@ async function init(): Promise<void> {
     modelRuntime,
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
+    settingsStorage,
   });
   const rpcServerMs = t() - t0RpcServer;
 

@@ -176,6 +176,7 @@ function makeFakeRuntime(session: ReturnType<typeof makeFakeSession>) {
 function setupServerClient(session: ReturnType<typeof makeFakeSession>, opts?: {
   authStorage?: unknown;
   modelRegistry?: unknown;
+  settingsStorage?: unknown;
 }) {
   const { port1, port2 } = createInMemoryChannel();
   const runtime = makeFakeRuntime(session);
@@ -194,6 +195,7 @@ function setupServerClient(session: ReturnType<typeof makeFakeSession>, opts?: {
     runtime,
     ...(opts?.authStorage ? { authStorage: opts.authStorage as any } : {}),
     ...(opts?.modelRegistry ? { modelRegistry: opts.modelRegistry as any } : {}),
+    ...(opts?.settingsStorage ? { settingsStorage: opts.settingsStorage as any } : {}),
   });
   const client = new PiRpcClient(port1 as any);
 
@@ -210,18 +212,36 @@ function setupServerClient(session: ReturnType<typeof makeFakeSession>, opts?: {
 describe("get_current_settings — CurrentSettingsResult wire shape", () => {
   beforeEach(() => { entryIdCounter = 0; });
 
-  it("returns all five declared fields from SettingsManager getters", async () => {
+  it("returns all six declared fields from SettingsManager getters + settingsStorage", async () => {
     const session = makeFakeSession();
-    const { client } = setupServerClient(session);
+    const settingsStorage = {
+      getPreferHardwareModels: vi.fn().mockReturnValue(false),
+      setPreferHardwareModels: vi.fn(),
+    };
+    const { client } = setupServerClient(session, { settingsStorage });
 
     const result = await client.getCurrentSettings();
 
-    // All five CurrentSettingsResult fields must be present and correctly typed.
+    // All six CurrentSettingsResult fields must be present and correctly typed.
     expect(typeof result.defaultModel).toBe("string");
     expect(typeof result.defaultProvider).toBe("string");
     expect(typeof result.defaultThinkingLevel).toBe("string");
     expect(typeof result.autoCompaction).toBe("boolean");
     expect(typeof result.autoRetry).toBe("boolean");
+    expect(typeof result.preferHardwareAcceleratedModels).toBe("boolean");
+  });
+
+  it("maps getPreferHardwareModels() to preferHardwareAcceleratedModels field", async () => {
+    const session = makeFakeSession();
+    const settingsStorage = {
+      getPreferHardwareModels: vi.fn().mockReturnValue(true),
+      setPreferHardwareModels: vi.fn(),
+    };
+    const { client } = setupServerClient(session, { settingsStorage });
+
+    const result = await client.getCurrentSettings();
+    expect(settingsStorage.getPreferHardwareModels).toHaveBeenCalled();
+    expect(result.preferHardwareAcceleratedModels).toBe(true);
   });
 
   it("maps getDefaultModel() to defaultModel field (not raw id)", async () => {
@@ -282,7 +302,14 @@ describe("get_current_settings — CurrentSettingsResult wire shape", () => {
 
     // The handler must not pass through any other SettingsManager properties.
     const allowedKeys = new Set<string>(
-      ["defaultModel", "defaultProvider", "defaultThinkingLevel", "autoCompaction", "autoRetry"],
+      [
+        "defaultModel",
+        "defaultProvider",
+        "defaultThinkingLevel",
+        "autoCompaction",
+        "autoRetry",
+        "preferHardwareAcceleratedModels",
+      ],
     );
     for (const key of Object.keys(result)) {
       expect(allowedKeys.has(key), `unexpected field on wire: ${key}`).toBe(true);

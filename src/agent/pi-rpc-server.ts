@@ -140,6 +140,19 @@ export interface RpcPort {
   onmessage: ((event: { data: unknown }) => void) | null;
 }
 
+/**
+ * Minimal surface needed to read/write the global (NOT AgentSession-scoped)
+ * `preferHardwareAcceleratedModels` app preference. Satisfied by
+ * OPFSSettingsStorage (src/agent/opfs-settings-storage.ts); declared as a
+ * narrow structural interface here — rather than importing the concrete
+ * class — so unit tests can supply a plain stateful fake without
+ * implementing OPFSSettingsStorage's unrelated `withLock` surface.
+ */
+export interface AppSettingsStorage {
+  getPreferHardwareModels(): boolean;
+  setPreferHardwareModels(enabled: boolean): void;
+}
+
 export interface PiRpcServerOptions {
   port: RpcPort;
   runtime: AgentSessionRuntime;
@@ -176,6 +189,15 @@ export interface PiRpcServerOptions {
    * boot-time compaction can remove superseded display:false snapshots.
    */
   compactionRegistrations?: CompactionRegistration[];
+  /**
+   * App-level settings storage for global (NOT AgentSession-scoped)
+   * preferences. Required for: set_prefer_hardware_accelerated_models
+   * (throws if missing). get_current_settings degrades gracefully — its
+   * preferHardwareAcceleratedModels field is simply absent when this is
+   * not configured, matching CurrentSettingsResult's "absent means not
+   * persisted" contract for every other optional field.
+   */
+  settingsStorage?: AppSettingsStorage;
 }
 
 let nextMessageId = 1;
@@ -1200,6 +1222,17 @@ export function createPiRpcServer(
         currentSession.abortRetry();
         return ack();
 
+      // Global app preference (NOT AgentSession-scoped) — persisted via
+      // settingsStorage directly, independent of currentSession's lifecycle.
+      case "set_prefer_hardware_accelerated_models":
+        if (!options.settingsStorage) {
+          throw new Error(
+            "set_prefer_hardware_accelerated_models: settingsStorage not configured on RPC server",
+          );
+        }
+        options.settingsStorage.setPreferHardwareModels(command.enabled);
+        return ack();
+
       // ── Phase 4a: Model ────────────────────────────────────────────────────
       case "cycle_model":
         await currentSession.cycleModel(command.direction);
@@ -1234,6 +1267,7 @@ export function createPiRpcServer(
           defaultThinkingLevel: sm.getDefaultThinkingLevel(),
           autoCompaction: sm.getCompactionEnabled(),
           autoRetry: sm.getRetryEnabled(),
+          preferHardwareAcceleratedModels: options.settingsStorage?.getPreferHardwareModels(),
         };
         return ackResult(result);
       }

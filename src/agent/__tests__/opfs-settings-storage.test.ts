@@ -111,6 +111,33 @@ describe("OPFSSettingsStorage", () => {
     expect(read).toBe("first");
   });
 
+  // ── preferHardwareAcceleratedModels (global app preference) ───────────────
+
+  it("getPreferHardwareModels defaults to false when unset", () => {
+    const storage = new OPFSSettingsStorage();
+    expect(storage.getPreferHardwareModels()).toBe(false);
+  });
+
+  it("setPreferHardwareModels persists and getPreferHardwareModels reflects it", () => {
+    const storage = new OPFSSettingsStorage();
+    storage.setPreferHardwareModels(true);
+    expect(storage.getPreferHardwareModels()).toBe(true);
+    storage.setPreferHardwareModels(false);
+    expect(storage.getPreferHardwareModels()).toBe(false);
+  });
+
+  it("setPreferHardwareModels does not clobber other keys already in the global blob", () => {
+    const storage = new OPFSSettingsStorage();
+    storage.withLock("global", () => JSON.stringify({ defaultModel: "claude" }));
+    storage.setPreferHardwareModels(true);
+    let read: string | undefined;
+    storage.withLock("global", (c) => {
+      read = c;
+      return undefined;
+    });
+    expect(JSON.parse(read!)).toEqual({ defaultModel: "claude", preferHardwareAcceleratedModels: true });
+  });
+
   it("throws if the sync handle was not primed", async () => {
     // Swap the mock to return undefined for global scope
     const { getCachedSyncHandle } = vi.mocked(
