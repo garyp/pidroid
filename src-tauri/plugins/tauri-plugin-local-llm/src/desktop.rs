@@ -47,6 +47,7 @@ impl<R: Runtime> LocalLlm<R> {
             loaded: false,
             model_path: None,
             active_backend: None,
+            supports_speculative_decoding: None,
         })
     }
 }

@@ -59,8 +59,9 @@ async fn load_model<R: Runtime>(
     model_path: String,
     backend: String,
     cache_dir: Option<String>,
+    speculative_decoding: Option<String>,
 ) -> std::result::Result<LoadModelResponse, String> {
-    let payload = LoadModelRequest { model_path, backend, cache_dir };
+    let payload = LoadModelRequest { model_path, backend, cache_dir, speculative_decoding };
     app.local_llm().load_model(payload).map_err(Into::into)
 }
 

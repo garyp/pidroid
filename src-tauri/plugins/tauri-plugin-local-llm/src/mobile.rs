@@ -31,6 +31,7 @@ struct LoadModelArgs {
     model_path: String,
     backend: String,
     cache_dir: Option<String>,
+    speculative_decoding: Option<String>,
 }
 
 // A locally-Serialize'd mirror of `LocalLlmRequest` (which is Deserialize-only
@@ -57,9 +58,12 @@ struct CancelGenerationArgs {
 
 impl<R: Runtime> LocalLlm<R> {
     pub fn load_model(&self, payload: LoadModelRequest) -> Result<LoadModelResponse> {
-        let LoadModelRequest { model_path, backend, cache_dir } = payload;
+        let LoadModelRequest { model_path, backend, cache_dir, speculative_decoding } = payload;
         self.0
-            .run_mobile_plugin("loadModel", LoadModelArgs { model_path, backend, cache_dir })
+            .run_mobile_plugin(
+                "loadModel",
+                LoadModelArgs { model_path, backend, cache_dir, speculative_decoding },
+            )
             .map_err(Into::into)
     }
 

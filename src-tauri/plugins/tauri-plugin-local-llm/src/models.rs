@@ -6,12 +6,25 @@ pub struct LoadModelRequest {
     pub model_path: String,
     pub backend: String, // "auto" | "npu" | "gpu" | "cpu"
     pub cache_dir: Option<String>,
+    /// "auto" | "on" | "off". Missing means "auto" (model default — the
+    /// `ExperimentalFlags.enableSpeculativeDecoding` flag stays null, which is
+    /// unchanged behaviour from before this field existed). "on" sets the
+    /// flag true, which upstream can throw on at `Engine.initialize()` if the
+    /// model file lacks an MTP head — that surfaces as a normal `loadModel`
+    /// rejection. "off" sets it false. See `LlmEngineHost.load`'s KDoc.
+    pub speculative_decoding: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadModelResponse {
     pub active_backend: String, // "npu" | "gpu" | "cpu"
+    /// Whether the loaded model file carries an MTP (multi-token prediction)
+    /// head, per LiteRT-LM's `Capabilities.hasSpeculativeDecodingSupport()`.
+    /// Absent (never a bare `null`) when the introspection itself failed —
+    /// purely informational, never gates `loadModel` succeeding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_speculative_decoding: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -90,4 +103,8 @@ pub struct StatusResponse {
     pub model_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_backend: Option<String>,
+    /// See `LoadModelResponse::supports_speculative_decoding`. Absent when no
+    /// model is loaded, or when the introspection failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_speculative_decoding: Option<bool>,
 }

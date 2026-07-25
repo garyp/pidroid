@@ -9,11 +9,24 @@
 // v0.14.0 (kotlin/java/com/google/ai/edge/litertlm/{Engine,Config,Conversation,
 // Message,Tool,JsonConverters,LiteRtLmJniException}.kt) and cross-checked
 // against the published litertlm-android:0.14.0 AAR's classes.jar with `javap`.
+//
+// [Capabilities] (Task 4b) was read the same way but from a decompiled
+// classes.jar only (`javap -v -p com/google/ai/edge/litertlm/Capabilities.class`
+// against the 0.14.0 AAR) — its .kt source was not available in this task's
+// sandbox. `javap` confirms it is the PUBLIC wrapper around
+// `LiteRtLmJni.nativeCreateCapabilities`/`nativeHasSpeculativeDecodingSupport`/
+// `nativeDeleteCapabilities` (all `internal` on `LiteRtLmJni`, not directly
+// callable from here): `public final class Capabilities implements
+// AutoCloseable` with `public Capabilities(String modelPath)`, `public final
+// boolean hasSpeculativeDecodingSupport()` and `public void close()`. It
+// carries no `@ExperimentalApi` annotation (unlike [ExperimentalFlags]), so no
+// `@OptIn` is needed to use it.
 package app.pidroid.plugins.localllm
 
 import android.content.Context
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Capabilities
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -96,6 +109,19 @@ data class HostStatus(
     val loaded: Boolean,
     val modelPath: String?,
     val activeBackend: String?,
+    /**
+     * Whether the currently-loaded model file carries an MTP (multi-token
+     * prediction) head, per [Capabilities.hasSpeculativeDecodingSupport].
+     * Null when no model is loaded, or when the introspection itself failed
+     * (best-effort — see [LlmEngineHost.probeSpeculativeDecodingSupport]).
+     */
+    val supportsSpeculativeDecoding: Boolean? = null,
+)
+
+/** Result of [LlmEngineHost.load]. */
+data class LoadResult(
+    val activeBackend: String,
+    val supportsSpeculativeDecoding: Boolean?,
 )
 
 /**
@@ -147,6 +173,7 @@ class LlmEngineHost(private val appContext: Context) {
     @Volatile private var conversation: Conversation? = null
     @Volatile private var modelPathValue: String? = null
     @Volatile private var activeBackendValue: String? = null
+    @Volatile private var supportsSpeculativeDecodingValue: Boolean? = null
 
     /**
      * The request currently being generated, or null. Read without [lock] by
@@ -199,8 +226,31 @@ class LlmEngineHost(private val appContext: Context) {
      *
      * Blocking and slow (upstream documents up to ~10 s); callers must not run
      * it on the main thread.
+     *
+     * @param speculativeDecoding `"auto"` (default, when null) leaves
+     *   [ExperimentalFlags.enableSpeculativeDecoding] at its null "model
+     *   default" — unchanged behaviour from before this parameter existed.
+     *   `"on"` sets it `true`: upstream throws at `Engine.initialize()` if the
+     *   model file lacks an MTP head, which surfaces here as this backend
+     *   attempt's `lastError` — an informative early failure, not swallowed.
+     *   `"off"` sets it `false`. The flag is process-global on the
+     *   [ExperimentalFlags] singleton and read only when a new [Engine] is
+     *   created (ExperimentalFlags.kt), exactly like
+     *   [ExperimentalFlags.enableConversationConstrainedDecoding] in
+     *   [conversationConfig] — so it is set immediately before *every*
+     *   `candidate.initialize()` call in the backend-fallback loop below,
+     *   deterministically per attempt, rather than once before the loop:
+     *   nothing else in this class touches this particular flag, but setting
+     *   it fresh per attempt (rather than trusting a value set once earlier)
+     *   is the same discipline and costs nothing.
      */
-    suspend fun load(modelPath: String, backend: String, cacheDir: String?): String = lock.withLock {
+    @OptIn(ExperimentalApi::class)
+    suspend fun load(
+        modelPath: String,
+        backend: String,
+        cacheDir: String?,
+        speculativeDecoding: String? = null,
+    ): LoadResult = lock.withLock {
         unloadLocked()
 
         val requested = backend.lowercase()
@@ -212,9 +262,21 @@ class LlmEngineHost(private val appContext: Context) {
             )
         }
 
+        val specMode = (speculativeDecoding ?: SPEC_DECODING_AUTO).lowercase()
+        val specFlag: Boolean? = when (specMode) {
+            SPEC_DECODING_AUTO -> null
+            SPEC_DECODING_ON -> true
+            SPEC_DECODING_OFF -> false
+            else -> throw IllegalArgumentException(
+                "unknown speculativeDecoding \"$speculativeDecoding\" (expected auto|on|off)"
+            )
+        }
+
         var lastError: Throwable? = null
         for (candidateBackend in order) {
             val candidate = Engine(engineConfig(modelPath, candidateBackend, cacheDir))
+            // Set-before-create, per attempt — see this function's KDoc.
+            ExperimentalFlags.enableSpeculativeDecoding = specFlag
             try {
                 candidate.initialize()
             } catch (t: Throwable) {
@@ -236,11 +298,36 @@ class LlmEngineHost(private val appContext: Context) {
             engine = candidate
             activeBackendValue = candidateBackend
             modelPathValue = modelPath
-            return@withLock candidateBackend
+            supportsSpeculativeDecodingValue = probeSpeculativeDecodingSupport(modelPath)
+            return@withLock LoadResult(candidateBackend, supportsSpeculativeDecodingValue)
         }
 
         throw lastError ?: IllegalStateException("no LiteRT-LM backend could be initialized")
     }
+
+    /**
+     * Best-effort MTP/speculative-decoding capability introspection for
+     * [modelPath], via the public [Capabilities] wrapper (see this file's
+     * header comment for the `javap` citation).
+     *
+     * [Capabilities] opens its own native handle on the model file
+     * independent of any [Engine]/backend, so this can run once per
+     * successful [load] regardless of which backend attempt it took. Kotlin's
+     * `use {}` guarantees `close()` runs on every path — including if
+     * `hasSpeculativeDecodingSupport()` itself throws — which is the same
+     * pointer-lifecycle guarantee upstream's own `Engine`/`Conversation`
+     * `AutoCloseable`s rely on.
+     *
+     * Purely informational: it never gates `load()` succeeding or failing —
+     * that is `"on"`'s job via [ExperimentalFlags.enableSpeculativeDecoding].
+     * Returns null (logged, never thrown) if the probe itself fails, so a
+     * broken introspection cannot turn a successful model load into a
+     * failure.
+     */
+    private fun probeSpeculativeDecodingSupport(modelPath: String): Boolean? =
+        runCatching { Capabilities(modelPath).use { it.hasSpeculativeDecodingSupport() } }
+            .onFailure { Log.w(TAG, "Capabilities probe failed for \"$modelPath\"", it) }
+            .getOrNull()
 
     suspend fun unload() = lock.withLock { unloadLocked() }
 
@@ -249,6 +336,7 @@ class LlmEngineHost(private val appContext: Context) {
         loaded = engine != null,
         modelPath = modelPathValue,
         activeBackend = activeBackendValue,
+        supportsSpeculativeDecoding = supportsSpeculativeDecodingValue,
     )
 
     /**
@@ -370,6 +458,7 @@ class LlmEngineHost(private val appContext: Context) {
         }
         activeBackendValue = null
         modelPathValue = null
+        supportsSpeculativeDecodingValue = null
     }
 
     private fun discardConversationLocked() {
@@ -927,6 +1016,10 @@ class LlmEngineHost(private val appContext: Context) {
         private const val BACKEND_NPU = "npu"
         private const val BACKEND_GPU = "gpu"
         private const val BACKEND_CPU = "cpu"
+
+        private const val SPEC_DECODING_AUTO = "auto"
+        private const val SPEC_DECODING_ON = "on"
+        private const val SPEC_DECODING_OFF = "off"
 
         /**
          * Field separator for [messageKey]. U+0001 cannot appear in JSON string

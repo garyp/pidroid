@@ -53,6 +53,9 @@ class LoadModelArgs {
     lateinit var modelPath: String
     lateinit var backend: String
     var cacheDir: String? = null
+
+    /** "auto" | "on" | "off". Missing/null means "auto" — see LlmEngineHost.load's KDoc. */
+    var speculativeDecoding: String? = null
 }
 
 @InvokeArg
@@ -172,8 +175,12 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         stopAllGenerations()
         launchSettling(invoke) {
             try {
-                val activeBackend = host.load(args.modelPath, args.backend, args.cacheDir)
-                invoke.resolve(JSObject().put("activeBackend", activeBackend))
+                val result = host.load(args.modelPath, args.backend, args.cacheDir, args.speculativeDecoding)
+                val response = JSObject().put("activeBackend", result.activeBackend)
+                // Omitted rather than null when absent, matching LoadModelResponse's
+                // `skip_serializing_if = "Option::is_none"` on the Rust side.
+                result.supportsSpeculativeDecoding?.let { response.put("supportsSpeculativeDecoding", it) }
+                invoke.resolve(response)
             } catch (cancelled: CancellationException) {
                 invoke.reject("loadModel cancelled")
                 throw cancelled
@@ -319,6 +326,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // `skip_serializing_if = "Option::is_none"` on the Rust side.
         snapshot.modelPath?.let { result.put("modelPath", it) }
         snapshot.activeBackend?.let { result.put("activeBackend", it) }
+        snapshot.supportsSpeculativeDecoding?.let { result.put("supportsSpeculativeDecoding", it) }
         invoke.resolve(result)
     }
 

@@ -39,7 +39,7 @@ Standard Tauri v2 plugin layout:
 |---|---|
 | Maven artifact | `com.google.ai.edge.litertlm:litertlm-android:0.14.0` (pinned, not `latest.release`) |
 | Version chosen | latest on Google Maven as of 2026-07-24 |
-| API read from | `google-ai-edge/LiteRT-LM` tag **`v0.14.0`**, `kotlin/java/com/google/ai/edge/litertlm/*.kt`, cross-checked against the published AAR's `classes.jar` with `javap` |
+| API read from | `google-ai-edge/LiteRT-LM` tag **`v0.14.0`**, `kotlin/java/com/google/ai/edge/litertlm/*.kt`, cross-checked against the published AAR's `classes.jar` with `javap`. Exception: `Capabilities` (Task 4b, speculative-decoding introspection) — its `.kt` source was unavailable in that task's sandbox, so it was read **only** from `javap -v -p` on the decompiled `classes.jar` (`com/google/ai/edge/litertlm/Capabilities.class`), confirming the public surface `Capabilities(modelPath: String)` / `hasSpeculativeDecodingSupport(): Boolean` / `close()` and that it carries no `@ExperimentalApi` annotation. |
 | Native ABIs shipped | `arm64-v8a`, `x86_64` (no `armeabi-v7a` — 32-bit ARM devices are unsupported; the x86_64 emulator is supported) |
 
 **Toolchain: `-Xskip-metadata-version-check` is required, and it is sufficient.
@@ -116,11 +116,45 @@ AppCompatActivity`. Same as the vendored sibling plugins (deep-link 2.4.9).
 
 | Command | Description |
 |---|---|
-| `loadModel(opts)` | Loads a model file into the engine on the requested backend (`auto`/`npu`/`gpu`/`cpu`), returning the backend actually selected. |
+| `loadModel(opts)` | Loads a model file into the engine on the requested backend (`auto`/`npu`/`gpu`/`cpu`), returning the backend actually selected (and, best-effort, whether the model supports speculative decoding — see below). |
 | `generate(request, onEvent)` | Runs one generation request, streaming `LlmEvent`s (`text_delta`, `tool_call`, `usage`, `done`, `error`). |
 | `cancelGeneration(requestId)` | Cancels an in-progress generation by request id. |
 | `unloadModel()` | Unloads the currently loaded model, freeing engine resources. |
-| `status()` | Reports whether a model is loaded, its path, and the active backend. |
+| `status()` | Reports whether a model is loaded, its path, the active backend, and (best-effort) speculative-decoding support. |
+
+### Speculative decoding (MTP)
+
+`loadModel(opts)` accepts an optional `speculativeDecoding?: "auto" | "on" | "off"`
+(default `"auto"`), which maps directly onto LiteRT-LM's
+`ExperimentalFlags.enableSpeculativeDecoding: Boolean?` — a **process-global**
+flag read only at `Engine` creation (never at `Conversation` creation), so it
+is (re-)set immediately before every backend-fallback attempt's
+`Engine.initialize()` call, the same set-before-create discipline the host
+already used for `enableConversationConstrainedDecoding`.
+
+- **`"auto"`** (default): leaves the flag at `null` — "use the model's
+  default." Unchanged behaviour from before this option existed.
+- **`"on"`**: force-enables it (`true`). If the loaded model file has no MTP
+  (multi-token prediction) head, upstream throws inside `Engine.initialize()`
+  — this surfaces as a normal `loadModel` rejection (the informative early
+  failure), not a silent no-op.
+- **`"off"`**: force-disables it (`false`).
+
+Both `loadModel`'s response and `status()` additionally report
+`supportsSpeculativeDecoding?: boolean`, introspected from the model *file*
+itself (independent of engine/backend) via LiteRT-LM's public `Capabilities`
+wrapper (`Capabilities(modelPath).use { it.hasSpeculativeDecodingSupport() }`).
+This is purely informational best-effort telemetry — it never gates
+`loadModel` succeeding, and is simply omitted from the response if the probe
+itself fails.
+
+**Model support is the exception, not the rule.** Most on-device conversions
+in the community (e.g. typical `litert-community/*` repacks) do not carry an
+MTP head and will report `supportsSpeculativeDecoding: false` — passing
+`"on"` for one of these will fail `loadModel`. Official Google-published Gemma
+LiteRT-LM builds are the ones more likely to include an MTP head; check
+`supportsSpeculativeDecoding` (or just try `"auto"`, which never fails on
+this account) before assuming `"on"` will work for a given model file.
 
 ## Conversation-state mapping
 
