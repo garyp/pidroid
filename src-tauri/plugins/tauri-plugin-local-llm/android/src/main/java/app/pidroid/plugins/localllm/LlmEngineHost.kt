@@ -231,9 +231,9 @@ class LlmEngineHost(private val appContext: Context) {
      *   [ExperimentalFlags.enableSpeculativeDecoding] at its null "model
      *   default" — unchanged behaviour from before this parameter existed.
      *   `"on"` sets it `true`: upstream throws at `Engine.initialize()` if the
-     *   model file lacks an MTP head, which surfaces here as this backend
-     *   attempt's `lastError` — an informative early failure, not swallowed.
-     *   `"off"` sets it `false`. The flag is process-global on the
+     *   model file lacks an MTP head, which would otherwise surface as this
+     *   backend attempt's `lastError` — an informative early failure, not
+     *   swallowed. `"off"` sets it `false`. The flag is process-global on the
      *   [ExperimentalFlags] singleton and read only when a new [Engine] is
      *   created (ExperimentalFlags.kt), exactly like
      *   [ExperimentalFlags.enableConversationConstrainedDecoding] in
@@ -243,6 +243,51 @@ class LlmEngineHost(private val appContext: Context) {
      *   nothing else in this class touches this particular flag, but setting
      *   it fresh per attempt (rather than trusting a value set once earlier)
      *   is the same discipline and costs nothing.
+     *
+     * **`"on"` fail-fast (fix round 1).** Whether a model file carries an MTP
+     * head does not vary by backend, so with `backend = "auto"` an
+     * unsupported model would otherwise make *every* candidate in
+     * `npu → gpu → cpu` fail `Engine.initialize()` for the identical
+     * model-dependent reason — up to 3 × the documented ~10 s init cost to
+     * reach an outcome already determined before the first attempt. When
+     * `speculativeDecoding == "on"`, [probeSpeculativeDecodingSupport] is
+     * therefore run once *before* the backend loop; a definite `false`
+     * throws immediately, before any `Engine.initialize()` call. A probe
+     * failure (`null` — introspection itself broke) does **not** fail fast:
+     * it falls through to the loop and lets `Engine.initialize()` remain the
+     * authoritative check, so a broken `Capabilities` probe can never turn an
+     * otherwise-working "on" load into a rejection.
+     *
+     * This still costs one *extra* `Capabilities` probe in the "on" case
+     * (previously the probe only ran once, after a successful load, purely
+     * for the response's `supportsSpeculativeDecoding` field) — but
+     * `nativeCreateCapabilities` is documented as loading the model file
+     * "for capability queries" only (`LiteRtLmJni.kt`), with no backend
+     * selection, thread-pool setup or KV-cache allocation, unlike
+     * `Engine.initialize()`. That doc comment is the basis for calling it
+     * "plausibly cheap" relative to a doomed `Engine.initialize()`; this was
+     * not independently measured on a device in this task's sandbox.
+     *
+     * **Assumption, stated explicitly:** the fail-fast reasoning above rests
+     * on MTP support being a trait of the *model file*, independent of which
+     * backend runs it — inferred because both [Capabilities] and
+     * `ExperimentalFlags.enableSpeculativeDecoding` are keyed on `modelPath`,
+     * never on a backend, in every vendored/decompiled signature read for
+     * this plugin. The native C++ implementation itself was not inspectable
+     * from this sandbox, so this is an inference from the Kotlin/JNI surface,
+     * not a verified fact about the native code.
+     *
+     * **Why not classify the `Engine.initialize()` exception instead** (and
+     * skip the rest of the backend loop on an MTP-specific failure, without
+     * a separate up-front probe): `LiteRtLmJniException` (its only documented
+     * throw type from the JNI layer, per `LiteRtLmJniException.kt`) is a
+     * single generic `RuntimeException` carrying just a `message: String`,
+     * and `ExperimentalFlags.kt`'s doc for `enableSpeculativeDecoding` says
+     * only "an error will be thrown" — no distinct exception subclass, error
+     * code, or documented message pattern to distinguish "model lacks MTP"
+     * from any other init failure (corrupt file, OOM, unsupported backend,
+     * ...). Classifying on an undocumented message substring would be a
+     * guess, not a citation, so this plugin does not attempt it.
      */
     @OptIn(ExperimentalApi::class)
     suspend fun load(
@@ -272,6 +317,32 @@ class LlmEngineHost(private val appContext: Context) {
             )
         }
 
+        // Memoized so the (potentially pre-loop, "on"-mode) fail-fast probe
+        // and the post-success reporting probe never run Capabilities twice
+        // for the same load() call — see this function's KDoc for why the
+        // probe is cheap but still not free. `probed` distinguishes
+        // "not yet run" from "ran and returned null" (Boolean? can't).
+        var probed = false
+        var probeResult: Boolean? = null
+        fun probedSpeculativeDecodingSupport(): Boolean? {
+            if (!probed) {
+                probeResult = probeSpeculativeDecodingSupport(modelPath)
+                probed = true
+            }
+            return probeResult
+        }
+
+        if (specFlag == true && probedSpeculativeDecodingSupport() == false) {
+            // Fail fast, before any Engine.initialize() attempt — see this
+            // function's KDoc, "'on' fail-fast (fix round 1)". A probe
+            // failure (null) intentionally does NOT land here; see below.
+            throw IllegalStateException(
+                "model does not support speculative decoding (MTP): \"$modelPath\" " +
+                    "(speculativeDecoding was \"on\" — see the plugin README's " +
+                    "\"Speculative decoding (MTP)\" section)"
+            )
+        }
+
         var lastError: Throwable? = null
         for (candidateBackend in order) {
             val candidate = Engine(engineConfig(modelPath, candidateBackend, cacheDir))
@@ -298,7 +369,7 @@ class LlmEngineHost(private val appContext: Context) {
             engine = candidate
             activeBackendValue = candidateBackend
             modelPathValue = modelPath
-            supportsSpeculativeDecodingValue = probeSpeculativeDecodingSupport(modelPath)
+            supportsSpeculativeDecodingValue = probedSpeculativeDecodingSupport()
             return@withLock LoadResult(candidateBackend, supportsSpeculativeDecodingValue)
         }
 
@@ -318,11 +389,15 @@ class LlmEngineHost(private val appContext: Context) {
      * pointer-lifecycle guarantee upstream's own `Engine`/`Conversation`
      * `AutoCloseable`s rely on.
      *
-     * Purely informational: it never gates `load()` succeeding or failing —
-     * that is `"on"`'s job via [ExperimentalFlags.enableSpeculativeDecoding].
-     * Returns null (logged, never thrown) if the probe itself fails, so a
-     * broken introspection cannot turn a successful model load into a
-     * failure.
+     * On its own this function never gates anything — it only returns an
+     * observation. [load] chooses to *use* a definite `false` result to fail
+     * fast when `speculativeDecoding == "on"` (fix round 1; see [load]'s
+     * KDoc), but the actual pass/fail authority for `"on"` remains
+     * `Engine.initialize()` via [ExperimentalFlags.enableSpeculativeDecoding]
+     * — a probe failure here (this function returning null) never blocks a
+     * load, it just falls through to that authoritative check. Returns null
+     * (logged, never thrown) if the probe itself fails, so a broken
+     * introspection can never turn a successful model load into a failure.
      */
     private fun probeSpeculativeDecodingSupport(modelPath: String): Boolean? =
         runCatching { Capabilities(modelPath).use { it.hasSpeculativeDecodingSupport() } }

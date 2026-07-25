@@ -148,6 +148,26 @@ This is purely informational best-effort telemetry — it never gates
 `loadModel` succeeding, and is simply omitted from the response if the probe
 itself fails.
 
+**`"on"` + `backend: "auto"` interaction (fix round 1).** Whether a model
+carries an MTP head is a property of the model *file*, not of which backend
+executes it, so with `backend: "auto"` (`npu → gpu → cpu`) an unsupported
+model would otherwise fail `Engine.initialize()` identically on all three
+attempts — burning up to 3× the documented ~10s init cost before surfacing an
+outcome that was already determined before the first attempt. To avoid that,
+`speculativeDecoding: "on"` runs the `Capabilities` probe once *before* the
+backend loop and fails fast (before any `Engine.initialize()` call) on a
+definite "unsupported." A probe *failure* (introspection itself broke, not
+"unsupported") does not fail fast — it falls through and lets
+`Engine.initialize()` remain the authoritative check, so a broken probe can
+never block an otherwise-working `"on"` load. See `LlmEngineHost.load`'s
+KDoc for the full reasoning, including the explicit assumption that
+MTP support is backend-independent (inferred from the Kotlin/JNI surface;
+the native implementation was not inspectable) and why the alternative —
+classifying `Engine.initialize()`'s thrown exception instead of a separate
+probe — was rejected as unreliable (LiteRT-LM's JNI layer throws one generic
+`LiteRtLmJniException` with no distinguishable subclass/code/message pattern
+for "unsupported" vs. any other init failure).
+
 **Model support is the exception, not the rule.** Most on-device conversions
 in the community (e.g. typical `litert-community/*` repacks) do not carry an
 MTP head and will report `supportsSpeculativeDecoding: false` — passing
