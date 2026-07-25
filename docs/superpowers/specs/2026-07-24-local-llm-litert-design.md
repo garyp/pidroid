@@ -210,3 +210,31 @@ Per the three-layer policy (+ journey layer):
   snapshots across app restarts via `cacheDir`).
 - Publishing the plugins as standalone crates.
 - Multimodal input (LiteRT-LM supports it; PiDroid UI doesn't send images yet).
+
+## Validation results (2026-07-25)
+
+Resolution of the four items above, as of Task 12 (docs + full verification).
+Items 2 and 4 need the Pixel 10 Pro device session and are recorded as
+pending, not resolved here.
+
+1. **Plugin Gradle wiring survives `android:init` + shadow-dir sync — RESOLVED, empirically, in the implementation sandbox.** A real `tauri android init` + `sync-android-sources.sh` run showed both plugin projects picked up in the generated `tauri.settings.gradle` (`include ':tauri-plugin-file-downloader'` / `include ':tauri-plugin-local-llm'` with `projectDir` pointing at each plugin's `android/`), and the sync script never collides with that: it is a bare `rsync -av src-tauri/android/ src-tauri/gen/android/` whose source tree contains no root Gradle files at all (its K2-toolchain patching, added later, edits the generated root `build.gradle.kts`/`settings.gradle` directly — a separate, additive mechanism, not a conflict with plugin wiring). Confirmed again by the Task 12 full-verification Android build (see below): both plugin modules compile and dex cleanly alongside the generated + shadow-dir sources.
+
+2. **Mobile-plugin command dispatch with the Activity destroyed — PENDING the user's device session.** Not runnable from this sandbox (no emulator constructs a real Activity-destruction scenario meaningfully, and the underlying mechanism — `applicationContext`-only Kotlin, direct-Rust-dispatch IPC bridge — is the same one `docs/architecture/foreground-service.md` already documents and tests for the existing service). Scenario to run: start the foreground service, `adb shell am kill` the main Activity, confirm `plugin:local-llm|*` / `plugin:file-downloader|*` commands still dispatch from the service WebView.
+
+3. **TPU-optimized Gemma 4 (Pixel 10) artifact — location unconfirmable from this sandbox; catalog ships without it, per the spec's own fallback.** `huggingface.co` was proxy-blocked in every implementation-sandbox session that touched this (Task 4, Task 5, Task 6), so the exact HF repo id/gating state for the flagship TPU-optimized build could not be verified, and per this section's own item-3 language ("if its location can't be confirmed, ship without it") Task 6's catalog (`src/local-llm/catalog.ts` / `AUTHORED_MODELS`) omits it. A test (`CATALOG_REPOS stays in sync with the app catalog`) already asserts `scripts/pin-local-models.mjs`'s `CATALOG_REPOS` and the app catalog stay 1:1, so adding this entry to one without the other fails loudly — revisit both together at pin time, once the artifact's real repo id is known.
+
+4. **Prefill/decode throughput per backend on the Pixel 10 Pro — PENDING the user's device session.** No representative-agentic-prompt timing exists yet (long system prompt + tools, per backend). Record NPU/GPU/CPU numbers there to set the default model recommendation.
+
+**Additional device-session findings, evidenced by pushed commits** (not run by this
+implementation sandbox, but confirmed from the commits the user's device/emulator
+session pushed onto this branch):
+
+- **`6cda9cf`** (`build(android): move to K2 (KGP 2.4.10) so litert-lm generate() works on-device`) — the on-device run reached a real `generate()` call and hit exactly the runtime metadata-skew failure Task 4's report predicted as an escape hatch (`NoSuchMethodError: SendChannel.close$default`, thrown from `Conversation$JniMessageCallbackImpl.onDone`): Kotlin 1.9 + `-Xskip-metadata-version-check` compiles litert-lm 0.14.0 cleanly but cannot supply the coroutines-1.11.0 runtime ABI it calls into at completion time. **The escape hatch was taken, not merely documented**: `scripts/sync-android-sources.sh` now bumps the generated root `build.gradle.kts` to `kotlin-gradle-plugin:2.4.10` and K2-patches the three third-party Gradle modules (`:tauri-android`, `tauri-plugin-deep-link`, `tauri-plugin-opener`) that don't yet build under K2 upstream. This **supersedes** the original "compile-time compatibility settled in-sandbox via `-Xskip-metadata-version-check`, KGP bump is a documented-but-unneeded escape hatch" framing recorded during implementation — the hatch is now the shipped mechanism, and the runsheet/plugin README wording has been updated to match (see `docs/architecture/local-llm.md` and `src-tauri/plugins/tauri-plugin-local-llm/README.md`'s "Toolchain" sections).
+- **`280a5f2`** and **`3b5807a`** — device-run-informed test fixes: driving plugin guest-js via an injected esbuild bundle instead of a cross-origin `import()` (Android WebView rejects the latter), and tolerating in-flight pipeline tokens in the `cancelGeneration` assertion (observed real streaming behaviour the original heuristic didn't account for). Both are evidence the device/emulator session actually exercised `tests/android/local-llm.spec.ts` and `tests/android/file-downloader.spec.ts`, not just compiled them.
+
+**Emulator spec status:** both device-dependent specs (`file-downloader.spec.ts`,
+`local-llm.spec.ts`) have been exercised in the user's device session, evidenced by
+the fix commits above; a formal, full-suite-green confirmation of both specs still
+awaits that session's own report. **Catalog pin run** (`npm run pin-local-models`)
+is still PENDING a network-capable session (this sandbox's `huggingface.co` block
+never lifted across any implementation task).
