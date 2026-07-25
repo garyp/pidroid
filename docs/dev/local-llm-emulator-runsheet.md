@@ -99,3 +99,11 @@ a regression.
 - A regression to a slow `cancelGeneration`/`unloadModel` resolve, or an actual ANR, points
   straight at the executor-hop cancel work (`nativeCancelExecutor`, `captureNativeCancel` in
   `LlmEngineHost.kt`) being bypassed somewhere.
+
+## Additions from the final review fix wave (2026-07-25)
+
+Three more items for the device-capable session, from the post-review security/cancellation fixes:
+
+1. **Re-measure cancel latency on-device.** The one prior observation (commit `3b5807a`) predates the abort-lifetime fix in `1311c90` — it was taken while the abort listener was effectively never attached mid-decode, so it measured the wrong path. Re-run the cancel spec and sanity-check Stop-button latency in the app.
+2. **Add a `relativePath: "../escaped.bin"` rejection case** to `tests/android/file-downloader.spec.ts` (the Rust guard is unit-tested; the Kotlin canonical-prefix guard in `DownloaderPlugin.kt` is compile-verified only — a device run closes it).
+3. **Confirm which `sha256` containment layer is live on-device** (lexical vs canonical — Android FUSE-backed external storage may not canonicalize; see `ensure_within_root` in the downloader plugin's `paths.rs`).
