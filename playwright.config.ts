@@ -53,8 +53,16 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"], launchOptions },
       // Exclude the assistant-scrub spec (leak-key server) and
-      // local-model-settings (local-model server, needs PIDROID_E2E=1).
-      testIgnore: [/assistant-scrub\.spec\.ts/, /local-model-settings\.spec\.ts/],
+      // local-model-settings/local-model-journey (local-model server, needs
+      // PIDROID_E2E=1 — see LOCAL_MODEL_PORT's comment below; the journey
+      // spec would otherwise ALSO match this project's default testMatch and
+      // run twice, once against a server with no PIDROID_E2E, where it times
+      // out waiting for a catalog row that doesn't exist).
+      testIgnore: [
+        /assistant-scrub\.spec\.ts/,
+        /local-model-settings\.spec\.ts/,
+        /local-model-journey\.spec\.ts/,
+      ],
     },
     {
       name: "chromium-leak-key",

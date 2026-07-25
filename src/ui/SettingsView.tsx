@@ -554,7 +554,7 @@ export function SettingsView({ client }: Props) {
         </div>
       </section>
 
-      <button onClick={handleSave}>Save</button>
+      <button data-testid="settings-save" onClick={handleSave}>Save</button>
       {status && <p className="settings-status">{status}</p>}
     </div>
   );

@@ -140,11 +140,12 @@ async function selectLocalModelInPicker(page: Page): Promise<void> {
   // LocalModelSection's own HF-token "Save" (data-testid
   // local-model-hf-token-save — rendered because this project's E2E catalog
   // includes a requiresHfToken entry, see local-model-settings.spec.ts's
-  // module doc comment) and the Active Model section's plain "Save" button
-  // (no testid) that actually calls SettingsView's handleSave()/sends
-  // set_model. LocalModelSection renders before the "Active Model" section in
-  // SettingsView.tsx's JSX, so .last() reaches the real one.
-  await page.getByRole("button", { name: "Save", exact: true }).last().click();
+  // module doc comment) and the Active Model section's Save button, which
+  // actually calls SettingsView's handleSave()/sends set_model. Targeted by
+  // its own data-testid ("settings-save", added to SettingsView.tsx) rather
+  // than disambiguating by accessible name/DOM order, so this doesn't break
+  // if the two sections' JSX order ever changes.
+  await page.getByTestId("settings-save").click();
   await expect(page.locator(".settings-status")).toContainText(/saved/i, { timeout: 10_000 });
 }
 
