@@ -4,7 +4,9 @@ import {
   AUTHORED_MODELS,
   isPinned,
   modelRelativePath,
+  isVariantPinned,
   type LocalModelEntry,
+  type LocalModelVariant,
 } from "../src/local-llm/catalog";
 import { CATALOG_REPOS, selectModelFile, isHardwareSpecific, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
 
@@ -189,6 +191,22 @@ describe("isPinned", () => {
     expect(isPinned(makePinnedFixture({ sizeBytes: null }))).toBe(false);
     expect(isPinned(makePinnedFixture({ sha256: null }))).toBe(false);
   });
+});
+
+describe("LocalModelVariant / isVariantPinned", () => {
+  const pinned: LocalModelVariant = {
+    vendor: "google", soc: "google-tensor-g5", backends: ["npu", "gpu", "cpu"],
+    url: "https://h/f.litertlm", fileName: "f.litertlm", sizeBytes: 10, sha256: "a".repeat(64), pinned: true,
+  };
+  const unpinned: LocalModelVariant = {
+    vendor: "qualcomm", soc: "qualcomm-sm8750", backends: ["npu", "gpu", "cpu"],
+    url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
+  };
+  it("narrows network fields when pinned", () => {
+    expect(isVariantPinned(pinned)).toBe(true);
+    if (isVariantPinned(pinned)) expect(pinned.url.length).toBeGreaterThan(0); // compiles = narrowed
+  });
+  it("is false when unpinned", () => { expect(isVariantPinned(unpinned)).toBe(false); });
 });
 
 describe("scripts/pin-local-models.mjs — CATALOG_REPOS stays in sync with the app catalog", () => {

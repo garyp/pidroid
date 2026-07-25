@@ -32,6 +32,17 @@ import catalogData from "./catalog-data.json";
 /** Acceleration backends LiteRT-LM can run a given model artifact on. */
 export type LocalLlmBackend = "npu" | "gpu" | "cpu";
 
+export interface LocalModelVariant {
+  vendor: "google" | "qualcomm" | "mediatek" | "intel";
+  soc: string; // normalized, e.g. "google-tensor-g5", "qualcomm-sm8750"
+  backends: LocalLlmBackend[];
+  url: string | null;
+  fileName: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  pinned: boolean;
+}
+
 /**
  * One entry in the static local-model catalog.
  *
@@ -80,6 +91,8 @@ export interface LocalModelEntry {
   backends: LocalLlmBackend[];
   /** Model's native context window, in tokens. */
   contextWindow: number;
+  /** Optional per-SoC model variants. */
+  variants?: LocalModelVariant[];
 }
 
 /** The subset of `catalog-data.json`'s shape needed to merge network-derived
@@ -91,6 +104,7 @@ interface CatalogDataEntry {
   fileName: string | null;
   sizeBytes: number | null;
   sha256: string | null;
+  variants?: LocalModelVariant[];
 }
 
 type CatalogData = Record<string, CatalogDataEntry>;
@@ -261,6 +275,14 @@ export function isPinned(
     entry.sizeBytes !== null &&
     entry.sha256 !== null
   );
+}
+
+/** Narrows a `LocalModelVariant` to one whose network-derived fields are all
+ * verified non-null. Prefer this over checking `variant.pinned` alone. */
+export function isVariantPinned(
+  v: LocalModelVariant,
+): v is LocalModelVariant & { url: string; fileName: string; sizeBytes: number; sha256: string } {
+  return v.pinned && v.url !== null && v.fileName !== null && v.sizeBytes !== null && v.sha256 !== null;
 }
 
 /** Composes the on-disk path (relative to the downloader plugin's downloads
