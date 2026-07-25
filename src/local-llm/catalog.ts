@@ -286,16 +286,12 @@ export function isVariantPinned(
 }
 
 /** Composes the on-disk path (relative to the downloader plugin's downloads
- * root) a catalog entry's file lives/will live at: `models/<id>/<fileName>`.
- * Throws for an unpinned entry — there is no known `fileName` to compose
- * with yet, and a silent "models/<id>/null" path would be worse than a
- * clear error naming which entry needs `npm run pin-local-models`. */
+ * root) a catalog entry's file lives/will live at: `models/<id>/model.litertlm`.
+ * The filename is normalized to be variant-independent: the destination is fixed
+ * so the worker-side provider loads a fixed path regardless of which variant
+ * (portable or SoC-specific) was downloaded. The variant only changes the
+ * download SOURCE (entry.url) and verification sha256 (entry.sha256), not where
+ * the file ends up on disk. */
 export function modelRelativePath(entry: LocalModelEntry): string {
-  if (!isPinned(entry)) {
-    throw new Error(
-      `modelRelativePath: catalog entry "${entry.id}" is not pinned yet (no known fileName). ` +
-        "Run `npm run pin-local-models` from a network-capable machine to populate catalog-data.json.",
-    );
-  }
-  return `models/${entry.id}/${entry.fileName}`;
+  return `models/${entry.id}/model.litertlm`;
 }

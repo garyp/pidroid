@@ -158,12 +158,17 @@ describe("LOCAL_MODEL_CATALOG — pinned/unpinned network-field consistency", ()
 });
 
 describe("modelRelativePath", () => {
-  it("composes as models/<id>/<fileName> for a pinned entry", () => {
-    const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
-    expect(modelRelativePath(entry)).toBe("models/some-id/some-file.litertlm");
+  it("modelRelativePath is variant-independent (fixed filename)", () => {
+    const entry = LOCAL_MODEL_CATALOG.find((e) => e.id === "gemma-4-e2b-it")!;
+    expect(modelRelativePath(entry)).toBe("models/gemma-4-e2b-it/model.litertlm");
   });
 
-  it("throws a readable error (naming the entry id) for an unpinned entry", () => {
+  it("returns fixed path models/<id>/model.litertlm regardless of fileName or pinning", () => {
+    const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
+    expect(modelRelativePath(entry)).toBe("models/some-id/model.litertlm");
+  });
+
+  it("returns the same fixed path for an unpinned entry (path is always computable)", () => {
     const entry = makePinnedFixture({
       pinned: false,
       url: null,
@@ -172,14 +177,13 @@ describe("modelRelativePath", () => {
       sha256: null,
       id: "unpinned-id",
     });
-    expect(() => modelRelativePath(entry)).toThrow(/unpinned-id/);
+    expect(modelRelativePath(entry)).toBe("models/unpinned-id/model.litertlm");
   });
 
-  it("throws for every currently-unpinned real catalog entry (documents today's state)", () => {
+  it("returns the fixed path for every catalog entry (pinned or not)", () => {
     for (const entry of LOCAL_MODEL_CATALOG) {
-      if (!entry.pinned) {
-        expect(() => modelRelativePath(entry)).toThrow();
-      }
+      const path = modelRelativePath(entry);
+      expect(path).toBe(`models/${entry.id}/model.litertlm`);
     }
   });
 });

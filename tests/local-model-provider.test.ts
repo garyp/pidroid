@@ -197,7 +197,7 @@ describe("localModelProviderFactory", () => {
     const events = await collectEvents(stream as any);
 
     // loadModel invoked with the composed path + backend "auto".
-    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" });
+    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" });
 
     // generate invoked with a well-formed LocalLlmRequest.
     const request = capturedGenerateArgs as LocalLlmRequest & { onEvent: unknown };
@@ -272,9 +272,9 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toEqual([
-      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned-b/fixture-b.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned-b/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
     ]);
   });
 
