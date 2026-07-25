@@ -109,3 +109,16 @@ Three more items for the device-capable session, from the post-review security/c
 3. **Confirm which `sha256` containment layer is live on-device** (lexical vs canonical — Android FUSE-backed external storage may not canonicalize; see `ensure_within_root` in the downloader plugin's `paths.rs`).
 
 4. **Run `tests/android/session-resume.spec.ts`** (or full `test:android`) — commit `1811d37` fixed a worker-side provider-drain-before-model-resolution ordering bug found by the new local-provider restart journey; worker.ts is on AGENTS.md's mandatory Android-verification list and this sandbox has no emulator.
+
+## Status update (2026-07-25, reported by repo owner)
+
+**Full `test:android` emulator suite GREEN at commit `5e0ccde`.** This retires:
+- the formal emulator-suite confirmation (spec Validation-results pending item);
+- item 4 above (`session-resume.spec.ts` with the `1811d37` provider-drain fix — included in that run);
+- the emulator halves of the cancel/risk-#14 assertions (post-`1311d90` abort fix included) and the `sha256`-containment path (`file-downloader.spec.ts`).
+
+**Still open:**
+- `npm run pin-local-models` + commit of the pinned catalog (Part 0);
+- one Android re-run at commit `64d8a54` or later — the `register-provider` capability split touches `src/agent/extension-host.ts`/`worker.ts` (AGENTS.md mandatory list) and landed after the green run; targeted subset: `tests/android/extension-capabilities.spec.ts` + `tests/android/boot.spec.ts`;
+- Pixel 10 Pro hardware items (spec Validation items 2 and 4: NPU/GPU backend + throughput; plugin dispatch with the main Activity destroyed);
+- optional: the `relativePath: "../escaped.bin"` rejection spec (item 2 above).
