@@ -1,0 +1,23 @@
+{
+  "qwen3-0.6b": {
+    "pinned": false,
+    "url": null,
+    "fileName": null,
+    "sizeBytes": null,
+    "sha256": null
+  },
+  "qwen3-8b": {
+    "pinned": false,
+    "url": null,
+    "fileName": null,
+    "sizeBytes": null,
+    "sha256": null
+  },
+  "gemma-4-e2b-it": {
+    "pinned": false,
+    "url": null,
+    "fileName": null,
+    "sizeBytes": null,
+    "sha256": null
+  }
+}

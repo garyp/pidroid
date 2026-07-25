@@ -1,0 +1,230 @@
+import { describe, it, expect } from "vitest";
+import {
+  LOCAL_MODEL_CATALOG,
+  AUTHORED_MODELS,
+  isPinned,
+  modelRelativePath,
+  type LocalModelEntry,
+} from "../src/local-llm/catalog";
+import { CATALOG_REPOS, selectModelFile, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
+
+// A well-formed repo id look like "owner/name" — non-empty segments, no
+// leading/trailing/internal extra slashes.
+const HF_REPO_RE = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+function makePinnedFixture(overrides: Partial<LocalModelEntry> = {}): LocalModelEntry {
+  return {
+    id: "fixture-model",
+    name: "Fixture Model",
+    hfRepo: "litert-community/Fixture-Model",
+    url: "https://huggingface.co/litert-community/Fixture-Model/resolve/main/fixture-model.litertlm",
+    fileName: "fixture-model.litertlm",
+    sizeBytes: 123456,
+    sha256: "a".repeat(64),
+    pinned: true,
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["cpu"],
+    contextWindow: 4096,
+    ...overrides,
+  };
+}
+
+describe("LOCAL_MODEL_CATALOG — structure (always enforced, pinned or not)", () => {
+  it("has at least one entry", () => {
+    expect(LOCAL_MODEL_CATALOG.length).toBeGreaterThan(0);
+  });
+
+  it("every id is unique", () => {
+    const ids = LOCAL_MODEL_CATALOG.map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("every hfRepo is a well-formed owner/repo string", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      expect(entry.hfRepo, `entry "${entry.id}"`).toMatch(HF_REPO_RE);
+    }
+  });
+
+  it("every entry has a non-empty backends list", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      expect(entry.backends.length, `entry "${entry.id}"`).toBeGreaterThan(0);
+    }
+  });
+
+  it("at least one entry supports the cpu backend", () => {
+    expect(LOCAL_MODEL_CATALOG.some((e) => e.backends.includes("cpu"))).toBe(true);
+  });
+
+  it("at least one entry supports tool calling", () => {
+    expect(LOCAL_MODEL_CATALOG.some((e) => e.toolCalling)).toBe(true);
+  });
+
+  it("every contextWindow is positive", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      expect(entry.contextWindow, `entry "${entry.id}"`).toBeGreaterThan(0);
+    }
+  });
+
+  it("every entry's requiresHfToken/pinned/toolCalling are booleans (wire-shape sanity)", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      expect(typeof entry.requiresHfToken).toBe("boolean");
+      expect(typeof entry.pinned).toBe("boolean");
+      expect(typeof entry.toolCalling).toBe("boolean");
+    }
+  });
+});
+
+describe("LOCAL_MODEL_CATALOG — pinned/unpinned network-field consistency", () => {
+  it("every entry is either fully pinned or fully unpinned (no partial state)", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      if (entry.pinned) {
+        // Pinned: all four network fields verified non-null.
+        expect(isPinned(entry), `entry "${entry.id}" claims pinned but isPinned() disagrees`).toBe(true);
+      } else {
+        // Unpinned: all four network fields null together — never a
+        // partially-filled-in state.
+        expect(entry.url, `entry "${entry.id}".url`).toBeNull();
+        expect(entry.fileName, `entry "${entry.id}".fileName`).toBeNull();
+        expect(entry.sizeBytes, `entry "${entry.id}".sizeBytes`).toBeNull();
+        expect(entry.sha256, `entry "${entry.id}".sha256`).toBeNull();
+      }
+    }
+  });
+
+  it("every PINNED entry (once pinning happens) must have a real HF URL, 64-hex sha256, positive size", () => {
+    const pinnedEntries = LOCAL_MODEL_CATALOG.filter(isPinned);
+    // Ships unpinned today (huggingface.co proxy-blocked at authoring time —
+    // see catalog.ts's module doc comment) — this loop is a no-op until
+    // `npm run pin-local-models` runs, at which point it starts enforcing.
+    for (const entry of pinnedEntries) {
+      expect(entry.url).toMatch(/^https:\/\/huggingface\.co\//);
+      expect(entry.sha256).toMatch(SHA256_RE);
+      expect(entry.sizeBytes).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("modelRelativePath", () => {
+  it("composes as models/<id>/<fileName> for a pinned entry", () => {
+    const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
+    expect(modelRelativePath(entry)).toBe("models/some-id/some-file.litertlm");
+  });
+
+  it("throws a readable error (naming the entry id) for an unpinned entry", () => {
+    const entry = makePinnedFixture({
+      pinned: false,
+      url: null,
+      fileName: null,
+      sizeBytes: null,
+      sha256: null,
+      id: "unpinned-id",
+    });
+    expect(() => modelRelativePath(entry)).toThrow(/unpinned-id/);
+  });
+
+  it("throws for every currently-unpinned real catalog entry (documents today's state)", () => {
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      if (!entry.pinned) {
+        expect(() => modelRelativePath(entry)).toThrow();
+      }
+    }
+  });
+});
+
+describe("isPinned", () => {
+  it("is true for a fully-populated pinned fixture", () => {
+    expect(isPinned(makePinnedFixture())).toBe(true);
+  });
+
+  it("is false when pinned is false even if network fields are populated", () => {
+    expect(isPinned(makePinnedFixture({ pinned: false }))).toBe(false);
+  });
+
+  it("is false when any single network field is null despite pinned: true", () => {
+    expect(isPinned(makePinnedFixture({ url: null }))).toBe(false);
+    expect(isPinned(makePinnedFixture({ fileName: null }))).toBe(false);
+    expect(isPinned(makePinnedFixture({ sizeBytes: null }))).toBe(false);
+    expect(isPinned(makePinnedFixture({ sha256: null }))).toBe(false);
+  });
+});
+
+describe("scripts/pin-local-models.mjs — CATALOG_REPOS stays in sync with the app catalog", () => {
+  it("has exactly one CATALOG_REPOS entry per AUTHORED_MODELS entry, matching id/hfRepo/requiresHfToken", () => {
+    expect(CATALOG_REPOS.length).toBe(AUTHORED_MODELS.length);
+    for (const authored of AUTHORED_MODELS) {
+      const repoEntry = CATALOG_REPOS.find((r) => r.id === authored.id);
+      expect(repoEntry, `no CATALOG_REPOS entry for id "${authored.id}"`).toBeDefined();
+      expect(repoEntry?.hfRepo).toBe(authored.hfRepo);
+      expect(repoEntry?.requiresHfToken).toBe(authored.requiresHfToken);
+    }
+  });
+});
+
+describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, no network)", () => {
+  const mockTree = [
+    { type: "directory", path: "assets" },
+    { type: "file", path: "README.md", size: 512 },
+    {
+      type: "file",
+      path: "model-fp16.litertlm",
+      size: 900_000_000,
+      lfs: { oid: "b".repeat(64), size: 900_000_000, pointerSize: 134 },
+    },
+    {
+      type: "file",
+      path: "model-int8.litertlm",
+      size: 450_000_000,
+      lfs: { oid: "c".repeat(64), size: 450_000_000, pointerSize: 134 },
+    },
+  ];
+
+  it("selectModelFile picks the largest .litertlm file, ignoring directories and non-.litertlm files", () => {
+    const selected = selectModelFile(mockTree);
+    expect(selected.path).toBe("model-fp16.litertlm");
+  });
+
+  it("selectModelFile throws when no .litertlm file is present", () => {
+    expect(() => selectModelFile([{ type: "file", path: "README.md", size: 512 }])).toThrow();
+  });
+
+  it("buildPinnedRecord builds the expected catalog-data.json record shape", () => {
+    const selected = selectModelFile(mockTree);
+    const record = buildPinnedRecord("litert-community/Fixture-Model", selected);
+    expect(record).toEqual({
+      pinned: true,
+      url: "https://huggingface.co/litert-community/Fixture-Model/resolve/main/model-fp16.litertlm",
+      fileName: "model-fp16.litertlm",
+      sizeBytes: 900_000_000,
+      sha256: "b".repeat(64),
+    });
+  });
+
+  it("buildPinnedRecord throws (no fabricated hash) when the selected file has no LFS oid", () => {
+    const noLfsEntry = { type: "file", path: "model.litertlm", size: 900_000_000 };
+    expect(() => buildPinnedRecord("litert-community/Fixture-Model", noLfsEntry)).toThrow();
+  });
+
+  it("mergeCatalogData replaces only the target id, leaves other ids untouched, never mutates input", () => {
+    const before = {
+      "qwen3-0.6b": { pinned: false, url: null, fileName: null, sizeBytes: null, sha256: null },
+      "qwen3-8b": { pinned: false, url: null, fileName: null, sizeBytes: null, sha256: null },
+    };
+    const beforeSnapshot = JSON.parse(JSON.stringify(before));
+    const record = buildPinnedRecord("litert-community/Qwen3-0.6B", selectModelFile(mockTree));
+    const after = mergeCatalogData(before, "qwen3-0.6b", record);
+
+    expect(after["qwen3-0.6b"]).toEqual(record);
+    expect(after["qwen3-8b"]).toEqual(before["qwen3-8b"]);
+    expect(before).toEqual(beforeSnapshot); // input untouched
+  });
+
+  it("is idempotent: merging the same record twice produces the same result", () => {
+    const before = { "qwen3-0.6b": { pinned: false, url: null, fileName: null, sizeBytes: null, sha256: null } };
+    const record = buildPinnedRecord("litert-community/Qwen3-0.6B", selectModelFile(mockTree));
+    const once = mergeCatalogData(before, "qwen3-0.6b", record);
+    const twice = mergeCatalogData(once, "qwen3-0.6b", record);
+    expect(twice).toEqual(once);
+  });
+});

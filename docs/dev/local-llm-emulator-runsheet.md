@@ -3,6 +3,59 @@
 > Interim run instructions for the two device-dependent specs added by the local-LLM work.
 > Generated from the implementation task reports; Task 12 consolidates this into docs/dev/.
 
+## Part 0: Pin the model catalog (network-capable session, no emulator needed)
+
+`src/local-llm/catalog-data.json` (Task 6) ships with every entry `pinned: false`
+and its `url`/`fileName`/`sizeBytes`/`sha256` fields `null` — the implementation
+sandbox has `huggingface.co` proxy-blocked, so those fields could not be
+queried from the HF API at authoring time. `tests/local-llm-catalog.test.ts`
+enforces this honestly (unpinned entries must have all four fields null
+together; pinned entries, once any exist, must have a real
+`https://huggingface.co/` URL, a 64-hex sha256, and a positive size), so
+`npm test` stays green either way.
+
+Do this once network access to huggingface.co is available (first thing in
+this checkpoint, before the emulator steps below — nothing else in this
+run-sheet depends on it, but Settings download UI / Task 9 testing is more
+meaningful against a pinned catalog):
+
+```bash
+npm run pin-local-models
+```
+
+This queries the Hugging Face "tree" API for each catalog repo
+(`litert-community/Qwen3-0.6B`, `litert-community/Qwen3-8B`,
+`litert-community/gemma-4-E2B-it-litert-lm`), picks the largest `.litertlm`
+file per repo (see `scripts/pin-local-models.mjs`'s header comment for the
+documented selection rule), and rewrites `catalog-data.json` in place with
+`pinned: true` and the real `fileName`/`url`/`sizeBytes`/`sha256` (sha256
+comes from the HF LFS blob's `oid`, which is a real sha256 — no fabricated
+hashes). It's idempotent — re-running against unchanged upstream repos
+produces byte-identical output — so it's safe to re-run if a model's
+published file ever changes.
+
+After it succeeds:
+```bash
+npm test -- tests/local-llm-catalog.test.ts   # now exercises the pinned-entry assertions for real
+git status --porcelain src/local-llm/catalog-data.json
+git add src/local-llm/catalog-data.json
+git commit -m "chore(local-llm): pin model catalog against huggingface.co"
+```
+
+If a repo query 403s/404s even with real network access, the script fails
+loudly naming the repo — that's either a genuinely wrong/renamed repo id
+(fix `CATALOG_REPOS` in `scripts/pin-local-models.mjs` AND the matching
+`AUTHORED_MODELS` entry in `src/local-llm/catalog.ts` together, the test
+suite cross-checks the two stay in sync) or a repo requiring
+`HF_TOKEN`/gating not yet reflected in `requiresHfToken`.
+
+**Not pinned, and deliberately out of scope for this script:** the
+TPU-optimized Gemma 4 Pixel-10 artifact (spec §Validation item 3). Its exact
+Hugging Face location could not be confirmed from the implementation
+sandbox; per the spec's own fallback for that case, Task 6 shipped the
+catalog without it. Task 12 records this omission in the spec's validation
+log.
+
 ## Part 1: tests/android/file-downloader.spec.ts
 
 Prerequisites: Android SDK + platform-tools installed (`ANDROID_HOME` or `$HOME/Android/Sdk`), an AVD created, `JAVA_HOME` defaulting fine (or export `JAVA_HOME=/usr/lib64/jvm/java-21-openjdk-21` or your own JDK 21).

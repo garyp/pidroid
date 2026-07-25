@@ -1,0 +1,192 @@
+// Static catalog of downloadable on-device LiteRT-LM models. Shared by both
+// bundles (UI Settings section, Task 9; the agent-worker `pidroid-local`
+// provider, Task 8) — see @pidroid/widgets-style rule in AGENTS.md: this
+// module must stay dependency-free plain data/functions, no Tauri imports,
+// so either bundle can pull it in.
+//
+// ADAPTATION (2026-07-24, agreed with plan owner): huggingface.co is
+// proxy-blocked in the implementation sandbox, so the exact download
+// filename/size/sha256 for each model could not be queried from the HF API
+// at authoring time. Those three fields plus the resolvable download `url`
+// are therefore split out of this file into `catalog-data.json`, which ships
+// with every entry `pinned: false` and its network fields `null` — an
+// honest "not yet verified" state, never a fabricated hash. Run
+// `npm run pin-local-models` from a network-capable machine to fill it in
+// (see scripts/pin-local-models.mjs); the JSON file gets committed with the
+// real values afterward. Everything below in `AUTHORED_MODELS` (repo id,
+// display name, tool-calling support, backend hints, context window) is
+// stable metadata about the upstream model family/conversion and does not
+// require querying HF, so it's authored directly here.
+//
+// Source for the backend-hint column (GPU→CPU, no NPU — these are community
+// conversions, not the TPU-optimized flagship build):
+// docs/superpowers/specs/2026-07-24-local-llm-litert-design.md's model table.
+// The TPU-optimized, HF-gated Gemma 4 Pixel-10 artifact (spec §Validation
+// item 3) is intentionally omitted: its exact HF location could not be
+// confirmed from this sandbox either, and the spec's own fallback for that
+// case is to ship without it. Task 12 records this in the spec's validation
+// log.
+
+import catalogData from "./catalog-data.json";
+
+/** Acceleration backends LiteRT-LM can run a given model artifact on. */
+export type LocalLlmBackend = "npu" | "gpu" | "cpu";
+
+/**
+ * One entry in the static local-model catalog.
+ *
+ * The four network-derived fields (`url`, `fileName`, `sizeBytes`, `sha256`)
+ * are nullable and gated by `pinned`: they are only guaranteed non-null when
+ * `pinned` is `true`. Use the `isPinned` type guard rather than checking
+ * `pinned` alone so TypeScript narrows all four fields together. Consumers
+ * that need a concrete download URL/path (Settings download UI, the
+ * provider's `loadModel` call) MUST handle the unpinned case explicitly —
+ * see Task 9 ("not-downloadable" state) and Task 8 (registers the model
+ * regardless; `generate`/`loadModel` fails with a readable error if the
+ * backing file is absent, same as an unpinned-but-registered entry with no
+ * file on disk).
+ */
+export interface LocalModelEntry {
+  /** Stable catalog id, e.g. "qwen3-0.6b". Used as the on-disk folder name
+   * under `downloads/models/<id>/` (see `modelRelativePath`) and as the
+   * provider's registered model id. */
+  id: string;
+  /** Display name shown in the Settings download UI and model picker. */
+  name: string;
+  /** Hugging Face repo id the model is converted/published under, e.g.
+   * "litert-community/Qwen3-0.6B". Used by `scripts/pin-local-models.mjs`
+   * to know what to query; also useful for a "view on Hugging Face" link. */
+  hfRepo: string;
+  /** Direct `.litertlm` download URL. `null` until pinned. */
+  url: string | null;
+  /** Final path segment under `downloads/models/<id>/`. `null` until pinned. */
+  fileName: string | null;
+  /** Download size in bytes. `null` until pinned. */
+  sizeBytes: number | null;
+  /** Lowercase 64-hex sha256 of the file. `null` until pinned. */
+  sha256: string | null;
+  /** Whether the four network-derived fields above have been verified
+   * against the real Hugging Face API (see `isPinned`). */
+  pinned: boolean;
+  /** Whether downloading this model requires a Hugging Face access token
+   * (gated repo). Drives the Settings token-input row (Task 9). */
+  requiresHfToken: boolean;
+  /** Whether this model/conversion supports pi-ai-shaped tool calling. */
+  toolCalling: boolean;
+  /** Acceleration backends this artifact is expected to run on, in the
+   * order LiteRT-LM's automatic fallback would try them (NPU → GPU → CPU).
+   * Always non-empty; every catalog entry that can run at all includes
+   * "cpu" as the guaranteed fallback. */
+  backends: LocalLlmBackend[];
+  /** Model's native context window, in tokens. */
+  contextWindow: number;
+}
+
+/** The subset of `catalog-data.json`'s shape needed to merge network-derived
+ * fields onto an authored entry. Kept structurally identical to the JSON
+ * file's per-id record so `catalogData` (imported below) can be used as-is. */
+interface CatalogDataEntry {
+  pinned: boolean;
+  url: string | null;
+  fileName: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+}
+
+type CatalogData = Record<string, CatalogDataEntry>;
+
+const UNPINNED_DATA: CatalogDataEntry = {
+  pinned: false,
+  url: null,
+  fileName: null,
+  sizeBytes: null,
+  sha256: null,
+};
+
+/** Stable, hand-authored per-model metadata — everything that does NOT
+ * require querying the Hugging Face API. See the module doc comment above
+ * for why this is safe to author directly and what's deliberately omitted. */
+interface AuthoredModelEntry {
+  id: string;
+  name: string;
+  hfRepo: string;
+  requiresHfToken: boolean;
+  toolCalling: boolean;
+  backends: LocalLlmBackend[];
+  contextWindow: number;
+}
+
+export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
+  {
+    id: "qwen3-0.6b",
+    name: "Qwen3 0.6B",
+    hfRepo: "litert-community/Qwen3-0.6B",
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+  {
+    id: "qwen3-8b",
+    name: "Qwen3 8B",
+    hfRepo: "litert-community/Qwen3-8B",
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+  {
+    id: "gemma-4-e2b-it",
+    name: "Gemma 4 E2B (instruction-tuned)",
+    hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+];
+
+function buildCatalog(data: CatalogData): LocalModelEntry[] {
+  return AUTHORED_MODELS.map((authored) => {
+    // Fall back to the unpinned shape if catalog-data.json is missing an id
+    // entirely (e.g. a new AUTHORED_MODELS entry added before the next pin
+    // run) rather than throwing at import time — every consumer already has
+    // to handle the unpinned case.
+    const networkData = data[authored.id] ?? UNPINNED_DATA;
+    return {
+      ...authored,
+      ...networkData,
+    };
+  });
+}
+
+export const LOCAL_MODEL_CATALOG: LocalModelEntry[] = buildCatalog(catalogData as CatalogData);
+
+/** Narrows a `LocalModelEntry` to one whose network-derived fields are all
+ * verified non-null. Prefer this over checking `entry.pinned` alone. */
+export function isPinned(
+  entry: LocalModelEntry,
+): entry is LocalModelEntry & { pinned: true; url: string; fileName: string; sizeBytes: number; sha256: string } {
+  return (
+    entry.pinned &&
+    entry.url !== null &&
+    entry.fileName !== null &&
+    entry.sizeBytes !== null &&
+    entry.sha256 !== null
+  );
+}
+
+/** Composes the on-disk path (relative to the downloader plugin's downloads
+ * root) a catalog entry's file lives/will live at: `models/<id>/<fileName>`.
+ * Throws for an unpinned entry — there is no known `fileName` to compose
+ * with yet, and a silent "models/<id>/null" path would be worse than a
+ * clear error naming which entry needs `npm run pin-local-models`. */
+export function modelRelativePath(entry: LocalModelEntry): string {
+  if (!isPinned(entry)) {
+    throw new Error(
+      `modelRelativePath: catalog entry "${entry.id}" is not pinned yet (no known fileName). ` +
+        "Run `npm run pin-local-models` from a network-capable machine to populate catalog-data.json.",
+    );
+  }
+  return `models/${entry.id}/${entry.fileName}`;
+}
