@@ -90,6 +90,7 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 import { ensureLocalLlmModelCached, pushModelToDevice } from "./global-setup";
 
 const execFileAsync = promisify(execFile);
@@ -98,7 +99,11 @@ const GUEST_JS_PATH = resolve(
   process.cwd(),
   "src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts",
 );
-const GUEST_JS_URL = `/@fs${GUEST_JS_PATH}`;
+
+// The guest-js module, esbuild-bundled into an injectable IIFE and evaluated
+// once in beforeAll. Page scripts reference window.__pidroidGuestModule
+// (GUEST_MODULE_GLOBAL) instead of `import()`-ing it — see helpers/guest-module.ts.
+let guestBundle = "";
 
 const APP_PACKAGE = "app.pidroid";
 
@@ -303,16 +308,18 @@ async function readCpuJiffies(pid: string): Promise<number | null> {
 // flow is one CDP round trip, matching file-downloader.spec.ts's pattern.
 // ---------------------------------------------------------------------------
 
-function importAndCollect(guestJsUrl: string): string {
-  // Shared prologue: import the guest-js module and set up an event
-  // collector. Interpolated at the top of every script below.
-  return `const mod = await import(${JSON.stringify(guestJsUrl)});`;
+function importAndCollect(): string {
+  // Shared prologue: bind the guest-js module that beforeAll injected into the
+  // page as window.__pidroidGuestModule (see helpers/guest-module.ts for why
+  // it's inlined rather than `import()`-ed). Interpolated at the top of every
+  // script below.
+  return `const mod = ${GUEST_MODULE_GLOBAL};`;
 }
 
-function makeLoadModelScript(opts: { guestJsUrl: string; modelPath: string }): string {
+function makeLoadModelScript(opts: { modelPath: string }): string {
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const result = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu" });
   return JSON.stringify({ result });
 })()
@@ -323,7 +330,6 @@ function makeLoadModelScript(opts: { guestJsUrl: string; modelPath: string }): s
  * generate() itself resolves as soon as the stream is registered, not when
  * it finishes (see LocalLlmPlugin.kt's `generate` KDoc). */
 function makeGenerateToCompletionScript(opts: {
-  guestJsUrl: string;
   requestId: string;
   text: string;
   systemPrompt?: string;
@@ -338,7 +344,7 @@ function makeGenerateToCompletionScript(opts: {
   };
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const events = [];
   await mod.generate(${JSON.stringify(request)}, (e) => events.push(e));
   const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
@@ -385,7 +391,6 @@ function makeGenerateToCompletionScript(opts: {
  * facts (cancel must work) regardless of why the fallback was needed.
  */
 function makeStreamWithForcedCancelFallbackScript(opts: {
-  guestJsUrl: string;
   requestId: string;
   text: string;
   systemPrompt?: string;
@@ -399,7 +404,7 @@ function makeStreamWithForcedCancelFallbackScript(opts: {
   };
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const events = [];
   await mod.generate(${JSON.stringify(request)}, (e) => events.push(e));
   const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
@@ -452,7 +457,6 @@ function makeStreamWithForcedCancelFallbackScript(opts: {
  * plumbing failure.
  */
 function makeToolCallRoundTripScript(opts: {
-  guestJsUrl: string;
   requestId1: string;
   requestId2: string;
   deadlineMs: number;
@@ -476,7 +480,7 @@ function makeToolCallRoundTripScript(opts: {
   };
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const firstEvents = [];
   await mod.generate(${JSON.stringify(firstRequest)}, (e) => firstEvents.push(e));
   const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
@@ -528,7 +532,6 @@ function makeToolCallRoundTripScript(opts: {
  * sampling with the in-page settle window (see the "cancel" test below).
  */
 function makeCancelPhase1Script(opts: {
-  guestJsUrl: string;
   requestId: string;
   prompt: string;
   minDeltasBeforeCancel: number;
@@ -536,7 +539,7 @@ function makeCancelPhase1Script(opts: {
 }): string {
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const events = [];
   window.__localLlmCancelTest = { events };
   await mod.generate(
@@ -569,7 +572,6 @@ function makeCancelPhase1Script(opts: {
  * request) and the cancel-then-unload-then-reload sequence.
  */
 function makeCancelPhase2Script(opts: {
-  guestJsUrl: string;
   staleRequestId: string;
   freshRequestId: string;
   modelPath: string;
@@ -577,7 +579,7 @@ function makeCancelPhase2Script(opts: {
 }): string {
   return `
 (async () => {
-  ${importAndCollect(opts.guestJsUrl)}
+  ${importAndCollect()}
   const state = window.__localLlmCancelTest;
   const eventsAfterSettle = state.events.slice();
 
@@ -619,10 +621,10 @@ function makeCancelPhase2Script(opts: {
 /** A quick, isolated status() probe used to check it stays responsive and
  * lock-free even while a generation is in flight (task-4 report: "worth
  * asserting that status() stays responsive during a generation"). */
-function makeStatusProbeScript(guestJsUrl: string): string {
+function makeStatusProbeScript(): string {
   return `
 (async () => {
-  ${importAndCollect(guestJsUrl)}
+  ${importAndCollect()}
   const start = Date.now();
   const result = await mod.status();
   return JSON.stringify({ result, elapsedMs: Date.now() - start });
@@ -670,6 +672,11 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       },
       { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket" },
     );
+
+    // Inject the bundled guest-js once so page scripts can reference
+    // window.__pidroidGuestModule (see helpers/guest-module.ts).
+    guestBundle = await bundleGuestModule(GUEST_JS_PATH);
+    await evaluateInTarget(cdpPort, "page", guestBundle);
   }, 600_000); // generous: first-ever run may still be downloading/pushing the model file (reduced
   // from an earlier 900_000 now that the default model is the much smaller SmolLM-135M-Instruct
   // rather than Qwen3-0.6B — raise this back if you escalate via PIDROID_LOCAL_LLM_MODEL_REPO)
@@ -684,7 +691,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       const raw = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeLoadModelScript({ guestJsUrl: GUEST_JS_URL, modelPath: devicePath }),
+        makeLoadModelScript({ modelPath: devicePath }),
       )) as string;
       const { result } = JSON.parse(raw) as { result: { activeBackend: string } };
       expect(result.activeBackend).toBe("cpu");
@@ -699,7 +706,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeGenerateToCompletionScript({
-          guestJsUrl: GUEST_JS_URL,
           requestId: "simple-1",
           text: "Reply with exactly: pidroid",
           deadlineMs: 90_000,
@@ -746,7 +752,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeGenerateToCompletionScript({
-          guestJsUrl: GUEST_JS_URL,
           requestId: "tools-plumbing-1",
           text: "Reply with exactly: pidroid",
           tools: [
@@ -794,7 +799,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeToolCallRoundTripScript({
-          guestJsUrl: GUEST_JS_URL,
           requestId1: "tools-roundtrip-1",
           requestId2: "tools-roundtrip-2",
           deadlineMs: 90_000,
@@ -906,7 +910,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeStreamWithForcedCancelFallbackScript({
-          guestJsUrl: GUEST_JS_URL,
           requestId: "long-stream-1",
           text: "Write a long, detailed story about a robot exploring an overgrown garden.",
           // Generous, but reduced from an earlier 600_000 now that the
@@ -1033,7 +1036,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeStreamWithForcedCancelFallbackScript({
-          guestJsUrl: GUEST_JS_URL,
           requestId: "counting-1",
           text: `Count from 1 to ${upTo}. Write each number on its own line, digits only, nothing else.`,
           systemPrompt: "You are a terse assistant that follows formatting instructions exactly.",
@@ -1124,7 +1126,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeCancelPhase1Script({
-          guestJsUrl: GUEST_JS_URL,
           requestId: staleRequestId,
           prompt: "Write a very long, detailed story about a robot exploring an overgrown garden.",
           minDeltasBeforeCancel: 3,
@@ -1179,7 +1180,6 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         cdpPort,
         "page",
         makeCancelPhase2Script({
-          guestJsUrl: GUEST_JS_URL,
           staleRequestId,
           freshRequestId,
           modelPath: devicePath,
@@ -1312,7 +1312,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         "page",
         `
 (async () => {
-  ${importAndCollect(GUEST_JS_URL)}
+  ${importAndCollect()}
   window.__localLlmStatusProbeEvents = [];
   // Deliberately not awaited to completion — fire and let it run in the
   // background page context while the next evaluate() probes status().
@@ -1331,7 +1331,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       // Give the generation a moment to actually start decoding.
       await new Promise((r) => setTimeout(r, 1_000));
 
-      const raw = (await evaluateInTarget(cdpPort, "page", makeStatusProbeScript(GUEST_JS_URL))) as string;
+      const raw = (await evaluateInTarget(cdpPort, "page", makeStatusProbeScript())) as string;
       const { result, elapsedMs } = JSON.parse(raw) as {
         result: { loaded: boolean; activeBackend?: string };
         elapsedMs: number;
@@ -1352,7 +1352,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         "page",
         `
 (async () => {
-  ${importAndCollect(GUEST_JS_URL)}
+  ${importAndCollect()}
   await mod.cancelGeneration("status-probe-1");
   return JSON.stringify({});
 })()
