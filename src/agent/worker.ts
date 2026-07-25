@@ -63,7 +63,7 @@ import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
 import { localModelProviderFactory } from "../extensions-default/local-model-provider";
 import type { Capability } from "./extension-capabilities";
-import { getBuiltinModel, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
+import { builtinProviders, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -125,14 +125,34 @@ const workerSelf = self as unknown as RpcPort;
 
 const defaultModel = getBuiltinModel("anthropic", "claude-haiku-4-5");
 
-// The pi-ai built-in provider id set, computed once (cheap: `Object.keys()`
-// over the generated model catalog, no provider construction). Threaded into
+// The pi-ai built-in provider id set, computed once and threaded into
 // wrapPiForExtension (via extDeps.builtinProviderIds below) so a network-less
 // extension's registerProvider call can be rejected outright when it targets
 // a built-in id like "anthropic" — see extension-host.ts's registerProvider
 // registration-time guard for why overriding a built-in id must be an
 // unconditional reject rather than config-shape-dependent.
-const BUILTIN_PROVIDER_IDS = new Set<string>(getBuiltinProviders());
+//
+// Deliberately NOT `getBuiltinProviders()` (= `Object.keys(MODELS)` over the
+// generated static model catalog): that list omits "radius", a provider
+// pi-ai constructs dynamically (no static catalog entry — see
+// `BuiltinProvider`'s doc comment in providers/all.d.ts) but which
+// `ModelRuntime.create()` still seeds into its builtins map via the
+// `builtinProviders()` factory. A guard built on `getBuiltinProviders()`
+// alone would silently let a network-less extension register a "radius"
+// provider with models baked in — the missing-baseUrl "belt" elsewhere
+// doesn't catch that case.
+//
+// ModelRuntime itself doesn't expose an authoritative "just the builtin
+// ids" accessor: `builtins` is a private field, and the public
+// `getProviders()` returns the live *composed* set (builtins ∪ configured
+// ∪ already-registered extension providers), which would leak extension
+// ids into what's supposed to be the builtin allowlist. Instead, derive
+// this from the same `builtinProviders()` factory function
+// `ModelRuntime.create()` itself calls to seed its builtins map (see
+// node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js) —
+// that keeps this guard's notion of "built-in" locked to pi-ai's, with no
+// hand-maintained id list to drift out of sync again.
+const BUILTIN_PROVIDER_IDS = new Set<string>(builtinProviders().map((provider) => provider.id));
 
 // Virtual agent dir — services don't actually read it since we provide them
 // all via the services object; this path just satisfies the AgentSessionServices shape.
