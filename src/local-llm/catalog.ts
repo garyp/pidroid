@@ -157,8 +157,8 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   },
 ];
 
-function buildCatalog(data: CatalogData): LocalModelEntry[] {
-  return AUTHORED_MODELS.map((authored) => {
+function buildCatalog(data: CatalogData, authoredModels: readonly AuthoredModelEntry[] = AUTHORED_MODELS): LocalModelEntry[] {
+  return authoredModels.map((authored) => {
     // Fall back to the unpinned shape if catalog-data.json is missing an id
     // entirely (e.g. a new AUTHORED_MODELS entry added before the next pin
     // run) rather than throwing at import time — every consumer already has
@@ -171,7 +171,83 @@ function buildCatalog(data: CatalogData): LocalModelEntry[] {
   });
 }
 
-export const LOCAL_MODEL_CATALOG: LocalModelEntry[] = buildCatalog(catalogData as CatalogData);
+/**
+ * E2E test-only catalog override (Task 10, Playwright coverage for Settings
+ * "Local model" flows — see tests/e2e/local-model-settings.spec.ts). Gated
+ * behind `import.meta.env.PIDROID_E2E === "1"`, set only by
+ * playwright.config.ts's webServer command (see vite.config.ts's PIDROID_E2E
+ * comment for why this is deliberately a separate flag from
+ * PIDROID_TEST_SEAM). Mirrors the test-seam pattern used elsewhere (e.g.
+ * src/agent/worker.ts's `PIDROID_TEST_SEAM` blocks): the branch is dead code
+ * in every build except the E2E dev server, since vite.config.ts's `define`
+ * bakes `import.meta.env.PIDROID_E2E` to the literal string `""` everywhere
+ * else and esbuild/rollup eliminate the unreachable branch.
+ *
+ * The real committed catalog-data.json is intentionally all-unpinned (see
+ * the module doc comment above — huggingface.co was proxy-blocked at
+ * authoring time), so it cannot exercise the download/verify/ready,
+ * gated-download-needs-token, or not-downloadable UI states on its own. This
+ * override substitutes a small synthetic catalog with all three shapes at
+ * once: `qwen3-0.6b` (pinned, no token required — happy/failure/corrupt/
+ * cancel/restart-reattach paths), `qwen3-8b` (pinned, `requiresHfToken: true`
+ * — the token-row/gated-download path), and `gemma-4-e2b-it` (left
+ * unpinned — the "not yet available" row). Ids are kept identical to the
+ * real catalog's so `modelRelativePath`/`isPinned`/localStorage key helpers
+ * (all keyed by `entry.id`) exercise the exact same code paths a production
+ * catalog entry would.
+ */
+const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
+  {
+    id: "qwen3-0.6b",
+    name: "Qwen3 0.6B (E2E test)",
+    hfRepo: "litert-community/Qwen3-0.6B",
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+  {
+    id: "qwen3-8b",
+    name: "Qwen3 8B (E2E test, gated)",
+    hfRepo: "litert-community/Qwen3-8B",
+    requiresHfToken: true,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+  {
+    id: "gemma-4-e2b-it",
+    name: "Gemma 4 E2B (E2E test, unpinned)",
+    hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
+    requiresHfToken: false,
+    toolCalling: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768,
+  },
+];
+
+const E2E_TEST_CATALOG_DATA: CatalogData = {
+  "qwen3-0.6b": {
+    pinned: true,
+    url: "https://e2e-test.invalid/qwen3-0.6b.litertlm",
+    fileName: "qwen3-0.6b.litertlm",
+    sizeBytes: 600_000_000,
+    sha256: "111111111111111111111111111111111111111111111111111111111111111a", // 64 hex chars
+  },
+  "qwen3-8b": {
+    pinned: true,
+    url: "https://e2e-test.invalid/qwen3-8b.litertlm",
+    fileName: "qwen3-8b.litertlm",
+    sizeBytes: 8_000_000_000,
+    sha256: "222222222222222222222222222222222222222222222222222222222222222b", // 64 hex chars
+  },
+  "gemma-4-e2b-it": UNPINNED_DATA,
+};
+
+export const LOCAL_MODEL_CATALOG: LocalModelEntry[] =
+  import.meta.env.PIDROID_E2E === "1"
+    ? buildCatalog(E2E_TEST_CATALOG_DATA, E2E_TEST_AUTHORED_MODELS)
+    : buildCatalog(catalogData as CatalogData);
 
 /** Narrows a `LocalModelEntry` to one whose network-derived fields are all
  * verified non-null. Prefer this over checking `entry.pinned` alone. */

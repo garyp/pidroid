@@ -46,6 +46,15 @@ const PIDROID_TEST_SEAM = process.env.PIDROID_TEST_SEAM === "1";
 // assistant-scrub E2E test to exercise assistant-side credential scrubbing.
 const PIDROID_MOCK_LEAK_KEY = process.env.PIDROID_MOCK_LEAK_KEY === "1";
 
+// PIDROID_E2E=1 — controls only src/local-llm/catalog.ts's test-only catalog
+// override (Task 10, Playwright coverage for Settings "Local model" flows).
+// Deliberately separate from PIDROID_TEST_SEAM: that flag is also set for the
+// Android emulator suite (tests/android/global-setup.ts), which exercises the
+// REAL committed catalog end-to-end and must not have its pinned/unpinned
+// shape swapped out from under it. Only playwright.config.ts's webServer sets
+// PIDROID_E2E=1. Also exposed to the bundle via the `define` block below.
+const PIDROID_E2E = process.env.PIDROID_E2E === "1";
+
 // In mock-LLM mode, swap the worker's relative `./llm-fetch` import for our
 // canned-SSE mock. Doing this as a resolveId plugin (rather than a regex
 // alias) catches the relative-import specifier directly, before Vite has
@@ -401,6 +410,7 @@ export default defineConfig({
   base: "./",
   define: {
     "import.meta.env.PIDROID_TEST_SEAM": JSON.stringify(PIDROID_TEST_SEAM ? "1" : ""),
+    "import.meta.env.PIDROID_E2E": JSON.stringify(PIDROID_E2E ? "1" : ""),
     "__PIDROID_MOCK_LEAK_KEY__": JSON.stringify(PIDROID_MOCK_LEAK_KEY ? "1" : ""),
     "__PIDROID_BUILD_COMMIT__": JSON.stringify(gitBuildInfo.commit),
     "__PIDROID_BUILD_COMMIT_SHORT__": JSON.stringify(gitBuildInfo.commitShort),

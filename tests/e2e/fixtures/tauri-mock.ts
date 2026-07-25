@@ -56,6 +56,22 @@
 //                             same allow/deny logic the real Rust registry
 //                             produces.
 //   platform_info          — { platform: "test" }
+//   plugin:file-downloader|* /
+//   plugin:local-llm|status  — Task 10: Settings "Local model" section
+//                             coverage. Scriptable via
+//                             window.__pidroidLocalModelMock (seed
+//                             list_downloads() rows, register a
+//                             sha256-by-path table, emit DownloadEvents on a
+//                             start_download/watch_download Channel, arm a
+//                             one-shot cancel_download failure, set the
+//                             local-llm|status() payload) — see that block's
+//                             doc comment below for the full API and the
+//                             Channel-handling rationale. Only
+//                             plugin:local-llm|status is mocked; load_model/
+//                             generate/cancel_generation/unload_model are
+//                             not reached by anything this suite exercises
+//                             (LocalModelSection never loads/generates — see
+//                             its own doc comment).
 //
 // Channel-based streaming (llm_request) is NOT routed here — the worker
 // reaches its LLM through llm-fetch-mock.ts (Vite alias) instead, so the
@@ -105,6 +121,78 @@ export const tauriMockInitScript = `
   }
   const strongholdStore = loadStrongholdStore(); // key: client||recordKey → number[]
   const fsFiles = new Map(); // path → string
+
+  // ── file-downloader / local-llm plugin mocks (Task 10 — Settings "Local
+  // model" E2E coverage, tests/e2e/local-model-settings.spec.ts) ──────────
+  // Exposed as window.__pidroidLocalModelMock so a spec can both pre-seed
+  // state via an EXTRA page.addInitScript() call registered before
+  // page.goto() (needed for the restart-reattach journey: list_downloads()
+  // must already report a running row before LocalModelSection's mount
+  // effect ever runs) and script live behaviour via page.evaluate() after
+  // the app has started a download (emitting DownloadEvents, arming a
+  // fail-next-cancel flag). Both work regardless of registration order:
+  // setup.ts's fixture always registers THIS script (tauriMockInitScript)
+  // first, so window.__pidroidLocalModelMock already exists before any
+  // test-added init script or page.evaluate() call runs, on every
+  // navigation.
+  //
+  // Channel handling: startDownload/watchDownload's \`onEvent\` argument
+  // arrives here as the REAL @tauri-apps/api/core Channel instance, not a
+  // serialized wire value — this mock's invoke() is installed directly as
+  // window.__TAURI_INTERNALS__.invoke and called in-process (no real IPC
+  // boundary crossed), so \`args.onEvent\` is the exact object the guest-js
+  // module constructed (see start_download's \`new Channel()\` in
+  // src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts).
+  // Calling \`args.onEvent.onmessage(event)\` therefore drives the exact
+  // callback the caller passed to startDownload/watchDownload, without
+  // needing to replay Channel's raw \`{index, message}\` transformCallback
+  // envelope.
+  let nextMockDownloadId = 1;
+  const mockDownloadChannels = new Map(); // downloadId -> Channel (has .onmessage)
+  let mockListDownloadsRows = []; // DownloadEntry[] returned by list_downloads()
+  let mockDownloadsRoot = "/mock/downloads-root";
+  const mockSha256ByPath = new Map(); // absolutePath -> hex string
+  const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
+  let mockLocalLlmStatus = { loaded: false };
+
+  window.__pidroidLocalModelMock = {
+    // Seeds list_downloads()'s return value — used by the restart-reattach
+    // journey to simulate an in-flight download surviving an app restart.
+    seedListDownloads(rows) {
+      mockListDownloadsRows = rows;
+    },
+    setDownloadsRoot(path) {
+      mockDownloadsRoot = path;
+    },
+    // Registers the expected sha256 hex for a given absolute path. A path
+    // with no registered value falls back to a hash that can never match a
+    // real catalog sha256 (see the sha256 case below) — the corrupt-download
+    // journey relies on that default rather than having to opt into an
+    // explicitly wrong hash.
+    setSha256(absolutePath, hex) {
+      mockSha256ByPath.set(absolutePath, hex);
+    },
+    // Fires a DownloadEvent on the channel registered for downloadId by the
+    // most recent start_download/watch_download call.
+    emitDownloadEvent(downloadId, event) {
+      const channel = mockDownloadChannels.get(downloadId);
+      if (!channel) throw new Error("[tauri-mock] no channel registered for downloadId " + downloadId);
+      channel.onmessage({ downloadId, ...event });
+    },
+    // Makes the NEXT cancel_download(downloadId) call reject once (then
+    // reverts to normal success) — drives the failed-cancel journey.
+    failNextCancel(downloadId) {
+      mockCancelShouldFail.add(downloadId);
+    },
+    setLocalLlmStatus(status) {
+      mockLocalLlmStatus = status;
+    },
+    // Returns the most recently assigned start_download() downloadId, so
+    // tests never have to hardcode/guess it.
+    getLastDownloadId() {
+      return nextMockDownloadId - 1;
+    },
+  };
 
   // ── net_fetch / platform-approval state ─────────────────────────────
   // Mirrors Rust's ApprovalStore for the "network_fetch" scope: a set of
@@ -570,6 +658,42 @@ export const tauriMockInitScript = `
       case "get_current_deep_link":
         // No cold-start deep link in tests — return null.
         return null;
+      // ── Task 10: file-downloader / local-llm plugin commands ────────────────
+      // See the window.__pidroidLocalModelMock block above for the scriptable
+      // state these read/write.
+      case "plugin:file-downloader|start_download": {
+        const downloadId = nextMockDownloadId++;
+        mockDownloadChannels.set(downloadId, args.onEvent);
+        return { downloadId };
+      }
+      case "plugin:file-downloader|watch_download": {
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return null;
+      }
+      case "plugin:file-downloader|list_downloads":
+        return mockListDownloadsRows;
+      case "plugin:file-downloader|cancel_download": {
+        if (mockCancelShouldFail.has(args.downloadId)) {
+          mockCancelShouldFail.delete(args.downloadId);
+          throw new Error("Cancel failed (test-injected)");
+        }
+        mockDownloadChannels.delete(args.downloadId);
+        return null;
+      }
+      case "plugin:file-downloader|remove_download": {
+        mockDownloadChannels.delete(args.downloadId);
+        return null;
+      }
+      case "plugin:file-downloader|sha256": {
+        const hex = mockSha256ByPath.get(args.absolutePath);
+        // No registered value: fall back to a hash that can never match a
+        // real catalog sha256 — see setSha256's doc comment above.
+        return { hex: hex !== undefined ? hex : "0".repeat(64) };
+      }
+      case "plugin:file-downloader|get_downloads_root":
+        return { path: mockDownloadsRoot };
+      case "plugin:local-llm|status":
+        return mockLocalLlmStatus;
       // ── Phase 6 Task 5d: AgentService commands ─────────────────────────────
       // On desktop and in E2E tests there is no foreground AgentService, so
       // get_agent_service_status always reports not-running. start_agent_service,
