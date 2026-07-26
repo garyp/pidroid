@@ -42,19 +42,33 @@ Replace the interim single `register-provider` capability (PR #79) with a vocabu
 3. **`local-llm`** — installs `pi.localLlm` (the imperative engine bridge) for custom local `streamSimple` bodies. Analogous to `network` installing `pi.fetch`.
 4. **`request-download`** — installs `pi.requestModelDownload(...)` so an extension can *request* (not perform) a model download. It never grants the downloader plugin; it routes to an app-mediated, user-consented download of a catalog entry.
 
+### What `network` does and does *not* gate (important — resolves a Q1 confusion)
+
+There are **two distinct Rust network commands**, gated separately; conflating them over-grants:
+
+| Path | JS bridge | Rust command | Gated by |
+|---|---|---|---|
+| LLM streaming for a **declarative** provider | `globalThis.fetch` = `llmFetch` (`worker.ts:19`) | `llm_request` | Rust `provider_hosts` allowlist + active-provider pin — **NOT** the `network` capability |
+| Arbitrary extension egress | `pi.fetch` = `netFetch` | `net_fetch` | the **`network`** capability (per-origin approvals) |
+
+So **`register-remote-provider` is itself the egress grant** for a declarative remote provider: its conversations leave the device via `llm_request` whether or not `network` is held. `network` is a *separate, additive* capability that gates `pi.fetch` **only**. An extension needs `network` when — and only when — it calls `pi.fetch` directly: a **custom** `streamSimple` remote loop, or a **local** extension fetching a remote model catalog (see Catalog). Privileged worker-injected transports (the built-in declarative HTTP client via `llm_request`; `anthropic-oauth`'s `oauth_token_exchange`/`oauth_token_refresh` commands) are **not** `pi.fetch` and do not consume `network`.
+
 Consent statements derive from the held set:
 - `register-local-provider` alone → "registers an on-device model provider; your conversations never leave this device."
 - `register-local-provider` + `local-llm` → same, plus "runs models via the on-device engine."
-- `register-remote-provider` (± `network`) → "registers a model provider that sends your conversations to an external service."
+- `register-local-provider` + `network` → "runs models on-device (your conversations never leave this device), **and** can make network requests (e.g. to fetch its model catalog)." — the two clauses are independent and both true; do not collapse them.
+- `register-remote-provider` (± `network`) → "registers a model provider that sends your conversations to an external service." (The base clause holds from `register-remote-provider` alone, because declarative egress is via `llm_request`; `network` adds only "…and can make other network requests.")
 
 `web-fetch` keeps `network` (it fetches, registers no provider). The old `register-provider` string is removed from the vocabulary (no third-party ecosystem yet; no migration shim needed — the two built-ins re-declare).
 
 ### Migration of the built-ins
 - `local-model-provider` → `["register-local-provider"]` (declarative local; see below) — drops even the interim `register-provider`. If it stays *custom*, add `["register-local-provider", "local-llm"]`.
-- `anthropic-oauth` → `["register-remote-provider", "network"]` (its `oauth` marker is HTTP-transport; it overrides the built-in `anthropic` id — squarely remote).
+- `anthropic-oauth` → **`["register-remote-provider"]`** — **not** `network` (corrects the earlier draft). The `oauth` marker is HTTP-transport config, which `register-remote-provider` legitimizes on its own; the extension never calls `pi.fetch` (its Messages-API traffic is `llm_request`, its OAuth login/refresh is the worker-injected `oauth_token_exchange`/`oauth_token_refresh` privileged commands). It carries `network` **only** in the interim PR-#79 guard, whose validator rejects the `oauth` marker unless `network` is present — precisely the coupling this split removes. It overrides the built-in `anthropic` id — squarely remote.
 - `web-fetch` → unchanged.
 
-## The `pi.localLlm` bridge
+## The `pi.localLlm` bridge — future sketch (D4=a: NOT built in this project)
+
+> **Scope note (D4=a):** this bridge and the custom-local `streamSimple` arm are **deferred** — nothing on the critical path uses them (our own default and every declarative third-party provider run through the runtime-supplied transport, not this). The interface below is a **design sketch to build against later**, when a real custom-loop use case appears; it is not a task in this project. It is retained here so the eventual shape is on record and the capability vocabulary already has a slot for it.
 
 Installed only when `local-llm` is held; absent entirely otherwise (a bundle calling it gets a plain "not a function", matching `pi.fetch`'s no-stub pattern). Narrow, typed, model-id-addressed — never file paths, never raw plugin commands:
 
@@ -81,15 +95,20 @@ It does **not** grant the downloader plugin. It routes to an app-side handler th
 
 ## Catalog bundling
 
-A userspace extension can't import `src/local-llm/catalog.ts` (app code). It **bundles its own catalog** (static JSON compiled into the OPFS CJS bundle) — which is correct: a third-party local-model extension ships *its* models. Consequences:
+A userspace extension can't import `src/local-llm/catalog.ts` (app code); it supplies its own catalog. Two sources, and the design must not constrain an extension to the first:
 
-- The extension declares its models to `registerProvider` from its bundled data; the download/verify pin metadata (url/sha256/size) travels with it.
-- `pi.requestModelDownload(modelId)` needs the app to know that `modelId`'s URL/hash. **Decision D2 (resolved 2026-07-25 → extension passes the descriptor):** the extension passes a signed-by-nothing download descriptor (url, sha256, size, headers-needed) into `requestModelDownload`. The app shows the origin host in the consent prompt and pins the sha256 before writing. The app downloads an extension-supplied URL — acceptable because the download is user-consented and sha256-verified, and the file only ever feeds the local engine (never executed). This keeps the app catalog (`src/local-llm/`) as PiDroid's *own* shipped models while letting third parties bring their own; it is not a gatekeeper for what a third party may ship.
+- **Bundled catalog** (static JSON compiled into the OPFS CJS bundle) — the zero-network baseline: a third-party local-model extension ships *its* models, holds only `register-local-provider`, and never touches the network.
+- **Remote catalog** (fetched/refreshed over the network) — a legitimate and expected use case: an extension lists downloadable models from a server, refreshes that list, and lets the user pick one to download. It composes as **`register-local-provider` + `network`**, using `pi.fetch` for the catalog I/O. **This does not make it a remote *provider*** — inference still runs on-device; `network` here buys catalog fetching only, not a change in where conversations go (see the `network` semantics table above and the `register-local-provider` + `network` consent line). An extension may of course bundle a seed catalog *and* refresh it remotely.
+
+Either way:
+
+- The extension declares its models to `registerProvider` from its catalog data (bundled or fetched); the download/verify pin metadata (url/sha256/size) travels with each entry.
+- `pi.requestModelDownload(modelId)` needs the app to know that `modelId`'s URL/hash. **Decision D2 (resolved 2026-07-25 → extension passes the descriptor):** the extension passes a signed-by-nothing download descriptor (url, sha256, size, headers-needed) into `requestModelDownload`. The app shows the origin host in the consent prompt and pins the sha256 before writing. The app downloads an extension-supplied URL — acceptable because the download is user-consented and sha256-verified, and the file only ever feeds the local engine (never executed). The descriptor may come from a **fetched** catalog just as well as a bundled one — the consent + sha256-pin step is identical, so remote catalogs need no extra trust machinery. This keeps the app catalog (`src/local-llm/`) as PiDroid's *own* shipped models while letting third parties bring their own; it is not a gatekeeper for what a third party may ship.
 - PiDroid's own shipped local model: **Decision D3 (resolved 2026-07-25 → convert to the userspace path):** our default becomes the first consumer of the new surface — an ordinary `register-local-provider` extension (declarative local form, per D4), not an app-bundled system extension. This dogfoods the third-party path (one path for everyone, no built-in/userspace split) at the cost of more churn on a shipping feature. **This aligns the spec with Phase 3 as written** ("make PiDroid's default provider use it") and removes the earlier internal inconsistency where this bullet had recommended keeping it a system extension.
 
 ## Security analysis
 
-- **Local provider, no network egress:** `register-local-provider` structurally forbids HTTP-transport config, so composition can never route onto pi-ai's HTTP client; `pi.fetch` is absent without `network`; `pi.localLlm` reaches only the on-device engine. The built-in-override/merge-graft escape (PR #79 Critical) cannot occur because HTTP config and built-in-id override are both outside what the capability permits — this replaces inspection-based rejection with a structural guarantee.
+- **Local provider ⇒ inference never leaves the device:** `register-local-provider` structurally forbids HTTP-transport config, so *provider composition* can never route conversation context onto pi-ai's HTTP client; `pi.localLlm` reaches only the on-device engine. The built-in-override/merge-graft escape (PR #79 Critical) cannot occur because HTTP config and built-in-id override are both outside what the capability permits — inspection-based rejection replaced by a structural guarantee. This is a statement about *inference*, not the whole extension: a local-provider extension that *also* holds `network` (e.g. to fetch a remote catalog, per Catalog) can make network requests via `pi.fetch` — but that egress is the general per-origin-approved `net_fetch` path, entirely separate from provider transport, and it never carries a turn's conversation into pi-ai's HTTP client. The honest consent line for that composition names both facts (inference stays on-device; the extension can reach the network).
 - **Defense in depth unchanged:** Rust's `provider_hosts` allowlist and the active-provider pin remain the backstop for anything that reaches `llm_request`; `net_fetch`'s per-origin approvals back `pi.fetch`; the downloader plugin's Rust+Kotlin path containment (PR #79) backs `request-download`.
 - **`request-download`:** the app, not the extension, decides whether and what to download, with user consent and sha256 verification; the extension gets a coarse status only.
 - **Residual:** a `register-local-provider` extension still sees full conversation context (intrinsic to being a provider) — the honest consent line says so ("registers a provider"), and the point is it cannot *exfiltrate* it.
