@@ -24,6 +24,7 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "rust:ci": "cargo check --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml",
+    "pin-local-models": "node scripts/pin-local-models.mjs",
     "pretest:android:build": "npm run android:sync-sources",
     "test:android:build": "JAVA_HOME=${JAVA_HOME:-/usr/lib64/jvm/java-21-openjdk-21} PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 VITE_GOOGLE_OAUTH_CLIENT_ID=test-google-client-id tauri android build --debug --apk --target x86_64",
     "test:android:install": "${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb install -r -d src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk",

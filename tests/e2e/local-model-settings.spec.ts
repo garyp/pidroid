@@ -1,0 +1,347 @@
+/**
+ * E2E coverage for the Settings "Local model" section (Task 9's
+ * `src/ui/LocalModelSection.tsx`) — download, verify, corrupt-detect,
+ * cancel, delete, gated-download token handling, restart re-attach, and the
+ * MTP badge.
+ *
+ * Catalog: the real committed `src/local-llm/catalog.ts` ships fully
+ * unpinned (huggingface.co was proxy-blocked at authoring time — see that
+ * file's module doc comment), so it cannot exercise the download/ready,
+ * gated-download, or not-downloadable states at once. This suite runs
+ * against catalog.ts's `PIDROID_E2E`-gated test override instead (see its
+ * `E2E_TEST_AUTHORED_MODELS`/`E2E_TEST_CATALOG_DATA`). playwright.config.ts
+ * runs this spec against a DEDICATED "chromium-local-model" project/dev
+ * server with `PIDROID_E2E=1` — deliberately not set on the main dev server
+ * every other spec uses, and not set for the Android suite either, both of
+ * which must keep exercising the real (all-unpinned, no HF-token row)
+ * catalog. Learned the hard way: an earlier version of this change set
+ * `PIDROID_E2E=1` process-wide, and the test catalog's `requiresHfToken`
+ * entry renders LocalModelSection's HF-token "Save" button, which collided
+ * with `getByRole("button", { name: "Save" })` in a dozen unrelated Settings
+ * specs (a second accessibly-named "Save" button on the same page). The
+ * ids/fileNames/sha256 hex below are hand-kept in sync with the override —
+ * there is no shared import between this Node-side spec file and the
+ * Vite-processed browser bundle, so a change to one without the other will
+ * surface as a failing assertion here, not a silent drift.
+ *
+ * Tauri IPC: `plugin:file-downloader|*` and `plugin:local-llm|status` are
+ * mocked in tests/e2e/fixtures/tauri-mock.ts, scriptable via
+ * `window.__pidroidLocalModelMock` — see that block's doc comment for the
+ * full API and the Channel-handling rationale (DownloadEvents are delivered
+ * by calling the real `Channel` instance's `.onmessage` directly).
+ */
+import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
+import type { Page } from "@playwright/test";
+
+// Keep in sync with src/local-llm/catalog.ts's E2E_TEST_AUTHORED_MODELS /
+// E2E_TEST_CATALOG_DATA (PIDROID_E2E-gated override).
+const QWEN_0_6B_ID = "qwen3-0.6b"; // pinned, no HF token required
+const QWEN_8B_ID = "qwen3-8b"; // pinned, requiresHfToken: true
+const GEMMA_UNPINNED_ID = "gemma-4-e2b-it"; // left unpinned
+const QWEN_0_6B_FILENAME = "qwen3-0.6b.litertlm";
+const QWEN_8B_FILENAME = "qwen3-8b.litertlm";
+const QWEN_0_6B_SIZE_BYTES = 600_000_000;
+const QWEN_8B_SIZE_BYTES = 8_000_000_000;
+const QWEN_0_6B_SHA256 = "111111111111111111111111111111111111111111111111111111111111111a";
+
+// tauri-mock.ts's mockDownloadsRoot default — get_downloads_root() always
+// returns this unless a test calls window.__pidroidLocalModelMock.setDownloadsRoot().
+const DOWNLOADS_ROOT = "/mock/downloads-root";
+
+function expectedModelPath(id: string, fileName: string): string {
+  return `${DOWNLOADS_ROOT}/models/${id}/${fileName}`;
+}
+
+const QWEN_0_6B_PATH = expectedModelPath(QWEN_0_6B_ID, QWEN_0_6B_FILENAME);
+
+/** Navigates to the app, waits for worker boot, and opens the Settings view
+ * where LocalModelSection lives (see src/ui/SettingsView.tsx). */
+async function openSettings(page: Page): Promise<void> {
+  await page.goto("/");
+  await waitForWorkerBoot(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByTestId(`local-model-row-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 10_000 });
+}
+
+/** Clicks Download for `id` and waits for the Cancel button to appear —
+ * the reliable "startDownload's promise resolved with a real downloadId"
+ * signal (the Cancel button is hidden while downloadId is still the -1
+ * PENDING_DOWNLOAD_ID placeholder; see LocalModelSection.tsx). Returns the
+ * assigned downloadId (read back via the mock's counter, not guessed). */
+async function startDownloadAndGetId(page: Page, id: string): Promise<number> {
+  await page.getByTestId(`local-model-download-${id}`).click();
+  await expect(page.getByTestId(`local-model-cancel-${id}`)).toBeVisible({ timeout: 5_000 });
+  return page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+}
+
+async function emitEvent(
+  page: Page,
+  downloadId: number,
+  event: { status: string; bytesDownloaded: number; totalBytes: number; reason?: string; absolutePath?: string },
+): Promise<void> {
+  await page.evaluate(
+    ({ downloadId, event }) => window.__pidroidLocalModelMock.emitDownloadEvent(downloadId, event),
+    { downloadId, event },
+  );
+}
+
+test.describe("Settings — Local model", () => {
+  test("happy path: download → running progress → complete → verifying → ready", async ({ page }) => {
+    await openSettings(page);
+
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    // Register the matching sha256 BEFORE the "complete" event fires —
+    // verifyDownloadedFile calls sha256() as soon as it sees the event.
+    await page.evaluate(
+      ({ path, hex }) => window.__pidroidLocalModelMock.setSha256(path, hex),
+      { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
+    );
+
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}`);
+
+    await emitEvent(page, downloadId, { status: "running", bytesDownloaded: 100_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(progress).toHaveJSProperty("value", 100_000_000);
+
+    await emitEvent(page, downloadId, { status: "running", bytesDownloaded: 400_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(progress).toHaveJSProperty("value", 400_000_000);
+
+    await emitEvent(page, downloadId, {
+      status: "complete",
+      bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      absolutePath: QWEN_0_6B_PATH,
+    });
+
+    // Briefly "verifying" (sha256 in flight), then "ready" once it matches.
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveCount(0);
+  });
+
+  test("MTP badge: active backend + speculative decoding shown once ready", async ({ page }) => {
+    // llmStatus is fetched once at mount (LocalModelSection's boot effect),
+    // so it must be seeded BEFORE navigation — an extra addInitScript
+    // registered here runs after the fixture's base mock script (see
+    // tauri-mock.ts's window.__pidroidLocalModelMock doc comment on
+    // registration order), both before the app's own bundle executes.
+    await page.addInitScript(
+      ({ modelPath }) => {
+        window.__pidroidLocalModelMock.setLocalLlmStatus({
+          loaded: true,
+          modelPath,
+          activeBackend: "npu",
+          supportsSpeculativeDecoding: true,
+        });
+      },
+      { modelPath: QWEN_0_6B_PATH },
+    );
+
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+    await page.evaluate(
+      ({ path, hex }) => window.__pidroidLocalModelMock.setSha256(path, hex),
+      { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
+    );
+    await emitEvent(page, downloadId, {
+      status: "complete",
+      bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      absolutePath: QWEN_0_6B_PATH,
+    });
+
+    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}`);
+    await expect(badge).toBeVisible({ timeout: 5_000 });
+    await expect(badge).toHaveText("Active backend: npu · MTP");
+  });
+
+  test("failure path: failed event shows reason, retry available", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, {
+      status: "failed",
+      bytesDownloaded: 0,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      reason: "ENOSPC",
+    });
+
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveText("Download failed: ENOSPC");
+    // Reverted to idle: Download button is back and enabled — retry works.
+    const downloadButton = page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`);
+    await expect(downloadButton).toBeEnabled();
+    await downloadButton.click();
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("corrupt path: sha256 mismatch removes the file and reverts to not-downloaded", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    // Deliberately do NOT register a matching sha256 for QWEN_0_6B_PATH —
+    // the mock's default response for an unregistered path is a hash that
+    // can never match a real catalog sha256 (see tauri-mock.ts).
+    await emitEvent(page, downloadId, {
+      status: "complete",
+      bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      absolutePath: QWEN_0_6B_PATH,
+    });
+
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveText("Corrupt download, retry", {
+      timeout: 5_000,
+    });
+    // Back to not-downloaded — the Download button is showing again.
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible();
+
+    // removeDownload was called for the corrupt file's downloadId.
+    const removeCalls = await page.evaluate(
+      () =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|remove_download",
+        ),
+    );
+    expect(removeCalls.some((c) => c.args.downloadId === downloadId)).toBe(true);
+  });
+
+  test("cancel path: cancel during download returns to idle", async ({ page }) => {
+    await openSettings(page);
+    await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
+
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveCount(0);
+  });
+
+  test("failed-cancel path: cancelDownload rejection keeps downloading state, retry-cancel succeeds", async ({
+    page,
+  }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await page.evaluate((id) => window.__pidroidLocalModelMock.failNextCancel(id), downloadId);
+
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toContainText("Cancel failed", {
+      timeout: 5_000,
+    });
+    // Still downloading — the progress bar/cancel button, not the Download
+    // button, are showing.
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toHaveCount(0);
+
+    // Retry: the one-shot failure flag was consumed, so this cancel succeeds.
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("token row: gated entry disabled without token, save/mask/download-header/clear", async ({ page }) => {
+    await openSettings(page);
+
+    const gatedDownload = page.getByTestId(`local-model-download-${QWEN_8B_ID}`);
+    await expect(gatedDownload).toBeDisabled();
+
+    const tokenInput = page.getByTestId("local-model-hf-token-input");
+    const testToken = "hf_e2e_test_token_value";
+    await tokenInput.fill(testToken);
+    await page.getByTestId("local-model-hf-token-save").click();
+    await expect(page.locator(".settings-hint", { hasText: "Saved." })).toBeVisible({ timeout: 5_000 });
+
+    // Masked display: the input never re-renders the raw token — it's
+    // cleared, and the placeholder switches to the "already saved" hint.
+    await expect(tokenInput).toHaveValue("");
+    await expect(tokenInput).toHaveAttribute("placeholder", "Token set — leave blank to keep");
+
+    // Gated download is now enabled and includes the Authorization header.
+    await expect(gatedDownload).toBeEnabled();
+    await gatedDownload.click();
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_8B_ID}`)).toBeVisible({ timeout: 5_000 });
+    // Progress bar reflects this entry's own (larger) catalog size, not a
+    // stale value carried over from the qwen3-0.6b row.
+    await expect(page.getByTestId(`local-model-progress-${QWEN_8B_ID}`)).toHaveJSProperty("max", QWEN_8B_SIZE_BYTES);
+
+    const startCalls = await page.evaluate(
+      () =>
+        (
+          window.__pidroidTauriCalls as {
+            cmd: string;
+            args: { url?: string; headers?: Record<string, string> };
+          }[]
+        ).filter((c) => c.cmd === "plugin:file-downloader|start_download"),
+    );
+    const gatedCall = startCalls.find((c) => c.args.url?.includes(QWEN_8B_FILENAME));
+    expect(gatedCall?.args.headers?.Authorization).toBe(`Bearer ${testToken}`);
+
+    // Cancel the gated download back to idle so the later "Clear disables
+    // the download button again" assertion has a Download button to find.
+    await page.getByTestId(`local-model-cancel-${QWEN_8B_ID}`).click();
+    await expect(gatedDownload).toBeVisible({ timeout: 5_000 });
+
+    // Reload (within the same test's browsing context — sessionStorage-backed
+    // Stronghold mock survives it, like the real on-device vault survives a
+    // worker restart): the saved token is echoed back, masked, without
+    // re-saving.
+    await page.reload();
+    await waitForWorkerBoot(page);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const tokenInputAfterReload = page.getByTestId("local-model-hf-token-input");
+    await expect(tokenInputAfterReload).toHaveAttribute("placeholder", "Token set — leave blank to keep", {
+      timeout: 10_000,
+    });
+    await expect(tokenInputAfterReload).toHaveValue("");
+
+    // Clear: the gated download disables again.
+    await page.getByTestId("local-model-hf-token-clear").click();
+    await expect(page.locator(".settings-hint", { hasText: "Cleared." })).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-download-${QWEN_8B_ID}`)).toBeDisabled();
+  });
+
+  test("restart re-attach: a persisted in-flight download resumes progress without user action", async ({
+    page,
+  }) => {
+    const persistedDownloadId = 555;
+
+    // Seed BEFORE navigation: list_downloads() must already report the
+    // running row, and localStorage must already carry the entry->downloadId
+    // mapping, before LocalModelSection's mount effect runs. Registered
+    // after the fixture's own addInitScript (tauriMockInitScript), so
+    // window.__pidroidLocalModelMock already exists by the time this runs —
+    // both still execute before the app's own bundle, on the same
+    // navigation. See tauri-mock.ts's doc comment for the ordering argument.
+    await page.addInitScript(
+      ({ id, sizeBytes, entryId }) => {
+        window.__pidroidLocalModelMock.seedListDownloads([
+          { downloadId: id, status: "running", bytesDownloaded: 150_000_000, totalBytes: sizeBytes },
+        ]);
+        localStorage.setItem(`pidroid:localModel:activeDownload:${entryId}`, String(id));
+      },
+      { id: persistedDownloadId, sizeBytes: QWEN_0_6B_SIZE_BYTES, entryId: QWEN_0_6B_ID },
+    );
+
+    await openSettings(page);
+
+    // Progress bar already shows the seeded values — no click needed.
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}`);
+    await expect(progress).toBeVisible({ timeout: 5_000 });
+    await expect(progress).toHaveJSProperty("value", 150_000_000);
+    await expect(progress).toHaveJSProperty("max", QWEN_0_6B_SIZE_BYTES);
+
+    // watch_download was called with the persisted id to keep receiving events.
+    const watchCalls = await page.evaluate(
+      () =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|watch_download",
+        ),
+    );
+    expect(watchCalls.some((c) => c.args.downloadId === persistedDownloadId)).toBe(true);
+  });
+
+  test("unpinned entry renders as not-downloadable", async ({ page }) => {
+    await openSettings(page);
+
+    const row = page.getByTestId(`local-model-row-${GEMMA_UNPINNED_ID}`);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("Not yet available (catalog entry not pinned)");
+    await expect(page.getByTestId(`local-model-download-${GEMMA_UNPINNED_ID}`)).toHaveCount(0);
+  });
+});

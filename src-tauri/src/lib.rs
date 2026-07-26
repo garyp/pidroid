@@ -64,6 +64,8 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())
+        .plugin(tauri_plugin_file_downloader::init())
+        .plugin(tauri_plugin_local_llm::init())
         .manage(approvals)
         .manage(llm_request::ActiveProvider::default())
         .manage(net_fetch::StreamRegistry::default())

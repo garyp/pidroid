@@ -14,6 +14,13 @@
  * Current callers of this module:
  *   - OAuth callback handler (`src/oauth/*.ts`) — stores access/refresh tokens
  *   - Test seam (`src/test-seam.ts`) — OAuth test helpers only
+ *   - `src/ui/LocalModelSection.tsx` — stores the Hugging Face access token
+ *     (provider id `"huggingface"`) used as a gated-download `Authorization`
+ *     header, not an LLM-provider API key; this is the same
+ *     `credentials/<provider>` slot the "do NOT use for LLM provider API
+ *     keys" warning above is about, but "huggingface" is not a `ModelRuntime`
+ *     provider so there is no `set_provider_api_key` slot for it to collide
+ *     with.
  */
 import { Client, Stronghold, type Store } from "@tauri-apps/plugin-stronghold";
 import { appDataDir, join } from "@tauri-apps/api/path";

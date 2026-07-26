@@ -61,8 +61,9 @@ import { sampleFormattingFactory } from "../extensions-default/sample-formatting
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
 import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
+import { localModelProviderFactory } from "../extensions-default/local-model-provider";
 import type { Capability } from "./extension-capabilities";
-import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { builtinProviders, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   createReadToolDefinition,
   createWriteToolDefinition,
@@ -123,6 +124,35 @@ import type { WorkerTestRequest, WorkerTestResponse } from "./worker-test-types"
 const workerSelf = self as unknown as RpcPort;
 
 const defaultModel = getBuiltinModel("anthropic", "claude-haiku-4-5");
+
+// The pi-ai built-in provider id set, computed once and threaded into
+// wrapPiForExtension (via extDeps.builtinProviderIds below) so a network-less
+// extension's registerProvider call can be rejected outright when it targets
+// a built-in id like "anthropic" — see extension-host.ts's registerProvider
+// registration-time guard for why overriding a built-in id must be an
+// unconditional reject rather than config-shape-dependent.
+//
+// Deliberately NOT `getBuiltinProviders()` (= `Object.keys(MODELS)` over the
+// generated static model catalog): that list omits "radius", a provider
+// pi-ai constructs dynamically (no static catalog entry — see
+// `BuiltinProvider`'s doc comment in providers/all.d.ts) but which
+// `ModelRuntime.create()` still seeds into its builtins map via the
+// `builtinProviders()` factory. A guard built on `getBuiltinProviders()`
+// alone would silently let a network-less extension register a "radius"
+// provider with models baked in — the missing-baseUrl "belt" elsewhere
+// doesn't catch that case.
+//
+// ModelRuntime itself doesn't expose an authoritative "just the builtin
+// ids" accessor: `builtins` is a private field, and the public
+// `getProviders()` returns the live *composed* set (builtins ∪ configured
+// ∪ already-registered extension providers), which would leak extension
+// ids into what's supposed to be the builtin allowlist. Instead, derive
+// this from the same `builtinProviders()` factory function
+// `ModelRuntime.create()` itself calls to seed its builtins map (see
+// node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js) —
+// that keeps this guard's notion of "built-in" locked to pi-ai's, with no
+// hand-maintained id list to drift out of sync again.
+const BUILTIN_PROVIDER_IDS = new Set<string>(builtinProviders().map((provider) => provider.id));
 
 // Virtual agent dir — services don't actually read it since we provide them
 // all via the services object; this path just satisfies the AgentSessionServices shape.
@@ -379,6 +409,7 @@ async function init(): Promise<void> {
     // migration) the web_fetch extension's own netFetch dep — same instance,
     // same per-origin ApprovalStore gate.
     netFetch: netHostApi.fetchBuffered,
+    builtinProviderIds: BUILTIN_PROVIDER_IDS,
     registerCompactableType: (customType: string, keyFn: (details: unknown) => string): void => {
       // Dedupe by customType (last-write-wins). The factory re-runs
       // loadExtensionsAsync on every session (re)build, so extensions
@@ -439,6 +470,18 @@ async function init(): Promise<void> {
     // its `sk-ant-oat` Bearer sniff) are inherited via
     // `composeModelProvider`'s `base` — see the doc's "Override Existing
     // Provider" section.
+    //
+    // `capabilities: ["register-provider", "network"]`: `register-provider`
+    // is required for any `pi.registerProvider()` call at all
+    // (`extension-host.ts`'s `METHOD_CAP`); `network` is required IN
+    // ADDITION because this provider's `oauth` config is exactly the
+    // network-transport marker `wrapPiForExtension`'s registration-time
+    // validator (`assertProviderConfigAllowedWithoutNetwork`) rejects for any
+    // extension that lacks `network` — a real OAuth login/refresh round-trip
+    // and Bearer-token Anthropic Messages-API traffic both leave the device.
+    // Dropping `network` here makes registration throw naming "network" (see
+    // `tests/default-extensions-capabilities.test.ts`'s dogfood case for this
+    // extension).
     {
       name: "anthropic-oauth",
       factory: anthropicOAuthProviderFactory({
@@ -446,7 +489,49 @@ async function init(): Promise<void> {
         refresh: refreshAnthropicToken,
         pkce: generatePkcePair,
       }) as never,
-      capabilities: ["network"],
+      capabilities: ["register-provider", "network"],
+    },
+    // Registers PiDroid's on-device LiteRT-LM models (`pidroid-local`
+    // provider) via the same DOCUMENTED `pi.registerProvider()`
+    // extension-factory path as anthropic-oauth above, this time using the
+    // "Custom Streaming API" (`streamSimple`) rather than `oauth` — see
+    // `src/extensions-default/local-model-provider.ts`'s doc comment for the
+    // full design writeup (api-string choice, settle-on-reject contract,
+    // requestId uniqueness, temperature routing).
+    //
+    // `capabilities: ["register-provider"]` — NO `network`. `register-provider`
+    // is required for `pi.registerProvider()` to be callable at all
+    // (`extension-host.ts`'s `METHOD_CAP`), but this extension's data never
+    // leaves the device: its entire transport is Tauri `invoke()` calls,
+    // `plugin:local-llm|*` / `plugin:file-downloader|*`, through the SAME
+    // proxied `@tauri-apps/api/core` `invoke` the worker already imports
+    // above (see the top-of-file comment on `worker-tauri-proxy`) — never
+    // `pi.fetch`, never pi-ai's own HTTP client. That is now an ENFORCED
+    // guarantee, not a self-declared one: `wrapPiForExtension`'s
+    // registration-time validator
+    // (`assertProviderConfigAllowedWithoutNetwork`) rejects any
+    // `pi.registerProvider()` config carrying an HTTP-transport marker
+    // (`oauth`/`headers`/`authHeader`/`refreshModels` unconditionally,
+    // `baseUrl`/`api`/`apiKey` unless paired with `streamSimple`, and any
+    // `models[]` entry's own `baseUrl`/`api` always) UNLESS the extension
+    // also holds `network`. This extension's config below sets
+    // `baseUrl`/`apiKey`/`api` alongside `streamSimple` purely to satisfy
+    // pi-coding-agent's own `validateExtensionProvider` bookkeeping
+    // requirements (a placeholder `baseUrl` because `models` is defined, and
+    // an `apiKey` to pass its "no authentication method configured" check) —
+    // `composeModelProvider` never routes any of this catalog's models
+    // through pi-ai's built-in HTTP client, only through `streamSimple`, so
+    // the validator exempts them precisely because `streamSimple` is
+    // present and no `models[]` entry overrides its own `baseUrl`/`api`. If
+    // this extension ever starts using `pi.fetch` or a real per-model
+    // `baseUrl`/`api` override, `network` must be added back — the
+    // validator (and `tests/default-extensions-capabilities.test.ts`'s
+    // dogfood suite) will catch the omission loudly at registration time
+    // rather than silently under-granting.
+    {
+      name: "local-model-provider",
+      factory: localModelProviderFactory({ invoke }) as never,
+      capabilities: ["register-provider"],
     },
     { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
     { name: "sample-progress", factory: sampleProgressFactory as never, capabilities: ["ui", "register-command"] },
@@ -478,7 +563,7 @@ async function init(): Promise<void> {
     // Fresh extension registration for THIS session (initial boot and every
     // later /clear, switch, or fork) — see the comment above resourceLoader.
     const t0ExtLoad = t();
-    const { errors: extErrors } = await resourceLoader.loadExtensionsAsync(cwd);
+    const { errors: extErrors, runtime: extRuntime } = await resourceLoader.loadExtensionsAsync(cwd);
     if (!resourceLoaderMsCaptured) {
       resourceLoaderMs = t() - t0ExtLoad;
       resourceLoaderMsCaptured = true;
@@ -486,6 +571,35 @@ async function init(): Promise<void> {
     if (extErrors.length > 0) {
       console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
     }
+    // Drain extension-registered custom model providers (built-ins that call
+    // `pi.registerProvider()`, e.g. anthropic-oauth-provider.ts,
+    // local-model-provider.ts) into `modelRuntime` BEFORE resolving the
+    // session's active model below. `pi.registerProvider()` only PUSHES onto
+    // `extRuntime.pendingProviderRegistrations` (see
+    // node_modules/@earendil-works/pi-coding-agent's extensions/loader.js) —
+    // the registration only reaches `modelRuntime` once something drains that
+    // queue. Upstream's own `createAgentSessionServices()` does this drain
+    // right here (same point in its own boot sequence); PiDroid hand-rolls the
+    // rest of that function's job but had been skipping this step, relying
+    // instead on AgentSession's LATER internal ExtensionRunner binding (inside
+    // `createAgentSessionFromServices` below) to drain it — which happens
+    // AFTER `sessionModel` is already resolved and passed in as a hard
+    // override. Net effect without this drain: a persisted default
+    // provider/model that only an extension registers (`pidroid-local`) is
+    // invisible to the `modelRuntime.getModel()` lookup a few lines down on
+    // EVERY session (re)creation — initial boot, worker restart, /clear,
+    // switch, fork — silently falling back to the hardcoded `defaultModel`
+    // instead. Clearing the queue afterward (matching upstream) makes the
+    // later ExtensionRunner drain a no-op rather than a harmless duplicate.
+    for (const { name, config, extensionPath } of extRuntime.pendingProviderRegistrations) {
+      try {
+        modelRuntime.registerProvider(name, config);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[pidroid] extension "${extensionPath}" provider registration error: ${message}`);
+      }
+    }
+    extRuntime.pendingProviderRegistrations = [];
     const sm = SettingsManager.fromStorage(settingsStorage);
     const services: AgentSessionServices = {
       cwd,

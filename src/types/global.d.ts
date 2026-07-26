@@ -342,6 +342,54 @@ declare global {
     };
     /** Spy log populated by the E2E Tauri mock. Each entry records a Tauri invoke call. */
     __pidroidTauriCalls: Array<{ cmd: string; args: Record<string, unknown> }>;
+    /**
+     * Scriptable file-downloader/local-llm mock state for Task 10's Settings
+     * "Local model" E2E coverage (tests/e2e/local-model-settings.spec.ts).
+     * Installed by tests/e2e/fixtures/tauri-mock.ts — see that file's doc
+     * comment above the implementation for the full behavior and the
+     * Channel-handling rationale. Not present outside the E2E Tauri mock.
+     */
+    __pidroidLocalModelMock: {
+      seedListDownloads: (
+        rows: Array<{ downloadId: number; status: string; bytesDownloaded: number; totalBytes: number; absolutePath?: string }>,
+      ) => void;
+      setDownloadsRoot: (path: string) => void;
+      setSha256: (absolutePath: string, hex: string) => void;
+      emitDownloadEvent: (
+        downloadId: number,
+        event: { status: string; bytesDownloaded: number; totalBytes: number; reason?: string; absolutePath?: string },
+      ) => void;
+      failNextCancel: (downloadId: number) => void;
+      setLocalLlmStatus: (status: {
+        loaded: boolean;
+        modelPath?: string;
+        activeBackend?: string;
+        supportsSpeculativeDecoding?: boolean;
+      }) => void;
+      /** Returns the most recently assigned start_download() downloadId
+       * (nextMockDownloadId - 1), so tests never have to hardcode/guess it. */
+      getLastDownloadId: () => number;
+      /**
+       * Task 11 (tests/e2e/local-model-journey.spec.ts): scripts
+       * `plugin:local-llm|load_model`/`generate` responses. See
+       * tauri-mock.ts's doc comment above these mock state declarations for
+       * the full Channel-handling rationale.
+       */
+      setLoadModelResult: (result: {
+        activeBackend: "npu" | "gpu" | "cpu";
+        supportsSpeculativeDecoding?: boolean;
+      }) => void;
+      /** Every `plugin:local-llm|generate()` call's request payload so far,
+       * in invocation order (`onEvent` stripped). */
+      getGenerateCalls: () => Array<import("@pidroid/plugin-local-llm").LocalLlmRequest>;
+      getGenerateCallCount: () => number;
+      /** Fires an LlmEvent on the callIndex-th generate() call's Channel.
+       * A "done"/"error" event also resolves that call's invoke() promise. */
+      emitGenerateEvent: (
+        callIndex: number,
+        event: import("@pidroid/plugin-local-llm").LlmEvent,
+      ) => void;
+    };
   }
 }
 export {};

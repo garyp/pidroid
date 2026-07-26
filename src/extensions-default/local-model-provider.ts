@@ -1,0 +1,398 @@
+/**
+ * local-model-provider — registers PiDroid's on-device LiteRT-LM models as a
+ * `pi.registerProvider()` custom-streaming provider (`pidroid-local`).
+ *
+ * Wires together Task 6's static catalog (`src/local-llm/catalog.ts`) and
+ * Task 7's pure adapters (`src/agent/local-llm/request-mapping.ts`,
+ * `event-adapter.ts`) with the two guest-js plugins
+ * (`@pidroid/plugin-local-llm`, `@pidroid/plugin-file-downloader`) via
+ * `streamSimple` — the DOCUMENTED custom-streaming-API extension path (see
+ * `node_modules/@earendil-works/pi-coding-agent/docs/custom-provider.md`
+ * "Custom Streaming API"), same sanctioned-path rationale as
+ * `anthropic-oauth-provider.ts`.
+ *
+ * Uses the closed-over-deps factory shape:
+ * `localModelProviderFactory(deps) => (pi: ExtensionAPI) => void`, matching
+ * `anthropic-oauth-provider.ts` and `net-host-api.ts`'s `InvokeFn` DI
+ * pattern (`type InvokeFn = typeof tauriInvoke`, type-only import so no
+ * runtime dependency on the module is introduced beyond what's actually
+ * used). `invoke` is injected so tests can drive the plugin's wire protocol
+ * without a real Tauri IPC bridge; `Channel` is imported directly (like
+ * `llm-fetch.ts` and the guest-js plugins themselves do) because it carries
+ * no state worth mocking beyond its `onmessage` setter — tests `vi.mock`
+ * `@tauri-apps/api/core`'s `Channel` export with a minimal fake, the same
+ * pattern `tests/llm-fetch.test.ts` already uses.
+ *
+ * ---------------------------------------------------------------------------
+ * MANDATORY DESIGN DECISIONS (Task 7 review; see task-8-report.md):
+ *
+ * 1. `api`: the plan's "api omitted" note is wrong in practice —
+ *    `event-adapter.ts`'s `pumpEventsToStream` copies `model.api` into the
+ *    REQUIRED `AssistantMessage.api` field, and `pi-coding-agent`'s
+ *    `composeModelProvider` only routes to our `streamSimple` when
+ *    `model.api === extension.api` (`provider-composer.js`,
+ *    `validateExtensionProvider` also THROWS "api is required when
+ *    registering streamSimple" if omitted). `pi-ai`'s `Api` type is
+ *    `KnownApi | (string & {})` (`types.d.ts`), so the custom string below
+ *    is type-legal and was verified against that declaration.
+ *
+ * 2. Settle-on-reject: if `invoke("plugin:local-llm|generate", ...)` (or the
+ *    lazy `load_model` call before it) REJECTS before any wire event ever
+ *    arrives — model file missing, `UNSUPPORTED_PLATFORM` on desktop, or any
+ *    other native-engine failure — nothing else would ever settle the
+ *    `AssistantMessageEventStream`, and the agent loop would hang forever
+ *    waiting for a `done`/`error` event. The `try/catch` around the whole
+ *    generate path below always calls the adapter's returned handler with an
+ *    `{ type: "error", message }` event on any throw, translating the
+ *    Rust-side `UNSUPPORTED_PLATFORM: ...` prefix (see
+ *    `src-tauri/plugins/tauri-plugin-local-llm/src/desktop.rs`) to
+ *    `DESKTOP_UNSUPPORTED_MESSAGE`, and everything else (there is no stable,
+ *    parseable error code for a missing/corrupt model file coming back
+ *    through the Kotlin host — see `LocalLlmPlugin.kt`'s generic
+ *    `invoke.reject(describe(t))`) to `DOWNLOAD_FIRST_MESSAGE`, which is
+ *    also correct for the far more common case: an unpinned or
+ *    not-yet-downloaded catalog entry.
+ *
+ * 3. `temperature`: `SimpleStreamOptions extends StreamOptions`, which
+ *    carries `temperature?: number` (`pi-ai/dist/types.d.ts`). Routed into
+ *    `ToLocalLlmRequestOptions.temperature` -> `LocalLlmRequest.temperature`
+ *    (small addition to `request-mapping.ts`, with its own test).
+ *
+ * 4. `requestId` uniqueness: minted fresh via `crypto.randomUUID()` on every
+ *    `streamSimple` call (NOT reused across retries/calls) — see
+ *    `mintRequestId`'s doc comment at the call site below for the
+ *    uniqueness contract this satisfies (the Kotlin host derives tool-call
+ *    ids from `requestId`, and `cancelGeneration` keys cancellation on it).
+ *    `options.signal` is wired to `plugin:local-llm|cancel_generation`.
+ * ---------------------------------------------------------------------------
+ * FIX ROUND 1 (review of the initial implementation):
+ *
+ * A. Abort during (or immediately after) the lazy `load_model` call used to
+ *    fall through to `generate` unconditionally — `cancelOnAbort` was wired
+ *    up but calling it while `load_model` was still in flight is a no-op
+ *    (`LlmEngineHost.kt`'s cancellation keys off a `requestId` that the
+ *    native side has never seen yet, since `generate` hadn't been invoked).
+ *    Model load is the multi-second operation users are most likely to
+ *    cancel, so `streamSimple` now checks `options?.signal?.aborted` TWICE:
+ *    before calling `ensureModelLoaded` at all (skip the load entirely), and
+ *    again right after it resolves, before the `generate` invoke. Either
+ *    check short-circuits through the SAME settle-on-reject path as any
+ *    other failure (`handleEvent({ type: "error", ... })`) — not a separate
+ *    settle mechanism — so `event-adapter.ts`'s own `signal?.aborted` check
+ *    still does the "aborted" vs. "error" `stopReason` discrimination.
+ *
+ * B. Hand-rolled `invoke()` calls, not the guest-js exports: see the doc
+ *    comment directly above `ensureModelLoaded`/the `generate` call site.
+ * ---------------------------------------------------------------------------
+ * FIX ROUND 2 (whole-branch review, finding C1):
+ *
+ * C. The abort listener's lifetime is bounded by the STREAM, not by the
+ *    `generate` invoke. `LocalLlmPlugin.kt`'s `generate` resolves its
+ *    `Invoke` as soon as the decode coroutine is *launched*, so detaching
+ *    the listener in a `finally` around `await invoke(...)` (as the original
+ *    implementation did) left the listener attached for roughly one IPC
+ *    round-trip — never for the multi-second decode a user actually presses
+ *    Stop during. `onWireEvent` now detaches on the terminal `done`/`error`
+ *    wire event instead; the invoke's rejection path detaches through that
+ *    same funnel. See `onWireEvent`'s own doc comment at the call site.
+ * ---------------------------------------------------------------------------
+ */
+import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessageEventStream,
+  type Context,
+  type Model,
+  type SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
+import type { LlmEvent } from "@pidroid/plugin-local-llm";
+import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
+import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
+import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
+
+/** Same DI shape as `net-host-api.ts`'s `InvokeFn` — the worker's proxied
+ * `@tauri-apps/api/core` `invoke` (patched by `worker-tauri-proxy.ts` so it
+ * works from inside the worker), injected rather than imported so tests can
+ * substitute a scripted mock. */
+export type InvokeFn = typeof tauriInvoke;
+
+export interface LocalModelProviderDeps {
+  invoke: InvokeFn;
+}
+
+/** Registered provider id — shows up as `pidroid-local` in `models.json`
+ * overrides, `list_models`, and the Settings model picker. */
+export const LOCAL_LLM_PROVIDER_ID = "pidroid-local";
+
+/** Custom `Api` string (see design decision 1 above). Not one of pi-ai's
+ * `KnownApi` values — legal because `Api = KnownApi | (string & {})`. */
+export const LOCAL_LLM_API = "pidroid-local";
+
+/** Surfaced when the catalog entry backing `model.id` is unpinned (no known
+ * download) or its file isn't present on disk (native-engine load/generate
+ * rejection with no stable, parseable "missing file" error code). */
+export const DOWNLOAD_FIRST_MESSAGE = "Download this model in Settings → Local model";
+
+/** Surfaced when `invoke()` rejects with the Rust `desktop.rs` stub's
+ * `UNSUPPORTED_PLATFORM: ...` message (local-llm is Android-only in v1). */
+export const DESKTOP_UNSUPPORTED_MESSAGE = "On-device models require Android";
+
+const UNSUPPORTED_PLATFORM_PREFIX = "UNSUPPORTED_PLATFORM";
+
+/** Surfaced when `options.signal` was already aborted before (or during)
+ * the lazy model load, i.e. before `generate` was ever invoked — see fix
+ * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
+ * `signal?.aborted` itself when handling this event, so it labels the
+ * resulting `AssistantMessageEvent`'s `stopReason` `"aborted"` rather than
+ * `"error"` even though the message text is the same shape as any other
+ * error event. */
+const ABORTED_MESSAGE = "Generation cancelled";
+
+/** Placeholder `baseUrl` — `streamSimple` intercepts every request for this
+ * provider (see `provider-composer.js`'s `model.api === extension.api`
+ * dispatch) so this value is never dereferenced. It still has to be a
+ * non-empty string: `applyExtension` in `provider-composer.js` throws
+ * `"baseUrl" is required when defining custom models` for a brand-new
+ * provider (no `base`/`defaults` to inherit one from) when `config.models`
+ * is set and `config.baseUrl` is missing. */
+const PLACEHOLDER_BASE_URL = "local://pidroid-local";
+
+/** Placeholder `apiKey` — never read; `streamSimple` never performs HTTP
+ * auth of any kind. Still required: `composeModelProvider` throws `"no
+ * authentication method configured"` unless at least one of `apiKey`/`oauth`
+ * is present, and without it the provider would also show as "not
+ * configured" in `list_provider_api_keys` (`ModelRuntime.hasConfiguredAuth`)
+ * even though there's nothing to configure. */
+const PLACEHOLDER_API_KEY = "unused-local-model-has-no-remote-auth";
+
+/** Output-token cap advertised to pi-ai's UI/context-usage accounting only.
+ * `LocalLlmRequest.maxTokens` is accepted-then-ignored by the Kotlin host
+ * (see `event-adapter.ts`'s "done" mapping-decision doc comment — the wire
+ * protocol has no `"length"` stop reason), so this is a display value, not
+ * an enforced cap. */
+const ADVERTISED_MAX_TOKENS = 4096;
+
+function joinDownloadsPath(downloadsRoot: string, relativePath: string): string {
+  return `${downloadsRoot.replace(/\/+$/, "")}/${relativePath}`;
+}
+
+/**
+ * Extracts a readable error message from any `streamSimple` failure —
+ * either the lazy `load_model` call or `generate` itself rejecting before a
+ * single wire event arrived. See design decision 2 above.
+ */
+function toReadableStreamError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+}
+
+export function localModelProviderFactory(deps: LocalModelProviderDeps): ExtensionFactory {
+  return (pi: ExtensionAPI): void => {
+    // Which catalog entry's `.litertlm` file is currently loaded into the
+    // native engine, if any. Closed over per extension-factory instance (one
+    // per worker, re-created on every /clear|switch|fork via
+    // loadExtensionsAsync — see worker.ts's resourceLoader comment) so a
+    // fresh worker always re-loads on its first generate.
+    let loadedModelId: string | null = null;
+
+    /**
+     * Lazily loads `entry`'s model file into the native engine — only when
+     * it isn't already the active model (first generate, or a model
+     * switch: the Kotlin host's `load_model` unloads whatever engine was
+     * previously loaded, so switching back to a prior model must reload it
+     * too — `loadedModelId` tracking a single scalar, not a cache/set, is
+     * intentional and matches that one-engine-at-a-time reality). Only ever
+     * called for a PINNED entry (checked by the caller); an unpinned entry
+     * has no known `fileName` and short-circuits before this is reached.
+     *
+     * Calls `plugin:file-downloader|get_downloads_root` and
+     * `plugin:local-llm|load_model` directly via `deps.invoke` rather than
+     * the guest-js `getDownloadsRoot()`/`loadModel()` exports
+     * (`@pidroid/plugin-file-downloader`, `@pidroid/plugin-local-llm`)
+     * those modules provide: the guest-js helpers import `invoke` directly
+     * from `@tauri-apps/api/core` at module scope (no DI seam), so they
+     * can't be swapped for a scripted test double the way `deps.invoke` can
+     * (see the `InvokeFn`/`net-host-api.ts` precedent in the file's top doc
+     * comment). This hand-rolls the same command names/argument shapes —
+     * `"plugin:file-downloader|get_downloads_root"`,
+     * `"plugin:local-llm|load_model"` with `{ modelPath, backend }` — as a
+     * DUPLICATE of the contract already defined in those guest-js files;
+     * keep the two in sync if either command's name or argument shape ever
+     * changes.
+     */
+    async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
+      if (loadedModelId === entry.id) return;
+      const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
+      const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry));
+      await deps.invoke("plugin:local-llm|load_model", { modelPath, backend: "auto" });
+      loadedModelId = entry.id;
+    }
+
+    function streamSimple(
+      model: Model<any>,
+      context: Context,
+      options?: SimpleStreamOptions,
+    ): AssistantMessageEventStream {
+      const stream = createAssistantMessageEventStream();
+      const handleEvent = pumpEventsToStream(model, stream, options?.signal);
+      const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === model.id);
+
+      void (async () => {
+        if (!entry || !isPinned(entry)) {
+          // No known download (unpinned) or the file isn't confirmed on
+          // disk yet — never call invoke() at all; there is no modelPath to
+          // pass. This entry is still REGISTERED (see the `models` map
+          // below) so it shows up in the model picker; only generation
+          // fails, readably, until the user downloads it.
+          handleEvent({ type: "error", message: DOWNLOAD_FIRST_MESSAGE });
+          return;
+        }
+
+        // Mint a UNIQUE requestId for THIS generate call. Uniqueness
+        // contract: the Kotlin host (`LlmEngineHost.kt`) derives tool-call
+        // ids from `requestId`, and `cancelGeneration(requestId)` keys
+        // cancellation on it — reusing an id across two in-flight or
+        // sequential calls would let a stale `cancelGeneration` cancel the
+        // wrong generation, or collide tool-call ids between turns. One
+        // fresh UUID per call, never reused, never derived from message
+        // content.
+        const requestId = crypto.randomUUID();
+        const request = toLocalLlmRequest(context, {
+          requestId,
+          maxTokens: options?.maxTokens,
+          temperature: options?.temperature,
+        });
+
+        let cancelOnAbort: (() => void) | undefined;
+
+        /** Idempotent detach of `cancelOnAbort`. Safe to call when the
+         * listener was never attached (pre-`generate` short-circuits) and
+         * safe to call twice (the listener itself is `{ once: true }`). */
+        const detachAbortListener = (): void => {
+          if (!cancelOnAbort) return;
+          options?.signal?.removeEventListener("abort", cancelOnAbort);
+          cancelOnAbort = undefined;
+        };
+
+        /**
+         * Fix round 2 (C1): the SINGLE funnel every wire event passes
+         * through, and the only place the abort listener is detached on the
+         * success path.
+         *
+         * The listener must stay attached until the STREAM settles, not
+         * until the `generate` invoke resolves. `LocalLlmPlugin.kt`'s
+         * `generate` command resolves its `Invoke` IMMEDIATELY (`invoke
+         * .resolve()` at the very end of the command body, after merely
+         * *launching* the decode coroutine — its own KDoc says so: "Resolves
+         * immediately: `generate`'s result is the event stream, not a return
+         * value"). So `await deps.invoke(...)` below settles after roughly
+         * one IPC round-trip, while the real multi-second decode has barely
+         * begun. Detaching there — as this code originally did, in a
+         * `finally` — meant a user pressing Stop mid-decode fired an `abort`
+         * event with no listener attached, so `cancel_generation` (whose
+         * only production caller is that listener) was never invoked: the
+         * native decode ran to completion and the next message queued behind
+         * it on the host's engine mutex.
+         *
+         * Terminal `done`/`error` wire events are the real end of the
+         * stream (see `event-adapter.ts`'s `settled` flag and
+         * `LocalLlmPlugin.kt`'s guarantee that every launched generation
+         * emits exactly one of them — including its `CancellationException`
+         * arm and the `invokeOnCompletion` "plugin has been destroyed"
+         * fallback), so detaching on them keeps the listener alive for
+         * exactly the window in which `cancel_generation` can do something,
+         * and no longer.
+         */
+        const onWireEvent = (event: LlmEvent): void => {
+          if (event.type === "done" || event.type === "error") {
+            detachAbortListener();
+          }
+          handleEvent(event);
+        };
+
+        try {
+          // Fix round 1 (A): if the caller already aborted before we even
+          // started, don't touch invoke() at all — skip the (potentially
+          // multi-second) model load entirely and settle immediately.
+          // `handleEvent` reads `options?.signal` itself (captured when
+          // `pumpEventsToStream` was constructed above), so it correctly
+          // labels this "aborted" rather than "error".
+          if (options?.signal?.aborted) {
+            onWireEvent({ type: "error", message: ABORTED_MESSAGE });
+            return;
+          }
+
+          await ensureModelLoaded(entry);
+
+          // Fix round 1 (A): re-check immediately after the load resolves.
+          // `generate` has NOT been invoked yet at this point, so the
+          // native side has never seen `requestId` — calling
+          // `cancel_generation` here would be a no-op (nothing to cancel),
+          // not a real cancellation. Short-circuit through the same
+          // settle-on-reject path instead of firing a cancel for a
+          // generation that never started.
+          if (options?.signal?.aborted) {
+            onWireEvent({ type: "error", message: ABORTED_MESSAGE });
+            return;
+          }
+
+          if (options?.signal) {
+            cancelOnAbort = () => {
+              void deps.invoke("plugin:local-llm|cancel_generation", { requestId });
+            };
+            options.signal.addEventListener("abort", cancelOnAbort, { once: true });
+          }
+
+          // Hand-rolled invoke + Channel, not the guest-js `generate()`
+          // export — same DI-testability rationale as `ensureModelLoaded`'s
+          // doc comment above; this duplicates
+          // `"plugin:local-llm|generate"`'s command name/argument shape
+          // from `@pidroid/plugin-local-llm`'s guest-js.
+          const channel = new Channel<LlmEvent>();
+          channel.onmessage = onWireEvent;
+          await deps.invoke("plugin:local-llm|generate", { ...request, onEvent: channel });
+          // Deliberately NOTHING here: this invoke resolving means the
+          // decode has been *launched*, not finished (see `onWireEvent`'s
+          // doc comment). The abort listener stays attached; the terminal
+          // wire event detaches it.
+        } catch (err) {
+          // Settle-on-reject (design decision 2): nothing else will ever
+          // resolve `stream` if we don't call the handler here — the
+          // `settled` guard in pumpEventsToStream makes this safe to call
+          // even if a wire "error"/"done" event already settled the stream
+          // moments before the invoke() promise itself rejected. Routing it
+          // through `onWireEvent` also detaches the abort listener: a
+          // genuine invoke REJECTION is the one case where the invoke
+          // settling really does mean no stream is coming.
+          onWireEvent({ type: "error", message: toReadableStreamError(err) });
+        }
+      })();
+
+      return stream;
+    }
+
+    pi.registerProvider(LOCAL_LLM_PROVIDER_ID, {
+      name: "On-device (local)",
+      baseUrl: PLACEHOLDER_BASE_URL,
+      apiKey: PLACEHOLDER_API_KEY,
+      api: LOCAL_LLM_API,
+      streamSimple,
+      // Every catalog entry is registered regardless of pinned state (see
+      // design decision 2 / the brief: "unpinned entries ARE registered so
+      // they appear in the picker; generate fails readably").
+      models: LOCAL_MODEL_CATALOG.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: entry.contextWindow,
+        maxTokens: ADVERTISED_MAX_TOKENS,
+      })),
+    });
+  };
+}
+
+export default localModelProviderFactory;

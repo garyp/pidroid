@@ -1,0 +1,110 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadModelRequest {
+    pub model_path: String,
+    pub backend: String, // "auto" | "npu" | "gpu" | "cpu"
+    pub cache_dir: Option<String>,
+    /// "auto" | "on" | "off". Missing means "auto" (model default — the
+    /// `ExperimentalFlags.enableSpeculativeDecoding` flag stays null, which is
+    /// unchanged behaviour from before this field existed). "on" sets the
+    /// flag true, which upstream can throw on at `Engine.initialize()` if the
+    /// model file lacks an MTP head — that surfaces as a normal `loadModel`
+    /// rejection. "off" sets it false. See `LlmEngineHost.load`'s KDoc.
+    pub speculative_decoding: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadModelResponse {
+    pub active_backend: String, // "npu" | "gpu" | "cpu"
+    /// Whether the loaded model file carries an MTP (multi-token prediction)
+    /// head, per LiteRT-LM's `Capabilities.hasSpeculativeDecodingSupport()`.
+    /// Absent (never a bare `null`) when the introspection itself failed —
+    /// purely informational, never gates `loadModel` succeeding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_speculative_decoding: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmToolDecl {
+    pub name: String,
+    pub description: String,
+    pub parameters_json_schema: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmMessage {
+    pub role: String, // "user" | "assistant" | "toolResult"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_json: Option<String>,
+}
+
+/// Grouped view of a `generate` call's request-shaped fields. The `generate`
+/// tauri command itself takes these as individual flattened arguments (see
+/// `lib.rs`) — mirroring how `start_download` in the file-downloader template
+/// builds `StartDownloadRequest` internally rather than deserializing it
+/// directly off the wire — so this type exists for internal grouping and for
+/// `mobile.rs`'s `run_mobile_plugin` forward, not as a command parameter.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLlmRequest {
+    pub request_id: String,
+    pub messages: Vec<LlmMessage>,
+    pub system_prompt: Option<String>,
+    pub tools: Option<Vec<LlmToolDecl>>,
+    pub max_tokens: Option<u32>,
+    pub temperature: Option<f64>,
+}
+
+/// Streamed while `generate` runs. Tagged on `type` with snake_case variant
+/// names so the wire shape matches the TS discriminated union verbatim:
+/// `{"type":"text_delta","text":"..."}`, `{"type":"done"}`, etc.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LlmEvent {
+    TextDelta {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        #[serde(rename = "argsJson")]
+        args_json: String,
+    },
+    Usage {
+        #[serde(rename = "promptTokens")]
+        prompt_tokens: u32,
+        #[serde(rename = "completionTokens")]
+        completion_tokens: u32,
+    },
+    Done,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusResponse {
+    pub loaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_backend: Option<String>,
+    /// See `LoadModelResponse::supports_speculative_decoding`. Absent when no
+    /// model is loaded, or when the introspection failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_speculative_decoding: Option<bool>,
+}

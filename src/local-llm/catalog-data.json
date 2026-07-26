@@ -1,0 +1,23 @@
+{
+  "qwen3-0.6b": {
+    "pinned": true,
+    "url": "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm",
+    "fileName": "Qwen3-0.6B.litertlm",
+    "sizeBytes": 614236160,
+    "sha256": "555579ff2f4fd13379abe69c1c3ab5200f7338bc92471557f1d6614a6e5ab0b4"
+  },
+  "qwen3-8b": {
+    "pinned": true,
+    "url": "https://huggingface.co/litert-community/Qwen3-8B/resolve/main/qwen3_8b_channelwise_int8_float32kv.litertlm",
+    "fileName": "qwen3_8b_channelwise_int8_float32kv.litertlm",
+    "sizeBytes": 8307720192,
+    "sha256": "2c24953f2ade203216d6588376dbabcecdd0aebac11667d4c24f1819e418e82c"
+  },
+  "gemma-4-e2b-it": {
+    "pinned": true,
+    "url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+    "fileName": "gemma-4-E2B-it.litertlm",
+    "sizeBytes": 2588147712,
+    "sha256": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c"
+  }
+}

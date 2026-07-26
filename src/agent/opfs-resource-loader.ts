@@ -46,7 +46,7 @@ type ThemesResult = ReturnType<ResourceLoader["getThemes"]>;
 import { existsSync, readFileSync, readdirSync, primeSyncHandle } from "../stubs/node-fs";
 import { PATH_RESOURCES_DIR, pathParts } from "../stubs/opfs-paths";
 import { parseFrontmatter } from "./frontmatter";
-import { wrapPiForExtension, resetRegisteredRenderers, type ExtensionHostDeps } from "./extension-host";
+import { wrapPiForExtension, resetRegisteredRenderers, resetRegisteredProviderOwners, type ExtensionHostDeps } from "./extension-host";
 import { sha256Hex } from "./extension-hash";
 import { toGrant, type Capability } from "./extension-capabilities";
 
@@ -157,6 +157,10 @@ export class OPFSResourceLoader implements ResourceLoader {
     // otherwise trip the "last-write-wins" warning below for every renderer
     // registered by a previous call.
     resetRegisteredRenderers();
+    // Same per-pass reset, for the registerProvider built-in/cross-extension-id
+    // ownership guard (extension-host.ts) — see resetRegisteredProviderOwners's
+    // doc comment for why this must run once per pass, not once per process.
+    resetRegisteredProviderOwners();
     // Prime the OPFS sync handles for every resource file the synchronous
     // getters (getSkills / getPrompts / getThemes / getAgentsFiles) will read.
     // The boot walk no longer pre-opens handles, so a resource written in a

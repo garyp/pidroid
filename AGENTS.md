@@ -13,6 +13,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 | Topic | Doc |
 |---|---|
 | Foreground service architecture | [`docs/architecture/foreground-service.md`](docs/architecture/foreground-service.md) |
+| On-device LLM (LiteRT-LM plugins, provider seam, prefix-delta rule) | [`docs/architecture/local-llm.md`](docs/architecture/local-llm.md) |
 | OAuth flow + provider registry | [`docs/architecture/oauth-flow.md`](docs/architecture/oauth-flow.md) |
 | Security boundary (Rust-side enforcement) | [`docs/architecture/security.md`](docs/architecture/security.md) |
 | Slash commands (pi command → PiDroid mapping) | [`docs/architecture/slash-commands.md`](docs/architecture/slash-commands.md) |
@@ -105,7 +106,7 @@ Every task in a phase plan should declare which layers it requires. Default: lay
 
 ## Architecture (one-paragraph orientation)
 
-Two processes inside the WebView: UI on the main thread, `pi-coding-agent`'s `AgentSessionRuntime` in a Web Worker, connected via Pi RPC (typed `MessageChannel`-style protocol, contract in `src/pi-rpc/types.ts`). The Agent Worker constructs services (`createStrongholdAuthStorage`, `ModelRegistry`, `SettingsManager`, `NullResourceLoader`) and provides Tauri-backed Operations (`readOps`, `writeOps`, `editOps`, etc.) to pi-coding-agent's tool factories. **Security enforcement lives in Rust**, not JS — see [`docs/architecture/security.md`](docs/architecture/security.md). On Android, a foreground service (`AgentService.kt`) can host the worker in a hidden WebView so it survives backgrounding — see [`docs/architecture/foreground-service.md`](docs/architecture/foreground-service.md). Node-only deps (`pi-coding-agent` and friends) are stubbed via `vite.config.ts` aliases in `src/stubs/`.
+Two processes inside the WebView: UI on the main thread, `pi-coding-agent`'s `AgentSessionRuntime` in a Web Worker, connected via Pi RPC (typed `MessageChannel`-style protocol, contract in `src/pi-rpc/types.ts`). The Agent Worker constructs services (`createStrongholdAuthStorage`, `ModelRegistry`, `SettingsManager`, `NullResourceLoader`) and provides Tauri-backed Operations (`readOps`, `writeOps`, `editOps`, etc.) to pi-coding-agent's tool factories. **Security enforcement lives in Rust**, not JS — see [`docs/architecture/security.md`](docs/architecture/security.md). On Android, a foreground service (`AgentService.kt`) can host the worker in a hidden WebView so it survives backgrounding — see [`docs/architecture/foreground-service.md`](docs/architecture/foreground-service.md). Node-only deps (`pi-coding-agent` and friends) are stubbed via `vite.config.ts` aliases in `src/stubs/`. `src-tauri/plugins/*` are self-contained Tauri mobile plugins (own Rust crate + Kotlin library module, wired in by Tauri's own build system, not the shadow-dir sync), compiled via the standard Android build; the `tauri-plugin-local-llm` plugin requires the K2/KGP 2.4.10 toolchain bump `scripts/sync-android-sources.sh` now applies — see [`docs/architecture/local-llm.md`](docs/architecture/local-llm.md).
 
 `VIRTUAL_CWD = "/"`. pi-coding-agent resolves relative→absolute paths inside the worker; the adapter strips the leading "/" and Tauri's `fs_bridge` prepends the real sandbox root (`app_data_dir`).
 

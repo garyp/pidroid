@@ -71,7 +71,11 @@ describe("wrapPiForExtension: capability gating", () => {
     expect(raw.registerCommand).toHaveBeenCalled();
 
     expect(() => pi["registerTool"]!({ execute: () => "ok" })).toThrow(/register-tool/);
-    expect(() => pi["registerProvider"]!("prov", {})).toThrow(/network/);
+    // registerProvider is gated on "register-provider" (not "network") since
+    // the register-provider/network split — this grant holds neither, so the
+    // denied() stub throws naming "register-provider", the METHOD_CAP gate it
+    // fails first.
+    expect(() => pi["registerProvider"]!("prov", {})).toThrow(/register-provider/);
     expect(raw.registerTool).not.toHaveBeenCalled();
     expect(raw.registerProvider).not.toHaveBeenCalled();
   });
