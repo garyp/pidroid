@@ -67,6 +67,10 @@
 //                             local-llm|status() payload) — see that block's
 //                             doc comment below for the full API and the
 //                             Channel-handling rationale.
+//   plugin:local-llm|get_device_soc — Task 8 (per-SoC model selection):
+//                             scriptable via
+//                             window.__pidroidLocalModelMock.setDeviceSoc();
+//                             defaults to the desktop stub's all-null shape.
 //   plugin:local-llm|load_model/
 //   generate/cancel_generation/
 //   unload_model             — Task 11: local-model-provider.ts's streamSimple
@@ -161,6 +165,12 @@ export const tauriMockInitScript = `
   const mockSha256ByPath = new Map(); // absolutePath -> hex string
   const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
   let mockLocalLlmStatus = { loaded: false };
+  // Task 8 (per-SoC model selection): plugin:local-llm|get_device_soc's
+  // canned response. Defaults to the desktop stub's all-null shape (see
+  // LocalLlm::get_device_soc in tauri-plugin-local-llm/src/desktop.rs) so
+  // every spec that never calls setDeviceSoc keeps resolving "portable",
+  // exactly like the real desktop/no-match case.
+  let mockDeviceSoc = { socManufacturer: null, socModel: null, hardware: null, board: null };
 
   // ── plugin:local-llm generate/load_model (Task 11 — cross-tab local-model
   // chat journey, tests/e2e/local-model-journey.spec.ts) ──────────────────
@@ -224,6 +234,11 @@ export const tauriMockInitScript = `
     },
     setLocalLlmStatus(status) {
       mockLocalLlmStatus = status;
+    },
+    // Task 8: overrides plugin:local-llm|get_device_soc's canned response —
+    // e.g. a Pixel Tensor SoC, to drive the per-SoC variant-selection UI.
+    setDeviceSoc(soc) {
+      mockDeviceSoc = soc;
     },
     // Returns the most recently assigned start_download() downloadId, so
     // tests never have to hardcode/guess it.
@@ -816,6 +831,8 @@ export const tauriMockInitScript = `
         return { path: mockDownloadsRoot };
       case "plugin:local-llm|status":
         return mockLocalLlmStatus;
+      case "plugin:local-llm|get_device_soc":
+        return mockDeviceSoc;
       case "plugin:local-llm|load_model":
         return mockLoadModelResult;
       case "plugin:local-llm|generate": {

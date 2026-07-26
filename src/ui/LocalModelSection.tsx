@@ -113,6 +113,25 @@ function joinDownloadsPath(downloadsRoot: string, relativePath: string): string 
   return `${downloadsRoot.replace(/\/+$/, "")}/${relativePath}`;
 }
 
+/**
+ * Per-model build label (Task 8, per-SoC model selection): turns a
+ * `ResolvedArtifact.soc` value into the text shown in the
+ * `data-testid="model-build-<id>"` span. `"portable"` (the sentinel
+ * `selectArtifact` returns whenever no hardware-specific variant applies —
+ * see `../local-llm/select-variant`) gets its own explicit message; every
+ * other value is a normalized `"<vendor>-<code...>"` string (e.g.
+ * `"google-tensor-g5"`, see `LocalModelVariant.soc` in `../local-llm/catalog`)
+ * — the vendor segment is dropped (redundant once the SoC-specific token
+ * follows it) and the remaining hyphen-separated segments are title-cased,
+ * e.g. `"google-tensor-g5"` -> `"Tensor G5"`.
+ */
+function formatSocBuildLabel(soc: ResolvedArtifact["soc"]): string {
+  if (soc === "portable") return "portable — no optimized build for this device";
+  const segments = soc.split("-").slice(1);
+  const formatted = segments.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
+  return `${formatted} build`;
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "unknown size";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -940,14 +959,19 @@ export function LocalModelSection({ client }: Props) {
         // Non-null: isPinned(entry) guarantees selectArtifact's portable
         // fallback. Reflects the CURRENTLY preferred variant's size — may
         // differ from entry.sizeBytes (the portable build's size) once a
-        // hardware-specific build is selected. Per-model build LABELS
-        // (e.g. "Tensor G5 build") are Task 8's job; this only fixes the
-        // displayed download size to match what Download will actually fetch.
+        // hardware-specific build is selected. Also drives the per-model
+        // build label below (Task 8): which build applies is a function of
+        // the SAME `preferredForDisplay.soc`, computed fresh on every render
+        // so it stays correct across a `preferHardware`/`deviceSoc` change,
+        // independent of the entry's download/ready state.
         const preferredForDisplay = resolvePreferred(entry)!;
 
         return (
           <div className="settings-row" key={entry.id} data-testid={`local-model-row-${entry.id}`}>
             <label>{entry.name}</label>
+            <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
+              {formatSocBuildLabel(preferredForDisplay.soc)}
+            </span>
 
             {state.status === "idle" && (
               <>
