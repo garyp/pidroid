@@ -2,6 +2,7 @@ package app.pidroid
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
@@ -83,12 +84,25 @@ class MainActivity : TauriActivity() {
         fun shareText(text: String) {
             val activity = instance ?: return
             activity.runOnUiThread {
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    putExtra(Intent.EXTRA_TEXT, text)
-                    type = "text/plain"
+                // Everything in here runs on the main looper, so an escaping
+                // exception is an uncaught exception and kills the app process.
+                // Two realistic sources: TransactionTooLargeException, when the
+                // intent extras overflow Android's ~1 MB per-process Binder
+                // buffer (the Rust side caps the payload well below that, but
+                // the buffer is shared with other in-flight transactions), and
+                // ActivityNotFoundException when no target can handle ACTION_SEND.
+                // Neither is worth a crash — a failed share sheet should just be
+                // a no-op the user can retry.
+                try {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        putExtra(Intent.EXTRA_TEXT, text)
+                        type = "text/plain"
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Share session")
+                    activity.startActivity(chooser)
+                } catch (t: Throwable) {
+                    Log.e("PiDroid", "shareText: failed to open the share sheet", t)
                 }
-                val chooser = Intent.createChooser(sendIntent, "Share session")
-                activity.startActivity(chooser)
             }
         }
     }
