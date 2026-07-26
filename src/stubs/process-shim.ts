@@ -76,13 +76,18 @@ if (typeof g.process === "undefined") {
 // `getPackageDir()` (getDocsPath() = `<packageDir>/docs`, etc.), and
 // `getPackageDir()` reads `process.env.PI_PACKAGE_DIR` first — its documented
 // relocation hook. The bundled docs are served at `/assets/pi-coding-agent`, so
-// without this the getters fall back to walking the bundle `__dirname` and the
-// system prompt tells the agent the docs live at a path that doesn't exist in
-// the sandbox (it then has to hunt for them). This is pi's own override
-// mechanism; it also relocates the other package-relative getters (themes,
-// package.json, …) consistently under the mount. Must be set before any
-// pi-coding-agent module evaluates — this shim is imported first in every entry
-// point (worker.ts, main.tsx).
+// without this the getters fall back to walking the bundle `__dirname`
+// (`/assets`) and the system prompt tells the agent the docs live at
+// `/assets/docs`, which doesn't exist (it then has to hunt for them).
+//
+// IMPORTANT: this RUNTIME set only reaches contexts that read the real
+// process.env — vitest (where pi's config.js is external) and any non-bundled
+// consumer. In the PRODUCTION bundle the bundler rewrites config.js's bare
+// `process.env` to `{}`, so this assignment never reaches getPackageDir there.
+// The production fix is the build-time `define: { "process.env.PI_PACKAGE_DIR" }`
+// in vite.config.ts, which bakes the same value in. Keep BOTH. Must be set
+// before any pi-coding-agent module evaluates — this shim is imported first in
+// every entry point (worker.ts, main.tsx).
 if (g.process) {
   g.process.env = g.process.env ?? ({} as NodeJS.ProcessEnv);
   g.process.env.PI_PACKAGE_DIR = "/assets/pi-coding-agent";
