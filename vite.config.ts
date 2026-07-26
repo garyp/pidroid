@@ -410,6 +410,14 @@ export default defineConfig({
   // app on any target.
   base: "./",
   define: {
+    // Bake pi-coding-agent's package-dir relocation hook at build time. pi's
+    // getPackageDir() reads process.env.PI_PACKAGE_DIR, but the bundler rewrites
+    // the bundled config.js's bare `process.env` to `{}`, so the RUNTIME set in
+    // process-shim.ts never reaches it — only a build-time define of this exact
+    // member access does. This is the production half of the fix (the shim covers
+    // vitest / non-bundled contexts). Points the docs/README/examples
+    // system-prompt paths at the /assets/pi-coding-agent mount.
+    "process.env.PI_PACKAGE_DIR": JSON.stringify("/assets/pi-coding-agent"),
     "import.meta.env.PIDROID_TEST_SEAM": JSON.stringify(PIDROID_TEST_SEAM ? "1" : ""),
     "import.meta.env.PIDROID_E2E": JSON.stringify(PIDROID_E2E ? "1" : ""),
     "__PIDROID_MOCK_LEAK_KEY__": JSON.stringify(PIDROID_MOCK_LEAK_KEY ? "1" : ""),
