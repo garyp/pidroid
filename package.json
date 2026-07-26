@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && NODE_OPTIONS=--max-old-space-size=6144 vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "android:sync-sources": "bash scripts/sync-android-sources.sh",
