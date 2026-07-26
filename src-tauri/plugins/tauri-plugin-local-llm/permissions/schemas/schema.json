@@ -319,6 +319,18 @@
           "markdownDescription": "Denies the generate command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_device_soc command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-device-soc",
+          "markdownDescription": "Enables the get_device_soc command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_device_soc command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-device-soc",
+          "markdownDescription": "Denies the get_device_soc command without any pre-configured scope."
+        },
+        {
           "description": "Enables the load_model command without any pre-configured scope.",
           "type": "string",
           "const": "allow-load-model",
@@ -355,10 +367,10 @@
           "markdownDescription": "Denies the unload_model command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the local-llm plugin\n#### This default permission set includes:\n\n- `allow-load-model`\n- `allow-generate`\n- `allow-cancel-generation`\n- `allow-unload-model`\n- `allow-status`",
+          "description": "Default permissions for the local-llm plugin\n#### This default permission set includes:\n\n- `allow-load-model`\n- `allow-generate`\n- `allow-cancel-generation`\n- `allow-unload-model`\n- `allow-status`\n- `allow-get-device-soc`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the local-llm plugin\n#### This default permission set includes:\n\n- `allow-load-model`\n- `allow-generate`\n- `allow-cancel-generation`\n- `allow-unload-model`\n- `allow-status`"
+          "markdownDescription": "Default permissions for the local-llm plugin\n#### This default permission set includes:\n\n- `allow-load-model`\n- `allow-generate`\n- `allow-cancel-generation`\n- `allow-unload-model`\n- `allow-status`\n- `allow-get-device-soc`"
         }
       ]
     }
