@@ -397,6 +397,111 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     30_000,
   );
 
+  // Fix round 2 (CONFIRMED data-loss finding on removeById): cancelling an
+  // IN-FLIGHT re-download (temp file mid-transfer, old final file still on
+  // disk from a previous completed download to the same relativePath) used
+  // to derive-and-delete the OLD final path too, because removeById treated
+  // every row whose local_uri ends in TEMP_SUFFIX as "already moved,
+  // safe to delete the derived final" — true only for a STATUS_SUCCESSFUL
+  // row. A plain Cancel during a toggle-triggered re-download must never
+  // touch the still-valid PREVIOUS model.
+  it(
+    "cancelling a re-download while still in flight leaves the PRE-EXISTING final-path file untouched",
+    async () => {
+      const relativePath = "test/redownload-cancel.bin";
+
+      // Establish a pre-existing, fully-downloaded file at the fixed
+      // destination — mirrors a "ready" model before a toggle-triggered
+      // re-download starts.
+      const firstRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({ fixtureUrl: FIXTURE_URL, relativePath, timeoutMs: 60_000 }),
+      )) as string;
+      const first = JSON.parse(firstRaw) as DownloadFlowResult;
+      expect(first.finalEvent.status).toBe("complete");
+      expect(first.hashHex).toBe(hostFixtureSha256);
+      const finalPath = first.finalEvent.absolutePath;
+      expect(finalPath).toBeTruthy();
+
+      // Start a SECOND download of DIFFERENT content to the SAME
+      // relativePath and cancel it immediately — no await between
+      // startDownload resolving and cancelDownload firing, the exact same
+      // timing the "cancelDownload immediately after start" test above
+      // already proves reliably lands before a "complete" event for a
+      // download of this size class in this environment.
+      const cancelRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeCancelFlowScript({ fixtureUrl: REDOWNLOAD_FIXTURE_URL, relativePath, settleMs: 3_000 }),
+      )) as string;
+      const cancelResult = JSON.parse(cancelRaw) as CancelFlowResult;
+
+      // Guard the test's own premise: this must exercise the IN-FLIGHT
+      // (non-terminal) cancel path, not a race where the re-download
+      // slipped through to "complete" before the cancel landed.
+      expect(
+        cancelResult.events.some((e) => e.status === "complete"),
+        `re-download must not have completed before cancel (flaky timing, re-run); events=${JSON.stringify(cancelResult.events)}`,
+      ).toBe(false);
+
+      const stillListed = cancelResult.listEntries.some((e) => e.downloadId === cancelResult.downloadId);
+      expect(stillListed, "the cancelled re-download's row must not appear in listDownloads()").toBe(false);
+
+      // The critical assertion: the PRE-EXISTING file from the FIRST
+      // download must be untouched by cancelling the in-flight re-download.
+      const survivalRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    const r = await mod.sha256(${JSON.stringify(finalPath)});
+    return JSON.stringify({ exists: true, hex: r.hex });
+  } catch (e) {
+    return JSON.stringify({ exists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const survival = JSON.parse(survivalRaw) as { exists: boolean; hex?: string; message?: string };
+      expect(
+        survival.exists,
+        `pre-existing file at ${finalPath} must survive cancelling an in-flight re-download — got ${JSON.stringify(survival)}`,
+      ).toBe(true);
+      expect(
+        survival.hex,
+        "surviving file's content must still be the ORIGINAL (first) fixture, not corrupted or replaced",
+      ).toBe(hostFixtureSha256);
+
+      // No leftover temp file either — cancel legitimately owns (and must
+      // still clean up) the temp file created for the now-cancelled row.
+      const tempPath = `${finalPath}${TEMP_SUFFIX}`;
+      const tempCheckRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    await mod.sha256(${JSON.stringify(tempPath)});
+    return JSON.stringify({ tempFileExists: true });
+  } catch (e) {
+    return JSON.stringify({ tempFileExists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const tempCheck = JSON.parse(tempCheckRaw) as { tempFileExists: boolean; message?: string };
+      expect(
+        tempCheck.tempFileExists,
+        `no ${TEMP_SUFFIX} file should remain at ${tempPath} after cancel; ${tempCheck.message ?? ""}`,
+      ).toBe(false);
+    },
+    120_000,
+  );
+
   // Run-sheet fix-wave item #2: the Rust `validate_relative_path` guard is
   // unit-tested and the Kotlin canonical-prefix guard in DownloaderPlugin.kt is
   // compile-verified only — this closes the on-device gap by driving the real

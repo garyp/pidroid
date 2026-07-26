@@ -248,17 +248,29 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // temp file is already gone and the row's own local_uri no longer
         // corresponds to any real file — `downloadManager.remove()` would
         // silently do nothing to the actual (final) file. Explicitly delete
-        // both possible locations here so `removeDownload` reliably deletes
-        // whatever is really on disk, whether the download is still
-        // in-flight (temp only), already moved (final only), or (a narrow
-        // race) both.
+        // it here so `removeDownload` reliably deletes whatever is really on
+        // disk for a completed row.
+        //
+        // Fix round 2 (CONFIRMED data-loss finding): the derived FINAL path
+        // must ONLY be deleted when the row's status is STATUS_SUCCESSFUL
+        // (i.e. the atomic move has already happened, so the final path
+        // really is this row's own file). For a running/paused/failed row,
+        // `local_uri` still ends in TEMP_SUFFIX but the atomic move has NOT
+        // happened yet — the final path (if one exists) belongs to a
+        // DIFFERENT, PREVIOUS download that is still the entry's valid,
+        // in-use file (exactly the redownloadEntry scenario: old model
+        // ready, new temp download in flight). Deleting the derived final
+        // path unconditionally here (the round-1 bug) meant cancelling an
+        // in-flight re-download deleted the still-valid OLD model too — a
+        // plain Cancel must never touch a file this row never produced.
         downloadManager.query(DownloadManager.Query().setFilterById(args.downloadId)).use { cursor ->
             if (cursor.moveToFirst()) {
+                val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                 val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                 val localUriPath = if (idx >= 0) cursor.getString(idx)?.let { Uri.parse(it).path } else null
                 if (localUriPath != null) {
                     File(localUriPath).delete()
-                    if (localUriPath.endsWith(TEMP_SUFFIX)) {
+                    if (statusCode == DownloadManager.STATUS_SUCCESSFUL && localUriPath.endsWith(TEMP_SUFFIX)) {
                         File(localUriPath.removeSuffix(TEMP_SUFFIX)).delete()
                     }
                 }
@@ -387,11 +399,15 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * restart, when no watcher was running to catch it earlier) sees the
      * real, permanent file location.
      *
-     * Idempotent: if the move already happened on a previous call (temp
-     * file gone, final file present), this just returns the final path
-     * without touching the filesystem again — safe to call from multiple
-     * concurrent readers (`listDownloads()` racing the polling watcher) any
-     * number of times for the same row.
+     * Idempotent AND safe under concurrent callers (`listDownloads()` racing
+     * the polling watcher — both funnel through `cursorToEntry`, so the same
+     * row can be resolved from two threads at nearly the same instant): if
+     * the move already happened (temp file gone, final file present), this
+     * just returns the final path without touching the filesystem again.
+     * See the fix round 2 note on the retry fallback below for how a
+     * genuine race between two callers is told apart from a real rename
+     * failure — this is NOT "call it any number of times, from any number
+     * of threads, with no further care", the two branches below matter.
      *
      * `File.renameTo` is used because it maps to POSIX `rename(2)` on the
      * same filesystem, which atomically REPLACES an existing destination —
@@ -401,10 +417,28 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * the new one in a single filesystem operation only once the new
      * content is completely on disk. `renameTo` can occasionally fail on
      * some filesystem/OS combinations even for a same-directory rename; the
-     * one-shot delete-then-retry fallback below trades strict atomicity for
-     * NOT leaving a fully-downloaded model stuck at a temp path forever —
-     * failure of both attempts returns null rather than ever reporting the
-     * temp path as if it were the real file.
+     * fallback below trades strict atomicity for NOT leaving a
+     * fully-downloaded model stuck at a temp path forever — failure of both
+     * attempts returns null rather than ever reporting the temp path as if
+     * it were the real file.
+     *
+     * Fix round 2 (PLAUSIBLE finding): `renameTo` returning `false` is
+     * ambiguous — it means either "the destination refused the rename" OR
+     * "the SOURCE (temp file) no longer exists", and a concurrent caller
+     * winning the race is exactly the second case. The original fallback
+     * conflated the two: thread A renames temp→final successfully; thread
+     * B (already past its own `tempFile.exists()` check before A's rename
+     * ran) then calls `renameTo`, which fails because the source is gone —
+     * NOT because the destination refused it — but the old code read that
+     * as "destination refused, clear it and retry", deleting the final
+     * file A had JUST correctly produced. The retry then fails too (temp
+     * really is gone), so the download would incorrectly resolve to "no
+     * final file" even though A's result was completely correct.
+     * Re-checking `tempFile.exists()` before the destructive delete
+     * distinguishes the two cases: if the temp file is ALREADY gone by the
+     * time we'd retry, some other caller (almost certainly this exact race)
+     * already completed the move — trust the existing final file and
+     * return it rather than destroying it.
      */
     private fun resolveCompletedPath(localUriPath: String?): String? {
         if (localUriPath == null) return null
@@ -420,8 +454,19 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         if (tempFile.exists()) {
             var moved = tempFile.renameTo(finalFile)
             if (!moved && finalFile.exists()) {
-                // Fallback: some filesystems refuse to renameTo() over an
-                // existing destination. Clear it first and retry once.
+                if (!tempFile.exists()) {
+                    // The source disappeared between our first check and
+                    // this renameTo attempt — another caller (a concurrent
+                    // listDownloads()/queryEvent() resolving the SAME row)
+                    // already won the race and moved it. The final file is
+                    // its correct, just-produced result: trust it, do NOT
+                    // delete it.
+                    return finalPath
+                }
+                // Genuine same-directory renameTo refusal on some
+                // filesystem/OS combination (temp file still there, so this
+                // isn't the race above) — clear the destination and retry
+                // once.
                 finalFile.delete()
                 moved = tempFile.renameTo(finalFile)
             }
