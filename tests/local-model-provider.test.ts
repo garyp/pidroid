@@ -39,6 +39,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: true,
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["cpu"],
     contextWindow: 8192,
   };
@@ -56,6 +57,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: true,
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["cpu"],
     contextWindow: 4096,
   };
@@ -70,6 +72,9 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: false,
     requiresHfToken: false,
     toolCalling: true,
+    // Deliberately false: proves `reasoning` is read per-entry rather than
+    // hardcoded, and covers the "template ignores enable_thinking" case.
+    thinking: false,
     backends: ["cpu"],
     contextWindow: 8192,
   };
@@ -623,5 +628,75 @@ describe("localModelProviderFactory", () => {
 
     await collectEvents(stream as any);
     expect(cancelCalls).toEqual([]);
+  });
+
+  // -----------------------------------------------------------------------
+  // Thinking level -> enable_thinking.
+  //
+  // pi-agent-core sets `SimpleStreamOptions.reasoning` to undefined exactly
+  // when the session's thinking level is "off" (`agent.js`: `reasoning:
+  // thinkingLevel === "off" ? undefined : thinkingLevel`), so that is the
+  // signal this provider reads to drive LiteRT-LM's `enable_thinking`
+  // prompt-template variable.
+  // -----------------------------------------------------------------------
+
+  /** Captures the args `generate` was invoked with. */
+  function makeArgCapturingInvoke() {
+    let capturedGenerateArgs: any;
+    let markGenerateInvoked!: () => void;
+    const generateInvoked = new Promise<void>((resolve) => {
+      markGenerateInvoked = resolve;
+    });
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") return { activeBackend: "cpu" };
+      if (cmd === "plugin:local-llm|generate") {
+        capturedGenerateArgs = args;
+        markGenerateInvoked();
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+    return { invoke, generateInvoked, getGenerateArgs: () => capturedGenerateArgs };
+  }
+
+  it("sends enableThinking: false when the session's thinking level is off", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    // `reasoning` omitted === thinking level "off".
+    streamSimple(makeModel("fixture-pinned"), emptyContext(), {});
+    await generateInvoked;
+
+    expect(getGenerateArgs().enableThinking).toBe(false);
+  });
+
+  it("sends enableThinking: true for any non-off thinking level", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    streamSimple(makeModel("fixture-pinned"), emptyContext(), { reasoning: "medium" });
+    await generateInvoked;
+
+    expect(getGenerateArgs().enableThinking).toBe(true);
+  });
+
+  it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke: vi.fn() })(pi as any);
+
+    const models = pi.config!.models as Array<{ id: string; reasoning: boolean }>;
+    // pi-ai's getSupportedThinkingLevels returns ["off"] for a model with
+    // reasoning: false, and sdk.js clamps the session level against it — so
+    // the Settings thinking-level control would be inert without this.
+    expect(models.find((m) => m.id === "fixture-pinned")!.reasoning).toBe(true);
+    expect(models.find((m) => m.id === "fixture-unpinned")!.reasoning).toBe(false);
   });
 });

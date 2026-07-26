@@ -84,6 +84,21 @@ export interface LocalModelEntry {
   requiresHfToken: boolean;
   /** Whether this model/conversion supports pi-ai-shaped tool calling. */
   toolCalling: boolean;
+  /**
+   * Whether this model produces a reasoning block whose presence is gated by
+   * the `enable_thinking` prompt-template variable (LiteRT-LM `extraContext`).
+   *
+   * Drives two things: the registered model's pi-ai `reasoning` flag — which
+   * gates `getSupportedThinkingLevels`, so a `false` here clamps the session's
+   * thinking level to "off" and makes the Settings control inert — and whether
+   * `local-model-provider` bothers sending `enableThinking` at all.
+   *
+   * LiteRT-LM's Conversation docs name Qwen3 and SmolLM3-3B as the
+   * `enable_thinking` models; anything not confirmed is `false`, since a
+   * `true` on a template that ignores the variable would advertise a control
+   * that silently does nothing.
+   */
+  thinking: boolean;
   /** Acceleration backends this artifact is expected to run on, in the
    * order LiteRT-LM's automatic fallback would try them (NPU → GPU → CPU).
    * Always non-empty; every catalog entry that can run at all includes
@@ -126,6 +141,7 @@ interface AuthoredModelEntry {
   hfRepo: string;
   requiresHfToken: boolean;
   toolCalling: boolean;
+  thinking: boolean;
   backends: LocalLlmBackend[];
   contextWindow: number;
 }
@@ -148,6 +164,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/Qwen3-0.6B",
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
@@ -157,6 +174,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/Qwen3-8B",
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
@@ -166,6 +184,9 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
     requiresHfToken: false,
     toolCalling: true,
+    // Not confirmed to honour `enable_thinking` (LiteRT-LM's docs name Qwen3
+    // and SmolLM3-3B); conservative false until verified on device.
+    thinking: false,
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
@@ -217,6 +238,7 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/Qwen3-0.6B",
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768,
   },
@@ -226,6 +248,7 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/Qwen3-8B",
     requiresHfToken: true,
     toolCalling: true,
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768,
   },
@@ -235,6 +258,9 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
     requiresHfToken: false,
     toolCalling: true,
+    // Not confirmed to honour `enable_thinking` (LiteRT-LM's docs name Qwen3
+    // and SmolLM3-3B); conservative false until verified on device.
+    thinking: false,
     backends: ["gpu", "cpu"],
     contextWindow: 32768,
   },

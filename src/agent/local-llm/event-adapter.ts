@@ -128,11 +128,12 @@
  *   `thinking_start`/`_delta`/`_end` and a `ThinkingContent` block, which
  *   `ChatView.tsx` already renders as a collapsible thinking block.
  *
- *   Note this does NOT make the models `reasoning: true` in the registry —
- *   that flag gates `getSupportedThinkingLevels` (pi-ai `models.js`), i.e. the
- *   thinking-level selector, and LiteRT-LM 0.14.0 exposes no way to set a
- *   thinking level. Advertising levels we cannot honour would be a lie;
- *   rendering the thinking the model volunteers is not.
+ *   Whether the model reasons at all is controlled separately, by the
+ *   session's thinking level: `local-model-provider.ts` maps it onto
+ *   LiteRT-LM's `enable_thinking` prompt-template variable, and catalog
+ *   entries that honour it are registered `reasoning: true`. LiteRT-LM's knob
+ *   is a boolean rather than a budget, so every non-"off" level means the same
+ *   thing. See `docs/architecture/local-llm.md`.
  *
  * - **Stop markers terminate the turn.** When the `.litertlm` artifact's
  *   stop-token set doesn't match the token the model actually emits, that

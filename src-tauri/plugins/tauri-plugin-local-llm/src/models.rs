@@ -66,6 +66,10 @@ pub struct LocalLlmRequest {
     pub tools: Option<Vec<LlmToolDecl>>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f64>,
+    /// Sets the `enable_thinking` prompt-template variable via LiteRT-LM's
+    /// `extraContext`. `None` leaves the model's own template default alone
+    /// (Qwen3's is `default(true)`, i.e. thinking on).
+    pub enable_thinking: Option<bool>,
 }
 
 /// Streamed while `generate` runs. Tagged on `type` with snake_case variant

@@ -303,6 +303,20 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           requestId,
           maxTokens: options?.maxTokens,
           temperature: options?.temperature,
+          // FIX ROUND 3: drive LiteRT-LM's `enable_thinking` prompt-template
+          // variable from the session's existing thinking-level setting.
+          //
+          // pi-agent-core collapses the level to exactly this signal:
+          // `reasoning: thinkingLevel === "off" ? undefined : thinkingLevel`
+          // (`agent.js`), so `options.reasoning === undefined` means "off" and
+          // anything else means "on". LiteRT-LM's knob is a boolean, not a
+          // budget — the graded levels (minimal/low/medium/high) therefore all
+          // mean the same thing here, and none of them is a token budget.
+          //
+          // Sent only for entries whose template actually reads the variable:
+          // omitting it on the others leaves their template default alone
+          // rather than implying a control they don't have.
+          enableThinking: entry.thinking ? options?.reasoning !== undefined : undefined,
         });
 
         let cancelOnAbort: (() => void) | undefined;
@@ -436,7 +450,13 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       models: LOCAL_MODEL_CATALOG.map((entry) => ({
         id: entry.id,
         name: entry.name,
-        reasoning: false,
+        // Gates pi-ai's `getSupportedThinkingLevels`, which returns `["off"]`
+        // for a non-reasoning model — and `sdk.js` clamps the session's level
+        // against that list. A blanket `false` here (the pre-fix-round-3
+        // value) therefore pinned every local session to "off" and made the
+        // Settings thinking-level control inert, while the engine went on
+        // reasoning anyway because nothing ever set `enable_thinking`.
+        reasoning: entry.thinking,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: entry.contextWindow,

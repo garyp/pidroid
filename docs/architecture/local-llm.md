@@ -158,9 +158,8 @@ gives us two things a hosted provider's API would have resolved server-side:
 - **Inline reasoning.** LiteRT-LM has no separate reasoning channel, so a reasoning model emits
   its chain-of-thought as literal `<think>…</think>` text on the same channel as the answer.
   The scanner segments it, and the adapter emits `thinking_*` events + a `ThinkingContent`
-  block, which `ChatView.tsx` already renders as a collapsible thinking block. Catalog models
-  stay `reasoning: false`: that flag gates pi-ai's thinking-**level** selector
-  (`getSupportedThinkingLevels`), and LiteRT-LM 0.14.0 has no knob to set a level with.
+  block, which `ChatView.tsx` already renders as a collapsible thinking block. Whether the
+  model reasons at all is a separate control — see "Thinking is a setting" below.
 - **Stop markers.** The decode terminates on the stop-token set baked into the `.litertlm`
   artifact. When that set doesn't match what the model actually emits, the token is
   detokenized into the text stream verbatim *and generation continues past the end of the
@@ -187,6 +186,45 @@ role and never re-sends it. Cost: one conversation rebuild per affected turn.
 Markers can arrive split across wire deltas, so the scanner withholds any trailing partial
 match and releases it on `flush()` (called on `done`/`error`/`tool_call`) — no output is
 dropped, only delayed.
+
+---
+
+## Thinking is a setting, driven by `extraContext`
+
+A reasoning model's template decides for itself whether to emit a `<think>` block, gated on an
+`enable_thinking` variable — Qwen3's is:
+
+```jinja
+{%- if not enable_thinking|default(true) %}{{- '<think>\n\n</think>\n\n' }}{%- endif %}
+```
+
+**`default(true)`** — so a model whose template reads this variable *thinks unless told not to*.
+LiteRT-LM carries the variable through `extraContext`, on both `ConversationConfig.extraContext`
+and the `extraContext` argument to `sendMessageAsync` (v0.14.0). `LlmEngineHost` passes it in
+**both** places: the config's covers the preface and the `initialMessages` replay, while
+`sendMessageAsync`'s covers the message carrying the generation prompt — the one that actually
+decides whether the empty think block is pre-filled. Passing only the former would leave every
+append-fast-path turn rendering with the template default. It is also part of
+`ConversationSignature`, so flipping it forces a rebuild rather than mixing two renderings in
+one KV cache.
+
+The value comes from the session's existing **thinking level**. pi-agent-core collapses that to
+exactly the signal the provider needs (`agent.js`): `reasoning: thinkingLevel === "off" ?
+undefined : thinkingLevel`. So `SimpleStreamOptions.reasoning === undefined` means off, anything
+else means on. LiteRT-LM's knob is a boolean, not a token budget, so the graded levels
+(minimal/low/medium/high) are all equivalent here.
+
+**`LocalModelEntry.thinking` gates the whole thing**, and drives the registered model's pi-ai
+`reasoning` flag. That flag is load-bearing in a non-obvious way: `getSupportedThinkingLevels`
+returns `["off"]` for a `reasoning: false` model and `sdk.js` clamps the session level against
+that list — so a blanket `false` pins every local session to "off" *and* makes the Settings
+control inert. Entries whose template does not read `enable_thinking` keep `thinking: false`,
+so we never advertise a control that silently does nothing.
+
+**Historical note.** Before this was wired, PiDroid set neither `extraContext`, so every local
+turn ran with the template default (thinking ON) and no way to change it, while
+`reasoning: false` simultaneously pinned the Settings level to "off". On Qwen3-0.6B that
+produced turns spent entirely on reasoning with no answer and no tool call.
 
 ---
 

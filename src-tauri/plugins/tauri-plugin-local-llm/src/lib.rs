@@ -74,6 +74,7 @@ async fn generate<R: Runtime>(
     tools: Option<Vec<LlmToolDecl>>,
     max_tokens: Option<u32>,
     temperature: Option<f64>,
+    enable_thinking: Option<bool>,
     on_event: Channel<LlmEvent>,
 ) -> std::result::Result<(), String> {
     let payload = LocalLlmRequest {
@@ -83,6 +84,7 @@ async fn generate<R: Runtime>(
         tools,
         max_tokens,
         temperature,
+        enable_thinking,
     };
     app.local_llm().generate(payload, on_event).map_err(Into::into)
 }
