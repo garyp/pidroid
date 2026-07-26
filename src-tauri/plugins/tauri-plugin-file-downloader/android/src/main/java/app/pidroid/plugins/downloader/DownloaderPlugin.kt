@@ -263,14 +263,38 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // path unconditionally here (the round-1 bug) meant cancelling an
         // in-flight re-download deleted the still-valid OLD model too — a
         // plain Cancel must never touch a file this row never produced.
+        //
+        // Fix round 3 (residual data-loss finding): `STATUS_SUCCESSFUL`
+        // alone is NOT proof the move already happened — the temp→final
+        // rename is LAZY, only ever performed inside `resolveCompletedPath`
+        // (called from `cursorToEntry`, itself only reached via the polling
+        // watcher's next 200ms tick or a `listDownloads()` call). DownloadManager
+        // can flip a row to `STATUS_SUCCESSFUL` before that next tick ever
+        // runs — and `stopWatching(args.downloadId)` above can cancel the
+        // watcher coroutine mid-`delay(200)` before it ever observes this
+        // row as complete, narrowing but not closing the window. In that
+        // window this row's temp file is STILL the fully-downloaded new
+        // content (not yet moved) and the string-derived final path is
+        // STILL the previous download's file — deleting it would be the
+        // exact same data loss as the round-2 bug, just gated on a status
+        // flip instead of a `TEMP_SUFFIX` check. The only reliable signal
+        // that the move actually ran is the temp file's own absence
+        // (mirrors `resolveCompletedPath`'s own race-safety logic): only
+        // delete the derived final path when the row is
+        // `STATUS_SUCCESSFUL` AND its temp file no longer exists.
         downloadManager.query(DownloadManager.Query().setFilterById(args.downloadId)).use { cursor ->
             if (cursor.moveToFirst()) {
                 val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                 val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                 val localUriPath = if (idx >= 0) cursor.getString(idx)?.let { Uri.parse(it).path } else null
                 if (localUriPath != null) {
-                    File(localUriPath).delete()
-                    if (statusCode == DownloadManager.STATUS_SUCCESSFUL && localUriPath.endsWith(TEMP_SUFFIX)) {
+                    val tempFile = File(localUriPath)
+                    val tempExisted = tempFile.exists()
+                    tempFile.delete()
+                    if (statusCode == DownloadManager.STATUS_SUCCESSFUL &&
+                        localUriPath.endsWith(TEMP_SUFFIX) &&
+                        !tempExisted
+                    ) {
                         File(localUriPath.removeSuffix(TEMP_SUFFIX)).delete()
                     }
                 }
