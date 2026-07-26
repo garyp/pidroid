@@ -580,4 +580,48 @@ describe("localModelProviderFactory", () => {
     await Promise.resolve();
     expect(cancelCalls).toEqual([]);
   });
+  it("cancels the still-running native decode when the model emits its own stop token as text", async () => {
+    const { invoke, cancelCalls, generateInvoked, getRequestId, emit } = makeImmediateGenerateInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
+
+    await generateInvoked;
+    await flushMicrotasks();
+
+    // litert-community/Qwen3-0.6B: the artifact's stop-token set misses
+    // `<|endoftext|>`, so it arrives as text and the decode keeps running.
+    emit({ type: "text_delta", text: "The answer is 42.<|endoftext|>**read**" });
+    await flushMicrotasks();
+
+    // Nothing else would stop that decode — the user never pressed Stop, so
+    // the abort listener is not involved.
+    expect(cancelCalls).toEqual([getRequestId()]);
+
+    const events = await collectEvents(stream as any);
+    const done = events[events.length - 1] as { type: string; message: { content: unknown[] } };
+    expect(done.type).toBe("done");
+    expect(done.message.content).toEqual([{ type: "text", text: "The answer is 42." }]);
+  });
+
+  it("does not cancel anything when the turn ends normally", async () => {
+    const { invoke, cancelCalls, generateInvoked, emit } = makeImmediateGenerateInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
+
+    await generateInvoked;
+    await flushMicrotasks();
+    emit({ type: "text_delta", text: "clean answer" });
+    emit({ type: "done" });
+
+    await collectEvents(stream as any);
+    expect(cancelCalls).toEqual([]);
+  });
 });

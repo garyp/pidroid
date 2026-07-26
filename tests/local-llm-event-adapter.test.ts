@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { AssistantMessageEvent, Model } from "@earendil-works/pi-ai";
 import { pumpEventsToStream } from "../src/agent/local-llm/event-adapter";
@@ -213,7 +213,7 @@ describe("pumpEventsToStream — error path", () => {
     const controller = new AbortController();
     controller.abort();
     const stream = createAssistantMessageEventStream();
-    const handler = pumpEventsToStream(fakeModel(), stream, controller.signal);
+    const handler = pumpEventsToStream(fakeModel(), stream, { signal: controller.signal });
     feed(handler, [{ type: "error", message: "cancelled" }]);
 
     const finalMessage = await stream.result();
@@ -283,5 +283,183 @@ describe("pumpEventsToStream — interleaved text and tool calls close/reopen bl
 
     const finalMessage = await stream.result();
     expect(finalMessage.content.map((b) => b.type)).toEqual(["text", "toolCall", "text"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Inline reasoning + stop-marker enforcement (see response-text-scanner.ts).
+// Reproduces the Qwen3-0.6B report: chain-of-thought rendered as the final
+// answer, a stray `<|endoftext|>`, then a run-on continuation.
+// ---------------------------------------------------------------------------
+
+describe("pumpEventsToStream — inline <think> reasoning", () => {
+  it("routes <think> content to thinking events and the answer to text events", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "text_delta", text: "<think>Let me reason" },
+      { type: "text_delta", text: " about it.</think>The answer is 42." },
+      { type: "done" },
+    ]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual([
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_delta",
+      "thinking_end",
+      "text_start",
+      "text_delta",
+      "text_end",
+      "done",
+    ]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([
+      { type: "thinking", thinking: "Let me reason about it." },
+      { type: "text", text: "The answer is 42." },
+    ]);
+  });
+
+  it("closes an unterminated <think> block when the wire stream ends", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [{ type: "text_delta", text: "<think>never closed" }, { type: "done" }]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual([
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_end",
+      "done",
+    ]);
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([{ type: "thinking", thinking: "never closed" }]);
+  });
+
+  it("does not emit a thinking block for a model that never opens one", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [{ type: "text_delta", text: "plain answer" }, { type: "done" }]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([{ type: "text", text: "plain answer" }]);
+  });
+});
+
+describe("pumpEventsToStream — stop-marker enforcement", () => {
+  it("terminates the turn at <|endoftext|> and drops the run-on continuation", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "text_delta", text: "The answer is 42." },
+      { type: "text_delta", text: "<|endoftext|>**read**\n**write**\n**javascript**" },
+      // The native decode is still running, so more deltas arrive after the
+      // marker — every one of them must be dropped.
+      { type: "text_delta", text: "\n**grep**" },
+    ]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual(["start", "text_start", "text_delta", "text_end", "done"]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([{ type: "text", text: "The answer is 42." }]);
+    expect(finalMessage.stopReason).toBe("stop");
+  });
+
+  it("calls onEarlyStop exactly once so the caller can cancel the native decode", async () => {
+    const onEarlyStop = vi.fn();
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream, { onEarlyStop });
+    feed(handler, [
+      { type: "text_delta", text: "answer<|im_end|>trailing" },
+      { type: "text_delta", text: "more trailing" },
+    ]);
+    // The cancelled generation's own terminal event arrives afterwards.
+    handler({ type: "error", message: "cancelled" });
+
+    expect(onEarlyStop).toHaveBeenCalledTimes(1);
+    const finalMessage = await stream.result();
+    expect(finalMessage.stopReason).toBe("stop");
+  });
+
+  it("does not call onEarlyStop when the turn ends normally", async () => {
+    const onEarlyStop = vi.fn();
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream, { onEarlyStop });
+    feed(handler, [{ type: "text_delta", text: "clean answer" }, { type: "done" }]);
+
+    expect(onEarlyStop).not.toHaveBeenCalled();
+    await stream.result();
+  });
+
+  it("reports stopReason 'toolUse' when a tool call preceded the stop marker", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "tool_call", id: "call-1", name: "javascript", argsJson: '{"code":"1+1"}' },
+      { type: "text_delta", text: "<|endoftext|>noise" },
+    ]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.stopReason).toBe("toolUse");
+  });
+
+  it("emits text held back as a possible split marker when the turn ends without one", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    // "<|end" is a proper prefix of "<|endoftext|>" and must be withheld while
+    // streaming — but it is real text once 'done' proves no marker follows.
+    feed(handler, [{ type: "text_delta", text: "compare a <|end" }, { type: "done" }]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([{ type: "text", text: "compare a <|end" }]);
+  });
+
+  it("preserves partial reasoning when the stop marker lands inside a <think> block", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [{ type: "text_delta", text: "<think>half a thought<|endoftext|>**read**" }]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual([
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_end",
+      "done",
+    ]);
+    const finalMessage = await stream.result();
+    expect(finalMessage.content).toEqual([{ type: "thinking", thinking: "half a thought" }]);
+  });
+});
+
+describe("pumpEventsToStream — reasoning followed by a tool call", () => {
+  it("closes the thinking block before the tool call rather than folding the call into it", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "text_delta", text: "<think>I should run some JS.</think>" },
+      { type: "tool_call", id: "call-1", name: "javascript", argsJson: '{"code":"1+1"}' },
+      { type: "done" },
+    ]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual([
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_end",
+      "toolcall_start",
+      "toolcall_delta",
+      "toolcall_end",
+      "done",
+    ]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content.map((b) => b.type)).toEqual(["thinking", "toolCall"]);
+    expect(finalMessage.stopReason).toBe("toolUse");
   });
 });

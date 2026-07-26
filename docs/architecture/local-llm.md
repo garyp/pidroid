@@ -149,6 +149,47 @@ Bearer-token Anthropic Messages-API traffic genuinely leave the device.
 
 ---
 
+## Output text is scanned, not passed through
+
+`src/agent/local-llm/response-text-scanner.ts` sits between the plugin's wire `text_delta`
+events and `event-adapter.ts`'s pi-ai event emission. It exists because a raw on-device decode
+gives us two things a hosted provider's API would have resolved server-side:
+
+- **Inline reasoning.** LiteRT-LM has no separate reasoning channel, so a reasoning model emits
+  its chain-of-thought as literal `<think>…</think>` text on the same channel as the answer.
+  The scanner segments it, and the adapter emits `thinking_*` events + a `ThinkingContent`
+  block, which `ChatView.tsx` already renders as a collapsible thinking block. Catalog models
+  stay `reasoning: false`: that flag gates pi-ai's thinking-**level** selector
+  (`getSupportedThinkingLevels`), and LiteRT-LM 0.14.0 has no knob to set a level with.
+- **Stop markers.** The decode terminates on the stop-token set baked into the `.litertlm`
+  artifact. When that set doesn't match what the model actually emits, the token is
+  detokenized into the text stream verbatim *and generation continues past the end of the
+  turn*. `litert-community/Qwen3-0.6B` does exactly this with `<|endoftext|>` — Qwen3's
+  `eos_token` moved from `<|im_end|>` to `<|endoftext|>` between tokenizer revisions, so
+  conversions built against one revision mis-declare the other. The field report was a stray
+  `<|endoftext|>` followed by a run-on continuation (the model enumerating its own tool list).
+  `SamplerConfig` exposes only topK/topP/temperature/seed — there is no stop-sequence knob —
+  so `STOP_MARKERS` is enforced here instead.
+
+**Why app-side and not in `LlmEngineHost.kt`:** a table of per-model-family chat-template
+tokens is PiDroid-specific knowledge, and both plugins are deliberately model-agnostic and
+structured for extraction (see "Self-contained, future-standalone" above).
+
+On a stop marker the adapter settles the stream with a normal `done`, drops everything after
+it, and calls `PumpOptions.onEarlyStop`; `local-model-provider.ts` wires that to
+`plugin:local-llm|cancel_generation`. Cancelling is what protects the **next** turn:
+`LlmEngineHost.generate`'s `CancellationException` arm discards the conversation, so the KV
+cache holding the dropped run-on text is thrown away and the following request replays a clean
+history. Letting the decode finish instead would leave that garbage in the engine's context for
+the rest of the session, because the prefix-delta rule below matches the engine's own turn by
+role and never re-sends it. Cost: one conversation rebuild per affected turn.
+
+Markers can arrive split across wire deltas, so the scanner withholds any trailing partial
+match and releases it on `flush()` (called on `done`/`error`/`tool_call`) — no output is
+dropped, only delayed.
+
+---
+
 ## Conversation-state mapping (prefix-delta rule)
 
 pi-ai sends the full message history on every request; a LiteRT-LM `Conversation` holds native

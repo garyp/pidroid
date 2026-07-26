@@ -253,7 +253,30 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream {
       const stream = createAssistantMessageEventStream();
-      const handleEvent = pumpEventsToStream(model, stream, options?.signal);
+      // Set once `generate` has been invoked, so `onEarlyStop` can cancel the
+      // decode it started. Null before that point: the native side has never
+      // seen `requestId` yet, so a cancel would be a no-op (same reasoning as
+      // fix round 1 note A's pre-`generate` abort checks).
+      let cancelActiveGeneration: (() => void) | null = null;
+      const handleEvent = pumpEventsToStream(model, stream, {
+        signal: options?.signal,
+        // FIX ROUND 3: the model emitted its own end-of-turn token as literal
+        // text, which means the `.litertlm` artifact's stop-token set did not
+        // catch it and the native decode is STILL RUNNING past the end of the
+        // turn (see response-text-scanner.ts). The adapter has already settled
+        // the stream; cancelling here is what stops the wasted decode.
+        //
+        // It also protects the NEXT turn. `LlmEngineHost.generate`'s
+        // `CancellationException` arm discards the conversation, so the
+        // polluted KV cache — which holds the run-on continuation the adapter
+        // just dropped — is thrown away and the following request replays a
+        // clean history through `rebuildPlan`. Letting the decode finish
+        // instead would leave that garbage in the engine's context for the
+        // rest of the session, since the prefix-delta rule matches the
+        // engine's own turn by role and never re-sends it. The cost is one
+        // conversation rebuild per affected turn; a wrong context is worse.
+        onEarlyStop: () => cancelActiveGeneration?.(),
+      });
       const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === model.id);
 
       void (async () => {
@@ -325,6 +348,10 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         const onWireEvent = (event: LlmEvent): void => {
           if (event.type === "done" || event.type === "error") {
             detachAbortListener();
+            // The generation is over on the wire; a later `onEarlyStop` (which
+            // cannot happen, since the adapter is settled by then) must never
+            // cancel a subsequent turn's decode.
+            cancelActiveGeneration = null;
           }
           handleEvent(event);
         };
@@ -369,6 +396,13 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           // from `@pidroid/plugin-local-llm`'s guest-js.
           const channel = new Channel<LlmEvent>();
           channel.onmessage = onWireEvent;
+          // Armed BEFORE the invoke is awaited: `generate` streams its first
+          // wire events as soon as the native decode starts, and `onEarlyStop`
+          // can fire on any of them — including one that arrives before this
+          // await resumes.
+          cancelActiveGeneration = () => {
+            void deps.invoke("plugin:local-llm|cancel_generation", { requestId });
+          };
           await deps.invoke("plugin:local-llm|generate", { ...request, onEvent: channel });
           // Deliberately NOTHING here: this invoke resolving means the
           // decode has been *launched*, not finished (see `onWireEvent`'s

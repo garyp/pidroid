@@ -19,7 +19,7 @@
  *   { type: "text_start"; contentIndex: number; partial: AssistantMessage }
  *   { type: "text_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
  *   { type: "text_end"; contentIndex: number; content: string; partial: AssistantMessage }
- *   { type: "thinking_start" | "thinking_delta" | "thinking_end"; ... }  // unused: local-llm has no thinking channel
+ *   { type: "thinking_start" | "thinking_delta" | "thinking_end"; ... }  // emitted from inline <think> tags, see below
  *   { type: "toolcall_start"; contentIndex: number; partial: AssistantMessage }
  *   { type: "toolcall_delta"; contentIndex: number; delta: string; partial: AssistantMessage }
  *   { type: "toolcall_end"; contentIndex: number; toolCall: ToolCall; partial: AssistantMessage }
@@ -58,7 +58,7 @@
  * `Model` to compute `usage.cost` — neither is derivable from the stream
  * alone, so `model` is a required first parameter here.
  *
- * A `signal?: AbortSignal` third parameter was also added. The reference
+ * A third parameter, `options?: PumpOptions`, was also added. The reference
  * `streamMyProvider` pattern in custom-provider.md's "Stream Pattern"
  * section distinguishes `"aborted"` from `"error"` stopReasons via
  * `options?.signal?.aborted` at the moment the error is produced:
@@ -114,6 +114,37 @@
  * - Events after `done`/`error` are ignored (`settled` guard) — required by
  *   the brief's explicit test list, and belt-and-suspenders alongside
  *   `EventStream`'s own post-`done` no-op.
+ * ---------------------------------------------------------------------------
+ * FIX ROUND 3 (Qwen3-0.6B field report): wire `text_delta` text is no longer
+ * copied straight into a `text` content block. It goes through
+ * `response-text-scanner.ts` first, which does the two jobs a hosted
+ * provider's API would have done server-side:
+ *
+ * - **Inline reasoning becomes thinking events.** LiteRT-LM has no separate
+ *   reasoning channel, so a reasoning model (Qwen3) emits its
+ *   chain-of-thought as literal `<think>…</think>` text alongside the answer.
+ *   Without splitting it out, the whole thought process rendered as the
+ *   assistant's final response. Runs inside the tags now produce
+ *   `thinking_start`/`_delta`/`_end` and a `ThinkingContent` block, which
+ *   `ChatView.tsx` already renders as a collapsible thinking block.
+ *
+ *   Note this does NOT make the models `reasoning: true` in the registry —
+ *   that flag gates `getSupportedThinkingLevels` (pi-ai `models.js`), i.e. the
+ *   thinking-level selector, and LiteRT-LM 0.14.0 exposes no way to set a
+ *   thinking level. Advertising levels we cannot honour would be a lie;
+ *   rendering the thinking the model volunteers is not.
+ *
+ * - **Stop markers terminate the turn.** When the `.litertlm` artifact's
+ *   stop-token set doesn't match the token the model actually emits, that
+ *   token is detokenized into the text stream and the decode runs on past the
+ *   end of the turn. On a stop marker the adapter settles the stream itself
+ *   with a normal `done` and drops everything after — and calls
+ *   `PumpOptions.onEarlyStop` so the caller can cancel the still-running
+ *   native decode.
+ *
+ * Because a marker can be split across wire deltas, the scanner withholds any
+ * trailing partial match; `done`/`error`/`tool_call` therefore `flush()` it
+ * first so withheld text is never lost.
  */
 import {
   calculateCost,
@@ -126,9 +157,11 @@ import type {
   AssistantMessageEventStream,
   Model,
   TextContent,
+  ThinkingContent,
   ToolCall,
 } from "@earendil-works/pi-ai";
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
+import { createResponseTextScanner, type ScannedChannel } from "./response-text-scanner";
 
 const ZERO_COST: AssistantMessage["usage"]["cost"] = {
   input: 0,
@@ -166,11 +199,30 @@ function parseToolArguments(argsJson: string): { args: Record<string, unknown>; 
   }
 }
 
+export interface PumpOptions {
+  /**
+   * The same `AbortSignal` `streamSimple` received, used only to label a
+   * subsequent `error` event `"aborted"` rather than `"error"` (see the
+   * signature-deviation note in this file's doc comment).
+   */
+  signal?: AbortSignal;
+  /**
+   * Called at most once, when a chat-template stop marker is found in the
+   * model's own output text and this adapter therefore terminates the turn
+   * itself, *before* the wire stream produced a `done`/`error`. The native
+   * decode is still running at that moment — the caller is expected to cancel
+   * it (see `local-model-provider.ts`). Never called when the turn ends
+   * normally.
+   */
+  onEarlyStop?: () => void;
+}
+
 export function pumpEventsToStream(
   model: Model<any>,
   stream: AssistantMessageEventStream,
-  signal?: AbortSignal,
+  options?: PumpOptions,
 ): (e: LlmEvent) => void {
+  const { signal, onEarlyStop } = options ?? {};
   const output: AssistantMessage = {
     role: "assistant",
     content: [],
@@ -184,8 +236,14 @@ export function pumpEventsToStream(
 
   let started = false;
   let settled = false;
-  // Index into output.content of the currently-open text block, if any.
-  let openTextIndex: number | null = null;
+  // The currently-open text OR thinking block, if any. Both channels share one
+  // slot because the scanner can only ever be inside one of them at a time.
+  let openBlock: { channel: ScannedChannel; index: number } | null = null;
+
+  // Splits the model's raw output text into text/thinking runs and enforces
+  // chat-template stop markers — see response-text-scanner.ts for why the
+  // on-device path needs both.
+  const scanner = createResponseTextScanner();
 
   function ensureStarted(): void {
     if (started) return;
@@ -193,13 +251,55 @@ export function pumpEventsToStream(
     stream.push({ type: "start", partial: output });
   }
 
-  function closeOpenTextBlock(): void {
-    if (openTextIndex === null) return;
-    const block = output.content[openTextIndex];
-    if (block && block.type === "text") {
-      stream.push({ type: "text_end", contentIndex: openTextIndex, content: block.text, partial: output });
+  function closeOpenBlock(): void {
+    if (openBlock === null) return;
+    const { channel, index } = openBlock;
+    openBlock = null;
+    const block = output.content[index];
+    if (channel === "thinking") {
+      if (block && block.type === "thinking") {
+        stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
+      }
+      return;
     }
-    openTextIndex = null;
+    if (block && block.type === "text") {
+      stream.push({ type: "text_end", contentIndex: index, content: block.text, partial: output });
+    }
+  }
+
+  /** Appends one scanned run, opening/closing content blocks as the channel changes. */
+  function emitSegment(channel: ScannedChannel, text: string): void {
+    if (openBlock !== null && openBlock.channel !== channel) closeOpenBlock();
+    if (openBlock === null) {
+      const block: TextContent | ThinkingContent =
+        channel === "thinking" ? { type: "thinking", thinking: "" } : { type: "text", text: "" };
+      output.content.push(block);
+      const index = output.content.length - 1;
+      openBlock = { channel, index };
+      stream.push({ type: channel === "thinking" ? "thinking_start" : "text_start", contentIndex: index, partial: output });
+    }
+    const { index } = openBlock;
+    const block = output.content[index];
+    if (channel === "thinking") {
+      if (block && block.type === "thinking") block.thinking += text;
+      stream.push({ type: "thinking_delta", contentIndex: index, delta: text, partial: output });
+      return;
+    }
+    if (block && block.type === "text") block.text += text;
+    stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: output });
+  }
+
+  /**
+   * Settles the stream as a completed turn. Shared by the wire `done` event and
+   * the stop-marker path, so both produce an identical terminal shape.
+   */
+  function finishTurn(): void {
+    closeOpenBlock();
+    settled = true;
+    const reason: "stop" | "toolUse" = output.content.some((b) => b.type === "toolCall") ? "toolUse" : "stop";
+    output.stopReason = reason;
+    stream.push({ type: "done", reason, message: output });
+    stream.end();
   }
 
   return (event: LlmEvent): void => {
@@ -208,22 +308,26 @@ export function pumpEventsToStream(
 
     switch (event.type) {
       case "text_delta": {
-        if (openTextIndex === null) {
-          const block: TextContent = { type: "text", text: "" };
-          output.content.push(block);
-          openTextIndex = output.content.length - 1;
-          stream.push({ type: "text_start", contentIndex: openTextIndex, partial: output });
-        }
-        const block = output.content[openTextIndex];
-        if (block && block.type === "text") {
-          block.text += event.text;
-          stream.push({ type: "text_delta", contentIndex: openTextIndex, delta: event.text, partial: output });
+        const { segments, stopped } = scanner.push(event.text);
+        for (const segment of segments) emitSegment(segment.channel, segment.text);
+        if (stopped) {
+          // The model emitted its own end-of-turn token as text, which means
+          // the artifact's stop-token set did not catch it and the native
+          // decode is still running. End the turn here and let the caller stop
+          // the decode; everything after the marker is dropped by the scanner.
+          finishTurn();
+          onEarlyStop?.();
         }
         break;
       }
 
       case "tool_call": {
-        closeOpenTextBlock();
+        // Release any text withheld as a possible split marker before the tool
+        // call takes the next content slot, so content order matches the wire
+        // order. A marker cannot straddle a tool_call — its characters are
+        // contiguous in the decoded text — so this flush can never leak one.
+        for (const segment of scanner.flush().segments) emitSegment(segment.channel, segment.text);
+        closeOpenBlock();
         const { args, malformed } = parseToolArguments(event.argsJson);
         if (malformed) {
           appendAssistantMessageDiagnostic(
@@ -253,17 +357,14 @@ export function pumpEventsToStream(
       }
 
       case "done": {
-        closeOpenTextBlock();
-        settled = true;
-        const reason: "stop" | "toolUse" = output.content.some((b) => b.type === "toolCall") ? "toolUse" : "stop";
-        output.stopReason = reason;
-        stream.push({ type: "done", reason, message: output });
-        stream.end();
+        for (const segment of scanner.flush().segments) emitSegment(segment.channel, segment.text);
+        finishTurn();
         break;
       }
 
       case "error": {
-        closeOpenTextBlock();
+        for (const segment of scanner.flush().segments) emitSegment(segment.channel, segment.text);
+        closeOpenBlock();
         settled = true;
         const reason: "aborted" | "error" = signal?.aborted ? "aborted" : "error";
         output.stopReason = reason;
