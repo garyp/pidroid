@@ -39,6 +39,13 @@ export function selectArtifact(
   if (candidates.length === 0) return portable(entry);
   let chosen: (LocalModelVariant & { url: string; fileName: string; sizeBytes: number; sha256: string }) | undefined;
   if (candidates.length === 1) {
+    // Deliberate: a vendor with a single pinned variant is assumed to cover the
+    // whole vendor family — we use it WITHOUT an SoC-token check. This can pick a
+    // same-vendor SKU that doesn't match the exact device (e.g. the sole MediaTek
+    // variant on a non-matching MediaTek SoC); we never pick a WRONG VENDOR. If
+    // that build fails to load there is no automatic runtime fallback to portable
+    // yet (the user must toggle the setting off). The multi-SKU disambiguation
+    // guard below intentionally applies only when a vendor ships ≥2 variants.
     chosen = candidates[0] as typeof chosen;
   } else {
     // Multi-SKU vendor: match the SoC code token against socModel/hardware.
