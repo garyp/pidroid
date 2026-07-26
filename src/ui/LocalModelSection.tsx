@@ -328,18 +328,47 @@ export function LocalModelSection({ client }: Props) {
    * "ready". On mismatch: deletes the corrupt file via `removeDownload` and
    * reverts to "idle" with a retry notice — never leaves a corrupt file
    * registered as ready.
+   *
+   * `isRedownload` (fix round 1, Task 7 review): true only when this
+   * verify follows `redownloadEntry` replacing a PREVIOUSLY ready entry's
+   * on-disk build. The file-downloader plugin atomically swaps the temp
+   * download onto the fixed `modelRelativePath(entry)` destination the
+   * moment DownloadManager reports the transfer complete (see
+   * DownloaderPlugin.kt's TEMP_SUFFIX scheme) — i.e. by the time this
+   * function ever runs for a redownload, the OLD file is already gone from
+   * disk, whether or not the hash below ends up matching. On a match, the
+   * worker's `local-model-provider.ts` may still think the OLD content is
+   * loaded (its `loadedModelId` scalar has no way to observe a plain
+   * filesystem swap), so `unloadModel()` is called here — once we KNOW the
+   * swap produced a verified-good file, not eagerly before the download
+   * even started (which would needlessly interrupt an in-progress
+   * generation using the still-perfectly-valid old model for the entire
+   * download+verify window). Never fired for a fresh (first-time) download
+   * or a boot-time re-verify of a past session's file — nothing could be
+   * loaded for an entry that was never previously "ready" in this session.
    */
   async function verifyDownloadedFile(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     downloadId: number,
     absolutePath: string,
+    isRedownload = false,
   ): Promise<void> {
     try {
       const { hex } = await sha256(absolutePath);
       if (hex.toLowerCase() === preferred.sha256.toLowerCase()) {
         writeVerifiedFlag(entry.id, preferred.sha256, absolutePath);
         writeOnDiskRecord(entry.id, { downloadedSha256: preferred.sha256, soc: preferred.soc });
+        if (isRedownload) {
+          try {
+            await unloadModel();
+          } catch {
+            // Best-effort — see local-model-provider.ts's `ensureModelLoaded`
+            // doc comment for the residual staleness risk if this native
+            // call itself fails silently on the Kotlin side. The file swap
+            // already succeeded regardless, so the entry still goes ready.
+          }
+        }
         setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "ready", downloadId, absolutePath } }));
       } else {
         // No verified-flag key exists yet for `preferred.sha256` (never
@@ -366,8 +395,24 @@ export function LocalModelSection({ client }: Props) {
   /** Shared handler for both `startDownload`'s onEvent callback and a
    * re-attached `watchDownload`'s onEvent callback — same wire shape either
    * way (`DownloadEvent`). `preferred` is the artifact this particular
-   * download was started for (see `verifyDownloadedFile`'s doc comment). */
-  function handleDownloadEvent(entry: PinnedModelEntry, preferred: ResolvedArtifact, event: DownloadEvent): void {
+   * download was started for (see `verifyDownloadedFile`'s doc comment).
+   *
+   * `previousReadyState` (fix round 1, Task 7 review): passed only by
+   * `redownloadEntry` — the "ready" state (old `downloadId`/`absolutePath`)
+   * being replaced. The file-downloader plugin never touches the fixed
+   * destination until DownloadManager itself reports the transfer complete
+   * (DownloaderPlugin.kt's TEMP_SUFFIX scheme), so a "failed" event here
+   * means the OLD file is STILL fully intact and usable — reverting to
+   * `previousReadyState` (instead of a bare "idle") keeps the UI honest
+   * about that. Undefined for a fresh download or a reattached in-flight
+   * download found at boot (no known prior ready state to revert to in
+   * either case) — those keep the original idle-on-failure behavior. */
+  function handleDownloadEvent(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    event: DownloadEvent,
+    previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+  ): void {
     if (event.status === "running" || event.status === "paused") {
       setEntryStates((prev) => ({
         ...prev,
@@ -392,15 +437,16 @@ export function LocalModelSection({ client }: Props) {
         return;
       }
       setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "verifying", downloadId: event.downloadId } }));
-      void verifyDownloadedFile(entry, preferred, event.downloadId, event.absolutePath);
+      void verifyDownloadedFile(entry, preferred, event.downloadId, event.absolutePath, previousReadyState !== undefined);
     } else if (event.status === "failed") {
       // Terminal — clear the mapping once the failure notice is shown so a
       // future mount doesn't try to reattach a dead download; retrying
       // means clicking Download again, which writes a fresh mapping.
       clearActiveDownloadId(entry.id);
+      const notice = event.reason ? `Download failed: ${event.reason}` : "Download failed";
       setEntryStates((prev) => ({
         ...prev,
-        [entry.id]: { status: "idle", notice: event.reason ? `Download failed: ${event.reason}` : "Download failed" },
+        [entry.id]: previousReadyState ? { ...previousReadyState, notice } : { status: "idle", notice },
       }));
     }
   }
@@ -547,13 +593,32 @@ export function LocalModelSection({ client }: Props) {
         // reconcile a READY/verifying state via absolutePath, which is the
         // only field Kotlin populates for a "complete" row. This is what
         // lets a download that completed in a previous session (mapping
-        // long since cleared) still show up as ready/verifying on a fresh
-        // mount.
+        // long since cleared, see handleDownloadEvent's "complete" branch)
+        // still show up as ready/verifying on a fresh mount.
+        //
+        // Fix round 1 (Task 7 review): the file-downloader plugin now
+        // downloads to a temp path and atomically moves it onto the fixed
+        // `modelRelativePath(entry)` destination on completion (see
+        // DownloaderPlugin.kt's TEMP_SUFFIX doc comment) — the OLD
+        // DownloadManager row from a PRIOR (toggle-triggered) re-download is
+        // deliberately never removed (removing it would risk deleting the
+        // NEW file a subsequent download already moved into place), so it
+        // can still show up here as a second "complete" row reporting the
+        // exact same `expectedPath`. `downloads.find()` would pick whichever
+        // one the query happens to list first, not necessarily the CURRENT
+        // one. Filter to every match and take the one with the HIGHEST
+        // downloadId (DownloadManager ids are monotonically increasing) —
+        // that is always the most-recently-started download for this fixed
+        // path, i.e. the row that's actually still "live" in DownloadManager's
+        // own bookkeeping (the older row(s) are harmless orphans: same
+        // reported absolutePath, but a stale downloadId nothing else needs).
         if (!nextStates[entry.id]) {
           const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry)) : null;
-          const match = expectedPath
-            ? downloads.find((d) => d.status === "complete" && d.absolutePath === expectedPath)
-            : undefined;
+          const matches = expectedPath
+            ? downloads.filter((d) => d.status === "complete" && d.absolutePath === expectedPath)
+            : [];
+          const match =
+            matches.length > 0 ? matches.reduce((latest, d) => (d.downloadId > latest.downloadId ? d : latest)) : undefined;
           if (match && match.absolutePath) {
             nextStates[entry.id] = resolveCompletedState(entry, preferred, match.downloadId, match.absolutePath);
           }
@@ -601,8 +666,17 @@ export function LocalModelSection({ client }: Props) {
   /** Shared by `handleDownload` (fresh download) and `redownloadEntry`
    * (toggle-triggered re-download): starts the download for `preferred` to
    * the FIXED destination `modelRelativePath(entry)`, wiring up the same
-   * progress/verify state machine either way. */
-  async function startEntryDownload(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+   * progress/verify state machine either way.
+   *
+   * `previousReadyState` (fix round 1, Task 7 review): forwarded to
+   * `handleDownloadEvent` and used here for a synchronous `startDownload`
+   * rejection — see that function's doc comment. `undefined` for a fresh
+   * download (nothing to revert to). */
+  async function startEntryDownload(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+  ): Promise<void> {
     setEntryStates((prev) => ({
       ...prev,
       [entry.id]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes },
@@ -611,7 +685,7 @@ export function LocalModelSection({ client }: Props) {
       const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
       const { downloadId } = await startDownload(
         { url: preferred.url, relativePath: modelRelativePath(entry), headers, allowMetered: false },
-        (event) => handleDownloadEvent(entry, preferred, event),
+        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
       );
       // Persist the reattach mapping now that a real downloadId exists —
       // fix round 1 (CRITICAL): this is what makes a later mount able to
@@ -631,9 +705,15 @@ export function LocalModelSection({ client }: Props) {
         return prev;
       });
     } catch (err) {
+      // Fix round 1: a synchronous start failure happens before
+      // DownloadManager could ever have touched the fixed destination
+      // (the file-downloader plugin only swaps a temp download onto it on
+      // confirmed completion — see DownloaderPlugin.kt's TEMP_SUFFIX
+      // scheme), so a redownload's OLD file is still exactly where it was.
+      const message = `Failed to start download: ${err instanceof Error ? err.message : String(err)}`;
       setEntryStates((prev) => ({
         ...prev,
-        [entry.id]: { status: "idle", notice: `Failed to start download: ${err instanceof Error ? err.message : String(err)}` },
+        [entry.id]: previousReadyState ? { ...previousReadyState, notice: message } : { status: "idle", notice: message },
       }));
     }
   }
@@ -645,51 +725,37 @@ export function LocalModelSection({ client }: Props) {
     await startEntryDownload(entry, preferred);
   }
 
-  /** Toggle-triggered re-download (Task 7 Step 4): the ENTRY's on-disk build
-   * no longer matches the newly-preferred variant. Removes the old file
-   * (DownloadManager's `setDestinationUri` rejects with
+  /**
+   * Toggle-triggered re-download (Task 7 Step 4; fail-closed fix round 1
+   * per review): the ENTRY's on-disk build no longer matches the
+   * newly-preferred variant.
+   *
+   * Fix round 1: this used to `removeDownload(current.downloadId)` (delete
+   * the OLD file) BEFORE starting the new download, because
+   * `DownloadManager.setDestinationUri` rejects with
    * `ERROR_FILE_ALREADY_EXISTS` if the fixed destination is already
-   * occupied — there is no rename/move command to stage the new download
-   * elsewhere first, so the old file must go before a new one can be
-   * enqueued at the same path), drops the stale native load via
-   * `unloadModel()`, then starts the fresh download. Fail-closed at the
-   * BOOKKEEPING level (the only level achievable given the OS constraint
-   * above): `entryStates`/the on-disk record/the verified flag are never
-   * advanced to reflect the new artifact until `verifyDownloadedFile`
-   * actually confirms it — a failed re-download leaves the entry "idle"
-   * with a notice, never silently "ready" for a file that isn't there. */
+   * occupied — which meant a failed re-download left NO file at all,
+   * violating the plan's fail-closed constraint. Fixed at the PLUGIN level
+   * instead (human ruling): `tauri-plugin-file-downloader` now downloads
+   * every file to an internal temp path and atomically moves it onto the
+   * caller's requested destination only once DownloadManager itself
+   * reports the transfer complete (see DownloaderPlugin.kt's TEMP_SUFFIX
+   * scheme) — so the OLD file is never touched at all until a fully-
+   * downloaded replacement exists. That makes the old remove-first step
+   * both unnecessary AND actively wrong (it was the fail-open gap, not a
+   * safeguard): this function now just calls `startEntryDownload` directly,
+   * threading `current` (the still-"ready" state) through so any failure
+   * BEFORE the swap — a synchronous start failure or DownloadManager
+   * itself reporting "failed" — reverts the UI to it instead of "idle",
+   * since the file genuinely never changed. `unloadModel()` (dropping the
+   * worker's stale "already loaded" tracking) now fires from
+   * `verifyDownloadedFile` only once the swap is CONFIRMED good, not
+   * eagerly here — see that function's `isRedownload` doc comment.
+   */
   async function redownloadEntry(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
     const current = entryStates[entry.id];
     if (!current || current.status !== "ready") return;
-
-    const oldRecord = readOnDiskRecord(entry.id);
-    try {
-      await removeDownload(current.downloadId);
-    } catch (err) {
-      setEntryStates((prev) => ({
-        ...prev,
-        [entry.id]: {
-          ...current,
-          notice: `Could not remove old build for re-download: ${err instanceof Error ? err.message : String(err)}`,
-        },
-      }));
-      return; // keep the still-on-disk, still-"ready" old file/state
-    }
-
-    if (oldRecord) clearVerifiedFlag(entry.id, oldRecord.downloadedSha256);
-    clearOnDiskRecord(entry.id);
-    clearActiveDownloadId(entry.id);
-
-    try {
-      await unloadModel();
-    } catch {
-      // Best-effort — the old file is already gone regardless, so the
-      // re-download must proceed either way; see local-model-provider.ts's
-      // `ensureModelLoaded` doc comment for the residual staleness risk if
-      // this native call itself fails silently on the Kotlin side.
-    }
-
-    await startEntryDownload(entry, preferred);
+    await startEntryDownload(entry, preferred, current);
   }
 
   /**

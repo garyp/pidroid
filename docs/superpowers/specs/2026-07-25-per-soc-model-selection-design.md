@@ -144,12 +144,27 @@ Consequences:
   *setting* alone lives in the app settings system (§5); this per-entry "what's on disk" record
   stays local to `LocalModelSection`, matching how verify flags already work.
 - **Auto re-download on toggle**: when the setting flips, for each `ready` entry whose on-disk
-  artifact ≠ the newly-preferred one, `removeDownload` + re-download the preferred artifact to the
-  same fixed path, then `plugin:local-llm|unload_model` to drop any stale provider load. Reuses the
-  existing download-progress UI.
-- **Provider** (`local-model-provider.ts`): unchanged load path; but `unload_model`/`loadedModelId`
-  cache must be invalidated when a re-download overwrites the fixed path (the toggle flow issues
-  `unload_model`).
+  artifact ≠ the newly-preferred one, re-download the preferred artifact directly to the same fixed
+  path (no remove-first step — see "fail-closed by construction" below), then
+  `plugin:local-llm|unload_model` once the new download verifies, to drop any stale provider load.
+  Reuses the existing download-progress UI.
+- **Fail-closed by construction (fix round 1, Task 7 review):** `tauri-plugin-file-downloader`
+  itself guarantees the swap is atomic, for EVERY download, not just model re-downloads. Every
+  `start_download` targets an internal temp destination (`<finalPath>.pidroid-download-tmp`); only
+  once `DownloadManager` reports the transfer complete does the plugin atomically rename the temp
+  file onto the caller's requested final path (`File.renameTo`, a same-filesystem POSIX `rename(2)`,
+  which atomically replaces an existing destination). The `onEvent` "complete" message and every
+  `listDownloads()` row report the FINAL path, never the temp one. Net effect: the OLD file at a
+  fixed destination is untouched for the entire duration of a new download to that same path — a
+  failed/cancelled re-download leaves the old file exactly as it was, with no remove-first step
+  needed at all. `LocalModelSection.tsx`'s `redownloadEntry` just starts the new download; on any
+  failure before the swap (a synchronous start error, or `DownloadManager` reporting "failed") it
+  reverts to the prior `ready` state instead of "idle", since the file genuinely never changed.
+- **Provider** (`local-model-provider.ts`): unchanged load path; `loadedModelId` is invalidated via
+  `unloadModel()` (native) once a re-download's sha256 verifies, and via the worker's
+  `resetLoadedModel()` (wired through the existing `set_prefer_hardware_accelerated_models` Pi RPC
+  handler, since that command already runs inside the worker) — the cross-realm `unload_model` call
+  from the main-thread UI has no other way to invalidate the worker's own "already loaded" tracking.
 - **Verify flags**: re-key from `entry.id:entry.sha256` to `entry.id:<downloaded-sha256>` so a
   variant swap invalidates the old flag.
 
@@ -174,8 +189,19 @@ provider.ensureModelLoaded(gemma): load_model(models/gemma-4-e2b-it/model.litert
 
 - No matching variant / non-Android / detection fails → portable (never blocks).
 - Unpinned variant (network fields null) → treated as absent → portable.
-- Re-download failure on toggle → surfaced in the existing per-entry download error state; the old
-  build is only removed once the new one verifies (fail closed: don't leave the entry with no file).
+- Re-download failure on toggle → surfaced in the existing per-entry download error state, reverting
+  to the prior `ready` state (old `downloadId`/`absolutePath`) rather than "idle". This is fail-closed
+  BY CONSTRUCTION, not by an app-level remove-then-hope-it-works ordering: the file-downloader
+  plugin never touches the fixed final destination until a new download has FULLY completed
+  (temp-path-then-atomic-move — see §6), so an old, working file is physically incapable of being
+  lost to a failed/cancelled/corrupt re-download attempt. The one residual gap: if `DownloadManager`
+  itself reports the transfer complete (full byte count received) but the content is corrupt despite
+  that (sha256 mismatch — e.g. a server serving wrong-but-complete bytes), the atomic move has
+  already happened at the OS level by the time the app-level hash check catches it, so the entry
+  correctly goes to "idle" (the corrupt file is deleted) rather than reverting to the old file. This
+  is a narrower failure mode than a dropped/failed transfer (which `DownloadManager` itself would
+  report as "failed", never reaching the move step at all) and was judged an acceptable trade-off
+  rather than adding pre-move verification.
 
 ## Testing
 
