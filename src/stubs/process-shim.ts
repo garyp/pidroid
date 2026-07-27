@@ -12,9 +12,11 @@
 // Without this shim the worker throws `ReferenceError: process is not defined`
 // before any of our own code runs.
 //
-// Importing this module for its side effect installs a global `process` if
-// none exists. Keep imports of this module at the top of any entry point
-// that pulls in pi-coding-agent (worker.ts, main.tsx).
+// Importing this module for its side effect installs a global `process`,
+// merging in any field a pre-existing one is missing (see
+// `applyProcessDefaults` — the Vite dev client gets there first). Keep imports
+// of this module at the top of any entry point that pulls in pi-coding-agent
+// (worker.ts, main.tsx).
 //
 // Buffer global: pi-coding-agent's session-manager.js uses `Buffer.alloc()`
 // without importing it (it's a Node global). Vite polyfills buffer/ via the
@@ -51,24 +53,52 @@ if (typeof g.Buffer === "undefined") {
   g.Buffer = Buffer;
 }
 
-if (typeof g.process === "undefined") {
-  // versions is intentionally empty: pi-ai (and other deps) use
-  // `process.versions.node || process.versions.bun` as a runtime gate
-  // to decide whether to dynamically import node:fs/os/path. Leaving
-  // those undefined keeps the gate falsy in the WebView.
-  g.process = {
-    env: {},
-    platform: "browser",
-    arch: "x64",
-    version: "",
-    versions: {},
-    execPath: "",
-    cwd: () => "/",
-    nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
-      queueMicrotask(() => cb(...args));
-    },
-  } as unknown as NodeJS.Process;
+// versions is intentionally empty: pi-ai (and other deps) use
+// `process.versions.node || process.versions.bun` as a runtime gate
+// to decide whether to dynamically import node:fs/os/path. Leaving
+// those undefined keeps the gate falsy in the WebView. It must still be an
+// *object* — `process.versions.bun` on an undefined `versions` is a TypeError,
+// not a falsy read.
+const PROCESS_DEFAULTS: Record<string, unknown> = {
+  env: {},
+  platform: "browser",
+  arch: "x64",
+  version: "",
+  versions: {},
+  execPath: "",
+  cwd: () => "/",
+  nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+    queueMicrotask(() => cb(...args));
+  },
+};
+
+/**
+ * Fill in any `PROCESS_DEFAULTS` field that `target` is missing, leaving
+ * existing values alone.
+ *
+ * Must be a merge, not an all-or-nothing install. Vite's dev client
+ * (`vite/dist/client/env.mjs`) materialises every `define` key onto globals at
+ * runtime by walking its segments, so our `define: { "process.env.PI_PACKAGE_DIR" }`
+ * in vite.config.ts leaves a bare `globalThis.process = { env: {…} }` behind —
+ * with no `versions` — *before* any application module evaluates. A
+ * `typeof process === "undefined"` guard loses that race and installs nothing,
+ * and pi-coding-agent's `config.js` then throws on `process.versions.bun` at
+ * module load, taking down the whole app boot. That failure is dev-server-only:
+ * in a production build `define` is a static text substitution with no runtime
+ * global, so the guard used to look correct.
+ *
+ * Exported for unit testing; the module's own use is the side effect below.
+ */
+export function applyProcessDefaults(target: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(PROCESS_DEFAULTS)) {
+    if (target[key] === undefined) target[key] = value;
+  }
 }
+
+if (typeof g.process === "undefined") {
+  g.process = {} as unknown as NodeJS.Process;
+}
+applyProcessDefaults(g.process as unknown as Record<string, unknown>);
 
 // Point pi-coding-agent's package dir at the bundled-resources mount.
 //
@@ -92,5 +122,3 @@ if (g.process) {
   g.process.env = g.process.env ?? ({} as NodeJS.ProcessEnv);
   g.process.env.PI_PACKAGE_DIR = "/assets/pi-coding-agent";
 }
-
-export {};
