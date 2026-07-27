@@ -123,6 +123,12 @@ export type PiRpcCommand =
   // Phase 4a: Retry
   // AgentSession.setAutoRetryEnabled(enabled)
   | { id: string; type: "set_auto_retry"; enabled: boolean }
+  // Sets LiteRT-LM's constrained-decoding mode for on-device generations.
+  // Not a pi-coding-agent setting — PiDroid-owned worker state read by
+  // `local-model-provider`'s `streamSimple`, so it has no SettingsManager
+  // counterpart and does not survive a worker restart on its own; the UI
+  // re-pushes it at boot (see App.tsx).
+  | { id: string; type: "set_local_llm_constrained_decoding"; mode: "auto" | "on" | "off" }
   // AgentSession.abortRetry()
   | { id: string; type: "abort_retry" }
   // Global app preference (NOT AgentSession-scoped): prefer SoC-accelerated
@@ -214,6 +220,20 @@ export interface ModelInfo {
   id: string;
   /** Human-readable display name (e.g. "Claude Opus 4.5"). Absent if the model has no name. */
   displayName?: string;
+  /**
+   * Thinking levels this model actually supports, from pi-ai's
+   * `getSupportedThinkingLevels(model)` — `["off"]` for a non-reasoning model,
+   * otherwise the graded levels filtered through `model.thinkingLevelMap`.
+   *
+   * Computed worker-side because the authority is the full `Model<Api>` object,
+   * which lives in the ModelRegistry and never crosses the wire. The UI needs
+   * it to stop offering levels that `sdk.js`'s `clampThinkingLevel` would
+   * silently discard on the way in.
+   *
+   * Optional so an older/partial producer degrades to "unknown" rather than
+   * "none" — consumers fall back to the full list, never to an empty control.
+   */
+  thinkingLevels?: ThinkingLevel[];
 }
 
 /**

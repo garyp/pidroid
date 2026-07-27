@@ -141,6 +141,12 @@ export interface ToLocalLlmRequestOptions {
    * template default untouched.
    */
   enableThinking?: boolean;
+  /**
+   * Forwarded verbatim onto `LocalLlmRequest.constrainedDecoding`. Sourced from
+   * the Settings toggle (see `local-model-provider.ts`'s module state), not
+   * from anything pi-ai knows about.
+   */
+  constrainedDecoding?: "auto" | "on" | "off";
 }
 
 export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptions): LocalLlmRequest {
@@ -180,6 +186,9 @@ export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptio
   }
   if (opts.enableThinking !== undefined) {
     request.enableThinking = opts.enableThinking;
+  }
+  if (opts.constrainedDecoding !== undefined) {
+    request.constrainedDecoding = opts.constrainedDecoding;
   }
   return request;
 }

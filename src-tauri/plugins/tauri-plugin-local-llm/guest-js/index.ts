@@ -37,6 +37,16 @@ export interface LocalLlmRequest {
    * it — an unused variable in a Jinja render, not an error.
    */
   enableThinking?: boolean;
+  /**
+   * Whether LiteRT-LM's `ExperimentalFlags.enableConversationConstrainedDecoding`
+   * is set for this request's conversation. Upstream describes it as
+   * "primarily used for function calling"; its upstream default is `false`.
+   *
+   * "auto" (default when omitted) keeps the host's own heuristic — on iff the
+   * request declares tools. "on"/"off" force it, so the behaviour can be A/B'd
+   * on-device without a rebuild.
+   */
+  constrainedDecoding?: "auto" | "on" | "off";
 }
 
 export type LlmEvent =

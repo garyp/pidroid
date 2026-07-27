@@ -221,6 +221,45 @@ that list — so a blanket `false` pins every local session to "off" *and* makes
 control inert. Entries whose template does not read `enable_thinking` keep `thinking: false`,
 so we never advertise a control that silently does nothing.
 
+`thinking` says nothing about which **delimiters** a model wraps its reasoning in, and the two
+can disagree. Gemma 4 is a thinking model that reasons by default, but is documented as using
+`<|channel>thought … <channel|>` rather than `<think>` — a pair the scanner does not know. If
+that holds for the LiteRT-LM conversion, its reasoning renders as answer text even though the
+on/off control works. Confirm against a real generation and extend
+`THINKING_OPEN_MARKERS`/`THINKING_CLOSE_MARKERS` if so.
+
+### The Settings thinking-level control is model-driven
+
+`list_models` ships `ModelInfo.thinkingLevels` — `getSupportedThinkingLevels(model)` computed
+worker-side, because the authority is the full `Model<Api>` in the ModelRegistry and that never
+crosses the wire. `SettingsView` renders exactly those options and snaps its selection back into
+range when the model changes; the hardcoded seven-level list is now only a fallback for a model
+that declares none (including the "Custom…" free-text path). This applies to remote providers
+too — before it, the picker offered levels `clampThinkingLevel` would silently discard, so the
+UI and the session could disagree about what was set.
+
+### Constrained decoding is a Settings toggle
+
+`ExperimentalFlags.enableConversationConstrainedDecoding` ("primarily used for function calling",
+upstream default `false`) used to be hardwired on whenever a request declared tools. It is now a
+three-way request field, `constrainedDecoding: "auto" | "on" | "off"`, surfaced in Settings →
+Local model. `"auto"` keeps the tools-present heuristic, so the default behaviour is unchanged;
+`"on"`/`"off"` force it so the flag can be A/B'd on-device without a rebuild. It joins
+`ConversationSignature`, so changing it rebuilds the conversation.
+
+The mode is main-thread state (`src/lib/local-llm-settings.ts`, localStorage) pushed over Pi RPC
+— it is PiDroid's own knob, and pi's `SettingsManager` is a typed upstream surface with no
+generic key/value API to hang it on. The consequence is that the worker's copy is module state
+that a worker restart resets to `"auto"`, so **`App.tsx` re-pushes it at boot** rather than
+relying on the Settings screen having been opened. That is the "re-apply path" bug shape from
+`docs/dev/test-infrastructure.md`; `tests/local-llm-constrained-decoding.test.tsx` covers it.
+
+Whether this wants to become a per-model setting is an open question. It plausibly does — the
+flag's usefulness depends on the model's tool-call grammar, and the catalog already carries
+per-model capability columns (`toolCalling`, `thinking`, `backends`). The reason it is global
+today is that there is no evidence yet about which models it helps: one on-device A/B is what
+turns this into a `LocalModelEntry` column with a per-entry default, exactly as `thinking` is.
+
 **Historical note.** Before this was wired, PiDroid set neither `extraContext`, so every local
 turn ran with the template default (thinking ON) and no way to change it, while
 `reasoning: false` simultaneously pinned the Settings level to "off". On Qwen3-0.6B that

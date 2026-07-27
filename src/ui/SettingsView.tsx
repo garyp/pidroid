@@ -11,6 +11,17 @@ import { useTheme, type ThemeName } from "./ThemeProvider";
 import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 import { LocalModelSection } from "./LocalModelSection";
 
+/**
+ * Fallback level list, used only when the active model doesn't declare its own
+ * (`ModelInfo.thinkingLevels` absent — an unknown/uninspectable model, or the
+ * "Custom…" free-text path where there is no catalog entry at all).
+ *
+ * Not the normal source: the authority is pi-ai's
+ * `getSupportedThinkingLevels(model)`, computed worker-side per model and sent
+ * on `ModelInfo`. Offering the full list unconditionally — as this component
+ * used to — let the user pick a level `sdk.js`'s `clampThinkingLevel` then
+ * silently discarded, so the UI and the session disagreed.
+ */
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "off",
   "minimal",
@@ -168,6 +179,30 @@ export function SettingsView({ client }: Props) {
 
   /** The effective model id to use when saving / sending set_model. */
   const effectiveModelId = customModelMode ? customModelText.trim() : activeModelId;
+
+  // ── Thinking levels for the selected model ────────────────────────────────
+  // Joined key rather than the array itself so the memo/effect below are stable
+  // across renders: `models` is re-fetched into fresh objects on every
+  // list_models round trip, so identity comparison would retrigger forever.
+  const selectedModelLevelsKey = customModelMode
+    ? ""
+    : (models.find((m) => m.provider === activeProvider && m.id === activeModelId)?.thinkingLevels ?? []).join(",");
+  const availableThinkingLevels: readonly ThinkingLevel[] =
+    selectedModelLevelsKey.length > 0
+      ? (selectedModelLevelsKey.split(",") as ThinkingLevel[])
+      : THINKING_LEVELS;
+
+  // Keep the selection inside the supported set. Without this, switching from a
+  // model that supports "high" to one that doesn't would leave the control
+  // displaying "high" while Save sent a level the worker immediately clamps —
+  // the UI would claim a setting the session never had.
+  useEffect(() => {
+    if (!availableThinkingLevels.includes(thinkingLevel)) {
+      setThinkingLevel(availableThinkingLevels[0] ?? "off");
+    }
+    // availableThinkingLevels is derived from selectedModelLevelsKey; depending
+    // on the string keeps this effect from re-firing on every render.
+  }, [selectedModelLevelsKey, thinkingLevel]);
 
   /**
    * Trigger a live model-catalog refresh (ModelRuntime.refresh() over Pi RPC),
@@ -508,7 +543,7 @@ export function SettingsView({ client }: Props) {
             value={thinkingLevel}
             onChange={(e) => setThinkingLevel(e.target.value as ThinkingLevel)}
           >
-            {THINKING_LEVELS.map((level) => (
+            {availableThinkingLevels.map((level) => (
               <option key={level} value={level}>{level}</option>
             ))}
           </select>

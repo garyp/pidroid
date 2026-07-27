@@ -48,6 +48,7 @@ struct GenerateArgs {
     max_tokens: Option<u32>,
     temperature: Option<f64>,
     enable_thinking: Option<bool>,
+    constrained_decoding: Option<String>,
     on_event: Channel<LlmEvent>,
 }
 
@@ -69,11 +70,11 @@ impl<R: Runtime> LocalLlm<R> {
     }
 
     pub fn generate(&self, payload: LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()> {
-        let LocalLlmRequest { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking } = payload;
+        let LocalLlmRequest { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking, constrained_decoding } = payload;
         self.0
             .run_mobile_plugin(
                 "generate",
-                GenerateArgs { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking, on_event },
+                GenerateArgs { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking, constrained_decoding, on_event },
             )
             .map_err(Into::into)
     }

@@ -141,6 +141,31 @@ export const DESKTOP_UNSUPPORTED_MESSAGE = "On-device models require Android";
 
 const UNSUPPORTED_PLATFORM_PREFIX = "UNSUPPORTED_PLATFORM";
 
+/** Modes for LiteRT-LM's `enableConversationConstrainedDecoding` flag. */
+export type ConstrainedDecodingMode = "auto" | "on" | "off";
+
+/**
+ * Current constrained-decoding mode, set from the Settings UI over Pi RPC
+ * (`set_local_llm_constrained_decoding`).
+ *
+ * Module-scoped rather than threaded through `localModelProviderFactory` for
+ * the same reason `llm-fetch.ts`'s `setLlmActiveProvider` is: the extension
+ * factory is re-created on every /clear|switch|fork, so a value captured at
+ * construction time would be silently reset by an unrelated session action.
+ * `"auto"` — the Kotlin host's pre-existing tools-present heuristic — is the
+ * default, so a worker that has never heard from the UI behaves exactly as it
+ * did before this knob existed.
+ */
+let constrainedDecodingMode: ConstrainedDecodingMode = "auto";
+
+export function setLocalLlmConstrainedDecoding(mode: ConstrainedDecodingMode): void {
+  constrainedDecodingMode = mode;
+}
+
+export function getLocalLlmConstrainedDecoding(): ConstrainedDecodingMode {
+  return constrainedDecodingMode;
+}
+
 /** Surfaced when `options.signal` was already aborted before (or during)
  * the lazy model load, i.e. before `generate` was ever invoked — see fix
  * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
@@ -317,6 +342,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           // omitting it on the others leaves their template default alone
           // rather than implying a control they don't have.
           enableThinking: entry.thinking ? options?.reasoning !== undefined : undefined,
+          constrainedDecoding: constrainedDecodingMode,
         });
 
         let cancelOnAbort: (() => void) | undefined;

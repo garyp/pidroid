@@ -93,10 +93,12 @@ export interface LocalModelEntry {
    * thinking level to "off" and makes the Settings control inert — and whether
    * `local-model-provider` bothers sending `enableThinking` at all.
    *
-   * LiteRT-LM's Conversation docs name Qwen3 and SmolLM3-3B as the
-   * `enable_thinking` models; anything not confirmed is `false`, since a
-   * `true` on a template that ignores the variable would advertise a control
-   * that silently does nothing.
+   * Set `false` for any model whose template does not read the variable — a
+   * `true` there would advertise a control that silently does nothing.
+   *
+   * Note this says nothing about which DELIMITERS the model wraps its
+   * reasoning in; that is `response-text-scanner.ts`'s concern, and the two
+   * can disagree (see the Gemma entry below).
    */
   thinking: boolean;
   /** Acceleration backends this artifact is expected to run on, in the
@@ -184,9 +186,19 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
     requiresHfToken: false,
     toolCalling: true,
-    // Not confirmed to honour `enable_thinking` (LiteRT-LM's docs name Qwen3
-    // and SmolLM3-3B); conservative false until verified on device.
-    thinking: false,
+    // Gemma 4 is a thinking model and reasons by DEFAULT (Google's "Thinking
+    // mode in Gemma" docs; `enable_thinking` is the documented off switch,
+    // passed as a chat-template kwarg the same way Qwen3's is).
+    //
+    // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
+    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
+    // families, so if this conversion's template emits the channel form the
+    // reasoning will render as ordinary answer text - the exact bug the
+    // scanner fixes for Qwen3. Confirm the delimiters against a real
+    // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
+    // differ.
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
@@ -258,9 +270,19 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
     requiresHfToken: false,
     toolCalling: true,
-    // Not confirmed to honour `enable_thinking` (LiteRT-LM's docs name Qwen3
-    // and SmolLM3-3B); conservative false until verified on device.
-    thinking: false,
+    // Gemma 4 is a thinking model and reasons by DEFAULT (Google's "Thinking
+    // mode in Gemma" docs; `enable_thinking` is the documented off switch,
+    // passed as a chat-template kwarg the same way Qwen3's is).
+    //
+    // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
+    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
+    // families, so if this conversion's template emits the channel form the
+    // reasoning will render as ordinary answer text - the exact bug the
+    // scanner fixes for Qwen3. Confirm the delimiters against a real
+    // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
+    // differ.
+    thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768,
   },

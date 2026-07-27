@@ -70,6 +70,9 @@ pub struct LocalLlmRequest {
     /// `extraContext`. `None` leaves the model's own template default alone
     /// (Qwen3's is `default(true)`, i.e. thinking on).
     pub enable_thinking: Option<bool>,
+    /// "auto" (default when absent) | "on" | "off" — drives LiteRT-LM's
+    /// `enableConversationConstrainedDecoding`. See the guest-js docs.
+    pub constrained_decoding: Option<String>,
 }
 
 /// Streamed while `generate` runs. Tagged on `type` with snake_case variant

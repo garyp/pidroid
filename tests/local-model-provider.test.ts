@@ -96,6 +96,7 @@ import {
   LOCAL_LLM_API,
   DOWNLOAD_FIRST_MESSAGE,
   DESKTOP_UNSUPPORTED_MESSAGE,
+  setLocalLlmConstrainedDecoding,
 } from "../src/extensions-default/local-model-provider";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { LlmEvent, LocalLlmRequest } from "@pidroid/plugin-local-llm";
@@ -686,6 +687,30 @@ describe("localModelProviderFactory", () => {
     await generateInvoked;
 
     expect(getGenerateArgs().enableThinking).toBe(true);
+  });
+
+  it("defaults constrainedDecoding to 'auto' so the Kotlin host keeps its tools-present heuristic", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
+    await generateInvoked;
+
+    expect(getGenerateArgs().constrainedDecoding).toBe("auto");
+  });
+
+  it("sends the constrained-decoding mode the UI last selected", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    setLocalLlmConstrainedDecoding("off");
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
+    await generateInvoked;
+
+    expect(getGenerateArgs().constrainedDecoding).toBe("off");
+    setLocalLlmConstrainedDecoding("auto");
   });
 
   it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {

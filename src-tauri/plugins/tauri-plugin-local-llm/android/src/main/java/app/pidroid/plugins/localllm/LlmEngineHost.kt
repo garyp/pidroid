@@ -99,6 +99,17 @@ data class HostRequest(
      * stops when something explicitly passes `false`.
      */
     val enableThinking: Boolean? = null,
+    /**
+     * Drives [ExperimentalFlags.enableConversationConstrainedDecoding] for this
+     * request's conversation: `"on"`/`"off"` force it, anything else (including
+     * null) keeps the host heuristic — on iff the request declares tools.
+     *
+     * A knob rather than a constant because upstream's own default is `false`
+     * and it is marked experimental, so "constrained decoding improves tool
+     * calls" is a hypothesis this host cannot verify for a given model. Being
+     * request-scoped lets it be A/B'd on-device without a rebuild.
+     */
+    val constrainedDecoding: String? = null,
 )
 
 /** The five streamed wire events, pre-serialization. */
@@ -610,6 +621,7 @@ class LlmEngineHost(private val appContext: Context) {
             systemPrompt = request.systemPrompt,
             toolDescriptions = toolDescriptions,
             temperature = request.temperature,
+            constrainedDecoding = constrainedDecodingFor(request, toolDescriptions),
             enableThinking = request.enableThinking,
         )
 
@@ -723,6 +735,8 @@ class LlmEngineHost(private val appContext: Context) {
         val systemPrompt: String?,
         val toolDescriptions: List<String>,
         val temperature: Double?,
+        /** Baked into the conversation at creation time, so a change must rebuild. */
+        val constrainedDecoding: Boolean,
         /**
          * Part of the signature because it changes how the *preface and the
          * already-ingested history* were rendered, not just the next message:
@@ -911,7 +925,8 @@ class LlmEngineHost(private val appContext: Context) {
         //
         // Experimental upstream API: if tool calls misbehave on-device this is
         // the first knob to try flipping.
-        ExperimentalFlags.enableConversationConstrainedDecoding = toolDescriptions.isNotEmpty()
+        ExperimentalFlags.enableConversationConstrainedDecoding =
+            constrainedDecodingFor(request, toolDescriptions)
 
         return ConversationConfig(
             extraContext = extraContext(request),
@@ -927,6 +942,22 @@ class LlmEngineHost(private val appContext: Context) {
             automaticToolCalling = false,
         )
     }
+
+    /**
+     * Resolves [HostRequest.constrainedDecoding] against the request's tool set.
+     *
+     * `"on"`/`"off"` force the flag; anything else — including null and an
+     * unrecognized string — falls back to the heuristic this host used before
+     * the knob existed (on iff tools are declared). Deliberately lenient rather
+     * than throwing: an unknown mode should degrade to the established default,
+     * not fail a generation.
+     */
+    private fun constrainedDecodingFor(request: HostRequest, toolDescriptions: List<String>): Boolean =
+        when (request.constrainedDecoding?.lowercase()) {
+            CONSTRAINED_DECODING_ON -> true
+            CONSTRAINED_DECODING_OFF -> false
+            else -> toolDescriptions.isNotEmpty()
+        }
 
     /**
      * Variables handed to LiteRT-LM's prompt-template renderer.
@@ -1136,6 +1167,9 @@ class LlmEngineHost(private val appContext: Context) {
         private const val BACKEND_NPU = "npu"
         private const val BACKEND_GPU = "gpu"
         private const val BACKEND_CPU = "cpu"
+
+        private const val CONSTRAINED_DECODING_ON = "on"
+        private const val CONSTRAINED_DECODING_OFF = "off"
 
         private const val SPEC_DECODING_AUTO = "auto"
         private const val SPEC_DECODING_ON = "on"

@@ -11,6 +11,7 @@ import { PiRpcClient } from "./pi-rpc/client";
 import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
+import { getConstrainedDecodingMode } from "./lib/local-llm-settings";
 import {
   getCurrentDeepLinks,
   notifyDeepLinkReady,
@@ -229,6 +230,18 @@ export function App() {
           servicePortRef.current = servicePort;
           const rpcClient = new PiRpcClient(servicePort as unknown as never);
 
+          // Re-apply PiDroid-owned worker state that has no SettingsManager
+          // counterpart and therefore does NOT survive a worker restart. The
+          // worker's own default is "auto", so without this the user's choice
+          // would silently revert whenever the worker is recreated (foreground
+          // service handoff, /clear, a crash) until they happened to reopen
+          // Settings. See src/lib/local-llm-settings.ts.
+          void rpcClient
+            .setLocalLlmConstrainedDecoding(getConstrainedDecodingMode())
+            .catch((err: unknown) => {
+              console.warn("[pidroid] initial set_local_llm_constrained_decoding failed:", err);
+            });
+
           // Record workerReady timing — service is already ready so mark now.
           window.__pidroidPerfTimings.workerReady = performance.now();
 
@@ -396,6 +409,18 @@ export function App() {
       // __tauri-tagged messages, so it coexists with the Pi RPC channel.
       attachWorkerTauriHost(worker);
       const rpcClient = new PiRpcClient(worker as unknown as never);
+
+      // Re-apply PiDroid-owned worker state that has no SettingsManager
+      // counterpart and therefore does NOT survive a worker restart. The
+      // worker's own default is "auto", so without this the user's choice
+      // would silently revert whenever the worker is recreated (foreground
+      // service handoff, /clear, a crash) until they happened to reopen
+      // Settings. See src/lib/local-llm-settings.ts.
+      void rpcClient
+        .setLocalLlmConstrainedDecoding(getConstrainedDecodingMode())
+        .catch((err: unknown) => {
+          console.warn("[pidroid] initial set_local_llm_constrained_decoding failed:", err);
+        });
       // Record workerReady timing on the first session_switched event, which
       // is the first observable signal that the worker boot sequence completed.
       // Unsubscribed immediately after the first event so it doesn't linger.
