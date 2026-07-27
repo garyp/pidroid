@@ -612,6 +612,14 @@ mod tests {
         store.auto_grant("write_export", "exports");
         assert!(enforce_approval(&store, "exports/session-2024.jsonl").is_ok());
         assert!(enforce_approval(&store, "exports/sub/dir/x.jsonl").is_ok());
+        // The LEADING-SLASH form is the one the export retention sweep actually
+        // uses: pruneExports addresses files as "/exports/<name>" so a single
+        // path form works for fs_readdir/fs_stat (mount registry) and fs_remove
+        // (sandbox-relative) alike. It only resolves because classify_dangerous
+        // trims the slash — and if that ever stops, every delete comes back
+        // NeedsApproval, which the sweep swallows, so it degrades to a silent
+        // no-op with no signal anywhere. Pin it.
+        assert!(enforce_approval(&store, "/exports/session-2024.jsonl").is_ok());
         // Innocuous paths still no-op:
         assert!(enforce_approval(&store, "work/output.json").is_ok());
     }

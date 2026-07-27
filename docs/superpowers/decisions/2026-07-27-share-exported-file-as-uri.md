@@ -68,9 +68,21 @@ that touches JNI goes through these two, including the three previously-bare
   descriptor).
 - **`res/xml/file_paths.xml` is now ours.** Tauri's template version declares
   only `external-path` and `cache-path`; the shadow-dir copy keeps both and adds
-  a `root-path` for `/data/`, because Tauri resolves `app_data_dir` on Android to
-  `Context.getDataDir()` (`/data/user/<n>/app.pidroid`), not `getFilesDir()`. See
-  the comment in that file for why the exposure is bounded.
+  `root-path` entries for `/data/data/` and `/data/user/`, because Tauri resolves
+  `app_data_dir` on Android to `Context.getDataDir()` (`/data/user/<n>/app.pidroid`),
+  not `getFilesDir()`. Those two prefixes cover both spellings of the app's data
+  dir without authorising the rest of `/data`; a bare `/data/` root would also
+  authorise minting a URI for `.stronghold/`, `.vault-salt` and `settings.json`,
+  which sit outside `workspace/` precisely so the agent cannot reach them.
+- **A failed share is reported as a failure.** `MainActivity.shareFile` returns
+  a boolean, so "no live Activity" (a designed state while the foreground service
+  runs without one) and "could not mint the URI" come back as `Err` instead of
+  the caller cheerfully returning `"shared"` for a sheet the user never saw.
+- **`app/pidroid.pro` keeps the JNI-called statics.** Release builds have
+  `isMinifyEnabled = true`, and R8 does not model JNI call sites — every method
+  Rust reaches by name had no Java caller and was free to be renamed or stripped,
+  which would have made Export a silent no-op in shipped builds while every debug
+  build and CI job stayed green.
 - **A whole class of crash is closed off.** Any JNI failure anywhere now stays an
   `Err` the caller can fall back from, instead of killing the process on detach.
 

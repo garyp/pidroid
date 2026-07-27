@@ -19,28 +19,25 @@
 // failure is swallowed, because losing a retention sweep is a storage nuisance
 // while failing an export is a user-visible bug.
 import { invoke } from "@tauri-apps/api/core";
+import type { DirEntry, FileStats } from "./mount/types";
 
 /**
- * Sandbox path of the exports directory. The leading slash is the mount-registry
- * form used by `fs_readdir`/`fs_stat`; `fs_remove` trims it, so one form works
- * for all three.
+ * Sandbox-relative path of the exports directory, matching what callers pass to
+ * `fs_copy_in` (and therefore what `keepPath` looks like).
  */
-const EXPORTS_DIR = "/exports";
+const EXPORTS_DIR_RELATIVE = "exports";
+
+/**
+ * Mount-registry form of the same directory, used by `fs_readdir`/`fs_stat`.
+ * `fs_remove` trims the leading slash, so this form works there too.
+ */
+const EXPORTS_DIR = `/${EXPORTS_DIR_RELATIVE}`;
 
 /** How many of the most recent exports to keep. */
 export const EXPORT_KEEP_NEWEST = 5;
 
 /** Age past which an export is dropped even if it is within the keep count. */
 export const EXPORT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-
-interface DirEntry {
-  name: string;
-  is_file: boolean;
-}
-
-interface FileStats {
-  modified_ms?: number | null;
-}
 
 /**
  * Delete exported `.jsonl` files beyond the newest `EXPORT_KEEP_NEWEST`, plus
@@ -49,8 +46,11 @@ interface FileStats {
  * `keepPath` is never deleted regardless of either rule — it is the file the
  * caller just wrote and may be handing to a share sheet right now.
  *
- * Only `.jsonl` files directly in `exports/` are considered, so anything else a
- * user or extension puts there is left alone.
+ * Only `.jsonl` files directly in `exports/` are considered — nested directories
+ * and other extensions are left alone. Note that an agent-written `.jsonl` in
+ * `exports/` IS sweep-eligible: the directory is agent-writable under the same
+ * auto-granted `write_export` scope, and there is nothing in the file to tell us
+ * who wrote it.
  *
  * @returns the names that were removed (for tests and logging).
  */
@@ -58,7 +58,10 @@ export async function pruneExports(
   options: { keepPath?: string; now?: number } = {},
 ): Promise<string[]> {
   const now = options.now ?? Date.now();
-  const keepName = options.keepPath?.split("/").pop();
+  // Normalise to the sandbox-relative form the directory listing produces, so
+  // the guard is anchored to a full path. A basename comparison would spare an
+  // unrelated exports/<name>.jsonl when the caller wrote <other-dir>/<name>.jsonl.
+  const keepPath = options.keepPath?.replace(/^\//, "");
 
   let entries: DirEntry[];
   try {
@@ -94,7 +97,7 @@ export async function pruneExports(
   const removed: string[] = [];
   for (let i = 0; i < stated.length; i++) {
     const file = stated[i]!;
-    if (file.name === keepName) continue;
+    if (`${EXPORTS_DIR_RELATIVE}/${file.name}` === keepPath) continue;
     const overCount = i >= EXPORT_KEEP_NEWEST;
     const tooOld = file.modified > 0 && now - file.modified > EXPORT_MAX_AGE_MS;
     if (!overCount && !tooOld) continue;

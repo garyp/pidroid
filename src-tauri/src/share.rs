@@ -94,16 +94,31 @@ fn share_file_impl(absolute_path: String, mime_type: String) -> Result<(), Strin
         let j_mime = env
             .new_string(&mime_type)
             .map_err(|e| format!("share_file: new_string(mime) failed: {e}"))?;
-        env.call_static_method(
-            &cls,
-            "shareFile",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[
-                jni::objects::JValue::Object(j_path.as_ref()),
-                jni::objects::JValue::Object(j_mime.as_ref()),
-            ],
-        )
-        .map_err(|e| format!("share_file: shareFile JNI call failed: {e}"))?;
+        let dispatched = env
+            .call_static_method(
+                &cls,
+                "shareFile",
+                "(Ljava/lang/String;Ljava/lang/String;)Z",
+                &[
+                    jni::objects::JValue::Object(j_path.as_ref()),
+                    jni::objects::JValue::Object(j_mime.as_ref()),
+                ],
+            )
+            .map_err(|e| format!("share_file: shareFile JNI call failed: {e}"))?
+            .z()
+            .map_err(|e| format!("share_file: shareFile returned a non-boolean: {e}"))?;
+
+        // Kotlin returns false when it could not even dispatch the chooser — no
+        // live Activity, or the URI could not be minted. Surfacing that as an
+        // error is what stops the caller reporting "shared" for a share sheet
+        // the user never saw; it falls back to reporting the on-disk path.
+        if !dispatched {
+            return Err(
+                "share_file: the share sheet could not be opened (no live Activity, \
+                 or the file is outside every FileProvider root)"
+                    .to_string(),
+            );
+        }
         Ok(())
     })
 }

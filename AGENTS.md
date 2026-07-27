@@ -29,7 +29,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npm test` — vitest, `tests/**/*.test.ts`, node env (default suite; keep green)
 - `npx vitest run tests/<name>.test.ts` — single file
 - `npx vitest -t "<pattern>"` — single test by name
-- `npm run test:e2e` — Playwright (real React + mocked Tauri IPC). In the Claude Code remote sandbox, Playwright's own `playwright install` is blocked and the pre-installed Chromium (`/opt/pw-browsers/chromium`, an older build) doesn't match the pinned `@playwright/test`, so runs fail with `Executable doesn't exist … chrome-headless-shell`. Point the config at the pre-installed binary via `PIDROID_PW_CHROMIUM_PATH=/opt/pw-browsers/chromium-1194/chrome-linux/chrome npm run test:e2e` (adjust the `chromium-<n>` dir to whatever is under `/opt/pw-browsers/`). The var is read by `playwright.config.ts`; leave it unset in CI/normal dev.
+- `npm run test:e2e` — Playwright (real React + mocked Tauri IPC). In the Claude Code remote sandbox the pre-installed Chromium under `/opt/pw-browsers/` is older than the pinned `@playwright/test`, so runs fail with `Executable doesn't exist … chrome-headless-shell`. **Run `npx playwright install chromium` first** — it works in that sandbox (see "Toolchain missing?" below) and fetches the matching build. Only if that is genuinely unavailable, fall back to pointing the config at the old binary: `PIDROID_PW_CHROMIUM_PATH=/opt/pw-browsers/chromium-1194/chrome-linux/chrome npm run test:e2e` (adjust `chromium-<n>` to what is actually there). That fallback pins a stale browser, so prefer the install. The var is read by `playwright.config.ts`; leave it unset in CI/normal dev.
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
@@ -89,8 +89,12 @@ Unit tests are NOT sufficient — WASM instantiation, MessagePort transfers, and
 
 **Toolchain missing? Install it — don't report BLOCKED.** In the Claude Code web/remote sandbox the container starts with no Android SDK, no NDK, and a Playwright browser that doesn't match the pinned `@playwright/test`. That is a bare container, not a restriction: outbound HTTPS works (`dl.google.com`, `crates.io`, apt), and you have root. Install what you need before concluding a layer can't be verified. Only the **emulator itself** is genuinely unavailable (no KVM), so `npm run test:android` stays blocked — but everything short of it, including the full APK build, works.
 
+Version pins below were verified 2026-07-27; if a download 404s, check
+<https://developer.android.com/studio#command-line-tools-only> and `sdkmanager --list`.
+
 ```bash
 # Android SDK + NDK (~20 min total, mostly download)
+apt-get update && apt-get install -y rsync unzip openjdk-21-jdk
 export ANDROID_HOME="$HOME/Android/Sdk"
 curl -sSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
 unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools && mkdir -p "$ANDROID_HOME/cmdline-tools"
@@ -98,7 +102,6 @@ mv /tmp/cmdtools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
   "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
-apt-get update && apt-get install -y rsync   # scripts/sync-android-sources.sh needs it
 
 # Env for cargo/tauri (minSdk is 24, hence the -android24- clang wrappers)
 export NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
@@ -107,6 +110,7 @@ NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="$NDK_BIN:$ANDROID_HOME/platform-tools:$PATH"
 for t in aarch64 x86_64; do
   export CC_${t}_linux_android="$NDK_BIN/${t}-linux-android24-clang"
+  export CXX_${t}_linux_android="$NDK_BIN/${t}-linux-android24-clang++"
   export AR_${t}_linux_android="$NDK_BIN/llvm-ar"
   export CARGO_TARGET_$(echo ${t} | tr a-z A-Z)_LINUX_ANDROID_LINKER="$NDK_BIN/${t}-linux-android24-clang"
 done
@@ -114,6 +118,8 @@ done
 npm install && npm run android:init      # regenerates the gitignored src-tauri/gen/
 npx playwright install chromium          # matches the pinned @playwright/test; drops the PIDROID_PW_CHROMIUM_PATH workaround
 ```
+
+`.github/workflows/android-build.yml` uses the runner image's preinstalled NDK rather than this pinned one; the versions differ but both ship the `-android24-` clang wrappers, so the same command works in both places.
 
 What that buys you, in ascending cost: `cargo check --target aarch64-linux-android` (~2 min) type-checks the `#[cfg(target_os = "android")]` code — a plain host `cargo check` skips it entirely and proves nothing about JNI. `npm run test:android:build` (~10 min) additionally compiles the Kotlin and links resources, so it catches manifest/`res/` and Kotlin-signature breakage. Neither runs a device, but both are far better than "unverified".
 

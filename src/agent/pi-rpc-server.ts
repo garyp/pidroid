@@ -1151,7 +1151,12 @@ export function createPiRpcServer(
         try {
           await invoke("share_file", { path: hostPath, mimeType: "application/json" });
           return ackResult("shared");
-        } catch {
+        } catch (err) {
+          // Expected on desktop ("share_file not available on this platform").
+          // On Android it is a real failure — no live Activity, the file outside
+          // every FileProvider root — and the user only sees a path under
+          // app_data_dir they cannot reach, so log which one it was.
+          console.warn("[pidroid] share_file failed; reporting the on-disk path instead:", err);
           return ackResult(hostPath);
         }
       }

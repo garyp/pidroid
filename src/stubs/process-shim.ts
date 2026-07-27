@@ -53,27 +53,33 @@ if (typeof g.Buffer === "undefined") {
   g.Buffer = Buffer;
 }
 
-// versions is intentionally empty: pi-ai (and other deps) use
-// `process.versions.node || process.versions.bun` as a runtime gate
-// to decide whether to dynamically import node:fs/os/path. Leaving
-// those undefined keeps the gate falsy in the WebView. It must still be an
-// *object* — `process.versions.bun` on an undefined `versions` is a TypeError,
-// not a falsy read.
-const PROCESS_DEFAULTS: Record<string, unknown> = {
-  env: {},
-  platform: "browser",
-  arch: "x64",
-  version: "",
-  versions: {},
-  execPath: "",
-  cwd: () => "/",
-  nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
-    queueMicrotask(() => cb(...args));
-  },
-};
+/**
+ * The `process` fields the WebView runtime needs.
+ *
+ * versions is intentionally empty: pi-ai (and other deps) use
+ * `process.versions.node || process.versions.bun` as a runtime gate to decide
+ * whether to dynamically import node:fs/os/path. Leaving those undefined keeps
+ * the gate falsy in the WebView. It must still be an *object* —
+ * `process.versions.bun` on an undefined `versions` is a TypeError, not a
+ * falsy read.
+ */
+function processDefaults(): Record<string, unknown> {
+  return {
+    env: {},
+    platform: "browser",
+    arch: "x64",
+    version: "",
+    versions: {},
+    execPath: "",
+    cwd: () => "/",
+    nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+      queueMicrotask(() => cb(...args));
+    },
+  };
+}
 
 /**
- * Fill in any `PROCESS_DEFAULTS` field that `target` is missing, leaving
+ * Fill in any default field that `target` is missing, leaving
  * existing values alone.
  *
  * Must be a merge, not an all-or-nothing install. Vite's dev client
@@ -90,7 +96,10 @@ const PROCESS_DEFAULTS: Record<string, unknown> = {
  * Exported for unit testing; the module's own use is the side effect below.
  */
 export function applyProcessDefaults(target: Record<string, unknown>): void {
-  for (const [key, value] of Object.entries(PROCESS_DEFAULTS)) {
+  // A factory, not a shared constant: `env` and `versions` are mutable, and the
+  // PI_PACKAGE_DIR assignment below writes into whichever `env` the target ends
+  // up with. Handing every caller the same object would alias them together.
+  for (const [key, value] of Object.entries(processDefaults())) {
     if (target[key] === undefined) target[key] = value;
   }
 }

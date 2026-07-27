@@ -148,7 +148,18 @@ class AgentService : Service() {
         @JvmStatic
         fun onDirectIpcResult(callId: String, ok: Boolean, resultJson: String) {
             Log.d(TAG, "[pidroid:svc-ipc] ← direct result callId=$callId ok=$ok")
-            MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
+            // Never let this throw back across the JNI boundary. The caller is a
+            // Tokio worker thread, and a Java exception left pending when that
+            // thread detaches is a process kill (see jni_util's module docs).
+            // The Rust side clears it now, but the failure is better handled
+            // here, where there is something useful to log: onServiceIpcResult
+            // bottoms out in WebView.evaluateJavascript, which throws if the
+            // WebView has been torn down or is touched off its own thread.
+            try {
+                MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
+            } catch (t: Throwable) {
+                Log.e(TAG, "[pidroid:svc-ipc] failed to deliver result callId=$callId", t)
+            }
         }
 
         /**

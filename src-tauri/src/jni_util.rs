@@ -74,13 +74,21 @@ where
     let vm = unsafe { jni::JavaVM::from_raw(vm_ptr) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
 
-    let result = f(&mut env);
+    // CRITICAL: the clear must run before the AttachGuard drops (i.e. before
+    // DetachCurrentThread) on EVERY exit path, including an unwind. A panic
+    // inside `f` would otherwise unwind past the guard with a throwable still
+    // pending and put the process kill right back — so catch it, clear, and
+    // resume. (A Drop guard would be the tidier idiom, but it would have to hold
+    // a borrow of `env` that conflicts with the `&mut` handed to `f`, or a raw
+    // JNIEnv pointer; this keeps the invariant without unsafe.)
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut env)));
 
-    // CRITICAL: must run before the AttachGuard drops (i.e. before
-    // DetachCurrentThread). See the module docs, hazard 2.
     clear_pending_exception(&env);
 
-    result
+    match result {
+        Ok(r) => r,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 /// Resolve an app class by binary name (`app.pidroid.MainActivity`) from a

@@ -603,6 +603,11 @@ export const tauriMockInitScript = `
       case "fs_stat":
         throw new Error("[tauri-mock] fs_stat is not stubbed — add a mock or use a different path");
       case "fs_readdir":
+        // The export retention sweep (src/agent/prune-exports.ts) lists
+        // /exports after every export. Return an empty listing so the sweep
+        // runs its real code path — otherwise it bails at its first invoke and
+        // Playwright never covers "the sweep doesn't disturb copy -> share".
+        if (args.path === "/exports") return [];
         throw new Error("[tauri-mock] fs_readdir is not stubbed — add a mock or use a different path");
       case "fs_realpath":
         return null;
