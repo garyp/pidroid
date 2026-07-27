@@ -6,6 +6,8 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
+import java.io.File
 
 /**
  * MainActivity — captures `pidroid://` deep-link VIEW intents and delivers them
@@ -68,40 +70,55 @@ class MainActivity : TauriActivity() {
         private var instance: MainActivity? = null
 
         /**
-         * Open the Android share sheet for `text`.
+         * Open the Android share sheet for the file at `path`.
          *
-         * Called from Rust via JNI (`share_text` Tauri command). The share
-         * sheet lets the user choose Gmail, Drive, Telegram, Copy, etc.
+         * Called from Rust via JNI (`share_file` Tauri command). The share sheet
+         * lets the user choose Gmail, Drive, Files, etc.
+         *
+         * The file is handed over as a `content://` URI from our FileProvider
+         * (declared in AndroidManifest.xml, `exported="false"`), granted to the
+         * chosen target for this one share via FLAG_GRANT_READ_URI_PERMISSION.
+         *
+         * Passing a URI rather than the file's text is what makes export work at
+         * any session size: only the URI crosses the Binder transaction, so
+         * there is no ~1 MB payload ceiling to trip over. See the `share` Rust
+         * module docs for the crash this replaced.
          *
          * Uses `runOnUiThread` so this method is safe to call from any thread
          * (JNI calls arrive on a Tokio worker thread).
          *
          * If no Activity is alive (app is in the background without a foreground
-         * service activity) the call is silently dropped; the Rust side returns
-         * the JNI error from `find_class` / `call_static_method` in that case.
+         * service activity) the call is silently dropped.
          */
         @JvmStatic
-        fun shareText(text: String) {
+        fun shareFile(path: String, mimeType: String) {
             val activity = instance ?: return
             activity.runOnUiThread {
                 // Everything in here runs on the main looper, so an escaping
                 // exception is an uncaught exception and kills the app process.
-                // Two realistic sources: TransactionTooLargeException, when the
-                // intent extras overflow Android's ~1 MB per-process Binder
-                // buffer (the Rust side caps the payload well below that, but
-                // the buffer is shared with other in-flight transactions), and
-                // ActivityNotFoundException when no target can handle ACTION_SEND.
-                // Neither is worth a crash — a failed share sheet should just be
-                // a no-op the user can retry.
+                // Realistic sources: IllegalArgumentException from
+                // getUriForFile when the path is outside every configured
+                // FileProvider root, and ActivityNotFoundException when no
+                // target can handle ACTION_SEND. Neither is worth a crash — a
+                // failed share sheet should just be a no-op the user can retry.
                 try {
+                    val uri = FileProvider.getUriForFile(
+                        activity,
+                        "${activity.packageName}.fileprovider",
+                        File(path),
+                    )
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        putExtra(Intent.EXTRA_TEXT, text)
-                        type = "text/plain"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        type = mimeType
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     val chooser = Intent.createChooser(sendIntent, "Share session")
+                    // The chooser is a separate activity that re-dispatches the
+                    // intent, so it needs the grant flag too.
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     activity.startActivity(chooser)
                 } catch (t: Throwable) {
-                    Log.e("PiDroid", "shareText: failed to open the share sheet", t)
+                    Log.e("PiDroid", "shareFile: failed to open the share sheet", t)
                 }
             }
         }

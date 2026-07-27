@@ -862,11 +862,11 @@ export const tauriMockInitScript = `
       case "open_url":
         // Record the call; return null (no real browser open in tests).
         return null;
-      case "share_text":
+      case "share_file":
         // Stub the native Android share sheet — record the call and return
-        // success. The real share_text command fires Intent.ACTION_SEND on
-        // Android; in E2E tests we just want to verify the extension reaches
-        // this point without error.
+        // success. The real share_file command fires Intent.ACTION_SEND with a
+        // FileProvider content:// URI on Android; in E2E tests we just want to
+        // verify the caller reaches this point without error.
         return null;
       case "llm_request":
         // Mock fetch handles the real streaming. If anything still reaches

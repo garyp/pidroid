@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider roots for the `${applicationId}.fileprovider` authority declared
+  in AndroidManifest.xml.
+
+  This file OVERRIDES the one Tauri's Android template generates into
+  src-tauri/gen/android/ (scripts/sync-android-sources.sh rsyncs this shadow
+  tree over it). The template ships only `external-path` and `cache-path`; both
+  are kept below so nothing that relied on them regresses.
+
+  `root-path` is the addition. Session exports live under the fs-bridge sandbox
+  root, which is `app_data_dir/workspace` — and Tauri resolves `app_data_dir` on
+  Android to `Context.getDataDir()`, i.e. /data/user/<n>/app.pidroid, NOT
+  getFilesDir(). So `files-path` does not cover it and a literal per-user path
+  would break for secondary Android users (/data/user/10/...).
+
+  `/data/` is the narrowest prefix that covers both the canonical form
+  (/data/data/app.pidroid/...) and the symlinked one (/data/user/0/app.pidroid/...).
+  Exposure is bounded regardless: the provider is exported="false", so nothing
+  can query it; the only URIs that exist are ones we mint ourselves in
+  MainActivity.shareFile; each is granted read-only, to one target, for one
+  share, via FLAG_GRANT_READ_URI_PERMISSION; and share_file resolves its
+  argument through fs_bridge::validated_path first, so only files inside the
+  sandbox can ever be minted into a URI.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-path name="my_images" path="." />
+  <cache-path name="my_cache_images" path="." />
+  <root-path name="app_internal" path="/data/" />
+</paths>

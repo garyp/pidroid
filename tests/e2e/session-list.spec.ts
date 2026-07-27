@@ -140,7 +140,7 @@ test.describe("session-list actions", () => {
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
   });
 
-  test("Export JSONL: opens share sheet via share_text (no path prompt, no alert)", async ({
+  test("Export JSONL: writes the file, then opens the share sheet via share_file (no path prompt, no alert)", async ({
     page,
   }) => {
     await page.goto("/");
@@ -153,7 +153,7 @@ test.describe("session-list actions", () => {
     await openSessionsTab(page);
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
 
-    // No dialogs expected: share_text returns success in the Tauri mock so
+    // No dialogs expected: share_file returns success in the Tauri mock so
     // the handler returns "shared" and the UI shows no prompt or alert.
     // Guard against any unexpected dialog so the test fails clearly if one appears.
     page.on("dialog", (d) => { void d.dismiss(); });
@@ -162,19 +162,27 @@ test.describe("session-list actions", () => {
     await openFirstSessionMenu(page);
     await page.getByRole("menuitem").filter({ hasText: "Export JSONL" }).click();
 
-    // Wait for share_text to be called (the Tauri mock records all invocations).
+    // Wait for share_file to be called (the Tauri mock records all invocations).
     await page.waitForFunction(
       () =>
-        window.__pidroidTauriCalls?.some((c) => c.cmd === "share_text") === true,
+        window.__pidroidTauriCalls?.some((c) => c.cmd === "share_file") === true,
       null,
       { timeout: 10_000 },
     );
 
-    // Verify share_text was called with non-empty JSONL text.
-    const shareCall = await page.evaluate(() =>
-      window.__pidroidTauriCalls.find((c) => c.cmd === "share_text"),
-    );
+    // share_file must receive the path of a file already written by fs_copy_in —
+    // never the JSONL contents. The share sheet hands out a FileProvider
+    // content:// URI, so the file has to exist on disk first; passing the text
+    // itself as an intent extra is what used to kill the app process.
+    const calls = await page.evaluate(() => window.__pidroidTauriCalls);
+    const copyCall = calls.find((c) => c.cmd === "fs_copy_in");
+    const shareCall = calls.find((c) => c.cmd === "share_file");
+    expect(copyCall).toBeDefined();
     expect(shareCall).toBeDefined();
-    expect(shareCall!.args).toMatchObject({ text: expect.stringMatching(/.+/) });
+    expect(calls.indexOf(copyCall!)).toBeLessThan(calls.indexOf(shareCall!));
+    expect(shareCall!.args).toMatchObject({
+      path: (copyCall!.args as { path: string }).path,
+    });
+    expect((shareCall!.args as { text?: string }).text).toBeUndefined();
   });
 });

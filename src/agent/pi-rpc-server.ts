@@ -1119,28 +1119,33 @@ export function createPiRpcServer(
         }
         const contentBase64 = toBase64(bytes);
 
-        // Prefer the native share sheet (Android ACTION_SEND).  On non-Android
-        // platforms invoke rejects with "share_text not available on this platform";
-        // we catch that and fall through to the fs_copy_in path below.
-        const text = new TextDecoder().decode(bytes);
-        try {
-          await invoke("share_text", { text });
-          try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
-          return ackResult("shared");
-        } catch {
-          // Not Android, or size limit exceeded — fall through to fs_copy_in.
-        }
-
         // Determine the host-relative destination under app_data_dir/exports/.
         const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;
 
-        // Materialize the bytes into the Tauri-sandboxed app_data_dir.
+        // Materialize the bytes into the Tauri-sandboxed app_data_dir. This now
+        // happens on every platform, before the share attempt: the Android share
+        // sheet hands out a FileProvider content:// URI, so it needs a real file
+        // on disk, and the same file is the desktop fallback.
         await invoke("fs_copy_in", { path: hostPath, contentBase64 });
 
-        // Clean up the OPFS intermediate to avoid storage accumulation.
+        // Clean up the OPFS intermediate to avoid storage accumulation. The host
+        // copy has to stay: the receiving app reads the content:// URI after we
+        // return.
         try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
 
-        return ackResult(hostPath);
+        // Prefer the native share sheet (Android ACTION_SEND). On non-Android
+        // platforms invoke rejects with "share_file not available on this
+        // platform"; report the on-disk path instead.
+        //
+        // Only the URI crosses the Binder transaction, so there is no payload
+        // size limit here — the predecessor (share_text) passed the whole JSONL
+        // as an intent extra, which is what used to kill the app process.
+        try {
+          await invoke("share_file", { path: hostPath, mimeType: "application/json" });
+          return ackResult("shared");
+        } catch {
+          return ackResult(hostPath);
+        }
       }
 
       case "export_html":

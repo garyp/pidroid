@@ -2,15 +2,19 @@
 //
 // ## The bug this locks down
 //
-// `share_text` is the only `#[tauri::command]` in src-tauri that is declared
-// `async` AND makes a JNI call. Tauri dispatches async commands onto the async
-// runtime, and a Tokio worker thread has no Java stack frames, so `FindClass`
-// resolves against the system class loader — which does not know app classes.
-// `find_class("app/pidroid/MainActivity")` therefore failed, and jni-rs reports
-// a failed call as `Err(Error::JavaException)` while leaving the
+// The share command is the only `#[tauri::command]` in src-tauri that is
+// declared `async` AND makes a JNI call. Tauri dispatches async commands onto
+// the async runtime, and a Tokio worker thread has no Java stack frames, so
+// `FindClass` resolves against the system class loader — which does not know app
+// classes. `find_class("app/pidroid/MainActivity")` therefore failed, and jni-rs
+// reports a failed call as `Err(Error::JavaException)` while leaving the
 // `ClassNotFoundException` **pending** on the thread. When the `AttachGuard`
 // dropped, `DetachCurrentThread` ran with that exception still pending, so ART
 // handed it to `RuntimeInit$KillApplicationHandler` and killed the process.
+//
+// Both halves of the fix are on this path: `jni_util::find_app_class` resolves
+// MainActivity through the app class loader, and `jni_util::with_jvm` clears any
+// pending exception before its guard detaches the thread.
 //
 // Symptom: tapping "Export JSONL" dropped the user to the home screen and
 // Android reported "the app keeps crashing". Size-independent — a two-message
@@ -19,7 +23,7 @@
 // ## Why only an on-device test catches it
 //
 // tests/e2e/session-list.spec.ts already drives this exact UI path, but against
-// the mocked Tauri IPC (`tests/e2e/fixtures/tauri-mock.ts`), where `share_text`
+// the mocked Tauri IPC (`tests/e2e/fixtures/tauri-mock.ts`), where `share_file`
 // simply resolves. The crash lives entirely in the JNI/ART layer, so it is
 // invisible to layers 1 and 2 by construction — see AGENTS.md, "Android
 // verification is mandatory for worker-side changes".
@@ -69,7 +73,7 @@ const PROVIDER = "anthropic";
 const MODEL = "claude-haiku-4-5";
 const FAKE_KEY = `sk-test-share-text-${Date.now()}`;
 
-describe("android export JSONL / share_text", () => {
+describe("android export JSONL / share_file", () => {
   beforeAll(async () => {
     const devices = await listDevices();
     if (devices.length === 0) throw new Error("No emulator/device attached");
@@ -125,9 +129,9 @@ describe("android export JSONL / share_text", () => {
 
   it("survives Export JSONL on a short session", async () => {
     // Produce a session with content: one prompt + one mock assistant reply.
-    // Deliberately short — the crash was size-independent, and a short session
-    // also stays under the Binder cap so the real share path is exercised
-    // rather than the fs_copy_in fallback.
+    // Deliberately short — the crash was size-independent. (Size no longer
+    // gates the share path either: share_file passes a FileProvider URI, so
+    // nothing large crosses the Binder transaction.)
     await evaluateInTarget(
       cdpPort,
       "page",

@@ -448,13 +448,13 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(resp!.error).toMatch(/Cannot delete the active session/);
   });
 
-  it("export_session_jsonl invokes share_text and returns 'shared' when share_text succeeds (Android path)", async () => {
+  it("export_session_jsonl writes the file, then shares it by path, returning 'shared' (Android path)", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text succeeds — simulates Android environment.
+    // share_file succeeds — simulates Android environment.
     mockInvoke.mockResolvedValue(undefined);
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
@@ -462,13 +462,23 @@ describe("pi-rpc-server (session lifecycle)", () => {
 
     const result = await client.sendWithResult({ type: "export_session_jsonl" } as any);
 
-    // share_text should have been called with the decoded JSONL text.
-    const shareCall = mockInvoke.mock.calls.find((c) => c[0] === "share_text");
-    expect(shareCall).toBeDefined();
-    expect((shareCall![1] as { text: string }).text).toBeTruthy();
+    // The file must be materialised on disk BEFORE the share: the Android share
+    // sheet hands out a FileProvider content:// URI, which needs a real file.
+    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
+    expect(fsCopyInCall).toBeDefined();
+    const writtenPath = (fsCopyInCall![1] as { path: string }).path;
 
-    // fs_copy_in must NOT be called when share_text succeeds.
-    expect(mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in")).toBeUndefined();
+    // share_file is handed that same path — never the file's contents. Passing
+    // the JSONL itself as an intent extra is what used to kill the app process.
+    const shareCall = mockInvoke.mock.calls.find((c) => c[0] === "share_file");
+    expect(shareCall).toBeDefined();
+    const shareArgs = shareCall![1] as { path: string; mimeType?: string; text?: string };
+    expect(shareArgs.path).toBe(writtenPath);
+    expect(shareArgs.text).toBeUndefined();
+
+    // Ordering matters — a share of a not-yet-written file resolves to nothing.
+    const order = mockInvoke.mock.calls.map((c) => c[0]);
+    expect(order.indexOf("fs_copy_in")).toBeLessThan(order.indexOf("share_file"));
 
     expect(result).toBe("shared");
   });
@@ -479,9 +489,9 @@ describe("pi-rpc-server (session lifecycle)", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text fails — simulates non-Android (desktop) environment.
+    // share_file fails — simulates non-Android (desktop) environment.
     mockInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
+      if (cmd === "share_file") return Promise.reject(new Error("share_file not available on this platform"));
       return Promise.resolve(undefined);
     });
 
@@ -508,9 +518,9 @@ describe("pi-rpc-server (session lifecycle)", () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text fails — simulates non-Android (desktop) environment.
+    // share_file fails — simulates non-Android (desktop) environment.
     mockInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
+      if (cmd === "share_file") return Promise.reject(new Error("share_file not available on this platform"));
       return Promise.resolve(undefined);
     });
 
