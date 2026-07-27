@@ -90,4 +90,8 @@ impl<R: Runtime> LocalLlm<R> {
     pub fn status(&self) -> Result<StatusResponse> {
         self.0.run_mobile_plugin("status", ()).map_err(Into::into)
     }
+
+    pub fn get_device_soc(&self) -> Result<DeviceSocResponse> {
+        self.0.run_mobile_plugin("getDeviceSoc", ()).map_err(Into::into)
+    }
 }

@@ -448,6 +448,13 @@ async function init(): Promise<void> {
   // can import from the worker module graph (e.g. ChecklistWidget) rather than
   // relying on pi.ui injection. User-installed extensions continue to use the
   // OPFS CJS bundle path.
+  //
+  // Captured in its own const (rather than constructed inline in the array
+  // below) so `resetLoadedModel` can be threaded into `createPiRpcServer`
+  // further down — see local-model-provider.ts's `resetLoadedModel` doc
+  // comment for why the Settings toggle's cross-realm `unload_model` call
+  // needs this escape hatch.
+  const localModelProvider = localModelProviderFactory({ invoke });
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
     { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
@@ -530,7 +537,7 @@ async function init(): Promise<void> {
     // rather than silently under-granting.
     {
       name: "local-model-provider",
-      factory: localModelProviderFactory({ invoke }) as never,
+      factory: localModelProvider as never,
       capabilities: ["register-provider"],
     },
     { name: "sample-checklist", factory: sampleChecklistFactory as never, capabilities: ["ui", "register-command"] },
@@ -705,6 +712,8 @@ async function init(): Promise<void> {
     modelRuntime,
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
+    settingsStorage,
+    resetLocalModelLoad: localModelProvider.resetLoadedModel,
   });
   const rpcServerMs = t() - t0RpcServer;
 

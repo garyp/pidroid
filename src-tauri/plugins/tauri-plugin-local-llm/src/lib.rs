@@ -105,6 +105,13 @@ async fn status<R: Runtime>(app: AppHandle<R>) -> std::result::Result<StatusResp
     app.local_llm().status().map_err(Into::into)
 }
 
+#[tauri::command]
+async fn get_device_soc<R: Runtime>(
+    app: AppHandle<R>,
+) -> std::result::Result<DeviceSocResponse, String> {
+    app.local_llm().get_device_soc().map_err(Into::into)
+}
+
 /// Initializes the local-llm plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("local-llm")
@@ -114,6 +121,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             cancel_generation,
             unload_model,
             status,
+            get_device_soc,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

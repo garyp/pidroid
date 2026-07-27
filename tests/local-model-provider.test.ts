@@ -197,7 +197,7 @@ describe("localModelProviderFactory", () => {
     const events = await collectEvents(stream as any);
 
     // loadModel invoked with the composed path + backend "auto".
-    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" });
+    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" });
 
     // generate invoked with a well-formed LocalLlmRequest.
     const request = capturedGenerateArgs as LocalLlmRequest & { onEvent: unknown };
@@ -240,6 +240,45 @@ describe("localModelProviderFactory", () => {
     expect(loadCalls).toBe(1);
   });
 
+  it("resetLoadedModel() forces the NEXT generate call to re-invoke load_model even for the same model (Task 7: cross-realm unload_model staleness)", async () => {
+    // Simulates the Settings toggle's redownload flow calling
+    // plugin:local-llm|unload_model directly from the main thread (a
+    // DIFFERENT JS realm than this worker-side closure) — see
+    // local-model-provider.ts's `resetLoadedModel` doc comment. Without the
+    // reset, the second streamSimple call below would wrongly skip
+    // load_model, believing the (just externally unloaded) model was still
+    // loaded.
+    const invoke = vi.fn();
+    let loadCalls = 0;
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        loadCalls++;
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    const factory = localModelProviderFactory({ invoke });
+    factory(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    expect(loadCalls).toBe(1);
+
+    factory.resetLoadedModel();
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    expect(loadCalls).toBe(2);
+  });
+
   it("reloads on model switch: A -> B -> A each invoke load_model again with the right path (fix round 1, finding 2)", async () => {
     // The Kotlin host's load_model unloads whatever engine was previously
     // active, so the JS-side `loadedModelId` tracking a single scalar (not
@@ -272,9 +311,9 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toEqual([
-      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned-b/fixture-b.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned/fixture.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned-b/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
     ]);
   });
 

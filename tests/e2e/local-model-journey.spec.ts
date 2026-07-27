@@ -57,7 +57,12 @@ import type { LlmEvent } from "@pidroid/plugin-local-llm";
 // E2E_TEST_CATALOG_DATA (PIDROID_E2E-gated override) — same constants
 // local-model-settings.spec.ts uses.
 const QWEN_0_6B_ID = "qwen3-0.6b";
-const QWEN_0_6B_FILENAME = "qwen3-0.6b.litertlm";
+// On-disk filename every model normalizes to — `modelRelativePath(entry)` in
+// src/local-llm/catalog.ts returns a variant-independent
+// `models/<id>/model.litertlm` (per-SoC work's path-normalization task), so
+// the on-disk path (and llmStatus.modelPath) is always this fixed name. Not
+// the remote source filename.
+const MODEL_ON_DISK_FILENAME = "model.litertlm";
 const QWEN_0_6B_SIZE_BYTES = 600_000_000;
 const QWEN_0_6B_SHA256 = "111111111111111111111111111111111111111111111111111111111111111a";
 
@@ -66,7 +71,7 @@ const LOCAL_LLM_PROVIDER_ID = "pidroid-local";
 
 // tauri-mock.ts's mockDownloadsRoot default.
 const DOWNLOADS_ROOT = "/mock/downloads-root";
-const QWEN_0_6B_PATH = `${DOWNLOADS_ROOT}/models/${QWEN_0_6B_ID}/${QWEN_0_6B_FILENAME}`;
+const QWEN_0_6B_PATH = `${DOWNLOADS_ROOT}/models/${QWEN_0_6B_ID}/${MODEL_ON_DISK_FILENAME}`;
 
 /** Placeholder text on the main editor textarea. */
 const EDITOR_PLACEHOLDER = /Type a message/;

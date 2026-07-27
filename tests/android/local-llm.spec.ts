@@ -92,6 +92,8 @@ import {
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 import { ensureLocalLlmModelCached, pushModelToDevice } from "./global-setup";
+import { LOCAL_MODEL_CATALOG } from "../../src/local-llm/catalog";
+import { selectArtifact, type DeviceSoc } from "../../src/local-llm/select-variant";
 
 const execFileAsync = promisify(execFile);
 
@@ -1378,6 +1380,64 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
 })()
 `.trim(),
       );
+    },
+    60_000,
+  );
+
+  it(
+    "get_device_soc returns Build fields; emulator SoC selects the portable build (per-SoC model " +
+      "selection, Task 9 — CI's emulator is CPU-only and matches no real vendor SoC, so the " +
+      "hardware-accelerated Tensor/NPU selection+load path is a deferred manual Pixel 10 Pro step; " +
+      "see docs/dev/local-llm-emulator-runsheet.md)",
+    async () => {
+      // (a) native getDeviceSoc(), driven through the page context exactly
+      // like every other call in this spec — see the brief's ambiguity
+      // resolution for why this half runs in-page while (b) below runs in
+      // plain Node against the pure selectArtifact() function.
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  ${importAndCollect()}
+  const soc = await mod.getDeviceSoc();
+  return JSON.stringify(soc);
+})()
+`.trim(),
+      )) as string;
+      const soc = JSON.parse(raw) as DeviceSoc;
+      expect(Object.keys(soc).sort()).toEqual(["board", "hardware", "socManufacturer", "socModel"]);
+      // Recorded for the run-sheet — the emulator's actual Build field
+      // values (typically all null or generic "goldfish"/"ranchu" strings on
+      // the x86_64 AVD image, never a real vendor SoC).
+      console.log("[local-llm.spec] device SoC:", raw);
+
+      // (b) Pure-function check (Node-side, no page/CDP round trip needed):
+      // with preferHardwareAcceleratedModels ON, selectArtifact() for THIS
+      // emulator's real SoC values must resolve to "portable" for a catalog
+      // entry that DOES carry hardware variants (gemma-4-e2b-it, which pins
+      // google/intel/qualcomm SKUs — see catalog-data.json). This proves
+      // selection never blocks on the emulator (constraint: NEVER block) and
+      // never mis-picks a vendor SKU the emulator doesn't actually have
+      // (constraint: NEVER pick a wrong vendor SKU) — the emulator's
+      // synthetic Build fields must not spuriously match a real vendor
+      // family regex in deviceVendor().
+      const gemmaEntry = LOCAL_MODEL_CATALOG.find((e) => e.id === "gemma-4-e2b-it");
+      expect(gemmaEntry, "gemma-4-e2b-it must exist in the catalog with hardware variants").toBeDefined();
+      expect(
+        (gemmaEntry!.variants ?? []).length,
+        "this check is only meaningful against an entry that actually HAS hardware variants to " +
+          "wrongly pick from",
+      ).toBeGreaterThan(0);
+
+      const resolved = selectArtifact(gemmaEntry!, soc, /* preferHardware */ true);
+      expect(
+        resolved?.soc,
+        `expected the emulator's SoC (${raw}) to fall back to "portable" with preferHardware=true ` +
+          `(no real vendor SoC in CI); got ${JSON.stringify(resolved)} — either the emulator's Build ` +
+          `fields spuriously matched a vendor family regex in deviceVendor(), or portable fallback ` +
+          `itself regressed`,
+      ).toBe("portable");
     },
     60_000,
   );

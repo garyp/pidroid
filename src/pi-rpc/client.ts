@@ -298,6 +298,15 @@ export class PiRpcClient {
     return this.send({ type: "abort_retry" } as Omit<PiRpcCommand, "id">);
   }
 
+  /**
+   * Global app preference (NOT AgentSession-scoped): prefer SoC-accelerated
+   * on-device model variants over portable/CPU fallbacks. Persisted via
+   * OPFSSettingsStorage independent of any active session.
+   */
+  setPreferHardwareAcceleratedModels(enabled: boolean): Promise<void> {
+    return this.send({ type: "set_prefer_hardware_accelerated_models", enabled } as Omit<PiRpcCommand, "id">);
+  }
+
   // ---------------------------------------------------------------------------
   // Phase 4a typed helpers — Model
   // ---------------------------------------------------------------------------

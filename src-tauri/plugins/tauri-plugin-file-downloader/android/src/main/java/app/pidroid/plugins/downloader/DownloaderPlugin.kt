@@ -97,6 +97,38 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private val root: File
         get() = File(ctx.getExternalFilesDir(null), "downloads")
 
+    companion object {
+        /**
+         * Fix round 1 (Task 7 review, per-SoC model selection): EVERY
+         * download now targets a temp destination (`finalPath + TEMP_SUFFIX`)
+         * and gets atomically moved (`File.renameTo`, an atomic same-
+         * filesystem rename) onto the FINAL destination only once
+         * DownloadManager reports it complete — see `resolveCompletedPath`.
+         *
+         * Why: `DownloadManager.Request.setDestinationUri` rejects with
+         * `ERROR_FILE_ALREADY_EXISTS` if given a path that already has a
+         * file, so re-downloading a variant to the SAME fixed
+         * `modelRelativePath(entry)` (the whole point of the on-disk-path
+         * normalization in Task 6) used to require deleting the OLD working
+         * file BEFORE the new download even started — violating the plan's
+         * fail-closed constraint (a failed re-download left NO file at all).
+         * Downloading to a temp path sidesteps the constraint entirely: the
+         * OLD file at the final path is untouched (and still fully usable)
+         * for the ENTIRE duration of the new download, and is only ever
+         * replaced by a single atomic rename once the new content is fully
+         * on disk and DownloadManager has confirmed success. A failed/
+         * cancelled re-download leaves the temp file orphaned (cleaned up by
+         * `removeById`) and the old final file exactly as it was.
+         *
+         * A deliberately distinctive suffix (not `.part`/`.tmp`, which real
+         * caller-supplied filenames could plausibly end in) so
+         * `resolveCompletedPath`'s `removeSuffix` transform can never
+         * misfire against a legitimate final filename that happens to share
+         * a common temp-file extension.
+         */
+        private const val TEMP_SUFFIX = ".pidroid-download-tmp"
+    }
+
     // SupervisorJob: one watcher coroutine throwing must not cancel its
     // siblings. Dispatchers.IO: DownloadManager.query() does a ContentProvider
     // round-trip, which is blocking I/O.
@@ -130,10 +162,33 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
+        // Fix round 1: DownloadManager targets the TEMP destination, never
+        // the final one directly — see TEMP_SUFFIX's doc comment. The temp
+        // path is derived from the already-validated final path (same
+        // parent directory, suffix appended to the filename), so it is
+        // within the root by construction; the canonical check above still
+        // covers it transitively, but re-derive+re-check explicitly anyway
+        // since this plugin is documented as standalone-extractable and
+        // must not rely on that transitivity being obvious to a future
+        // reader.
+        val tempDest = File(dest.path + TEMP_SUFFIX)
+        val tempDestCanonical = tempDest.canonicalPath
+        if (tempDestCanonical != rootCanonical &&
+            !tempDestCanonical.startsWith(rootCanonical + File.separator)
+        ) {
+            invoke.reject("invalid relativePath: temp destination resolves outside the downloads root")
+            return
+        }
+
         dest.parentFile?.mkdirs()
+        // A stale temp file from a previous killed/failed attempt at the
+        // SAME relativePath would otherwise make setDestinationUri below
+        // fail with ERROR_FILE_ALREADY_EXISTS — it's disposable scratch
+        // state (never the durable final file), so clearing it is safe.
+        if (tempDest.exists()) tempDest.delete()
 
         val request = DownloadManager.Request(Uri.parse(args.url))
-            .setDestinationUri(Uri.fromFile(dest))
+            .setDestinationUri(Uri.fromFile(tempDest))
             .setAllowedOverMetered(args.allowMetered ?: false)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
         args.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
@@ -186,6 +241,65 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private fun removeById(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadIdArgs::class.java)
         stopWatching(args.downloadId)
+        // Fix round 1: `downloadManager.remove()` only ever deletes the file
+        // at whatever URI IT was given as the destination — the TEMP path
+        // (see TEMP_SUFFIX). For a download that already completed and got
+        // atomically moved onto the final path (`resolveCompletedPath`), the
+        // temp file is already gone and the row's own local_uri no longer
+        // corresponds to any real file — `downloadManager.remove()` would
+        // silently do nothing to the actual (final) file. Explicitly delete
+        // it here so `removeDownload` reliably deletes whatever is really on
+        // disk for a completed row.
+        //
+        // Fix round 2 (CONFIRMED data-loss finding): the derived FINAL path
+        // must ONLY be deleted when the row's status is STATUS_SUCCESSFUL
+        // (i.e. the atomic move has already happened, so the final path
+        // really is this row's own file). For a running/paused/failed row,
+        // `local_uri` still ends in TEMP_SUFFIX but the atomic move has NOT
+        // happened yet — the final path (if one exists) belongs to a
+        // DIFFERENT, PREVIOUS download that is still the entry's valid,
+        // in-use file (exactly the redownloadEntry scenario: old model
+        // ready, new temp download in flight). Deleting the derived final
+        // path unconditionally here (the round-1 bug) meant cancelling an
+        // in-flight re-download deleted the still-valid OLD model too — a
+        // plain Cancel must never touch a file this row never produced.
+        //
+        // Fix round 3 (residual data-loss finding): `STATUS_SUCCESSFUL`
+        // alone is NOT proof the move already happened — the temp→final
+        // rename is LAZY, only ever performed inside `resolveCompletedPath`
+        // (called from `cursorToEntry`, itself only reached via the polling
+        // watcher's next 200ms tick or a `listDownloads()` call). DownloadManager
+        // can flip a row to `STATUS_SUCCESSFUL` before that next tick ever
+        // runs — and `stopWatching(args.downloadId)` above can cancel the
+        // watcher coroutine mid-`delay(200)` before it ever observes this
+        // row as complete, narrowing but not closing the window. In that
+        // window this row's temp file is STILL the fully-downloaded new
+        // content (not yet moved) and the string-derived final path is
+        // STILL the previous download's file — deleting it would be the
+        // exact same data loss as the round-2 bug, just gated on a status
+        // flip instead of a `TEMP_SUFFIX` check. The only reliable signal
+        // that the move actually ran is the temp file's own absence
+        // (mirrors `resolveCompletedPath`'s own race-safety logic): only
+        // delete the derived final path when the row is
+        // `STATUS_SUCCESSFUL` AND its temp file no longer exists.
+        downloadManager.query(DownloadManager.Query().setFilterById(args.downloadId)).use { cursor ->
+            if (cursor.moveToFirst()) {
+                val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                val localUriPath = if (idx >= 0) cursor.getString(idx)?.let { Uri.parse(it).path } else null
+                if (localUriPath != null) {
+                    val tempFile = File(localUriPath)
+                    val tempExisted = tempFile.exists()
+                    tempFile.delete()
+                    if (statusCode == DownloadManager.STATUS_SUCCESSFUL &&
+                        localUriPath.endsWith(TEMP_SUFFIX) &&
+                        !tempExisted
+                    ) {
+                        File(localUriPath.removeSuffix(TEMP_SUFFIX)).delete()
+                    }
+                }
+            }
+        }
         downloadManager.remove(args.downloadId)
         invoke.resolve()
     }
@@ -283,7 +397,8 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
         val absolutePath = if (status == "complete") {
             val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-            if (idx >= 0) cursor.getString(idx)?.let { Uri.parse(it).path } else null
+            val localUriPath = if (idx >= 0) cursor.getString(idx)?.let { Uri.parse(it).path } else null
+            resolveCompletedPath(localUriPath)
         } else {
             null
         }
@@ -295,6 +410,93 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             totalBytes = totalBytes,
             absolutePath = absolutePath,
         )
+    }
+
+    /**
+     * For a "complete" row, `localUriPath` is whatever `setDestinationUri`
+     * was given — always our TEMP path (see TEMP_SUFFIX), never the final
+     * one. This performs the one-time atomic replace of the final
+     * destination with the completed temp file and returns the FINAL
+     * absolute path — never the temp one — so every caller (the `onEvent`
+     * "complete" message via `queryEvent`, and every `listDownloads()` row,
+     * including a row observed complete for the first time after a process
+     * restart, when no watcher was running to catch it earlier) sees the
+     * real, permanent file location.
+     *
+     * Idempotent AND safe under concurrent callers (`listDownloads()` racing
+     * the polling watcher — both funnel through `cursorToEntry`, so the same
+     * row can be resolved from two threads at nearly the same instant): if
+     * the move already happened (temp file gone, final file present), this
+     * just returns the final path without touching the filesystem again.
+     * See the fix round 2 note on the retry fallback below for how a
+     * genuine race between two callers is told apart from a real rename
+     * failure — this is NOT "call it any number of times, from any number
+     * of threads, with no further care", the two branches below matter.
+     *
+     * `File.renameTo` is used because it maps to POSIX `rename(2)` on the
+     * same filesystem, which atomically REPLACES an existing destination —
+     * exactly the semantics a re-download onto an already-populated fixed
+     * path (Task 6/7's variant re-download) needs: the OLD final file stays
+     * fully intact and usable for the entire download, and is swapped for
+     * the new one in a single filesystem operation only once the new
+     * content is completely on disk. `renameTo` can occasionally fail on
+     * some filesystem/OS combinations even for a same-directory rename; the
+     * fallback below trades strict atomicity for NOT leaving a
+     * fully-downloaded model stuck at a temp path forever — failure of both
+     * attempts returns null rather than ever reporting the temp path as if
+     * it were the real file.
+     *
+     * Fix round 2 (PLAUSIBLE finding): `renameTo` returning `false` is
+     * ambiguous — it means either "the destination refused the rename" OR
+     * "the SOURCE (temp file) no longer exists", and a concurrent caller
+     * winning the race is exactly the second case. The original fallback
+     * conflated the two: thread A renames temp→final successfully; thread
+     * B (already past its own `tempFile.exists()` check before A's rename
+     * ran) then calls `renameTo`, which fails because the source is gone —
+     * NOT because the destination refused it — but the old code read that
+     * as "destination refused, clear it and retry", deleting the final
+     * file A had JUST correctly produced. The retry then fails too (temp
+     * really is gone), so the download would incorrectly resolve to "no
+     * final file" even though A's result was completely correct.
+     * Re-checking `tempFile.exists()` before the destructive delete
+     * distinguishes the two cases: if the temp file is ALREADY gone by the
+     * time we'd retry, some other caller (almost certainly this exact race)
+     * already completed the move — trust the existing final file and
+     * return it rather than destroying it.
+     */
+    private fun resolveCompletedPath(localUriPath: String?): String? {
+        if (localUriPath == null) return null
+        if (!localUriPath.endsWith(TEMP_SUFFIX)) {
+            // Not one of ours (shouldn't happen — every startDownload above
+            // always targets a temp path) — return as-is defensively rather
+            // than mangling an unrecognized path.
+            return localUriPath
+        }
+        val finalPath = localUriPath.removeSuffix(TEMP_SUFFIX)
+        val tempFile = File(localUriPath)
+        val finalFile = File(finalPath)
+        if (tempFile.exists()) {
+            var moved = tempFile.renameTo(finalFile)
+            if (!moved && finalFile.exists()) {
+                if (!tempFile.exists()) {
+                    // The source disappeared between our first check and
+                    // this renameTo attempt — another caller (a concurrent
+                    // listDownloads()/queryEvent() resolving the SAME row)
+                    // already won the race and moved it. The final file is
+                    // its correct, just-produced result: trust it, do NOT
+                    // delete it.
+                    return finalPath
+                }
+                // Genuine same-directory renameTo refusal on some
+                // filesystem/OS combination (temp file still there, so this
+                // isn't the race above) — clear the destination and retry
+                // once.
+                finalFile.delete()
+                moved = tempFile.renameTo(finalFile)
+            }
+            if (!moved) return null
+        }
+        return if (finalFile.exists()) finalPath else null
     }
 
     private fun statusToString(status: Int): String = when (status) {

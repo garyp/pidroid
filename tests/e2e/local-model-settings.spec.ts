@@ -38,7 +38,16 @@ import type { Page } from "@playwright/test";
 const QWEN_0_6B_ID = "qwen3-0.6b"; // pinned, no HF token required
 const QWEN_8B_ID = "qwen3-8b"; // pinned, requiresHfToken: true
 const GEMMA_UNPINNED_ID = "gemma-4-e2b-it"; // left unpinned
-const QWEN_0_6B_FILENAME = "qwen3-0.6b.litertlm";
+// The on-disk filename every model normalizes to. As of the per-SoC work's
+// path-normalization task, `modelRelativePath(entry)` in src/local-llm/catalog.ts
+// returns a variant-INDEPENDENT `models/<id>/model.litertlm`, so an entry's
+// on-disk path — and therefore the `llmStatus.modelPath` that
+// LocalModelSection's `isActive` check compares against — is always this
+// fixed name, regardless of which build (portable vs hardware variant) was
+// downloaded. Do NOT use the remote source filename here.
+const MODEL_ON_DISK_FILENAME = "model.litertlm";
+// Remote SOURCE filename (a substring of qwen3-8b's download URL), used only
+// to assert start_download() requested the right artifact — NOT an on-disk path.
 const QWEN_8B_FILENAME = "qwen3-8b.litertlm";
 const QWEN_0_6B_SIZE_BYTES = 600_000_000;
 const QWEN_8B_SIZE_BYTES = 8_000_000_000;
@@ -52,7 +61,7 @@ function expectedModelPath(id: string, fileName: string): string {
   return `${DOWNLOADS_ROOT}/models/${id}/${fileName}`;
 }
 
-const QWEN_0_6B_PATH = expectedModelPath(QWEN_0_6B_ID, QWEN_0_6B_FILENAME);
+const QWEN_0_6B_PATH = expectedModelPath(QWEN_0_6B_ID, MODEL_ON_DISK_FILENAME);
 
 /** Navigates to the app, waits for worker boot, and opens the Settings view
  * where LocalModelSection lives (see src/ui/SettingsView.tsx). */

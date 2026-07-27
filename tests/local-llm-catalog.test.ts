@@ -4,9 +4,19 @@ import {
   AUTHORED_MODELS,
   isPinned,
   modelRelativePath,
+  isVariantPinned,
   type LocalModelEntry,
+  type LocalModelVariant,
 } from "../src/local-llm/catalog";
-import { CATALOG_REPOS, selectModelFile, isHardwareSpecific, buildPinnedRecord, mergeCatalogData } from "../scripts/pin-local-models.mjs";
+import {
+  CATALOG_REPOS,
+  selectModelFile,
+  isHardwareSpecific,
+  buildPinnedRecord,
+  mergeCatalogData,
+  parseVariant,
+  selectModelFileVariants,
+} from "../scripts/pin-local-models.mjs";
 
 // A well-formed repo id look like "owner/name" — non-empty segments, no
 // leading/trailing/internal extra slashes.
@@ -148,12 +158,17 @@ describe("LOCAL_MODEL_CATALOG — pinned/unpinned network-field consistency", ()
 });
 
 describe("modelRelativePath", () => {
-  it("composes as models/<id>/<fileName> for a pinned entry", () => {
-    const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
-    expect(modelRelativePath(entry)).toBe("models/some-id/some-file.litertlm");
+  it("modelRelativePath is variant-independent (fixed filename)", () => {
+    const entry = LOCAL_MODEL_CATALOG.find((e) => e.id === "gemma-4-e2b-it")!;
+    expect(modelRelativePath(entry)).toBe("models/gemma-4-e2b-it/model.litertlm");
   });
 
-  it("throws a readable error (naming the entry id) for an unpinned entry", () => {
+  it("returns fixed path models/<id>/model.litertlm regardless of fileName or pinning", () => {
+    const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
+    expect(modelRelativePath(entry)).toBe("models/some-id/model.litertlm");
+  });
+
+  it("returns the same fixed path for an unpinned entry (path is always computable)", () => {
     const entry = makePinnedFixture({
       pinned: false,
       url: null,
@@ -162,14 +177,13 @@ describe("modelRelativePath", () => {
       sha256: null,
       id: "unpinned-id",
     });
-    expect(() => modelRelativePath(entry)).toThrow(/unpinned-id/);
+    expect(modelRelativePath(entry)).toBe("models/unpinned-id/model.litertlm");
   });
 
-  it("throws for every currently-unpinned real catalog entry (documents today's state)", () => {
+  it("returns the fixed path for every catalog entry (pinned or not)", () => {
     for (const entry of LOCAL_MODEL_CATALOG) {
-      if (!entry.pinned) {
-        expect(() => modelRelativePath(entry)).toThrow();
-      }
+      const path = modelRelativePath(entry);
+      expect(path).toBe(`models/${entry.id}/model.litertlm`);
     }
   });
 });
@@ -189,6 +203,22 @@ describe("isPinned", () => {
     expect(isPinned(makePinnedFixture({ sizeBytes: null }))).toBe(false);
     expect(isPinned(makePinnedFixture({ sha256: null }))).toBe(false);
   });
+});
+
+describe("LocalModelVariant / isVariantPinned", () => {
+  const pinned: LocalModelVariant = {
+    vendor: "google", soc: "google-tensor-g5", backends: ["npu", "gpu", "cpu"],
+    url: "https://h/f.litertlm", fileName: "f.litertlm", sizeBytes: 10, sha256: "a".repeat(64), pinned: true,
+  };
+  const unpinned: LocalModelVariant = {
+    vendor: "qualcomm", soc: "qualcomm-sm8750", backends: ["npu", "gpu", "cpu"],
+    url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
+  };
+  it("narrows network fields when pinned", () => {
+    expect(isVariantPinned(pinned)).toBe(true);
+    if (isVariantPinned(pinned)) expect(pinned.url.length).toBeGreaterThan(0); // compiles = narrowed
+  });
+  it("is false when unpinned", () => { expect(isVariantPinned(unpinned)).toBe(false); });
 });
 
 describe("scripts/pin-local-models.mjs — CATALOG_REPOS stays in sync with the app catalog", () => {
@@ -305,5 +335,26 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
     const once = mergeCatalogData(before, "qwen3-0.6b", record);
     const twice = mergeCatalogData(once, "qwen3-0.6b", record);
     expect(twice).toEqual(once);
+  });
+
+  it("parseVariant maps SoC/vendor filenames; returns null for portable/web", () => {
+    expect(parseVariant("gemma-4-E2B-it_Google_Tensor_G5.litertlm")).toEqual({ vendor: "google", soc: "google-tensor-g5" });
+    expect(parseVariant("gemma-4-E2B-it_qualcomm_sm8750.litertlm")).toEqual({ vendor: "qualcomm", soc: "qualcomm-sm8750" });
+    expect(parseVariant("gemma-4-E2B-it_qualcomm_qcs8275.litertlm")).toEqual({ vendor: "qualcomm", soc: "qualcomm-qcs8275" });
+    expect(parseVariant("gemma-4-E2B-it_intel_PTL.litertlm")).toEqual({ vendor: "intel", soc: "intel-ptl" });
+    expect(parseVariant("Qwen3-0.6B.mediatek.mt6993.litertlm")).toEqual({ vendor: "mediatek", soc: "mediatek-mt6993" });
+    expect(parseVariant("Qwen3-0.6B.litertlm")).toBeNull();
+    expect(parseVariant("gemma-4-E2B-it-web.litertlm")).toBeNull();
+  });
+
+  it("selectModelFileVariants pins one variant per hardware build", () => {
+    const tree = [
+      { type: "file", path: "M.litertlm", size: 600 },
+      { type: "file", path: "M_Google_Tensor_G5.litertlm", size: 700, lfs: { oid: "a".repeat(64), size: 700, pointerSize: 1 } },
+      { type: "file", path: "M-web.litertlm", size: 500 },
+    ];
+    const variants = selectModelFileVariants(tree);
+    expect(variants.map((v) => v.soc)).toEqual(["google-tensor-g5"]);
+    expect(variants[0]).toMatchObject({ vendor: "google", fileName: "M_Google_Tensor_G5.litertlm", pinned: true, sha256: "a".repeat(64) });
   });
 });

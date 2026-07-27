@@ -9,6 +9,7 @@ Default permissions for the local-llm plugin
 - `allow-cancel-generation`
 - `allow-unload-model`
 - `allow-status`
+- `allow-get-device-soc`
 
 ## Permission Table
 
@@ -67,6 +68,32 @@ Enables the generate command without any pre-configured scope.
 <td>
 
 Denies the generate command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`local-llm:allow-get-device-soc`
+
+</td>
+<td>
+
+Enables the get_device_soc command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`local-llm:deny-get-device-soc`
+
+</td>
+<td>
+
+Denies the get_device_soc command without any pre-configured scope.
 
 </td>
 </tr>

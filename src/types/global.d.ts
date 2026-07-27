@@ -366,6 +366,15 @@ declare global {
         activeBackend?: string;
         supportsSpeculativeDecoding?: boolean;
       }) => void;
+      /** Task 8 (per-SoC model selection): overrides
+       * `plugin:local-llm|get_device_soc`'s canned response. Defaults to the
+       * desktop stub's all-null shape. */
+      setDeviceSoc: (soc: {
+        socManufacturer: string | null;
+        socModel: string | null;
+        hardware: string | null;
+        board: string | null;
+      }) => void;
       /** Returns the most recently assigned start_download() downloadId
        * (nextMockDownloadId - 1), so tests never have to hardcode/guess it. */
       getLastDownloadId: () => number;

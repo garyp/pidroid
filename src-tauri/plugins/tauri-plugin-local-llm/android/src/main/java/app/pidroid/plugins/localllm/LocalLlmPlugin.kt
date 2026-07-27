@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 // ---------------------------------------------------------------------------
 // Invoke args.
@@ -328,6 +329,28 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         snapshot.activeBackend?.let { result.put("activeBackend", it) }
         snapshot.supportsSpeculativeDecoding?.let { result.put("supportsSpeculativeDecoding", it) }
         invoke.resolve(result)
+    }
+
+    /**
+     * Reports the device's SoC identifiers for per-SoC model selection.
+     * `SOC_MANUFACTURER`/`SOC_MODEL` were only added in API 31 (Android 12);
+     * below that they resolve as explicit JSON `null` rather than being
+     * omitted, matching the guest-js `string | null` (not optional) typing.
+     * `HARDWARE`/`BOARD` have existed since API 1, so they're always reported.
+     */
+    @Command
+    fun getDeviceSoc(invoke: Invoke) {
+        val obj = JSObject()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            obj.put("socManufacturer", android.os.Build.SOC_MANUFACTURER)
+            obj.put("socModel", android.os.Build.SOC_MODEL)
+        } else {
+            obj.put("socManufacturer", JSONObject.NULL)
+            obj.put("socModel", JSONObject.NULL)
+        }
+        obj.put("hardware", android.os.Build.HARDWARE)
+        obj.put("board", android.os.Build.BOARD)
+        invoke.resolve(obj)
     }
 
     /**

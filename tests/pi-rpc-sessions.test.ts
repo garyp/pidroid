@@ -718,4 +718,69 @@ describe("pi-rpc-server (session lifecycle)", () => {
     });
   });
 
+  // ── preferHardwareAcceleratedModels (global app preference) ────────────────
+  // Unlike autoRetry/autoCompaction (AgentSession-scoped, read off
+  // currentSession.settingsManager), this setting is persisted via the RPC
+  // server's `settingsStorage` option directly — it must round-trip with no
+  // dependency on the session's settingsManager at all.
+
+  function makeFakeSettingsStorage() {
+    let value = false;
+    return {
+      getPreferHardwareModels: vi.fn(() => value),
+      setPreferHardwareModels: vi.fn((enabled: boolean) => {
+        value = enabled;
+      }),
+    };
+  }
+
+  it("persists preferHardwareAcceleratedModels and defaults to false", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage });
+    const client = new PiRpcClient(port1 as any);
+
+    expect((await client.getCurrentSettings()).preferHardwareAcceleratedModels ?? false).toBe(false);
+
+    await client.setPreferHardwareAcceleratedModels(true);
+
+    expect(settingsStorage.setPreferHardwareModels).toHaveBeenCalledWith(true);
+    expect((await client.getCurrentSettings()).preferHardwareAcceleratedModels).toBe(true);
+  });
+
+  it("set_prefer_hardware_accelerated_models throws when settingsStorage is not configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await expect(client.setPreferHardwareAcceleratedModels(true)).rejects.toThrow(
+      /settingsStorage not configured/,
+    );
+  });
+
+  // Task 7 (per-SoC model selection): the toggle's redownload flow issues a
+  // cross-realm `plugin:local-llm|unload_model` invoke the worker has no
+  // other way to observe (see local-model-provider.ts's `resetLoadedModel`
+  // doc comment) — this handler is the reset's only wiring point.
+  it("set_prefer_hardware_accelerated_models calls resetLocalModelLoad when configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    const resetLocalModelLoad = vi.fn();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage, resetLocalModelLoad });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setPreferHardwareAcceleratedModels(true);
+
+    expect(resetLocalModelLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it("set_prefer_hardware_accelerated_models does not throw when resetLocalModelLoad is not configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const settingsStorage = makeFakeSettingsStorage();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage });
+    const client = new PiRpcClient(port1 as any);
+
+    await expect(client.setPreferHardwareAcceleratedModels(true)).resolves.toBeUndefined();
+  });
+
 });

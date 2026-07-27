@@ -188,14 +188,31 @@ function toReadableStreamError(err: unknown): string {
   return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
 }
 
-export function localModelProviderFactory(deps: LocalModelProviderDeps): ExtensionFactory {
-  return (pi: ExtensionAPI): void => {
+/** Extension factory + an escape hatch to invalidate the currently-loaded
+ * model tracking from OUTSIDE the extension-runtime closure — see
+ * `resetLoadedModel`'s doc comment below for why this exists. */
+export type LocalModelExtensionFactory = ExtensionFactory & { resetLoadedModel: () => void };
+
+export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalModelExtensionFactory {
+  // Mutable slot, updated by whichever session's extension-factory
+  // invocation ran MOST RECENTLY (loadExtensionsAsync calls the function
+  // below fresh on every /clear, session switch, or fork — see that
+  // function's own doc comment). `resetLoadedModel` (returned below) always
+  // resets the CURRENTLY ACTIVE session's `loadedModelId`, whichever one
+  // that is, without changing the existing per-session reset-on-rebuild
+  // behavior at all.
+  let resetCurrentSessionLoadedModel: (() => void) | null = null;
+
+  const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {
     // Which catalog entry's `.litertlm` file is currently loaded into the
     // native engine, if any. Closed over per extension-factory instance (one
     // per worker, re-created on every /clear|switch|fork via
     // loadExtensionsAsync — see worker.ts's resourceLoader comment) so a
     // fresh worker always re-loads on its first generate.
     let loadedModelId: string | null = null;
+    resetCurrentSessionLoadedModel = () => {
+      loadedModelId = null;
+    };
 
     /**
      * Lazily loads `entry`'s model file into the native engine — only when
@@ -393,6 +410,44 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): Extensi
       })),
     });
   };
+
+  return Object.assign(extensionFactory, {
+    /**
+     * Invalidates the currently-active session's `loadedModelId` tracking.
+     *
+     * Why this exists: the Settings "Local model" section's hardware-
+     * acceleration toggle (`src/ui/LocalModelSection.tsx`'s
+     * `redownloadEntry`) can call `plugin:local-llm|unload_model` directly
+     * from the MAIN THREAD (that component is UI, not worker code) when it
+     * re-downloads a `ready` entry's preferred build after the setting
+     * changes. That `unload_model` call reaches the SAME native
+     * LocalLlmPlugin instance this worker's `ensureModelLoaded` talks to
+     * (both routes end at the one real Tauri invoke bridge — see
+     * `worker-tauri-proxy.ts`/`worker-tauri-host.ts`), but it is invisible
+     * to THIS closure's `loadedModelId` scalar: nothing about a raw
+     * cross-realm `invoke()` call updates worker-side JS state. Without
+     * this reset, `ensureModelLoaded` would keep believing `entry.id`'s
+     * model is still loaded (skipping `load_model` on the next `generate`)
+     * even though the native engine was just unloaded and the on-disk file
+     * at `modelRelativePath(entry)` was just overwritten with a different
+     * variant — the next chat turn would fail with `DOWNLOAD_FIRST_MESSAGE`
+     * against an already-downloaded model, persistently, until a `/clear`,
+     * session switch, fork, or full worker restart happened to reset it.
+     *
+     * Wired to the existing `set_prefer_hardware_accelerated_models` Pi RPC
+     * command (see `pi-rpc-server.ts`'s handler and `worker.ts`'s
+     * `resetLocalModelLoad` wiring) — that command already runs INSIDE the
+     * worker for every toggle, so this reuses that round-trip rather than
+     * inventing a new one. Resetting on every toggle (not just when a
+     * redownload actually fires) is deliberately conservative: it can cost
+     * one redundant `load_model` call on the next generate when nothing
+     * needed unloading, which is cheap next to the alternative of silently
+     * skipping a reload the native engine actually needs.
+     */
+    resetLoadedModel: (): void => {
+      resetCurrentSessionLoadedModel?.();
+    },
+  });
 }
 
 export default localModelProviderFactory;

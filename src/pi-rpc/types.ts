@@ -125,6 +125,11 @@ export type PiRpcCommand =
   | { id: string; type: "set_auto_retry"; enabled: boolean }
   // AgentSession.abortRetry()
   | { id: string; type: "abort_retry" }
+  // Global app preference (NOT AgentSession-scoped): prefer SoC-accelerated
+  // (NPU/GPU-backed) on-device model variants over portable/CPU fallbacks
+  // when both are available. Persisted via OPFSSettingsStorage independent of
+  // any active session — see per-SoC model selection plan, Task 5.
+  | { id: string; type: "set_prefer_hardware_accelerated_models"; enabled: boolean }
   // Phase 4a: Model
   // AgentSession.cycleModel(direction?) → ModelCycleResult | undefined
   | { id: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -307,6 +312,13 @@ export interface CurrentSettingsResult {
   defaultThinkingLevel?: ThinkingLevel;
   autoCompaction?: boolean;
   autoRetry?: boolean;
+  /**
+   * Global app preference (NOT AgentSession-scoped): prefer SoC-accelerated
+   * on-device model variants over portable/CPU fallbacks. Persisted via
+   * OPFSSettingsStorage; defaults to `false` once a settings storage is
+   * wired in (absent only when the RPC server has no storage configured).
+   */
+  preferHardwareAcceleratedModels?: boolean;
 }
 
 /**

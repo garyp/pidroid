@@ -32,6 +32,17 @@ import catalogData from "./catalog-data.json";
 /** Acceleration backends LiteRT-LM can run a given model artifact on. */
 export type LocalLlmBackend = "npu" | "gpu" | "cpu";
 
+export interface LocalModelVariant {
+  vendor: "google" | "qualcomm" | "mediatek" | "intel";
+  soc: string; // normalized, e.g. "google-tensor-g5", "qualcomm-sm8750"
+  backends: LocalLlmBackend[];
+  url: string | null;
+  fileName: string | null;
+  sizeBytes: number | null;
+  sha256: string | null;
+  pinned: boolean;
+}
+
 /**
  * One entry in the static local-model catalog.
  *
@@ -80,6 +91,8 @@ export interface LocalModelEntry {
   backends: LocalLlmBackend[];
   /** Model's native context window, in tokens. */
   contextWindow: number;
+  /** Optional per-SoC model variants. */
+  variants?: LocalModelVariant[];
 }
 
 /** The subset of `catalog-data.json`'s shape needed to merge network-derived
@@ -91,6 +104,7 @@ interface CatalogDataEntry {
   fileName: string | null;
   sizeBytes: number | null;
   sha256: string | null;
+  variants?: LocalModelVariant[];
 }
 
 type CatalogData = Record<string, CatalogDataEntry>;
@@ -263,17 +277,21 @@ export function isPinned(
   );
 }
 
+/** Narrows a `LocalModelVariant` to one whose network-derived fields are all
+ * verified non-null. Prefer this over checking `variant.pinned` alone. */
+export function isVariantPinned(
+  v: LocalModelVariant,
+): v is LocalModelVariant & { url: string; fileName: string; sizeBytes: number; sha256: string } {
+  return v.pinned && v.url !== null && v.fileName !== null && v.sizeBytes !== null && v.sha256 !== null;
+}
+
 /** Composes the on-disk path (relative to the downloader plugin's downloads
- * root) a catalog entry's file lives/will live at: `models/<id>/<fileName>`.
- * Throws for an unpinned entry — there is no known `fileName` to compose
- * with yet, and a silent "models/<id>/null" path would be worse than a
- * clear error naming which entry needs `npm run pin-local-models`. */
+ * root) a catalog entry's file lives/will live at: `models/<id>/model.litertlm`.
+ * The filename is normalized to be variant-independent: the destination is fixed
+ * so the worker-side provider loads a fixed path regardless of which variant
+ * (portable or SoC-specific) was downloaded. The variant only changes the
+ * download SOURCE (entry.url) and verification sha256 (entry.sha256), not where
+ * the file ends up on disk. */
 export function modelRelativePath(entry: LocalModelEntry): string {
-  if (!isPinned(entry)) {
-    throw new Error(
-      `modelRelativePath: catalog entry "${entry.id}" is not pinned yet (no known fileName). ` +
-        "Run `npm run pin-local-models` from a network-capable machine to populate catalog-data.json.",
-    );
-  }
-  return `models/${entry.id}/${entry.fileName}`;
+  return `models/${entry.id}/model.litertlm`;
 }

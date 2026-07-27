@@ -25,8 +25,8 @@
 // android/AndroidManifest.xml (see the reasoning comment there too).
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   clearAppData,
@@ -50,6 +50,30 @@ const GUEST_JS_PATH = resolve(
 // ::1, which the reverse tunnel does not forward — javascript-fetch.spec.ts's
 // FETCH_ORIGIN uses 127.0.0.1 for the same reason.
 const FIXTURE_URL = `http://127.0.0.1:1420/@fs${DOWNLOAD_FIXTURE_PATH}`;
+
+// Fix round 1 (Task 7 review — atomic temp-download-then-move, applied to
+// ALL downloads by tauri-plugin-file-downloader, not just model
+// re-downloads): a SECOND fixture, deliberately DIFFERENT content from
+// DOWNLOAD_FIXTURE_PATH, so a byte-for-byte/hash comparison after
+// re-downloading to the SAME relativePath actually proves the swap
+// happened rather than just re-verifying the same bytes. Small (200 KB,
+// not 1 MB) — this test only needs to prove the atomic-replace behavior,
+// not exercise transfer size. Written directly here (not in
+// global-setup.ts) since it's only used by the one test below; not
+// committed, same rationale as DOWNLOAD_FIXTURE_PATH's own doc comment.
+const REDOWNLOAD_FIXTURE_PATH = resolve(
+  process.cwd(),
+  "tests/android/fixtures/download-redownload-v2.bin",
+);
+const REDOWNLOAD_FIXTURE_URL = `http://127.0.0.1:1420/@fs${REDOWNLOAD_FIXTURE_PATH}`;
+/** Mirrors `DownloaderPlugin.kt`'s `TEMP_SUFFIX` — no shared source of truth
+ * across the Kotlin/TS boundary, so this is kept in sync by hand. If the
+ * Kotlin suffix ever changes without updating this constant, the "no
+ * leftover temp file" assertion below would query the WRONG (never-used)
+ * path and could pass even if a real temp file were leaking under the new
+ * suffix — a silent false-pass, not a false-fail, so keep the two in sync
+ * deliberately rather than relying on this test to catch drift. */
+const TEMP_SUFFIX = ".pidroid-download-tmp";
 
 // The guest-js module, esbuild-bundled into an injectable IIFE and evaluated
 // once in beforeAll (see helpers/guest-module.ts for why we inline it instead
@@ -164,6 +188,7 @@ function makeCancelFlowScript(opts: {
 
 let cdpPort = 0;
 let hostFixtureSha256 = "";
+let redownloadFixtureSha256 = "";
 
 describe("file-downloader plugin (Android DownloadManager)", () => {
   beforeAll(async () => {
@@ -174,6 +199,17 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
 
     const fixtureBytes = await readFile(DOWNLOAD_FIXTURE_PATH);
     hostFixtureSha256 = createHash("sha256").update(fixtureBytes).digest("hex");
+
+    // Fix round 1: write the second (deliberately different) fixture once
+    // per run — see REDOWNLOAD_FIXTURE_PATH's doc comment.
+    const redownloadBytes = randomBytes(200_000);
+    await writeFile(REDOWNLOAD_FIXTURE_PATH, redownloadBytes);
+    redownloadFixtureSha256 = createHash("sha256").update(redownloadBytes).digest("hex");
+    // Extremely unlikely, but a random-content collision would silently
+    // defeat the whole point of the atomic-replace test below.
+    if (redownloadFixtureSha256 === hostFixtureSha256) {
+      throw new Error("redownload fixture collided with the 1 MB fixture's hash — regenerate");
+    }
 
     await forceStopApp();
     await clearAppData();
@@ -249,6 +285,90 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     90_000,
   );
 
+  // Fix round 1 (Task 7 review + human ruling): tauri-plugin-file-downloader
+  // now downloads to an internal temp destination and atomically moves
+  // (File.renameTo) it onto the caller's requested relativePath only once
+  // DownloadManager reports the transfer complete (DownloaderPlugin.kt's
+  // TEMP_SUFFIX scheme) — applied to EVERY download, not just local-model
+  // re-downloads. This closes the fail-open gap a prior review found:
+  // LocalModelSection.tsx's redownloadEntry used to delete the OLD file
+  // before starting a new download to the SAME fixed path (DownloadManager
+  // rejects re-using an occupied destination), so a failed re-download used
+  // to leave no file at all. Proves the plugin-level guarantee directly:
+  // downloading DIFFERENT content to the SAME relativePath replaces the
+  // final file's content (not just re-verifying the same bytes) and leaves
+  // no `.pidroid-download-tmp` file behind.
+  it(
+    "re-downloading DIFFERENT content to the SAME relativePath atomically replaces the file, with no leftover temp file",
+    async () => {
+      const relativePath = "test/atomic-replace.bin";
+
+      const firstRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({ fixtureUrl: FIXTURE_URL, relativePath, timeoutMs: 60_000 }),
+      )) as string;
+      const first = JSON.parse(firstRaw) as DownloadFlowResult;
+      expect(first.finalEvent.status).toBe("complete");
+      expect(first.finalEvent.absolutePath).toBeTruthy();
+      expect(first.hashHex, "first download must match the 1 MB fixture's hash").toBe(hostFixtureSha256);
+
+      // Second download: DIFFERENT content, to the SAME relativePath. If the
+      // plugin still targeted the final destination directly (pre-fix
+      // behavior), DownloadManager would reject this with
+      // ERROR_FILE_ALREADY_EXISTS since the first download's file is still
+      // there — the whole point of the temp-path scheme is that this
+      // succeeds instead.
+      const secondRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({ fixtureUrl: REDOWNLOAD_FIXTURE_URL, relativePath, timeoutMs: 60_000 }),
+      )) as string;
+      const second = JSON.parse(secondRaw) as DownloadFlowResult;
+      expect(
+        second.finalEvent.status,
+        `second download to the same relativePath must succeed (not ERROR_FILE_ALREADY_EXISTS); events=${JSON.stringify(second.events)}`,
+      ).toBe("complete");
+
+      // Same FINAL path both times — the swap replaces content at a fixed
+      // location, it doesn't create a new file alongside the old one.
+      expect(second.finalEvent.absolutePath).toBe(first.finalEvent.absolutePath);
+
+      // The content actually changed: second download's hash matches the
+      // NEW fixture, not the first one — proves a real replace happened,
+      // not just a re-verify of bytes already there.
+      expect(second.hashHex, "second download must match the NEW (redownload) fixture's hash").toBe(
+        redownloadFixtureSha256,
+      );
+      expect(second.hashHex).not.toBe(hostFixtureSha256);
+
+      // No leftover temp file: sha256() on the known temp-suffixed path must
+      // reject (the file must not exist) once the swap has completed.
+      const tempPath = `${first.finalEvent.absolutePath}${TEMP_SUFFIX}`;
+      const tempCheckRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    await mod.sha256(${JSON.stringify(tempPath)});
+    return JSON.stringify({ tempFileExists: true });
+  } catch (e) {
+    return JSON.stringify({ tempFileExists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const tempCheck = JSON.parse(tempCheckRaw) as { tempFileExists: boolean; message?: string };
+      expect(
+        tempCheck.tempFileExists,
+        `no ${TEMP_SUFFIX} file should remain at ${tempPath} after the swap; ${tempCheck.message ?? ""}`,
+      ).toBe(false);
+    },
+    120_000,
+  );
+
   it(
     "cancelDownload immediately after start: no complete event, listDownloads stops showing it",
     async () => {
@@ -275,6 +395,111 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
       ).toBe(false);
     },
     30_000,
+  );
+
+  // Fix round 2 (CONFIRMED data-loss finding on removeById): cancelling an
+  // IN-FLIGHT re-download (temp file mid-transfer, old final file still on
+  // disk from a previous completed download to the same relativePath) used
+  // to derive-and-delete the OLD final path too, because removeById treated
+  // every row whose local_uri ends in TEMP_SUFFIX as "already moved,
+  // safe to delete the derived final" — true only for a STATUS_SUCCESSFUL
+  // row. A plain Cancel during a toggle-triggered re-download must never
+  // touch the still-valid PREVIOUS model.
+  it(
+    "cancelling a re-download while still in flight leaves the PRE-EXISTING final-path file untouched",
+    async () => {
+      const relativePath = "test/redownload-cancel.bin";
+
+      // Establish a pre-existing, fully-downloaded file at the fixed
+      // destination — mirrors a "ready" model before a toggle-triggered
+      // re-download starts.
+      const firstRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({ fixtureUrl: FIXTURE_URL, relativePath, timeoutMs: 60_000 }),
+      )) as string;
+      const first = JSON.parse(firstRaw) as DownloadFlowResult;
+      expect(first.finalEvent.status).toBe("complete");
+      expect(first.hashHex).toBe(hostFixtureSha256);
+      const finalPath = first.finalEvent.absolutePath;
+      expect(finalPath).toBeTruthy();
+
+      // Start a SECOND download of DIFFERENT content to the SAME
+      // relativePath and cancel it immediately — no await between
+      // startDownload resolving and cancelDownload firing, the exact same
+      // timing the "cancelDownload immediately after start" test above
+      // already proves reliably lands before a "complete" event for a
+      // download of this size class in this environment.
+      const cancelRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeCancelFlowScript({ fixtureUrl: REDOWNLOAD_FIXTURE_URL, relativePath, settleMs: 3_000 }),
+      )) as string;
+      const cancelResult = JSON.parse(cancelRaw) as CancelFlowResult;
+
+      // Guard the test's own premise: this must exercise the IN-FLIGHT
+      // (non-terminal) cancel path, not a race where the re-download
+      // slipped through to "complete" before the cancel landed.
+      expect(
+        cancelResult.events.some((e) => e.status === "complete"),
+        `re-download must not have completed before cancel (flaky timing, re-run); events=${JSON.stringify(cancelResult.events)}`,
+      ).toBe(false);
+
+      const stillListed = cancelResult.listEntries.some((e) => e.downloadId === cancelResult.downloadId);
+      expect(stillListed, "the cancelled re-download's row must not appear in listDownloads()").toBe(false);
+
+      // The critical assertion: the PRE-EXISTING file from the FIRST
+      // download must be untouched by cancelling the in-flight re-download.
+      const survivalRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    const r = await mod.sha256(${JSON.stringify(finalPath)});
+    return JSON.stringify({ exists: true, hex: r.hex });
+  } catch (e) {
+    return JSON.stringify({ exists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const survival = JSON.parse(survivalRaw) as { exists: boolean; hex?: string; message?: string };
+      expect(
+        survival.exists,
+        `pre-existing file at ${finalPath} must survive cancelling an in-flight re-download — got ${JSON.stringify(survival)}`,
+      ).toBe(true);
+      expect(
+        survival.hex,
+        "surviving file's content must still be the ORIGINAL (first) fixture, not corrupted or replaced",
+      ).toBe(hostFixtureSha256);
+
+      // No leftover temp file either — cancel legitimately owns (and must
+      // still clean up) the temp file created for the now-cancelled row.
+      const tempPath = `${finalPath}${TEMP_SUFFIX}`;
+      const tempCheckRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    await mod.sha256(${JSON.stringify(tempPath)});
+    return JSON.stringify({ tempFileExists: true });
+  } catch (e) {
+    return JSON.stringify({ tempFileExists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const tempCheck = JSON.parse(tempCheckRaw) as { tempFileExists: boolean; message?: string };
+      expect(
+        tempCheck.tempFileExists,
+        `no ${TEMP_SUFFIX} file should remain at ${tempPath} after cancel; ${tempCheck.message ?? ""}`,
+      ).toBe(false);
+    },
+    120_000,
   );
 
   // Run-sheet fix-wave item #2: the Rust `validate_relative_path` guard is

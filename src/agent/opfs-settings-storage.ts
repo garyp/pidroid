@@ -15,6 +15,17 @@ function pathParts(path: string): string[] {
   return path.replace(/^\/+/, "").split("/").filter(Boolean);
 }
 
+// JSON key for the `preferHardwareAcceleratedModels` app preference, stored
+// inside the same "global" scope blob that upstream's SettingsManager reads
+// and writes. This is a PiDroid-only key — SettingsManager has no getter for
+// it, so it never marks it "modified" and never overwrites it: writes go
+// through `persistScopedSettings`, which parses the file fresh, patches only
+// its own modified fields, and spreads the rest of the parsed object
+// (including unknown keys like this one) back out unchanged. That makes it
+// safe for OPFSSettingsStorage to read/write this key directly, independent
+// of any AgentSession's settingsManager instance or lifecycle.
+const KEY_PREFER_HARDWARE_MODELS = "preferHardwareAcceleratedModels";
+
 // Map each scope to a stable file path inside OPFS. The containing directory
 // must also be primed at worker boot before first use. Both scopes are primed
 // in worker.ts even though the UI only surfaces the global scope — upstream
@@ -62,5 +73,45 @@ export class OPFSSettingsStorage implements SettingsStorage {
       handle.write(encoded, { at: 0 });
       handle.flush();
     }
+  }
+
+  /**
+   * Read the global `preferHardwareAcceleratedModels` app preference.
+   *
+   * This is a global (not AgentSession-scoped) preference: it must be
+   * readable/writable with no active session, so it is stored directly by
+   * this class rather than surfaced through upstream's SettingsManager
+   * (which has no concept of it). Defaults to `false`.
+   */
+  getPreferHardwareModels(): boolean {
+    let value = false;
+    this.withLock("global", (current) => {
+      if (current) {
+        try {
+          const parsed = JSON.parse(current) as Record<string, unknown>;
+          value = parsed[KEY_PREFER_HARDWARE_MODELS] === true;
+        } catch {
+          value = false;
+        }
+      }
+      return undefined; // read-only pass — no write
+    });
+    return value;
+  }
+
+  /** Persist the global `preferHardwareAcceleratedModels` app preference. */
+  setPreferHardwareModels(enabled: boolean): void {
+    this.withLock("global", (current) => {
+      let parsed: Record<string, unknown> = {};
+      if (current) {
+        try {
+          parsed = JSON.parse(current) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+      }
+      parsed[KEY_PREFER_HARDWARE_MODELS] = enabled;
+      return JSON.stringify(parsed);
+    });
   }
 }
