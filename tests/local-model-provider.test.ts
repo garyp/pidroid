@@ -39,6 +39,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: true,
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["cpu"],
     contextWindow: 8192,
   };
@@ -56,6 +57,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: true,
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["cpu"],
     contextWindow: 4096,
   };
@@ -70,6 +72,9 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     pinned: false,
     requiresHfToken: false,
     toolCalling: true,
+    // Deliberately false: proves `reasoning` is read per-entry rather than
+    // hardcoded, and covers the "template ignores enable_thinking" case.
+    thinking: false,
     backends: ["cpu"],
     contextWindow: 8192,
   };
@@ -91,6 +96,7 @@ import {
   LOCAL_LLM_API,
   DOWNLOAD_FIRST_MESSAGE,
   DESKTOP_UNSUPPORTED_MESSAGE,
+  setLocalLlmConstrainedDecoding,
 } from "../src/extensions-default/local-model-provider";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { LlmEvent, LocalLlmRequest } from "@pidroid/plugin-local-llm";
@@ -579,5 +585,143 @@ describe("localModelProviderFactory", () => {
     controller.abort();
     await Promise.resolve();
     expect(cancelCalls).toEqual([]);
+  });
+  it("cancels the still-running native decode when the model emits its own stop token as text", async () => {
+    const { invoke, cancelCalls, generateInvoked, getRequestId, emit } = makeImmediateGenerateInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
+
+    await generateInvoked;
+    await flushMicrotasks();
+
+    // litert-community/Qwen3-0.6B: the artifact's stop-token set misses
+    // `<|endoftext|>`, so it arrives as text and the decode keeps running.
+    emit({ type: "text_delta", text: "The answer is 42.<|endoftext|>**read**" });
+    await flushMicrotasks();
+
+    // Nothing else would stop that decode — the user never pressed Stop, so
+    // the abort listener is not involved.
+    expect(cancelCalls).toEqual([getRequestId()]);
+
+    const events = await collectEvents(stream as any);
+    const done = events[events.length - 1] as { type: string; message: { content: unknown[] } };
+    expect(done.type).toBe("done");
+    expect(done.message.content).toEqual([{ type: "text", text: "The answer is 42." }]);
+  });
+
+  it("does not cancel anything when the turn ends normally", async () => {
+    const { invoke, cancelCalls, generateInvoked, emit } = makeImmediateGenerateInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
+
+    await generateInvoked;
+    await flushMicrotasks();
+    emit({ type: "text_delta", text: "clean answer" });
+    emit({ type: "done" });
+
+    await collectEvents(stream as any);
+    expect(cancelCalls).toEqual([]);
+  });
+
+  // -----------------------------------------------------------------------
+  // Thinking level -> enable_thinking.
+  //
+  // pi-agent-core sets `SimpleStreamOptions.reasoning` to undefined exactly
+  // when the session's thinking level is "off" (`agent.js`: `reasoning:
+  // thinkingLevel === "off" ? undefined : thinkingLevel`), so that is the
+  // signal this provider reads to drive LiteRT-LM's `enable_thinking`
+  // prompt-template variable.
+  // -----------------------------------------------------------------------
+
+  /** Captures the args `generate` was invoked with. */
+  function makeArgCapturingInvoke() {
+    let capturedGenerateArgs: any;
+    let markGenerateInvoked!: () => void;
+    const generateInvoked = new Promise<void>((resolve) => {
+      markGenerateInvoked = resolve;
+    });
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") return { activeBackend: "cpu" };
+      if (cmd === "plugin:local-llm|generate") {
+        capturedGenerateArgs = args;
+        markGenerateInvoked();
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+    return { invoke, generateInvoked, getGenerateArgs: () => capturedGenerateArgs };
+  }
+
+  it("sends enableThinking: false when the session's thinking level is off", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    // `reasoning` omitted === thinking level "off".
+    streamSimple(makeModel("fixture-pinned"), emptyContext(), {});
+    await generateInvoked;
+
+    expect(getGenerateArgs().enableThinking).toBe(false);
+  });
+
+  it("sends enableThinking: true for any non-off thinking level", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    streamSimple(makeModel("fixture-pinned"), emptyContext(), { reasoning: "medium" });
+    await generateInvoked;
+
+    expect(getGenerateArgs().enableThinking).toBe(true);
+  });
+
+  it("defaults constrainedDecoding to 'auto' so the Kotlin host keeps its tools-present heuristic", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
+    await generateInvoked;
+
+    expect(getGenerateArgs().constrainedDecoding).toBe("auto");
+  });
+
+  it("sends the constrained-decoding mode the UI last selected", async () => {
+    const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
+
+    setLocalLlmConstrainedDecoding("off");
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
+    await generateInvoked;
+
+    expect(getGenerateArgs().constrainedDecoding).toBe("off");
+    setLocalLlmConstrainedDecoding("auto");
+  });
+
+  it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke: vi.fn() })(pi as any);
+
+    const models = pi.config!.models as Array<{ id: string; reasoning: boolean }>;
+    // pi-ai's getSupportedThinkingLevels returns ["off"] for a model with
+    // reasoning: false, and sdk.js clamps the session level against it — so
+    // the Settings thinking-level control would be inert without this.
+    expect(models.find((m) => m.id === "fixture-pinned")!.reasoning).toBe(true);
+    expect(models.find((m) => m.id === "fixture-unpinned")!.reasoning).toBe(false);
   });
 });

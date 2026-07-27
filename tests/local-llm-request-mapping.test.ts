@@ -355,3 +355,20 @@ describe("toLocalLlmRequest — full agentic round trip", () => {
     ]);
   });
 });
+
+describe("toLocalLlmRequest — enableThinking", () => {
+  it("omits enableThinking when the caller does not specify one", () => {
+    const request = toLocalLlmRequest({ messages: [] }, { requestId: "r1" });
+    expect("enableThinking" in request).toBe(false);
+  });
+
+  it("passes enableThinking: false through so the Qwen3 template's default(true) is overridden", () => {
+    const request = toLocalLlmRequest({ messages: [] }, { requestId: "r1", enableThinking: false });
+    expect(request.enableThinking).toBe(false);
+  });
+
+  it("passes enableThinking: true through", () => {
+    const request = toLocalLlmRequest({ messages: [] }, { requestId: "r1", enableThinking: true });
+    expect(request.enableThinking).toBe(true);
+  });
+});

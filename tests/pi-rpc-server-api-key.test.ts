@@ -82,7 +82,8 @@ function makeFakeModelRegistry(models: Array<{ id: string; provider: string; nam
         id: m.id,
         provider: m.provider,
         name: m.name,
-        // Include extra fields a real Model would have; the handler only uses id/provider/name
+        // Include extra fields a real Model would have. `reasoning` is read
+        // too, via getSupportedThinkingLevels -> ModelInfo.thinkingLevels.
         api: "anthropic-messages",
         reasoning: false,
         input: ["text"],
@@ -175,9 +176,16 @@ describe("list_models", () => {
 
     const models = await client.sendListModels();
     expect(models).toHaveLength(3);
-    expect(models[0]).toEqual({ id: "claude-opus-4-5", provider: "anthropic", displayName: "Claude Opus 4.5" });
-    expect(models[1]).toEqual({ id: "gpt-4o", provider: "openai", displayName: "GPT-4o" });
-    expect(models[2]).toEqual({ id: "gemini-2.0-flash", provider: "google", displayName: "Gemini 2.0 Flash" });
+    // thinkingLevels is ["off"] because these fixtures are reasoning: false —
+    // pi-ai's getSupportedThinkingLevels short-circuits for a non-reasoning
+    // model, which is exactly what the Settings picker must not override.
+    expect(models[0]).toEqual({
+      id: "claude-opus-4-5", provider: "anthropic", displayName: "Claude Opus 4.5", thinkingLevels: ["off"],
+    });
+    expect(models[1]).toEqual({ id: "gpt-4o", provider: "openai", displayName: "GPT-4o", thinkingLevels: ["off"] });
+    expect(models[2]).toEqual({
+      id: "gemini-2.0-flash", provider: "google", displayName: "Gemini 2.0 Flash", thinkingLevels: ["off"],
+    });
   });
 
   it("returns models without displayName field when model has no name", async () => {
@@ -194,7 +202,7 @@ describe("list_models", () => {
 
     const models = await client.sendListModels();
     expect(models).toHaveLength(1);
-    expect(models[0]).toEqual({ id: "some-model", provider: "custom" });
+    expect(models[0]).toEqual({ id: "some-model", provider: "custom", thinkingLevels: ["off"] });
   });
 
   it("fails loudly when modelRegistry is not configured", async () => {

@@ -88,6 +88,28 @@ data class HostRequest(
     val tools: List<HostToolDecl> = emptyList(),
     val maxTokens: Int? = null,
     val temperature: Double? = null,
+    /**
+     * Value for the `enable_thinking` prompt-template variable, passed through
+     * LiteRT-LM's `extraContext` (see [LlmEngineHost.extraContext]).
+     *
+     * Null means "say nothing", which leaves whatever default the model's own
+     * template declares. That default is not "off": Qwen3's template reads
+     * `{%- if not enable_thinking|default(true) %}`, so a model whose template
+     * gates a reasoning block on this variable **thinks by default** and only
+     * stops when something explicitly passes `false`.
+     */
+    val enableThinking: Boolean? = null,
+    /**
+     * Drives [ExperimentalFlags.enableConversationConstrainedDecoding] for this
+     * request's conversation: `"on"`/`"off"` force it, anything else (including
+     * null) keeps the host heuristic — on iff the request declares tools.
+     *
+     * A knob rather than a constant because upstream's own default is `false`
+     * and it is marked experimental, so "constrained decoding improves tool
+     * calls" is a hypothesis this host cannot verify for a given model. Being
+     * request-scoped lets it be A/B'd on-device without a rebuild.
+     */
+    val constrainedDecoding: String? = null,
 )
 
 /** The five streamed wire events, pre-serialization. */
@@ -599,6 +621,8 @@ class LlmEngineHost(private val appContext: Context) {
             systemPrompt = request.systemPrompt,
             toolDescriptions = toolDescriptions,
             temperature = request.temperature,
+            constrainedDecoding = constrainedDecodingFor(request, toolDescriptions),
+            enableThinking = request.enableThinking,
         )
 
         val plan = appendPlan(request.messages, wanted)
@@ -625,7 +649,7 @@ class LlmEngineHost(private val appContext: Context) {
         //     (`val unused = trySend(message)`, Conversation.kt), into a buffer of
         //     the default 64. A decode that outruns this collector therefore drops
         //     deltas *silently* — no exception, just missing text.
-        active.sendMessageAsync(plan.outgoing).collect { chunk ->
+        active.sendMessageAsync(plan.outgoing, extraContext(request)).collect { chunk ->
             // Upstream's jsonToMessage keeps only Content.Text entries, so this
             // filter is exhaustive in practice; written defensively anyway
             // because Content is a sealed hierarchy that may grow.
@@ -711,6 +735,15 @@ class LlmEngineHost(private val appContext: Context) {
         val systemPrompt: String?,
         val toolDescriptions: List<String>,
         val temperature: Double?,
+        /** Baked into the conversation at creation time, so a change must rebuild. */
+        val constrainedDecoding: Boolean,
+        /**
+         * Part of the signature because it changes how the *preface and the
+         * already-ingested history* were rendered, not just the next message:
+         * flipping it has to tear the conversation down and replay, exactly
+         * like a changed system prompt or tool set.
+         */
+        val enableThinking: Boolean?,
     )
 
     /**
@@ -892,9 +925,11 @@ class LlmEngineHost(private val appContext: Context) {
         //
         // Experimental upstream API: if tool calls misbehave on-device this is
         // the first knob to try flipping.
-        ExperimentalFlags.enableConversationConstrainedDecoding = toolDescriptions.isNotEmpty()
+        ExperimentalFlags.enableConversationConstrainedDecoding =
+            constrainedDecodingFor(request, toolDescriptions)
 
         return ConversationConfig(
+            extraContext = extraContext(request),
             systemInstruction = request.systemPrompt
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { Contents.of(it) },
@@ -907,6 +942,44 @@ class LlmEngineHost(private val appContext: Context) {
             automaticToolCalling = false,
         )
     }
+
+    /**
+     * Resolves [HostRequest.constrainedDecoding] against the request's tool set.
+     *
+     * `"on"`/`"off"` force the flag; anything else — including null and an
+     * unrecognized string — falls back to the heuristic this host used before
+     * the knob existed (on iff tools are declared). Deliberately lenient rather
+     * than throwing: an unknown mode should degrade to the established default,
+     * not fail a generation.
+     */
+    private fun constrainedDecodingFor(request: HostRequest, toolDescriptions: List<String>): Boolean =
+        when (request.constrainedDecoding?.lowercase()) {
+            CONSTRAINED_DECODING_ON -> true
+            CONSTRAINED_DECODING_OFF -> false
+            else -> toolDescriptions.isNotEmpty()
+        }
+
+    /**
+     * Variables handed to LiteRT-LM's prompt-template renderer.
+     *
+     * Passed in BOTH places that render a template, because they render
+     * different parts of the prompt and neither inherits from the other:
+     * [ConversationConfig.extraContext] covers the preface and the
+     * `initialMessages` replay, while the `extraContext` argument to
+     * `sendMessageAsync` covers the message being sent — which is the one that
+     * carries the generation prompt, and therefore the one that decides whether
+     * an empty `<think></think>` block is pre-filled for this turn. Passing
+     * only the config's would leave every appended (fast-path) turn rendering
+     * with the template default.
+     *
+     * Empty when the caller said nothing, which is not the same as `false`:
+     * an absent variable lets the template's own `default(...)` apply.
+     * Templates that never reference `enable_thinking` ignore it — an unused
+     * variable in a Jinja render, not an error — so this needs no per-model
+     * branching here; the catalog decides who gets a value.
+     */
+    private fun extraContext(request: HostRequest): Map<String, Any> =
+        request.enableThinking?.let { mapOf(EXTRA_CONTEXT_ENABLE_THINKING to it) }.orEmpty()
 
     /**
      * LiteRT-LM exposes temperature only inside [SamplerConfig], whose `topK`
@@ -1088,9 +1161,15 @@ class LlmEngineHost(private val appContext: Context) {
         const val ROLE_ASSISTANT = "assistant"
         const val ROLE_TOOL_RESULT = "toolResult"
 
+        /** Prompt-template variable name; see [LlmEngineHost.extraContext]. */
+        private const val EXTRA_CONTEXT_ENABLE_THINKING = "enable_thinking"
+
         private const val BACKEND_NPU = "npu"
         private const val BACKEND_GPU = "gpu"
         private const val BACKEND_CPU = "cpu"
+
+        private const val CONSTRAINED_DECODING_ON = "on"
+        private const val CONSTRAINED_DECODING_OFF = "off"
 
         private const val SPEC_DECODING_AUTO = "auto"
         private const val SPEC_DECODING_ON = "on"

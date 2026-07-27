@@ -56,6 +56,7 @@ export const CATALOG_REPOS = [
   { id: "qwen3-0.6b", hfRepo: "litert-community/Qwen3-0.6B", requiresHfToken: false },
   { id: "qwen3-8b", hfRepo: "litert-community/Qwen3-8B", requiresHfToken: false },
   { id: "gemma-4-e2b-it", hfRepo: "litert-community/gemma-4-E2B-it-litert-lm", requiresHfToken: false },
+  { id: "gemma-4-e4b-it", hfRepo: "litert-community/gemma-4-E4B-it-litert-lm", requiresHfToken: false },
 ];
 
 // A `.litertlm` filename token (split on `.` `_` `-`) that marks the build as

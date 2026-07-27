@@ -149,6 +149,124 @@ Bearer-token Anthropic Messages-API traffic genuinely leave the device.
 
 ---
 
+## Output text is scanned, not passed through
+
+`src/agent/local-llm/response-text-scanner.ts` sits between the plugin's wire `text_delta`
+events and `event-adapter.ts`'s pi-ai event emission. It exists because a raw on-device decode
+gives us two things a hosted provider's API would have resolved server-side:
+
+- **Inline reasoning.** LiteRT-LM has no separate reasoning channel, so a reasoning model emits
+  its chain-of-thought as literal `<think>…</think>` text on the same channel as the answer.
+  The scanner segments it, and the adapter emits `thinking_*` events + a `ThinkingContent`
+  block, which `ChatView.tsx` already renders as a collapsible thinking block. Whether the
+  model reasons at all is a separate control — see "Thinking is a setting" below.
+- **Stop markers.** The decode terminates on the stop-token set baked into the `.litertlm`
+  artifact. When that set doesn't match what the model actually emits, the token is
+  detokenized into the text stream verbatim *and generation continues past the end of the
+  turn*. `litert-community/Qwen3-0.6B` does exactly this with `<|endoftext|>` — Qwen3's
+  `eos_token` moved from `<|im_end|>` to `<|endoftext|>` between tokenizer revisions, so
+  conversions built against one revision mis-declare the other. The field report was a stray
+  `<|endoftext|>` followed by a run-on continuation (the model enumerating its own tool list).
+  `SamplerConfig` exposes only topK/topP/temperature/seed — there is no stop-sequence knob —
+  so `STOP_MARKERS` is enforced here instead.
+
+**Why app-side and not in `LlmEngineHost.kt`:** a table of per-model-family chat-template
+tokens is PiDroid-specific knowledge, and both plugins are deliberately model-agnostic and
+structured for extraction (see "Self-contained, future-standalone" above).
+
+On a stop marker the adapter settles the stream with a normal `done`, drops everything after
+it, and calls `PumpOptions.onEarlyStop`; `local-model-provider.ts` wires that to
+`plugin:local-llm|cancel_generation`. Cancelling is what protects the **next** turn:
+`LlmEngineHost.generate`'s `CancellationException` arm discards the conversation, so the KV
+cache holding the dropped run-on text is thrown away and the following request replays a clean
+history. Letting the decode finish instead would leave that garbage in the engine's context for
+the rest of the session, because the prefix-delta rule below matches the engine's own turn by
+role and never re-sends it. Cost: one conversation rebuild per affected turn.
+
+Markers can arrive split across wire deltas, so the scanner withholds any trailing partial
+match and releases it on `flush()` (called on `done`/`error`/`tool_call`) — no output is
+dropped, only delayed.
+
+---
+
+## Thinking is a setting, driven by `extraContext`
+
+A reasoning model's template decides for itself whether to emit a `<think>` block, gated on an
+`enable_thinking` variable — Qwen3's is:
+
+```jinja
+{%- if not enable_thinking|default(true) %}{{- '<think>\n\n</think>\n\n' }}{%- endif %}
+```
+
+**`default(true)`** — so a model whose template reads this variable *thinks unless told not to*.
+LiteRT-LM carries the variable through `extraContext`, on both `ConversationConfig.extraContext`
+and the `extraContext` argument to `sendMessageAsync` (v0.14.0). `LlmEngineHost` passes it in
+**both** places: the config's covers the preface and the `initialMessages` replay, while
+`sendMessageAsync`'s covers the message carrying the generation prompt — the one that actually
+decides whether the empty think block is pre-filled. Passing only the former would leave every
+append-fast-path turn rendering with the template default. It is also part of
+`ConversationSignature`, so flipping it forces a rebuild rather than mixing two renderings in
+one KV cache.
+
+The value comes from the session's existing **thinking level**. pi-agent-core collapses that to
+exactly the signal the provider needs (`agent.js`): `reasoning: thinkingLevel === "off" ?
+undefined : thinkingLevel`. So `SimpleStreamOptions.reasoning === undefined` means off, anything
+else means on. LiteRT-LM's knob is a boolean, not a token budget, so the graded levels
+(minimal/low/medium/high) are all equivalent here.
+
+**`LocalModelEntry.thinking` gates the whole thing**, and drives the registered model's pi-ai
+`reasoning` flag. That flag is load-bearing in a non-obvious way: `getSupportedThinkingLevels`
+returns `["off"]` for a `reasoning: false` model and `sdk.js` clamps the session level against
+that list — so a blanket `false` pins every local session to "off" *and* makes the Settings
+control inert. Entries whose template does not read `enable_thinking` keep `thinking: false`,
+so we never advertise a control that silently does nothing.
+
+`thinking` says nothing about which **delimiters** a model wraps its reasoning in, and the two
+can disagree. Gemma 4 is a thinking model that reasons by default, but is documented as using
+`<|channel>thought … <channel|>` rather than `<think>` — a pair the scanner does not know. If
+that holds for the LiteRT-LM conversion, its reasoning renders as answer text even though the
+on/off control works. Confirm against a real generation and extend
+`THINKING_OPEN_MARKERS`/`THINKING_CLOSE_MARKERS` if so.
+
+### The Settings thinking-level control is model-driven
+
+`list_models` ships `ModelInfo.thinkingLevels` — `getSupportedThinkingLevels(model)` computed
+worker-side, because the authority is the full `Model<Api>` in the ModelRegistry and that never
+crosses the wire. `SettingsView` renders exactly those options and snaps its selection back into
+range when the model changes; the hardcoded seven-level list is now only a fallback for a model
+that declares none (including the "Custom…" free-text path). This applies to remote providers
+too — before it, the picker offered levels `clampThinkingLevel` would silently discard, so the
+UI and the session could disagree about what was set.
+
+### Constrained decoding is a Settings toggle
+
+`ExperimentalFlags.enableConversationConstrainedDecoding` ("primarily used for function calling",
+upstream default `false`) used to be hardwired on whenever a request declared tools. It is now a
+three-way request field, `constrainedDecoding: "auto" | "on" | "off"`, surfaced in Settings →
+Local model. `"auto"` keeps the tools-present heuristic, so the default behaviour is unchanged;
+`"on"`/`"off"` force it so the flag can be A/B'd on-device without a rebuild. It joins
+`ConversationSignature`, so changing it rebuilds the conversation.
+
+The mode is main-thread state (`src/lib/local-llm-settings.ts`, localStorage) pushed over Pi RPC
+— it is PiDroid's own knob, and pi's `SettingsManager` is a typed upstream surface with no
+generic key/value API to hang it on. The consequence is that the worker's copy is module state
+that a worker restart resets to `"auto"`, so **`App.tsx` re-pushes it at boot** rather than
+relying on the Settings screen having been opened. That is the "re-apply path" bug shape from
+`docs/dev/test-infrastructure.md`; `tests/local-llm-constrained-decoding.test.tsx` covers it.
+
+Whether this wants to become a per-model setting is an open question. It plausibly does — the
+flag's usefulness depends on the model's tool-call grammar, and the catalog already carries
+per-model capability columns (`toolCalling`, `thinking`, `backends`). The reason it is global
+today is that there is no evidence yet about which models it helps: one on-device A/B is what
+turns this into a `LocalModelEntry` column with a per-entry default, exactly as `thinking` is.
+
+**Historical note.** Before this was wired, PiDroid set neither `extraContext`, so every local
+turn ran with the template default (thinking ON) and no way to change it, while
+`reasoning: false` simultaneously pinned the Settings level to "off". On Qwen3-0.6B that
+produced turns spent entirely on reasoning with no answer and no tool call.
+
+---
+
 ## Conversation-state mapping (prefix-delta rule)
 
 pi-ai sends the full message history on every request; a LiteRT-LM `Conversation` holds native

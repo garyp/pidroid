@@ -22,6 +22,31 @@ export interface LocalLlmRequest {
   tools?: LlmToolDecl[];
   maxTokens?: number;
   temperature?: number;
+  /**
+   * Sets the `enable_thinking` prompt-template variable via LiteRT-LM's
+   * `extraContext` (`ConversationConfig.extraContext` + the `extraContext`
+   * argument to `sendMessageAsync`, both v0.14.0).
+   *
+   * Reasoning-model templates gate their thinking block on it — Qwen3's is
+   * `{%- if not enable_thinking|default(true) %}{{- '<think>\n\n</think>\n\n' }}{%- endif %}`,
+   * i.e. thinking is ON unless something explicitly says otherwise. Omitting
+   * this field keeps that template default; `false` pre-fills an empty
+   * think block so the model answers directly.
+   *
+   * Templates that don't reference the variable (non-reasoning models) ignore
+   * it — an unused variable in a Jinja render, not an error.
+   */
+  enableThinking?: boolean;
+  /**
+   * Whether LiteRT-LM's `ExperimentalFlags.enableConversationConstrainedDecoding`
+   * is set for this request's conversation. Upstream describes it as
+   * "primarily used for function calling"; its upstream default is `false`.
+   *
+   * "auto" (default when omitted) keeps the host's own heuristic — on iff the
+   * request declares tools. "on"/"off" force it, so the behaviour can be A/B'd
+   * on-device without a rebuild.
+   */
+  constrainedDecoding?: "auto" | "on" | "off";
 }
 
 export type LlmEvent =

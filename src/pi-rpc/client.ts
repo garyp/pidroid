@@ -293,6 +293,11 @@ export class PiRpcClient {
     return this.send({ type: "set_auto_retry", enabled } as Omit<PiRpcCommand, "id">);
   }
 
+  /** Sets the on-device constrained-decoding mode (see the command's doc in types.ts). */
+  async setLocalLlmConstrainedDecoding(mode: "auto" | "on" | "off"): Promise<unknown> {
+    return this.send({ type: "set_local_llm_constrained_decoding", mode } as Omit<PiRpcCommand, "id">);
+  }
+
   /** AgentSession.abortRetry() */
   abortRetry(): Promise<void> {
     return this.send({ type: "abort_retry" } as Omit<PiRpcCommand, "id">);

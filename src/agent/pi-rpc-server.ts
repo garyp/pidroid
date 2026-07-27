@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "../pi-rpc/types";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
@@ -13,6 +15,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { createPiDroidAuthInteraction } from "./auth-interaction";
 import { setLlmActiveProvider } from "./llm-fetch";
+import { setLocalLlmConstrainedDecoding } from "../extensions-default/local-model-provider";
 import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
@@ -74,6 +77,25 @@ function base64ToBytes(b64: string): Uint8Array {
  * breakdown, mirroring Usage.reasoning's own "left undefined by providers
  * that don't expose it" contract.
  */
+/**
+ * `getSupportedThinkingLevels(model)` for a registry entry, or undefined if it
+ * could not be determined.
+ *
+ * Wrapped because `list_models` enumerates the WHOLE catalog, including models
+ * contributed by extensions: one entry shaped oddly enough to upset the
+ * upstream helper must not take the entire model picker down with it. An
+ * omitted value degrades to "unknown" on the wire (see `ModelInfo`), which the
+ * UI renders as the full level list.
+ */
+function safeSupportedThinkingLevels(model: Parameters<typeof getSupportedThinkingLevels>[0]): ThinkingLevel[] | undefined {
+  try {
+    const levels = getSupportedThinkingLevels(model) as ThinkingLevel[];
+    return levels.length > 0 ? levels : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function sumReasoningTokens(entries: SessionEntry[]): number | undefined {
   let total = 0;
   let sawReasoning = false;
@@ -1271,6 +1293,12 @@ export function createPiRpcServer(
         currentSession.cycleThinkingLevel();
         return ack();
 
+      case "set_local_llm_constrained_decoding":
+        // Worker-side module state, not a session/SettingsManager setting —
+        // `local-model-provider`'s streamSimple reads it per request.
+        setLocalLlmConstrainedDecoding(command.mode);
+        return ack();
+
       case "get_current_settings": {
         const sm = currentSession.settingsManager;
         const result: CurrentSettingsResult = {
@@ -1454,6 +1482,11 @@ export function createPiRpcServer(
             provider: typeof m.provider === "string" ? m.provider : String(m.provider),
           };
           if (m.name) info.displayName = m.name;
+          // Best-effort: a malformed registry entry must not fail the whole
+          // catalog listing over what is only a UI affordance. Omitted on
+          // failure, which consumers read as "unknown" and fall back from.
+          const levels = safeSupportedThinkingLevels(m);
+          if (levels) info.thinkingLevels = levels;
           return info;
         });
         return ackResult(result);

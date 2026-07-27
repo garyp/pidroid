@@ -59,10 +59,21 @@ import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry 
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
 import { needsRedownload } from "./local-model-download-selection";
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
+
+import {
+  getConstrainedDecodingMode,
+  setConstrainedDecodingMode,
+  type ConstrainedDecodingMode,
+} from "../lib/local-llm-settings";
 import type { PiRpcClient } from "../pi-rpc/client";
 
-interface Props {
-  client: PiRpcClient;
+export interface LocalModelSectionProps {
+  /**
+   * Optional so the section still renders in isolation (unit tests, and any
+   * caller that only wants the download UI). Without it the constrained-decoding
+   * control still persists locally; it just cannot push to the worker.
+   */
+  client?: PiRpcClient;
 }
 
 /** Hugging Face token is stored under this Stronghold provider slot — a
@@ -296,7 +307,28 @@ function clearActiveDownloadId(entryId: string): void {
   }
 }
 
-export function LocalModelSection({ client }: Props) {
+export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
+  /**
+   * LiteRT-LM's constrained-decoding mode. Persisted on this thread and pushed
+   * to the worker, which has no localStorage of its own — see
+   * `src/lib/local-llm-settings.ts` for why it lives here and not in pi's
+   * SettingsManager.
+   */
+  const [constrainedDecoding, setConstrainedDecodingState] = useState<ConstrainedDecodingMode>(
+    () => getConstrainedDecodingMode(),
+  );
+
+  function handleConstrainedDecodingChange(mode: ConstrainedDecodingMode) {
+    setConstrainedDecodingState(mode);
+    setConstrainedDecodingMode(mode);
+    // Applied immediately rather than on a Save button: this section has no
+    // Save of its own (downloads apply as they happen), and the worker's copy
+    // is only ever set by this push.
+    void client?.setLocalLlmConstrainedDecoding(mode).catch((err: unknown) => {
+      console.warn("[pidroid] set_local_llm_constrained_decoding failed:", err);
+    });
+  }
+
   /** null = probing, false = confirmed unsupported (desktop), true = confirmed Android. */
   const [platformSupported, setPlatformSupported] = useState<boolean | null>(null);
   const [platformError, setPlatformError] = useState<string>("");
@@ -530,8 +562,8 @@ export function LocalModelSection({ client }: Props) {
       // portable" fallback — never a fatal boot error.
       let preferHardwareValue = false;
       try {
-        const settings = await client.getCurrentSettings();
-        preferHardwareValue = settings.preferHardwareAcceleratedModels ?? false;
+        const settings = await client?.getCurrentSettings();
+        preferHardwareValue = settings?.preferHardwareAcceleratedModels ?? false;
       } catch {
         // Keep default false.
       }
@@ -787,7 +819,7 @@ export function LocalModelSection({ client }: Props) {
     setPreferHardwareBusy(true);
     setHwToggleStatus("");
     try {
-      await client.setPreferHardwareAcceleratedModels(next);
+      await client?.setPreferHardwareAcceleratedModels(next);
     } catch (err) {
       setPreferHardwareBusy(false);
       setHwToggleStatus(`Failed to save: ${err instanceof Error ? err.message : String(err)}`);
@@ -918,6 +950,23 @@ export function LocalModelSection({ client }: Props) {
         </p>
       )}
 
+      <div className="settings-row">
+        <label htmlFor="local-model-constrained-decoding">Constrained decoding</label>
+        <select
+          id="local-model-constrained-decoding"
+          data-testid="local-model-constrained-decoding"
+          value={constrainedDecoding}
+          onChange={(e) => handleConstrainedDecodingChange(e.target.value as ConstrainedDecodingMode)}
+        >
+          <option value="auto">Auto (on when tools are available)</option>
+          <option value="on">Always on</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <span className="settings-hint">
+        Forces the on-device model's output to match the tool-call grammar. Experimental upstream;
+        turn it off if tool calls misbehave.
+      </span>
       {showHfTokenRow && (
         <div className="settings-row">
           <label htmlFor="local-model-hf-token">Hugging Face token</label>

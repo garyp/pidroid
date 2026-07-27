@@ -141,6 +141,31 @@ export const DESKTOP_UNSUPPORTED_MESSAGE = "On-device models require Android";
 
 const UNSUPPORTED_PLATFORM_PREFIX = "UNSUPPORTED_PLATFORM";
 
+/** Modes for LiteRT-LM's `enableConversationConstrainedDecoding` flag. */
+export type ConstrainedDecodingMode = "auto" | "on" | "off";
+
+/**
+ * Current constrained-decoding mode, set from the Settings UI over Pi RPC
+ * (`set_local_llm_constrained_decoding`).
+ *
+ * Module-scoped rather than threaded through `localModelProviderFactory` for
+ * the same reason `llm-fetch.ts`'s `setLlmActiveProvider` is: the extension
+ * factory is re-created on every /clear|switch|fork, so a value captured at
+ * construction time would be silently reset by an unrelated session action.
+ * `"auto"` — the Kotlin host's pre-existing tools-present heuristic — is the
+ * default, so a worker that has never heard from the UI behaves exactly as it
+ * did before this knob existed.
+ */
+let constrainedDecodingMode: ConstrainedDecodingMode = "auto";
+
+export function setLocalLlmConstrainedDecoding(mode: ConstrainedDecodingMode): void {
+  constrainedDecodingMode = mode;
+}
+
+export function getLocalLlmConstrainedDecoding(): ConstrainedDecodingMode {
+  return constrainedDecodingMode;
+}
+
 /** Surfaced when `options.signal` was already aborted before (or during)
  * the lazy model load, i.e. before `generate` was ever invoked — see fix
  * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
@@ -253,7 +278,30 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       options?: SimpleStreamOptions,
     ): AssistantMessageEventStream {
       const stream = createAssistantMessageEventStream();
-      const handleEvent = pumpEventsToStream(model, stream, options?.signal);
+      // Set once `generate` has been invoked, so `onEarlyStop` can cancel the
+      // decode it started. Null before that point: the native side has never
+      // seen `requestId` yet, so a cancel would be a no-op (same reasoning as
+      // fix round 1 note A's pre-`generate` abort checks).
+      let cancelActiveGeneration: (() => void) | null = null;
+      const handleEvent = pumpEventsToStream(model, stream, {
+        signal: options?.signal,
+        // FIX ROUND 3: the model emitted its own end-of-turn token as literal
+        // text, which means the `.litertlm` artifact's stop-token set did not
+        // catch it and the native decode is STILL RUNNING past the end of the
+        // turn (see response-text-scanner.ts). The adapter has already settled
+        // the stream; cancelling here is what stops the wasted decode.
+        //
+        // It also protects the NEXT turn. `LlmEngineHost.generate`'s
+        // `CancellationException` arm discards the conversation, so the
+        // polluted KV cache — which holds the run-on continuation the adapter
+        // just dropped — is thrown away and the following request replays a
+        // clean history through `rebuildPlan`. Letting the decode finish
+        // instead would leave that garbage in the engine's context for the
+        // rest of the session, since the prefix-delta rule matches the
+        // engine's own turn by role and never re-sends it. The cost is one
+        // conversation rebuild per affected turn; a wrong context is worse.
+        onEarlyStop: () => cancelActiveGeneration?.(),
+      });
       const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === model.id);
 
       void (async () => {
@@ -280,6 +328,21 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           requestId,
           maxTokens: options?.maxTokens,
           temperature: options?.temperature,
+          // FIX ROUND 3: drive LiteRT-LM's `enable_thinking` prompt-template
+          // variable from the session's existing thinking-level setting.
+          //
+          // pi-agent-core collapses the level to exactly this signal:
+          // `reasoning: thinkingLevel === "off" ? undefined : thinkingLevel`
+          // (`agent.js`), so `options.reasoning === undefined` means "off" and
+          // anything else means "on". LiteRT-LM's knob is a boolean, not a
+          // budget — the graded levels (minimal/low/medium/high) therefore all
+          // mean the same thing here, and none of them is a token budget.
+          //
+          // Sent only for entries whose template actually reads the variable:
+          // omitting it on the others leaves their template default alone
+          // rather than implying a control they don't have.
+          enableThinking: entry.thinking ? options?.reasoning !== undefined : undefined,
+          constrainedDecoding: constrainedDecodingMode,
         });
 
         let cancelOnAbort: (() => void) | undefined;
@@ -325,6 +388,10 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         const onWireEvent = (event: LlmEvent): void => {
           if (event.type === "done" || event.type === "error") {
             detachAbortListener();
+            // The generation is over on the wire; a later `onEarlyStop` (which
+            // cannot happen, since the adapter is settled by then) must never
+            // cancel a subsequent turn's decode.
+            cancelActiveGeneration = null;
           }
           handleEvent(event);
         };
@@ -369,6 +436,13 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           // from `@pidroid/plugin-local-llm`'s guest-js.
           const channel = new Channel<LlmEvent>();
           channel.onmessage = onWireEvent;
+          // Armed BEFORE the invoke is awaited: `generate` streams its first
+          // wire events as soon as the native decode starts, and `onEarlyStop`
+          // can fire on any of them — including one that arrives before this
+          // await resumes.
+          cancelActiveGeneration = () => {
+            void deps.invoke("plugin:local-llm|cancel_generation", { requestId });
+          };
           await deps.invoke("plugin:local-llm|generate", { ...request, onEvent: channel });
           // Deliberately NOTHING here: this invoke resolving means the
           // decode has been *launched*, not finished (see `onWireEvent`'s
@@ -402,7 +476,13 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       models: LOCAL_MODEL_CATALOG.map((entry) => ({
         id: entry.id,
         name: entry.name,
-        reasoning: false,
+        // Gates pi-ai's `getSupportedThinkingLevels`, which returns `["off"]`
+        // for a non-reasoning model — and `sdk.js` clamps the session's level
+        // against that list. A blanket `false` here (the pre-fix-round-3
+        // value) therefore pinned every local session to "off" and made the
+        // Settings thinking-level control inert, while the engine went on
+        // reasoning anyway because nothing ever set `enable_thinking`.
+        reasoning: entry.thinking,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: entry.contextWindow,

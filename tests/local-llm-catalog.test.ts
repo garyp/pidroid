@@ -35,6 +35,7 @@ function makePinnedFixture(overrides: Partial<LocalModelEntry> = {}): LocalModel
     pinned: true,
     requiresHfToken: false,
     toolCalling: true,
+    thinking: true,
     backends: ["cpu"],
     contextWindow: 4096,
     ...overrides,

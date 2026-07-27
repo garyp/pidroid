@@ -85,6 +85,12 @@ class GenerateArgs {
     var maxTokens: Int? = null
     var temperature: Double? = null
 
+    /** See [HostRequest.enableThinking]. Null leaves the template default alone. */
+    var enableThinking: Boolean? = null
+
+    /** "auto" | "on" | "off"; null means "auto". See [HostRequest.constrainedDecoding]. */
+    var constrainedDecoding: String? = null
+
     /**
      * The event stream. A `Channel` declared as an `@InvokeArg` field is how the
      * Tauri Android core hands over a `tauri::ipc::Channel` — `ChannelDeserializer`
@@ -516,6 +522,8 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         },
         maxTokens = maxTokens,
         temperature = temperature,
+        enableThinking = enableThinking,
+        constrainedDecoding = constrainedDecoding,
     )
 
     /**

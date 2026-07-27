@@ -128,6 +128,25 @@ export interface ToLocalLlmRequestOptions {
    * present-only-when-defined convention above.
    */
   temperature?: number;
+  /**
+   * Whether the model should produce a reasoning block this turn — routed onto
+   * `LocalLlmRequest.enableThinking` and, on the Kotlin side, into LiteRT-LM's
+   * `extraContext` as the `enable_thinking` prompt-template variable.
+   *
+   * Derived by `local-model-provider.ts` from `SimpleStreamOptions.reasoning`,
+   * which pi-agent-core sets to `undefined` exactly when the session's thinking
+   * level is `"off"` (`agent.js`: `reasoning: thinkingLevel === "off" ?
+   * undefined : thinkingLevel`). Same present-only-when-defined convention as
+   * the fields above, so a caller that passes nothing leaves the model's own
+   * template default untouched.
+   */
+  enableThinking?: boolean;
+  /**
+   * Forwarded verbatim onto `LocalLlmRequest.constrainedDecoding`. Sourced from
+   * the Settings toggle (see `local-model-provider.ts`'s module state), not
+   * from anything pi-ai knows about.
+   */
+  constrainedDecoding?: "auto" | "on" | "off";
 }
 
 export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptions): LocalLlmRequest {
@@ -164,6 +183,12 @@ export function toLocalLlmRequest(context: Context, opts: ToLocalLlmRequestOptio
   }
   if (opts.temperature !== undefined) {
     request.temperature = opts.temperature;
+  }
+  if (opts.enableThinking !== undefined) {
+    request.enableThinking = opts.enableThinking;
+  }
+  if (opts.constrainedDecoding !== undefined) {
+    request.constrainedDecoding = opts.constrainedDecoding;
   }
   return request;
 }

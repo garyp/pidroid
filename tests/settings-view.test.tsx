@@ -883,3 +883,110 @@ describe("SettingsView — Anthropic OAuth sign-in", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Thinking-level options track the SELECTED MODEL's capabilities.
+//
+// pi-ai's getSupportedThinkingLevels(model) is the authority — it returns
+// ["off"] for a non-reasoning model, and filters the graded levels through
+// `model.thinkingLevelMap`. The worker computes it per model and ships it on
+// ModelInfo.thinkingLevels; a hardcoded list in the UI would offer levels the
+// worker then silently clamps away (sdk.js's clampThinkingLevel).
+// ---------------------------------------------------------------------------
+
+describe("SettingsView — thinking levels follow the selected model", () => {
+  const MODELS_WITH_LEVELS: ModelInfo[] = [
+    {
+      provider: "anthropic",
+      id: "claude-opus-4-5",
+      displayName: "Claude Opus 4.5",
+      thinkingLevels: ["off", "minimal", "low", "medium", "high"],
+    },
+    {
+      provider: "pidroid-local",
+      id: "qwen3-0.6b",
+      displayName: "Qwen3 0.6B",
+      thinkingLevels: ["off", "medium"],
+    },
+    {
+      provider: "pidroid-local",
+      id: "gemma-4-e2b-it",
+      displayName: "Gemma 4 E2B",
+      thinkingLevels: ["off"],
+    },
+  ];
+
+  function thinkingSelect(): HTMLSelectElement {
+    return document.querySelector("[data-testid='thinking-level']") as HTMLSelectElement;
+  }
+
+  it("offers only the levels the active model declares", async () => {
+    const client = makeMockClient({ models: MODELS_WITH_LEVELS });
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "pidroid-local",
+      defaultModel: "qwen3-0.6b",
+      defaultThinkingLevel: "medium",
+    });
+
+    render(<SettingsView client={client} />);
+    await screen.findByLabelText(/provider/i);
+
+    await waitFor(() => {
+      expect(Array.from(thinkingSelect().options).map((o) => o.value)).toEqual(["off", "medium"]);
+    });
+  });
+
+  it("collapses to just 'off' for a model with no reasoning support", async () => {
+    const client = makeMockClient({ models: MODELS_WITH_LEVELS });
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "pidroid-local",
+      defaultModel: "gemma-4-e2b-it",
+      defaultThinkingLevel: "off",
+    });
+
+    render(<SettingsView client={client} />);
+    await screen.findByLabelText(/provider/i);
+
+    await waitFor(() => {
+      expect(Array.from(thinkingSelect().options).map((o) => o.value)).toEqual(["off"]);
+    });
+  });
+
+  it("snaps the selection to a supported level when the chosen model does not support the current one", async () => {
+    const client = makeMockClient({ models: MODELS_WITH_LEVELS });
+    (client.getCurrentSettings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      defaultProvider: "anthropic",
+      defaultModel: "claude-opus-4-5",
+      defaultThinkingLevel: "high",
+    });
+
+    render(<SettingsView client={client} />);
+    await screen.findByLabelText(/provider/i);
+    await waitFor(() => expect(thinkingSelect().value).toBe("high"));
+
+    // Switch to a local model that supports only off/medium. "high" is gone,
+    // so the UI must not keep displaying it — the worker would clamp it away.
+    const providerSelect = screen.getByLabelText(/provider/i) as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: "pidroid-local" } });
+
+    await waitFor(() => {
+      const values = Array.from(thinkingSelect().options).map((o) => o.value);
+      expect(values).not.toContain("high");
+      expect(values).toContain(thinkingSelect().value);
+    });
+  });
+
+  it("falls back to the full level list when the model declares none", async () => {
+    // Older worker (or a model the registry could not introspect): ModelInfo
+    // has no thinkingLevels, so the UI must not blank the control out.
+    const client = makeMockClient({ models: TEST_MODELS });
+    render(<SettingsView client={client} />);
+    await screen.findByLabelText(/provider/i);
+
+    await waitFor(() => {
+      expect(Array.from(thinkingSelect().options).map((o) => o.value)).toEqual([
+        "off", "minimal", "low", "medium", "high", "xhigh", "max",
+      ]);
+    });
+  });
+});
