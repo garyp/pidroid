@@ -950,6 +950,7 @@ export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
         </p>
       )}
 
+      <div className="settings-row">
         <label htmlFor="local-model-constrained-decoding">Constrained decoding</label>
         <select
           id="local-model-constrained-decoding"

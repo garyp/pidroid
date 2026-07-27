@@ -202,6 +202,18 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
   },
+  {
+    id: "gemma-4-e4b-it",
+    name: "Gemma 4 E4B (instruction-tuned)",
+    hfRepo: "litert-community/gemma-4-E4B-it-litert-lm",
+    requiresHfToken: false,
+    toolCalling: true,
+    // Same family as the E2B entry above — see its comment for the
+    // reasons-by-default behaviour and the delimiter caveat.
+    thinking: true,
+    backends: ["gpu", "cpu"],
+    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
+  },
 ];
 
 function buildCatalog(data: CatalogData, authoredModels: readonly AuthoredModelEntry[] = AUTHORED_MODELS): LocalModelEntry[] {
