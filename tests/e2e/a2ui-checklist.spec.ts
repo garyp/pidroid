@@ -17,8 +17,12 @@
  *     </div>
  *   </div>
  *
- * We use getByLabel() to find checkboxes by their associated label text,
- * and assert checked state directly on the input element.
+ * We find each checkbox by ROLE with an exact accessible name, not by
+ * getByLabel(): getByLabel substring-matches, and since the Chat header falls
+ * back to the first user message as the session title (ChatView.tsx), a
+ * `<span aria-label="Session: /checklist milk, eggs, bread">` also matches
+ * bare item text like "milk" — a strict-mode violation, not a render bug.
+ * Checked state is asserted directly on the input element.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
@@ -42,10 +46,10 @@ test("checklist surface renders checkboxes and toggles via the live channel", as
   await page.keyboard.press("Enter");
 
   // The generic A2UI surface renders three CheckBox components.
-  // Use getByLabel to find checkboxes by their label text.
-  const milkCheckbox = page.getByLabel("milk");
-  const eggsCheckbox = page.getByLabel("eggs");
-  const breadCheckbox = page.getByLabel("bread");
+  // Match by role + exact accessible name — see the header-title note above.
+  const milkCheckbox = page.getByRole("checkbox", { name: "milk", exact: true });
+  const eggsCheckbox = page.getByRole("checkbox", { name: "eggs", exact: true });
+  const breadCheckbox = page.getByRole("checkbox", { name: "bread", exact: true });
 
   await expect(milkCheckbox).toBeVisible({ timeout: 10_000 });
   await expect(eggsCheckbox).toBeVisible();
