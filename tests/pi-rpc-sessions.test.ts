@@ -512,6 +512,50 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(result).toBe(fsCopyInArgs.path);
   });
 
+  it("export_session_jsonl sweeps old exports but spares the file it just wrote", async () => {
+    // Wire-up check for the retention sweep: the handler must actually call it,
+    // and must pass the path it just wrote so a share in flight is not deleted
+    // out from under the recipient (which reads the content:// URI async).
+    const { port1, port2 } = createInMemoryChannel();
+
+    const { invoke } = await import("@tauri-apps/api/core");
+    const mockInvoke = vi.mocked(invoke);
+    mockInvoke.mockClear();
+
+    const stale = Array.from({ length: 9 }, (_, i) => `old-${i}.jsonl`);
+    const removed: string[] = [];
+    let writtenPath = "";
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "fs_copy_in") {
+        writtenPath = String((args as { path: string }).path);
+        return Promise.resolve(undefined);
+      }
+      if (cmd === "fs_readdir") {
+        const names = [...stale, writtenPath.split("/").pop()!];
+        return Promise.resolve(names.map((name) => ({ name, is_file: true, is_dir: false, size: 1 })));
+      }
+      if (cmd === "fs_stat") {
+        // The freshly written file is the newest; the stale ones descend from there.
+        const name = String((args as { path: string }).path).split("/").pop()!;
+        const idx = stale.indexOf(name);
+        return Promise.resolve({ modified_ms: idx === -1 ? 2_000_000 : 1_000_000 - idx });
+      }
+      if (cmd === "fs_remove") {
+        removed.push(String((args as { path: string }).path).split("/").pop()!);
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.sendWithResult({ type: "export_session_jsonl" } as any);
+
+    expect(removed.length).toBeGreaterThan(0);
+    expect(removed).not.toContain(writtenPath.split("/").pop());
+  });
+
   it("export_session_jsonl returns the caller-supplied outputPath as the host destination", async () => {
     const { port1, port2 } = createInMemoryChannel();
 

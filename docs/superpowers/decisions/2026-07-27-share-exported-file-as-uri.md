@@ -56,8 +56,16 @@ that touches JNI goes through these two, including the three previously-bare
   rather than a wall of pasted text.
 - **The exported file persists** under `app_data_dir/workspace/exports/` on every
   platform, not just desktop — the receiving app reads the URI after we return,
-  so the file cannot be deleted on the way out. Exports accumulate; a prune sweep
-  is not implemented.
+  so the file cannot be deleted on the way out. Retention is therefore a sweep,
+  not a delete-after-share: `pruneExports` (src/agent/prune-exports.ts) keeps the
+  newest 5 and drops anything over 7 days old, skipping the file just written.
+  Rejected alternatives for cleanup: deleting on the chooser's activity result
+  (tells you the sheet closed, not that the recipient finished reading the
+  stream); moving exports to `Context.getCacheDir()` (OS-reclaimable, but leaves
+  the sandbox and does not bound growth on a device with free space); and serving
+  the bytes from a ContentProvider pipe so nothing is written at all (cleanest in
+  principle, but pipes are not seekable and common receivers stat or seek the
+  descriptor).
 - **`res/xml/file_paths.xml` is now ours.** Tauri's template version declares
   only `external-path` and `cache-path`; the shadow-dir copy keeps both and adds
   a `root-path` for `/data/`, because Tauri resolves `app_data_dir` on Android to

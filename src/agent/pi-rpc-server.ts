@@ -14,6 +14,7 @@ import { scrubDelta } from "../lib/scrub-credentials";
 import { createPiDroidAuthInteraction } from "./auth-interaction";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
+import { pruneExports } from "./prune-exports";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import { SlotRuntime } from "./widgets/slot-runtime";
@@ -1132,6 +1133,13 @@ export function createPiRpcServer(
         // copy has to stay: the receiving app reads the content:// URI after we
         // return.
         try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
+
+        // Cap what accumulates under exports/. Since the host copy must outlive
+        // the share, retention is a sweep rather than a delete-after-share —
+        // see prune-exports.ts. Best-effort: never fail an export over cleanup.
+        try {
+          await pruneExports({ keepPath: hostPath });
+        } catch { /* best-effort */ }
 
         // Prefer the native share sheet (Android ACTION_SEND). On non-Android
         // platforms invoke rejects with "share_file not available on this
