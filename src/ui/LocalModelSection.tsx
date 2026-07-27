@@ -562,8 +562,8 @@ export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
       // portable" fallback — never a fatal boot error.
       let preferHardwareValue = false;
       try {
-        const settings = await client.getCurrentSettings();
-        preferHardwareValue = settings.preferHardwareAcceleratedModels ?? false;
+        const settings = await client?.getCurrentSettings();
+        preferHardwareValue = settings?.preferHardwareAcceleratedModels ?? false;
       } catch {
         // Keep default false.
       }
@@ -819,7 +819,7 @@ export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
     setPreferHardwareBusy(true);
     setHwToggleStatus("");
     try {
-      await client.setPreferHardwareAcceleratedModels(next);
+      await client?.setPreferHardwareAcceleratedModels(next);
     } catch (err) {
       setPreferHardwareBusy(false);
       setHwToggleStatus(`Failed to save: ${err instanceof Error ? err.message : String(err)}`);

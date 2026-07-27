@@ -8,7 +8,7 @@ const variant = (vendor: LocalModelVariant["vendor"], soc: string): LocalModelVa
 });
 const base = (variants: LocalModelVariant[]): LocalModelEntry => ({
   id: "m", name: "M", hfRepo: "r", requiresHfToken: false, toolCalling: true, backends: ["gpu", "cpu"], contextWindow: 1,
-  pinned: true, url: "https://h/portable.litertlm", fileName: "portable.litertlm", sizeBytes: 1, sha256: "p".repeat(64), variants,
+  pinned: true, url: "https://h/portable.litertlm", fileName: "portable.litertlm", sizeBytes: 1, sha256: "p".repeat(64), variants, thinking: false,
 });
 const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };
 const snap: DeviceSoc = { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: "sun", board: "sun" };
