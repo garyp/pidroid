@@ -12,6 +12,7 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 |---|---|---|
 | `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + cargo check/test |
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
+| `android-build.yml` | PR (on `src-tauri/**`) + push to main + daily 03:00 UTC | `cargo check` for `aarch64-linux-android`; debug APK build (non-PR only) |
 | `playwright.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E (Chromium) |
 | `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (full `test:android`) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
@@ -52,9 +53,26 @@ The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for
 
 ---
 
+## Android Build (`android-build.yml`)
+
+Compile-only Android coverage. No device involved — see `android.yml` for that.
+
+| Job | Trigger | What it catches | Cost |
+|---|---|---|---|
+| `cargo-check-android` | PR touching `src-tauri/**`, push to main, nightly | Breakage in `#[cfg(target_os = "android")]` Rust — the whole JNI surface | ~3-5 min warm |
+| `apk-build` | push to main, nightly (not PRs) | Kotlin, `AndroidManifest.xml`, `res/xml/**`, `@JvmStatic` signature drift | ~15-20 min |
+
+**Why this is separate from the fast suite.** `npm run rust:ci` is `cargo check`/`cargo test` for the **host** target, and host compilation skips every `#[cfg(target_os = "android")]` block. Before this workflow existed, nothing pre-merge ever compiled the Android-only Rust, and the Kotlin/resources were compiled only as a side effect of `android.yml` running `test:android` → `test:android:build` — nightly, inside the emulator job, where a compile failure reads as an "infra" verdict and burns a second emulator attempt before reporting.
+
+**Cross-compile env.** `tauri android build` sets the cc-rs/linker env itself via cargo-mobile2; a bare `cargo check --target` does not, so the job exports `CC_aarch64_linux_android` and friends from the NDK preinstalled on the runner image. The `-android24-` clang wrapper must track `minSdk` in `src-tauri/android/app/build.gradle.kts`.
+
+To trigger on demand: **Actions → Android build → Run workflow**.
+
 ## Playwright E2E (`playwright.yml`)
 
 Runs daily at 04:00 UTC and on manual trigger. Installs Chromium via `npx playwright install --with-deps chromium` and runs the full `npm run test:e2e` suite. Playwright does not run on PRs — moved here to keep PR feedback fast.
+
+**Watch the wall-clock.** The suite runs with `workers: 1` (OPFS quotas are per-origin), so runtime grows linearly with spec count. On 2026-07-24 it used 17m52s of a 20 min budget; the next night it went over and the run came back **cancelled**, not failed — no red check, no E2E signal, and it stayed that way until someone looked. The budget is now 45 min. If it approaches that again, sharding (`--shard=i/n` across parallel jobs) beats another bump.
 
 To trigger on demand: **Actions → Playwright E2E → Run workflow**.
 

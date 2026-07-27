@@ -9,7 +9,12 @@ jobs:
   playwright:
     name: Playwright E2E
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The suite runs with workers: 1 (OPFS quotas are per-origin), so wall-clock
+    # grows linearly with spec count. It used 17m52s of a 20 min budget on
+    # 2026-07-24 and blew past it the next night, which surfaced as a *cancelled*
+    # run rather than a failure — two nights of no E2E signal at all, and no red
+    # check to notice. Headroom now, and prefer sharding over another bump.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
 
