@@ -40,6 +40,22 @@ function yamlValues(file: string, key: string): string[] {
   );
 }
 
+/**
+ * Every build.gradle.kts under `dir` that we own, repo-relative.
+ *
+ * Skips `.tauri/` — Tauri generates those modules into each plugin (and
+ * gitignores them; see the plugins' .gitignore). They carry their own minSdk
+ * (21 today) which is upstream's business, not ours, and regenerating them
+ * would silently flip this test.
+ */
+function walkGradleModules(dir: string): string[] {
+  return nativeFs
+    .readdirSync(join(repoRoot, dir), { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name === "build.gradle.kts")
+    .map((e) => join(e.parentPath, e.name).slice(repoRoot.length))
+    .filter((rel) => !rel.split("/").includes(".tauri"));
+}
+
 const versions = parseVersions();
 
 describe("android-versions.env is the single source of truth", () => {
@@ -49,6 +65,7 @@ describe("android-versions.env is the single source of truth", () => {
     expect(Object.keys(versions).sort()).toEqual(
       [
         "ANDROID_BUILD_TOOLS",
+        "ANDROID_CMDLINE_TOOLS_SHA256",
         "ANDROID_CMDLINE_TOOLS_ZIP",
         "ANDROID_MIN_SDK",
         "ANDROID_NDK_VERSION",
@@ -61,15 +78,41 @@ describe("android-versions.env is the single source of truth", () => {
     }
   });
 
-  it("matches compileSdk / targetSdk / minSdk in build.gradle.kts", () => {
-    const gradle = read("src-tauri/android/app/build.gradle.kts");
-    const scalar = (key: string) => /(\d+)/.exec(new RegExp(`${key}\\s*=\\s*(\\d+)`).exec(gradle)?.[1] ?? "")?.[1];
+  /** Value of a Gradle scalar assignment, anchored so `minSdk` can't match `targetMinSdk`. */
+  function gradleScalar(source: string, key: string): string | undefined {
+    return new RegExp(`(?:^|[^A-Za-z])${key}\\s*=\\s*(\\d+)`, "m").exec(source)?.[1];
+  }
 
-    expect(scalar("compileSdk"), "compileSdk vs ANDROID_PLATFORM").toBe(versions.ANDROID_PLATFORM);
-    expect(scalar("targetSdk"), "targetSdk vs ANDROID_PLATFORM").toBe(versions.ANDROID_PLATFORM);
+  it("matches compileSdk / targetSdk / minSdk in the app module", () => {
+    const gradle = read("src-tauri/android/app/build.gradle.kts");
+    expect(gradleScalar(gradle, "compileSdk"), "compileSdk vs ANDROID_PLATFORM").toBe(
+      versions.ANDROID_PLATFORM,
+    );
+    expect(gradleScalar(gradle, "targetSdk"), "targetSdk vs ANDROID_PLATFORM").toBe(
+      versions.ANDROID_PLATFORM,
+    );
     // The load-bearing one: minSdk names the NDK clang wrappers
     // (<target>-linux-android<minSdk>-clang) that android-env.sh exports.
-    expect(scalar("minSdk"), "minSdk vs ANDROID_MIN_SDK").toBe(versions.ANDROID_MIN_SDK);
+    expect(gradleScalar(gradle, "minSdk"), "minSdk vs ANDROID_MIN_SDK").toBe(
+      versions.ANDROID_MIN_SDK,
+    );
+  });
+
+  it("matches minSdk in every Gradle module, including the plugins", () => {
+    // src-tauri/plugins/*/android/build.gradle.kts declare their own minSdk.
+    // A per-module value that diverges breaks the ANDROID_MIN_SDK invariant
+    // silently: the clang wrappers are named after it, so the Rust and Kotlin
+    // halves of the same APK would target different API levels.
+    //
+    // compileSdk is deliberately NOT checked here — the plugin modules pin 34
+    // while the app is on 36, which is a real and intentional difference.
+    const modules = walkGradleModules("src-tauri/plugins");
+    expect(modules.length, "expected plugin Gradle modules to exist").toBeGreaterThan(0);
+    for (const rel of modules) {
+      const minSdk = gradleScalar(read(rel), "minSdk");
+      if (minSdk === undefined) continue; // module inherits; nothing to check
+      expect(minSdk, `${rel} minSdk vs ANDROID_MIN_SDK`).toBe(versions.ANDROID_MIN_SDK);
+    }
   });
 
   it("matches the emulator api-level in android.yml", () => {
@@ -81,11 +124,22 @@ describe("android-versions.env is the single source of truth", () => {
   });
 
   it("matches java-version across every workflow that sets up a JDK", () => {
-    const workflows = ["android.yml", "android-build.yml", "build-apk.yml"];
-    for (const wf of workflows) {
-      for (const v of yamlValues(`.github/workflows/${wf}`, "java-version")) {
-        expect(v, `${wf} java-version vs JDK_VERSION`).toBe(versions.JDK_VERSION);
+    // Enumerate the directory rather than listing workflows by hand: a new
+    // workflow with its own setup-java is exactly the drift this file exists to
+    // catch, and a hardcoded list cannot see it. The total-count guard matters
+    // just as much — without it, renaming the key makes this pass vacuously.
+    const found: Array<{ file: string; value: string }> = [];
+    for (const file of nativeFs.readdirSync(join(repoRoot, ".github/workflows"))) {
+      if (!file.endsWith(".yml") && !file.endsWith(".yaml")) continue;
+      for (const value of yamlValues(`.github/workflows/${file}`, "java-version")) {
+        found.push({ file, value });
       }
+    }
+    expect(found.length, "expected at least one java-version across the workflows").toBeGreaterThan(
+      0,
+    );
+    for (const { file, value } of found) {
+      expect(value, `${file} java-version vs JDK_VERSION`).toBe(versions.JDK_VERSION);
     }
   });
 

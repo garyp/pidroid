@@ -30,7 +30,9 @@ WITH_PLAYWRIGHT=0
 for arg in "$@"; do
   case "$arg" in
     --with-playwright) WITH_PLAYWRIGHT=1 ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    # Print the comment header and stop at the first non-comment line, so this
+    # cannot drift out of sync with the header's length again.
+    -h|--help) sed -n '2,${/^#/!q;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -68,6 +70,12 @@ else
   trap 'rm -rf "$TMP_DIR"' EXIT
   curl -fsSL --retry 3 -o "$TMP_DIR/cmdtools.zip" \
     "https://dl.google.com/android/repository/$ANDROID_CMDLINE_TOOLS_ZIP"
+  echo "${ANDROID_CMDLINE_TOOLS_SHA256}  $TMP_DIR/cmdtools.zip" | sha256sum -c - >/dev/null || {
+    echo "!! checksum mismatch for $ANDROID_CMDLINE_TOOLS_ZIP" >&2
+    echo "   expected ${ANDROID_CMDLINE_TOOLS_SHA256}" >&2
+    echo "   got      $(sha256sum < "$TMP_DIR/cmdtools.zip" | cut -d' ' -f1)" >&2
+    exit 1
+  }
   unzip -q "$TMP_DIR/cmdtools.zip" -d "$TMP_DIR/extracted"
   mkdir -p "$ANDROID_HOME/cmdline-tools"
   rm -rf "$ANDROID_HOME/cmdline-tools/latest"
@@ -81,12 +89,26 @@ fi
 # sdkmanager is a no-op for anything already installed, so this is safe to re-run.
 log "Installing SDK packages (platform ${ANDROID_PLATFORM}, build-tools ${ANDROID_BUILD_TOOLS}, NDK ${ANDROID_NDK_VERSION})"
 echo "    (a few hundred MB on a cold container — mostly the NDK)"
-"$SDKMANAGER" \
+# Log to a file rather than piping: sdkmanager's progress bars need filtering,
+# but `cmd | grep -v ... || true` (the obvious form) swallows sdkmanager's own
+# exit status along with grep's "filtered everything" 1 — so a failed platform
+# or build-tools install would print "Done" and be caught only much later, if
+# at all. Keep the full log so the error text survives for diagnosis.
+SDK_LOG="$(mktemp)"
+if ! "$SDKMANAGER" \
   "platform-tools" \
   "platforms;android-${ANDROID_PLATFORM}" \
   "build-tools;${ANDROID_BUILD_TOOLS}" \
   "ndk;${ANDROID_NDK_VERSION}" \
-  2>&1 | tr '\r' '\n' | grep -vE '^\[=*>? *\]|^$' | tail -5 || true
+  > "$SDK_LOG" 2>&1
+then
+  echo "!! sdkmanager failed:" >&2
+  tr '\r' '\n' < "$SDK_LOG" | grep -vE '^\[=*>? *\]|^$' | tail -20 >&2
+  rm -f "$SDK_LOG"
+  exit 1
+fi
+tr '\r' '\n' < "$SDK_LOG" | grep -vE '^\[=*>? *\]|^$' | tail -3 || true
+rm -f "$SDK_LOG"
 
 # --- Rust targets ----------------------------------------------------------
 if command -v rustup >/dev/null 2>&1; then
@@ -100,14 +122,39 @@ fi
 # --- Playwright (optional) -------------------------------------------------
 if [ "$WITH_PLAYWRIGHT" -eq 1 ]; then
   log "Installing the Chromium build that matches the pinned @playwright/test"
+  if [ ! -d "$REPO_ROOT/node_modules/@playwright/test" ]; then
+    # Without the local install, `npx` fetches whatever playwright is current
+    # from the registry and installs a Chromium for THAT version — the exact
+    # mismatch this flag exists to avoid.
+    echo "!! node_modules/@playwright/test is missing; run 'npm install' first," >&2
+    echo "   then re-run with --with-playwright." >&2
+    exit 1
+  fi
   ( cd "$REPO_ROOT" && npx playwright install chromium )
 fi
 
 # --- Verify ----------------------------------------------------------------
 log "Verifying"
+
+# Assert the install produced what sdkmanager claimed. This runs BEFORE sourcing
+# android-env.sh, which deliberately unsets the version vars so it leaves nothing
+# behind in a caller's shell — including this one.
+INSTALLED_SUMMARY="android-${ANDROID_PLATFORM}, build-tools ${ANDROID_BUILD_TOOLS}"
+for required in \
+  "$ANDROID_HOME/platforms/android-${ANDROID_PLATFORM}" \
+  "$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}"
+do
+  if [ ! -d "$required" ]; then
+    echo "!! expected $required after install — sdkmanager reported success but did not produce it" >&2
+    exit 1
+  fi
+done
+
 # shellcheck source=./android-env.sh
 PIDROID_ANDROID_ENV_QUIET=1 . "$SCRIPT_DIR/android-env.sh"
+
 echo "  SDK       $ANDROID_HOME"
+echo "  platform  $INSTALLED_SUMMARY"
 echo "  NDK       $NDK_HOME"
 echo "  JAVA_HOME ${JAVA_HOME:-<not found>}"
 # shellcheck disable=SC2154  # exported dynamically by android-env.sh's target loop

@@ -33,7 +33,7 @@ PiDroid: native mobile (Android-first) UI for the [Pi AI coding agent](https://p
 - `npm run test:android` — Android emulator suite; needs a running emulator (see [test-infrastructure.md](docs/dev/test-infrastructure.md))
 - `npm run dev` — browser-only Vite (no Tauri APIs)
 - `npm run tauri dev` — Tauri desktop dev (needs WebKitGTK)
-- `npm run android:dev` / `android:build` — Android. `JAVA_HOME` defaults to `/usr/lib64/jvm/java-21-openjdk-21` if unset. Pre-scripts rsync `src-tauri/android/` → `src-tauri/gen/android/`.
+- `npm run android:dev` / `android:build` — Android. Pre-scripts rsync `src-tauri/android/` → `src-tauri/gen/android/`. These fall back to a hardcoded `JAVA_HOME` that is wrong on Debian/Ubuntu; `source scripts/android-env.sh` first and it discovers the right one.
 - `npm run build` — `tsc --noEmit && vite build` (type-checks only; no `.js` files emitted)
 - `cargo test` / `cargo check` — from `src-tauri/`
 
@@ -90,15 +90,21 @@ Unit tests are NOT sufficient — WASM instantiation, MessagePort transfers, and
 **Toolchain missing? Install it — don't report BLOCKED.** In the Claude Code web/remote sandbox the container starts with no Android SDK, no NDK, no JDK and a Playwright browser that doesn't match the pinned `@playwright/test`. That is a bare container, not a restriction: outbound HTTPS works (`dl.google.com`, `crates.io`, apt) and you have root.
 
 ```bash
+npm install                                          # first — the Playwright step below needs it
 bash scripts/setup-android-env.sh --with-playwright   # ~20 min, mostly download; idempotent
-source scripts/android-env.sh                          # in every shell that builds Android
+source scripts/android-env.sh                         # in every shell that builds Android
+npm run android:init                                  # regenerates the gitignored src-tauri/gen/
 ```
 
-Versions live in [`scripts/android-versions.env`](scripts/android-versions.env) — one file, checked against `build.gradle.kts`, the workflows and `package.json` by `tests/android-versions-consistency.test.ts`, so it cannot drift. `.github/workflows/android-build.yml` sources the same `android-env.sh`, so local and CI cross-compile through one code path. `android-env.sh` prefers the pinned NDK and falls back to whatever the runner image provides.
+Drop `--with-playwright` if you only need Android; it is an unrelated ~150 MB download.
+
+Versions live in [`scripts/android-versions.env`](scripts/android-versions.env) — one file, checked against every Gradle module, the workflows and `package.json` by `tests/android-versions-consistency.test.ts`, so it cannot drift. `.github/workflows/android-build.yml`'s cargo-check job sources the same `android-env.sh`, so that path is identical locally and in CI (the APK build goes through `tauri android build`, which derives its own env from `NDK_HOME`). `android-env.sh` prefers the pinned NDK and falls back to whatever the runner image provides.
 
 What that buys you, in ascending cost: `cargo check --target aarch64-linux-android` (~2 min) type-checks the `#[cfg(target_os = "android")]` code — a plain host `cargo check` skips it entirely and proves nothing about JNI. `npm run test:android:build` (~10 min) additionally compiles the Kotlin and links resources, so it catches manifest/`res/` and Kotlin-signature breakage. Neither runs a device, but both are far better than "unverified".
 
 Only the **emulator** is genuinely unavailable there (no KVM), so `npm run test:android` stays blocked — everything short of it is not. Report BLOCKED for the emulator layer, never for a missing toolchain.
+
+If Playwright specs still fail at worker boot after all that, suspect the environment before your diff — confirm by running a spec you didn't touch.
 
 **Cycle budgets** (e.g., "3-cycle limit") mean *stop iterating after that many failed attempts*. They do NOT mean "skip Android if budget might be tight." Run at least once.
 

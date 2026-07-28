@@ -26,7 +26,24 @@
 
 # Not `set -e`: this file is sourced, and killing the caller's shell on a missed
 # lookup would be hostile. Failures are reported and signalled via the return code.
-_pidroid_env_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+# Bash only: BASH_SOURCE has no portable equivalent, and under dash the array
+# subscript is a "Bad substitution" that degrades into sourcing a versions file
+# relative to the caller's cwd. Say so rather than half-working.
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "android-env: must be sourced with bash (got ${0##*/})" >&2
+  return 1 2>/dev/null || exit 1
+fi
+
+# Executing this instead of sourcing it exports into a shell that immediately
+# exits — a silent no-op that looks like success.
+if ! (return 0 2>/dev/null); then
+  echo "android-env: source this file, don't execute it:" >&2
+  echo "    source scripts/android-env.sh" >&2
+  exit 1
+fi
+
+_pidroid_env_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=./android-versions.env
 . "$_pidroid_env_dir/android-versions.env"
@@ -48,7 +65,12 @@ elif [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "${ANDROID_NDK_ROOT:-}" ]; then
 elif [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_NDK_HOME:-}" ]; then
   _pidroid_ndk="$ANDROID_NDK_HOME"
 elif [ -d "$ANDROID_HOME/ndk" ]; then
-  _pidroid_ndk="$ANDROID_HOME/ndk/$(ls -1 "$ANDROID_HOME/ndk" | sort -V | tail -1)"
+  # Version-sorted pick of whatever is installed. Parsing `ls` is safe here (SDK
+  # version dirs are [0-9.] only), but an EMPTY ndk/ yields "" and would build a
+  # path ending in "ndk/", which is a real directory — so the "no NDK" guard
+  # below would pass and the user would get a misleading "wrong minSdk" error.
+  _pidroid_ndk_latest="$(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | tail -1)"
+  [ -n "$_pidroid_ndk_latest" ] && _pidroid_ndk="$ANDROID_HOME/ndk/$_pidroid_ndk_latest"
 fi
 
 if [ -z "$_pidroid_ndk" ] || [ ! -d "$_pidroid_ndk" ]; then
@@ -99,7 +121,17 @@ if [ -z "${JAVA_HOME:-}" ] && command -v javac >/dev/null 2>&1; then
 fi
 
 # --- cargo cross-compilation ----------------------------------------------
-export PATH="$_pidroid_ndk_bin:$ANDROID_HOME/platform-tools:$PATH"
+# Only platform-tools (adb) goes on PATH, and only once.
+#
+# The NDK bin dir deliberately does NOT: it contains bare `clang`, `clang++`,
+# `ld` and `lld`, so prepending it makes every unqualified toolchain lookup in
+# that shell resolve to the Android cross-compiler — including host builds and
+# any crate whose build script shells out to `clang` by name. The exports below
+# are absolute paths, so nothing needs it on PATH.
+case ":$PATH:" in
+  *":$ANDROID_HOME/platform-tools:"*) ;;
+  *) export PATH="$ANDROID_HOME/platform-tools:$PATH" ;;
+esac
 
 for _pidroid_target in aarch64 x86_64; do
   _pidroid_upper="$(echo "$_pidroid_target" | tr '[:lower:]' '[:upper:]')"
@@ -115,4 +147,10 @@ if [ -n "${PIDROID_ANDROID_ENV_QUIET:-}" ]; then :; else
   echo "android-env: JAVA_HOME=${JAVA_HOME:-<not found>}"
 fi
 
-unset _pidroid_env_dir _pidroid_ndk _pidroid_ndk_bin _pidroid_target _pidroid_upper _pidroid_jdk _pidroid_wrapper
+# Leave nothing behind: the _pidroid_* helpers AND the version vars read from
+# android-versions.env (JDK_VERSION in particular is generic enough to collide
+# with something in the caller's shell).
+unset _pidroid_env_dir _pidroid_ndk _pidroid_ndk_bin _pidroid_ndk_latest \
+  _pidroid_target _pidroid_upper _pidroid_jdk _pidroid_wrapper \
+  ANDROID_PLATFORM ANDROID_MIN_SDK ANDROID_BUILD_TOOLS ANDROID_NDK_VERSION \
+  ANDROID_CMDLINE_TOOLS_ZIP JDK_VERSION
