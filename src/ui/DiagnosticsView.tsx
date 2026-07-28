@@ -105,7 +105,7 @@ export function getBuildInfo(): ProbeResult[] {
   if (__PIDROID_BUILD_DIRTY__ === "1") {
     results.push({
       name: "Working tree",
-      status: "fail",
+      status: "info",
       detail: "dirty — uncommitted changes were present when this build ran",
     });
   }
