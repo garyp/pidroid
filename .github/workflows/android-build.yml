@@ -119,14 +119,24 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # `tauri android build` sets the cross-compile env itself via cargo-mobile2;
-      # a bare `cargo check --target` does not, so cc-rs cannot find a compiler
-      # for C dependencies and fails with `ToolNotFound: aarch64-linux-android-clang`.
+      # Why `cargo check` and not `tauri android build`:
       #
-      # scripts/android-env.sh is the same file a developer or agent sources
-      # locally, so the two paths cannot drift: it takes the API level from
-      # scripts/android-versions.env (checked against build.gradle.kts by
-      # tests/android-versions-consistency.test.ts) and resolves the NDK,
+      # There is no check-only Tauri command — `tauri android` offers only
+      # init/dev/build/run, and `build` is a full build: frontend bundle, a real
+      # (not `check`) Rust compile, then Gradle to an APK. That is ~15-20 min and
+      # needs the generated gen/android project. The apk-build job below already
+      # runs exactly that, post-merge and nightly. This job exists to be the
+      # ~3-5 min pre-merge gate over the `#[cfg(target_os = "android")]` code, so
+      # it deliberately stops at type-checking.
+      #
+      # The catch is that the Tauri CLI derives the cross-compile env (TARGET_CC,
+      # CARGO_TARGET_<TRIPLE>_LINKER, …) from NDK_HOME before it spawns cargo, so
+      # invoking cargo directly means nothing sets it and cc-rs fails on the first
+      # C dependency with `ToolNotFound: aarch64-linux-android-clang`. Sourcing
+      # scripts/android-env.sh supplies that env — the same file a developer or
+      # agent sources locally, so the two paths cannot drift. It takes the API
+      # level from scripts/android-versions.env (checked against build.gradle.kts
+      # by tests/android-versions-consistency.test.ts) and resolves the NDK,
       # preferring the pinned version and falling back to the runner image's
       # preinstalled one via ANDROID_NDK_ROOT.
       - name: Check Android-only Rust compiles

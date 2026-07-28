@@ -9,10 +9,16 @@
 #
 # ## Why this exists
 #
-# `tauri android build` sets the cc-rs and linker env itself via cargo-mobile2,
-# so it works with nothing exported. A bare `cargo check --target` does not, and
-# fails with `ToolNotFound: aarch64-linux-android-clang` when a dependency has a
-# C component. Everything below is what closes that gap.
+# The Tauri CLI derives the cross-compile env (TARGET_CC,
+# CARGO_TARGET_<TRIPLE>_LINKER, …) from NDK_HOME before it spawns cargo, so
+# `tauri android build` works with nothing exported beyond ANDROID_HOME/NDK_HOME.
+# Invoking cargo directly — `cargo check --target aarch64-linux-android`, which
+# is the only way to type-check the #[cfg(target_os = "android")] code without a
+# full ~15-20 min APK build — means nothing sets that env, and cc-rs fails on the
+# first C dependency with `ToolNotFound: aarch64-linux-android-clang`.
+#
+# This file closes that gap, and sets NDK_HOME/ANDROID_HOME too, so sourcing it
+# also satisfies the Tauri path. One env for both.
 #
 # Works both on a developer/agent machine (where setup-android-env.sh installed a
 # pinned NDK) and on a GitHub runner (where the image preinstalls a different
