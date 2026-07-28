@@ -156,8 +156,22 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
           await client.deleteSession(session.path);
           await refreshSessions();
         } catch (err) {
-          // The server refuses to delete the active session — surface the error.
-          alert(String(err));
+          const msg = String(err);
+          if (msg.includes("Cannot delete the active session")) {
+            // User is trying to delete the session they're currently viewing.
+            // Create a new session first (which becomes active), then retry
+            // the delete — the original session is now inactive and deletable.
+            try {
+              await client.newSession();
+              await refreshSessions();
+              await client.deleteSession(session.path);
+              await refreshSessions();
+            } catch (retryErr) {
+              alert(String(retryErr));
+            }
+          } else {
+            alert(msg);
+          }
         }
         break;
       }

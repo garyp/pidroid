@@ -90,7 +90,15 @@ function base64ToBytes(b64: string): Uint8Array {
 function safeSupportedThinkingLevels(model: Parameters<typeof getSupportedThinkingLevels>[0]): ThinkingLevel[] | undefined {
   try {
     const levels = getSupportedThinkingLevels(model) as ThinkingLevel[];
-    return levels.length > 0 ? levels : undefined;
+    if (levels.length === 0) return undefined;
+    // LiteRT-LM's thinking control is a boolean knob (enable_thinking
+    // prompt-template variable), not a reasoning budget. For local models
+    // all non-"off" levels map to the same behaviour, so surface only the
+    // two meaningful choices to avoid confusing the user with levels that
+    // do not differ at runtime.
+    const provider = (model as any)?.provider;
+    if (provider === "pidroid-local") return ["off", "high"];
+    return levels;
   } catch {
     return undefined;
   }

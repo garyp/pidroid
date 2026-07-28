@@ -220,10 +220,10 @@ export function SettingsView({ client }: Props) {
       const result = await client.sendRefreshModels();
       const catalog = await client.sendListModels();
       setModels(catalog);
-      const failedProviders = Object.keys(result.errors);
+      const failedCount = Object.keys(result.errors).length;
       setStatus(
-        failedProviders.length > 0
-          ? `Model catalog refreshed (${failedProviders.join(", ")} failed to refresh).`
+        failedCount > 0
+          ? `Model catalog refreshed (${failedCount} provider${failedCount === 1 ? "" : "s"} failed to refresh).`
           : "Model catalog refreshed.",
       );
     } catch (err) {
