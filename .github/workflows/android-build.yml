@@ -120,23 +120,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # `tauri android build` sets the cross-compile env itself via cargo-mobile2;
-      # a bare `cargo check --target` does not, so cc-rs cannot find a compiler for
-      # C dependencies and fails with `ToolNotFound: aarch64-linux-android-clang`.
-      # The NDK is preinstalled on the GitHub ubuntu images (ANDROID_NDK_ROOT).
-      # -android24- matches minSdk in src-tauri/android/app/build.gradle.kts; the
-      # runner's NDK and the one AGENTS.md pins for local use differ in version
-      # but both ship the 21-35 wrapper range, so the same name resolves.
+      # a bare `cargo check --target` does not, so cc-rs cannot find a compiler
+      # for C dependencies and fails with `ToolNotFound: aarch64-linux-android-clang`.
+      #
+      # scripts/android-env.sh is the same file a developer or agent sources
+      # locally, so the two paths cannot drift: it takes the API level from
+      # scripts/android-versions.env (checked against build.gradle.kts by
+      # tests/android-versions-consistency.test.ts) and resolves the NDK,
+      # preferring the pinned version and falling back to the runner image's
+      # preinstalled one via ANDROID_NDK_ROOT.
       - name: Check Android-only Rust compiles
         run: |
-          NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk-bundle}}"
-          NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          test -x "$NDK_BIN/aarch64-linux-android24-clang" || {
-            echo "::error::No NDK clang at $NDK_BIN"; ls "$NDK/toolchains/llvm/prebuilt" || true; exit 1;
-          }
-          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
-          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang++"
-          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          source scripts/android-env.sh
           cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android
         env:
           RUSTC_WRAPPER: sccache
