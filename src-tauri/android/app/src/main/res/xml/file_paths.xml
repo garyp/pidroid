@@ -8,41 +8,41 @@
   tree over it). The template ships only `external-path` and `cache-path`; both
   are kept below so nothing that relied on them regresses.
 
-  `root-path` is the addition. Session exports live under the fs-bridge sandbox
-  root, which is `app_data_dir/workspace` — and Tauri resolves `app_data_dir` on
-  Android to `Context.getDataDir()`, i.e. /data/user/<n>/app.pidroid, NOT
-  getFilesDir(). So `files-path` does not cover it and a literal per-user path
-  would break for secondary Android users (/data/user/10/...).
+  `exports` is the addition. Session exports are written to <cacheDir>/exports
+  (see the `exports` Rust module) and shared from there.
 
-  The two roots below cover both spellings of the app's data dir — the canonical
-  form (/data/data/app.pidroid/...) and the per-user one (/data/user/<n>/...).
-  Narrowing from a bare /data/ excludes /data/local/tmp, /data/misc and
-  /data/media, which is tidier but buys no real protection: nothing can produce
-  a path there anyway.
+  Be precise about what this does and does not buy. The template's
+  `cache-path path="."` already covers the whole cache dir, so the narrower
+  `exports` entry is redundant for matching — it is here to record intent, and so
+  that removing the template entry later does not silently break sharing. The
+  `external-path` entry likewise still covers shared storage.
 
-  Be clear about what these roots DO authorise. They cover the entire app data
-  dir, including .stronghold/, .vault-salt and settings.json — which live at the
-  app_data_dir level, outside workspace/, specifically so the agent cannot reach
-  them (see classify_dangerous in fs_bridge.rs). They have to: app_data_dir IS
-  the data dir, so any root that covers exports/ covers its siblings. FileProvider
-  cannot express "workspace/ only" here, because the path is package-specific and
-  the per-user prefix varies.
+  The property that actually matters is what is NO LONGER here: no root reaches
+  the app data dir.
 
-  So the containment guarantee is NOT in this file. It is two independent checks
-  in code, either of which alone is sufficient:
-    1. share_file resolves its argument through fs_bridge::validated_path, which
-       rejects anything outside app_data_dir/workspace (traversal and symlinks
-       included).
-    2. MainActivity.shareFile canonicalises the path and refuses anything not
-       under <dataDir>/workspace/ before minting a URI.
+  It did not start out this way. Exports used to live in the fs-bridge sandbox at
+  app_data_dir/workspace/exports, and FileProvider has NO path type that maps to
+  the data dir — `files-path` is <dataDir>/files, a sibling of workspace/, not a
+  parent — so the only tag that could address them was `root-path`. That
+  authorised the provider over the entire app data dir, including .stronghold/,
+  .vault-salt and settings.json, which sit outside workspace/ precisely so the
+  agent cannot reach them. Keeping them out then depended on hand-written
+  containment checks in Rust and Kotlin.
+
+  Moving the file to where FileProvider natively addresses makes that structural:
+  no configured root resolves into the app data dir, so .stronghold/, .vault-salt
+  and settings.json cannot be named by this provider at all — not because a check
+  rejects them, but because there is no root they fall under. The checks in
+  share_file and MainActivity.shareFile remain as defence in depth, but they are
+  no longer the only thing standing between the share sheet and the vault.
 
   Beyond that: the provider is exported="false", so nothing can query it; the
-  only URIs that exist are ones we mint ourselves; and each is granted read-only,
-  to one target, for one share, via FLAG_GRANT_READ_URI_PERMISSION.
+  only URIs that exist are ones we mint in MainActivity.shareFile; and each is
+  granted read-only, to one target, for one share, via
+  FLAG_GRANT_READ_URI_PERMISSION.
 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
-  <root-path name="app_internal" path="/data/data/" />
-  <root-path name="app_internal_multiuser" path="/data/user/" />
+  <cache-path name="exports" path="exports/" />
 </paths>

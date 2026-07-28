@@ -603,18 +603,22 @@ export const tauriMockInitScript = `
       case "fs_stat":
         throw new Error("[tauri-mock] fs_stat is not stubbed — add a mock or use a different path");
       case "fs_readdir":
-        // The export retention sweep (src/agent/prune-exports.ts) lists
-        // /exports after every export. Return an empty listing so the sweep
-        // runs its real code path — otherwise it bails at its first invoke and
-        // Playwright never covers "the sweep doesn't disturb copy -> share".
-        if (args.path === "/exports") return [];
         throw new Error("[tauri-mock] fs_readdir is not stubbed — add a mock or use a different path");
       case "fs_realpath":
         return null;
       case "fs_copy_in":
-        // Used by export_session_jsonl — accept and record the path.
+        // Kept for any other caller; export_session_jsonl uses export_write.
         fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
+      case "export_write":
+        // Writes the export into the app CACHE dir and returns its absolute
+        // path (the real command also prunes older exports). Mirror the shape:
+        // a bare filename in, an absolute path out.
+        // Plain concatenation, not a template literal: this whole mock is itself
+        // a template string, so a backtick or an interpolation marker here —
+        // even inside a comment — would break out of it.
+        fsFiles.set("exports/" + args.name, te(args.contentBase64 ?? ""));
+        return "/mock-cache/exports/" + args.name;
       case "net_fetch_open": {
         // Streaming fetch entry point: per-origin approval gate
         // (throws the exact NeedsApproval wire format before the FIRST read —

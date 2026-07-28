@@ -108,17 +108,14 @@ class MainActivity : TauriActivity() {
             // The realistic failure is IllegalArgumentException when the path is
             // outside every configured FileProvider root.
             val chooser = try {
-                // Independent containment check, NOT a duplicate of the Rust one.
-                // The FileProvider roots below cover the whole app data dir — they
-                // have to, since app_data_dir IS the data dir — so without this,
-                // fs_bridge::validated_path would be the single gate between the
-                // share sheet and .stronghold/, .vault-salt and settings.json,
-                // which live at that level precisely so the agent cannot reach
-                // them. Canonicalise first so symlinks and .. cannot walk out.
+                // Defence in depth, not the load-bearing check: the provider is
+                // scoped to <cacheDir>/exports by file_paths.xml, so a path
+                // outside it cannot be minted into a URI even without this.
+                // Canonicalise first so symlinks and .. cannot walk out.
                 val file = File(path).canonicalFile
-                val sandboxRoot = File(activity.dataDir, "workspace").canonicalFile
-                if (!file.path.startsWith(sandboxRoot.path + File.separator)) {
-                    Log.e("PiDroid", "shareFile: refusing a path outside the sandbox: $path")
+                val exportsRoot = File(activity.cacheDir, "exports").canonicalFile
+                if (!file.path.startsWith(exportsRoot.path + File.separator)) {
+                    Log.e("PiDroid", "shareFile: refusing a path outside the exports dir: $path")
                     return false
                 }
                 val uri = FileProvider.getUriForFile(

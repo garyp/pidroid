@@ -170,19 +170,22 @@ test.describe("session-list actions", () => {
       { timeout: 10_000 },
     );
 
-    // share_file must receive the path of a file already written by fs_copy_in —
+    // share_file must receive the path of a file already written by export_write —
     // never the JSONL contents. The share sheet hands out a FileProvider
     // content:// URI, so the file has to exist on disk first; passing the text
     // itself as an intent extra is what used to kill the app process.
     const calls = await page.evaluate(() => window.__pidroidTauriCalls);
-    const copyCall = calls.find((c) => c.cmd === "fs_copy_in");
+    const writeCall = calls.find((c) => c.cmd === "export_write");
     const shareCall = calls.find((c) => c.cmd === "share_file");
-    expect(copyCall).toBeDefined();
+    expect(writeCall).toBeDefined();
     expect(shareCall).toBeDefined();
-    expect(calls.indexOf(copyCall!)).toBeLessThan(calls.indexOf(shareCall!));
-    expect(shareCall!.args).toMatchObject({
-      path: (copyCall!.args as { path: string }).path,
-    });
+    expect(calls.indexOf(writeCall!)).toBeLessThan(calls.indexOf(shareCall!));
+    // A bare filename goes in; the absolute path the command returns comes out
+    // and is what gets shared.
+    expect((writeCall!.args as { name: string }).name).not.toContain("/");
+    expect((shareCall!.args as { path: string }).path).toContain(
+      (writeCall!.args as { name: string }).name,
+    );
     expect((shareCall!.args as { text?: string }).text).toBeUndefined();
   });
 });

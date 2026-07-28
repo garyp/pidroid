@@ -54,11 +54,24 @@ that touches JNI goes through these two, including the three previously-bare
   payload ceiling and no cap to tune. The 5 MB / 256 KB constant is gone.
 - **Better artefact.** The recipient gets a `.jsonl` attachment they can save,
   rather than a wall of pasted text.
-- **The exported file persists** under `app_data_dir/workspace/exports/` on every
-  platform, not just desktop — the receiving app reads the URI after we return,
-  so the file cannot be deleted on the way out. Retention is therefore a sweep,
-  not a delete-after-share: `pruneExports` (src/agent/prune-exports.ts) keeps the
-  newest 5 and drops anything over 7 days old, skipping the file just written.
+- **Exports live in the app cache dir, not the fs-bridge sandbox.** This was
+  wrong at first and corrected: sharing from `app_data_dir/workspace/exports`
+  forced a `<root-path>` in `file_paths.xml`, because FileProvider has no path
+  type that maps to the data dir (`files-path` is `<dataDir>/files`, a sibling of
+  `workspace/`). That authorised the provider over the whole data dir — including
+  `.stronghold/`, `.vault-salt` and `settings.json` — leaving hand-written checks
+  in Rust and Kotlin as the only thing keeping them out of a `content://` URI.
+  Writing where FileProvider natively addresses (`<cache-path>`) makes it
+  structural: no root resolves into the data dir, so the vault cannot be named at
+  all. The checks remain as defence in depth rather than as the guarantee.
+  Consequences: the agent can no longer see past exports (it has no mount over
+  the cache dir), and desktop reports a cache path.
+- **The exported file persists** until pruned — the receiving app reads the URI
+  after we return, so it cannot be deleted on the way out. Retention is therefore
+  a sweep, not a delete-after-share: `exports::prune` (Rust, next to the write)
+  keeps the newest 5 and drops anything over 7 days old, sparing the file just
+  written. It moved from TypeScript when exports moved to the cache dir, which is
+  deliberately outside the fs-bridge mounts the TS sweep could reach.
   Rejected alternatives for cleanup: deleting on the chooser's activity result
   (tells you the sheet closed, not that the recipient finished reading the
   stream); moving exports to `Context.getCacheDir()` (OS-reclaimable, but leaves
@@ -68,12 +81,7 @@ that touches JNI goes through these two, including the three previously-bare
   descriptor).
 - **`res/xml/file_paths.xml` is now ours.** Tauri's template version declares
   only `external-path` and `cache-path`; the shadow-dir copy keeps both and adds
-  `root-path` entries for `/data/data/` and `/data/user/`, because Tauri resolves
-  `app_data_dir` on Android to `Context.getDataDir()` (`/data/user/<n>/app.pidroid`),
-  not `getFilesDir()`. Those two prefixes cover both spellings of the app's data
-  dir without authorising the rest of `/data`; a bare `/data/` root would also
-  authorise minting a URI for `.stronghold/`, `.vault-salt` and `settings.json`,
-  which sit outside `workspace/` precisely so the agent cannot reach them.
+  a `<cache-path name="exports" path="exports/"/>`. No `root-path` — see above.
 - **A failed share is reported as a failure.** `MainActivity.shareFile` returns
   a boolean, so "no live Activity" (a designed state while the foreground service
   runs without one) and "could not mint the URI" come back as `Err` instead of

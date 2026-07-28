@@ -24,8 +24,10 @@
 //!
 //! The provider is declared in `AndroidManifest.xml` with `exported="false"`;
 //! read access is granted per-URI, for one share, via
-//! `FLAG_GRANT_READ_URI_PERMISSION`. Its roots are in
-//! `src-tauri/android/app/src/main/res/xml/file_paths.xml`.
+//! `FLAG_GRANT_READ_URI_PERMISSION`. Its single root is the cache exports dir
+//! (`src-tauri/android/app/src/main/res/xml/file_paths.xml`), which is why
+//! exports live there rather than in the fs-bridge sandbox — see the
+//! `exports` module docs.
 //!
 //! ## Non-Android platforms
 //!
@@ -46,24 +48,24 @@ const DEFAULT_MIME: &str = "application/json";
 
 /// Share the file at sandbox-relative `path` via the platform's share sheet.
 ///
-/// `path` is resolved through the same sandbox validation as the rest of the fs
-/// bridge, so it cannot escape `app_data_dir/workspace` — the share sheet is not
-/// a way to hand out arbitrary files.
+/// `path` must be an existing file inside the cache exports dir; anything else is
+/// rejected. The share sheet is not a way to hand out arbitrary files.
 ///
 /// On Android: fires `Intent.ACTION_SEND` with a `FileProvider` URI in
 /// `EXTRA_STREAM`, opening the system chooser.
 ///
-/// On non-Android: returns `Err("share_file not available on this platform")`.
+/// On non-Android: returns `Err("share_file not available on this platform")`,
+/// which the caller reports as the on-disk path instead.
 #[tauri::command]
 pub async fn share_file(
     app: AppHandle,
     path: String,
     mime_type: Option<String>,
 ) -> Result<(), String> {
-    let target = crate::fs_bridge::validated_path(&app, &path)?;
-    if !target.is_file() {
-        return Err(format!("share_file: no such file in the sandbox: {path}"));
-    }
+    // Containment is against the cache exports dir, which is also the only
+    // directory the FileProvider is authorised over — so a path outside it
+    // cannot be minted into a URI even if this check were removed.
+    let target = crate::exports::resolve_in_exports(&app, &path)?;
     let absolute = target.to_string_lossy().into_owned();
     let mime = mime_type.unwrap_or_else(|| DEFAULT_MIME.to_string());
     share_file_impl(absolute, mime)

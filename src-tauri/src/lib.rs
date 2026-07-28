@@ -2,6 +2,7 @@ mod approval_policy;
 mod binary_envelope;
 mod deep_link;
 mod extension_pins;
+mod exports;
 mod external_url;
 mod fs_bridge;
 #[cfg(target_os = "android")]
@@ -117,7 +118,9 @@ pub fn run() {
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
             service_lifecycle::update_agent_notification,
-            // share — native Android share sheet for session export
+            // exports + share — session export written to the cache dir and
+            // handed to the native Android share sheet from there
+            exports::export_write,
             share::share_file,
             // mount
             mount::snapshot::list_mounts,

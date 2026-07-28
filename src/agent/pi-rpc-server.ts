@@ -14,7 +14,6 @@ import { scrubDelta } from "../lib/scrub-credentials";
 import { createPiDroidAuthInteraction } from "./auth-interaction";
 import { setLlmActiveProvider } from "./llm-fetch";
 import { applySessionGuards } from "./session-guards";
-import { pruneExports } from "./prune-exports";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
 import { SlotRuntime } from "./widgets/slot-runtime";
@@ -1079,9 +1078,15 @@ export function createPiRpcServer(
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
-        // then calls fs_copy_in to materialize the bytes into the Tauri-sandboxed
-        // app_data_dir/exports/ where users (and adb pull) can reach them.
-        // OPFS is invisible to external tools, so this two-step is required.
+        // then calls export_write to materialize the bytes into the app CACHE
+        // dir. OPFS is invisible to external tools, so this two-step is required.
+        //
+        // Cache, not the fs-bridge sandbox: FileProvider has no path type that
+        // maps to the data dir, so sharing from the sandbox forced a <root-path>
+        // authorised over everything including the credential vault. Writing
+        // where FileProvider natively addresses (<cache-path>) makes containment
+        // structural. See the `exports` Rust module docs. Retention lives there
+        // too, since the cache dir is outside the fs-bridge mounts by design.
 
         const sessionId = currentSession.sessionId ?? "unknown";
         const timestamp = Date.now();
@@ -1120,26 +1125,25 @@ export function createPiRpcServer(
         }
         const contentBase64 = toBase64(bytes);
 
-        // Determine the host-relative destination under app_data_dir/exports/.
-        const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;
+        // The exports dir is addressed by filename only — no subdirectories — so
+        // a caller-supplied outputPath contributes its basename and nothing else.
+        // Rust rejects anything containing a separator.
+        const outputName = command.outputPath?.split("/").pop();
+        const exportName = outputName || `${sessionId}-${timestamp}.jsonl`;
 
-        // Materialize the bytes into the Tauri-sandboxed app_data_dir. This now
-        // happens on every platform, before the share attempt: the Android share
-        // sheet hands out a FileProvider content:// URI, so it needs a real file
-        // on disk, and the same file is the desktop fallback.
-        await invoke("fs_copy_in", { path: hostPath, contentBase64 });
+        // Materialize the bytes and prune older exports in one call. Happens on
+        // every platform and before the share attempt: the Android share sheet
+        // hands out a FileProvider content:// URI, so it needs a real file on
+        // disk, and the same file is what desktop reports.
+        const hostPath = await invoke<string>("export_write", {
+          name: exportName,
+          contentBase64,
+        });
 
-        // Clean up the OPFS intermediate to avoid storage accumulation. The host
-        // copy has to stay: the receiving app reads the content:// URI after we
-        // return.
+        // Clean up the OPFS intermediate to avoid storage accumulation. The
+        // cache copy has to stay: the receiving app reads the content:// URI
+        // after we return, sometimes long after the chooser closes.
         try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
-
-        // Cap what accumulates under exports/. Since the host copy must outlive
-        // the share, retention is a sweep rather than a delete-after-share —
-        // see prune-exports.ts. Best-effort: never fail an export over cleanup.
-        try {
-          await pruneExports({ keepPath: hostPath });
-        } catch { /* best-effort */ }
 
         // Prefer the native share sheet (Android ACTION_SEND). On non-Android
         // platforms invoke rejects with "share_file not available on this

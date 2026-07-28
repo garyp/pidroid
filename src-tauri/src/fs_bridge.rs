@@ -131,10 +131,7 @@ fn validated_path_impl(root: &Path, raw: &str) -> Result<PathBuf, String> {
     Ok(canonical_joined)
 }
 
-/// Resolve a sandbox-relative path to an absolute one, rejecting anything that
-/// escapes `app_data_dir/workspace`. `pub(crate)` so `share::share_file` can
-/// apply the same containment check before handing a path to the share sheet.
-pub(crate) fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
+fn validated_path(app: &AppHandle, raw: &str) -> Result<PathBuf, String> {
     let root = sandbox_root(app);
     validated_path_impl(&root, raw)
 }
