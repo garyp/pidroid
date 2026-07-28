@@ -4,7 +4,7 @@ use std::io::Read;
 pub fn sha256_file(path: &str) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = [0u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 { break; }
