@@ -38,3 +38,17 @@
     public static <methods>;
     native <methods>;
 }
+
+# @JavascriptInterface methods — called from JavaScript by name, never from
+# Kotlin, so R8 keeps the classes (they are `new`'d) but is free to RENAME the
+# members. The default proguard-android-optimize.txt does not cover them; that
+# is why the Android new-project template ships this rule commented out.
+#
+# Renaming any of these breaks a release build silently and completely:
+#   AgentService.TauriIpcBridge.invoke  — JS calls window.__tauriBridge.invoke(),
+#     which is the ONLY IPC path for the foreground-service agent worker. Every
+#     fs_*, stronghold and LLM call from the service goes through it.
+#   MainActivity.DeepLinkBridge.notifyReady — cold-start deep-link replay.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

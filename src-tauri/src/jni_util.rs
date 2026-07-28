@@ -81,6 +81,10 @@ where
     // resume. (A Drop guard would be the tidier idiom, but it would have to hold
     // a borrow of `env` that conflicts with the `&mut` handed to `f`, or a raw
     // JNIEnv pointer; this keeps the invariant without unsafe.)
+    //
+    // Caveat: under `panic = "abort"` catch_unwind never runs and the process
+    // aborts before the clear. No profile sets that today; if one ever does, the
+    // abort supersedes the crash this guards against anyway.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut env)));
 
     clear_pending_exception(&env);

@@ -10,10 +10,10 @@ import { join } from "node:path";
 // "Export JSONL" used to drop the user to the home screen.
 //
 // jni_util::with_jvm is the one place allowed to attach, because it is the one
-// place that clears before its guard drops (via ClearOnDrop, so the guarantee
-// survives an unwind too). Any other `attach_current_thread` reintroduces the
-// crash silently — no compile error, no test failure, just an app that
-// occasionally vanishes. `deliver_direct_result` in service_ipc.rs was exactly
+// place that clears before its guard drops — via catch_unwind + resume_unwind,
+// so the guarantee holds on the panic path too. Any other
+// `attach_current_thread` reintroduces the crash silently — no compile error,
+// no test failure, just an app that occasionally vanishes. `deliver_direct_result` in service_ipc.rs was exactly
 // that: a second copy of the bug on the busiest JNI path, missed by the first
 // pass at this fix.
 //

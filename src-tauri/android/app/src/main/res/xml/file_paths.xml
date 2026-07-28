@@ -15,20 +15,30 @@
   would break for secondary Android users (/data/user/10/...).
 
   The two roots below cover both spellings of the app's data dir — the canonical
-  form (/data/data/app.pidroid/...) and the per-user one (/data/user/<n>/...) —
-  without authorising anything else under /data (/data/local/tmp, /data/misc,
-  /data/media). A bare /data/ root would work too, but it would also authorise
-  minting a URI for .stronghold/, .vault-salt and settings.json, which live at
-  the app_data_dir level specifically so the agent cannot reach them (see the
-  note on classify_dangerous in fs_bridge.rs). Narrowing here means
-  fs_bridge::validated_path is not the only thing standing between the share
-  sheet and the credential vault.
+  form (/data/data/app.pidroid/...) and the per-user one (/data/user/<n>/...).
+  Narrowing from a bare /data/ excludes /data/local/tmp, /data/misc and
+  /data/media, which is tidier but buys no real protection: nothing can produce
+  a path there anyway.
 
-  Exposure is bounded further: the provider is exported="false", so nothing can
-  query it; the only URIs that exist are ones we mint in MainActivity.shareFile;
-  each is granted read-only, to one target, for one share, via
-  FLAG_GRANT_READ_URI_PERMISSION; and share_file resolves its argument through
-  fs_bridge::validated_path first, so only files inside the sandbox get that far.
+  Be clear about what these roots DO authorise. They cover the entire app data
+  dir, including .stronghold/, .vault-salt and settings.json — which live at the
+  app_data_dir level, outside workspace/, specifically so the agent cannot reach
+  them (see classify_dangerous in fs_bridge.rs). They have to: app_data_dir IS
+  the data dir, so any root that covers exports/ covers its siblings. FileProvider
+  cannot express "workspace/ only" here, because the path is package-specific and
+  the per-user prefix varies.
+
+  So the containment guarantee is NOT in this file. It is two independent checks
+  in code, either of which alone is sufficient:
+    1. share_file resolves its argument through fs_bridge::validated_path, which
+       rejects anything outside app_data_dir/workspace (traversal and symlinks
+       included).
+    2. MainActivity.shareFile canonicalises the path and refuses anything not
+       under <dataDir>/workspace/ before minting a URI.
+
+  Beyond that: the provider is exported="false", so nothing can query it; the
+  only URIs that exist are ones we mint ourselves; and each is granted read-only,
+  to one target, for one share, via FLAG_GRANT_READ_URI_PERMISSION.
 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />

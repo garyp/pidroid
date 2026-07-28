@@ -1152,11 +1152,14 @@ export function createPiRpcServer(
           await invoke("share_file", { path: hostPath, mimeType: "application/json" });
           return ackResult("shared");
         } catch (err) {
-          // Expected on desktop ("share_file not available on this platform").
-          // On Android it is a real failure — no live Activity, the file outside
-          // every FileProvider root — and the user only sees a path under
-          // app_data_dir they cannot reach, so log which one it was.
-          console.warn("[pidroid] share_file failed; reporting the on-disk path instead:", err);
+          // On desktop the rejection is the expected outcome, so staying quiet
+          // keeps this from becoming a line people learn to ignore. On Android
+          // it is a real failure — no live Activity, or a path the Kotlin side
+          // refused — and all the user sees is a path under app_data_dir they
+          // cannot reach, so say which it was.
+          if (!String(err).includes("not available on this platform")) {
+            console.warn("[pidroid] share_file failed; reporting the on-disk path instead:", err);
+          }
           return ackResult(hostPath);
         }
       }

@@ -455,10 +455,17 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
     }
 
     // Decode JString arguments — fail fast if JNI gives us garbage.
+    //
+    // Each Err arm clears before returning: this is a native method returning
+    // into Kotlin, so a pending exception is rethrown on the caller's thread —
+    // the main looper — which is a process kill. Same mechanism the two
+    // find_class sites above guard against. GetStringUTFChars throwing
+    // OutOfMemoryError is the realistic (if rare) trigger.
     let call_id: String = match env.get_string(&call_id) {
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid call_id JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -466,6 +473,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid cmd JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -473,6 +481,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid payload_json JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -603,13 +612,15 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
 
 /// Deliver an IPC result to the service WebView via JNI.
 ///
-/// Attaches the current thread to the JVM (using `JVM_STORE`) and calls the
-/// static Kotlin method `AgentService.onDirectIpcResult(callId, ok, resultJson)`.
+/// Calls the static Kotlin method
+/// `AgentService.onDirectIpcResult(callId, ok, resultJson)` through
+/// `jni_util::with_jvm`, which owns the attach and the pending-exception cleanup.
 /// That method routes the result to the live `AgentService` instance (if any),
 /// which then calls `evaluateJavascript("window.__tauriServiceCallback(...)")` on
 /// the service WebView to resolve the pending `invoke()` Promise in JS.
 ///
-/// This function is a no-op (with a log error) if the JVM is not yet captured.
+/// Logs and gives up if the JVM is not yet captured, or if the AgentService class
+/// ref has not been cached — both are early-boot states, not failures.
 /// In normal operation the JVM is always available by the time any command result
 /// arrives because `getServiceInvokeKey()` (called before the service WebView
 /// loads) always runs before any `serviceInvoke()` call.
