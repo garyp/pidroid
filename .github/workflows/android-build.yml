@@ -154,6 +154,14 @@ jobs:
     # compiles the Kotlin and links resources, which is the only way a break in
     # AndroidManifest.xml, res/xml/file_paths.xml, app/*.pro or a @JvmStatic
     # signature is caught without a device.
+    #
+    # This does NOT overlap build-apk.yml, despite both ending in an APK. This
+    # runs `test:android:build`: x86_64 only, with the mock-LLM and test-seam
+    # flags — byte-for-byte what the nightly emulator installs, which is the
+    # point (a green build here means android.yml will not fail at its first
+    # step). build-apk.yml runs `build:apk`: both 64-bit ABIs, no test seams,
+    # release-tagged and attached to a GitHub Release. Different artifact,
+    # different trigger, different purpose.
     if: ${{ github.event_name != 'pull_request' && (needs.changes.outputs.android == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -220,11 +228,20 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
         run: npm run test:android:build
 
-      - name: Upload debug APK
-        # Free per-main-push build for manual device testing.
+      - name: Upload emulator APK
+        # NOT a distributable build, and deliberately named so nobody mistakes it
+        # for one. `test:android:build` compiles x86_64 only (an emulator ABI, not
+        # a phone one) with PIDROID_MOCK_LLM=1 and PIDROID_TEST_SEAM=1, so this
+        # APK answers a mock LLM and exposes window.__pidroidTest.
+        #
+        # Shippable APKs come from build-apk.yml (`build:apk`): both 64-bit ABIs,
+        # no test seams, attached to the GitHub Release on a v*.*.* tag.
+        #
+        # Kept because it is genuinely useful for reproducing an emulator-suite
+        # failure without a 20-minute local build.
         uses: actions/upload-artifact@v7
         with:
-          name: pidroid-debug-x86_64
+          name: pidroid-emulator-x86_64-TESTSEAM-do-not-distribute
           path: src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7
