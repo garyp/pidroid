@@ -181,10 +181,14 @@ describe("android export JSONL / share_file", () => {
     const clicked = (await evaluateInTarget(
       cdpPort,
       "page",
-      `(() => {
+      `(async () => {
         const trigger = document.querySelector('button[aria-label="Session actions"]');
         if (!trigger) return 'no-trigger';
         trigger.click();
+        // The menu is conditionally rendered on React state (menuOpen), so it is
+        // not in the DOM synchronously after the click — wait a frame for React
+        // to flush the re-render before querying for the item.
+        await new Promise((r) => requestAnimationFrame(() => r(undefined)));
         const item = [...document.querySelectorAll('.session-menu-item')]
           .find(b => b.textContent.trim() === 'Export JSONL');
         if (!item) return 'no-menu-item';
