@@ -448,41 +448,63 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(resp!.error).toMatch(/Cannot delete the active session/);
   });
 
-  it("export_session_jsonl invokes share_text and returns 'shared' when share_text succeeds (Android path)", async () => {
+  it("export_session_jsonl writes the file, then shares it by path, returning 'shared' (Android path)", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text succeeds — simulates Android environment.
-    mockInvoke.mockResolvedValue(undefined);
+    // export_write returns the absolute path it wrote; share_file succeeds,
+    // simulating Android.
+    const WRITTEN = "/data/user/0/app.pidroid/cache/exports/s-1.jsonl";
+    mockInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "export_write" ? WRITTEN : undefined),
+    );
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
     const result = await client.sendWithResult({ type: "export_session_jsonl" } as any);
 
-    // share_text should have been called with the decoded JSONL text.
-    const shareCall = mockInvoke.mock.calls.find((c) => c[0] === "share_text");
-    expect(shareCall).toBeDefined();
-    expect((shareCall![1] as { text: string }).text).toBeTruthy();
+    // The file must be materialised on disk BEFORE the share: the Android share
+    // sheet hands out a FileProvider content:// URI, which needs a real file.
+    const writeCall = mockInvoke.mock.calls.find((c) => c[0] === "export_write");
+    expect(writeCall).toBeDefined();
+    const writeArgs = writeCall![1] as { name: string; contentBase64: string };
+    // A bare filename, never a path — the exports dir has no subdirectories and
+    // Rust rejects separators.
+    expect(writeArgs.name).not.toContain("/");
+    expect(writeArgs.contentBase64).toBeTruthy();
 
-    // fs_copy_in must NOT be called when share_text succeeds.
-    expect(mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in")).toBeUndefined();
+    // share_file is handed the path export_write returned — never the file's
+    // contents. Passing the JSONL itself as an intent extra is what used to
+    // kill the app process.
+    const shareCall = mockInvoke.mock.calls.find((c) => c[0] === "share_file");
+    expect(shareCall).toBeDefined();
+    const shareArgs = shareCall![1] as { path: string; mimeType?: string; text?: string };
+    expect(shareArgs.path).toBe(WRITTEN);
+    expect(shareArgs.text).toBeUndefined();
+
+    // Ordering matters — a share of a not-yet-written file resolves to nothing.
+    const order = mockInvoke.mock.calls.map((c) => c[0]);
+    expect(order.indexOf("export_write")).toBeLessThan(order.indexOf("share_file"));
 
     expect(result).toBe("shared");
   });
 
-  it("export_session_jsonl calls fs_copy_in via invoke and returns the host path", async () => {
+  it("export_session_jsonl returns the on-disk path when the share sheet is unavailable", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text fails — simulates non-Android (desktop) environment.
+    const WRITTEN = "/home/u/.cache/app.pidroid/exports/s-1.jsonl";
+    // share_file rejects — simulates non-Android (desktop).
     mockInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
-      return Promise.resolve(undefined);
+      if (cmd === "share_file") {
+        return Promise.reject(new Error("share_file not available on this platform"));
+      }
+      return Promise.resolve(cmd === "export_write" ? WRITTEN : undefined);
     });
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
@@ -490,28 +512,25 @@ describe("pi-rpc-server (session lifecycle)", () => {
 
     const result = await client.sendWithResult({ type: "export_session_jsonl" } as any);
 
-    // Should have called fs_copy_in with a path under exports/
-    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
-    expect(fsCopyInCall).toBeDefined();
-    const fsCopyInArgs = fsCopyInCall![1] as { path: string; contentBase64: string };
-    expect(fsCopyInArgs.path).toMatch(/^exports\//);
-    expect(fsCopyInArgs.path).toMatch(/\.jsonl$/);
-    expect(fsCopyInArgs.contentBase64).toBeTruthy();
-
-    // The returned host path should match what was passed to fs_copy_in
-    expect(result).toBe(fsCopyInArgs.path);
+    const writeCall = mockInvoke.mock.calls.find((c) => c[0] === "export_write");
+    expect(writeCall).toBeDefined();
+    expect((writeCall![1] as { name: string }).name).toMatch(/\.jsonl$/);
+    // The user is told where the file actually is, not a name they cannot use.
+    expect(result).toBe(WRITTEN);
   });
 
-  it("export_session_jsonl returns the caller-supplied outputPath as the host destination", async () => {
+  it("export_session_jsonl takes only the basename of a caller-supplied outputPath", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
     const mockInvoke = vi.mocked(invoke);
     mockInvoke.mockClear();
-    // share_text fails — simulates non-Android (desktop) environment.
+    const WRITTEN = "/home/u/.cache/app.pidroid/exports/custom-name.jsonl";
     mockInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "share_text") return Promise.reject(new Error("share_text not available on this platform"));
-      return Promise.resolve(undefined);
+      if (cmd === "share_file") {
+        return Promise.reject(new Error("share_file not available on this platform"));
+      }
+      return Promise.resolve(cmd === "export_write" ? WRITTEN : undefined);
     });
 
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
@@ -522,14 +541,14 @@ describe("pi-rpc-server (session lifecycle)", () => {
       outputPath: "exports/custom-name.jsonl",
     } as any);
 
-    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
-    expect(fsCopyInCall).toBeDefined();
-    const fsCopyInArgs = fsCopyInCall![1] as { path: string; contentBase64: string };
-    expect(fsCopyInArgs.path).toBe("exports/custom-name.jsonl");
-    expect(result).toBe("exports/custom-name.jsonl");
+    // The exports dir is flat and Rust rejects separators, so the directory
+    // part of outputPath is dropped here rather than failing the export.
+    const writeCall = mockInvoke.mock.calls.find((c) => c[0] === "export_write");
+    expect((writeCall![1] as { name: string }).name).toBe("custom-name.jsonl");
+    expect(result).toBe(WRITTEN);
   });
 
-  it("export_session_jsonl propagates errors and does not call fs_copy_in when the upstream export fails", async () => {
+  it("export_session_jsonl propagates errors and does not write when the upstream export fails", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     const { invoke } = await import("@tauri-apps/api/core");
@@ -560,8 +579,8 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(resp!.success).toBe(false);
     expect(resp!.error).toMatch(/OPFS write failed/);
 
-    // fs_copy_in must not have been called
-    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "fs_copy_in");
+    // export_write must not have been called
+    const fsCopyInCall = mockInvoke.mock.calls.find((c) => c[0] === "export_write");
     expect(fsCopyInCall).toBeUndefined();
   });
 

@@ -23,8 +23,10 @@
  *     </div>
  *   </div>
  *
- * We use getByLabel() to find checkboxes by their associated label text,
- * and assert checked state directly on the input element.
+ * We find each checkbox by ROLE with an exact accessible name, not by
+ * getByLabel(): getByLabel substring-matches, and the Chat header's
+ * first-user-message title fallback (ChatView.tsx) renders an aria-label that
+ * contains the item text, which would match too.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 
@@ -51,7 +53,7 @@ test("checklist is visible after switching away from and back to the session", a
   await page.keyboard.press("Escape");
   await page.keyboard.press("Enter");
 
-  const applesCheckbox = page.getByLabel("apples");
+  const applesCheckbox = page.getByRole("checkbox", { name: "apples", exact: true });
   await expect(applesCheckbox).toBeVisible({ timeout: 10_000 });
 
   // Switch to a new session (session 2) via the Sessions tab.
@@ -70,7 +72,7 @@ test("checklist is visible after switching away from and back to the session", a
   await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
 
   // The checklist must be visible — not crashed with an error boundary fallback.
-  const applesCheckboxAfterSwitch = page.getByLabel("apples");
+  const applesCheckboxAfterSwitch = page.getByRole("checkbox", { name: "apples", exact: true });
   await expect(applesCheckboxAfterSwitch).toBeVisible({ timeout: 10_000 });
   await expect(page.locator(".error-boundary-fallback")).not.toBeVisible();
 });
@@ -96,8 +98,8 @@ test("checklist toggle state survives a session reload", async ({ page }) => {
   await page.keyboard.press("Enter");
 
   // Both items should be visible as CheckBox components.
-  const milkCheckbox = page.getByLabel("milk");
-  const eggsCheckbox = page.getByLabel("eggs");
+  const milkCheckbox = page.getByRole("checkbox", { name: "milk", exact: true });
+  const eggsCheckbox = page.getByRole("checkbox", { name: "eggs", exact: true });
 
   await expect(milkCheckbox).toBeVisible({ timeout: 10_000 });
   await expect(eggsCheckbox).toBeVisible();
@@ -121,8 +123,8 @@ test("checklist toggle state survives a session reload", async ({ page }) => {
 
   // After reload the surface re-materialises from reconstructItems().
   // milk must still be done (checked); eggs must still be undone (unchecked).
-  const milkCheckboxAfterReload = page.getByLabel("milk");
-  const eggsCheckboxAfterReload = page.getByLabel("eggs");
+  const milkCheckboxAfterReload = page.getByRole("checkbox", { name: "milk", exact: true });
+  const eggsCheckboxAfterReload = page.getByRole("checkbox", { name: "eggs", exact: true });
 
   await expect(milkCheckboxAfterReload).toBeVisible({ timeout: 15_000 });
   await expect(milkCheckboxAfterReload).toBeChecked();

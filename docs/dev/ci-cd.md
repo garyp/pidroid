@@ -12,6 +12,7 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 |---|---|---|
 | `_fast-suite.yml` | Reusable (called by others) | typecheck + unit + cargo check/test |
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
+| `android-build.yml` | PR + push to main + daily 03:00 UTC + `workflow_dispatch` | `cargo check` for `aarch64-linux-android`; debug APK build (non-PR only) |
 | `playwright.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E (Chromium) |
 | `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (full `test:android`) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
@@ -42,7 +43,7 @@ Each job runs independently on a fresh `ubuntu-latest` runner. Neither job fetch
 
 The `changes` job declares `permissions: { contents: read, pull-requests: read }`. `dorny/paths-filter` fetches the PR's changed-file list via the GitHub API on `pull_request` events, which needs `pull-requests: read` on the job token — without it the step fails with `Resource not accessible by integration`.
 
-Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `android.yml`.
+Playwright E2E tests do **not** run on PRs. They run nightly and on demand via `playwright.yml`.
 
 **Why the `rust` job needs Node/npm.** `cargo check` and `cargo test` are invoked through the `npm run rust:ci` script, so the job needs npm on PATH. The `cargo test` suite uses inlined byte literals for its WASM fixture; it does not read from any wasm directory, so there is nothing to fetch for CI.
 
@@ -52,9 +53,41 @@ The concurrency group `ci-${{ github.ref }}` with `cancel-in-progress: true` for
 
 ---
 
+## Android Build (`android-build.yml`)
+
+Compile-only Android coverage. No device involved — see `android.yml` for that.
+
+| Job | Trigger | What it catches | Cost |
+|---|---|---|---|
+| `cargo-check-android` | PR / push touching the Android inputs, plus nightly and manual | Breakage in `#[cfg(target_os = "android")]` Rust — the whole JNI surface | ~3-5 min warm |
+| `apk-build` | push to main, nightly, manual dispatch — never PRs | Kotlin, `AndroidManifest.xml`, `res/xml/**`, `app/*.pro`, `@JvmStatic` signature drift | ~15-20 min |
+
+**`apk-build` vs `build-apk.yml` — both end in an APK, but they are not the same artifact.** `apk-build` runs `test:android:build`: **x86_64 only**, with `PIDROID_MOCK_LLM=1` and `PIDROID_TEST_SEAM=1`. That is byte-for-byte what the nightly emulator installs, which is exactly the point — a green build here means `android.yml` will not fail at its first step — but it answers a mock LLM, exposes `window.__pidroidTest`, and is the wrong ABI for a phone. Its uploaded artifact is named `…-TESTSEAM-do-not-distribute` for that reason. `build-apk.yml` runs `build:apk`: **both 64-bit ABIs**, no test seams, gated on the fast suite, and attached to a GitHub Release on a `v*.*.*` tag. That is the shippable one.
+
+Filtering is a `dorny/paths-filter` job + a job-level `if:`, not a workflow-level `paths:` — the same shape `ci.yml` uses, and for the same reason: a workflow skipped by `paths:` reports no status at all, so it can never be a required check (the PR waits forever on a status that never arrives), whereas a job skipped by `if:` reports success. The filter list mirrors `ci.yml`'s `rust` filter, lockfiles included, because `build.rs` `include_bytes!`s files out of `node_modules`.
+
+`apk-build` shares `android.yml`'s cargo cache key on purpose: it runs the identical `test:android:build` for the identical target, so a post-merge run warms the nightly emulator job rather than competing with it for the repo's 10 GB cache budget.
+
+**Why this is separate from the fast suite.** `npm run rust:ci` is `cargo check`/`cargo test` for the **host** target, and host compilation skips every `#[cfg(target_os = "android")]` block. Before this workflow existed, nothing pre-merge ever compiled the Android-only Rust, and the Kotlin/resources were compiled only as a side effect of `android.yml` running `test:android` → `test:android:build` — nightly, inside the emulator job, where a compile failure reads as an "infra" verdict and burns a second emulator attempt before reporting.
+
+**Cross-compile env.** `tauri android build` sets the cc-rs/linker env itself via cargo-mobile2; a bare `cargo check --target` does not, so the job exports `CC_aarch64_linux_android` and friends from the NDK preinstalled on the runner image. The `-android24-` clang wrapper must track `minSdk` in `src-tauri/android/app/build.gradle.kts`.
+
+To trigger on demand: **Actions → Android build → Run workflow**.
+
 ## Playwright E2E (`playwright.yml`)
 
 Runs daily at 04:00 UTC and on manual trigger. Installs Chromium via `npx playwright install --with-deps chromium` and runs the full `npm run test:e2e` suite. Playwright does not run on PRs — moved here to keep PR feedback fast.
+
+**Watch the wall-clock.** The suite runs with `workers: 1` (OPFS quotas are per-origin) and `retries: 2` on CI, so runtime grows linearly with spec count *and* balloons exactly when tests fail. On 2026-07-24 it used 17m52s of a 20 min budget; the next night it went over and the run came back **cancelled**, not failed — no red check, no E2E signal, and it stayed that way until someone looked.
+
+Two changes came out of that, and the order matters:
+
+1. `playwright.config.ts` sets `globalTimeout` to 40 min on CI — *below* the job budget. Playwright now hits its own ceiling first and exits non-zero with a report and a "global timeout exceeded" message, instead of the runner killing the job and leaving nothing behind.
+2. `timeout-minutes` is 45, purely as the backstop behind that.
+
+A failed run also uploads `playwright-report/` and `test-results/` as an artifact — `trace: retain-on-failure` and `screenshot: only-on-failure` were already configured, and were being thrown away.
+
+If the suite approaches 40 min again, shard it (`--shard=i/n` across parallel jobs) rather than raising either number. And note that nothing notifies on a failed nightly: someone has to look, or a failure step has to open an issue.
 
 To trigger on demand: **Actions → Playwright E2E → Run workflow**.
 

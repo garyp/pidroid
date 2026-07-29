@@ -41,6 +41,15 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: 1,
+  // Wall-clock ceiling for the whole run, set BELOW the nightly job's
+  // timeout-minutes (45). With workers: 1 and retries: 2 the suite gets slower
+  // exactly when tests fail, so it is the bad nights that blow the budget — and
+  // when the runner is the thing that stops the job, GitHub reports it as
+  // *cancelled*, with no Playwright output and no red check. That happened on
+  // 2026-07-25 and 26 and went unnoticed for two nights. Hitting Playwright's
+  // own ceiling first means it exits non-zero itself, with a report and a clear
+  // "global timeout exceeded" message.
+  globalTimeout: process.env.CI ? 40 * 60 * 1000 : undefined,
   reporter: process.env.CI ? "line" : "list",
   use: {
     baseURL: `http://localhost:${PORT}`,

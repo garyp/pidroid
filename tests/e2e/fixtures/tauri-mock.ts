@@ -622,9 +622,18 @@ export const tauriMockInitScript = `
       case "fs_realpath":
         return null;
       case "fs_copy_in":
-        // Used by export_session_jsonl — accept and record the path.
+        // Kept for any other caller; export_session_jsonl uses export_write.
         fsFiles.set(args.path, te(args.contentBase64 ?? ""));
         return null;
+      case "export_write":
+        // Writes the export into the app CACHE dir and returns its absolute
+        // path (the real command also prunes older exports). Mirror the shape:
+        // a bare filename in, an absolute path out.
+        // Plain concatenation, not a template literal: this whole mock is itself
+        // a template string, so a backtick or an interpolation marker here —
+        // even inside a comment — would break out of it.
+        fsFiles.set("exports/" + args.name, te(args.contentBase64 ?? ""));
+        return "/mock-cache/exports/" + args.name;
       case "net_fetch_open": {
         // Streaming fetch entry point: per-origin approval gate
         // (throws the exact NeedsApproval wire format before the FIRST read —
@@ -879,11 +888,11 @@ export const tauriMockInitScript = `
       case "open_url":
         // Record the call; return null (no real browser open in tests).
         return null;
-      case "share_text":
+      case "share_file":
         // Stub the native Android share sheet — record the call and return
-        // success. The real share_text command fires Intent.ACTION_SEND on
-        // Android; in E2E tests we just want to verify the extension reaches
-        // this point without error.
+        // success. The real share_file command fires Intent.ACTION_SEND with a
+        // FileProvider content:// URI on Android; in E2E tests we just want to
+        // verify the caller reaches this point without error.
         return null;
       case "llm_request":
         // Mock fetch handles the real streaming. If anything still reaches

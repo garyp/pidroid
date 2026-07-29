@@ -1133,9 +1133,15 @@ export function createPiRpcServer(
 
       case "export_session_jsonl": {
         // The export pipeline writes JSONL to OPFS first (via the node:fs stub),
-        // then calls fs_copy_in to materialize the bytes into the Tauri-sandboxed
-        // app_data_dir/exports/ where users (and adb pull) can reach them.
-        // OPFS is invisible to external tools, so this two-step is required.
+        // then calls export_write to materialize the bytes into the app CACHE
+        // dir. OPFS is invisible to external tools, so this two-step is required.
+        //
+        // Cache, not the fs-bridge sandbox: FileProvider has no path type that
+        // maps to the data dir, so sharing from the sandbox forced a <root-path>
+        // authorised over everything including the credential vault. Writing
+        // where FileProvider natively addresses (<cache-path>) makes containment
+        // structural. See the `exports` Rust module docs. Retention lives there
+        // too, since the cache dir is outside the fs-bridge mounts by design.
 
         const sessionId = currentSession.sessionId ?? "unknown";
         const timestamp = Date.now();
@@ -1174,28 +1180,47 @@ export function createPiRpcServer(
         }
         const contentBase64 = toBase64(bytes);
 
-        // Prefer the native share sheet (Android ACTION_SEND).  On non-Android
-        // platforms invoke rejects with "share_text not available on this platform";
-        // we catch that and fall through to the fs_copy_in path below.
-        const text = new TextDecoder().decode(bytes);
-        try {
-          await invoke("share_text", { text });
-          try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
-          return ackResult("shared");
-        } catch {
-          // Not Android, or size limit exceeded — fall through to fs_copy_in.
-        }
+        // The exports dir is addressed by filename only — no subdirectories — so
+        // a caller-supplied outputPath contributes its basename and nothing else.
+        // Rust rejects anything containing a separator.
+        const outputName = command.outputPath?.split("/").pop();
+        const exportName = outputName || `${sessionId}-${timestamp}.jsonl`;
 
-        // Determine the host-relative destination under app_data_dir/exports/.
-        const hostPath = command.outputPath ?? `exports/${sessionId}-${timestamp}.jsonl`;
+        // Materialize the bytes and prune older exports in one call. Happens on
+        // every platform and before the share attempt: the Android share sheet
+        // hands out a FileProvider content:// URI, so it needs a real file on
+        // disk, and the same file is what desktop reports.
+        const hostPath = await invoke<string>("export_write", {
+          name: exportName,
+          contentBase64,
+        });
 
-        // Materialize the bytes into the Tauri-sandboxed app_data_dir.
-        await invoke("fs_copy_in", { path: hostPath, contentBase64 });
-
-        // Clean up the OPFS intermediate to avoid storage accumulation.
+        // Clean up the OPFS intermediate to avoid storage accumulation. The
+        // cache copy has to stay: the receiving app reads the content:// URI
+        // after we return, sometimes long after the chooser closes.
         try { unlinkSync(opfsIntermediatePath); } catch { /* best-effort */ }
 
-        return ackResult(hostPath);
+        // Prefer the native share sheet (Android ACTION_SEND). On non-Android
+        // platforms invoke rejects with "share_file not available on this
+        // platform"; report the on-disk path instead.
+        //
+        // Only the URI crosses the Binder transaction, so there is no payload
+        // size limit here — the predecessor (share_text) passed the whole JSONL
+        // as an intent extra, which is what used to kill the app process.
+        try {
+          await invoke("share_file", { path: hostPath, mimeType: "application/json" });
+          return ackResult("shared");
+        } catch (err) {
+          // On desktop the rejection is the expected outcome, so staying quiet
+          // keeps this from becoming a line people learn to ignore. On Android
+          // it is a real failure — no live Activity, or a path the Kotlin side
+          // refused — and all the user sees is a path under app_data_dir they
+          // cannot reach, so say which it was.
+          if (!String(err).includes("not available on this platform")) {
+            console.warn("[pidroid] share_file failed; reporting the on-disk path instead:", err);
+          }
+          return ackResult(hostPath);
+        }
       }
 
       case "export_html":

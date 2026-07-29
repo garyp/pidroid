@@ -148,7 +148,19 @@ class AgentService : Service() {
         @JvmStatic
         fun onDirectIpcResult(callId: String, ok: Boolean, resultJson: String) {
             Log.d(TAG, "[pidroid:svc-ipc] ← direct result callId=$callId ok=$ok")
-            MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
+            // Never let this throw back across the JNI boundary. The caller is a
+            // Tokio worker thread, and a Java exception left pending when that
+            // thread detaches is a process kill (see jni_util's module docs).
+            //
+            // This guards only the synchronous part — the null checks and the
+            // wv.post() itself. The evaluateJavascript that the result actually
+            // ends up in runs on a later looper turn and is guarded at its own
+            // call site in onServiceIpcResult; a try here cannot reach it.
+            try {
+                MainWebViewHolder.onServiceIpcResult(callId, ok, resultJson)
+            } catch (t: Throwable) {
+                Log.e(TAG, "[pidroid:svc-ipc] failed to deliver result callId=$callId", t)
+            }
         }
 
         /**
@@ -713,10 +725,20 @@ class AgentService : Service() {
         val wv = agentWebView ?: return
         val okStr = if (ok) "true" else "false"
         wv.post {
-            wv.evaluateJavascript(
-                "window.__tauriServiceCallback(${escapeJsonString(callId)}, $okStr, ${escapeJsonString(resultJson)})",
-                null,
-            )
+            // The try must be HERE, not around wv.post(): this body runs on a
+            // later main-looper turn, on a stack no caller can catch from. And it
+            // is a live race — tearDownWebView() nulls agentWebView and destroys
+            // wv, so a result delivered concurrently captures a non-null wv,
+            // posts, and then calls evaluateJavascript on a destroyed WebView.
+            // That throws on the main looper, which is a process kill.
+            try {
+                wv.evaluateJavascript(
+                    "window.__tauriServiceCallback(${escapeJsonString(callId)}, $okStr, ${escapeJsonString(resultJson)})",
+                    null,
+                )
+            } catch (t: Throwable) {
+                Log.e(TAG, "[pidroid:svc-ipc] evaluateJavascript failed callId=$callId", t)
+            }
         }
         Log.d(TAG, "[pidroid:svc-ipc] ← result callId=$callId ok=$ok len=${resultJson.length}")
     }

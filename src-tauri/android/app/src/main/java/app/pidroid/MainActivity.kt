@@ -2,9 +2,12 @@ package app.pidroid
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
+import java.io.File
 
 /**
  * MainActivity — captures `pidroid://` deep-link VIEW intents and delivers them
@@ -67,29 +70,85 @@ class MainActivity : TauriActivity() {
         private var instance: MainActivity? = null
 
         /**
-         * Open the Android share sheet for `text`.
+         * Open the Android share sheet for the file at `path`.
          *
-         * Called from Rust via JNI (`share_text` Tauri command). The share
-         * sheet lets the user choose Gmail, Drive, Telegram, Copy, etc.
+         * Called from Rust via JNI (`share_file` Tauri command). The share sheet
+         * lets the user choose Gmail, Drive, Files, etc.
          *
-         * Uses `runOnUiThread` so this method is safe to call from any thread
-         * (JNI calls arrive on a Tokio worker thread).
+         * The file is handed over as a `content://` URI from our FileProvider
+         * (declared in AndroidManifest.xml, `exported="false"`), granted to the
+         * chosen target for this one share via FLAG_GRANT_READ_URI_PERMISSION.
          *
-         * If no Activity is alive (app is in the background without a foreground
-         * service activity) the call is silently dropped; the Rust side returns
-         * the JNI error from `find_class` / `call_static_method` in that case.
+         * Passing a URI rather than the file's text is what makes export work at
+         * any session size: only the URI crosses the Binder transaction, so
+         * there is no ~1 MB payload ceiling to trip over. See the `share` Rust
+         * module docs for the crash this replaced.
+         *
+         * Safe to call from any thread (JNI calls arrive on a Tokio worker
+         * thread): only `startActivity` is posted to the UI thread.
+         *
+         * @return false when the share could not even be attempted — no live
+         *   Activity (the foreground service keeps the worker running while the
+         *   Activity is destroyed, which is a designed state here), or the URI
+         *   could not be minted. The caller reports that as a failed share
+         *   rather than telling the user "shared" for a sheet that never opened.
+         *   A true return means the chooser was dispatched, not that the user
+         *   picked anything.
          */
         @JvmStatic
-        fun shareText(text: String) {
-            val activity = instance ?: return
-            activity.runOnUiThread {
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    putExtra(Intent.EXTRA_TEXT, text)
-                    type = "text/plain"
-                }
-                val chooser = Intent.createChooser(sendIntent, "Share session")
-                activity.startActivity(chooser)
+        fun shareFile(path: String, mimeType: String): Boolean {
+            val activity = instance
+            if (activity == null) {
+                Log.w("PiDroid", "shareFile: no live Activity; share not attempted")
+                return false
             }
+            // Built here rather than inside the posted lambda so failures are
+            // reportable: runOnUiThread is fire-and-forget, so anything thrown in
+            // there can only be logged. getUriForFile does not need the UI thread.
+            // The realistic failure is IllegalArgumentException when the path is
+            // outside every configured FileProvider root.
+            val chooser = try {
+                // Defence in depth, not the load-bearing check: the provider is
+                // scoped to <cacheDir>/exports by file_paths.xml, so a path
+                // outside it cannot be minted into a URI even without this.
+                // Canonicalise first so symlinks and .. cannot walk out.
+                val file = File(path).canonicalFile
+                val exportsRoot = File(activity.cacheDir, "exports").canonicalFile
+                if (!file.path.startsWith(exportsRoot.path + File.separator)) {
+                    Log.e("PiDroid", "shareFile: refusing a path outside the exports dir: $path")
+                    return false
+                }
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    file,
+                )
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    type = mimeType
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                // The chooser is a separate activity that re-dispatches the
+                // intent, so it needs the grant flag too.
+                Intent.createChooser(sendIntent, "Share session").apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } catch (t: Throwable) {
+                Log.e("PiDroid", "shareFile: could not build a share intent for $path", t)
+                return false
+            }
+            activity.runOnUiThread {
+                // This runs on the main looper, so an escaping exception is an
+                // uncaught exception and kills the app process — e.g.
+                // ActivityNotFoundException when no target handles ACTION_SEND.
+                // Not worth a crash; a failed sheet is a retryable no-op.
+                try {
+                    activity.startActivity(chooser)
+                } catch (t: Throwable) {
+                    Log.e("PiDroid", "shareFile: failed to open the share sheet", t)
+                }
+            }
+            return true
         }
     }
 
@@ -163,7 +222,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onDestroy() {
-        // Clear the static reference so shareText() does not hold a stale
+        // Clear the static reference so shareFile() does not hold a stale
         // Activity reference after the Activity is destroyed.
         if (instance === this) instance = null
         super.onDestroy()

@@ -114,8 +114,11 @@ test("SC5 (Phase 7): Phase 1–6 regression — checklist still renders", async 
   await waitForCommand(page, "checklist");
   await sendCommand(page, "/checklist buy milk, walk dog");
 
-  // A2UI surface renders checkboxes — look for the first item label
+  // A2UI surface renders checkboxes — look for the first item label.
   // (The A2uiSurface component does not emit .a2ui-surface or data-surface-id;
   // use the rendered checkbox labels to confirm the surface is in the DOM.)
-  await expect(page.getByLabel("buy milk")).toBeVisible({ timeout: 15_000 });
+  // Role + exact name, not getByLabel: the Chat header's first-user-message
+  // title fallback renders an aria-label containing the same text, and
+  // getByLabel substring-matches.
+  await expect(page.getByRole("checkbox", { name: "buy milk", exact: true })).toBeVisible({ timeout: 15_000 });
 });

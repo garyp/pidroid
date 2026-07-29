@@ -457,6 +457,37 @@ async function waitForServer(url: string, timeoutMs = 30_000): Promise<void> {
   throw new Error(`Vite dev server did not respond at ${url} within ${timeoutMs}ms`);
 }
 
+/**
+ * Whether the emulator's ACTIVE default network is currently validated — the
+ * state ConnectivityService reports when it considers a network usable, and the
+ * precondition DownloadManager gates downloads on.
+ *
+ * Reads the active network id from `Active default network: <id>`, then checks
+ * that network's own `NetworkAgentInfo{network{<id>}` line for the live
+ * `IS_VALIDATED` score policy. Scoping to the agent line is essential: plain
+ * `VALIDATED` (and even `IS_VALIDATED`) also appear on NetworkRequest/
+ * NetworkOffer lines as a *desired* capability, so an unscoped grep reports
+ * "validated" even when the live network is not — the false positive that would
+ * make the caller skip the bypass it needs. `EVER_VALIDATED` (once-validated
+ * history) is deliberately not matched. Best-effort: any error (adb hiccup) is
+ * treated as "not validated" so the caller runs its bypass rather than skipping.
+ */
+async function isEmulatorNetworkValidated(adb: string): Promise<boolean> {
+  try {
+    const { stdout } = await exec(adb, ["shell", "dumpsys", "connectivity"], {
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const idMatch = stdout.match(/Active default network:\s*(\d+)/);
+    if (!idMatch) return false;
+    const agentLine = stdout
+      .split("\n")
+      .find((l) => l.includes(`NetworkAgentInfo{network{${idMatch[1]}}`));
+    return !!agentLine && /\bIS_VALIDATED\b/.test(agentLine);
+  } catch {
+    return false;
+  }
+}
+
 export async function setup(): Promise<void> {
   const adb = adbBin();
 
@@ -520,6 +551,41 @@ export async function setup(): Promise<void> {
   process.once("exit", cleanup);
 
   await waitForServer(`http://localhost:${PORT}/`, 30_000);
+
+  // 1b. Make Android treat the emulator's network as validated even when the
+  //     host has no real internet. Android's DownloadManager (and other
+  //     connectivity-gated services) refuse to run while the active network is
+  //     CONNECTED-but-not-VALIDATED — the exact state the emulator's NAT lands
+  //     in when the host is offline. That parks file-downloader.spec's loopback
+  //     download (served over the adb-reverse below, so it needs no internet)
+  //     forever at 0 bytes.
+  //
+  //     Fast path (online, or any run after the first offline one): the network
+  //     is already validated, so this is a single `dumpsys` read and returns —
+  //     no delay, no network churn. Only an unvalidated network (first offline
+  //     run on a machine) takes the slow path: disable captive-portal detection
+  //     so NetworkMonitor validates without probing an external 204 endpoint —
+  //     a persistent global setting, so every later run (and every reboot) comes
+  //     up already-validated and hits the fast path — then bounce the radio once
+  //     to force the already-up network to re-evaluate, polling for the result
+  //     instead of sleeping a fixed budget. Done before `adb reverse` so the
+  //     bounce can't disturb that forward; best-effort so a quirk never fails
+  //     the suite.
+  try {
+    if (!(await isEmulatorNetworkValidated(adb))) {
+      await exec(adb, ["shell", "settings", "put", "global", "captive_portal_detection_enabled", "0"]);
+      await exec(adb, ["shell", "settings", "put", "global", "captive_portal_mode", "0"]);
+      await exec(adb, ["shell", "cmd", "connectivity", "airplane-mode", "enable"]);
+      await exec(adb, ["shell", "cmd", "connectivity", "airplane-mode", "disable"]);
+      await waitFor(0, async () => ((await isEmulatorNetworkValidated(adb)) ? true : undefined), {
+        timeoutMs: 20_000,
+        pollMs: 500,
+        label: "emulator network validated (offline captive-portal bypass)",
+      });
+    }
+  } catch (err) {
+    console.warn(`[global-setup] offline network validation: ${String(err)} — continuing`);
+  }
 
   // 2. Make the host's Vite server reachable inside the emulator. `adb
   //    reverse` routes the emulator's outgoing connections to localhost:N

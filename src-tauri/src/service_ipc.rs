@@ -237,13 +237,20 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_getServiceInvokeKey(
     // global ref avoids this.
     if let Ok(mut guard) = AGENT_SERVICE_CLASS.lock() {
         if guard.is_none() {
-            if let Ok(cls) = env.find_class("app/pidroid/AgentService") {
-                if let Ok(global_ref) = env.new_global_ref(cls) {
-                    *guard = Some(GlobalClassRef(global_ref.as_raw()));
-                    // Prevent the global_ref destructor from deleting the JNI ref
-                    // — we want it to live for the process lifetime.
-                    std::mem::forget(global_ref);
+            // A failed find_class leaves the throwable PENDING, and this is a
+            // native method returning into Kotlin — a pending exception here is
+            // rethrown on the caller's thread (the main looper), which is a
+            // process kill. Clear it in the else arm so a miss stays a miss.
+            match env.find_class("app/pidroid/AgentService") {
+                Ok(cls) => {
+                    if let Ok(global_ref) = env.new_global_ref(cls) {
+                        *guard = Some(GlobalClassRef(global_ref.as_raw()));
+                        // Prevent the global_ref destructor from deleting the JNI ref
+                        // — we want it to live for the process lifetime.
+                        std::mem::forget(global_ref);
+                    }
                 }
+                Err(_) => crate::jni_util::clear_pending_exception(&env),
             }
         }
     }
@@ -295,11 +302,18 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_notifyServiceStarted(
     // Cache the AgentService class global ref while on the Android main thread.
     if let Ok(mut guard) = AGENT_SERVICE_CLASS.lock() {
         if guard.is_none() {
-            if let Ok(cls) = env.find_class("app/pidroid/AgentService") {
-                if let Ok(global_ref) = env.new_global_ref(cls) {
-                    *guard = Some(GlobalClassRef(global_ref.as_raw()));
-                    std::mem::forget(global_ref);
+            // A failed find_class leaves the throwable PENDING, and this is a
+            // native method returning into Kotlin — a pending exception here is
+            // rethrown on the caller's thread (the main looper), which is a
+            // process kill. Clear it in the else arm so a miss stays a miss.
+            match env.find_class("app/pidroid/AgentService") {
+                Ok(cls) => {
+                    if let Ok(global_ref) = env.new_global_ref(cls) {
+                        *guard = Some(GlobalClassRef(global_ref.as_raw()));
+                        std::mem::forget(global_ref);
+                    }
                 }
+                Err(_) => crate::jni_util::clear_pending_exception(&env),
             }
         }
     }
@@ -441,10 +455,17 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
     }
 
     // Decode JString arguments — fail fast if JNI gives us garbage.
+    //
+    // Each Err arm clears before returning: this is a native method returning
+    // into Kotlin, so a pending exception is rethrown on the caller's thread —
+    // the main looper — which is a process kill. Same mechanism the two
+    // find_class sites above guard against. GetStringUTFChars throwing
+    // OutOfMemoryError is the realistic (if rare) trigger.
     let call_id: String = match env.get_string(&call_id) {
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid call_id JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -452,6 +473,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid cmd JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -459,6 +481,7 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
         Ok(s) => s.into(),
         Err(e) => {
             eprintln!("service_ipc: serviceInvoke: invalid payload_json JString: {e:?}");
+            crate::jni_util::clear_pending_exception(&env);
             return;
         }
     };
@@ -589,59 +612,28 @@ pub unsafe extern "C" fn Java_app_pidroid_AgentService_serviceInvoke(
 
 /// Deliver an IPC result to the service WebView via JNI.
 ///
-/// Attaches the current thread to the JVM (using `JVM_STORE`) and calls the
-/// static Kotlin method `AgentService.onDirectIpcResult(callId, ok, resultJson)`.
+/// Calls the static Kotlin method
+/// `AgentService.onDirectIpcResult(callId, ok, resultJson)` through
+/// `jni_util::with_jvm`, which owns the attach and the pending-exception cleanup.
 /// That method routes the result to the live `AgentService` instance (if any),
 /// which then calls `evaluateJavascript("window.__tauriServiceCallback(...)")` on
 /// the service WebView to resolve the pending `invoke()` Promise in JS.
 ///
-/// This function is a no-op (with a log error) if the JVM is not yet captured.
+/// Logs and gives up if the JVM is not yet captured, or if the AgentService class
+/// ref has not been cached — both are early-boot states, not failures.
 /// In normal operation the JVM is always available by the time any command result
 /// arrives because `getServiceInvokeKey()` (called before the service WebView
 /// loads) always runs before any `serviceInvoke()` call.
 #[cfg(target_os = "android")]
 fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
-    let vm_ptr = {
-        let guard = JVM_STORE.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(jvmptr) => jvmptr.0,
-            None => {
-                eprintln!(
-                    "service_ipc: deliver_direct_result: JVM not available for callId={call_id}"
-                );
-                return;
-            }
-        }
-    };
-
-    // SAFETY: vm_ptr was captured from a valid JNI call and lives for the process
-    // lifetime (Android JVM is a process singleton).
-    let vm = match unsafe { jni::JavaVM::from_raw(vm_ptr) } {
-        Ok(vm) => vm,
-        Err(e) => {
-            eprintln!(
-                "service_ipc: deliver_direct_result: JavaVM::from_raw failed \
-                 callId={call_id}: {e:?}"
-            );
-            return;
-        }
-    };
-
-    // Attach the current thread to the JVM so we can make JNI calls.
-    // `attach_current_thread` returns an `AttachGuard` that automatically detaches
-    // when dropped — correct behaviour for Tokio worker threads.
-    let mut env = match vm.attach_current_thread() {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!(
-                "service_ipc: deliver_direct_result: attach_current_thread failed \
-                 callId={call_id}: {e:?}"
-            );
-            return;
-        }
-    };
-
-    let result = (|| -> Result<(), jni::errors::Error> {
+    // Goes through `jni_util::with_jvm` rather than attaching directly. This runs
+    // on a Tokio worker thread for EVERY service-IPC result, and the Kotlin side
+    // bottoms out in `WebView.evaluateJavascript`, which throws if the WebView has
+    // been torn down or is touched off its own thread. A raw attach here would
+    // detach with that throwable still pending, and ART turns a pending exception
+    // on detach into `Process.killProcess()` — the same crash "Export JSONL" hit,
+    // on the app's busiest JNI path. See the `jni_util` module docs.
+    let outcome = crate::jni_util::with_jvm(|env| {
         // Use the pre-cached global class reference rather than find_class.
         // find_class("app/pidroid/AgentService") fails on Tokio threads because
         // they use the bootstrap class loader, which does not have app classes.
@@ -653,21 +645,21 @@ fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
             match guard.as_ref() {
                 Some(r) => r.0,
                 None => {
-                    eprintln!(
-                        "service_ipc: deliver_direct_result: AgentService class ref not yet \
-                         cached (getServiceInvokeKey not called yet?) — dropping callId={call_id}"
-                    );
-                    return Ok(());
+                    return Err(
+                        "AgentService class ref not yet cached (getServiceInvokeKey \
+                         not called yet?)"
+                            .to_string(),
+                    )
                 }
             }
         };
         // SAFETY: cls_raw is a JNI global reference that lives for the process
         // lifetime. The JNI global reference is valid on any thread.
         let cls = unsafe { jni::objects::JClass::from_raw(cls_raw) };
-        let call_id_jstr = env.new_string(call_id)?;
-        let result_json_jstr = env.new_string(result_json)?;
+        let call_id_jstr = env.new_string(call_id).map_err(|e| e.to_string())?;
+        let result_json_jstr = env.new_string(result_json).map_err(|e| e.to_string())?;
         env.call_static_method(
-            cls,
+            &cls,
             "onDirectIpcResult",
             "(Ljava/lang/String;ZLjava/lang/String;)V",
             &[
@@ -675,14 +667,15 @@ fn deliver_direct_result(call_id: &str, ok: bool, result_json: &str) {
                 jni::objects::JValue::Bool(ok as jni::sys::jboolean),
                 jni::objects::JValue::Object(result_json_jstr.as_ref()),
             ],
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
-    })();
+    });
 
-    if let Err(e) = result {
+    if let Err(e) = outcome {
         eprintln!(
             "service_ipc: deliver_direct_result: JNI call to onDirectIpcResult failed \
-             callId={call_id}: {e:?}"
+             callId={call_id}: {e}"
         );
     }
 }

@@ -3,6 +3,13 @@
 **Date:** 2026-07-19
 **Status:** Accepted
 
+> **Update (2026-07-27):** the `share_text` command referenced throughout has
+> been replaced by `share_file`, which shares a FileProvider `content://` URI
+> instead of the JSONL text — see
+> [`2026-07-27-share-exported-file-as-uri.md`](2026-07-27-share-exported-file-as-uri.md).
+> This decision's conclusion is unchanged: `export_session_jsonl` remains the
+> single path for getting a session out of the app.
+
 ## Context
 
 The bash/WASI subsystem was retired (commits `7b9f3e4`, `b91a6f6`), which removed

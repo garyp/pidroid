@@ -2,8 +2,11 @@ mod approval_policy;
 mod binary_envelope;
 mod deep_link;
 mod extension_pins;
+mod exports;
 mod external_url;
 mod fs_bridge;
+#[cfg(target_os = "android")]
+mod jni_util;
 mod llm_request;
 mod mount;
 mod net_fetch;
@@ -11,7 +14,7 @@ mod oauth_window;
 mod platform_info;
 mod service_ipc;
 mod service_lifecycle;
-mod share_text;
+mod share;
 
 use approval_policy::ApprovalStore;
 use std::path::PathBuf;
@@ -115,8 +118,10 @@ pub fn run() {
             service_lifecycle::agent_send,
             service_lifecycle::agent_recv,
             service_lifecycle::update_agent_notification,
-            // share_text — native Android share sheet for session export/share
-            share_text::share_text,
+            // exports + share — session export written to the cache dir and
+            // handed to the native Android share sheet from there
+            exports::export_write,
+            share::share_file,
             // mount
             mount::snapshot::list_mounts,
         ])

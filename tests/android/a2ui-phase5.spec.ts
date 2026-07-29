@@ -308,11 +308,20 @@ describe("a2ui Phase 5 formatting + openUrl (Android)", () => {
         SNAPSHOT_SURFACE_MESSAGE_COUNT,
       )) as number;
 
-      // Click the "Open A2UI Docs" button.
+      // Override window.open BEFORE clicking so it records the call instead of
+      // navigating. openUrl is handled locally by the renderer as
+      // window.open(url, '_blank'); in the Android WebView (no onCreateWindow
+      // handler) that would otherwise navigate the current page to the external
+      // URL — which hangs the CDP page target when the docs host is
+      // unreachable (e.g. offline), timing this test out. Stubbing window.open
+      // keeps the test hermetic (no internet required) and lets us assert the
+      // exact URL, matching the authoritative Playwright SC2 spec.
       const clickResult = (await evaluateInTarget(
         cdpPort,
         "page",
         `(async () => {
+          window.__openUrlCalls = [];
+          window.open = (url) => { window.__openUrlCalls.push(String(url ?? '')); return null; };
           const deadline = Date.now() + 10000;
           while (Date.now() < deadline) {
             const btn = Array.from(document.querySelectorAll('button'))
@@ -331,22 +340,27 @@ describe("a2ui Phase 5 formatting + openUrl (Android)", () => {
       // Wait 800ms for any async op to propagate (same budget as e2e spec).
       await new Promise((r) => setTimeout(r, 800));
 
-      // Confirm no new surface ops were emitted — openUrl must not trigger
-      // any surface-level S→C operation.
+      // (a) window.open must have been called with the docs URL — proves the
+      //     openUrl action executed locally in the renderer.
+      const openCalls = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        "window.__openUrlCalls ?? []",
+      )) as string[];
+      expect(openCalls, "openUrl should call window.open with the docs URL").toContain(
+        "https://a2ui.org",
+      );
+
+      // (b) No new surface ops were emitted — openUrl is renderer-local and must
+      //     not trigger any S→C surface operation from the worker. window.open
+      //     is stubbed above, so the page stays intact and __pidroidTest remains
+      //     defined; opsAfter must equal opsBefore.
       const opsAfter = (await evaluateInTarget(
         cdpPort,
         "page",
         SNAPSHOT_SURFACE_MESSAGE_COUNT,
       )) as number;
-
-      // In a browser, opsAfter === opsBefore (no new S→C ops from the worker).
-      // In Android WebView, window.open may navigate the current page (known
-      // Android limitation when no onCreateWindow handler is configured), causing
-      // __pidroidTest to become undefined and opsAfter to return 0. Either way,
-      // opsAfter <= opsBefore confirms the worker did not emit new surface ops.
-      expect(opsAfter, "no new surface ops after clicking openUrl button").toBeLessThanOrEqual(
-        opsBefore,
-      );
+      expect(opsAfter, "no new surface ops after clicking openUrl button").toBe(opsBefore);
     },
     30_000,
   );

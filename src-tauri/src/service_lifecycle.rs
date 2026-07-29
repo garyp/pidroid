@@ -201,33 +201,13 @@ pub fn agent_recv(app: AppHandle, msg: String) -> Result<(), String> {
 // Android JNI helpers
 // ---------------------------------------------------------------------------
 
-/// Get a JNI environment attached to the current thread, using the JavaVM
-/// stored in JVM_STORE (captured from getServiceInvokeKey).
+// `with_jvm` (attach + guaranteed pending-exception cleanup) and `find_app_class`
+// (class-loader lookup that works on threads with no Java frames) live in
+// `jni_util`. Both hazards they cover are documented there; the short version is
+// that a bare `find_class` for an app class can fail on some threads and leave a
+// pending Java exception, which kills the app process when the thread detaches.
 #[cfg(target_os = "android")]
-fn with_jvm<F, T>(f: F) -> Result<T, String>
-where
-    F: FnOnce(&mut jni::JNIEnv<'_>) -> Result<T, String>,
-{
-    let vm_ptr = {
-        let guard = crate::service_ipc::JVM_STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(jvmptr) => jvmptr.0,
-            None => return Err(
-                "[service_lifecycle] JVM not yet initialised. \
-                 AgentService must call getServiceInvokeKey() before lifecycle commands."
-                    .to_string()
-            ),
-        }
-    };
-
-    // SAFETY: vm_ptr is captured from a valid JNI call and lives for the
-    // process lifetime (Android JVM is a process singleton).
-    let vm = unsafe { jni::JavaVM::from_raw(vm_ptr) }.map_err(|e| e.to_string())?;
-    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    f(&mut env)
-}
+use crate::jni_util::{find_app_class, with_jvm};
 
 /// Call `MainWebViewHolder.startAgentService()` via JNI if the JVM is available.
 ///
@@ -251,9 +231,7 @@ fn jni_start_service_if_jvm_ready() -> Result<(), String> {
         }
     }
     with_jvm(|env| {
-        let cls = env
-            .find_class("app/pidroid/MainWebViewHolder")
-            .map_err(|e| e.to_string())?;
+        let cls = find_app_class(env, "app.pidroid.MainWebViewHolder")?;
         env.call_static_method(cls, "startAgentService", "()V", &[])
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -264,9 +242,7 @@ fn jni_start_service_if_jvm_ready() -> Result<(), String> {
 #[cfg(target_os = "android")]
 fn jni_stop_service() -> Result<(), String> {
     with_jvm(|env| {
-        let cls = env
-            .find_class("app/pidroid/MainWebViewHolder")
-            .map_err(|e| e.to_string())?;
+        let cls = find_app_class(env, "app.pidroid.MainWebViewHolder")?;
         env.call_static_method(cls, "stopAgentService", "()V", &[])
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -333,9 +309,7 @@ pub fn open_overlay_settings(_app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         with_jvm(|env| {
-            let cls = env
-                .find_class("app/pidroid/MainWebViewHolder")
-                .map_err(|e| e.to_string())?;
+            let cls = find_app_class(env, "app.pidroid.MainWebViewHolder")?;
             env.call_static_method(cls, "openOverlaySettings", "()V", &[])
                 .map_err(|e| e.to_string())?;
             Ok(())
