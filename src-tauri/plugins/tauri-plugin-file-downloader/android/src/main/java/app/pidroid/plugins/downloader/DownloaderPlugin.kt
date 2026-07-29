@@ -194,7 +194,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // Extract model name from relativePath (e.g. "models/qwen3-0.6b/model.litertlm" -> "qwen3-0.6b")
         // so the system notification shows a useful filename instead of the generic temp name.
         val modelId = args.relativePath.split('/').takeIf { it.size >= 2 }?.get(1)
-        request.setNotificationTitle(modelId)
+        request.setTitle(modelId)
         args.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
 
         val id = downloadManager.enqueue(request)
