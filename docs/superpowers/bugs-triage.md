@@ -4,6 +4,12 @@ Generated from user-reported bugs after rebase onto main. Each bug has a root-ca
 
 ## Bugs Fixed
 
+### Bug 12: Can select undownloaded model without error
+**Status: FIXED** (commit)
+**File:** `src/ui/local-model-status.ts`, `src/ui/SettingsView.tsx`
+**Root cause:** The model picker in SettingsView didn't filter or disable undownloaded local models. Users could select one and start a session, but nothing happened when sending a message.
+**Fix:** Added `isModelDownloaded()` utility that scans localStorage for verified model flags. In the model dropdown, undownloaded pidroid-local models are disabled with "(not downloaded)" label. In `handleSave()`, attempting to save an undownloaded local model shows a clear error pointing to the Local model section.
+
 ### Bug 1: Provider refresh error — wrong provider referenced
 **Status: FIXED** (commit)
 **File:** `src/ui/SettingsView.tsx` lines 223-227
@@ -119,11 +125,11 @@ Generated from user-reported bugs after rebase onto main. Each bug has a root-ca
 | 9 | Output lost after thinking | NEEDS INVESTIGATION | Medium |
 | 10 | Download notification tap | NEEDS INVESTIGATION | Small |
 | 11 | Download notification filename | FIXED | Small |
-| 12 | Can select undownloaded model | NEEDS DESIGN | Medium |
+| 12 | Can select undownloaded model | FIXED | Small |
 | 13 | CI builds show dirty | FIXED | Trivial |
 | 14 | Tensor build crashes | NEEDS INVESTIGATION | Large |
 | 15 | Re-download on variant switch | NEEDS DESIGN | Medium |
 | 16 | Slow model verification | FIXED | Small |
 
-Fixed: 6/16
-Needs user input: 10/16
+Fixed: 7/16
+Needs user input: 9/16
