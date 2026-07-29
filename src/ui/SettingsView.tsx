@@ -10,6 +10,7 @@ import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
 import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 import { LocalModelSection } from "./LocalModelSection";
+import { isModelDownloaded } from "./local-model-status";
 
 /**
  * Fallback level list, used only when the active model doesn't declare its own
@@ -358,6 +359,13 @@ export function SettingsView({ client }: Props) {
       // what was last sent.  set_model is idempotent when the value is unchanged,
       // so this is harmless.
       if (effectiveModelId) {
+        // Prevent selecting an undownloaded local model — the provider will
+        // reject generation with "Download this model" but the user should
+        // not be able to select it in the first place.
+        if (activeProvider === "pidroid-local" && !isModelDownloaded(effectiveModelId)) {
+          setStatus(`Cannot use "${effectiveModelId}": download it in the Local model section first.`);
+          return;
+        }
         await client.send({ type: "set_model", model: { id: effectiveModelId, provider: activeProvider } } as Omit<import("../pi-rpc/types").PiRpcCommand, "id">);
       }
       // Always emit set_thinking_level / set_auto_compaction / set_auto_retry,
@@ -519,9 +527,15 @@ export function SettingsView({ client }: Props) {
             value={customModelMode ? CUSTOM_MODEL_VALUE : activeModelId}
             onChange={(e) => handleModelSelectChange(e.target.value)}
           >
-            {providerModels.map((m) => (
-              <option key={m.id} value={m.id}>{m.displayName ?? m.id}</option>
-            ))}
+            {providerModels.map((m) => {
+              const isLocalModel = m.provider === "pidroid-local";
+              const downloaded = !isLocalModel || isModelDownloaded(m.id);
+              return (
+                <option key={m.id} value={m.id} disabled={isLocalModel && !downloaded}>
+                  {m.displayName ?? m.id}{isLocalModel && !downloaded ? " (not downloaded)" : ""}
+                </option>
+              );
+            })}
             <option value={CUSTOM_MODEL_VALUE}>Custom…</option>
           </select>
         </div>
