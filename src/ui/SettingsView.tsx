@@ -150,6 +150,7 @@ export function SettingsView({ client }: Props) {
    * (avoids stranding the user on a stale model id).
    */
   function handleProviderChange(newProvider: string) {
+    setStatus("");
     setActiveProvider(newProvider);
     setCustomModelMode(false);
     setCustomModelText("");
