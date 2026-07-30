@@ -17,10 +17,21 @@ CACHE_LENGTH="${CACHE_LENGTH:-2048}"
 # newer toolchain fixes the fp16 path (and never combine it with split-cache,
 # which hardcodes fp32 anyway).
 USE_FP16="${USE_FP16:-False}"
+# EXTERNALIZE_EMBEDDER=True exports the token embedding table as its own tflite
+# section inside the SAME .litertlm bundle (still one file) so LiteRT-LM can
+# memory-map it. OFF by default: measured on Qwen3-0.6B (emulator), it gave NO
+# resident-RAM reduction (~980 MB after load either way) while GROWING the file
+# ~158 MB (585→735 MB) because the separated embedder is stored less
+# compressed. The theoretical win — those pages becoming file-backed/reclaimable
+# under memory pressure — is real but unobservable with slack RAM and is offset
+# by the bigger download; not worth it for this model. Google leans on it for
+# Gemma's much larger (~1.1 GB) embedding, a different regime. Left available
+# for models where the embedding dominates the footprint.
+EXTERNALIZE_EMBEDDER="${EXTERNALIZE_EMBEDDER:-False}"
 slug="$(basename "$MODEL")"
 work="$(mktemp -d)"
 
-echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH}, fp16_cache=${USE_FP16})"
+echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH}, fp16_cache=${USE_FP16}, externalize_embedder=${EXTERNALIZE_EMBEDDER})"
 echo ">> This downloads the base model (~1.5 GB) and runs a CPU-only conversion (~a few minutes)."
 
 # export_hf: download → re-author → quantize (default dynamic INT8) → package.
@@ -34,7 +45,8 @@ python -m litert_torch.generative.export_hf \
   --output_dir="$work" \
   --use_jinja_template=True \
   --cache_length="$CACHE_LENGTH" \
-  --experimental_use_fp16="$USE_FP16"
+  --experimental_use_fp16="$USE_FP16" \
+  --externalize_embedder="$EXTERNALIZE_EMBEDDER"
 
 out="${OUTDIR}/${slug}-jinja.litertlm"
 mkdir -p "$OUTDIR"

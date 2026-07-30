@@ -36,6 +36,7 @@ env_args=()
 [ -n "${MODEL:-}" ] && env_args+=(-e "MODEL=$MODEL")
 [ -n "${CACHE_LENGTH:-}" ] && env_args+=(-e "CACHE_LENGTH=$CACHE_LENGTH")
 [ -n "${USE_FP16:-}" ] && env_args+=(-e "USE_FP16=$USE_FP16")
+[ -n "${EXTERNALIZE_EMBEDDER:-}" ] && env_args+=(-e "EXTERNALIZE_EMBEDDER=$EXTERNALIZE_EMBEDDER")
 "$engine" run --rm \
   "${env_args[@]}" \
   -v "$PWD/output:/out:Z" \

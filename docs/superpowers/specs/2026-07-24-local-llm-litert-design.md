@@ -211,6 +211,56 @@ Per the three-layer policy (+ journey layer):
 - Publishing the plugins as standalone crates.
 - Multimodal input (LiteRT-LM supports it; PiDroid UI doesn't send images yet).
 
+## Conversion knobs to evaluate (future)
+
+We build the Qwen3-0.6B artifact ourselves (`scripts/model-conversion/`,
+`litert-torch export_hf`) so the Jinja chat template is preserved — see
+[`docs/architecture/local-llm.md`](../../architecture/local-llm.md). Current
+settings: `use_jinja_template=True`, `cache_length=2048`, dynamic-INT8 weights
+(`dynamic_wi8_afp32`), fp32 KV cache. Other `export_hf` knobs worth testing, in
+rough order of expected value for an on-device coding agent:
+
+- **`prefill_lengths`** (default `[128]`) — time-to-first-token. A 2048-token
+  prompt ingests in 16 prefill passes at 128; raising to 256/512 means fewer
+  passes → faster TTFT on longer prompts, at more compute/memory per pass. Cheap
+  to A/B. Google's Gemma benchmarks use 1024 prefill.
+- **Baked sampler defaults** (`sampler_top_p` / `sampler_top_k` /
+  `sampler_temperature`, default unset) — the app forwards `temperature` but NOT
+  top-p/top-k, so those fall to the artifact's defaults. Baking Qwen3's
+  recommended values (thinking: temp 0.6 / top_p 0.95 / top_k 20) may improve
+  output quality. Low effort, uncertain payoff; verify the app doesn't already
+  override them per-request.
+- **`quantization_recipe` → INT4** (e.g. the community `qwen3_0_6b_mixed_int4`
+  scheme) — ~halves file size (~585→~300 MB) and speeds decode, but quality loss
+  is more pronounced on a 0.6B model. **Explicitly declined** for now (quality),
+  recorded as an option if size/speed ever dominate.
+
+Ruled out (do not re-propose without a toolchain change):
+
+- **`experimental_use_fp16`** (fp16 KV cache) — fails to convert Qwen3-0.6B on
+  litert-torch 0.9.2 (`RuntimeError: expected scalar type torch.float32 but
+  found torch.float16`). LiteRT-LM has no int8 KV cache and no runtime
+  cache-dtype knob, so on a dense-attention model `cache_length` is the only
+  KV-memory lever. (Gemma is cheaper because of sliding-window attention, not a
+  cache-dtype trick — a saving that does not transfer to Qwen3.)
+- **`split_cache`** — hardcodes the cache back to fp32 and targets GPU/NPU
+  dynamic prefill; no memory benefit for us.
+- **MTP / speculative decoding** (`assistant_model`, `mtp_verifier_step`) —
+  needs an MTP head Qwen3-0.6B doesn't ship, and is GPU-oriented.
+
+Evaluated and NOT adopted:
+
+- **`externalize_embedder`** (mmap the embedding table as its own bundle
+  section) — measured on Qwen3-0.6B (emulator): **no** resident-RAM reduction
+  (~980 MB after load with or without it), while it **grew the file ~158 MB**
+  (585→735 MB) because the separated embedder is stored less compressed. On the
+  emulator's slack RAM the mmap'd pages stay fully resident, so PSS is
+  unchanged; the real benefit (reclaimable pages under memory pressure) is
+  unobservable here and is offset by the larger download. Google relies on it
+  for Gemma's ~1.1 GB embedding — a different regime than Qwen3-0.6B's ~156 MB.
+  Knob kept (off) in `scripts/model-conversion/` for models where the embedding
+  dominates.
+
 ## Validation results (2026-07-25)
 
 Resolution of the four items above, as of Task 12 (docs + full verification).
