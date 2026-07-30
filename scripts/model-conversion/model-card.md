@@ -41,8 +41,8 @@ and tool calls surface as structured `tool_call` events.
 - **Conversion:** `litert-torch export_hf --use_jinja_template=True --cache_length=1024`
 - **File:** `Qwen3-0.6B.litertlm` (~585 MiB)
 
-Produced by the reproducible container tooling in
-[PiDroid `scripts/model-conversion/`](https://github.com/garyp/pidroid/tree/main/scripts/model-conversion).
+Produced with [`litert-torch`](https://github.com/google-ai-edge/litert-torch)'s
+`export_hf` (CPU-only, no GPU).
 
 ## License
 
