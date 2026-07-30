@@ -463,3 +463,56 @@ describe("pumpEventsToStream — reasoning followed by a tool call", () => {
     expect(finalMessage.stopReason).toBe("toolUse");
   });
 });
+
+describe("pumpEventsToStream — native thinking_delta events (LiteRT-LM thought channel)", () => {
+  it("turns thinking_delta events into a thinking block (thinking_start/_delta/_end) that accumulates", async () => {
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "thinking_delta", text: "Let me think" },
+      { type: "thinking_delta", text: " about it" },
+      { type: "text_delta", text: "4" },
+      { type: "done" },
+    ]);
+
+    const events = await collect(stream);
+    expect(events.map((e) => e.type)).toEqual([
+      "start",
+      "thinking_start",
+      "thinking_delta",
+      "thinking_delta",
+      "thinking_end",
+      "text_start",
+      "text_delta",
+      "text_end",
+      "done",
+    ]);
+
+    const thinkingDeltas = events.filter((e) => e.type === "thinking_delta");
+    expect(thinkingDeltas.map((e) => (e as { delta: string }).delta)).toEqual(["Let me think", " about it"]);
+
+    const finalMessage = await stream.result();
+    expect(finalMessage.content.map((b) => b.type)).toEqual(["thinking", "text"]);
+    const thinking = finalMessage.content.find((b) => b.type === "thinking") as { thinking: string } | undefined;
+    expect(thinking?.thinking).toBe("Let me think about it");
+  });
+
+  it("does not run thinking_delta text through the stop-marker/tag scanner (channel content is already reasoning)", async () => {
+    // A native thinking_delta carrying text that LOOKS like a stop marker or a
+    // <think> tag must be treated as literal reasoning content, not re-parsed —
+    // the host already classified it as the thought channel.
+    const stream = createAssistantMessageEventStream();
+    const handler = pumpEventsToStream(fakeModel(), stream);
+    feed(handler, [
+      { type: "thinking_delta", text: "weighing <think> and <|im_end|> as options" },
+      { type: "text_delta", text: "done" },
+      { type: "done" },
+    ]);
+
+    const finalMessage = await stream.result();
+    const thinking = finalMessage.content.find((b) => b.type === "thinking") as { thinking: string } | undefined;
+    expect(thinking?.thinking).toBe("weighing <think> and <|im_end|> as options");
+    const text = finalMessage.content.find((b) => b.type === "text") as { text: string } | undefined;
+    expect(text?.text).toBe("done");
+  });
+});

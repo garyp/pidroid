@@ -84,6 +84,14 @@ pub enum LlmEvent {
     TextDelta {
         text: String,
     },
+    /// A run of the model's thinking (reasoning) content from LiteRT-LM's
+    /// separate "thought" channel. Only jinja-preserving artifacts route
+    /// reasoning into a channel; artifacts that inline `<think>…</think>` as
+    /// answer text emit it as `TextDelta` instead. See the guest-js `LlmEvent`
+    /// and docs/architecture/local-llm.md.
+    ThinkingDelta {
+        text: String,
+    },
     ToolCall {
         id: String,
         name: String,

@@ -85,7 +85,7 @@
  *        wrong choice is to keep it exactly once, on the first message.
  *    `ThinkingContent` blocks are dropped with NO marker: unlike an image,
  *    a dropped thinking block never carries information a later turn
- *    depends on for correctness (it's the model's own scratch reasoning,
+ *    depends on for correctness (it's the model's own scratch thinking,
  *    replayed nowhere by any provider), so silently omitting it does not
  *    create the same "hidden gap in context" risk that motivates the
  *    attachment marker.
@@ -129,7 +129,7 @@ export interface ToLocalLlmRequestOptions {
    */
   temperature?: number;
   /**
-   * Whether the model should produce a reasoning block this turn — routed onto
+   * Whether the model should produce a thinking block this turn — routed onto
    * `LocalLlmRequest.enableThinking` and, on the Kotlin side, into LiteRT-LM's
    * `extraContext` as the `enable_thinking` prompt-template variable.
    *

@@ -1,0 +1,42 @@
+# Reproducible, self-contained image that converts a HuggingFace causal-LM into
+# a LiteRT-LM `.litertlm` with its Jinja chat template PRESERVED
+# (`use_jinja_template=True`) — so on-device `enable_thinking` and structured
+# `<tool_call>` output work (see docs/architecture/local-llm.md).
+#
+# The whole toolchain (litert-torch + a CPU-only torch) is baked in at build
+# time; the conversion itself runs at container-run time and downloads the base
+# model fresh. No dependency has to exist on the host beyond a container engine.
+#
+# CPU-only: conversion is graph tracing + weight quantization, not training —
+# no GPU is used or needed. litert-torch is Linux-only, which the container
+# provides regardless of the host OS.
+FROM docker.io/library/python:3.11-slim-bookworm
+
+# libgomp1: OpenMP runtime torch's CPU kernels dlopen at import.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pin the two load-bearing packages to the exact versions verified to produce a
+# working jinja-preserving Qwen3-0.6B artifact (litert-torch 0.9.2 drives the
+# whole download→convert→quantize→package pipeline; torch is its compute
+# backend). torch comes from the CPU index so the image carries no multi-GB
+# CUDA payload it would never use. litert-torch pulls its own pinned-enough deps
+# (transformers, ai-edge-quantizer, ai-edge-litert, huggingface-hub, …).
+RUN pip install --no-cache-dir \
+      --extra-index-url https://download.pytorch.org/whl/cpu \
+      "torch==2.12.1" \
+      "litert-torch==0.9.2"
+
+# Keep HF's cache inside the container's writable layer (not a host mount), so a
+# plain `run` needs only the /out mount for the result.
+ENV HF_HOME=/tmp/hf \
+    TF_CPP_MIN_LOG_LEVEL=2 \
+    TF_ENABLE_ONEDNN_OPTS=0
+
+COPY convert.sh /usr/local/bin/convert.sh
+RUN chmod +x /usr/local/bin/convert.sh
+
+# Writes ${MODEL}-jinja.litertlm (+ .sha256) into /out. Override MODEL /
+# CACHE_LENGTH via `-e` if you ever want a different base model.
+ENTRYPOINT ["/usr/local/bin/convert.sh"]

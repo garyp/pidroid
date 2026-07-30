@@ -1,26 +1,11 @@
 {
   "qwen3-0.6b": {
     "pinned": true,
-    "url": "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm",
+    "url": "https://huggingface.co/gbpeck/Qwen3-0.6B-litertlm-jinja/resolve/main/Qwen3-0.6B.litertlm",
     "fileName": "Qwen3-0.6B.litertlm",
-    "sizeBytes": 614236160,
-    "sha256": "555579ff2f4fd13379abe69c1c3ab5200f7338bc92471557f1d6614a6e5ab0b4",
-    "variants": [
-      {
-        "vendor": "mediatek",
-        "soc": "mediatek-mt6993",
-        "backends": [
-          "npu",
-          "gpu",
-          "cpu"
-        ],
-        "pinned": true,
-        "url": "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.mediatek.mt6993.litertlm",
-        "fileName": "Qwen3-0.6B.mediatek.mt6993.litertlm",
-        "sizeBytes": 1202913280,
-        "sha256": "cc87c8a3df6eb680266a385c22fc3e867824495ff676583716ebe77e6ddd6c97"
-      }
-    ]
+    "sizeBytes": 613442992,
+    "sha256": "8fec5bbd491ec61c312b05c8e0c67c22e3a4d9af7c953fd781a6b6e28df328cd",
+    "variants": []
   },
   "qwen3-8b": {
     "pinned": true,

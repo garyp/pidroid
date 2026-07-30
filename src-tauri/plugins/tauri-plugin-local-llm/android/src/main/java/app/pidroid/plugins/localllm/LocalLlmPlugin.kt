@@ -538,6 +538,10 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
             .put("type", "text_delta")
             .put("text", text)
 
+        is HostEvent.ThinkingDelta -> JSObject()
+            .put("type", "thinking_delta")
+            .put("text", text)
+
         is HostEvent.ToolCallEvent -> JSObject()
             .put("type", "tool_call")
             .put("id", id)

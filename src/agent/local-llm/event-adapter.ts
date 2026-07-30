@@ -120,20 +120,24 @@
  * `response-text-scanner.ts` first, which does the two jobs a hosted
  * provider's API would have done server-side:
  *
- * - **Inline reasoning becomes thinking events.** LiteRT-LM has no separate
- *   reasoning channel, so a reasoning model (Qwen3) emits its
- *   chain-of-thought as literal `<think>…</think>` text alongside the answer.
- *   Without splitting it out, the whole thought process rendered as the
- *   assistant's final response. Runs inside the tags now produce
- *   `thinking_start`/`_delta`/`_end` and a `ThinkingContent` block, which
- *   `ChatView.tsx` already renders as a collapsible thinking block.
+ * - **Inline thinking becomes thinking events.** A stripped-template
+ *   `.litertlm` artifact routes no separate thought channel, so a thinking
+ *   model (Qwen3) emits its chain-of-thought as literal `<think>…</think>`
+ *   text alongside the answer. Without splitting it out, the whole thought
+ *   process rendered as the assistant's final response. Runs inside the tags
+ *   now produce `thinking_start`/`_delta`/`_end` and a `ThinkingContent`
+ *   block, which `ChatView.tsx` already renders as a collapsible thinking
+ *   block. (A jinja-preserving artifact instead carries thinking on the host's
+ *   "thought" channel, which the plugin forwards as a distinct
+ *   `thinking_delta` event — handled directly below, bypassing this scanner.)
  *
- *   Whether the model reasons at all is controlled separately, by the
+ *   Whether the model thinks at all is controlled separately, by the
  *   session's thinking level: `local-model-provider.ts` maps it onto
  *   LiteRT-LM's `enable_thinking` prompt-template variable, and catalog
- *   entries that honour it are registered `reasoning: true`. LiteRT-LM's knob
- *   is a boolean rather than a budget, so every non-"off" level means the same
- *   thing. See `docs/architecture/local-llm.md`.
+ *   entries that honour it are registered `reasoning: true` (the pi-ai
+ *   capability flag keeps its upstream name). LiteRT-LM's knob is a boolean
+ *   rather than a budget, so every non-"off" level means the same thing. See
+ *   `docs/architecture/local-llm.md`.
  *
  * - **Stop markers terminate the turn.** When the `.litertlm` artifact's
  *   stop-token set doesn't match the token the model actually emits, that
@@ -319,6 +323,19 @@ export function pumpEventsToStream(
           finishTurn();
           onEarlyStop?.();
         }
+        break;
+      }
+
+      case "thinking_delta": {
+        // Native thought-channel thinking (jinja-preserving artifacts). The
+        // host already classified this as thinking, so it bypasses the scanner
+        // entirely — its text is literal thinking content, never re-parsed for
+        // `<think>` tags or stop markers. Flush any text-channel partial the
+        // scanner is withholding first so content order matches the wire order;
+        // a stop marker cannot straddle a thinking_delta boundary (its
+        // characters are contiguous in the text channel), so the flush is safe.
+        for (const segment of scanner.flush().segments) emitSegment(segment.channel, segment.text);
+        emitSegment("thinking", event.text);
         break;
       }
 

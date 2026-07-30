@@ -27,13 +27,13 @@ export interface LocalLlmRequest {
    * `extraContext` (`ConversationConfig.extraContext` + the `extraContext`
    * argument to `sendMessageAsync`, both v0.14.0).
    *
-   * Reasoning-model templates gate their thinking block on it — Qwen3's is
+   * Thinking-model templates gate their thinking block on it — Qwen3's is
    * `{%- if not enable_thinking|default(true) %}{{- '<think>\n\n</think>\n\n' }}{%- endif %}`,
    * i.e. thinking is ON unless something explicitly says otherwise. Omitting
    * this field keeps that template default; `false` pre-fills an empty
    * think block so the model answers directly.
    *
-   * Templates that don't reference the variable (non-reasoning models) ignore
+   * Templates that don't reference the variable (non-thinking models) ignore
    * it — an unused variable in a Jinja render, not an error.
    */
   enableThinking?: boolean;
@@ -51,6 +51,17 @@ export interface LocalLlmRequest {
 
 export type LlmEvent =
   | { type: "text_delta"; text: string }
+  /**
+   * A run of the model's thinking (reasoning) content, carried on LiteRT-LM's
+   * separate "thought" channel rather than inline in the answer text. Only
+   * artifacts whose embedded chat template routes reasoning into a channel
+   * (a jinja-preserving conversion — see docs/architecture/local-llm.md) emit
+   * these; artifacts that inline `<think>…</think>` as answer text do not, and
+   * `event-adapter.ts`'s scanner splits those out instead. Text is the new
+   * delta only, already classified as thinking by the host — the adapter must
+   * NOT re-scan it for `<think>` tags or stop markers.
+   */
+  | { type: "thinking_delta"; text: string }
   | { type: "tool_call"; id: string; name: string; argsJson: string }
   | { type: "usage"; promptTokens: number; completionTokens: number }
   | { type: "done" }

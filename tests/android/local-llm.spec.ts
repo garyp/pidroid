@@ -93,6 +93,7 @@ import {
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 import { ensureLocalLlmModelCached, pushModelToDevice } from "./global-setup";
 import { LOCAL_MODEL_CATALOG } from "../../src/local-llm/catalog";
+import { STOP_MARKERS } from "../../src/agent/local-llm/response-text-scanner";
 import { selectArtifact, type DeviceSoc } from "../../src/local-llm/select-variant";
 
 const execFileAsync = promisify(execFile);
@@ -101,6 +102,18 @@ const GUEST_JS_PATH = resolve(
   process.cwd(),
   "src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts",
 );
+
+// The APP-SIDE request mapper. Bundled and injected alongside the plugin's
+// guest-js so the "real request shape" tests below can build their request the
+// way production does — `toLocalLlmRequest` is the SOLE producer of the wire
+// `LocalLlmRequest` (src/extensions-default/local-model-provider.ts calls
+// nothing else), so a field it emits that the Kotlin host silently drops is
+// invisible everywhere except here.
+const REQUEST_MAPPING_PATH = resolve(
+  process.cwd(),
+  "src/agent/local-llm/request-mapping.ts",
+);
+const REQUEST_MAPPING_GLOBAL = "window.__pidroidRequestMapping";
 
 // The guest-js module, esbuild-bundled into an injectable IIFE and evaluated
 // once in beforeAll. Page scripts reference window.__pidroidGuestModule
@@ -142,6 +155,16 @@ function assertEventShape(e: unknown): asserts e is LlmEventLike {
   expect(ev.type, `event missing "type": ${JSON.stringify(ev)}`).toBeTypeOf("string");
   switch (ev.type) {
     case "text_delta":
+      expect(Object.keys(ev).sort(), JSON.stringify(ev)).toEqual(["text", "type"]);
+      expect(ev.text).toBeTypeOf("string");
+      break;
+    case "thinking_delta":
+      // Native thought-channel thinking, only emitted by a jinja-preserving
+      // artifact (see LlmEngineHost.kt's THOUGHT_CHANNEL and
+      // docs/architecture/local-llm.md). Stripped-template artifacts (the
+      // default SmolLM/community Qwen) never produce it — this arm exists so
+      // the shape check does not throw "unknown LlmEvent type" if the suite is
+      // pointed at a jinja artifact via PIDROID_LOCAL_LLM_MODEL_REPO.
       expect(Object.keys(ev).sort(), JSON.stringify(ev)).toEqual(["text", "type"]);
       expect(ev.text).toBeTypeOf("string");
       break;
@@ -623,6 +646,86 @@ function makeCancelPhase2Script(opts: {
 /** A quick, isolated status() probe used to check it stays responsive and
  * lock-free even while a generation is in flight (task-4 report: "worth
  * asserting that status() stays responsive during a generation"). */
+// ---------------------------------------------------------------------------
+// Script builders for the enable_thinking / constrained-decoding coverage.
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the request through the APP'S OWN mapper, then generates with it.
+ *
+ * The point is the mapper, not the prompt: `toLocalLlmRequest` is production's
+ * only producer of a `LocalLlmRequest`, so this is the only place a field it
+ * emits can be checked against what the native host actually accepts. The
+ * request is returned alongside the events so the caller can assert the fields
+ * were present on the way OUT as well as tolerated on the way in — a mapper
+ * that silently stopped emitting them would otherwise make this test pass for
+ * the wrong reason.
+ */
+function makeMappedRequestScript(opts: {
+  requestId: string;
+  prompt: string;
+  enableThinking: boolean;
+  constrainedDecoding: "auto" | "on" | "off";
+  deadlineMs: number;
+}): string {
+  return `
+(async () => {
+  ${importAndCollect()}
+  const mapper = ${REQUEST_MAPPING_GLOBAL};
+  const request = mapper.toLocalLlmRequest(
+    { messages: [{ role: "user", content: ${JSON.stringify(opts.prompt)} }] },
+    {
+      requestId: ${JSON.stringify(opts.requestId)},
+      enableThinking: ${opts.enableThinking},
+      constrainedDecoding: ${JSON.stringify(opts.constrainedDecoding)},
+    },
+  );
+  const events = [];
+  await mod.generate(request, (e) => events.push(e));
+  const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
+  const deadline = Date.now() + ${opts.deadlineMs};
+  while (!events.some(isTerminal) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const text = events.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+  return JSON.stringify({ request, events, text, timedOut: !events.some(isTerminal) });
+})()
+`.trim();
+}
+
+/** Raw generate with an explicit constrainedDecoding mode; PLUMBING only. */
+function makeConstrainedDecodingScript(opts: {
+  requestId: string;
+  mode: "auto" | "on" | "off";
+  deadlineMs: number;
+}): string {
+  const request = {
+    requestId: opts.requestId,
+    messages: [{ role: "user", text: "Say hello." }],
+    tools: [
+      {
+        name: "get_time",
+        description: "Get current time",
+        parametersJsonSchema: '{"type":"object","properties":{}}',
+      },
+    ],
+    constrainedDecoding: opts.mode,
+  };
+  return `
+(async () => {
+  ${importAndCollect()}
+  const events = [];
+  await mod.generate(${JSON.stringify(request)}, (e) => events.push(e));
+  const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
+  const deadline = Date.now() + ${opts.deadlineMs};
+  while (!events.some(isTerminal) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return JSON.stringify({ events, timedOut: !events.some(isTerminal) });
+})()
+`.trim();
+}
+
 function makeStatusProbeScript(): string {
   return `
 (async () => {
@@ -679,6 +782,13 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
     // window.__pidroidGuestModule (see helpers/guest-module.ts).
     guestBundle = await bundleGuestModule(GUEST_JS_PATH);
     await evaluateInTarget(cdpPort, "page", guestBundle);
+
+    // Second module, distinct global (see REQUEST_MAPPING_PATH above).
+    const requestMappingBundle = await bundleGuestModule(
+      REQUEST_MAPPING_PATH,
+      REQUEST_MAPPING_GLOBAL,
+    );
+    await evaluateInTarget(cdpPort, "page", requestMappingBundle);
   }, 600_000); // generous: first-ever run may still be downloading/pushing the model file (reduced
   // from an earlier 900_000 now that the default model is the much smaller SmolLM-135M-Instruct
   // rather than Qwen3-0.6B — raise this back if you escalate via PIDROID_LOCAL_LLM_MODEL_REPO)
@@ -1441,4 +1551,202 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
     },
     60_000,
   );
+
+  // -------------------------------------------------------------------------
+  // enable_thinking / constrainedDecoding — the fields the app adds on top of
+  // the plugin's original wire shape.
+  //
+  // These exist because compilation cannot prove any of it. The Kotlin side
+  // deserializes with Jackson configured to IGNORE unknown properties, so a
+  // name that fails to bind is dropped in silence: generation still succeeds,
+  // the setting simply does nothing. There is no readback API to assert
+  // against either, so each test below pins the strongest OBSERVABLE
+  // consequence it can rather than inspecting host state.
+  // -------------------------------------------------------------------------
+
+  it(
+    "PLUMBING: a request built by the app's own mapper — enableThinking + constrainedDecoding included — is accepted by the native host",
+    async () => {
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeMappedRequestScript({
+          requestId: "mapped-request-1",
+          prompt: "Say hello in one short sentence.",
+          enableThinking: false,
+          constrainedDecoding: "off",
+          deadlineMs: 120_000,
+        }),
+      )) as string;
+      const out = JSON.parse(raw) as {
+        request: Record<string, unknown>;
+        events: LlmEventLike[];
+        timedOut: boolean;
+      };
+
+      // Guard against passing for the wrong reason: if the mapper ever stops
+      // emitting these, the host would accept the request trivially.
+      expect(
+        out.request["enableThinking"],
+        `toLocalLlmRequest dropped enableThinking; request=${JSON.stringify(out.request)}`,
+      ).toBe(false);
+      expect(
+        out.request["constrainedDecoding"],
+        `toLocalLlmRequest dropped constrainedDecoding; request=${JSON.stringify(out.request)}`,
+      ).toBe("off");
+
+      expect(
+        out.timedOut,
+        `mapper-built generate never reached a terminal event; events=${JSON.stringify(out.events)}`,
+      ).toBe(false);
+      for (const e of out.events) assertEventShape(e);
+      expect(
+        terminalEvent(out.events)?.type,
+        `the app's real request shape must not fail generation — a rejection here is a wire-shape ` +
+          `mismatch between request-mapping.ts, models.rs and LocalLlmPlugin.kt's @InvokeArg ` +
+          `fields; got ${JSON.stringify(terminalEvent(out.events))}`,
+      ).toBe("done");
+    },
+    180_000,
+  );
+
+  it(
+    "PLUMBING: every constrainedDecoding mode (auto|on|off) completes a generation",
+    async () => {
+      // Tools are declared in all three, so "auto" resolves to ON via the
+      // host's tools-present heuristic and the modes genuinely differ.
+      for (const mode of ["auto", "on", "off"] as const) {
+        const raw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeConstrainedDecodingScript({
+            requestId: `constrained-${mode}`,
+            mode,
+            deadlineMs: 120_000,
+          }),
+        )) as string;
+        const out = JSON.parse(raw) as { events: LlmEventLike[]; timedOut: boolean };
+
+        expect(
+          out.timedOut,
+          `constrainedDecoding="${mode}" never reached a terminal event; ` +
+            `events=${JSON.stringify(out.events)}`,
+        ).toBe(false);
+        for (const e of out.events) assertEventShape(e);
+        expect(
+          terminalEvent(out.events)?.type,
+          `constrainedDecoding="${mode}" must not fail generation. "on" forcing an unsupported ` +
+            `grammar would surface here as an error event; got ` +
+            `${JSON.stringify(terminalEvent(out.events))}`,
+        ).toBe("done");
+      }
+    },
+    360_000,
+  );
+
+  it(
+    "CAPABILITY-DEPENDENT: enableThinking=false suppresses the reasoning block that enableThinking=true produces",
+    async () => {
+      const runOne = async (enableThinking: boolean) => {
+        const raw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeMappedRequestScript({
+            requestId: `thinking-${enableThinking}`,
+            prompt: "What is 2 + 2? Answer with just the number.",
+            enableThinking,
+            constrainedDecoding: "auto",
+            deadlineMs: 120_000,
+          }),
+        )) as string;
+        return JSON.parse(raw) as { events: LlmEventLike[]; text: string; timedOut: boolean };
+      };
+
+      // PLUMBING half: both values must complete regardless of model.
+      const withThinking = await runOne(true);
+      const withoutThinking = await runOne(false);
+      expect(withThinking.timedOut, "enableThinking=true never terminated").toBe(false);
+      expect(withoutThinking.timedOut, "enableThinking=false never terminated").toBe(false);
+
+      // CAPABILITY half: only a model whose template reads `enable_thinking`
+      // can show a difference. On the default SmolLM (not a thinking model)
+      // neither run has a <think> block and this proves nothing — which is
+      // exactly why it is logged rather than asserted.
+      const opensThinking = (t: string) => /<think>|<thinking>/.test(t);
+      if (!opensThinking(withThinking.text)) {
+        console.warn(
+          "[capability] enableThinking=true produced no <think> block — the configured model is " +
+            "probably not a reasoning model, so this test proved nothing about extraContext " +
+            "reaching the prompt template. Re-run with " +
+            "PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B to make it meaningful. " +
+            `text=${JSON.stringify(withThinking.text.slice(0, 400))}`,
+        );
+        return;
+      }
+
+      // The model DOES reason, so `false` failing to suppress it is real
+      // evidence that extraContext never reached the template — i.e. the
+      // enableThinking wire field is being dropped somewhere between
+      // request-mapping.ts and ConversationConfig/sendMessageAsync.
+      expect(
+        opensThinking(withoutThinking.text),
+        "enableThinking=false did not suppress the reasoning block on a model that emits one. " +
+          "That means the `enable_thinking` extraContext variable is not reaching the prompt " +
+          "template — check LlmEngineHost.extraContext() and that LocalLlmPlugin's " +
+          "@InvokeArg `enableThinking` actually binds. " +
+          `text=${JSON.stringify(withoutThinking.text.slice(0, 400))}`,
+      ).toBe(false);
+    },
+    420_000,
+  );
+
+  it(
+    "PLUMBING: any chat-template token the model leaks as text is one response-text-scanner.ts knows",
+    async () => {
+      // The premise of the app-side stop-marker table: some .litertlm
+      // artifacts mis-declare their stop tokens, so the token reaches us as
+      // literal text and decoding runs past the end of the turn. This test
+      // does not assert that happens — it asserts that IF it happens, the
+      // token is one STOP_MARKERS would have caught. An unknown token here is
+      // the failure mode that put a stray "<|endoftext|>" in front of a user.
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeMappedRequestScript({
+          requestId: "special-token-scan",
+          prompt: "Write one short sentence about the sea.",
+          enableThinking: false,
+          constrainedDecoding: "auto",
+          deadlineMs: 120_000,
+        }),
+      )) as string;
+      const out = JSON.parse(raw) as { text: string; events: LlmEventLike[]; timedOut: boolean };
+      expect(out.timedOut, "special-token scan generation never terminated").toBe(false);
+
+      // Two families: ChatML/Llama-style <|...|> and Gemma-style <..._of_turn>.
+      const found = [
+        ...(out.text.match(/<\|[^|>\s]{1,40}\|>/g) ?? []),
+        ...(out.text.match(/<\/?[a-z_]{1,32}_of_turn>/g) ?? []),
+      ];
+      const unknown = found.filter((token) => !STOP_MARKERS.includes(token));
+
+      expect(
+        unknown,
+        `the model emitted chat-template token(s) response-text-scanner.ts does not know: ` +
+          `${JSON.stringify(unknown)}. Add them to STOP_MARKERS — until then they render as ` +
+          `literal text in the assistant's reply and decoding continues past the turn boundary. ` +
+          `Full text=${JSON.stringify(out.text.slice(0, 600))}`,
+      ).toEqual([]);
+
+      if (found.length > 0) {
+        console.warn(
+          `[observation] this model leaks chat-template tokens as text (${JSON.stringify(found)}) ` +
+            "— the artifact's own stop-token set is incomplete, which is exactly what the " +
+            "app-side STOP_MARKERS enforcement exists to absorb.",
+        );
+      }
+    },
+    180_000,
+  );
+
 });

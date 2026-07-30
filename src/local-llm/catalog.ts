@@ -85,7 +85,7 @@ export interface LocalModelEntry {
   /** Whether this model/conversion supports pi-ai-shaped tool calling. */
   toolCalling: boolean;
   /**
-   * Whether this model produces a reasoning block whose presence is gated by
+   * Whether this model produces a thinking block whose presence is gated by
    * the `enable_thinking` prompt-template variable (LiteRT-LM `extraContext`).
    *
    * Drives two things: the registered model's pi-ai `reasoning` flag — which
@@ -97,7 +97,7 @@ export interface LocalModelEntry {
    * `true` there would advertise a control that silently does nothing.
    *
    * Note this says nothing about which DELIMITERS the model wraps its
-   * reasoning in; that is `response-text-scanner.ts`'s concern, and the two
+   * thinking in; that is `response-text-scanner.ts`'s concern, and the two
    * can disagree (see the Gemma entry below).
    */
   thinking: boolean;
@@ -163,12 +163,27 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3-0.6b",
     name: "Qwen3 0.6B",
-    hfRepo: "litert-community/Qwen3-0.6B",
+    // Our own jinja-preserving conversion (use_jinja_template=True), not the
+    // stock litert-community/Qwen3-0.6B: that upstream artifact ships a
+    // stripped chat template, so enable_thinking and structured tool-calling
+    // are silently inert (see docs/architecture/local-llm.md and
+    // scripts/model-conversion/). Regenerate with
+    // scripts/model-conversion/regenerate-model.sh.
+    hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja",
     requiresHfToken: false,
     toolCalling: true,
     thinking: true,
     backends: ["gpu", "cpu"],
-    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
+    // The artifact is built with cache_length=2048, so the on-device KV cache
+    // holds at most 2048 tokens (prompt + output) regardless of Qwen3's 40k
+    // native window — this must match, or the app over-promises context the
+    // engine can't hold. 2048 also matches Google's own mobile operating point
+    // for Gemma-4 (benchmarked at 1024 prefill / 256 decode / 2048 context).
+    // The KV cache is fp32 (~224 KiB/token → ~448 MiB at 2048); LiteRT-LM has
+    // no int8 cache and no runtime dtype knob, and export_hf's fp16 path fails
+    // to convert Qwen3, so cache_length is the only lever. See
+    // scripts/model-conversion/ and docs/architecture/local-llm.md.
+    contextWindow: 2048,
   },
   {
     id: "qwen3-8b",
@@ -191,10 +206,10 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // passed as a chat-template kwarg the same way Qwen3's is).
     //
     // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
-    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // thinking with `<|channel>thought . <channel|>` rather than `<think>`.
     // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
     // families, so if this conversion's template emits the channel form the
-    // reasoning will render as ordinary answer text - the exact bug the
+    // thinking will render as ordinary answer text - the exact bug the
     // scanner fixes for Qwen3. Confirm the delimiters against a real
     // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
     // differ.
@@ -287,10 +302,10 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // passed as a chat-template kwarg the same way Qwen3's is).
     //
     // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
-    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // thinking with `<|channel>thought . <channel|>` rather than `<think>`.
     // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
     // families, so if this conversion's template emits the channel form the
-    // reasoning will render as ordinary answer text - the exact bug the
+    // thinking will render as ordinary answer text - the exact bug the
     // scanner fixes for Qwen3. Confirm the delimiters against a real
     // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
     // differ.

@@ -95,7 +95,7 @@ data class HostRequest(
      * Null means "say nothing", which leaves whatever default the model's own
      * template declares. That default is not "off": Qwen3's template reads
      * `{%- if not enable_thinking|default(true) %}`, so a model whose template
-     * gates a reasoning block on this variable **thinks by default** and only
+     * gates a thinking block on this variable **thinks by default** and only
      * stops when something explicitly passes `false`.
      */
     val enableThinking: Boolean? = null,
@@ -112,9 +112,19 @@ data class HostRequest(
     val constrainedDecoding: String? = null,
 )
 
-/** The five streamed wire events, pre-serialization. */
+/** The streamed wire events, pre-serialization. */
 sealed class HostEvent {
     data class TextDelta(val text: String) : HostEvent()
+
+    /**
+     * A delta of the model's thinking (reasoning) content, read from
+     * LiteRT-LM's separate "thought" [Message.channels] entry rather than the
+     * answer [Content.Text]. Only artifacts whose embedded chat template routes
+     * reasoning into a channel (a jinja-preserving conversion) populate that
+     * channel; artifacts that inline `<think>…</think>` as answer text surface
+     * it as [TextDelta] and the JS-side scanner splits it out instead.
+     */
+    data class ThinkingDelta(val text: String) : HostEvent()
 
     /** Named ...Event to avoid colliding with LiteRT-LM's own `ToolCall`. */
     data class ToolCallEvent(val id: String, val name: String, val argsJson: String) : HostEvent()
@@ -650,6 +660,18 @@ class LlmEngineHost(private val appContext: Context) {
         //     the default 64. A decode that outruns this collector therefore drops
         //     deltas *silently* — no exception, just missing text.
         active.sendMessageAsync(plan.outgoing, extraContext(request)).collect { chunk ->
+            // Thinking (jinja-preserving artifacts) rides on the "thought"
+            // channel, NOT in contents — forward its delta first so it precedes
+            // this chunk's answer text, matching the order the model produced
+            // them (thinking, then answer). Each chunk's channel value is the
+            // NEW fragment, not the whole thought so far — the same incremental
+            // streaming as `contents` text below (confirmed against a real
+            // LiteRT-LM stream), so it is forwarded as-is with no accumulation.
+            // Stripped-template artifacts leave this null and inline `<think>`
+            // in the text instead.
+            chunk.channels[THOUGHT_CHANNEL]?.takeIf { it.isNotEmpty() }?.let {
+                emit(HostEvent.ThinkingDelta(it))
+            }
             // Upstream's jsonToMessage keeps only Content.Text entries, so this
             // filter is exhaustive in practice; written defensively anyway
             // because Content is a sealed hierarchy that may grow.
@@ -1163,6 +1185,16 @@ class LlmEngineHost(private val appContext: Context) {
 
         /** Prompt-template variable name; see [LlmEngineHost.extraContext]. */
         private const val EXTRA_CONTEXT_ENABLE_THINKING = "enable_thinking"
+
+        /**
+         * [Message.channels] key that a jinja-preserving `.litertlm` conversion
+         * assigns to the thinking block. The conversion's packaging step names
+         * it "thought" (litert_torch's `channel.channel_name = 'thought'` when
+         * the template contains `<think>`); we forward its content as
+         * [HostEvent.ThinkingDelta]. Absent on stripped-template artifacts,
+         * which inline `<think>…</think>` as answer text instead.
+         */
+        private const val THOUGHT_CHANNEL = "thought"
 
         private const val BACKEND_NPU = "npu"
         private const val BACKEND_GPU = "gpu"

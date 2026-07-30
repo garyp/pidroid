@@ -39,8 +39,17 @@ const NS = "__pidroidGuestModuleNS";
  * Running the returned string in the page assigns the module's exports to
  * `window.__pidroidGuestModule`. Bundle once (it does real filesystem/module
  * resolution) and reuse the string across evaluate calls.
+ *
+ * @param globalName where to hang the exports, for callers that need a SECOND
+ *   module in the same page without clobbering the first (see
+ *   local-llm.spec.ts, which injects the app-side request mapper alongside the
+ *   plugin's guest-js). Defaults to [GUEST_MODULE_GLOBAL] so existing callers
+ *   are unaffected. Must be an assignable expression in page scope.
  */
-export async function bundleGuestModule(guestJsPath: string): Promise<string> {
+export async function bundleGuestModule(
+  guestJsPath: string,
+  globalName: string = GUEST_MODULE_GLOBAL,
+): Promise<string> {
   const result = await build({
     entryPoints: [guestJsPath],
     bundle: true,
@@ -55,5 +64,5 @@ export async function bundleGuestModule(guestJsPath: string): Promise<string> {
   if (!out) {
     throw new Error(`bundleGuestModule: esbuild produced no output for ${guestJsPath}`);
   }
-  return `${out}\n${GUEST_MODULE_GLOBAL} = ${NS};\n`;
+  return `${out}\n${globalName} = ${NS};\n`;
 }

@@ -53,7 +53,7 @@ const CATALOG_DATA_PATH = path.join(__dirname, "..", "src", "local-llm", "catalo
 // matter here). tests/local-llm-catalog.test.ts cross-checks these two
 // lists stay in sync so this can't silently drift from the real catalog.
 export const CATALOG_REPOS = [
-  { id: "qwen3-0.6b", hfRepo: "litert-community/Qwen3-0.6B", requiresHfToken: false },
+  { id: "qwen3-0.6b", hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja", requiresHfToken: false },
   { id: "qwen3-8b", hfRepo: "litert-community/Qwen3-8B", requiresHfToken: false },
   { id: "gemma-4-e2b-it", hfRepo: "litert-community/gemma-4-E2B-it-litert-lm", requiresHfToken: false },
   { id: "gemma-4-e4b-it", hfRepo: "litert-community/gemma-4-E4B-it-litert-lm", requiresHfToken: false },
