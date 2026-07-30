@@ -5,10 +5,13 @@
  * pi-ai event emission, and does two things a hosted provider's HTTP API would
  * have done for us server-side:
  *
- *  1. **Segments inline reasoning.** Reasoning models in the catalog (Qwen3)
+ *  1. **Segments inline thinking.** Thinking models in the catalog (Qwen3)
  *     express thinking as literal `<think>…</think>` text on the SAME channel
- *     as the answer — LiteRT-LM has no separate reasoning stream. Without this
- *     split, the chain-of-thought renders as the assistant's final answer.
+ *     as the answer when the `.litertlm` artifact's template is stripped — it
+ *     then routes no separate thought channel. Without this split, the
+ *     chain-of-thought renders as the assistant's final answer. (A
+ *     jinja-preserving artifact instead surfaces a native `thinking_delta`
+ *     event, handled in `event-adapter.ts` without this scanner.)
  *  2. **Enforces stop markers.** LiteRT-LM's decode terminates on the stop-token
  *     set baked into the `.litertlm` artifact. When that set doesn't match the
  *     tokens the model actually emits, the token is detokenized into the text
@@ -71,10 +74,10 @@ export const STOP_MARKERS: readonly string[] = [
   "<|end_of_text|>",
 ];
 
-/** Opening delimiters for inline reasoning. Index-paired with [THINKING_CLOSE_MARKERS]. */
+/** Opening delimiters for inline thinking. Index-paired with [THINKING_CLOSE_MARKERS]. */
 export const THINKING_OPEN_MARKERS: readonly string[] = ["<think>", "<thinking>"];
 
-/** Closing delimiters for inline reasoning. Index-paired with [THINKING_OPEN_MARKERS]. */
+/** Closing delimiters for inline thinking. Index-paired with [THINKING_OPEN_MARKERS]. */
 export const THINKING_CLOSE_MARKERS: readonly string[] = ["</think>", "</thinking>"];
 
 /** Which pi-ai content channel a run of scanned text belongs on. */

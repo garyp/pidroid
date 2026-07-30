@@ -85,7 +85,7 @@ export interface LocalModelEntry {
   /** Whether this model/conversion supports pi-ai-shaped tool calling. */
   toolCalling: boolean;
   /**
-   * Whether this model produces a reasoning block whose presence is gated by
+   * Whether this model produces a thinking block whose presence is gated by
    * the `enable_thinking` prompt-template variable (LiteRT-LM `extraContext`).
    *
    * Drives two things: the registered model's pi-ai `reasoning` flag — which
@@ -97,7 +97,7 @@ export interface LocalModelEntry {
    * `true` there would advertise a control that silently does nothing.
    *
    * Note this says nothing about which DELIMITERS the model wraps its
-   * reasoning in; that is `response-text-scanner.ts`'s concern, and the two
+   * thinking in; that is `response-text-scanner.ts`'s concern, and the two
    * can disagree (see the Gemma entry below).
    */
   thinking: boolean;
@@ -191,10 +191,10 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // passed as a chat-template kwarg the same way Qwen3's is).
     //
     // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
-    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // thinking with `<|channel>thought . <channel|>` rather than `<think>`.
     // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
     // families, so if this conversion's template emits the channel form the
-    // reasoning will render as ordinary answer text - the exact bug the
+    // thinking will render as ordinary answer text - the exact bug the
     // scanner fixes for Qwen3. Confirm the delimiters against a real
     // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
     // differ.
@@ -287,10 +287,10 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // passed as a chat-template kwarg the same way Qwen3's is).
     //
     // CAVEAT, unverified on device: Gemma 4 is documented as delimiting its
-    // reasoning with `<|channel>thought . <channel|>` rather than `<think>`.
+    // thinking with `<|channel>thought . <channel|>` rather than `<think>`.
     // `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
     // families, so if this conversion's template emits the channel form the
-    // reasoning will render as ordinary answer text - the exact bug the
+    // thinking will render as ordinary answer text - the exact bug the
     // scanner fixes for Qwen3. Confirm the delimiters against a real
     // generation and add the pair to THINKING_OPEN/CLOSE_MARKERS if they
     // differ.

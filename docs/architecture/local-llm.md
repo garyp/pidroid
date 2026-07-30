@@ -221,12 +221,50 @@ that list — so a blanket `false` pins every local session to "off" *and* makes
 control inert. Entries whose template does not read `enable_thinking` keep `thinking: false`,
 so we never advertise a control that silently does nothing.
 
-`thinking` says nothing about which **delimiters** a model wraps its reasoning in, and the two
-can disagree. Gemma 4 is a thinking model that reasons by default, but is documented as using
+`thinking` says nothing about which **delimiters** a model wraps its thinking in, and the two
+can disagree. Gemma 4 is a thinking model that thinks by default, but is documented as using
 `<|channel>thought … <channel|>` rather than `<think>` — a pair the scanner does not know. If
-that holds for the LiteRT-LM conversion, its reasoning renders as answer text even though the
+that holds for the LiteRT-LM conversion, its thinking renders as answer text even though the
 on/off control works. Confirm against a real generation and extend
 `THINKING_OPEN_MARKERS`/`THINKING_CLOSE_MARKERS` if so.
+
+### The `enable_thinking` control only binds when the artifact preserves the Jinja template
+
+Whether `enable_thinking` does anything depends on how the `.litertlm` artifact was **converted**,
+not on any app-side code. `litert-torch`'s `export_hf` has a `use_jinja_template` flag:
+
+- **`use_jinja_template=False`** (the default community recipe, e.g. `litert-community/Qwen3-0.6B`)
+  stores only a stripped prefix/suffix template. It contains **no** `enable_thinking` conditional
+  and **no** tool-rendering block, so `extraContext`'s `enable_thinking` binds to nothing (it is
+  silently inert — an unused Jinja variable) and the model never learns the `<tool_call>` output
+  convention. On-device verification (Qwen3-0.6B) confirmed both symptoms: `enableThinking=false`
+  did **not** suppress the `<think>` block, and tool calls came back as plain text.
+- **`use_jinja_template=True`** stores the model's full Jinja `chat_template` into
+  `llm_metadata.jinja_prompt_template`. Then `enableThinking=false` genuinely suppresses thinking
+  (verified: ~10× fewer completion tokens vs. `true`), and tool calls surface as structured
+  `tool_call` events. Self-converting Qwen3-0.6B this way is CPU-only, no GPU, ~3.5 min.
+
+So a catalog entry's `thinking: true` is only truthful for a jinja-preserving artifact. If we ship
+a stripped-template artifact, its thinking control is inert (see the "never advertise a control
+that silently does nothing" rule above).
+
+### Thinking surfaces two ways: inline `<think>` text, or the host "thought" channel
+
+How the model's thinking reaches the UI also depends on the artifact:
+
+- **Stripped-template artifact** — thinking comes inline as literal `<think>…</think>` text in the
+  answer stream. `response-text-scanner.ts` splits those runs out into `thinking_*` events.
+- **Jinja-preserving artifact** — LiteRT-LM routes thinking onto a separate **"thought" channel**
+  (`Message.channels["thought"]`), *not* into the answer text. The plugin host (`LlmEngineHost.kt`)
+  reads that channel and forwards each incremental fragment as a distinct **`thinking_delta`**
+  wire event; `event-adapter.ts` maps it to the same `thinking_start`/`_delta`/`_end` +
+  `ThinkingContent` pipeline the scanner uses, so both artifact kinds render identically in the
+  collapsible thinking block. Without this the channel content would be dropped (the host only
+  forwards `Content.Text`), and the reasoning would vanish even though the model produced it.
+
+Both `thinking_delta` (channel) and inline `<think>` text (scanner) feed the **same** provider-neutral
+pi-ai `ThinkingContent` path — the one Anthropic and other remote providers already use. A given
+artifact only produces one of the two, so there is no double-rendering.
 
 ### The Settings thinking-level control is model-driven
 

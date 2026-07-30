@@ -158,6 +158,16 @@ function assertEventShape(e: unknown): asserts e is LlmEventLike {
       expect(Object.keys(ev).sort(), JSON.stringify(ev)).toEqual(["text", "type"]);
       expect(ev.text).toBeTypeOf("string");
       break;
+    case "thinking_delta":
+      // Native thought-channel thinking, only emitted by a jinja-preserving
+      // artifact (see LlmEngineHost.kt's THOUGHT_CHANNEL and
+      // docs/architecture/local-llm.md). Stripped-template artifacts (the
+      // default SmolLM/community Qwen) never produce it — this arm exists so
+      // the shape check does not throw "unknown LlmEvent type" if the suite is
+      // pointed at a jinja artifact via PIDROID_LOCAL_LLM_MODEL_REPO.
+      expect(Object.keys(ev).sort(), JSON.stringify(ev)).toEqual(["text", "type"]);
+      expect(ev.text).toBeTypeOf("string");
+      break;
     case "tool_call":
       expect(Object.keys(ev).sort(), JSON.stringify(ev)).toEqual(["argsJson", "id", "name", "type"]);
       expect(ev.id).toBeTypeOf("string");
