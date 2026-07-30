@@ -6,47 +6,42 @@ set -euo pipefail
 MODEL="${MODEL:-Qwen/Qwen3-0.6B}"
 OUTDIR="${OUTDIR:-/out}"
 CACHE_LENGTH="${CACHE_LENGTH:-2048}"
-# USE_FP16=True would make the KV cache fp16 instead of fp32 (halving cache
-# memory) via export_hf's undocumented experimental_use_fp16 kwarg. It is OFF by
-# default because it currently FAILS to convert Qwen3-0.6B with this toolchain
-# (litert-torch 0.9.2): the mixed-precision export raises
-# `RuntimeError: expected scalar type torch.float32 but found torch.float16`
-# (the #984-class experimental-fp16 breakage). LiteRT-LM offers no int8 KV cache
-# and no runtime cache-dtype knob, so on a dense-attention model like Qwen3 the
-# only working lever for cache memory is CACHE_LENGTH. Leave this False unless a
-# newer toolchain fixes the fp16 path (and never combine it with split-cache,
-# which hardcodes fp32 anyway).
-USE_FP16="${USE_FP16:-False}"
-# EXTERNALIZE_EMBEDDER=True exports the token embedding table as its own tflite
-# section inside the SAME .litertlm bundle (still one file) so LiteRT-LM can
-# memory-map it. OFF by default: measured on Qwen3-0.6B (emulator), it gave NO
-# resident-RAM reduction (~980 MB after load either way) while GROWING the file
-# ~158 MB (585→735 MB) because the separated embedder is stored less
-# compressed. The theoretical win — those pages becoming file-backed/reclaimable
-# under memory pressure — is real but unobservable with slack RAM and is offset
-# by the bigger download; not worth it for this model. Google leans on it for
-# Gemma's much larger (~1.1 GB) embedding, a different regime. Left available
-# for models where the embedding dominates the footprint.
-EXTERNALIZE_EMBEDDER="${EXTERNALIZE_EMBEDDER:-False}"
 slug="$(basename "$MODEL")"
 work="$(mktemp -d)"
 
-echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH}, fp16_cache=${USE_FP16}, externalize_embedder=${EXTERNALIZE_EMBEDDER})"
+# Optional export_hf knobs. LEFT UNSET by default: when the env var is not set we
+# do NOT pass the flag at all, so export_hf's own default applies. Set the env
+# var only to deviate from that default.
+#
+#   USE_FP16=True             fp16 KV cache (would halve cache memory). BROKEN
+#     for Qwen3-0.6B on litert-torch 0.9.2 — the mixed-precision export raises
+#     "expected scalar type torch.float32 but found torch.float16" (#984-class).
+#     LiteRT-LM has no int8 KV cache and no runtime cache-dtype knob, so on a
+#     dense model CACHE_LENGTH is the only working cache-memory lever. Don't
+#     combine with split-cache (hardcodes fp32).
+#   EXTERNALIZE_EMBEDDER=True mmap the embedding table as its own bundle section.
+#     Measured on Qwen3-0.6B (emulator): NO resident-RAM win (~980 MB either way)
+#     and GROWS the file ~158 MB (585→735 MB, embedder stored less compressed).
+#     Only helps under memory pressure / for embedding-dominated models (Gemma).
+extra_args=()
+[ -n "${USE_FP16:-}" ] && extra_args+=(--experimental_use_fp16="$USE_FP16")
+[ -n "${EXTERNALIZE_EMBEDDER:-}" ] && extra_args+=(--externalize_embedder="$EXTERNALIZE_EMBEDDER")
+
+echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH}) ${extra_args[*]:-}"
 echo ">> This downloads the base model (~1.5 GB) and runs a CPU-only conversion (~a few minutes)."
 
 # export_hf: download → re-author → quantize (default dynamic INT8) → package.
 # --use_jinja_template=True embeds the model's real chat template into
-# llm_metadata.jinja_prompt_template, which is what makes enable_thinking bind
-# and tool-call rendering work. --externalize_embedder is the documented
-# workaround if a plain run ever errors on Qwen3's GATHER/FLOOR_DIV lowering;
-# not needed for Qwen3-0.6B as of the pinned toolchain.
+# llm_metadata.jinja_prompt_template — the thing that makes enable_thinking bind
+# and tool-call rendering work. cache_length sets the KV-cache size (2048 tokens
+# ≈ 448 MiB fp32 for Qwen3-0.6B; kept in sync with the catalog's contextWindow).
+# Everything else is left at export_hf's defaults unless a knob above is set.
 python -m litert_torch.generative.export_hf \
   --model="$MODEL" \
   --output_dir="$work" \
   --use_jinja_template=True \
   --cache_length="$CACHE_LENGTH" \
-  --experimental_use_fp16="$USE_FP16" \
-  --externalize_embedder="$EXTERNALIZE_EMBEDDER"
+  "${extra_args[@]}"
 
 out="${OUTDIR}/${slug}-jinja.litertlm"
 mkdir -p "$OUTDIR"
