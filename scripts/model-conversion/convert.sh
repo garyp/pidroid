@@ -5,11 +5,22 @@ set -euo pipefail
 
 MODEL="${MODEL:-Qwen/Qwen3-0.6B}"
 OUTDIR="${OUTDIR:-/out}"
-CACHE_LENGTH="${CACHE_LENGTH:-1024}"
+CACHE_LENGTH="${CACHE_LENGTH:-2048}"
+# USE_FP16=True would make the KV cache fp16 instead of fp32 (halving cache
+# memory) via export_hf's undocumented experimental_use_fp16 kwarg. It is OFF by
+# default because it currently FAILS to convert Qwen3-0.6B with this toolchain
+# (litert-torch 0.9.2): the mixed-precision export raises
+# `RuntimeError: expected scalar type torch.float32 but found torch.float16`
+# (the #984-class experimental-fp16 breakage). LiteRT-LM offers no int8 KV cache
+# and no runtime cache-dtype knob, so on a dense-attention model like Qwen3 the
+# only working lever for cache memory is CACHE_LENGTH. Leave this False unless a
+# newer toolchain fixes the fp16 path (and never combine it with split-cache,
+# which hardcodes fp32 anyway).
+USE_FP16="${USE_FP16:-False}"
 slug="$(basename "$MODEL")"
 work="$(mktemp -d)"
 
-echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH})"
+echo ">> Converting ${MODEL} (use_jinja_template=True, cache_length=${CACHE_LENGTH}, fp16_cache=${USE_FP16})"
 echo ">> This downloads the base model (~1.5 GB) and runs a CPU-only conversion (~a few minutes)."
 
 # export_hf: download → re-author → quantize (default dynamic INT8) → package.
@@ -22,7 +33,8 @@ python -m litert_torch.generative.export_hf \
   --model="$MODEL" \
   --output_dir="$work" \
   --use_jinja_template=True \
-  --cache_length="$CACHE_LENGTH"
+  --cache_length="$CACHE_LENGTH" \
+  --experimental_use_fp16="$USE_FP16"
 
 out="${OUTDIR}/${slug}-jinja.litertlm"
 mkdir -p "$OUTDIR"

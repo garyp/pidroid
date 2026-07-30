@@ -174,7 +174,16 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     toolCalling: true,
     thinking: true,
     backends: ["gpu", "cpu"],
-    contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
+    // The artifact is built with cache_length=2048, so the on-device KV cache
+    // holds at most 2048 tokens (prompt + output) regardless of Qwen3's 40k
+    // native window — this must match, or the app over-promises context the
+    // engine can't hold. 2048 also matches Google's own mobile operating point
+    // for Gemma-4 (benchmarked at 1024 prefill / 256 decode / 2048 context).
+    // The KV cache is fp32 (~224 KiB/token → ~448 MiB at 2048); LiteRT-LM has
+    // no int8 cache and no runtime dtype knob, and export_hf's fp16 path fails
+    // to convert Qwen3, so cache_length is the only lever. See
+    // scripts/model-conversion/ and docs/architecture/local-llm.md.
+    contextWindow: 2048,
   },
   {
     id: "qwen3-8b",

@@ -28,11 +28,16 @@ echo ">> [1/2] Building conversion image with ${engine} (one-time; installs the 
 
 mkdir -p output
 echo ">> [2/2] Running conversion (downloads the base model + converts, CPU-only)…"
-# :Z relabels the bind mount for SELinux hosts (no-op elsewhere). Pass through
-# MODEL / CACHE_LENGTH if the caller set them.
+# Pass MODEL / CACHE_LENGTH / USE_FP16 through ONLY when the caller set them, so
+# convert.sh stays the single source of the defaults (a hardcoded default here
+# would silently override it — that bug shipped a cache_length=1024 build once).
+# :Z relabels the bind mount for SELinux hosts (no-op elsewhere).
+env_args=()
+[ -n "${MODEL:-}" ] && env_args+=(-e "MODEL=$MODEL")
+[ -n "${CACHE_LENGTH:-}" ] && env_args+=(-e "CACHE_LENGTH=$CACHE_LENGTH")
+[ -n "${USE_FP16:-}" ] && env_args+=(-e "USE_FP16=$USE_FP16")
 "$engine" run --rm \
-  -e "MODEL=${MODEL:-Qwen/Qwen3-0.6B}" \
-  -e "CACHE_LENGTH=${CACHE_LENGTH:-1024}" \
+  "${env_args[@]}" \
   -v "$PWD/output:/out:Z" \
   "$img"
 
