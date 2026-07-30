@@ -163,7 +163,13 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3-0.6b",
     name: "Qwen3 0.6B",
-    hfRepo: "litert-community/Qwen3-0.6B",
+    // Our own jinja-preserving conversion (use_jinja_template=True), not the
+    // stock litert-community/Qwen3-0.6B: that upstream artifact ships a
+    // stripped chat template, so enable_thinking and structured tool-calling
+    // are silently inert (see docs/architecture/local-llm.md and
+    // scripts/model-conversion/). Regenerate with
+    // scripts/model-conversion/regenerate-model.sh.
+    hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja",
     requiresHfToken: false,
     toolCalling: true,
     thinking: true,
