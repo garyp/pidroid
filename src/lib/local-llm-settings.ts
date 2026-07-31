@@ -53,3 +53,40 @@ export function setConstrainedDecodingMode(mode: ConstrainedDecodingMode): void 
     // persistence across restarts is lost.
   }
 }
+
+export type SpeculativeDecodingMode = "auto" | "on" | "off";
+
+const SPECULATIVE_DECODING_KEY = "pidroid.localLlm.speculativeDecoding";
+
+const SPECULATIVE_MODES: readonly SpeculativeDecodingMode[] = ["auto", "on", "off"];
+
+function isSpeculativeMode(value: unknown): value is SpeculativeDecodingMode {
+  return typeof value === "string" && (SPECULATIVE_MODES as readonly string[]).includes(value);
+}
+
+/**
+ * Reads the persisted MTP (multi-token prediction / speculative decoding)
+ * force mode, defaulting to `"auto"` — leaves LiteRT-LM's
+ * `ExperimentalFlags.enableSpeculativeDecoding` at the model's own default,
+ * unchanged from pre-existing behaviour.
+ *
+ * Never throws — same rationale as `getConstrainedDecodingMode` above.
+ */
+export function getSpeculativeDecodingMode(): SpeculativeDecodingMode {
+  try {
+    const raw = localStorage.getItem(SPECULATIVE_DECODING_KEY);
+    return isSpeculativeMode(raw) ? raw : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** Persists the mode. Best-effort: a storage failure must not block the UI. */
+export function setSpeculativeDecodingMode(mode: SpeculativeDecodingMode): void {
+  try {
+    localStorage.setItem(SPECULATIVE_DECODING_KEY, mode);
+  } catch {
+    // Ignored — the in-session value is still pushed to the worker; only
+    // persistence across restarts is lost.
+  }
+}

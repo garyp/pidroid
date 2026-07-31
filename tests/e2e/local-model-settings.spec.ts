@@ -162,7 +162,75 @@ test.describe("Settings — Local model", () => {
 
     const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}-portable`);
     await expect(badge).toBeVisible({ timeout: 5_000 });
-    await expect(badge).toHaveText("Active backend: npu · MTP");
+    await expect(badge).toHaveText("Active backend: npuMTP: supported");
+  });
+
+  test("Load now: success updates the badge with detected MTP support", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+    await page.evaluate(
+      ({ path, hex }) => window.__pidroidLocalModelMock.setSha256(path, hex),
+      { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
+    );
+    await emitEvent(page, downloadId, {
+      status: "complete",
+      bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      absolutePath: QWEN_0_6B_PATH,
+    });
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+    await page.evaluate(
+      ({ modelPath }) => {
+        window.__pidroidLocalModelMock.setLoadModelResult({
+          activeBackend: "npu",
+          supportsSpeculativeDecoding: true,
+        });
+        window.__pidroidLocalModelMock.setLocalLlmStatus({
+          loaded: true,
+          modelPath,
+          activeBackend: "npu",
+          supportsSpeculativeDecoding: true,
+        });
+      },
+      { modelPath: QWEN_0_6B_PATH },
+    );
+
+    await page.getByTestId(`local-model-load-now-${QWEN_0_6B_ID}`).click();
+
+    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}-portable`);
+    await expect(badge).toBeVisible({ timeout: 5_000 });
+    await expect(badge).toContainText("Active backend: npu");
+    await expect(badge).toContainText("MTP: supported");
+  });
+
+  test("Load now: forced-MTP-unsupported failure shows the specific notice", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+    await page.evaluate(
+      ({ path, hex }) => window.__pidroidLocalModelMock.setSha256(path, hex),
+      { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
+    );
+    await emitEvent(page, downloadId, {
+      status: "complete",
+      bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      absolutePath: QWEN_0_6B_PATH,
+    });
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+    await page.evaluate(() =>
+      window.__pidroidLocalModelMock.failNextLoadModel(
+        'model does not support speculative decoding (MTP): "qwen3-0.6b"',
+      ),
+    );
+
+    await page.getByTestId(`local-model-load-now-${QWEN_0_6B_ID}`).click();
+
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveText(
+      'This model doesn\'t support MTP (multi-token prediction). Switch "Speculative decoding" to Auto or Off in Settings → Local model.',
+      { timeout: 5_000 },
+    );
   });
 
   test("failure path: failed event shows reason, retry available", async ({ page }) => {

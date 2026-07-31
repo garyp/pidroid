@@ -11,7 +11,7 @@ import { PiRpcClient } from "./pi-rpc/client";
 import type { EditorApi } from "./ui/Editor";
 import type { Widget } from "./ui/WidgetSlot";
 import { attachWorkerTauriHost } from "./lib/worker-tauri-host";
-import { getConstrainedDecodingMode } from "./lib/local-llm-settings";
+import { getConstrainedDecodingMode, getSpeculativeDecodingMode } from "./lib/local-llm-settings";
 import {
   getCurrentDeepLinks,
   notifyDeepLinkReady,
@@ -241,6 +241,11 @@ export function App() {
             .catch((err: unknown) => {
               console.warn("[pidroid] initial set_local_llm_constrained_decoding failed:", err);
             });
+          void rpcClient
+            .setLocalLlmSpeculativeDecoding(getSpeculativeDecodingMode())
+            .catch((err: unknown) => {
+              console.warn("[pidroid] initial set_local_llm_speculative_decoding failed:", err);
+            });
 
           // Record workerReady timing — service is already ready so mark now.
           window.__pidroidPerfTimings.workerReady = performance.now();
@@ -420,6 +425,11 @@ export function App() {
         .setLocalLlmConstrainedDecoding(getConstrainedDecodingMode())
         .catch((err: unknown) => {
           console.warn("[pidroid] initial set_local_llm_constrained_decoding failed:", err);
+        });
+      void rpcClient
+        .setLocalLlmSpeculativeDecoding(getSpeculativeDecodingMode())
+        .catch((err: unknown) => {
+          console.warn("[pidroid] initial set_local_llm_speculative_decoding failed:", err);
         });
       // Record workerReady timing on the first session_switched event, which
       // is the first observable signal that the worker boot sequence completed.

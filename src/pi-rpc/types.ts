@@ -129,6 +129,20 @@ export type PiRpcCommand =
   // counterpart and does not survive a worker restart on its own; the UI
   // re-pushes it at boot (see App.tsx).
   | { id: string; type: "set_local_llm_constrained_decoding"; mode: "auto" | "on" | "off" }
+  // Sets LiteRT-LM's speculative-decoding (MTP) force mode for on-device
+  // model loads. Not a pi-coding-agent setting — PiDroid-owned worker state
+  // read by `local-model-provider`'s `ensureModelLoaded`/`loadEntryNow` at
+  // LOAD time (not per-request, unlike constrained decoding), so it has no
+  // SettingsManager counterpart and does not survive a worker restart on its
+  // own; the UI re-pushes it at boot (see App.tsx). Also resets
+  // `local-model-provider`'s `loadedModelId` tracking (like
+  // `set_prefer_hardware_accelerated_models` does) so an already-loaded
+  // model picks up the new mode on its NEXT load rather than staying stale.
+  | { id: string; type: "set_local_llm_speculative_decoding"; mode: "auto" | "on" | "off" }
+  // Explicitly loads a local-model catalog entry NOW (Settings "Load now"
+  // button) rather than waiting for the first chat turn — see
+  // `local-model-provider.ts`'s `loadEntryNow` doc comment.
+  | { id: string; type: "load_local_model"; entryId: string }
   // AgentSession.abortRetry()
   | { id: string; type: "abort_retry" }
   // Global app preference (NOT AgentSession-scoped): prefer SoC-accelerated
@@ -321,6 +335,14 @@ export interface GetTreeResult {
   leafId: string | null;
 }
 
+
+/** Result of the `load_local_model` command — see
+ * `local-model-provider.ts`'s `LoadEntryNowResult` (same shape; declared
+ * separately here since this is the wire type consumed by `client.ts`, not
+ * an import from worker-only code). */
+export type LoadLocalModelResult =
+  | { ok: true; activeBackend: string; supportsSpeculativeDecoding?: boolean }
+  | { ok: false; error: string };
 
 /**
  * Result shape for `get_current_settings`.

@@ -175,6 +175,28 @@ export function getLocalLlmConstrainedDecoding(): ConstrainedDecodingMode {
   return constrainedDecodingMode;
 }
 
+/** Modes for LiteRT-LM's `ExperimentalFlags.enableSpeculativeDecoding` flag
+ * (MTP / multi-token prediction). See
+ * docs/architecture/local-llm.md § "Speculative decoding (MTP) knob". */
+export type SpeculativeDecodingMode = "auto" | "on" | "off";
+
+/**
+ * Current speculative-decoding force mode, set from the Settings UI over Pi
+ * RPC (`set_local_llm_speculative_decoding`). Module-scoped for the same
+ * reason `constrainedDecodingMode` is (see its doc comment above) — read at
+ * `load_model` time, not per-request, since LiteRT-LM applies this flag at
+ * Engine creation.
+ */
+let speculativeDecodingMode: SpeculativeDecodingMode = "auto";
+
+export function setLocalLlmSpeculativeDecoding(mode: SpeculativeDecodingMode): void {
+  speculativeDecodingMode = mode;
+}
+
+export function getLocalLlmSpeculativeDecoding(): SpeculativeDecodingMode {
+  return speculativeDecodingMode;
+}
+
 /** Surfaced when `options.signal` was already aborted before (or during)
  * the lazy model load, i.e. before `generate` was ever invoked — see fix
  * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
@@ -228,20 +250,72 @@ function joinDownloadsPath(downloadsRoot: string, relativePath: string): string 
   return `${downloadsRoot.replace(/\/+$/, "")}/${relativePath}`;
 }
 
+/** Substring of the message `LlmEngineHost.kt`'s `load()` throws when
+ * `speculativeDecoding == "on"` AND its `Capabilities` probe has
+ * DEFINITIVELY determined the model file lacks an MTP head (fail-fast path,
+ * not the generic `Engine.initialize()` failure — see that file's `load()`
+ * KDoc). This exact string survives verbatim through `describe(t)` ->
+ * `invoke.reject(...)` -> the JS rejection's `.message`. */
+const MTP_UNSUPPORTED_MARKER = "does not support speculative decoding";
+
+/** Surfaced when a `load_model`/`generate` rejection's message contains
+ * `MTP_UNSUPPORTED_MARKER`. Hoisted to a single named constant so
+ * `describeLoadError` (the chat path, via `toReadableStreamError`) and
+ * `loadEntryNow`'s own catch block (see below) reference the SAME
+ * definition instead of two copies that could drift. */
+const MTP_UNSUPPORTED_MESSAGE =
+  "This model doesn't support MTP (multi-token prediction). Switch " +
+  '"Speculative decoding" to Auto or Off in Settings → Local model.';
+
+/**
+ * Extracts a readable error message from any `load_model`/`generate`
+ * failure for the CHAT path (`toReadableStreamError`, i.e. the lazy
+ * mid-chat load inside `streamSimple`). Its non-MTP-marker fallback,
+ * `DOWNLOAD_FIRST_MESSAGE`, is correct there because that path's caller
+ * (`streamSimple`) already short-circuits unpinned/not-yet-downloaded
+ * entries before ever calling `invoke()` — so by the time this function
+ * runs, "download this model" is still the best guess for an
+ * unrecognized native-engine failure.
+ *
+ * Do NOT reuse this for `loadEntryNow`: that path is only ever reachable
+ * for an already-downloaded, pinned entry (see its own doc comment), so
+ * the same fallback would be actively wrong there. `loadEntryNow` has its
+ * own catch block with its own fallback message instead.
+ */
+function describeLoadError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message.includes(MTP_UNSUPPORTED_MARKER)) {
+    return MTP_UNSUPPORTED_MESSAGE;
+  }
+  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+}
+
 /**
  * Extracts a readable error message from any `streamSimple` failure —
  * either the lazy `load_model` call or `generate` itself rejecting before a
  * single wire event arrived. See design decision 2 above.
  */
 function toReadableStreamError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+  return describeLoadError(err);
 }
 
-/** Extension factory + an escape hatch to invalidate the currently-loaded
- * model tracking from OUTSIDE the extension-runtime closure — see
- * `resetLoadedModel`'s doc comment below for why this exists. */
-export type LocalModelExtensionFactory = ExtensionFactory & { resetLoadedModel: () => void };
+/** Result of an explicit "Load now" attempt (`LocalModelSection.tsx`'s
+ * button, via the `load_local_model` Pi RPC command) — mirrors, but is
+ * deliberately separate from, `streamSimple`'s settle-on-reject event shape:
+ * this is a direct request/response, not a stream. */
+export type LoadEntryNowResult =
+  | { ok: true; activeBackend: string; supportsSpeculativeDecoding?: boolean }
+  | { ok: false; error: string };
+
+/** Extension factory + two escape hatches into the CURRENT session's
+ * extension-runtime closure, for callers outside it (Pi RPC command
+ * handlers) — see `resetLoadedModel`'s doc comment below for why this
+ * pattern exists, and `loadEntryNow`'s own doc comment for why it needs the
+ * same pattern. */
+export type LocalModelExtensionFactory = ExtensionFactory & {
+  resetLoadedModel: () => void;
+  loadEntryNow: (entryId: string) => Promise<LoadEntryNowResult>;
+};
 
 export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalModelExtensionFactory {
   // Mutable slot, updated by whichever session's extension-factory
@@ -252,6 +326,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
   // that is, without changing the existing per-session reset-on-rebuild
   // behavior at all.
   let resetCurrentSessionLoadedModel: (() => void) | null = null;
+  let loadEntryNowCurrentSession: ((entryId: string) => Promise<LoadEntryNowResult>) | null = null;
 
   // Cached once per worker lifetime — device SoC fields never change at
   // runtime (mirrors LocalModelSection.tsx's own boot-time getDeviceSoc()
@@ -295,6 +370,23 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
      * always picked up on the next generate. Only ever called for a PINNED
      * entry (checked by the caller); an unpinned entry short-circuits
      * before this is reached.
+     *
+     * Calls `plugin:file-downloader|get_downloads_root` and
+     * `plugin:local-llm|load_model` directly via `deps.invoke` rather than
+     * the guest-js `getDownloadsRoot()`/`loadModel()` exports
+     * (`@pidroid/plugin-file-downloader`, `@pidroid/plugin-local-llm`)
+     * those modules provide: the guest-js helpers import `invoke` directly
+     * from `@tauri-apps/api/core` at module scope (no DI seam), so they
+     * can't be swapped for a scripted test double the way `deps.invoke` can
+     * (see the `InvokeFn`/`net-host-api.ts` precedent in the file's top doc
+     * comment). This hand-rolls the same command names/argument shapes —
+     * `"plugin:file-downloader|get_downloads_root"`,
+     * `"plugin:local-llm|load_model"` with `{ modelPath, backend,
+     * speculativeDecoding }` — as a DUPLICATE of the contract already
+     * defined in those guest-js files; keep the two in sync if either
+     * command's name or argument shape ever changes. `loadEntryNow` below is
+     * a SECOND call site sharing this same duplicated-contract concern —
+     * check both places.
      */
     async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
       const preferHardware = deps.getPreferHardwareModels();
@@ -306,9 +398,58 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
       const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
-      await deps.invoke("plugin:local-llm|load_model", { modelPath, backend: "auto" });
+      await deps.invoke("plugin:local-llm|load_model", {
+        modelPath,
+        backend: "auto",
+        speculativeDecoding: speculativeDecodingMode,
+      });
       loadedModelKey = modelKey;
     }
+
+    /**
+     * Explicit, non-lazy load — the "Load now" button's Pi RPC target
+     * (`load_local_model`). Shares `loadedModelKey`/`deps.invoke` with
+     * `ensureModelLoaded` above (same closure) so the two never disagree
+     * about what's currently loaded. Never throws: every failure becomes
+     * `{ ok: false, error }` so the RPC round trip always resolves with a
+     * result, matching `LoadEntryNowResult`'s contract.
+     */
+    async function loadEntryNow(entryId: string): Promise<LoadEntryNowResult> {
+      const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === entryId);
+      if (!entry || !isPinned(entry)) {
+        return { ok: false, error: "Model is not downloaded." };
+      }
+      try {
+        const preferHardware = deps.getPreferHardwareModels();
+        const deviceSoc = await resolveDeviceSoc();
+        // Non-null: isPinned(entry) guarantees selectArtifact's portable fallback.
+        const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
+        const modelKey = `${entry.id}:${preferred.soc}`;
+        const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
+        const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
+        const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
+          "plugin:local-llm|load_model",
+          { modelPath, backend: "auto", speculativeDecoding: speculativeDecodingMode },
+        );
+        loadedModelKey = modelKey;
+        return { ok: true, ...result };
+      } catch (err) {
+        // Deliberately NOT `describeLoadError` here (see that function's doc
+        // comment): `loadEntryNow` is only ever called for a PINNED,
+        // already-downloaded entry (the "Load now" button only renders once
+        // an entry is `ready`), so `describeLoadError`'s generic fallback —
+        // `DOWNLOAD_FIRST_MESSAGE`, "Download this model in Settings" — would
+        // be actively misleading and could push a user to delete/re-download
+        // a fine multi-hundred-MB file for no reason. This catch keeps the
+        // two recognizable failure modes (MTP-unsupported, desktop) but gives
+        // any other failure its own message instead.
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes(MTP_UNSUPPORTED_MARKER)) return { ok: false, error: MTP_UNSUPPORTED_MESSAGE };
+        if (message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        return { ok: false, error: `Load failed: ${message}` };
+      }
+    }
+    loadEntryNowCurrentSession = loadEntryNow;
 
     function streamSimple(
       model: Model<any>,
@@ -568,6 +709,16 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
     resetLoadedModel: (): void => {
       resetCurrentSessionLoadedModel?.();
     },
+    /**
+     * Loads `entryId` immediately, for the CURRENTLY-active session's
+     * extension-runtime closure — see `resetLoadedModel`'s doc comment
+     * above for why an outside-the-closure escape hatch is needed at all.
+     * Resolves `{ ok: false, error: "not ready" }` in the (practically
+     * unreachable, since `loadEntryNowCurrentSession` is set synchronously
+     * during `extensionFactory`) case no session has run yet.
+     */
+    loadEntryNow: (entryId: string): Promise<LoadEntryNowResult> =>
+      loadEntryNowCurrentSession ? loadEntryNowCurrentSession(entryId) : Promise.resolve({ ok: false, error: "not ready" }),
   });
 }
 

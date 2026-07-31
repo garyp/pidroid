@@ -717,6 +717,7 @@ async function init(): Promise<void> {
     compactionRegistrations,
     settingsStorage,
     resetLocalModelLoad: localModelProvider.resetLoadedModel,
+    loadLocalModelEntry: localModelProvider.loadEntryNow,
   });
   const rpcServerMs = t() - t0RpcServer;
 

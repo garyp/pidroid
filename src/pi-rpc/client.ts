@@ -7,7 +7,7 @@
  * connected the same way.
  */
 
-import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, ReloadExtensionsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
+import type { CurrentSettingsResult, GetEntriesResult, GetTreeResult, ImageContentWire, LoadLocalModelResult, LoginProviderResult, ModelInfo, PiRpcCommand, PiRpcEvent, PiRpcResponse, PiRpcWireMessage, RefreshModelsResult, ReloadExtensionsResult, WireSessionStats, SkillContentResult, SlashCommandInfo, ThinkingLevel } from "./types";
 import type { A2uiActionMessage, A2uiErrorMessage } from "../ui/a2ui/protocol";
 import type { WorkerTestOp, WorkerTestResponse } from "../agent/worker-test-types";
 
@@ -296,6 +296,16 @@ export class PiRpcClient {
   /** Sets the on-device constrained-decoding mode (see the command's doc in types.ts). */
   async setLocalLlmConstrainedDecoding(mode: "auto" | "on" | "off"): Promise<unknown> {
     return this.send({ type: "set_local_llm_constrained_decoding", mode } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Sets the on-device speculative-decoding (MTP) force mode (see the command's doc in types.ts). */
+  async setLocalLlmSpeculativeDecoding(mode: "auto" | "on" | "off"): Promise<unknown> {
+    return this.send({ type: "set_local_llm_speculative_decoding", mode } as Omit<PiRpcCommand, "id">);
+  }
+
+  /** Loads a local-model catalog entry immediately (Settings "Load now" button). */
+  loadLocalModel(entryId: string): Promise<LoadLocalModelResult> {
+    return this.sendWithResult<LoadLocalModelResult>({ type: "load_local_model", entryId } as Omit<PiRpcCommand, "id">);
   }
 
   /** AgentSession.abortRetry() */
