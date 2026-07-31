@@ -221,4 +221,52 @@ test.describe("Settings — Local model: per-SoC hardware-optimized build toggle
     // Portable is untouched.
     await expect(page.getByTestId(`local-model-delete-${GEMMA_ID}-portable`)).toBeVisible();
   });
+
+  test("startup sweep removes a download whose catalog entry no longer exists", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__pidroidLocalModelMock.seedListDownloads([
+        {
+          downloadId: 4242,
+          status: "complete",
+          bytesDownloaded: 1,
+          totalBytes: 1,
+          absolutePath: "/mock/downloads-root/models/some-removed-model/portable/model.litertlm",
+        },
+      ]);
+    });
+    await openLocalModelSettings(page);
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).some(
+          (c) => c.cmd === "plugin:file-downloader|remove_download" && c.args.downloadId === 4242,
+        )),
+        { timeout: 5_000 },
+      )
+      .toBe(true);
+  });
+
+  test("startup sweep removes a pre-migration fixed-path download (no soc segment)", async ({ page }) => {
+    await page.addInitScript((id) => {
+      window.__pidroidLocalModelMock.seedListDownloads([
+        {
+          downloadId: 4243,
+          status: "complete",
+          bytesDownloaded: 1,
+          totalBytes: 1,
+          absolutePath: `/mock/downloads-root/models/${id}/model.litertlm`,
+        },
+      ]);
+    }, GEMMA_ID);
+    await openLocalModelSettings(page);
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).some(
+          (c) => c.cmd === "plugin:file-downloader|remove_download" && c.args.downloadId === 4243,
+        )),
+        { timeout: 5_000 },
+      )
+      .toBe(true);
+  });
 });

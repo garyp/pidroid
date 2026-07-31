@@ -58,6 +58,7 @@ import { status as getLocalLlmStatus, unloadModel, getDeviceSoc } from "@pidroid
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
 import { needsRedownload, candidateSlots } from "./local-model-download-selection";
+import { findOrphanedDownloads } from "../local-llm/orphan-sweep";
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
 
 import {
@@ -669,6 +670,29 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       }
       if (!cancelled && Object.keys(nextStates).length > 0) {
         setEntryStates((prev) => ({ ...prev, ...nextStates }));
+      }
+
+      // Startup orphan sweep (spec §5): remove any COMPLETED download whose
+      // (id, soc) no longer corresponds to anything LOCAL_MODEL_CATALOG can
+      // select — a model removed from the catalog entirely, a specific
+      // hardware variant de-pinned/removed, or a pre-migration fixed-path
+      // download. Best-effort and non-blocking: a failed removal is logged
+      // and simply retried on the next mount (the row stays classified as
+      // orphaned), never blocks rendering the rest of the model list.
+      if (root) {
+        const orphans = findOrphanedDownloads(downloads, root, LOCAL_MODEL_CATALOG);
+        for (const orphan of orphans) {
+          try {
+            await removeDownload(orphan.downloadId);
+          } catch (err) {
+            console.warn("[pidroid] orphan-sweep: failed to remove download", orphan.downloadId, err);
+            continue;
+          }
+          if (orphan.id && orphan.soc) {
+            clearOnDiskRecord(orphan.id, orphan.soc);
+            clearActiveDownloadId(orphan.id, orphan.soc);
+          }
+        }
       }
 
       try {
