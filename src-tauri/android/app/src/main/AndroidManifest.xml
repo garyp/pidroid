@@ -17,6 +17,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+        Required on API 33+ to actually display any notification this app posts
+        (the AgentService foreground-service notification and the file-downloader
+        plugin's download-progress notification alike). Without it declared +
+        granted, startForeground()/NotificationManager.notify() still "succeed"
+        but the notification is silently not shown to the user. Requested at
+        runtime in MainActivity.onCreate.
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Required to call startForegroundService() on API 26+ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Intentionally empty. This plugin needs no manifest entries of its own:
+    This plugin needs almost no manifest entries of its own:
 
     - INTERNET: already declared by the consuming app (required for any
       networking at all); DownloadManager itself needs no separate
@@ -12,6 +12,19 @@
       manifestPlaceholders in src-tauri/android/app/build.gradle.kts (see
       the `debug` buildType block) — release builds get "false". No
       cleartext override belongs here or in the app's shadow manifest.
+
+    - DOWNLOAD_WITHOUT_NOTIFICATION: required by
+      `DownloadManager.Request.setNotificationVisibility(VISIBILITY_HIDDEN)`
+      (see DownloaderPlugin.kt). DownloadManager's own auto-generated
+      notification has no public API to customize its tap action — tapping
+      it while a download is in progress is a well-known dead end on modern
+      Android (it targets a system "downloads list" activity that is not
+      guaranteed to exist / be wired up for third-party apps). This plugin
+      hides DownloadManager's notification and posts its own instead, whose
+      tap action reliably brings the app back to the foreground. A normal
+      (not dangerous) permission — granted automatically at install, no
+      runtime prompt.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
 </manifest>

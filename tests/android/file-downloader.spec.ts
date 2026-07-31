@@ -28,9 +28,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
+  adbBin,
   clearAppData,
   clearLogcat,
+  dumpLogcat,
   forceStopApp,
   forwardWebViewCdp,
   evaluateInTarget,
@@ -40,6 +44,29 @@ import {
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 import { DOWNLOAD_FIXTURE_PATH } from "./global-setup";
+
+const exec = promisify(execFile);
+async function adb(...args: string[]): Promise<string> {
+  const { stdout } = await exec(adbBin(), args, { maxBuffer: 32 * 1024 * 1024 });
+  return stdout;
+}
+
+/**
+ * POST_NOTIFICATIONS (API 33+) gates whether ANY notification this app posts
+ * is actually shown — including the file-downloader plugin's own download-
+ * progress notification (see DownloaderPlugin.kt's postProgressNotification).
+ * MainActivity requests it at runtime via a system dialog, which this
+ * headless suite cannot click through, so grant it directly via `pm grant`
+ * (the standard way to pre-grant a runtime permission for instrumented
+ * tests). `.catch()`-wrapped: on API < 33 the permission isn't a runtime one
+ * and `pm grant` errors ("not a changeable permission type"), which is fine
+ * — the notification always shows unconditionally on those versions.
+ */
+async function grantNotificationPermission(): Promise<void> {
+  await adb("shell", "pm", "grant", "app.pidroid", "android.permission.POST_NOTIFICATIONS").catch(
+    () => undefined,
+  );
+}
 
 const GUEST_JS_PATH = resolve(
   process.cwd(),
@@ -214,6 +241,7 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     await forceStopApp();
     await clearAppData();
     await clearLogcat();
+    await grantNotificationPermission();
     await startApp();
     cdpPort = await waitFor(
       0,
@@ -612,6 +640,151 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
         console.log(`[file-downloader.spec] sha256 containment rejection: ${JSON.stringify(r)}`);
         expect(r.message ?? "").toMatch(/outside|root|\.\.|invalid|absolute/i);
       }
+    },
+    30_000,
+  );
+
+  // Regression test for: "the download progress notification doesn't do
+  // anything when I tap on it". Root cause: DownloadManager's own
+  // auto-generated notification has no public API to customize its tap
+  // action, and tapping it while a download is running is a known dead end
+  // on modern Android. DownloaderPlugin.kt now sets VISIBILITY_HIDDEN
+  // (suppressing DownloadManager's own notification) and posts its own via
+  // NotificationManager instead, with a content intent that opens the app.
+  //
+  // Actually tapping a notification from a headless CDP-driven suite isn't
+  // practical (it lives in the system notification shade, outside any
+  // WebView this suite can reach), so this verifies the two things fully
+  // within reach: (1) our own notification — not DownloadManager's — is what
+  // gets posted, evidenced by the plugin's `[pidroid:downloads]` logcat
+  // marker (only reached once NotificationCompat.Builder + the tap
+  // PendingIntent are built without throwing); and (2) it reflects the
+  // caller-supplied title and both the "running" and terminal states.
+  it(
+    "posts PiDroid's own tappable notification (not DownloadManager's) with the caller's title",
+    async () => {
+      await clearLogcat();
+      const relativePath = "test/download-1mb-notification.bin";
+      const title = "T-notification-test-model";
+
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    {
+      url: ${JSON.stringify(FIXTURE_URL)},
+      relativePath: ${JSON.stringify(relativePath)},
+      title: ${JSON.stringify(title)},
+      description: "Downloading…",
+    },
+    (e) => events.push(e),
+  );
+  const downloadId = start.downloadId;
+  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
+  const deadline = Date.now() + 60000;
+  let finalEvent = events.find(isTerminal);
+  while (!finalEvent && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    finalEvent = events.find(isTerminal);
+  }
+  return JSON.stringify({ downloadId, finalEvent });
+})()
+`.trim(),
+      )) as string;
+      const { downloadId, finalEvent } = JSON.parse(raw) as {
+        downloadId: number;
+        finalEvent: DownloadEventLike | undefined;
+      };
+
+      expect(finalEvent?.status, `download must reach a terminal status; got ${raw}`).toBe("complete");
+
+      const log = await dumpLogcat();
+      const markerLines = log.split("\n").filter((l) => l.includes("[pidroid:downloads]"));
+      console.log(
+        `[file-downloader.spec] [pidroid:downloads] logcat lines:\n${markerLines.join("\n") || "(none)"}`,
+      );
+
+      const postedLines = markerLines.filter(
+        (l) => l.includes("notification posted:") && l.includes(`id=${downloadId} `),
+      );
+      expect(
+        postedLines.length,
+        `expected at least one "[pidroid:downloads] notification posted" line for id=${downloadId}; ` +
+          `logcat lines:\n${markerLines.join("\n")}`,
+      ).toBeGreaterThan(0);
+
+      // Every posted line for this download must carry the caller-supplied
+      // title — proves this plugin's OWN notification (which knows the
+      // title) was posted, not DownloadManager's suppressed one.
+      for (const line of postedLines) {
+        expect(line).toContain(`title=${title}`);
+      }
+
+      // The terminal ("complete") state must have been reflected too, not
+      // just the initial "running" sample.
+      expect(
+        postedLines.some((l) => l.includes("status=complete")),
+        `expected a "status=complete" notification update; got:\n${postedLines.join("\n")}`,
+      ).toBe(true);
+
+      // No "failed to post notification" warning — a caught exception would
+      // mean the notification silently never appeared even though the
+      // download itself succeeded.
+      const failureLines = markerLines.filter((l) => l.includes("failed to post notification"));
+      expect(failureLines, `no notification-posting failures expected; got:\n${failureLines.join("\n")}`).toEqual(
+        [],
+      );
+    },
+    90_000,
+  );
+
+  // Cancelling must dismiss this plugin's own notification too — otherwise a
+  // stale "Downloading…" notification would sit in the shade forever for a
+  // download the user explicitly cancelled.
+  it(
+    "cancelDownload dismisses this plugin's own notification",
+    async () => {
+      await clearLogcat();
+      const relativePath = "test/download-1mb-notification-cancel.bin";
+
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    { url: ${JSON.stringify(FIXTURE_URL)}, relativePath: ${JSON.stringify(relativePath)}, title: "T-cancel-notif" },
+    (e) => events.push(e),
+  );
+  const downloadId = start.downloadId;
+  // Give the watcher at least one 200ms poll tick to post the initial
+  // notification before we cancel, so there is something to dismiss.
+  await new Promise((r) => setTimeout(r, 300));
+  await mod.cancelDownload(downloadId);
+  await new Promise((r) => setTimeout(r, 1000));
+  return JSON.stringify({ downloadId });
+})()
+`.trim(),
+      )) as string;
+      const { downloadId } = JSON.parse(raw) as { downloadId: number };
+
+      const log = await dumpLogcat();
+      const markerLines = log.split("\n").filter((l) => l.includes("[pidroid:downloads]"));
+      // Trailing `\D` boundary (or end-of-line): avoids "id=1" incidentally
+      // matching a line that actually says "id=15".
+      const cancelledIdPattern = new RegExp(`notification cancelled: id=${downloadId}(\\D|$)`);
+      const cancelledLines = markerLines.filter((l) => cancelledIdPattern.test(l));
+      expect(
+        cancelledLines.length,
+        `expected a "[pidroid:downloads] notification cancelled" line for id=${downloadId}; ` +
+          `logcat lines:\n${markerLines.join("\n")}`,
+      ).toBeGreaterThan(0);
     },
     30_000,
   );

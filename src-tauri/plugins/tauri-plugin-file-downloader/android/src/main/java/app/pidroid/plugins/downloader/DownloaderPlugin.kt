@@ -15,10 +15,16 @@ package app.pidroid.plugins.downloader
 
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
+import android.util.Log
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -44,11 +50,14 @@ class StartDownloadArgs {
     var headers: Map<String, String>? = null
     var allowMetered: Boolean? = null
     // Opaque caller-supplied notification text — this plugin has no concept
-    // of what is being downloaded, only that a caller may want the system
-    // download notification to say something more specific than the
-    // destination file name (which, per TEMP_SUFFIX below, is never the
-    // real final name anyway). Left null = Android's default notification
-    // text (whatever DownloadManager derives on its own).
+    // of what is being downloaded, only that a caller may want the
+    // notification to say something more specific than the destination file
+    // name (which, per TEMP_SUFFIX below, is never the real final name
+    // anyway). `title` doubles as this plugin's OWN notification's title
+    // (see postProgressNotification) — DownloadManager's own notification is
+    // suppressed (VISIBILITY_HIDDEN) and never shown, so this text is never
+    // "Android's default notification text" in practice; null just falls
+    // back to a generic "Downloading" label.
     var title: String? = null
     var description: String? = null
     lateinit var onEvent: Channel
@@ -102,8 +111,21 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private val downloadManager: DownloadManager
         get() = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
+    private val notificationManager: NotificationManager
+        get() = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
     private val root: File
         get() = File(ctx.getExternalFilesDir(null), "downloads")
+
+    // downloadId -> caller-supplied title (StartDownloadArgs.title), used as
+    // this plugin's own notification's title. Populated only in
+    // startDownload (watchDownload re-attaches to an existing row with no
+    // title of its own — the notification then falls back to a generic
+    // label). Cleaned up in removeById and once a row reaches a terminal
+    // status, so this can't grow unbounded across a long session.
+    private val notificationTitles = ConcurrentHashMap<Long, String>()
+    @Volatile
+    private var notificationChannelCreated = false
 
     companion object {
         /**
@@ -135,6 +157,11 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
          * a common temp-file extension.
          */
         private const val TEMP_SUFFIX = ".pidroid-download-tmp"
+
+        /** Notification channel for this plugin's own download-progress notification. */
+        private const val NOTIFICATION_CHANNEL_ID = "pidroid_downloads"
+
+        private const val TAG = "PiDroidFileDownloader"
     }
 
     // SupervisorJob: one watcher coroutine throwing must not cancel its
@@ -195,15 +222,24 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // state (never the durable final file), so clearing it is safe.
         if (tempDest.exists()) tempDest.delete()
 
+        // VISIBILITY_HIDDEN, not VISIBLE: DownloadManager's own auto-generated
+        // notification has no public API to customize its tap action, and
+        // tapping it while a download is in progress is a well-known dead end
+        // on modern Android — see postProgressNotification's doc comment.
+        // This plugin posts its own notification instead (below), so
+        // DownloadManager's is suppressed entirely rather than showing two.
+        // Requires android.permission.DOWNLOAD_WITHOUT_NOTIFICATION, declared
+        // in this plugin's own AndroidManifest.xml.
         val request = DownloadManager.Request(Uri.parse(args.url))
             .setDestinationUri(Uri.fromFile(tempDest))
             .setAllowedOverMetered(args.allowMetered ?: false)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
         args.title?.let { request.setTitle(it) }
         args.description?.let { request.setDescription(it) }
         args.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
 
         val id = downloadManager.enqueue(request)
+        args.title?.let { notificationTitles[id] = it }
         startWatching(id, args.onEvent)
         invoke.resolve(JSObject().put("downloadId", id))
     }
@@ -251,6 +287,12 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private fun removeById(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadIdArgs::class.java)
         stopWatching(args.downloadId)
+        try {
+            cancelNotification(args.downloadId)
+        } catch (t: Throwable) {
+            Log.w(TAG, "[pidroid:downloads] failed to cancel notification for id=${args.downloadId}", t)
+        }
+        notificationTitles.remove(args.downloadId)
         // Fix round 1: `downloadManager.remove()` only ever deletes the file
         // at whatever URI IT was given as the destination — the TEMP path
         // (see TEMP_SUFFIX). For a download that already completed and got
@@ -333,6 +375,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onDestroy(activity: AppCompatActivity) {
         scope.cancel()
         watchers.clear()
+        notificationTitles.clear()
     }
 
     // -------------------------------------------------------------------
@@ -361,7 +404,19 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             while (isActive) {
                 val event = queryEvent(downloadId) ?: break
                 channel.sendObject(event)
-                if (event.status == "complete" || event.status == "failed") break
+                // Never let a notification-posting failure (e.g. an OEM
+                // quirk in NotificationManager) take down progress tracking
+                // itself — the onEvent channel above is the load-bearing
+                // contract callers depend on; the notification is UX sugar.
+                try {
+                    postProgressNotification(downloadId, event)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "[pidroid:downloads] failed to post notification for id=$downloadId", t)
+                }
+                if (event.status == "complete" || event.status == "failed") {
+                    notificationTitles.remove(downloadId)
+                    break
+                }
                 delay(200)
             }
             watchers.remove(downloadId)
@@ -370,6 +425,118 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun stopWatching(downloadId: Long) {
         watchers.remove(downloadId)?.cancel()
+    }
+
+    // -------------------------------------------------------------------
+    // This plugin's own download-progress notification
+    // -------------------------------------------------------------------
+    //
+    // DownloadManager.Request has no public API to set a custom tap action
+    // (PendingIntent/content-intent) on the notification it generates for
+    // VISIBILITY_VISIBLE. On modern Android, tapping that notification WHILE
+    // a download is running is handled entirely by the OS: it targets a
+    // system "downloads list" Activity that is not guaranteed to exist or be
+    // reachable for a third-party app's rows, so on many devices/Android
+    // versions tapping it does nothing at all — the exact bug this
+    // replaces. Since there is no way to customize the OS notification's
+    // behavior, startDownload sets VISIBILITY_HIDDEN and this plugin posts
+    // its own notification instead, with a tap action this app fully
+    // controls: bring PiDroid to the foreground.
+
+    // downloadId.toInt() is used below as both the notification ID and the
+    // PendingIntent request code. DownloadManager row IDs are SQLite
+    // `_id`-style auto-increment Longs that start at 1 — truncation only
+    // matters north of Int.MAX_VALUE (~2.1 billion downloads in one
+    // installation's lifetime), so this is a deliberate, safe narrowing, not
+    // an overflow risk in practice.
+
+    private fun ensureNotificationChannel() {
+        if (notificationChannelCreated) return
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "Downloads",
+            NotificationManager.IMPORTANCE_LOW, // LOW = no sound, still shows in status bar
+        ).apply {
+            description = "Shows progress for file downloads"
+            setShowBadge(false)
+        }
+        notificationManager.createNotificationChannel(channel)
+        notificationChannelCreated = true
+    }
+
+    /**
+     * Tap action for a download notification: bring the app to the
+     * foreground. Built via `getLaunchIntentForPackage` (not a reference to
+     * `MainActivity`) so this plugin stays standalone-extractable — see the
+     * file header.
+     */
+    private fun tapPendingIntent(downloadId: Long): PendingIntent {
+        val launchIntent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+            ?: Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(ctx.packageName)
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(
+            ctx,
+            downloadId.toInt(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun postProgressNotification(downloadId: Long, event: DownloadEventPayload) {
+        ensureNotificationChannel()
+        val title = notificationTitles[downloadId] ?: "Downloading"
+        val builder = NotificationCompat.Builder(ctx, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentIntent(tapPendingIntent(downloadId))
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        when (event.status) {
+            "running" -> {
+                builder.setOngoing(true)
+                builder.setContentText("Downloading…")
+                // Progress bar scale is permille (0..1000), not raw byte
+                // counts: model downloads in this app can be multi-gigabyte,
+                // and NotificationCompat.setProgress's (max, progress) are
+                // both plain Ints — a raw byte count over ~2 GB overflows
+                // Int.MAX_VALUE and wraps, corrupting the bar. Scaling to a
+                // fixed small range sidesteps the file-size ceiling entirely.
+                if (event.totalBytes > 0) {
+                    val permille = ((event.bytesDownloaded * 1000) / event.totalBytes)
+                        .toInt().coerceIn(0, 1000)
+                    builder.setProgress(1000, permille, false)
+                } else {
+                    builder.setProgress(0, 0, true)
+                }
+            }
+            "paused" -> {
+                builder.setOngoing(true)
+                builder.setContentText("Paused")
+            }
+            "complete" -> {
+                builder.setOngoing(false)
+                builder.setAutoCancel(true)
+                builder.setContentText("Download complete")
+            }
+            "failed" -> {
+                builder.setOngoing(false)
+                builder.setAutoCancel(true)
+                builder.setContentText("Download failed")
+            }
+        }
+        notificationManager.notify(downloadId.toInt(), builder.build())
+        // Test-observable marker (mirrors AgentService's [pidroid:5e] pattern) —
+        // tests/android/file-downloader.spec.ts asserts on this to confirm
+        // this plugin's OWN notification (tappable, opens the app) was posted,
+        // as opposed to DownloadManager's own (VISIBILITY_HIDDEN, suppressed).
+        Log.d(TAG, "[pidroid:downloads] notification posted: id=$downloadId status=${event.status} title=$title")
+    }
+
+    private fun cancelNotification(downloadId: Long) {
+        notificationManager.cancel(downloadId.toInt())
+        Log.d(TAG, "[pidroid:downloads] notification cancelled: id=$downloadId")
     }
 
     private fun queryEvent(downloadId: Long): DownloadEventPayload? {

@@ -1,11 +1,16 @@
 package app.pidroid
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -152,6 +157,18 @@ class MainActivity : TauriActivity() {
         }
     }
 
+    /**
+     * On API 33+ (Android 13), posting ANY notification — the AgentService
+     * foreground-service notification, the file-downloader plugin's download
+     * progress notification — requires this runtime grant, not just the
+     * manifest declaration. Must be registered before the Activity reaches
+     * STARTED, so this is a property initializer, not something called from
+     * onCreate. A denial just means those notifications silently don't show;
+     * nothing in the app depends on the grant to function.
+     */
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
+
     /** Reference captured in onWebViewCreate; null until the WebView is attached. */
     private var wv: WebView? = null
 
@@ -208,6 +225,13 @@ class MainActivity : TauriActivity() {
         //
         // Phase 6 Task 5d.
         MainWebViewHolder.startAgentService()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     /**

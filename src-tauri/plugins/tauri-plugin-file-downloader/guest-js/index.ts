@@ -16,9 +16,11 @@ export async function startDownload(
     relativePath: string;
     headers?: Record<string, string>;
     allowMetered?: boolean;
-    /** Opaque notification title/description text (Android's system download
-     * notification). This plugin has no concept of what is being
-     * downloaded — callers pass whatever text they want shown. */
+    /** Opaque notification title/description text. On Android this is shown
+     * in the plugin's own download-progress notification (Android's own
+     * DownloadManager notification is suppressed — see DownloaderPlugin.kt).
+     * This plugin has no concept of what is being downloaded — callers pass
+     * whatever text they want shown. */
     title?: string;
     description?: string;
   },
