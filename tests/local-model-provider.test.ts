@@ -787,6 +787,140 @@ describe("localModelProviderFactory", () => {
     setLocalLlmSpeculativeDecoding("auto");
   });
 
+  describe("loadEntryNow", () => {
+    it("loads a pinned entry and reports the result, without throwing", async () => {
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          return { activeBackend: "npu", supportsSpeculativeDecoding: true };
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-pinned");
+
+      expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
+    });
+
+    it("returns ok:false for an unpinned entry without calling invoke", async () => {
+      const invoke = vi.fn();
+      const factory = localModelProviderFactory({ invoke });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-unpinned");
+
+      expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
+      expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it("returns ok:false for an unknown entry id without calling invoke", async () => {
+      const invoke = vi.fn();
+      const factory = localModelProviderFactory({ invoke });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("no-such-entry");
+
+      expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
+      expect(invoke).not.toHaveBeenCalled();
+    });
+
+    it("returns the specific MTP-unsupported message when the marker string is present", async () => {
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          throw new Error(
+            'model does not support speculative decoding (MTP): "fixture.litertlm" (speculativeDecoding was "on")',
+          );
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-pinned");
+
+      expect(result).toEqual({
+        ok: false,
+        error:
+          'This model doesn\'t support MTP (multi-token prediction). Switch "Speculative decoding" to Auto or Off in Settings → Local model.',
+      });
+    });
+
+    it("falls back to the generic download-first message for any other load_model rejection", async () => {
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") throw new Error("native engine: file not found");
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-pinned");
+
+      expect(result).toEqual({ ok: false, error: DOWNLOAD_FIRST_MESSAGE });
+    });
+
+    it("sets loadedModelId so a subsequent streamSimple call skips reloading", async () => {
+      const invoke = vi.fn();
+      let loadCalls = 0;
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          loadCalls++;
+          return { activeBackend: "cpu" };
+        }
+        if (cmd === "plugin:local-llm|generate") {
+          const channel = args.onEvent as Channel<LlmEvent>;
+          queueMicrotask(() => channel.onmessage!({ type: "done" }));
+          return undefined;
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const pi = makeFakePi();
+      const factory = localModelProviderFactory({ invoke });
+      factory(pi as any);
+
+      await factory.loadEntryNow("fixture-pinned");
+      expect(loadCalls).toBe(1);
+
+      await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+      expect(loadCalls).toBe(1); // streamSimple's ensureModelLoaded saw loadedModelId already set
+    });
+  });
+
+  it("streamSimple: an MTP-unsupported load_model rejection surfaces the specific message as a chat error", async () => {
+    const invoke = vi.fn();
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        throw new Error('model does not support speculative decoding (MTP): "fixture.litertlm"');
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+    const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+      | { type: "error"; error: { errorMessage?: string } }
+      | undefined;
+    expect(errorEvent).toBeDefined();
+    expect(errorEvent!.error.errorMessage).toBe(
+      'This model doesn\'t support MTP (multi-token prediction). Switch "Speculative decoding" to Auto or Off in Settings → Local model.',
+    );
+  });
+
   it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {
     const pi = makeFakePi();
     localModelProviderFactory({ invoke: vi.fn(), getPreferHardwareModels: () => false })(pi as any);

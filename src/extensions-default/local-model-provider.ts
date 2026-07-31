@@ -250,20 +250,58 @@ function joinDownloadsPath(downloadsRoot: string, relativePath: string): string 
   return `${downloadsRoot.replace(/\/+$/, "")}/${relativePath}`;
 }
 
+/** Substring of the message `LlmEngineHost.kt`'s `load()` throws when
+ * `speculativeDecoding == "on"` AND its `Capabilities` probe has
+ * DEFINITIVELY determined the model file lacks an MTP head (fail-fast path,
+ * not the generic `Engine.initialize()` failure — see that file's `load()`
+ * KDoc). This exact string survives verbatim through `describe(t)` ->
+ * `invoke.reject(...)` -> the JS rejection's `.message`. */
+const MTP_UNSUPPORTED_MARKER = "does not support speculative decoding";
+
+/**
+ * Extracts a readable error message from any `load_model`/`generate`
+ * failure. Shared by `toReadableStreamError` (the lazy mid-chat load path)
+ * and `loadEntryNow` (the explicit "Load now" button path) so both surfaces
+ * give the identical, correct message for the one distinguishable failure
+ * mode this app can recognize.
+ */
+function describeLoadError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (message.includes(MTP_UNSUPPORTED_MARKER)) {
+    return (
+      "This model doesn't support MTP (multi-token prediction). Switch " +
+      '"Speculative decoding" to Auto or Off in Settings → Local model.'
+    );
+  }
+  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+}
+
 /**
  * Extracts a readable error message from any `streamSimple` failure —
  * either the lazy `load_model` call or `generate` itself rejecting before a
  * single wire event arrived. See design decision 2 above.
  */
 function toReadableStreamError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+  return describeLoadError(err);
 }
 
-/** Extension factory + an escape hatch to invalidate the currently-loaded
- * model tracking from OUTSIDE the extension-runtime closure — see
- * `resetLoadedModel`'s doc comment below for why this exists. */
-export type LocalModelExtensionFactory = ExtensionFactory & { resetLoadedModel: () => void };
+/** Result of an explicit "Load now" attempt (`LocalModelSection.tsx`'s
+ * button, via the `load_local_model` Pi RPC command) — mirrors, but is
+ * deliberately separate from, `streamSimple`'s settle-on-reject event shape:
+ * this is a direct request/response, not a stream. */
+export type LoadEntryNowResult =
+  | { ok: true; activeBackend: string; supportsSpeculativeDecoding?: boolean }
+  | { ok: false; error: string };
+
+/** Extension factory + two escape hatches into the CURRENT session's
+ * extension-runtime closure, for callers outside it (Pi RPC command
+ * handlers) — see `resetLoadedModel`'s doc comment below for why this
+ * pattern exists, and `loadEntryNow`'s own doc comment for why it needs the
+ * same pattern. */
+export type LocalModelExtensionFactory = ExtensionFactory & {
+  resetLoadedModel: () => void;
+  loadEntryNow: (entryId: string) => Promise<LoadEntryNowResult>;
+};
 
 export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalModelExtensionFactory {
   // Mutable slot, updated by whichever session's extension-factory
@@ -274,6 +312,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
   // that is, without changing the existing per-session reset-on-rebuild
   // behavior at all.
   let resetCurrentSessionLoadedModel: (() => void) | null = null;
+  let loadEntryNowCurrentSession: ((entryId: string) => Promise<LoadEntryNowResult>) | null = null;
 
   // Cached once per worker lifetime — device SoC fields never change at
   // runtime (mirrors LocalModelSection.tsx's own boot-time getDeviceSoc()
@@ -335,6 +374,34 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       });
       loadedModelKey = modelKey;
     }
+
+    /**
+     * Explicit, non-lazy load — the "Load now" button's Pi RPC target
+     * (`load_local_model`). Shares `loadedModelId`/`deps.invoke` with
+     * `ensureModelLoaded` above (same closure) so the two never disagree
+     * about what's currently loaded. Never throws: every failure becomes
+     * `{ ok: false, error }` so the RPC round trip always resolves with a
+     * result, matching `LoadEntryNowResult`'s contract.
+     */
+    async function loadEntryNow(entryId: string): Promise<LoadEntryNowResult> {
+      const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === entryId);
+      if (!entry || !isPinned(entry)) {
+        return { ok: false, error: "Model is not downloaded." };
+      }
+      try {
+        const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
+        const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry));
+        const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
+          "plugin:local-llm|load_model",
+          { modelPath, backend: "auto", speculativeDecoding: speculativeDecodingMode },
+        );
+        loadedModelId = entry.id;
+        return { ok: true, ...result };
+      } catch (err) {
+        return { ok: false, error: describeLoadError(err) };
+      }
+    }
+    loadEntryNowCurrentSession = loadEntryNow;
 
     function streamSimple(
       model: Model<any>,
@@ -594,6 +661,16 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
     resetLoadedModel: (): void => {
       resetCurrentSessionLoadedModel?.();
     },
+    /**
+     * Loads `entryId` immediately, for the CURRENTLY-active session's
+     * extension-runtime closure — see `resetLoadedModel`'s doc comment
+     * above for why an outside-the-closure escape hatch is needed at all.
+     * Resolves `{ ok: false, error: "not ready" }` in the (practically
+     * unreachable, since `loadEntryNowCurrentSession` is set synchronously
+     * during `extensionFactory`) case no session has run yet.
+     */
+    loadEntryNow: (entryId: string): Promise<LoadEntryNowResult> =>
+      loadEntryNowCurrentSession ? loadEntryNowCurrentSession(entryId) : Promise.resolve({ ok: false, error: "not ready" }),
   });
 }
 
