@@ -360,6 +360,14 @@ declare global {
         event: { status: string; bytesDownloaded: number; totalBytes: number; reason?: string; absolutePath?: string },
       ) => void;
       failNextCancel: (downloadId: number) => void;
+      /**
+       * Task 6 (`tests/e2e/local-model-settings.spec.ts` "Load now:
+       * forced-MTP-unsupported failure" case): makes the NEXT
+       * `plugin:local-llm|load_model` call reject with `message`, then
+       * reverts to the normal `setLoadModelResult` success. See
+       * tauri-mock.ts's `failNextLoadModel` implementation.
+       */
+      failNextLoadModel: (message: string) => void;
       setLocalLlmStatus: (status: {
         loaded: boolean;
         modelPath?: string;
