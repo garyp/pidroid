@@ -10,6 +10,7 @@ import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent, PiRpcResponse } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
+import { getLocalLlmSpeculativeDecoding, setLocalLlmSpeculativeDecoding } from "../src/extensions-default/local-model-provider";
 
 // ---------------------------------------------------------------------------
 // node-fs stub mock — unlinkSync needs to be a no-op in Node/vitest
@@ -846,6 +847,47 @@ describe("pi-rpc-server (session lifecycle)", () => {
     const client = new PiRpcClient(port1 as any);
 
     await expect(client.setPreferHardwareAcceleratedModels(true)).resolves.toBeUndefined();
+  });
+
+  // ── speculativeDecoding (MTP) global mode + explicit "Load now" ────────────
+
+  it("set_local_llm_speculative_decoding calls the worker-state setter and resets local-model load tracking", async () => {
+    // This file mirrors the real `local-model-provider` module state rather
+    // than mocking it (no other test here uses vi.doMock) — same pragmatic
+    // pattern tests/local-model-provider.test.ts uses for
+    // setLocalLlmConstrainedDecoding/constrainedDecodingMode.
+    const { port1, port2 } = createInMemoryChannel();
+    const resetLocalModelLoad = vi.fn();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", resetLocalModelLoad });
+    const client = new PiRpcClient(port1 as any);
+
+    await client.setLocalLlmSpeculativeDecoding("on");
+
+    expect(getLocalLlmSpeculativeDecoding()).toBe("on");
+    expect(resetLocalModelLoad).toHaveBeenCalledTimes(1);
+    setLocalLlmSpeculativeDecoding("auto");
+  });
+
+  it("load_local_model calls loadLocalModelEntry and returns its result", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    const loadLocalModelEntry = vi.fn().mockResolvedValue({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", loadLocalModelEntry });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.loadLocalModel("qwen3-0.6b");
+
+    expect(loadLocalModelEntry).toHaveBeenCalledWith("qwen3-0.6b");
+    expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
+  });
+
+  it("load_local_model returns ok:false when loadLocalModelEntry is not configured", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+    const client = new PiRpcClient(port1 as any);
+
+    const result = await client.loadLocalModel("qwen3-0.6b");
+
+    expect(result).toEqual({ ok: false, error: "load_local_model: loadLocalModelEntry not configured on RPC server" });
   });
 
 });

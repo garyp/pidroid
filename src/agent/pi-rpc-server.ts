@@ -15,7 +15,7 @@ import { parseNeedsApproval } from "../lib/needs-approval";
 import { scrubDelta } from "../lib/scrub-credentials";
 import { createPiDroidAuthInteraction } from "./auth-interaction";
 import { setLlmActiveProvider } from "./llm-fetch";
-import { setLocalLlmConstrainedDecoding } from "../extensions-default/local-model-provider";
+import { setLocalLlmConstrainedDecoding, setLocalLlmSpeculativeDecoding } from "../extensions-default/local-model-provider";
 import { applySessionGuards } from "./session-guards";
 import { takeRegisteredRenderers } from "./extension-host";
 import { SurfaceRuntime } from "./widgets/surface-runtime";
@@ -231,6 +231,14 @@ export interface PiRpcServerOptions {
    * tests/harnesses that don't wire a local-model provider still work.
    */
   resetLocalModelLoad?: () => void;
+  /**
+   * Runs `local-model-provider.ts`'s `loadEntryNow(entryId)` for the
+   * currently-active session — the `load_local_model` command's target.
+   * Optional so tests/harnesses that don't wire a local-model provider still
+   * work (the handler resolves `{ ok: false, error }` instead of throwing;
+   * see the case below).
+   */
+  loadLocalModelEntry?: (entryId: string) => Promise<{ ok: true; activeBackend: string; supportsSpeculativeDecoding?: boolean } | { ok: false; error: string }>;
 }
 
 let nextMessageId = 1;
@@ -1353,6 +1361,24 @@ export function createPiRpcServer(
         // `local-model-provider`'s streamSimple reads it per request.
         setLocalLlmConstrainedDecoding(command.mode);
         return ack();
+
+      case "set_local_llm_speculative_decoding":
+        // Worker-side module state, applied at the NEXT load_model call
+        // (not per-request, unlike constrained decoding) — so an
+        // already-loaded model must be invalidated for the new mode to ever
+        // take effect. Reuses the exact same reset plumbing
+        // set_prefer_hardware_accelerated_models already established.
+        setLocalLlmSpeculativeDecoding(command.mode);
+        options.resetLocalModelLoad?.();
+        return ack();
+
+      case "load_local_model": {
+        if (!options.loadLocalModelEntry) {
+          return ackResult({ ok: false, error: "load_local_model: loadLocalModelEntry not configured on RPC server" });
+        }
+        const result = await options.loadLocalModelEntry(command.entryId);
+        return ackResult(result);
+      }
 
       case "get_current_settings": {
         const sm = currentSession.settingsManager;
