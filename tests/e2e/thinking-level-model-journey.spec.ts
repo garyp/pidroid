@@ -60,13 +60,15 @@ test.describe("journey: thinking level follows the selected model", () => {
     await page.locator("#settings-provider").selectOption(LOCAL_PROVIDER);
     const localOptions = await expectConsistent(page, "pidroid-local");
 
-    // Concrete regression catcher, not just the invariant: the local models
-    // declare no `thinkingLevelMap`, and getSupportedThinkingLevels only keeps
-    // "xhigh"/"max" when a model maps them explicitly. Seeing either here
-    // means the UI has gone back to rendering its hardcoded fallback list.
-    expect(localOptions).not.toContain("xhigh");
-    expect(localOptions).not.toContain("max");
-    expect(localOptions).toContain("off");
+    // Concrete regression catcher, not just the invariant: LiteRT-LM's
+    // `enable_thinking` is a boolean, not a graded budget (local-llm.md
+    // "Thinking is a setting"), so `local-model-provider.ts` maps reasoning-
+    // capable local models to exactly ["off", "medium"] — "xhigh"/"max" stay
+    // excluded by getSupportedThinkingLevels' own default (opt-in only), and
+    // "minimal"/"low"/"high" are explicitly nulled out because they would be
+    // indistinguishable from "medium" on-device. Seeing any of them here means
+    // the UI is back to advertising a granularity the wire protocol can't honor.
+    expect(localOptions.sort()).toEqual(["medium", "off"]);
 
     // Save before leaving. SettingsView re-reads the PERSISTED defaults from
     // the worker on every mount, so an unsaved provider switch is discarded by
