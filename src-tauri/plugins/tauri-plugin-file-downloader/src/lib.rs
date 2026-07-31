@@ -63,6 +63,8 @@ async fn start_download<R: Runtime>(
     relative_path: String,
     headers: Option<HashMap<String, String>>,
     allow_metered: Option<bool>,
+    title: Option<String>,
+    description: Option<String>,
     on_event: Channel<DownloadEvent>,
 ) -> std::result::Result<StartDownloadResponse, String> {
     // Containment check BEFORE dispatch, so it applies to every platform impl
@@ -71,7 +73,7 @@ async fn start_download<R: Runtime>(
     // its own belt-and-braces canonical-prefix check for when the plugin is
     // extracted and used standalone).
     paths::validate_relative_path(&relative_path)?;
-    let payload = StartDownloadRequest { url, relative_path, headers, allow_metered };
+    let payload = StartDownloadRequest { url, relative_path, headers, allow_metered, title, description };
     app.file_downloader()
         .start_download(payload, on_event)
         .map_err(Into::into)

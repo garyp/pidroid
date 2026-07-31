@@ -43,6 +43,14 @@ class StartDownloadArgs {
     lateinit var relativePath: String
     var headers: Map<String, String>? = null
     var allowMetered: Boolean? = null
+    // Opaque caller-supplied notification text — this plugin has no concept
+    // of what is being downloaded, only that a caller may want the system
+    // download notification to say something more specific than the
+    // destination file name (which, per TEMP_SUFFIX below, is never the
+    // real final name anyway). Left null = Android's default notification
+    // text (whatever DownloadManager derives on its own).
+    var title: String? = null
+    var description: String? = null
     lateinit var onEvent: Channel
 }
 
@@ -191,6 +199,8 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             .setDestinationUri(Uri.fromFile(tempDest))
             .setAllowedOverMetered(args.allowMetered ?: false)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+        args.title?.let { request.setTitle(it) }
+        args.description?.let { request.setDescription(it) }
         args.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
 
         val id = downloadManager.enqueue(request)

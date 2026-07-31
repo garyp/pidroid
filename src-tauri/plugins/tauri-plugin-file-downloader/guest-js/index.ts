@@ -11,7 +11,17 @@ export interface DownloadEvent {
 export type DownloadEntry = Omit<DownloadEvent, "reason">;
 
 export async function startDownload(
-  opts: { url: string; relativePath: string; headers?: Record<string, string>; allowMetered?: boolean },
+  opts: {
+    url: string;
+    relativePath: string;
+    headers?: Record<string, string>;
+    allowMetered?: boolean;
+    /** Opaque notification title/description text (Android's system download
+     * notification). This plugin has no concept of what is being
+     * downloaded — callers pass whatever text they want shown. */
+    title?: string;
+    description?: string;
+  },
   onEvent: (e: DownloadEvent) => void,
 ): Promise<{ downloadId: number }> {
   const channel = new Channel<DownloadEvent>();

@@ -735,7 +735,14 @@ export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
     try {
       const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
       const { downloadId } = await startDownload(
-        { url: preferred.url, relativePath: modelRelativePath(entry), headers, allowMetered: false },
+        {
+          url: preferred.url,
+          relativePath: modelRelativePath(entry),
+          headers,
+          allowMetered: false,
+          title: entry.name,
+          description: "Downloading model…",
+        },
         (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
       );
       // Persist the reattach mapping now that a real downloadId exists —

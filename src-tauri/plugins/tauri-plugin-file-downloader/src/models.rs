@@ -7,6 +7,12 @@ pub struct StartDownloadRequest {
     pub relative_path: String,
     pub headers: Option<std::collections::HashMap<String, String>>,
     pub allow_metered: Option<bool>,
+    /// Opaque caller-supplied notification text (system download
+    /// notification title/description). This plugin never inspects or
+    /// derives meaning from these — see `DownloaderPlugin.kt`'s
+    /// `StartDownloadArgs` doc comment.
+    pub title: Option<String>,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
