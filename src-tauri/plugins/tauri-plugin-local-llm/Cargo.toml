@@ -12,12 +12,3 @@ tauri = { version = "2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
-
-# SPIKE ONLY (2026-07-31 llama.cpp backend evaluation) — not for merge.
-# Android-only so a host `cargo check` never triggers the CMake/C++ sub-build.
-# Default features are `openmp` + `android-shared-stdcxx`; llama-cpp-sys-2's
-# build.rs skips openmp on Android anyway, and android-shared-stdcxx is what
-# makes the CMake build use ANDROID_STL=c++_shared and emit
-# `cargo:rustc-link-lib=c++_shared`.
-[target.'cfg(target_os = "android")'.dependencies]
-llama-cpp-2 = "=0.1.144"

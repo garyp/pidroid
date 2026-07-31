@@ -6,10 +6,6 @@ use tauri::{
 
 mod models;
 
-// SPIKE ONLY (2026-07-31 llama.cpp backend evaluation) — not for merge.
-#[cfg(target_os = "android")]
-mod llama_probe;
-
 #[cfg(desktop)]
 mod desktop;
 #[cfg(mobile)]
@@ -132,17 +128,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             get_device_soc,
         ])
         .setup(|app, api| {
-            // SPIKE ONLY (2026-07-31 llama.cpp backend evaluation) — not for merge.
-            // The env read is opaque to the optimizer, so this call site keeps
-            // llama.cpp reachable from the final cdylib without ever running at
-            // boot in practice.
-            #[cfg(target_os = "android")]
-            if let Ok(model_path) = std::env::var("PIDROID_LLAMA_PROBE") {
-                eprintln!(
-                    "[pidroid-spike] {}",
-                    llama_probe::probe(std::path::Path::new(&model_path))
-                );
-            }
             #[cfg(mobile)]
             let local_llm = mobile::init(app, api)?;
             #[cfg(desktop)]
