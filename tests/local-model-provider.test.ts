@@ -755,7 +755,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(capturedLoadArgs.speculativeDecoding).toBe("auto");
@@ -780,7 +780,7 @@ describe("localModelProviderFactory", () => {
 
     setLocalLlmSpeculativeDecoding("on");
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(capturedLoadArgs.speculativeDecoding).toBe("on");
@@ -798,7 +798,7 @@ describe("localModelProviderFactory", () => {
         throw new Error(`unexpected invoke: ${cmd}`);
       });
 
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
       const result = await factory.loadEntryNow("fixture-pinned");
@@ -808,7 +808,7 @@ describe("localModelProviderFactory", () => {
 
     it("returns ok:false for an unpinned entry without calling invoke", async () => {
       const invoke = vi.fn();
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
       const result = await factory.loadEntryNow("fixture-unpinned");
@@ -819,7 +819,7 @@ describe("localModelProviderFactory", () => {
 
     it("returns ok:false for an unknown entry id without calling invoke", async () => {
       const invoke = vi.fn();
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
       const result = await factory.loadEntryNow("no-such-entry");
@@ -840,7 +840,7 @@ describe("localModelProviderFactory", () => {
         throw new Error(`unexpected invoke: ${cmd}`);
       });
 
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
       const result = await factory.loadEntryNow("fixture-pinned");
@@ -852,7 +852,11 @@ describe("localModelProviderFactory", () => {
       });
     });
 
-    it("falls back to the generic download-first message for any other load_model rejection", async () => {
+    it("falls back to a 'Load failed' message (not the chat path's download-first message) for any other load_model rejection", async () => {
+      // loadEntryNow is only ever called for a PINNED, already-downloaded
+      // entry (the "Load now" button only renders once an entry is `ready`),
+      // so telling the user to download it — DOWNLOAD_FIRST_MESSAGE, the
+      // chat path's fallback — would be actively wrong here.
       const invoke = vi.fn();
       invoke.mockImplementation(async (cmd: string) => {
         if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
@@ -860,15 +864,15 @@ describe("localModelProviderFactory", () => {
         throw new Error(`unexpected invoke: ${cmd}`);
       });
 
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
       const result = await factory.loadEntryNow("fixture-pinned");
 
-      expect(result).toEqual({ ok: false, error: DOWNLOAD_FIRST_MESSAGE });
+      expect(result).toEqual({ ok: false, error: "Load failed: native engine: file not found" });
     });
 
-    it("sets loadedModelId so a subsequent streamSimple call skips reloading", async () => {
+    it("sets loadedModelKey so a subsequent streamSimple call skips reloading", async () => {
       const invoke = vi.fn();
       let loadCalls = 0;
       invoke.mockImplementation(async (cmd: string, args: any) => {
@@ -886,14 +890,14 @@ describe("localModelProviderFactory", () => {
       });
 
       const pi = makeFakePi();
-      const factory = localModelProviderFactory({ invoke });
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(pi as any);
 
       await factory.loadEntryNow("fixture-pinned");
       expect(loadCalls).toBe(1);
 
       await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
-      expect(loadCalls).toBe(1); // streamSimple's ensureModelLoaded saw loadedModelId already set
+      expect(loadCalls).toBe(1); // streamSimple's ensureModelLoaded saw loadedModelKey already set
     });
   });
 
@@ -908,7 +912,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);

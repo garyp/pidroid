@@ -229,6 +229,12 @@ export interface PiRpcServerOptions {
    * `plugin:local-llm|unload_model` from the main thread, which this
    * worker-side RPC handler has no other way to observe). Optional so
    * tests/harnesses that don't wire a local-model provider still work.
+   *
+   * ALSO called on every `set_local_llm_speculative_decoding` command — that
+   * flag is applied at `load_model` time (not per-request), so an
+   * already-loaded model must have its `loadedModelId` invalidated for a
+   * changed mode to ever take effect on the next load. See that command's
+   * case below.
    */
   resetLocalModelLoad?: () => void;
   /**

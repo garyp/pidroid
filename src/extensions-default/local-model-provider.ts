@@ -258,20 +258,34 @@ function joinDownloadsPath(downloadsRoot: string, relativePath: string): string 
  * `invoke.reject(...)` -> the JS rejection's `.message`. */
 const MTP_UNSUPPORTED_MARKER = "does not support speculative decoding";
 
+/** Surfaced when a `load_model`/`generate` rejection's message contains
+ * `MTP_UNSUPPORTED_MARKER`. Hoisted to a single named constant so
+ * `describeLoadError` (the chat path, via `toReadableStreamError`) and
+ * `loadEntryNow`'s own catch block (see below) reference the SAME
+ * definition instead of two copies that could drift. */
+const MTP_UNSUPPORTED_MESSAGE =
+  "This model doesn't support MTP (multi-token prediction). Switch " +
+  '"Speculative decoding" to Auto or Off in Settings → Local model.';
+
 /**
  * Extracts a readable error message from any `load_model`/`generate`
- * failure. Shared by `toReadableStreamError` (the lazy mid-chat load path)
- * and `loadEntryNow` (the explicit "Load now" button path) so both surfaces
- * give the identical, correct message for the one distinguishable failure
- * mode this app can recognize.
+ * failure for the CHAT path (`toReadableStreamError`, i.e. the lazy
+ * mid-chat load inside `streamSimple`). Its non-MTP-marker fallback,
+ * `DOWNLOAD_FIRST_MESSAGE`, is correct there because that path's caller
+ * (`streamSimple`) already short-circuits unpinned/not-yet-downloaded
+ * entries before ever calling `invoke()` — so by the time this function
+ * runs, "download this model" is still the best guess for an
+ * unrecognized native-engine failure.
+ *
+ * Do NOT reuse this for `loadEntryNow`: that path is only ever reachable
+ * for an already-downloaded, pinned entry (see its own doc comment), so
+ * the same fallback would be actively wrong there. `loadEntryNow` has its
+ * own catch block with its own fallback message instead.
  */
 function describeLoadError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
   if (message.includes(MTP_UNSUPPORTED_MARKER)) {
-    return (
-      "This model doesn't support MTP (multi-token prediction). Switch " +
-      '"Speculative decoding" to Auto or Off in Settings → Local model.'
-    );
+    return MTP_UNSUPPORTED_MESSAGE;
   }
   return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
 }
@@ -356,6 +370,23 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
      * always picked up on the next generate. Only ever called for a PINNED
      * entry (checked by the caller); an unpinned entry short-circuits
      * before this is reached.
+     *
+     * Calls `plugin:file-downloader|get_downloads_root` and
+     * `plugin:local-llm|load_model` directly via `deps.invoke` rather than
+     * the guest-js `getDownloadsRoot()`/`loadModel()` exports
+     * (`@pidroid/plugin-file-downloader`, `@pidroid/plugin-local-llm`)
+     * those modules provide: the guest-js helpers import `invoke` directly
+     * from `@tauri-apps/api/core` at module scope (no DI seam), so they
+     * can't be swapped for a scripted test double the way `deps.invoke` can
+     * (see the `InvokeFn`/`net-host-api.ts` precedent in the file's top doc
+     * comment). This hand-rolls the same command names/argument shapes —
+     * `"plugin:file-downloader|get_downloads_root"`,
+     * `"plugin:local-llm|load_model"` with `{ modelPath, backend,
+     * speculativeDecoding }` — as a DUPLICATE of the contract already
+     * defined in those guest-js files; keep the two in sync if either
+     * command's name or argument shape ever changes. `loadEntryNow` below is
+     * a SECOND call site sharing this same duplicated-contract concern —
+     * check both places.
      */
     async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
       const preferHardware = deps.getPreferHardwareModels();
@@ -377,7 +408,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
 
     /**
      * Explicit, non-lazy load — the "Load now" button's Pi RPC target
-     * (`load_local_model`). Shares `loadedModelId`/`deps.invoke` with
+     * (`load_local_model`). Shares `loadedModelKey`/`deps.invoke` with
      * `ensureModelLoaded` above (same closure) so the two never disagree
      * about what's currently loaded. Never throws: every failure becomes
      * `{ ok: false, error }` so the RPC round trip always resolves with a
@@ -389,16 +420,33 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         return { ok: false, error: "Model is not downloaded." };
       }
       try {
+        const preferHardware = deps.getPreferHardwareModels();
+        const deviceSoc = await resolveDeviceSoc();
+        // Non-null: isPinned(entry) guarantees selectArtifact's portable fallback.
+        const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
+        const modelKey = `${entry.id}:${preferred.soc}`;
         const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
-        const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry));
+        const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
         const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
           "plugin:local-llm|load_model",
           { modelPath, backend: "auto", speculativeDecoding: speculativeDecodingMode },
         );
-        loadedModelId = entry.id;
+        loadedModelKey = modelKey;
         return { ok: true, ...result };
       } catch (err) {
-        return { ok: false, error: describeLoadError(err) };
+        // Deliberately NOT `describeLoadError` here (see that function's doc
+        // comment): `loadEntryNow` is only ever called for a PINNED,
+        // already-downloaded entry (the "Load now" button only renders once
+        // an entry is `ready`), so `describeLoadError`'s generic fallback —
+        // `DOWNLOAD_FIRST_MESSAGE`, "Download this model in Settings" — would
+        // be actively misleading and could push a user to delete/re-download
+        // a fine multi-hundred-MB file for no reason. This catch keeps the
+        // two recognizable failure modes (MTP-unsupported, desktop) but gives
+        // any other failure its own message instead.
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes(MTP_UNSUPPORTED_MARKER)) return { ok: false, error: MTP_UNSUPPORTED_MESSAGE };
+        if (message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        return { ok: false, error: `Load failed: ${message}` };
       }
     }
     loadEntryNowCurrentSession = loadEntryNow;

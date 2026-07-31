@@ -475,6 +475,16 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           // Badge just won't refresh — same best-effort handling as the
           // mount-time status() call above.
         }
+        // Drop a stale notice from a previous failed attempt (e.g. an
+        // MTP-unsupported failure while forced "On", followed by a switch
+        // to "Auto" and a successful Load now) — otherwise the fresh status
+        // badge and the old failure notice would both show forever.
+        setEntryStates((prev) => {
+          const current = prev[entryId];
+          if (!current?.notice) return prev;
+          const { notice: _drop, ...rest } = current;
+          return { ...prev, [entryId]: rest as EntryRuntimeState };
+        });
       } else {
         const message = result?.error ?? "Load failed: no response from worker.";
         const key = preferredSlotKey(entryId);

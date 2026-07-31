@@ -436,6 +436,31 @@ instead of a separate probe was rejected — LiteRT-LM's JNI layer throws one ge
 `LiteRtLmJniException` with no distinguishable code for "unsupported" vs. any other init failure):
 `src-tauri/plugins/tauri-plugin-local-llm/README.md` ("Speculative decoding (MTP)").
 
+### Also a Settings toggle
+
+The knob above is now user-facing: Settings → Local model exposes an Auto/On/Off control
+(`data-testid="local-model-speculative-decoding"`), backed by `src/lib/local-llm-settings.ts`'s
+`getSpeculativeDecodingMode`/`setSpeculativeDecodingMode` — main-thread `localStorage` state, not a
+`SettingsManager` field, for the same reason as constrained decoding above (PiDroid's own knob,
+no generic key/value API on the upstream typed surface). It's pushed to the worker via the
+`set_local_llm_speculative_decoding` Pi RPC command, and `App.tsx` re-pushes it at boot for the
+same "re-apply path" reason constrained decoding does — a worker restart resets the module state
+to `"auto"`.
+
+**One deliberate asymmetry vs. constrained decoding**: because this flag is applied at
+`load_model` time rather than read per-request, `set_local_llm_speculative_decoding`'s RPC handler
+also calls `resetLocalModelLoad()` (the same reset `set_prefer_hardware_accelerated_models` uses)
+so an already-loaded model picks up a changed mode on its *next* load. Constrained decoding needs
+no such reset — it's read fresh on every `generate()` call regardless of `loadedModelKey`.
+
+Settings also gained a per-entry "Load now" button (only rendered once an entry is downloaded and
+`ready`) that explicitly triggers a load via a new `load_local_model` Pi RPC command /
+`loadEntryNow` on the worker side, so MTP-unsupported and other load failures surface immediately
+in Settings instead of only on the next chat turn. Covered by
+`src/extensions-default/local-model-provider.ts`, `src/ui/LocalModelSection.tsx`,
+`tests/local-model-provider.test.ts`, `tests/local-llm-speculative-decoding.test.tsx`,
+`tests/e2e/local-llm-speculative-decoding.spec.ts`, and `tests/e2e/local-model-settings.spec.ts`.
+
 ---
 
 ## Model catalog
