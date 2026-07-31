@@ -192,6 +192,22 @@ const PLACEHOLDER_BASE_URL = "local://pidroid-local";
  * even though there's nothing to configure. */
 const PLACEHOLDER_API_KEY = "unused-local-model-has-no-remote-auth";
 
+/**
+ * Collapses pi-ai's graded thinking-level picker to the two states LiteRT-LM
+ * actually has. `enable_thinking` (docs/architecture/local-llm.md "Thinking
+ * is a setting") is a boolean prompt-template variable — "the graded levels
+ * (minimal/low/medium/high) are all equivalent here" — and
+ * `local-model-provider.ts`'s own `enableThinking` derivation below already
+ * treats every non-"off" level identically. Without this map,
+ * `getSupportedThinkingLevels` falls back to the full 7-level default (any
+ * level not explicitly nulled survives), so Settings offered "medium" vs
+ * "high" as if they were distinct — a distinction the wire protocol has no
+ * way to honor. Nulling `minimal`/`low`/`high` leaves exactly `off` and
+ * `medium` as the two selectable states; `xhigh`/`max` are excluded by
+ * pi-ai's own default (opt-in only, unmapped here).
+ */
+const LOCAL_LLM_THINKING_LEVEL_MAP = { minimal: null, low: null, high: null } as const;
+
 /** Output-token cap advertised to pi-ai's UI/context-usage accounting only.
  * `LocalLlmRequest.maxTokens` is accepted-then-ignored by the Kotlin host
  * (see `event-adapter.ts`'s "done" mapping-decision doc comment — the wire
@@ -483,6 +499,9 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         // Settings thinking-level control inert, while the engine went on
         // reasoning anyway because nothing ever set `enable_thinking`.
         reasoning: entry.thinking,
+        // Only meaningful when reasoning is true; a false `reasoning` already
+        // clamps getSupportedThinkingLevels to ["off"] on its own.
+        thinkingLevelMap: entry.thinking ? LOCAL_LLM_THINKING_LEVEL_MAP : undefined,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: entry.contextWindow,

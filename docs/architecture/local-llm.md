@@ -276,6 +276,20 @@ that declares none (including the "Custom…" free-text path). This applies to r
 too — before it, the picker offered levels `clampThinkingLevel` would silently discard, so the
 UI and the session could disagree about what was set.
 
+`getSupportedThinkingLevels` isn't one fixed list, either — pi-ai's `Model.thinkingLevelMap` lets
+each model opt individual levels in or out (`null` excludes a level; `xhigh`/`max` are excluded
+by default unless explicitly mapped), and remote providers use this for real: Bedrock's Claude
+model defs (`@earendil-works/pi-ai/providers/amazon-bedrock.models.js`) declare different subsets
+per model, and `anthropic-messages.js`'s `mapThinkingLevelToEffort` lets a model's map override
+which provider-side effort string a level sends. **Local models set `thinkingLevelMap` too** —
+`local-model-provider.ts`'s `LOCAL_LLM_THINKING_LEVEL_MAP` nulls out `minimal`/`low`/`high`,
+leaving exactly `["off", "medium"]` for a reasoning-capable entry. This isn't cosmetic: without
+it, `getSupportedThinkingLevels` falls back to its full default list (nothing filtered out except
+the opt-in-only `xhigh`/`max`), so Settings offered five graded levels for a control whose actual
+signal — `enableThinking` on `LocalLlmRequest` — is boolean (see "Thinking is a setting" above).
+Picking "medium" vs "high" for a local model changed nothing on-device; the map makes the picker
+honest about that instead of implying a token-budget-style spectrum LiteRT-LM doesn't have.
+
 ### Constrained decoding is a Settings toggle
 
 `ExperimentalFlags.enableConversationConstrainedDecoding` ("primarily used for function calling",

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Context } from "@earendil-works/pi-ai";
+import type { Api, Context, Model } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { LocalModelEntry } from "../src/local-llm/catalog";
 
 // --- Mock @tauri-apps/api/core: minimal Channel (mirrors tests/llm-fetch.test.ts's
@@ -723,5 +724,25 @@ describe("localModelProviderFactory", () => {
     // the Settings thinking-level control would be inert without this.
     expect(models.find((m) => m.id === "fixture-pinned")!.reasoning).toBe(true);
     expect(models.find((m) => m.id === "fixture-unpinned")!.reasoning).toBe(false);
+  });
+
+  it("collapses a reasoning-capable local model's thinking levels to off/medium, matching LiteRT-LM's boolean enable_thinking", () => {
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke: vi.fn() })(pi as any);
+
+    const models = pi.config!.models as Array<{ id: string; reasoning: boolean; thinkingLevelMap?: unknown }>;
+    const reasoningModel = models.find((m) => m.id === "fixture-pinned")!;
+
+    // getSupportedThinkingLevels is the same function SettingsView's
+    // ModelInfo.thinkingLevels is computed from (see local-llm.md "The
+    // Settings thinking-level control is model-driven") — asserting against
+    // it directly proves what the picker will actually render, not just that
+    // some map object was passed.
+    expect(getSupportedThinkingLevels(reasoningModel as Model<Api>)).toEqual(["off", "medium"]);
+
+    // A non-reasoning entry's thinkingLevelMap is irrelevant: reasoning: false
+    // alone clamps getSupportedThinkingLevels to ["off"].
+    const nonReasoningModel = models.find((m) => m.id === "fixture-unpinned")!;
+    expect(getSupportedThinkingLevels(nonReasoningModel as Model<Api>)).toEqual(["off"]);
   });
 });
