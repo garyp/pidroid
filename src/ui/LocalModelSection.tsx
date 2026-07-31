@@ -7,9 +7,14 @@
  *   - `@pidroid/plugin-file-downloader` (start/watch/list/cancel/remove +
  *     sha256 + downloads root)
  *   - `@pidroid/plugin-local-llm` (`status()`, `unloadModel()`, `getDeviceSoc()`
- *     — this section never loads/generates, that's the worker-side
- *     `pidroid-local` provider's job, see
- *     `src/extensions-default/local-model-provider.ts`)
+ *     — this section never calls `plugin:local-llm|generate` directly, that's
+ *     the worker-side `pidroid-local` provider's job (see
+ *     `src/extensions-default/local-model-provider.ts`). It DOES trigger an
+ *     explicit `load_model` via the "Load now" button (Pi RPC
+ *     `load_local_model` -> that provider's `loadEntryNow`), deliberately —
+ *     see docs/superpowers/specs/2026-07-31-mtp-force-setting-design.md for
+ *     why: surfacing detected MTP support and forced-mode load failures in
+ *     Settings without waiting for a chat turn)
  * plus `src/lib/auth.ts`'s Stronghold-backed `setCredential`/`getCredential`/
  * `removeCredential` for the Hugging Face token (provider id `"huggingface"`
  * — a download-time credential, NOT an LLM-provider API key; see that
@@ -66,6 +71,9 @@ import {
   getConstrainedDecodingMode,
   setConstrainedDecodingMode,
   type ConstrainedDecodingMode,
+  getSpeculativeDecodingMode,
+  setSpeculativeDecodingMode,
+  type SpeculativeDecodingMode,
 } from "../lib/local-llm-settings";
 import type { PiRpcClient } from "../pi-rpc/client";
 
@@ -426,6 +434,65 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     void client?.setLocalLlmConstrainedDecoding(mode).catch((err: unknown) => {
       console.warn("[pidroid] set_local_llm_constrained_decoding failed:", err);
     });
+  }
+
+  const [speculativeDecoding, setSpeculativeDecodingState] = useState<SpeculativeDecodingMode>(
+    () => getSpeculativeDecodingMode(),
+  );
+
+  function handleSpeculativeDecodingChange(mode: SpeculativeDecodingMode) {
+    setSpeculativeDecodingState(mode);
+    setSpeculativeDecodingMode(mode);
+    void client?.setLocalLlmSpeculativeDecoding(mode).catch((err: unknown) => {
+      console.warn("[pidroid] set_local_llm_speculative_decoding failed:", err);
+    });
+  }
+
+  const [loadNowBusy, setLoadNowBusy] = useState<Record<string, boolean>>({});
+
+  /** `loadEntryNow` (worker-side) always loads the CURRENTLY PREFERRED
+   * variant for `entryId` — same `selectArtifact` resolution `resolvePreferred`
+   * uses — so any notice from a Load-now attempt belongs on that preferred
+   * slot's row. `entryStates` is keyed by `slotKey(entryId, soc)`, not bare
+   * `entryId` (per-SoC variant coexistence), so the key must be resolved the
+   * same way here. */
+  function preferredSlotKey(entryId: string): string | null {
+    const entry = LOCAL_MODEL_CATALOG.find((candidate) => candidate.id === entryId);
+    if (!entry) return null;
+    const preferred = resolvePreferred(entry);
+    return preferred ? slotKey(entryId, preferred.soc) : null;
+  }
+
+  async function handleLoadNow(entryId: string): Promise<void> {
+    setLoadNowBusy((prev) => ({ ...prev, [entryId]: true }));
+    try {
+      const result = await client?.loadLocalModel(entryId);
+      if (result?.ok) {
+        try {
+          const st = await getLocalLlmStatus();
+          setLlmStatus(st);
+        } catch {
+          // Badge just won't refresh — same best-effort handling as the
+          // mount-time status() call above.
+        }
+      } else {
+        const message = result?.error ?? "Load failed: no response from worker.";
+        const key = preferredSlotKey(entryId);
+        setEntryStates((prev) => {
+          const current = key ? prev[key] : undefined;
+          return key && current ? { ...prev, [key]: { ...current, notice: message } } : prev;
+        });
+      }
+    } catch (err) {
+      const message = `Load failed: ${err instanceof Error ? err.message : String(err)}`;
+      const key = preferredSlotKey(entryId);
+      setEntryStates((prev) => {
+        const current = key ? prev[key] : undefined;
+        return key && current ? { ...prev, [key]: { ...current, notice: message } } : prev;
+      });
+    } finally {
+      setLoadNowBusy((prev) => ({ ...prev, [entryId]: false }));
+    }
   }
 
   /** null = probing, false = confirmed unsupported (desktop), true = confirmed Android. */
@@ -1137,6 +1204,24 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         Forces the on-device model's output to match the tool-call grammar. Experimental upstream;
         turn it off if tool calls misbehave.
       </span>
+
+      <div className="settings-row">
+        <label htmlFor="local-model-speculative-decoding">Speculative decoding (MTP)</label>
+        <select
+          id="local-model-speculative-decoding"
+          data-testid="local-model-speculative-decoding"
+          value={speculativeDecoding}
+          onChange={(e) => handleSpeculativeDecodingChange(e.target.value as SpeculativeDecodingMode)}
+        >
+          <option value="auto">Auto (use the model's default)</option>
+          <option value="on">Always on</option>
+          <option value="off">Always off</option>
+        </select>
+      </div>
+      <span className="settings-hint">
+        Forces multi-token prediction on or off at load time. Most community model conversions have
+        no MTP head — forcing "On" for one of those will fail to load; use "Load now" below to check.
+      </span>
       {showHfTokenRow && (
         <div className="settings-row">
           <label htmlFor="local-model-hf-token">Hugging Face token</label>
@@ -1236,10 +1321,25 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                       <button type="button" data-testid={`local-model-delete-${testIdSuffix}`} onClick={() => void handleDelete(entry, slot)}>
                         Delete
                       </button>
+                      {(slots.length === 1 || isCurrentlyPreferred) && (
+                        <button
+                          type="button"
+                          data-testid={`local-model-load-now-${entry.id}`}
+                          disabled={loadNowBusy[entry.id] === true}
+                          onClick={() => void handleLoadNow(entry.id)}
+                        >
+                          {loadNowBusy[entry.id] === true ? "Loading…" : "Load now"}
+                        </button>
+                      )}
                       {isActive && llmStatus?.activeBackend && (
                         <span className="settings-hint" data-testid={`local-model-badge-${testIdSuffix}`}>
                           Active backend: {llmStatus.activeBackend}
-                          {llmStatus.supportsSpeculativeDecoding ? " · MTP" : ""}
+                          {llmStatus.supportsSpeculativeDecoding !== undefined && (
+                            <>
+                              <br />
+                              MTP: {llmStatus.supportsSpeculativeDecoding ? "supported" : "not supported"}
+                            </>
+                          )}
                         </span>
                       )}
                     </>
