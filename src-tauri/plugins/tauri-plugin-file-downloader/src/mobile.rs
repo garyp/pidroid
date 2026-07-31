@@ -37,6 +37,8 @@ struct StartDownloadArgs {
     relative_path: String,
     headers: Option<HashMap<String, String>>,
     allow_metered: Option<bool>,
+    title: Option<String>,
+    description: Option<String>,
     on_event: Channel<DownloadEvent>,
 }
 
@@ -59,11 +61,11 @@ impl<R: Runtime> FileDownloader<R> {
         payload: StartDownloadRequest,
         on_event: Channel<DownloadEvent>,
     ) -> Result<StartDownloadResponse> {
-        let StartDownloadRequest { url, relative_path, headers, allow_metered } = payload;
+        let StartDownloadRequest { url, relative_path, headers, allow_metered, title, description } = payload;
         self.0
             .run_mobile_plugin(
                 "startDownload",
-                StartDownloadArgs { url, relative_path, headers, allow_metered, on_event },
+                StartDownloadArgs { url, relative_path, headers, allow_metered, title, description, on_event },
             )
             .map_err(Into::into)
     }
