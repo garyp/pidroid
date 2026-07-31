@@ -202,6 +202,7 @@ export const tauriMockInitScript = `
   const mockGenerateChannels = new Map(); // callIndex -> Channel (has .onmessage) OR "__CHANNEL__:<id>" string marker
   const mockGenerateChannelNextIndex = new Map(); // callIndex -> next Channel message ordering index (string-marker path only)
   let mockLoadModelResult = { activeBackend: "gpu", supportsSpeculativeDecoding: false };
+  let mockLoadModelError = null;
 
   window.__pidroidLocalModelMock = {
     // Seeds list_downloads()'s return value — used by the restart-reattach
@@ -250,6 +251,12 @@ export const tauriMockInitScript = `
     // scriptable for parity with the other plugin mocks.
     setLoadModelResult(result) {
       mockLoadModelResult = result;
+    },
+    // Makes the NEXT load_model() call reject with \`message\` (then reverts
+    // to the normal mockLoadModelResult success) — drives the "Load now"
+    // failure path (e.g. a forced-"on" MTP-unsupported rejection).
+    failNextLoadModel(message) {
+      mockLoadModelError = message;
     },
     // Returns every plugin:local-llm|generate() call's request payload so far,
     // in invocation order (index 0 = first call). Each entry is the exact
@@ -842,8 +849,14 @@ export const tauriMockInitScript = `
         return mockLocalLlmStatus;
       case "plugin:local-llm|get_device_soc":
         return mockDeviceSoc;
-      case "plugin:local-llm|load_model":
+      case "plugin:local-llm|load_model": {
+        if (mockLoadModelError) {
+          const message = mockLoadModelError;
+          mockLoadModelError = null;
+          throw new Error(message);
+        }
         return mockLoadModelResult;
+      }
       case "plugin:local-llm|generate": {
         // args is { ...LocalLlmRequest, onEvent: Channel }. Strip onEvent
         // before recording — a real Channel instance isn't JSON-safe across
