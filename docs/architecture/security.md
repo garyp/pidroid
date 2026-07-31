@@ -177,6 +177,10 @@ Before making any outbound request, `llm_request` resolves the active provider (
 
 `ActiveProvider` is set once on the main thread from `App.tsx` after credential migration. Workers cannot call `llm_set_active_provider` directly (they have no Tauri IPC for one-shot setup until the foreground service IPC bridge is in place).
 
+**Model-catalog refresh is a documented exception to the per-provider allowlist.** pi-coding-agent's `ModelRuntime` wraps every built-in provider in `withRemoteCatalog`, whose `refreshModels()` does an unauthenticated `GET https://pi.dev/api/models/providers/<id>` to pick up new/updated catalog metadata — triggered by the `refresh_models` Pi RPC command, which refreshes *every* provider with a stored credential, not just whichever one is "active" for chat. Because `pi.dev` is never in any provider's `provider_hosts()` entry, this request was unconditionally rejected, and the failure always showed up as the one provider the user actually had a credential for (commonly Anthropic), regardless of which provider was selected in the UI when the refresh was triggered.
+
+`llm_request` special-cases this exact shape — `host == "pi.dev"`, method `GET`, path prefix `/api/models/` — and allows it independent of `ActiveProvider`. **Only two headers (`accept`, `user-agent`) are forwarded for this request; every other header, including any `authorization` `llmFetch`'s OAuth-bearer shim may have attached for an unrelated provider, is dropped before the request is sent.** This matters because that shim (see `src/agent/llm-fetch.ts`) attaches whichever non-Anthropic provider is currently "active" to *any* outbound fetch, not just ones targeting that provider's own host — without the header allowlist, a catalog refresh running while e.g. Google OAuth is active would otherwise carry a live Google bearer token to pi.dev. The request body is also never forwarded for this path (the catalog fetch never sends one).
+
 ---
 
 ## Network access: `net_fetch_open` / `net_fetch_read` / `net_fetch_abort`
