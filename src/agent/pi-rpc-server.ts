@@ -569,6 +569,26 @@ export function createPiRpcServer(
 
       case "message_end":
         if (currentAssistantMsgId !== undefined) {
+          // A turn that ends in an error/abort is delivered by pi-agent-core as
+          // message_end ONLY — the loop routes terminal `error` events straight
+          // to message_end without a message_update (see agent-loop's done/error
+          // arm), so the error text survives only on the finalized message's
+          // `errorMessage`. Surface it as an `error` delta here or the UI shows a
+          // silent empty assistant bubble ("no response at all"). Provider-
+          // agnostic: every provider loses its error identically at this seam.
+          const finalMsg = (event as { message?: { role?: string; stopReason?: string; errorMessage?: string } }).message;
+          const errText = finalMsg?.errorMessage;
+          if (finalMsg?.role === "assistant" && typeof errText === "string" && errText.length > 0) {
+            sendEvent(port, {
+              type: "message_update",
+              messageId: currentAssistantMsgId,
+              delta: scrubDelta({
+                type: "error",
+                reason: finalMsg.stopReason === "aborted" ? "aborted" : "error",
+                message: errText,
+              }),
+            });
+          }
           sendEvent(port, { type: "message_end", messageId: currentAssistantMsgId });
           currentAssistantMsgId = undefined;
         }
