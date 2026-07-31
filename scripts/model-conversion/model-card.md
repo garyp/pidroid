@@ -37,10 +37,10 @@ and tool calls surface as structured `tool_call` events.
 
 - **Base model:** [Qwen/Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0)
 - **Quantization:** dynamic INT8 weights (`dynamic_wi8_afp32`); fp32 KV cache
-- **Context:** `cache_length=2048` (the KV cache holds up to 2048 tokens of
-  prompt + output; ~448 MiB at fp32)
+- **Context:** `cache_length=8192` (the KV cache holds up to 8192 tokens of
+  prompt + output; ~1.75 GiB at fp32)
 - **Backends:** CPU / GPU — portable build, no NPU/vendor-specific variant
-- **Conversion:** `litert-torch export_hf --use_jinja_template=True --cache_length=2048`
+- **Conversion:** `litert-torch export_hf --use_jinja_template=True --cache_length=8192`
 - **File:** `Qwen3-0.6B.litertlm` (~585 MiB)
 
 Produced with [`litert-torch`](https://github.com/google-ai-edge/litert-torch)'s
