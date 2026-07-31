@@ -186,7 +186,7 @@ Replace the body of `localModelProviderFactory` from `let resetCurrentSessionLoa
     return cachedDeviceSoc;
   }
 
-  const extensionFactory: ExtensionAPI extends never ? never : (pi: ExtensionAPI) => void = (pi: ExtensionAPI): void => {
+  const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {
     // Which (model id, soc slot) is currently loaded into the native engine,
     // if any — `"<entry.id>:<soc>"`, not just entry.id, since switching
     // between two ALREADY-DOWNLOADED slots for the SAME entry (the new
@@ -194,7 +194,7 @@ Replace the body of `localModelProviderFactory` from `let resetCurrentSessionLoa
     // load_model unloads whatever engine was previously loaded, so a scalar
     // "currently loaded key" (not a cache/set) still matches that
     // one-engine-at-a-time reality. Closed over per extension-factory
-        // instance (recreated on every /clear|switch|fork) so a fresh worker
+    // instance (recreated on every /clear|switch|fork) so a fresh worker
     // always reloads on its first generate.
     let loadedModelKey: string | null = null;
     resetCurrentSessionLoadedModel = () => {
@@ -227,7 +227,7 @@ Replace the body of `localModelProviderFactory` from `let resetCurrentSessionLoa
     }
 ```
 
-Do not touch anything from `function streamSimple(` onward — `streamSimple` already calls `ensureModelLoaded(entry)` with no other changes needed. Leave the rest of the file, including the `pi: ExtensionAPI` factory signature actually used elsewhere in the file, unchanged; the snippet above only replaces the `let resetCurrentSessionLoadedModel...` through `ensureModelLoaded` region — keep the existing `const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {` line exactly as it was (do not use the placeholder conditional type shown above; that line was only included to mark the region boundary — the real file already has `const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {`, keep it verbatim).
+Do not touch anything from `function streamSimple(` onward — `streamSimple` already calls `ensureModelLoaded(entry)` with no other changes needed; the snippet above only replaces the file's existing `let resetCurrentSessionLoadedModel...` line through the end of the existing `ensureModelLoaded` function.
 
 - [ ] **Step 4: Wire the new dep in `worker.ts`**
 
@@ -1202,7 +1202,11 @@ git commit -m "feat(local-llm): per-slot bookkeeping so both variants can coexis
 **Interfaces:**
 - Consumes: `candidateSlots` (Task 3), `slotKey`/`handleDelete`/`handleCancel`/`handleDownload` (Task 3, now slot-parameterized where relevant).
 
-- [ ] **Step 1: Replace the single-row render block with a per-slot map**
+- [ ] **Step 1: Delete `handleDownload`, now redundant**
+
+Each slot's Download button (Step 2 below) calls `startEntryDownload(entry, slot)` directly with its OWN slot's artifact — not `resolvePreferred(entry)`, which only resolves the currently-toggled preference and would download the wrong slot if the user clicks the non-preferred row's Download button. `handleDownload`'s HF-token guard is already enforced by the button's `disabled={hfTokenMissing}` attribute (same as before). Delete the `handleDownload` function entirely (as left by Task 3 — Task 3 did not modify it, so it is still at its original position, unchanged, calling `resolvePreferred`/`startEntryDownload`). Leaving it in place would be unused dead code once Step 2 lands (this project builds with `noUnusedLocals`/`noUnusedParameters` on — an unused function fails `npm run build`).
+
+- [ ] **Step 2: Replace the single-row render block with a per-slot map**
 
 Replace the `{LOCAL_MODEL_CATALOG.map((entry) => { ... })}` block's pinned-entry branch (everything from `const state = entryStates[...]` through the closing `return (...)` for one entry, as left by Task 3) with a nested map over `candidateSlots`:
 
@@ -1238,12 +1242,7 @@ Replace the `{LOCAL_MODEL_CATALOG.map((entry) => { ... })}` block's pinned-entry
                     {entry.name}
                     {slots.length > 1 ? ` — ${formatSocBuildLabel(slot.soc)}` : ""}
                   </label>
-                  {slots.length === 1 && (
-                    <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
-                      {formatSocBuildLabel(preferredForDisplay.soc)}
-                    </span>
-                  )}
-                  {isCurrentlyPreferred && (
+                  {(slots.length === 1 || isCurrentlyPreferred) && (
                     <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
                       {formatSocBuildLabel(preferredForDisplay.soc)}
                     </span>
@@ -1312,12 +1311,12 @@ Replace the `{LOCAL_MODEL_CATALOG.map((entry) => { ... })}` block's pinned-entry
 
 Note the `data-testid` migration: existing tests reference `local-model-download-${entry.id}` / `local-model-cancel-${entry.id}` / `local-model-delete-${entry.id}` / `local-model-progress-${entry.id}` / `local-model-notice-${entry.id}` / `local-model-badge-${entry.id}` (no soc suffix). Every pre-existing E2E spec that references these IDs (`tests/e2e/local-model-settings.spec.ts`, `tests/e2e/local-model-journey.spec.ts`, the per-SoC parts of `tests/e2e/local-model-variant-journey.spec.ts`) exercises catalog fixtures with NO variants (`slots.length === 1` in every one of those specs' fixtures — confirm this against each spec's catalog fixture before proceeding), so for those specs `testIdSuffix` is always `${entry.id}-portable`, which does NOT match the old `${entry.id}` test id. **Every one of these pre-existing specs' test-id references must be updated to the new `${entry.id}-portable` suffix as part of this task** — grep each of the three spec files above for `local-model-(download|cancel|delete|progress|notice|badge)-\$\{` (or the equivalent hardcoded id strings) and append `-portable` to the interpolated id in each. Run each spec after updating and confirm PASS before moving on — do this file by file so a mistake in one doesn't mask a mistake in another.
 
-- [ ] **Step 2: Run the full E2E suite for local-model specs**
+- [ ] **Step 3: Run the full E2E suite for local-model specs**
 
 Run: `npx playwright test tests/e2e/local-model-settings.spec.ts tests/e2e/local-model-journey.spec.ts tests/e2e/local-model-variant-journey.spec.ts tests/e2e/local-model-session-journey.spec.ts`
 Expected: PASS. Fix any remaining un-migrated test-id reference surfaced by a failure.
 
-- [ ] **Step 3: Add the per-variant delete E2E case**
+- [ ] **Step 4: Add the per-variant delete E2E case**
 
 Add to `tests/e2e/local-model-variant-journey.spec.ts`:
 
@@ -1367,12 +1366,12 @@ Add to `tests/e2e/local-model-variant-journey.spec.ts`:
 
 (Fill in the real committed `sha256` values as noted in Task 3 Step 10.)
 
-- [ ] **Step 4: Run it**
+- [ ] **Step 5: Run it**
 
 Run: `npx playwright test tests/e2e/local-model-variant-journey.spec.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add src/ui/LocalModelSection.tsx tests/e2e/
