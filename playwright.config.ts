@@ -74,6 +74,7 @@ export default defineConfig({
         /local-model-session-journey\.spec\.ts/,
         /local-model-agent-settled\.spec\.ts/,
         /local-model-multi-turn-chat\.spec\.ts/,
+        /local-model-not-downloaded-error\.spec\.ts/,
       ],
     },
     {
@@ -101,13 +102,16 @@ export default defineConfig({
       // session-lifecycle-journey, agent-settled, and core-chat-journey onto
       // the same pidroid-local seam (see each spec's own doc comment) and
       // need the identical PIDROID_E2E=1 catalog, so they belong on this
-      // project too.
+      // project too. local-model-not-downloaded-error.spec.ts needs the same
+      // catalog's unpinned gemma-4-e2b-it entry to exercise the
+      // selected-but-never-downloaded chat-error path.
       testMatch: [
         /local-model-settings\.spec\.ts/,
         /local-model-journey\.spec\.ts/,
         /local-model-session-journey\.spec\.ts/,
         /local-model-agent-settled\.spec\.ts/,
         /local-model-multi-turn-chat\.spec\.ts/,
+        /local-model-not-downloaded-error\.spec\.ts/,
       ],
     },
   ],

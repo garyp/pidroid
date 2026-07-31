@@ -74,6 +74,16 @@ export interface LocalModelSectionProps {
    * control still persists locally; it just cannot push to the worker.
    */
   client?: PiRpcClient;
+  /**
+   * Reports the set of catalog ids currently in the "ready" (downloaded +
+   * verified) state, called whenever it changes. This is the ONLY place that
+   * download/verification state exists — `entryStates` below is local to this
+   * component — so `SettingsView`'s Active Model picker (a sibling section,
+   * not a descendant) has no other way to know which `pidroid-local` models
+   * are actually usable. Optional so this section keeps working standalone
+   * (unit tests, Storybook-style usage) without a parent that cares.
+   */
+  onReadyModelIdsChange?: (ids: ReadonlySet<string>) => void;
 }
 
 /** Hugging Face token is stored under this Stronghold provider slot — a
@@ -307,7 +317,7 @@ function clearActiveDownloadId(entryId: string): void {
   }
 }
 
-export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
+export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelSectionProps = {}) {
   /**
    * LiteRT-LM's constrained-decoding mode. Persisted on this thread and pushed
    * to the worker, which has no localStorage of its own — see
@@ -713,6 +723,22 @@ export function LocalModelSection({ client }: LocalModelSectionProps = {}) {
     // (constructed once in App.tsx and passed down) — nothing meaningful to
     // re-run this effect on.
   }, [client]);
+
+  // Report the ready set to the parent on every change — see
+  // `onReadyModelIdsChange`'s doc comment on the props interface above. Runs
+  // after every `entryStates` update (download completes/fails, delete,
+  // corrupt-detect, boot-time reattach), not just on mount, so the Active
+  // Model picker's disabled state tracks a download finishing live rather
+  // than only reflecting whatever was ready when Settings first opened.
+  useEffect(() => {
+    if (!onReadyModelIdsChange) return;
+    const ready = new Set(
+      Object.entries(entryStates)
+        .filter(([, state]) => state.status === "ready")
+        .map(([id]) => id),
+    );
+    onReadyModelIdsChange(ready);
+  }, [entryStates, onReadyModelIdsChange]);
 
   /** Shared by `handleDownload` (fresh download) and `redownloadEntry`
    * (toggle-triggered re-download): starts the download for `preferred` to
