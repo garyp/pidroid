@@ -38,13 +38,15 @@ import type { Page } from "@playwright/test";
 const QWEN_0_6B_ID = "qwen3-0.6b"; // pinned, no HF token required
 const QWEN_8B_ID = "qwen3-8b"; // pinned, requiresHfToken: true
 const GEMMA_UNPINNED_ID = "gemma-4-e2b-it"; // left unpinned
-// The on-disk filename every model normalizes to. As of the per-SoC work's
-// path-normalization task, `modelRelativePath(entry)` in src/local-llm/catalog.ts
-// returns a variant-INDEPENDENT `models/<id>/model.litertlm`, so an entry's
-// on-disk path — and therefore the `llmStatus.modelPath` that
-// LocalModelSection's `isActive` check compares against — is always this
-// fixed name, regardless of which build (portable vs hardware variant) was
-// downloaded. Do NOT use the remote source filename here.
+// The on-disk filename every model normalizes to, WITHIN its soc-specific
+// folder. Per the local-model-variant-coexistence work's Task 1,
+// `modelRelativePath(entry, soc)` in src/local-llm/catalog.ts returns
+// `models/<id>/<soc>/model.litertlm` — the soc segment is REQUIRED (each
+// variant now lives in its own folder so both a portable and a
+// hardware-optimized build can coexist on disk). QWEN_0_6B_ID has no catalog
+// variants, so `candidateSlots` always resolves it to the single "portable"
+// slot — this fixture only ever needs that one soc segment. Do NOT use the
+// remote source filename here.
 const MODEL_ON_DISK_FILENAME = "model.litertlm";
 // Remote SOURCE filename (a substring of qwen3-8b's download URL), used only
 // to assert start_download() requested the right artifact — NOT an on-disk path.
@@ -58,7 +60,7 @@ const QWEN_0_6B_SHA256 = "111111111111111111111111111111111111111111111111111111
 const DOWNLOADS_ROOT = "/mock/downloads-root";
 
 function expectedModelPath(id: string, fileName: string): string {
-  return `${DOWNLOADS_ROOT}/models/${id}/${fileName}`;
+  return `${DOWNLOADS_ROOT}/models/${id}/portable/${fileName}`;
 }
 
 const QWEN_0_6B_PATH = expectedModelPath(QWEN_0_6B_ID, MODEL_ON_DISK_FILENAME);
@@ -78,8 +80,8 @@ async function openSettings(page: Page): Promise<void> {
  * PENDING_DOWNLOAD_ID placeholder; see LocalModelSection.tsx). Returns the
  * assigned downloadId (read back via the mock's counter, not guessed). */
 async function startDownloadAndGetId(page: Page, id: string): Promise<number> {
-  await page.getByTestId(`local-model-download-${id}`).click();
-  await expect(page.getByTestId(`local-model-cancel-${id}`)).toBeVisible({ timeout: 5_000 });
+  await page.getByTestId(`local-model-download-${id}-portable`).click();
+  await expect(page.getByTestId(`local-model-cancel-${id}-portable`)).toBeVisible({ timeout: 5_000 });
   return page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
 }
 
@@ -107,7 +109,7 @@ test.describe("Settings — Local model", () => {
       { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
     );
 
-    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}`);
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`);
 
     await emitEvent(page, downloadId, { status: "running", bytesDownloaded: 100_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
     await expect(progress).toHaveJSProperty("value", 100_000_000);
@@ -123,8 +125,8 @@ test.describe("Settings — Local model", () => {
     });
 
     // Briefly "verifying" (sha256 in flight), then "ready" once it matches.
-    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
   test("MTP badge: active backend + speculative decoding shown once ready", async ({ page }) => {
@@ -158,7 +160,7 @@ test.describe("Settings — Local model", () => {
       absolutePath: QWEN_0_6B_PATH,
     });
 
-    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}`);
+    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}-portable`);
     await expect(badge).toBeVisible({ timeout: 5_000 });
     await expect(badge).toHaveText("Active backend: npu · MTP");
   });
@@ -174,12 +176,12 @@ test.describe("Settings — Local model", () => {
       reason: "ENOSPC",
     });
 
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveText("Download failed: ENOSPC");
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveText("Download failed: ENOSPC");
     // Reverted to idle: Download button is back and enabled — retry works.
-    const downloadButton = page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`);
+    const downloadButton = page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`);
     await expect(downloadButton).toBeEnabled();
     await downloadButton.click();
-    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
   });
 
   test("corrupt path: sha256 mismatch removes the file and reverts to not-downloaded", async ({ page }) => {
@@ -196,11 +198,11 @@ test.describe("Settings — Local model", () => {
       absolutePath: QWEN_0_6B_PATH,
     });
 
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveText("Corrupt download, retry", {
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveText("Corrupt download, retry", {
       timeout: 5_000,
     });
     // Back to not-downloaded — the Download button is showing again.
-    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible();
 
     // removeDownload was called for the corrupt file's downloadId.
     const removeCalls = await page.evaluate(
@@ -216,10 +218,10 @@ test.describe("Settings — Local model", () => {
     await openSettings(page);
     await startDownloadAndGetId(page, QWEN_0_6B_ID);
 
-    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`).click();
 
-    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
   test("failed-cancel path: cancelDownload rejection keeps downloading state, retry-cancel succeeds", async ({
@@ -230,24 +232,24 @@ test.describe("Settings — Local model", () => {
 
     await page.evaluate((id) => window.__pidroidLocalModelMock.failNextCancel(id), downloadId);
 
-    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toContainText("Cancel failed", {
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`).click();
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toContainText("Cancel failed", {
       timeout: 5_000,
     });
     // Still downloading — the progress bar/cancel button, not the Download
     // button, are showing.
-    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`)).toBeVisible();
-    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
 
     // Retry: the one-shot failure flag was consumed, so this cancel succeeds.
-    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`).click();
-    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`).click();
+    await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
   });
 
   test("token row: gated entry disabled without token, save/mask/download-header/clear", async ({ page }) => {
     await openSettings(page);
 
-    const gatedDownload = page.getByTestId(`local-model-download-${QWEN_8B_ID}`);
+    const gatedDownload = page.getByTestId(`local-model-download-${QWEN_8B_ID}-portable`);
     await expect(gatedDownload).toBeDisabled();
 
     const tokenInput = page.getByTestId("local-model-hf-token-input");
@@ -264,10 +266,10 @@ test.describe("Settings — Local model", () => {
     // Gated download is now enabled and includes the Authorization header.
     await expect(gatedDownload).toBeEnabled();
     await gatedDownload.click();
-    await expect(page.getByTestId(`local-model-cancel-${QWEN_8B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_8B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
     // Progress bar reflects this entry's own (larger) catalog size, not a
     // stale value carried over from the qwen3-0.6b row.
-    await expect(page.getByTestId(`local-model-progress-${QWEN_8B_ID}`)).toHaveJSProperty("max", QWEN_8B_SIZE_BYTES);
+    await expect(page.getByTestId(`local-model-progress-${QWEN_8B_ID}-portable`)).toHaveJSProperty("max", QWEN_8B_SIZE_BYTES);
 
     const startCalls = await page.evaluate(
       () =>
@@ -283,7 +285,7 @@ test.describe("Settings — Local model", () => {
 
     // Cancel the gated download back to idle so the later "Clear disables
     // the download button again" assertion has a Download button to find.
-    await page.getByTestId(`local-model-cancel-${QWEN_8B_ID}`).click();
+    await page.getByTestId(`local-model-cancel-${QWEN_8B_ID}-portable`).click();
     await expect(gatedDownload).toBeVisible({ timeout: 5_000 });
 
     // Reload (within the same test's browsing context — sessionStorage-backed
@@ -302,7 +304,7 @@ test.describe("Settings — Local model", () => {
     // Clear: the gated download disables again.
     await page.getByTestId("local-model-hf-token-clear").click();
     await expect(page.locator(".settings-hint", { hasText: "Cleared." })).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId(`local-model-download-${QWEN_8B_ID}`)).toBeDisabled();
+    await expect(page.getByTestId(`local-model-download-${QWEN_8B_ID}-portable`)).toBeDisabled();
   });
 
   test("restart re-attach: a persisted in-flight download resumes progress without user action", async ({
@@ -322,7 +324,7 @@ test.describe("Settings — Local model", () => {
         window.__pidroidLocalModelMock.seedListDownloads([
           { downloadId: id, status: "running", bytesDownloaded: 150_000_000, totalBytes: sizeBytes },
         ]);
-        localStorage.setItem(`pidroid:localModel:activeDownload:${entryId}`, String(id));
+        localStorage.setItem(`pidroid:localModel:activeDownload:${entryId}:portable`, String(id));
       },
       { id: persistedDownloadId, sizeBytes: QWEN_0_6B_SIZE_BYTES, entryId: QWEN_0_6B_ID },
     );
@@ -330,7 +332,7 @@ test.describe("Settings — Local model", () => {
     await openSettings(page);
 
     // Progress bar already shows the seeded values — no click needed.
-    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}`);
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`);
     await expect(progress).toBeVisible({ timeout: 5_000 });
     await expect(progress).toHaveJSProperty("value", 150_000_000);
     await expect(progress).toHaveJSProperty("max", QWEN_0_6B_SIZE_BYTES);
@@ -351,6 +353,6 @@ test.describe("Settings — Local model", () => {
     const row = page.getByTestId(`local-model-row-${GEMMA_UNPINNED_ID}`);
     await expect(row).toBeVisible();
     await expect(row).toContainText("Not yet available (catalog entry not pinned)");
-    await expect(page.getByTestId(`local-model-download-${GEMMA_UNPINNED_ID}`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-download-${GEMMA_UNPINNED_ID}-portable`)).toHaveCount(0);
   });
 });

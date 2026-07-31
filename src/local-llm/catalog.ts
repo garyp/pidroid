@@ -362,13 +362,29 @@ export function isVariantPinned(
   return v.pinned && v.url !== null && v.fileName !== null && v.sizeBytes !== null && v.sha256 !== null;
 }
 
+/** Sanitizes a `ResolvedArtifact.soc` value (`"portable"` or a catalog-authored
+ * `"<vendor>-<sku>"` string, see `LocalModelVariant.soc`) into a filesystem-safe
+ * path segment. Catalog `soc` values are already `[a-z0-9-]` only
+ * (`scripts/pin-local-models.mjs`'s `parseVariant`), so this is defensive
+ * belt-and-suspenders, not the real containment guarantee — the native
+ * file-downloader plugin independently canonicalizes and rejects any path
+ * that resolves outside the downloads root regardless of what this returns. */
+function sanitizeSocSegment(soc: string): string {
+  const cleaned = soc.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  if (!cleaned) throw new Error(`modelRelativePath: soc "${soc}" sanitized to an empty path segment`);
+  return cleaned;
+}
+
 /** Composes the on-disk path (relative to the downloader plugin's downloads
- * root) a catalog entry's file lives/will live at: `models/<id>/model.litertlm`.
- * The filename is normalized to be variant-independent: the destination is fixed
- * so the worker-side provider loads a fixed path regardless of which variant
- * (portable or SoC-specific) was downloaded. The variant only changes the
- * download SOURCE (entry.url) and verification sha256 (entry.sha256), not where
- * the file ends up on disk. */
-export function modelRelativePath(entry: LocalModelEntry): string {
-  return `models/${entry.id}/model.litertlm`;
+ * root) a specific VARIANT of a catalog entry's file lives/will live at:
+ * `models/<id>/<soc>/model.litertlm`. `soc` is a `ResolvedArtifact.soc` value
+ * (`"portable"` or a vendor/SoC-specific string, see `./select-variant`) —
+ * each variant gets its own slot so a device can keep the portable AND a
+ * hardware-optimized build downloaded at the same time (see
+ * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
+ * Before that design this returned one fixed variant-independent path; every
+ * caller now resolves the artifact it means via `selectArtifact` first and
+ * passes its `soc` here. */
+export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
+  return `models/${entry.id}/${sanitizeSocSegment(soc)}/model.litertlm`;
 }

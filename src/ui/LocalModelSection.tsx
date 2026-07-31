@@ -22,10 +22,11 @@
  * `preferHardware` is the `preferHardwareAcceleratedModels` app setting, read
  * (and written, on toggle) through the Pi RPC `client` prop, never
  * `localStorage` (that's reserved for the UI-only "what's actually on disk"
- * bookkeeping — see `local-model-download-selection.ts`'s doc comment). The
- * on-disk destination stays the FIXED `modelRelativePath(entry)` regardless
- * of which variant is selected (Task 6) — only the download source URL and
- * verification sha256 vary.
+ * bookkeeping — see `local-model-download-selection.ts`'s doc comment). Each
+ * variant gets its OWN on-disk destination — `modelRelativePath(entry, soc)`
+ * (`../local-llm/catalog`) — so a device can keep the portable AND a
+ * hardware-optimized build downloaded at the same time; see
+ * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md.
  *
  * Platform guard: both plugins are Android-only for real work (desktop
  * Rust stubs return `UNSUPPORTED_PLATFORM: ...`, see `desktop.rs` in each
@@ -57,7 +58,8 @@ import {
 import { status as getLocalLlmStatus, unloadModel, getDeviceSoc } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
-import { needsRedownload } from "./local-model-download-selection";
+import { needsRedownload, candidateSlots, type OnDiskRecord } from "./local-model-download-selection";
+import { findOrphanedDownloads, isKnownCatalogSlot } from "../local-llm/orphan-sweep";
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
 
 import {
@@ -66,6 +68,14 @@ import {
   type ConstrainedDecodingMode,
 } from "../lib/local-llm-settings";
 import type { PiRpcClient } from "../pi-rpc/client";
+
+/** Composes the `entryStates` / render key for one variant slot of one
+ * catalog entry. Two slots (portable + a hardware variant) can now be
+ * tracked independently for the same entry, so `entry.id` alone is no
+ * longer a unique key. */
+function slotKey(entryId: string, soc: string): string {
+  return `${entryId}:${soc}`;
+}
 
 export interface LocalModelSectionProps {
   /**
@@ -121,7 +131,7 @@ const IDLE_STATE: EntryRuntimeState = { status: "idle" };
  * being clicked and `startDownload`'s promise resolving with the real id. A
  * wire `DownloadEvent` can legitimately arrive first (it carries its own
  * real `downloadId`), in which case the resolved-promise handler must NOT
- * clobber that already-more-current state — see `handleDownload`. */
+ * clobber that already-more-current state — see `startEntryDownload`. */
 const PENDING_DOWNLOAD_ID = -1;
 
 /** Composes the absolute path a catalog entry's file lives/will live at,
@@ -151,6 +161,19 @@ function formatSocBuildLabel(soc: ResolvedArtifact["soc"]): string {
   const segments = soc.split("-").slice(1);
   const formatted = segments.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
   return `${formatted} build`;
+}
+
+/** Short per-row label for the per-slot render (distinct from
+ * `formatSocBuildLabel`, which describes what's CURRENTLY preferred and
+ * wrongly implies "no build exists" when reused per-row in the two-slot
+ * case — `formatSocBuildLabel("portable")` reads "portable — no optimized
+ * build for this device" even on a row rendered directly above a row that
+ * proves a hardware build DOES exist). `"portable"` -> `"Portable"`;
+ * `"google-tensor-g5"` -> `"Tensor G5"`. */
+function formatSlotRowLabel(soc: string): string {
+  if (soc === "portable") return "Portable";
+  const segments = soc.split("-").slice(1);
+  return segments.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
 }
 
 function formatBytes(bytes: number): string {
@@ -216,34 +239,38 @@ function clearVerifiedFlag(entryId: string, sha256Hex: string): void {
 }
 
 /**
- * Per-entry "what's actually on disk" record — `{ downloadedSha256, soc }`
- * keyed by `entry.id` (UI-only bookkeeping; NEVER the
+ * "What's actually on disk for THIS SLOT" record — `{ downloadedSha256 }`
+ * keyed by `(entry.id, soc)` (UI-only bookkeeping; NEVER the
  * `preferHardwareAcceleratedModels` setting itself, which always goes
- * through the Pi RPC `client` prop). Written once a download verifies
- * (`verifyDownloadedFile`); read by the toggle handler to decide, via
- * `needsRedownload` (`./local-model-download-selection`), whether a `ready`
- * entry's on-disk build still matches the newly-preferred variant.
+ * through the Pi RPC `client` prop). Written once a download for that slot
+ * verifies (`verifyDownloadedFile`); read by the toggle handler to decide,
+ * via `needsRedownload` (`./local-model-download-selection`), whether the
+ * TARGET slot's on-disk build still matches the catalog's currently-pinned
+ * hash for it. `soc` no longer needs to be IN the record — it's now part of
+ * the key that selects which record to read.
+ *
+ * The `OnDiskRecord` type itself is imported from
+ * `./local-model-download-selection` (single source of truth — this module
+ * used to redeclare an identical local interface).
  */
-interface OnDiskRecord {
-  downloadedSha256: string;
-  soc: string;
+/** Shared as named constants (not just inline template literals) between
+ * `onDiskRecordStorageKey`/`activeDownloadStorageKey` below and
+ * `sweepStaleLocalStorageSlots`'s independent `localStorage` scan (fix round
+ * 2, whole-branch review finding #7) so the sweep's key-prefix matching
+ * can't silently drift from the read/write helpers'. */
+const ONDISK_KEY_PREFIX = "pidroid:localModel:onDisk:";
+const ACTIVE_DOWNLOAD_KEY_PREFIX = "pidroid:localModel:activeDownload:";
+
+function onDiskRecordStorageKey(entryId: string, soc: string): string {
+  return `${ONDISK_KEY_PREFIX}${entryId}:${soc}`;
 }
 
-function onDiskRecordStorageKey(entryId: string): string {
-  return `pidroid:localModel:onDisk:${entryId}`;
-}
-
-function readOnDiskRecord(entryId: string): OnDiskRecord | null {
+function readOnDiskRecord(entryId: string, soc: string): OnDiskRecord | null {
   try {
-    const raw = localStorage.getItem(onDiskRecordStorageKey(entryId));
+    const raw = localStorage.getItem(onDiskRecordStorageKey(entryId, soc));
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof (parsed as { downloadedSha256?: unknown }).downloadedSha256 === "string" &&
-      typeof (parsed as { soc?: unknown }).soc === "string"
-    ) {
+    if (parsed && typeof parsed === "object" && typeof (parsed as { downloadedSha256?: unknown }).downloadedSha256 === "string") {
       return parsed as OnDiskRecord;
     }
     return null;
@@ -252,17 +279,17 @@ function readOnDiskRecord(entryId: string): OnDiskRecord | null {
   }
 }
 
-function writeOnDiskRecord(entryId: string, record: OnDiskRecord): void {
+function writeOnDiskRecord(entryId: string, soc: string, record: OnDiskRecord): void {
   try {
-    localStorage.setItem(onDiskRecordStorageKey(entryId), JSON.stringify(record));
+    localStorage.setItem(onDiskRecordStorageKey(entryId, soc), JSON.stringify(record));
   } catch {
     // Best-effort, see writeVerifiedFlag.
   }
 }
 
-function clearOnDiskRecord(entryId: string): void {
+function clearOnDiskRecord(entryId: string, soc: string): void {
   try {
-    localStorage.removeItem(onDiskRecordStorageKey(entryId));
+    localStorage.removeItem(onDiskRecordStorageKey(entryId, soc));
   } catch {
     // Best-effort, see writeVerifiedFlag.
   }
@@ -284,13 +311,13 @@ function clearOnDiskRecord(entryId: string): void {
  * (complete, failed-after-notice-shown, cancelled, deleted) so a finished
  * download doesn't keep re-triggering the reattach path forever.
  */
-function activeDownloadStorageKey(entryId: string): string {
-  return `pidroid:localModel:activeDownload:${entryId}`;
+function activeDownloadStorageKey(entryId: string, soc: string): string {
+  return `${ACTIVE_DOWNLOAD_KEY_PREFIX}${entryId}:${soc}`;
 }
 
-function readActiveDownloadId(entryId: string): number | null {
+function readActiveDownloadId(entryId: string, soc: string): number | null {
   try {
-    const raw = localStorage.getItem(activeDownloadStorageKey(entryId));
+    const raw = localStorage.getItem(activeDownloadStorageKey(entryId, soc));
     if (!raw) return null;
     const parsed = Number(raw);
     return Number.isFinite(parsed) ? parsed : null;
@@ -299,21 +326,83 @@ function readActiveDownloadId(entryId: string): number | null {
   }
 }
 
-function writeActiveDownloadId(entryId: string, downloadId: number): void {
+function writeActiveDownloadId(entryId: string, soc: string, downloadId: number): void {
   try {
-    localStorage.setItem(activeDownloadStorageKey(entryId), String(downloadId));
+    localStorage.setItem(activeDownloadStorageKey(entryId, soc), String(downloadId));
   } catch {
     // Best-effort — a missing mapping just means a future mount can't
-    // reattach this in-flight download; the row will look idle until the
-    // user retries. No worse than the pre-fix behavior for every entry.
+    // reattach this in-flight download.
   }
 }
 
-function clearActiveDownloadId(entryId: string): void {
+function clearActiveDownloadId(entryId: string, soc: string): void {
   try {
-    localStorage.removeItem(activeDownloadStorageKey(entryId));
+    localStorage.removeItem(activeDownloadStorageKey(entryId, soc));
   } catch {
     // Best-effort, see writeActiveDownloadId.
+  }
+}
+
+/** Parses an `onDisk`/`activeDownload` `localStorage` key back into its
+ * `(entryId, soc)` slot, given the key's own prefix. `entryId` is a plain
+ * catalog id string with no colons, so splitting on the LAST `:` (not the
+ * first) is what correctly separates it from `soc` — mirrors
+ * `onDiskRecordStorageKey`/`activeDownloadStorageKey`'s
+ * `${prefix}${entryId}:${soc}` construction. Returns `null` for a key that
+ * doesn't start with `prefix` at all, or has no `:` past the prefix (should
+ * never happen for a key this module itself wrote, but a foreign/corrupt key
+ * must not crash the sweep). */
+function parseSlotStorageKey(key: string, prefix: string): { entryId: string; soc: string } | null {
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const separatorIndex = rest.lastIndexOf(":");
+  if (separatorIndex <= 0) return null;
+  return { entryId: rest.slice(0, separatorIndex), soc: rest.slice(separatorIndex + 1) };
+}
+
+/**
+ * Second, independent pass of the startup sweep (design spec §5, fix round 2
+ * — whole-branch review finding #7): `findOrphanedDownloads` above only
+ * clears `onDisk`/`activeDownload` bookkeeping for orphans it found IN
+ * `listDownloads()`'s results, so a key can go stale independently of that
+ * — e.g. the download row was already removed through some other path — and
+ * would otherwise accumulate cruft in `localStorage` forever. This scans
+ * `localStorage` itself (no plugin/IPC calls, so no `listDownloads()` row
+ * needs to exist) for every `onDisk`/`activeDownload` key, and removes any
+ * whose `(entryId, soc)` no longer resolves to a real, currently-selectable
+ * catalog slot (`isKnownCatalogSlot`, `../local-llm/orphan-sweep` — the same
+ * validity rule `findOrphanedDownloads` uses).
+ *
+ * Deliberately does NOT touch `verified:*` keys — those are keyed by
+ * `entryId:sha256`, not `entryId:soc` (see `verifiedStorageKey`), and a
+ * stale verified flag is harmless: it just means a future re-verify hashes
+ * the file once instead of trusting a flag that will never match anyway.
+ *
+ * Collects every stale key before removing any of them — mutating
+ * `localStorage` (which `removeItem` does) while iterating it by numeric
+ * index would shift the indices of the keys not yet visited.
+ */
+function sweepStaleLocalStorageSlots(): void {
+  try {
+    const staleKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const prefix = key.startsWith(ONDISK_KEY_PREFIX)
+        ? ONDISK_KEY_PREFIX
+        : key.startsWith(ACTIVE_DOWNLOAD_KEY_PREFIX)
+          ? ACTIVE_DOWNLOAD_KEY_PREFIX
+          : null;
+      if (!prefix) continue;
+      const parsed = parseSlotStorageKey(key, prefix);
+      if (!parsed || !isKnownCatalogSlot(parsed.entryId, parsed.soc, LOCAL_MODEL_CATALOG)) {
+        staleKeys.push(key);
+      }
+    }
+    for (const key of staleKeys) localStorage.removeItem(key);
+  } catch {
+    // Best-effort — see writeVerifiedFlag's doc comment; localStorage may be
+    // unavailable, in which case there's nothing to sweep anyway.
   }
 }
 
@@ -384,16 +473,17 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * `selectArtifact` result the download was started for — portable or a
    * SoC-specific variant; NOT necessarily `entry.sha256`, which is only the
    * portable build's hash), once. On match: persists the verified flag +
-   * the per-entry on-disk record (`{downloadedSha256, soc}`, read by the
-   * toggle handler's `needsRedownload` check) and flips the entry to
-   * "ready". On mismatch: deletes the corrupt file via `removeDownload` and
-   * reverts to "idle" with a retry notice — never leaves a corrupt file
-   * registered as ready.
+   * the on-disk record for this SLOT (`{downloadedSha256}`, keyed by
+   * `(entry.id, soc)` — see `OnDiskRecord` in `./local-model-download-selection`
+   * — and read by the toggle handler's `needsRedownload` check) and flips
+   * the entry to "ready". On mismatch: deletes the corrupt file via
+   * `removeDownload` and reverts to "idle" with a retry notice — never
+   * leaves a corrupt file registered as ready.
    *
    * `isRedownload` (fix round 1, Task 7 review): true only when this
    * verify follows `redownloadEntry` replacing a PREVIOUSLY ready entry's
    * on-disk build. The file-downloader plugin atomically swaps the temp
-   * download onto the fixed `modelRelativePath(entry)` destination the
+   * download onto the slot's `modelRelativePath(entry, soc)` destination the
    * moment DownloadManager reports the transfer complete (see
    * DownloaderPlugin.kt's TEMP_SUFFIX scheme) — i.e. by the time this
    * function ever runs for a redownload, the OLD file is already gone from
@@ -415,11 +505,12 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     absolutePath: string,
     isRedownload = false,
   ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
     try {
       const { hex } = await sha256(absolutePath);
       if (hex.toLowerCase() === preferred.sha256.toLowerCase()) {
         writeVerifiedFlag(entry.id, preferred.sha256, absolutePath);
-        writeOnDiskRecord(entry.id, { downloadedSha256: preferred.sha256, soc: preferred.soc });
+        writeOnDiskRecord(entry.id, preferred.soc, { downloadedSha256: preferred.sha256 });
         if (isRedownload) {
           try {
             await unloadModel();
@@ -430,25 +521,25 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
             // already succeeded regardless, so the entry still goes ready.
           }
         }
-        setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "ready", downloadId, absolutePath } }));
+        setEntryStates((prev) => ({ ...prev, [key]: { status: "ready", downloadId, absolutePath } }));
       } else {
         // No verified-flag key exists yet for `preferred.sha256` (never
         // written on a mismatch), but a stale on-disk record from a PRIOR
-        // successful download could still be sitting here — drop it so a
-        // corrupt overwrite never leaves `needsRedownload` comparing
-        // against bookkeeping for a file that no longer exists.
-        clearOnDiskRecord(entry.id);
+        // successful download of THIS SLOT could still be sitting here —
+        // drop it so a corrupt overwrite never leaves `needsRedownload`
+        // comparing against bookkeeping for a file that no longer exists.
+        clearOnDiskRecord(entry.id, preferred.soc);
         try {
           await removeDownload(downloadId);
         } catch {
           // Best-effort cleanup — still revert the UI state below either way.
         }
-        setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "idle", notice: "Corrupt download, retry" } }));
+        setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice: "Corrupt download, retry" } }));
       }
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,
-        [entry.id]: { status: "idle", notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}` },
+        [key]: { status: "idle", notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}` },
       }));
     }
   }
@@ -474,10 +565,11 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     event: DownloadEvent,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
   ): void {
+    const key = slotKey(entry.id, preferred.soc);
     if (event.status === "running" || event.status === "paused") {
       setEntryStates((prev) => ({
         ...prev,
-        [entry.id]: {
+        [key]: {
           status: "downloading",
           downloadId: event.downloadId,
           bytesDownloaded: event.bytesDownloaded,
@@ -485,30 +577,17 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         },
       }));
     } else if (event.status === "complete") {
-      // Terminal from the DownloadManager's perspective — clear the
-      // reattach mapping regardless of what the sha256 check below finds;
-      // any further JS-side verification bookkeeping is not a "download
-      // in flight" anymore.
-      clearActiveDownloadId(entry.id);
+      clearActiveDownloadId(entry.id, preferred.soc);
       if (!event.absolutePath) {
-        setEntryStates((prev) => ({
-          ...prev,
-          [entry.id]: { status: "idle", notice: "Download completed without a file path" },
-        }));
+        setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice: "Download completed without a file path" } }));
         return;
       }
-      setEntryStates((prev) => ({ ...prev, [entry.id]: { status: "verifying", downloadId: event.downloadId } }));
+      setEntryStates((prev) => ({ ...prev, [key]: { status: "verifying", downloadId: event.downloadId } }));
       void verifyDownloadedFile(entry, preferred, event.downloadId, event.absolutePath, previousReadyState !== undefined);
     } else if (event.status === "failed") {
-      // Terminal — clear the mapping once the failure notice is shown so a
-      // future mount doesn't try to reattach a dead download; retrying
-      // means clicking Download again, which writes a fresh mapping.
-      clearActiveDownloadId(entry.id);
+      clearActiveDownloadId(entry.id, preferred.soc);
       const notice = event.reason ? `Download failed: ${event.reason}` : "Download failed";
-      setEntryStates((prev) => ({
-        ...prev,
-        [entry.id]: previousReadyState ? { ...previousReadyState, notice } : { status: "idle", notice },
-      }));
+      setEntryStates((prev) => ({ ...prev, [key]: previousReadyState ? { ...previousReadyState, notice } : { status: "idle", notice } }));
     }
   }
 
@@ -527,7 +606,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     downloadId: number,
     absolutePath: string,
   ): EntryRuntimeState {
-    const onDiskRecord = readOnDiskRecord(entry.id);
+    const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
     const verifiedAgainstSha256 = onDiskRecord?.downloadedSha256 ?? preferred.sha256;
     const verifiedPath = readVerifiedAbsolutePath(entry.id, verifiedAgainstSha256);
     if (verifiedPath === absolutePath) {
@@ -601,93 +680,117 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       const nextStates: Record<string, EntryRuntimeState> = {};
       for (const entry of LOCAL_MODEL_CATALOG) {
         if (!isPinned(entry)) continue;
-        // Non-null: `isPinned(entry)` guarantees the portable fallback
-        // `selectArtifact` returns when no variant match applies.
-        const preferred = selectArtifact(entry, deviceSocValue, preferHardwareValue)!;
+        for (const preferred of candidateSlots(entry, deviceSocValue)) {
+          const key = slotKey(entry.id, preferred.soc);
 
-        // Primary path: look up this entry's persisted downloadId (fix
-        // round 1 — see activeDownloadStorageKey's doc comment). Rows from
-        // listDownloads() always carry downloadId regardless of status, so
-        // this is the only reliable way to reattach a running/paused/failed
-        // download — absolutePath is only ever populated by the Kotlin side
-        // once status is "complete".
-        const activeId = readActiveDownloadId(entry.id);
-        if (activeId !== null) {
-          const row = downloads.find((d) => d.downloadId === activeId);
-          if (!row) {
-            // The id no longer resolves to any row (removed elsewhere,
-            // stale mapping) — drop it and fall through to the
-            // absolutePath-based fallback below.
-            clearActiveDownloadId(entry.id);
-          } else if (row.status === "running" || row.status === "paused") {
-            nextStates[entry.id] = {
-              status: "downloading",
-              downloadId: row.downloadId,
-              bytesDownloaded: row.bytesDownloaded,
-              totalBytes: row.totalBytes,
-            };
-            watchDownload(row.downloadId, (event) => {
-              // Guard against a StrictMode double-invoked effect (or a real
-              // unmount) resolving after this run was torn down — without
-              // this, a stale reattach could setState on a superseded/gone
-              // component instance.
-              if (cancelled) return;
-              handleDownloadEvent(entry, preferred, event);
-            }).catch(() => {
-              // Best-effort re-attach — if it fails the row just stays at
-              // the last-known progress from listDownloads() until a
-              // manual retry.
-            });
-            continue;
-          } else if (row.status === "failed") {
-            clearActiveDownloadId(entry.id);
-            nextStates[entry.id] = { status: "idle", notice: "Download failed" };
-            continue;
-          } else if (row.status === "complete" && row.absolutePath) {
-            clearActiveDownloadId(entry.id);
-            nextStates[entry.id] = resolveCompletedState(entry, preferred, row.downloadId, row.absolutePath);
-            continue;
+          // Primary path: look up this slot's persisted downloadId (fix
+          // round 1 — see activeDownloadStorageKey's doc comment). Rows from
+          // listDownloads() always carry downloadId regardless of status, so
+          // this is the only reliable way to reattach a running/paused/failed
+          // download — absolutePath is only ever populated by the Kotlin side
+          // once status is "complete".
+          const activeId = readActiveDownloadId(entry.id, preferred.soc);
+          if (activeId !== null) {
+            const row = downloads.find((d) => d.downloadId === activeId);
+            if (!row) {
+              // The id no longer resolves to any row (removed elsewhere,
+              // stale mapping) — drop it and fall through to the
+              // absolutePath-based fallback below.
+              clearActiveDownloadId(entry.id, preferred.soc);
+            } else if (row.status === "running" || row.status === "paused") {
+              nextStates[key] = { status: "downloading", downloadId: row.downloadId, bytesDownloaded: row.bytesDownloaded, totalBytes: row.totalBytes };
+              watchDownload(row.downloadId, (event) => {
+                // Guard against a StrictMode double-invoked effect (or a real
+                // unmount) resolving after this run was torn down — without
+                // this, a stale reattach could setState on a superseded/gone
+                // component instance.
+                if (cancelled) return;
+                handleDownloadEvent(entry, preferred, event);
+              }).catch(() => {
+                // Best-effort re-attach — see original doc comment.
+              });
+              continue;
+            } else if (row.status === "failed") {
+              clearActiveDownloadId(entry.id, preferred.soc);
+              nextStates[key] = { status: "idle", notice: "Download failed" };
+              continue;
+            } else if (row.status === "complete" && row.absolutePath) {
+              clearActiveDownloadId(entry.id, preferred.soc);
+              nextStates[key] = resolveCompletedState(entry, preferred, row.downloadId, row.absolutePath);
+              continue;
+            }
           }
-        }
 
-        // Fallback: no persisted mapping (or it just resolved to nothing) —
-        // reconcile a READY/verifying state via absolutePath, which is the
-        // only field Kotlin populates for a "complete" row. This is what
-        // lets a download that completed in a previous session (mapping
-        // long since cleared, see handleDownloadEvent's "complete" branch)
-        // still show up as ready/verifying on a fresh mount.
-        //
-        // Fix round 1 (Task 7 review): the file-downloader plugin now
-        // downloads to a temp path and atomically moves it onto the fixed
-        // `modelRelativePath(entry)` destination on completion (see
-        // DownloaderPlugin.kt's TEMP_SUFFIX doc comment) — the OLD
-        // DownloadManager row from a PRIOR (toggle-triggered) re-download is
-        // deliberately never removed (removing it would risk deleting the
-        // NEW file a subsequent download already moved into place), so it
-        // can still show up here as a second "complete" row reporting the
-        // exact same `expectedPath`. `downloads.find()` would pick whichever
-        // one the query happens to list first, not necessarily the CURRENT
-        // one. Filter to every match and take the one with the HIGHEST
-        // downloadId (DownloadManager ids are monotonically increasing) —
-        // that is always the most-recently-started download for this fixed
-        // path, i.e. the row that's actually still "live" in DownloadManager's
-        // own bookkeeping (the older row(s) are harmless orphans: same
-        // reported absolutePath, but a stale downloadId nothing else needs).
-        if (!nextStates[entry.id]) {
-          const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry)) : null;
-          const matches = expectedPath
-            ? downloads.filter((d) => d.status === "complete" && d.absolutePath === expectedPath)
-            : [];
-          const match =
-            matches.length > 0 ? matches.reduce((latest, d) => (d.downloadId > latest.downloadId ? d : latest)) : undefined;
-          if (match && match.absolutePath) {
-            nextStates[entry.id] = resolveCompletedState(entry, preferred, match.downloadId, match.absolutePath);
+          // Fallback: no persisted mapping (or it just resolved to nothing) —
+          // reconcile a READY/verifying state via absolutePath, which is the
+          // only field Kotlin populates for a "complete" row. This is what
+          // lets a download that completed in a previous session (mapping
+          // long since cleared, see handleDownloadEvent's "complete" branch)
+          // still show up as ready/verifying on a fresh mount.
+          //
+          // Fix round 1 (Task 7 review): the file-downloader plugin now
+          // downloads to a temp path and atomically moves it onto the fixed
+          // `modelRelativePath(entry, soc)` destination on completion (see
+          // DownloaderPlugin.kt's TEMP_SUFFIX doc comment) — the OLD
+          // DownloadManager row from a PRIOR (toggle-triggered) re-download is
+          // deliberately never removed (removing it would risk deleting the
+          // NEW file a subsequent download already moved into place), so it
+          // can still show up here as a second "complete" row reporting the
+          // exact same `expectedPath`. `downloads.find()` would pick whichever
+          // one the query happens to list first, not necessarily the CURRENT
+          // one. Filter to every match and take the one with the HIGHEST
+          // downloadId (DownloadManager ids are monotonically increasing) —
+          // that is always the most-recently-started download for this fixed
+          // path, i.e. the row that's actually still "live" in DownloadManager's
+          // own bookkeeping (the older row(s) are harmless orphans: same
+          // reported absolutePath, but a stale downloadId nothing else needs).
+          if (!nextStates[key]) {
+            const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry, preferred.soc)) : null;
+            const matches = expectedPath ? downloads.filter((d) => d.status === "complete" && d.absolutePath === expectedPath) : [];
+            const match = matches.length > 0 ? matches.reduce((latest, d) => (d.downloadId > latest.downloadId ? d : latest)) : undefined;
+            if (match && match.absolutePath) {
+              nextStates[key] = resolveCompletedState(entry, preferred, match.downloadId, match.absolutePath);
+            }
           }
         }
       }
       if (!cancelled && Object.keys(nextStates).length > 0) {
         setEntryStates((prev) => ({ ...prev, ...nextStates }));
       }
+
+      // Startup orphan sweep (spec §5): remove any COMPLETED download whose
+      // (id, soc) no longer corresponds to anything LOCAL_MODEL_CATALOG can
+      // select — a model removed from the catalog entirely, a specific
+      // hardware variant de-pinned/removed, or a pre-migration fixed-path
+      // download. Best-effort and non-blocking: a failed removal is logged
+      // and simply retried on the next mount (the row stays classified as
+      // orphaned), never blocks rendering the rest of the model list.
+      //
+      // Guards `cancelled` like every other await-point in this function
+      // (fix round 2, whole-branch review finding #8) — a StrictMode
+      // double-mounted effect (or a real unmount) resolving after this run
+      // was torn down must not go on to remove downloads / touch
+      // `localStorage` on behalf of a superseded/gone component instance.
+      if (cancelled) return;
+      if (root) {
+        const orphans = findOrphanedDownloads(downloads, root, LOCAL_MODEL_CATALOG);
+        for (const orphan of orphans) {
+          if (cancelled) return;
+          try {
+            await removeDownload(orphan.downloadId);
+          } catch (err) {
+            console.warn("[pidroid] orphan-sweep: failed to remove download", orphan.downloadId, err);
+            continue;
+          }
+          if (cancelled) return;
+          if (orphan.id && orphan.soc) {
+            clearOnDiskRecord(orphan.id, orphan.soc);
+            clearActiveDownloadId(orphan.id, orphan.soc);
+          }
+        }
+      }
+      if (cancelled) return;
+      sweepStaleLocalStorageSlots();
 
       try {
         const st = await getLocalLlmStatus();
@@ -730,19 +833,36 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
   // corrupt-detect, boot-time reattach), not just on mount, so the Active
   // Model picker's disabled state tracks a download finishing live rather
   // than only reflecting whatever was ready when Settings first opened.
+  //
+  // `entryStates` is keyed by SLOT (`slotKey(entry.id, soc)`), not bare
+  // catalog id, since a device can now have two independent slots per entry
+  // — so this can't just filter+map `entryStates`'s own keys the way a
+  // single-slot design could. Instead, for each pinned catalog entry, ask
+  // whether ANY of its candidate slots (`candidateSlots`) is "ready": the
+  // picker's job is "would picking this model work at all", and a user who
+  // downloaded the portable build should be able to pick the model even if
+  // they separately have hardware acceleration toggled on with that variant
+  // not yet fetched — the existing toggle-triggered auto-download (see
+  // `handlePreferHardwareToggle`) is what reconciles the CURRENTLY PREFERRED
+  // slot in that case, not this readiness signal.
   useEffect(() => {
     if (!onReadyModelIdsChange) return;
-    const ready = new Set(
-      Object.entries(entryStates)
-        .filter(([, state]) => state.status === "ready")
-        .map(([id]) => id),
-    );
+    const ready = new Set<string>();
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      if (!isPinned(entry)) continue;
+      const anySlotReady = candidateSlots(entry, deviceSoc).some(
+        (slot) => entryStates[slotKey(entry.id, slot.soc)]?.status === "ready",
+      );
+      if (anySlotReady) ready.add(entry.id);
+    }
     onReadyModelIdsChange(ready);
-  }, [entryStates, onReadyModelIdsChange]);
+  }, [entryStates, deviceSoc, onReadyModelIdsChange]);
 
-  /** Shared by `handleDownload` (fresh download) and `redownloadEntry`
-   * (toggle-triggered re-download): starts the download for `preferred` to
-   * the FIXED destination `modelRelativePath(entry)`, wiring up the same
+  /** Shared by each slot's own Download button (fresh download, called
+   * directly with that slot's own `ResolvedArtifact` — see the per-slot
+   * render map below) and `redownloadEntry` (toggle-triggered re-download):
+   * starts the download for `preferred` to the FIXED destination
+   * `modelRelativePath(entry, preferred.soc)`, wiring up the same
    * progress/verify state machine either way.
    *
    * `previousReadyState` (fix round 1, Task 7 review): forwarded to
@@ -754,16 +874,17 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     preferred: ResolvedArtifact,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
   ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
       ...prev,
-      [entry.id]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes },
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes },
     }));
     try {
       const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
       const { downloadId } = await startDownload(
         {
           url: preferred.url,
-          relativePath: modelRelativePath(entry),
+          relativePath: modelRelativePath(entry, preferred.soc),
           headers,
           allowMetered: false,
           title: entry.name,
@@ -771,42 +892,18 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         },
         (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
       );
-      // Persist the reattach mapping now that a real downloadId exists —
-      // fix round 1 (CRITICAL): this is what makes a later mount able to
-      // find this download by id (listDownloads() rows carry downloadId
-      // regardless of status, unlike absolutePath which Kotlin only fills
-      // in once complete). Cleared on any terminal event — see
-      // handleDownloadEvent/handleCancel/handleDelete.
-      writeActiveDownloadId(entry.id, downloadId);
-      // Only fill in the real downloadId if no wire event has already
-      // replaced the placeholder state with authoritative progress — never
-      // regress bytesDownloaded back to 0 if one has.
+      writeActiveDownloadId(entry.id, preferred.soc, downloadId);
       setEntryStates((prev) => {
-        const cur = prev[entry.id];
+        const cur = prev[key];
         if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
-          return { ...prev, [entry.id]: { ...cur, downloadId } };
+          return { ...prev, [key]: { ...cur, downloadId } };
         }
         return prev;
       });
     } catch (err) {
-      // Fix round 1: a synchronous start failure happens before
-      // DownloadManager could ever have touched the fixed destination
-      // (the file-downloader plugin only swaps a temp download onto it on
-      // confirmed completion — see DownloaderPlugin.kt's TEMP_SUFFIX
-      // scheme), so a redownload's OLD file is still exactly where it was.
       const message = `Failed to start download: ${err instanceof Error ? err.message : String(err)}`;
-      setEntryStates((prev) => ({
-        ...prev,
-        [entry.id]: previousReadyState ? { ...previousReadyState, notice: message } : { status: "idle", notice: message },
-      }));
+      setEntryStates((prev) => ({ ...prev, [key]: previousReadyState ? { ...previousReadyState, notice: message } : { status: "idle", notice: message } }));
     }
-  }
-
-  async function handleDownload(entry: PinnedModelEntry): Promise<void> {
-    if (entry.requiresHfToken && !hfToken) return;
-    const preferred = resolvePreferred(entry);
-    if (!preferred) return; // unreachable: isPinned(entry) guarantees a non-null result
-    await startEntryDownload(entry, preferred);
   }
 
   /**
@@ -837,7 +934,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * eagerly here — see that function's `isRedownload` doc comment.
    */
   async function redownloadEntry(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
-    const current = entryStates[entry.id];
+    const current = entryStates[slotKey(entry.id, preferred.soc)];
     if (!current || current.status !== "ready") return;
     await startEntryDownload(entry, preferred, current);
   }
@@ -845,8 +942,38 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
   /**
    * Toggle handler: persists the setting via Pi RPC (never `localStorage`
    * for the setting itself), then recomputes `selectArtifact` for every
-   * pinned entry and re-downloads any `ready` entry whose on-disk build no
-   * longer matches (`needsRedownload`).
+   * pinned entry and, for the newly-preferred slot, either starts a FRESH
+   * download (never downloaded this exact slot before, but the ENTRY has
+   * some OTHER slot already downloaded — `readOnDiskRecord` is `null` for
+   * the target slot only), re-downloads it (downloaded before, but the
+   * catalog's pinned hash for this slot has since changed —
+   * `needsRedownload`), or does nothing (already downloaded+verified for
+   * this exact slot — instant switch).
+   *
+   * Fix round 2 (whole-branch review, finding #1): `needsRedownload(null,
+   * preferred)` is `false` BY DESIGN (see that function's own doc comment —
+   * `null` means "nothing downloaded yet", not "stale") — so a bare
+   * `if (!needsRedownload(...)) continue;` silently did nothing when a user
+   * toggled ON to a slot that had never been downloaded at all, and the
+   * worker's `ensureModelLoaded` would then try to `load_model` a
+   * nonexistent file on the next chat turn.
+   *
+   * `entryHasAnyOnDiskRecord` below guards a case the finding's own
+   * suggested fix (and hand-trace) did NOT actually cover: this loop runs
+   * over EVERY pinned catalog entry on EVERY toggle, not just the one(s)
+   * the user has touched. Without this guard, a bare
+   * `onDiskRecord === null -> startEntryDownload` would auto-start a fresh
+   * (potentially multi-gigabyte) download for every OTHER pinned entry the
+   * user has never downloaded at all, the instant they toggle the
+   * preference for an unrelated model — reproduced while writing this fix's
+   * E2E coverage (`local-model-variant-journey.spec.ts`'s
+   * "switching back..." test started seeing 3 unexpected extra
+   * `start_download` calls, one per untouched pinned entry in the real
+   * catalog). The three-way branch below only auto-(re)downloads a slot
+   * when the ENTRY already has at least one OTHER slot downloaded — i.e.
+   * the user has already engaged with this specific model — matching the
+   * finding's own verification hand-trace: "entry never downloaded at all
+   * (both records null) -> toggle does nothing for it".
    */
   async function handlePreferHardwareToggle(next: boolean): Promise<void> {
     setPreferHardwareBusy(true);
@@ -863,17 +990,34 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     for (const entry of LOCAL_MODEL_CATALOG) {
       if (!isPinned(entry)) continue;
       const preferred = selectArtifact(entry, deviceSoc, next);
-      if (!preferred) continue; // unreachable: isPinned(entry) guarantees a non-null result
-      const onDiskRecord = readOnDiskRecord(entry.id);
-      if (!needsRedownload(onDiskRecord, preferred)) continue;
-      await redownloadEntry(entry, preferred);
+      if (!preferred) continue;
+      const entryHasAnyOnDiskRecord = candidateSlots(entry, deviceSoc).some(
+        (slot) => readOnDiskRecord(entry.id, slot.soc) !== null,
+      );
+      if (!entryHasAnyOnDiskRecord) continue; // never downloaded ANY slot of this entry — nothing to reconcile
+      const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
+      if (onDiskRecord === null) {
+        // Never downloaded this exact slot before, but the entry's OTHER
+        // slot is already downloaded (checked above) — fresh download (not
+        // a "re"download, so startEntryDownload directly, not
+        // redownloadEntry, which only acts on an already-"ready" entry).
+        await startEntryDownload(entry, preferred);
+      } else if (needsRedownload(onDiskRecord, preferred)) {
+        // Downloaded before, but the catalog's pinned hash for this slot has
+        // since changed — redownload, preserving revert-to-prior-ready-state
+        // semantics on failure.
+        await redownloadEntry(entry, preferred);
+      }
+      // else: already downloaded+verified for this exact slot — instant
+      // switch, no redownload needed.
     }
 
     setPreferHardwareBusy(false);
   }
 
-  async function handleCancel(entry: PinnedModelEntry): Promise<void> {
-    const current = entryStates[entry.id];
+  async function handleCancel(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
     if (!current || current.status !== "downloading" || current.downloadId === PENDING_DOWNLOAD_ID) return;
     try {
       await cancelDownload(current.downloadId);
@@ -883,42 +1027,35 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       // running. Stay in "downloading" (keep the mapping so a remount can
       // still reattach) and surface the failure so the user can retry the
       // cancel, consistent with every other fallible call path here.
-      setEntryStates((prev) => ({
-        ...prev,
-        [entry.id]: { ...current, notice: `Cancel failed: ${err instanceof Error ? err.message : String(err)}` },
-      }));
+      setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice: `Cancel failed: ${err instanceof Error ? err.message : String(err)}` } }));
       return;
     }
-    clearActiveDownloadId(entry.id);
-    setEntryStates((prev) => ({ ...prev, [entry.id]: IDLE_STATE }));
+    clearActiveDownloadId(entry.id, preferred.soc);
+    setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
   }
 
-  async function handleDelete(entry: PinnedModelEntry): Promise<void> {
-    const current = entryStates[entry.id];
+  async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
     if (!current || current.status !== "ready") return;
     try {
       await removeDownload(current.downloadId);
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,
-        [entry.id]: {
-          status: "ready",
-          downloadId: current.downloadId,
-          absolutePath: current.absolutePath,
-          notice: `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
-        },
+        [key]: { status: "ready", downloadId: current.downloadId, absolutePath: current.absolutePath, notice: `Delete failed: ${err instanceof Error ? err.message : String(err)}` },
       }));
       return;
     }
-    const onDiskRecord = readOnDiskRecord(entry.id);
+    const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
     if (onDiskRecord) clearVerifiedFlag(entry.id, onDiskRecord.downloadedSha256);
-    clearOnDiskRecord(entry.id);
+    clearOnDiskRecord(entry.id, preferred.soc);
     // Defensive — the mapping should already be gone by the time an entry
     // reaches "ready" (cleared on the "complete" event/row), but clear it
     // unconditionally so a stale mapping can never resurrect a deleted
     // download on a future mount.
-    clearActiveDownloadId(entry.id);
-    setEntryStates((prev) => ({ ...prev, [entry.id]: IDLE_STATE }));
+    clearActiveDownloadId(entry.id, preferred.soc);
+    setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
   }
 
   async function handleSaveHfToken(): Promise<void> {
@@ -1033,85 +1170,89 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           );
         }
 
-        const state = entryStates[entry.id] ?? IDLE_STATE;
-        const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry)) : null;
-        const isActive =
-          state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
         const hfTokenMissing = entry.requiresHfToken && !hfToken;
-        // Non-null: isPinned(entry) guarantees selectArtifact's portable
-        // fallback. Reflects the CURRENTLY preferred variant's size — may
-        // differ from entry.sizeBytes (the portable build's size) once a
-        // hardware-specific build is selected. Also drives the per-model
-        // build label below (Task 8): which build applies is a function of
-        // the SAME `preferredForDisplay.soc`, computed fresh on every render
-        // so it stays correct across a `preferHardware`/`deviceSoc` change,
-        // independent of the entry's download/ready state.
+        const slots = candidateSlots(entry, deviceSoc);
         const preferredForDisplay = resolvePreferred(entry)!;
 
         return (
-          <div className="settings-row" key={entry.id} data-testid={`local-model-row-${entry.id}`}>
-            <label>{entry.name}</label>
-            <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
-              {formatSocBuildLabel(preferredForDisplay.soc)}
-            </span>
+          <div key={entry.id} data-testid={`local-model-row-${entry.id}`}>
+            {slots.map((slot) => {
+              const key = slotKey(entry.id, slot.soc);
+              const state = entryStates[key] ?? IDLE_STATE;
+              const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry, slot.soc)) : null;
+              const isActive =
+                state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
+              const isCurrentlyPreferred = slot.soc === preferredForDisplay.soc;
+              const testIdSuffix = `${entry.id}-${slot.soc}`;
 
-            {state.status === "idle" && (
-              <>
-                <button
-                  type="button"
-                  data-testid={`local-model-download-${entry.id}`}
-                  disabled={hfTokenMissing}
-                  title={hfTokenMissing ? "Hugging Face token required" : undefined}
-                  onClick={() => void handleDownload(entry)}
-                >
-                  Download
-                </button>
-                <span className="settings-hint">
-                  {formatBytes(preferredForDisplay.sizeBytes)} — requires Wi-Fi/unmetered network
-                  {hfTokenMissing ? " · Hugging Face token required" : ""}
-                </span>
-              </>
-            )}
+              return (
+                <div className="settings-row" key={slot.soc} data-testid={`local-model-variant-row-${testIdSuffix}`}>
+                  <label>
+                    {entry.name}
+                    {slots.length > 1 ? ` — ${formatSlotRowLabel(slot.soc)}` : ""}
+                  </label>
+                  {(slots.length === 1 || isCurrentlyPreferred) && (
+                    <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
+                      {formatSocBuildLabel(preferredForDisplay.soc)}
+                    </span>
+                  )}
 
-            {state.status === "downloading" && (
-              <>
-                <progress
-                  data-testid={`local-model-progress-${entry.id}`}
-                  value={state.bytesDownloaded}
-                  max={state.totalBytes || 1}
-                />
-                <span className="settings-hint">
-                  {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
-                </span>
-                {state.downloadId !== PENDING_DOWNLOAD_ID && (
-                  <button type="button" data-testid={`local-model-cancel-${entry.id}`} onClick={() => void handleCancel(entry)}>
-                    Cancel
-                  </button>
-                )}
-              </>
-            )}
+                  {state.status === "idle" && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`local-model-download-${testIdSuffix}`}
+                        disabled={hfTokenMissing}
+                        title={hfTokenMissing ? "Hugging Face token required" : undefined}
+                        onClick={() => void startEntryDownload(entry, slot)}
+                      >
+                        Download
+                      </button>
+                      <span className="settings-hint">
+                        {formatBytes(slot.sizeBytes)} — requires Wi-Fi/unmetered network
+                        {hfTokenMissing ? " · Hugging Face token required" : ""}
+                      </span>
+                    </>
+                  )}
 
-            {state.status === "verifying" && <span className="settings-hint">Verifying…</span>}
+                  {state.status === "downloading" && (
+                    <>
+                      <progress data-testid={`local-model-progress-${testIdSuffix}`} value={state.bytesDownloaded} max={state.totalBytes || 1} />
+                      <span className="settings-hint">
+                        {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
+                      </span>
+                      {state.downloadId !== PENDING_DOWNLOAD_ID && (
+                        <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>
+                          Cancel
+                        </button>
+                      )}
+                    </>
+                  )}
 
-            {state.status === "ready" && (
-              <>
-                <button type="button" data-testid={`local-model-delete-${entry.id}`} onClick={() => void handleDelete(entry)}>
-                  Delete
-                </button>
-                {isActive && llmStatus?.activeBackend && (
-                  <span className="settings-hint" data-testid={`local-model-badge-${entry.id}`}>
-                    Active backend: {llmStatus.activeBackend}
-                    {llmStatus.supportsSpeculativeDecoding ? " · MTP" : ""}
-                  </span>
-                )}
-              </>
-            )}
+                  {state.status === "verifying" && <span className="settings-hint">Verifying…</span>}
 
-            {state.notice && (
-              <span className="settings-hint" data-testid={`local-model-notice-${entry.id}`}>
-                {state.notice}
-              </span>
-            )}
+                  {state.status === "ready" && (
+                    <>
+                      <button type="button" data-testid={`local-model-delete-${testIdSuffix}`} onClick={() => void handleDelete(entry, slot)}>
+                        Delete
+                      </button>
+                      {isActive && llmStatus?.activeBackend && (
+                        <span className="settings-hint" data-testid={`local-model-badge-${testIdSuffix}`}>
+                          Active backend: {llmStatus.activeBackend}
+                          {llmStatus.supportsSpeculativeDecoding ? " · MTP" : ""}
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  {state.notice && (
+                    <span className="settings-hint" data-testid={`local-model-notice-${testIdSuffix}`}>
+                      {state.notice}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         );
       })}

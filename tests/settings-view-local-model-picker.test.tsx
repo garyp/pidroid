@@ -135,7 +135,7 @@ describe("SettingsView — Active Model picker disables undownloaded local model
     await screen.findByLabelText(/provider/i);
     await waitFor(() => expect(optionFor(FIRST_PINNED.id).disabled).toBe(true));
 
-    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}`);
+    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}-portable`);
     fireEvent.click(downloadBtn);
     await waitFor(() => expect(downloadEventHandler).toBeDefined());
     downloadEventHandler!({
@@ -143,7 +143,7 @@ describe("SettingsView — Active Model picker disables undownloaded local model
       status: "complete",
       bytesDownloaded: FIRST_PINNED.sizeBytes,
       totalBytes: FIRST_PINNED.sizeBytes,
-      absolutePath: `/downloads/models/${FIRST_PINNED.id}/model.litertlm`,
+      absolutePath: `/downloads/models/${FIRST_PINNED.id}/portable/model.litertlm`,
     });
 
     await waitFor(() => {
@@ -199,7 +199,7 @@ describe("SettingsView — Active Model picker disables undownloaded local model
     await waitFor(() => expect(optionFor(SECOND_PINNED.id).disabled).toBe(true));
 
     // Download+verify the SECOND local model (not the catalog's nominal first).
-    const downloadBtn = await screen.findByTestId(`local-model-download-${SECOND_PINNED.id}`);
+    const downloadBtn = await screen.findByTestId(`local-model-download-${SECOND_PINNED.id}-portable`);
     fireEvent.click(downloadBtn);
     await waitFor(() => expect(downloadEventHandler).toBeDefined());
     downloadEventHandler!({
@@ -207,7 +207,7 @@ describe("SettingsView — Active Model picker disables undownloaded local model
       status: "complete",
       bytesDownloaded: SECOND_PINNED.sizeBytes,
       totalBytes: SECOND_PINNED.sizeBytes,
-      absolutePath: `/downloads/models/${SECOND_PINNED.id}/model.litertlm`,
+      absolutePath: `/downloads/models/${SECOND_PINNED.id}/portable/model.litertlm`,
     });
 
     // Proves readyLocalModelIds has propagated all the way up to SettingsView

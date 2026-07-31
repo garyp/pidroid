@@ -28,7 +28,7 @@ vi.mock("@tauri-apps/api/core", async () => {
 // vi.mock factories are hoisted above the file's top-level const
 // declarations, so the fixtures they close over must be created via
 // vi.hoisted() rather than plain module-scope consts.
-const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
+const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY } = vi.hoisted(() => {
   const pinned: LocalModelEntry = {
     id: "fixture-pinned",
     name: "Fixture Pinned Model",
@@ -79,14 +79,31 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY } = vi.hoisted(() => {
     backends: ["cpu"],
     contextWindow: 8192,
   };
-  return { PINNED_ENTRY: pinned, PINNED_ENTRY_B: pinnedB, UNPINNED_ENTRY: unpinned };
+  const pinnedWithVariant: LocalModelEntry = {
+    ...pinned,
+    id: "fixture-pinned-variant",
+    name: "Fixture Pinned With Variant",
+    variants: [
+      {
+        vendor: "qualcomm",
+        soc: "qualcomm-sm8750",
+        backends: ["npu"],
+        url: "https://huggingface.co/litert-community/Fixture-Pinned/resolve/main/fixture-sm8750.litertlm",
+        fileName: "fixture-sm8750.litertlm",
+        sizeBytes: 999,
+        sha256: "c".repeat(64),
+        pinned: true,
+      },
+    ],
+  };
+  return { PINNED_ENTRY: pinned, PINNED_ENTRY_B: pinnedB, PINNED_ENTRY_WITH_VARIANT: pinnedWithVariant, UNPINNED_ENTRY: unpinned };
 });
 
 vi.mock("../src/local-llm/catalog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/local-llm/catalog")>();
   return {
     ...actual,
-    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, PINNED_ENTRY_B, UNPINNED_ENTRY],
+    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY],
   };
 });
 
@@ -152,7 +169,7 @@ describe("localModelProviderFactory", () => {
     const invoke = vi.fn();
     const pi = makeFakePi();
 
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
 
     expect(pi.registerProvider).toHaveBeenCalledTimes(1);
     expect(pi.registerProvider).toHaveBeenCalledWith(LOCAL_LLM_PROVIDER_ID, expect.any(Object));
@@ -162,6 +179,7 @@ describe("localModelProviderFactory", () => {
     expect(pi.config?.models).toEqual([
       expect.objectContaining({ id: "fixture-pinned", name: "Fixture Pinned Model", contextWindow: 8192 }),
       expect.objectContaining({ id: "fixture-pinned-b", name: "Fixture Pinned Model B", contextWindow: 4096 }),
+      expect.objectContaining({ id: "fixture-pinned-variant", name: "Fixture Pinned With Variant", contextWindow: 8192 }),
       expect.objectContaining({ id: "fixture-unpinned", name: "Fixture Unpinned Model", contextWindow: 8192 }),
     ]);
     for (const model of pi.config?.models ?? []) {
@@ -197,14 +215,14 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
     const events = await collectEvents(stream as any);
 
     // loadModel invoked with the composed path + backend "auto".
-    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" });
+    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" });
 
     // generate invoked with a well-formed LocalLlmRequest.
     const request = capturedGenerateArgs as LocalLlmRequest & { onEvent: unknown };
@@ -238,7 +256,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
@@ -273,7 +291,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    const factory = localModelProviderFactory({ invoke });
+    const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
     factory(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
@@ -310,7 +328,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
@@ -318,9 +336,9 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toEqual([
-      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned-b/model.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned-b/portable/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" },
     ]);
   });
 
@@ -343,7 +361,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const controller = new AbortController();
@@ -375,7 +393,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const controller = new AbortController();
@@ -395,7 +413,7 @@ describe("localModelProviderFactory", () => {
   it("unpinned entry: yields a readable download-first error WITHOUT calling invoke at all", async () => {
     const invoke = vi.fn();
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const events = await collectEvents(streamSimple(makeModel("fixture-unpinned"), emptyContext(), undefined) as any);
@@ -419,7 +437,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
@@ -441,7 +459,7 @@ describe("localModelProviderFactory", () => {
     });
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const events = await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
@@ -526,7 +544,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, cancelCalls, generateInvoked, getRequestId, emit } = makeImmediateGenerateInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const controller = new AbortController();
@@ -565,7 +583,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, cancelCalls, generateInvoked, emit } = makeImmediateGenerateInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const controller = new AbortController();
@@ -591,7 +609,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, cancelCalls, generateInvoked, getRequestId, emit } = makeImmediateGenerateInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
@@ -618,7 +636,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, cancelCalls, generateInvoked, emit } = makeImmediateGenerateInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
@@ -667,7 +685,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     // `reasoning` omitted === thinking level "off".
@@ -681,7 +699,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     const streamSimple = pi.config!.streamSimple!;
 
     streamSimple(makeModel("fixture-pinned"), emptyContext(), { reasoning: "medium" });
@@ -694,7 +712,7 @@ describe("localModelProviderFactory", () => {
     const { invoke, generateInvoked, getGenerateArgs } = makeArgCapturingInvoke();
 
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
     await generateInvoked;
 
@@ -706,7 +724,7 @@ describe("localModelProviderFactory", () => {
 
     setLocalLlmConstrainedDecoding("off");
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke })(pi as any);
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
     pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined);
     await generateInvoked;
 
@@ -716,7 +734,7 @@ describe("localModelProviderFactory", () => {
 
   it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke: vi.fn() })(pi as any);
+    localModelProviderFactory({ invoke: vi.fn(), getPreferHardwareModels: () => false })(pi as any);
 
     const models = pi.config!.models as Array<{ id: string; reasoning: boolean }>;
     // pi-ai's getSupportedThinkingLevels returns ["off"] for a model with
@@ -728,7 +746,7 @@ describe("localModelProviderFactory", () => {
 
   it("collapses a reasoning-capable local model's thinking levels to off/medium, matching LiteRT-LM's boolean enable_thinking", () => {
     const pi = makeFakePi();
-    localModelProviderFactory({ invoke: vi.fn() })(pi as any);
+    localModelProviderFactory({ invoke: vi.fn(), getPreferHardwareModels: () => false })(pi as any);
 
     const models = pi.config!.models as Array<{ id: string; reasoning: boolean; thinkingLevelMap?: unknown }>;
     const reasoningModel = models.find((m) => m.id === "fixture-pinned")!;
@@ -744,5 +762,75 @@ describe("localModelProviderFactory", () => {
     // alone clamps getSupportedThinkingLevels to ["off"].
     const nonReasoningModel = models.find((m) => m.id === "fixture-unpinned")!;
     expect(getSupportedThinkingLevels(nonReasoningModel as Model<Api>)).toEqual(["off"]);
+  });
+
+  it("loads the hardware-variant path when the preference is on and the device SoC matches a pinned variant", async () => {
+    const invoke = vi.fn();
+    let capturedLoadArgs: any;
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|get_device_soc") {
+        return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+      }
+      if (cmd === "plugin:local-llm|load_model") {
+        capturedLoadArgs = args;
+        return { activeBackend: "npu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => true })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
+
+    expect(capturedLoadArgs).toEqual({
+      modelPath: "/data/downloads/models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
+      backend: "auto",
+    });
+  });
+
+  it("reloads when switching slots for the SAME entry (portable -> hardware variant), even though entry.id is unchanged", async () => {
+    const invoke = vi.fn();
+    let loadCalls = 0;
+    let preferHardware = false;
+
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|get_device_soc") {
+        return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+      }
+      if (cmd === "plugin:local-llm|load_model") {
+        loadCalls++;
+        return { activeBackend: "npu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke, getPreferHardwareModels: () => preferHardware })(pi as any);
+    const streamSimple = pi.config!.streamSimple!;
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
+    expect(loadCalls).toBe(1);
+
+    preferHardware = true;
+    await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
+    expect(loadCalls).toBe(2); // reloaded: slot changed from portable to qualcomm-sm8750
+
+    await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
+    expect(loadCalls).toBe(2); // same slot again — no reload
   });
 });

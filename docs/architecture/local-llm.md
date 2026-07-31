@@ -363,10 +363,27 @@ the `fs_bridge.rs` sandbox that governs agent file writes — this is intentiona
 they're opaque binary artifacts the agent never reads or writes through the fs tools, only the
 Kotlin engine host loads them by absolute path.
 
-`src/local-llm/catalog.ts`'s `modelRelativePath(entry)` (`models/<id>/<fileName>`) is joined onto
-the downloads root by both `local-model-provider.ts` (before `load_model`) and the download UI
-(before `startDownload`), so the two agree on where a given catalog entry's file lives without
-either hardcoding the root.
+`src/local-llm/catalog.ts`'s `modelRelativePath(entry, soc)` (`models/<id>/<soc>/model.litertlm`)
+is joined onto the downloads root by both `local-model-provider.ts` (before `load_model`) and the
+download UI (before `startDownload`), so the two agree on where a given catalog entry's file lives
+without either hardcoding the root. `soc` is a `ResolvedArtifact.soc` value — `"portable"` or a
+vendor/SoC-specific string (see `src/local-llm/select-variant.ts`) — so each variant of a model
+gets its own slot on disk. A device may therefore have **both** the `portable` build and one
+hardware-optimized build of the same catalog entry downloaded at once; toggling the
+hardware-acceleration setting switches between them without a redownload when both slots are
+already populated, and each slot is deleted independently. This replaced an earlier design where
+`modelRelativePath` took no `soc` and returned one fixed variant-independent path per entry —
+see `docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md` for the
+rollout (including startup cleanup of downloads left behind by that old fixed-path layout).
+
+Nothing hardcodes which slot is active. Both `local-model-provider.ts` (worker-side, before
+`load_model`) and the download/settings UI resolve the artifact to use via
+`selectArtifact(entry, deviceSoc, preferHardware)` (`src/local-llm/select-variant.ts`), where
+`preferHardware` comes from `LocalModelProviderDeps.getPreferHardwareModels()` — backed by the
+persisted hardware-acceleration setting — re-read on every call rather than cached, so a setting
+change taking effect on the next load doesn't require re-deriving the deps object.
+`selectArtifact` falls back to the `"portable"` artifact whenever hardware acceleration is off,
+the device SoC is unknown, or no pinned variant matches the device's vendor/SKU.
 
 ---
 

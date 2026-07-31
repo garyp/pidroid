@@ -169,6 +169,7 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
         invoke: (() => {
           throw new Error("invoke should not be called at registration time");
         }) as never,
+        getPreferHardwareModels: () => false,
       }),
     },
   ];
@@ -269,6 +270,7 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       invoke: (() => {
         throw new Error("invoke should not be called at registration time");
       }) as never,
+      getPreferHardwareModels: () => false,
     });
     const pi = wrapPiForExtension("local-model-provider", raw as never, NO_DEPS, new Set<Capability>([]));
     expect(() => factory(pi)).toThrow(/register-provider/);
@@ -287,6 +289,7 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
       invoke: (() => {
         throw new Error("invoke should not be called at registration time");
       }) as never,
+      getPreferHardwareModels: () => false,
     });
     const grant = new Set<Capability>(["register-provider"]);
     expect(grant.has("network")).toBe(false);
