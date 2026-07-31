@@ -115,6 +115,7 @@ import {
   DOWNLOAD_FIRST_MESSAGE,
   DESKTOP_UNSUPPORTED_MESSAGE,
   setLocalLlmConstrainedDecoding,
+  setLocalLlmSpeculativeDecoding,
 } from "../src/extensions-default/local-model-provider";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { LlmEvent, LocalLlmRequest } from "@pidroid/plugin-local-llm";
@@ -222,7 +223,11 @@ describe("localModelProviderFactory", () => {
     const events = await collectEvents(stream as any);
 
     // loadModel invoked with the composed path + backend "auto".
-    expect(capturedLoadArgs).toEqual({ modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" });
+    expect(capturedLoadArgs).toEqual({
+      modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
+      backend: "auto",
+      speculativeDecoding: "auto",
+    });
 
     // generate invoked with a well-formed LocalLlmRequest.
     const request = capturedGenerateArgs as LocalLlmRequest & { onEvent: unknown };
@@ -336,9 +341,9 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toEqual([
-      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned-b/portable/model.litertlm", backend: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned-b/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
+      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
     ]);
   });
 
@@ -730,6 +735,56 @@ describe("localModelProviderFactory", () => {
 
     expect(getGenerateArgs().constrainedDecoding).toBe("off");
     setLocalLlmConstrainedDecoding("auto");
+  });
+
+  it("defaults speculativeDecoding to 'auto' in the load_model invoke", async () => {
+    const invoke = vi.fn();
+    let capturedLoadArgs: any;
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        capturedLoadArgs = args;
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+
+    expect(capturedLoadArgs.speculativeDecoding).toBe("auto");
+  });
+
+  it("forwards the UI-selected speculativeDecoding mode into the load_model invoke", async () => {
+    const invoke = vi.fn();
+    let capturedLoadArgs: any;
+    invoke.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+      if (cmd === "plugin:local-llm|load_model") {
+        capturedLoadArgs = args;
+        return { activeBackend: "cpu" };
+      }
+      if (cmd === "plugin:local-llm|generate") {
+        const channel = args.onEvent as Channel<LlmEvent>;
+        queueMicrotask(() => channel.onmessage!({ type: "done" }));
+        return undefined;
+      }
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    setLocalLlmSpeculativeDecoding("on");
+    const pi = makeFakePi();
+    localModelProviderFactory({ invoke })(pi as any);
+    await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+
+    expect(capturedLoadArgs.speculativeDecoding).toBe("on");
+    setLocalLlmSpeculativeDecoding("auto");
   });
 
   it("registers a reasoning-capable catalog entry with reasoning: true so its thinking level is not clamped to off", () => {

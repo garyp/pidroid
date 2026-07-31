@@ -175,6 +175,28 @@ export function getLocalLlmConstrainedDecoding(): ConstrainedDecodingMode {
   return constrainedDecodingMode;
 }
 
+/** Modes for LiteRT-LM's `ExperimentalFlags.enableSpeculativeDecoding` flag
+ * (MTP / multi-token prediction). See
+ * docs/architecture/local-llm.md § "Speculative decoding (MTP) knob". */
+export type SpeculativeDecodingMode = "auto" | "on" | "off";
+
+/**
+ * Current speculative-decoding force mode, set from the Settings UI over Pi
+ * RPC (`set_local_llm_speculative_decoding`). Module-scoped for the same
+ * reason `constrainedDecodingMode` is (see its doc comment above) — read at
+ * `load_model` time, not per-request, since LiteRT-LM applies this flag at
+ * Engine creation.
+ */
+let speculativeDecodingMode: SpeculativeDecodingMode = "auto";
+
+export function setLocalLlmSpeculativeDecoding(mode: SpeculativeDecodingMode): void {
+  speculativeDecodingMode = mode;
+}
+
+export function getLocalLlmSpeculativeDecoding(): SpeculativeDecodingMode {
+  return speculativeDecodingMode;
+}
+
 /** Surfaced when `options.signal` was already aborted before (or during)
  * the lazy model load, i.e. before `generate` was ever invoked — see fix
  * round 1 design note A. `event-adapter.ts`'s `pumpEventsToStream` reads
@@ -306,7 +328,11 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
       const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
-      await deps.invoke("plugin:local-llm|load_model", { modelPath, backend: "auto" });
+      await deps.invoke("plugin:local-llm|load_model", {
+        modelPath,
+        backend: "auto",
+        speculativeDecoding: speculativeDecodingMode,
+      });
       loadedModelKey = modelKey;
     }
 
