@@ -10,6 +10,7 @@ import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
 import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 import { LocalModelSection } from "./LocalModelSection";
+import { LOCAL_LLM_PROVIDER_ID } from "../extensions-default/local-model-provider";
 
 /**
  * Fallback level list, used only when the active model doesn't declare its own
@@ -61,6 +62,20 @@ export function SettingsView({ client }: Props) {
   /** When true the user has picked "Custom…" and types a model id verbatim. */
   const [customModelMode, setCustomModelMode] = useState<boolean>(false);
   const [customModelText, setCustomModelText] = useState<string>("");
+  /**
+   * Catalog ids of `pidroid-local` models that are actually downloaded +
+   * verified on this device — reported by `LocalModelSection` (the only
+   * place that state exists; see its `onReadyModelIdsChange` prop doc
+   * comment). Drives disabling the corresponding `<option>` below: every
+   * local-model catalog entry is registered regardless of download state
+   * (see docs/architecture/local-llm.md) so it stays visible/discoverable,
+   * but selecting one that isn't actually on disk yet used to silently fail
+   * at generation time with no obvious reason why. Starts empty, which
+   * correctly disables every local-model option until LocalModelSection's
+   * boot-time reconciliation reports otherwise (including permanently, on a
+   * platform where local models are unsupported at all).
+   */
+  const [readyLocalModelIds, setReadyLocalModelIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // ── Other settings ────────────────────────────────────────────────────────
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("off");
@@ -147,18 +162,22 @@ export function SettingsView({ client }: Props) {
   /**
    * Handle provider dropdown change.
    * Resets the model selection to the first model for the new provider
-   * (avoids stranding the user on a stale model id).
+   * (avoids stranding the user on a stale model id). For pidroid-local,
+   * prefers the first actually-downloaded model over the catalog's nominal
+   * first entry — otherwise switching to "On-device (local)" would default
+   * to a disabled option whenever a later-listed model happens to be the one
+   * the user already downloaded.
    */
   function handleProviderChange(newProvider: string) {
     setActiveProvider(newProvider);
     setCustomModelMode(false);
     setCustomModelText("");
-    const first = models.find((m) => m.provider === newProvider);
-    if (first) {
-      setActiveModelId(first.id);
-    } else {
-      setActiveModelId("");
-    }
+    const candidates = models.filter((m) => m.provider === newProvider);
+    const preferred =
+      newProvider === LOCAL_LLM_PROVIDER_ID
+        ? (candidates.find((m) => readyLocalModelIds.has(m.id)) ?? candidates[0])
+        : candidates[0];
+    setActiveModelId(preferred ? preferred.id : "");
   }
 
   /**
@@ -487,7 +506,7 @@ export function SettingsView({ client }: Props) {
 
       <section>
         <h3>Local model</h3>
-        <LocalModelSection client={client} />
+        <LocalModelSection client={client} onReadyModelIdsChange={setReadyLocalModelIds} />
       </section>
 
       <section>
@@ -519,9 +538,18 @@ export function SettingsView({ client }: Props) {
             value={customModelMode ? CUSTOM_MODEL_VALUE : activeModelId}
             onChange={(e) => handleModelSelectChange(e.target.value)}
           >
-            {providerModels.map((m) => (
-              <option key={m.id} value={m.id}>{m.displayName ?? m.id}</option>
-            ))}
+            {providerModels.map((m) => {
+              // Only pidroid-local models have a download-gated "ready"
+              // concept — every other provider is always selectable (auth is
+              // handled separately via the API Keys section above).
+              const isUndownloadedLocal = activeProvider === LOCAL_LLM_PROVIDER_ID && !readyLocalModelIds.has(m.id);
+              return (
+                <option key={m.id} value={m.id} disabled={isUndownloadedLocal}>
+                  {m.displayName ?? m.id}
+                  {isUndownloadedLocal ? " (not downloaded)" : ""}
+                </option>
+              );
+            })}
             <option value={CUSTOM_MODEL_VALUE}>Custom…</option>
           </select>
         </div>
