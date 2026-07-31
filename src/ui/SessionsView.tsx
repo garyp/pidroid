@@ -152,11 +152,14 @@ export function SessionsView({ client, onSwitched }: SessionsViewProps) {
           session.id.slice(0, 8);
         const confirmed = window.confirm(`Delete session "${label}"? This cannot be undone.`);
         if (!confirmed) return;
+        // Deleting the active session makes the server switch to a fresh session
+        // first, so navigate to Chat the same way new_session/switch_session do.
+        const wasActive = session.path === activeSessionPath;
         try {
           await client.deleteSession(session.path);
-          await refreshSessions();
+          if (wasActive) onSwitched?.();
+          else await refreshSessions();
         } catch (err) {
-          // The server refuses to delete the active session — surface the error.
           alert(String(err));
         }
         break;
