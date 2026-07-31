@@ -105,4 +105,60 @@ test.describe("Settings — Local model: per-SoC hardware-optimized build toggle
     await expect(page.getByTestId("prefer-hw-models")).not.toBeChecked({ timeout: 5_000 });
     await expect(page.getByTestId(`model-build-${GEMMA_ID}`)).toContainText("portable");
   });
+
+  test("switching back to a previously-downloaded variant is instant — no second download", async ({ page }) => {
+    await seedDeviceSoc(page, PIXEL_SOC);
+    await openLocalModelSettings(page);
+
+    // Download portable first (setting starts OFF).
+    await page.getByTestId(`local-model-download-${GEMMA_ID}`).click();
+    await page.evaluate((id) => {
+      const downloadId = window.__pidroidLocalModelMock.getLastDownloadId();
+      window.__pidroidLocalModelMock.setSha256(
+        `/mock/downloads-root/models/${id}/portable/model.litertlm`,
+        "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+      );
+      window.__pidroidLocalModelMock.emitDownloadEvent(downloadId, {
+        status: "complete",
+        bytesDownloaded: 1,
+        totalBytes: 1,
+        absolutePath: `/mock/downloads-root/models/${id}/portable/model.litertlm`,
+      });
+    }, GEMMA_ID);
+    await expect(page.getByTestId(`local-model-delete-${GEMMA_ID}`)).toBeVisible({ timeout: 5_000 });
+
+    // Toggle ON and download the Tensor variant too.
+    await page.getByTestId("prefer-hw-models").click();
+    await expect(page.getByTestId("prefer-hw-models")).toBeChecked({ timeout: 5_000 });
+    await page.getByTestId(`local-model-download-${GEMMA_ID}`).click();
+    await page.evaluate((id) => {
+      const downloadId = window.__pidroidLocalModelMock.getLastDownloadId();
+      window.__pidroidLocalModelMock.setSha256(
+        `/mock/downloads-root/models/${id}/google-tensor-g5/model.litertlm`,
+        "af1082986639ecde7db95d91be6fe54f8b6b458104734c5bafc204e69d6852dc",
+      );
+      window.__pidroidLocalModelMock.emitDownloadEvent(downloadId, {
+        status: "complete",
+        bytesDownloaded: 1,
+        totalBytes: 1,
+        absolutePath: `/mock/downloads-root/models/${id}/google-tensor-g5/model.litertlm`,
+      });
+    }, GEMMA_ID);
+    await expect(page.getByTestId(`local-model-delete-${GEMMA_ID}`)).toBeVisible({ timeout: 5_000 });
+
+    const callsBeforeSwitch = await page.evaluate(
+      () => (window.__pidroidTauriCalls as { cmd: string }[]).filter((c) => c.cmd === "plugin:file-downloader|start_download").length,
+    );
+
+    // Toggle OFF: back to portable, which is ALREADY downloaded+verified —
+    // must not start a third download.
+    await page.getByTestId("prefer-hw-models").click();
+    await expect(page.getByTestId("prefer-hw-models")).not.toBeChecked({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-delete-${GEMMA_ID}`)).toBeVisible({ timeout: 5_000 });
+
+    const callsAfterSwitch = await page.evaluate(
+      () => (window.__pidroidTauriCalls as { cmd: string }[]).filter((c) => c.cmd === "plugin:file-downloader|start_download").length,
+    );
+    expect(callsAfterSwitch).toBe(callsBeforeSwitch);
+  });
 });
