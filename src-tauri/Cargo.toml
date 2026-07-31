@@ -57,3 +57,23 @@ tauri-plugin-stronghold = { path = "vendor/tauri-plugin-stronghold" }
 [workspace]
 members = ["plugins/tauri-plugin-file-downloader", "plugins/tauri-plugin-local-llm"]
 
+# Debug Android builds (build:apk, android:dev, test:android:build) deliberately
+# keep our own crates unoptimized for fast rebuilds and readable stack traces.
+# But sha2's compression function sits on the hot path for local-model download
+# verification (hashing multi-GB files) and an unoptimized software SHA-256 can
+# be 5-15x slower than release, which is what made verification take minutes.
+# Overriding opt-level for just this dependency chain keeps our own code's
+# debug build unaffected while making the actual hashing fast in every build.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.cpufeatures]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.crypto-common]
+opt-level = 3
+[profile.dev.package.generic-array]
+opt-level = 3
+

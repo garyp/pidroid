@@ -4,7 +4,11 @@ use std::io::Read;
 pub fn sha256_file(path: &str) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    // 1 MiB — model files are multi-GB, and the previous 64 KiB buffer meant
+    // 16x more read() syscalls than necessary. Heap-allocated rather than a
+    // stack array since this runs on a spawn_blocking thread of unknown
+    // stack size.
+    let mut buf = vec![0u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 { break; }
