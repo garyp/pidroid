@@ -89,7 +89,7 @@ describe("LocalModelSection — onReadyModelIdsChange", () => {
     const onChange = vi.fn();
     render(<LocalModelSection onReadyModelIdsChange={onChange} />);
 
-    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}`);
+    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}-portable`);
     fireEvent.click(downloadBtn);
 
     await waitFor(() => expect(downloadEventHandler).toBeDefined());
@@ -98,7 +98,7 @@ describe("LocalModelSection — onReadyModelIdsChange", () => {
       status: "complete",
       bytesDownloaded: FIRST_PINNED.sizeBytes,
       totalBytes: FIRST_PINNED.sizeBytes,
-      absolutePath: "/downloads/models/" + FIRST_PINNED.id + "/model.litertlm",
+      absolutePath: "/downloads/models/" + FIRST_PINNED.id + "/portable/model.litertlm",
     });
 
     await waitFor(() => {
@@ -111,7 +111,7 @@ describe("LocalModelSection — onReadyModelIdsChange", () => {
     const onChange = vi.fn();
     render(<LocalModelSection onReadyModelIdsChange={onChange} />);
 
-    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}`);
+    const downloadBtn = await screen.findByTestId(`local-model-download-${FIRST_PINNED.id}-portable`);
     fireEvent.click(downloadBtn);
 
     await waitFor(() => expect(downloadEventHandler).toBeDefined());
@@ -123,7 +123,7 @@ describe("LocalModelSection — onReadyModelIdsChange", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId(`local-model-progress-${FIRST_PINNED.id}`)).toBeTruthy();
+      expect(screen.getByTestId(`local-model-progress-${FIRST_PINNED.id}-portable`)).toBeTruthy();
     });
     const lastCall = onChange.mock.calls.at(-1)![0] as ReadonlySet<string>;
     expect(lastCall.has(FIRST_PINNED.id)).toBe(false);

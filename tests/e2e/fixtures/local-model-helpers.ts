@@ -60,8 +60,8 @@ export async function openSettings(page: Page): Promise<void> {
  * `downloadAndVerify` (the original of this sequence, kept identical).
  */
 export async function downloadAndVerify(page: Page): Promise<void> {
-  await page.getByTestId(`local-model-download-${QWEN_0_6B_ID}`).click();
-  await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+  await page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`).click();
+  await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
   const downloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
 
   // Register the matching sha256 BEFORE the "complete" event fires —
@@ -83,8 +83,8 @@ export async function downloadAndVerify(page: Page): Promise<void> {
     },
   );
 
-  await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
-  await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveCount(0);
+  await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
 }
 
 /**

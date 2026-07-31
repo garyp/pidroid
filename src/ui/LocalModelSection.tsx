@@ -129,7 +129,7 @@ const IDLE_STATE: EntryRuntimeState = { status: "idle" };
  * being clicked and `startDownload`'s promise resolving with the real id. A
  * wire `DownloadEvent` can legitimately arrive first (it carries its own
  * real `downloadId`), in which case the resolved-promise handler must NOT
- * clobber that already-more-current state — see `handleDownload`. */
+ * clobber that already-more-current state — see `startEntryDownload`. */
 const PENDING_DOWNLOAD_ID = -1;
 
 /** Composes the absolute path a catalog entry's file lives/will live at,
@@ -712,19 +712,36 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
   // corrupt-detect, boot-time reattach), not just on mount, so the Active
   // Model picker's disabled state tracks a download finishing live rather
   // than only reflecting whatever was ready when Settings first opened.
+  //
+  // `entryStates` is keyed by SLOT (`slotKey(entry.id, soc)`), not bare
+  // catalog id, since a device can now have two independent slots per entry
+  // — so this can't just filter+map `entryStates`'s own keys the way a
+  // single-slot design could. Instead, for each pinned catalog entry, ask
+  // whether ANY of its candidate slots (`candidateSlots`) is "ready": the
+  // picker's job is "would picking this model work at all", and a user who
+  // downloaded the portable build should be able to pick the model even if
+  // they separately have hardware acceleration toggled on with that variant
+  // not yet fetched — the existing toggle-triggered auto-download (see
+  // `handlePreferHardwareToggle`) is what reconciles the CURRENTLY PREFERRED
+  // slot in that case, not this readiness signal.
   useEffect(() => {
     if (!onReadyModelIdsChange) return;
-    const ready = new Set(
-      Object.entries(entryStates)
-        .filter(([, state]) => state.status === "ready")
-        .map(([id]) => id),
-    );
+    const ready = new Set<string>();
+    for (const entry of LOCAL_MODEL_CATALOG) {
+      if (!isPinned(entry)) continue;
+      const anySlotReady = candidateSlots(entry, deviceSoc).some(
+        (slot) => entryStates[slotKey(entry.id, slot.soc)]?.status === "ready",
+      );
+      if (anySlotReady) ready.add(entry.id);
+    }
     onReadyModelIdsChange(ready);
-  }, [entryStates, onReadyModelIdsChange]);
+  }, [entryStates, deviceSoc, onReadyModelIdsChange]);
 
-  /** Shared by `handleDownload` (fresh download) and `redownloadEntry`
-   * (toggle-triggered re-download): starts the download for `preferred` to
-   * the FIXED destination `modelRelativePath(entry)`, wiring up the same
+  /** Shared by each slot's own Download button (fresh download, called
+   * directly with that slot's own `ResolvedArtifact` — see the per-slot
+   * render map below) and `redownloadEntry` (toggle-triggered re-download):
+   * starts the download for `preferred` to the FIXED destination
+   * `modelRelativePath(entry, preferred.soc)`, wiring up the same
    * progress/verify state machine either way.
    *
    * `previousReadyState` (fix round 1, Task 7 review): forwarded to
@@ -766,13 +783,6 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       const message = `Failed to start download: ${err instanceof Error ? err.message : String(err)}`;
       setEntryStates((prev) => ({ ...prev, [key]: previousReadyState ? { ...previousReadyState, notice: message } : { status: "idle", notice: message } }));
     }
-  }
-
-  async function handleDownload(entry: PinnedModelEntry): Promise<void> {
-    if (entry.requiresHfToken && !hfToken) return;
-    const preferred = resolvePreferred(entry);
-    if (!preferred) return; // unreachable: isPinned(entry) guarantees a non-null result
-    await startEntryDownload(entry, preferred);
   }
 
   /**
@@ -984,88 +994,89 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           );
         }
 
-        // Non-null: isPinned(entry) guarantees selectArtifact's portable
-        // fallback. Reflects the CURRENTLY preferred variant's size — may
-        // differ from entry.sizeBytes (the portable build's size) once a
-        // hardware-specific build is selected. Also drives the per-model
-        // build label below (Task 8): which build applies is a function of
-        // the SAME `preferredForDisplay.soc`, computed fresh on every render
-        // so it stays correct across a `preferHardware`/`deviceSoc` change,
-        // independent of the entry's download/ready state. Computed before
-        // `state`/`expectedPath` below since both now need `.soc` too
-        // (slot-aware `entryStates` key + storage path — see
-        // `modelRelativePath`'s doc comment).
-        const preferredForDisplay = resolvePreferred(entry)!;
-        const state = entryStates[slotKey(entry.id, preferredForDisplay.soc)] ?? IDLE_STATE;
-        const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferredForDisplay.soc)) : null;
-        const isActive =
-          state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
         const hfTokenMissing = entry.requiresHfToken && !hfToken;
+        const slots = candidateSlots(entry, deviceSoc);
+        const preferredForDisplay = resolvePreferred(entry)!;
 
         return (
-          <div className="settings-row" key={entry.id} data-testid={`local-model-row-${entry.id}`}>
-            <label>{entry.name}</label>
-            <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
-              {formatSocBuildLabel(preferredForDisplay.soc)}
-            </span>
+          <div key={entry.id} data-testid={`local-model-row-${entry.id}`}>
+            {slots.map((slot) => {
+              const key = slotKey(entry.id, slot.soc);
+              const state = entryStates[key] ?? IDLE_STATE;
+              const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry, slot.soc)) : null;
+              const isActive =
+                state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
+              const isCurrentlyPreferred = slot.soc === preferredForDisplay.soc;
+              const testIdSuffix = `${entry.id}-${slot.soc}`;
 
-            {state.status === "idle" && (
-              <>
-                <button
-                  type="button"
-                  data-testid={`local-model-download-${entry.id}`}
-                  disabled={hfTokenMissing}
-                  title={hfTokenMissing ? "Hugging Face token required" : undefined}
-                  onClick={() => void handleDownload(entry)}
-                >
-                  Download
-                </button>
-                <span className="settings-hint">
-                  {formatBytes(preferredForDisplay.sizeBytes)} — requires Wi-Fi/unmetered network
-                  {hfTokenMissing ? " · Hugging Face token required" : ""}
-                </span>
-              </>
-            )}
+              return (
+                <div className="settings-row" key={slot.soc} data-testid={`local-model-variant-row-${testIdSuffix}`}>
+                  <label>
+                    {entry.name}
+                    {slots.length > 1 ? ` — ${formatSocBuildLabel(slot.soc)}` : ""}
+                  </label>
+                  {(slots.length === 1 || isCurrentlyPreferred) && (
+                    <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
+                      {formatSocBuildLabel(preferredForDisplay.soc)}
+                    </span>
+                  )}
 
-            {state.status === "downloading" && (
-              <>
-                <progress
-                  data-testid={`local-model-progress-${entry.id}`}
-                  value={state.bytesDownloaded}
-                  max={state.totalBytes || 1}
-                />
-                <span className="settings-hint">
-                  {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
-                </span>
-                {state.downloadId !== PENDING_DOWNLOAD_ID && (
-                  <button type="button" data-testid={`local-model-cancel-${entry.id}`} onClick={() => void handleCancel(entry, preferredForDisplay)}>
-                    Cancel
-                  </button>
-                )}
-              </>
-            )}
+                  {state.status === "idle" && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`local-model-download-${testIdSuffix}`}
+                        disabled={hfTokenMissing}
+                        title={hfTokenMissing ? "Hugging Face token required" : undefined}
+                        onClick={() => void startEntryDownload(entry, slot)}
+                      >
+                        Download
+                      </button>
+                      <span className="settings-hint">
+                        {formatBytes(slot.sizeBytes)} — requires Wi-Fi/unmetered network
+                        {hfTokenMissing ? " · Hugging Face token required" : ""}
+                      </span>
+                    </>
+                  )}
 
-            {state.status === "verifying" && <span className="settings-hint">Verifying…</span>}
+                  {state.status === "downloading" && (
+                    <>
+                      <progress data-testid={`local-model-progress-${testIdSuffix}`} value={state.bytesDownloaded} max={state.totalBytes || 1} />
+                      <span className="settings-hint">
+                        {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
+                      </span>
+                      {state.downloadId !== PENDING_DOWNLOAD_ID && (
+                        <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>
+                          Cancel
+                        </button>
+                      )}
+                    </>
+                  )}
 
-            {state.status === "ready" && (
-              <>
-                <button type="button" data-testid={`local-model-delete-${entry.id}`} onClick={() => void handleDelete(entry, preferredForDisplay)}>
-                  Delete
-                </button>
-                {isActive && llmStatus?.activeBackend && (
-                  <span className="settings-hint" data-testid={`local-model-badge-${entry.id}`}>
-                    Active backend: {llmStatus.activeBackend}
-                    {llmStatus.supportsSpeculativeDecoding ? " · MTP" : ""}
-                  </span>
-                )}
-              </>
-            )}
+                  {state.status === "verifying" && <span className="settings-hint">Verifying…</span>}
 
-            {state.notice && (
-              <span className="settings-hint" data-testid={`local-model-notice-${entry.id}`}>
-                {state.notice}
-              </span>
-            )}
+                  {state.status === "ready" && (
+                    <>
+                      <button type="button" data-testid={`local-model-delete-${testIdSuffix}`} onClick={() => void handleDelete(entry, slot)}>
+                        Delete
+                      </button>
+                      {isActive && llmStatus?.activeBackend && (
+                        <span className="settings-hint" data-testid={`local-model-badge-${testIdSuffix}`}>
+                          Active backend: {llmStatus.activeBackend}
+                          {llmStatus.supportsSpeculativeDecoding ? " · MTP" : ""}
+                        </span>
+                      )}
+                    </>
+                  )}
+
+                  {state.notice && (
+                    <span className="settings-hint" data-testid={`local-model-notice-${testIdSuffix}`}>
+                      {state.notice}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         );
       })}
