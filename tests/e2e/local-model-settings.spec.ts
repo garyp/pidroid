@@ -178,7 +178,7 @@ test.describe("Settings — Local model", () => {
       totalBytes: QWEN_0_6B_SIZE_BYTES,
       absolutePath: QWEN_0_6B_PATH,
     });
-    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
 
     await page.evaluate(
       ({ modelPath }) => {
@@ -198,7 +198,7 @@ test.describe("Settings — Local model", () => {
 
     await page.getByTestId(`local-model-load-now-${QWEN_0_6B_ID}`).click();
 
-    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}`);
+    const badge = page.getByTestId(`local-model-badge-${QWEN_0_6B_ID}-portable`);
     await expect(badge).toBeVisible({ timeout: 5_000 });
     await expect(badge).toContainText("Active backend: npu");
     await expect(badge).toContainText("MTP: supported");
@@ -217,7 +217,7 @@ test.describe("Settings — Local model", () => {
       totalBytes: QWEN_0_6B_SIZE_BYTES,
       absolutePath: QWEN_0_6B_PATH,
     });
-    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
 
     await page.evaluate(() =>
       window.__pidroidLocalModelMock.failNextLoadModel(
@@ -227,7 +227,7 @@ test.describe("Settings — Local model", () => {
 
     await page.getByTestId(`local-model-load-now-${QWEN_0_6B_ID}`).click();
 
-    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}`)).toHaveText(
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveText(
       'This model doesn\'t support MTP (multi-token prediction). Switch "Speculative decoding" to Auto or Off in Settings → Local model.',
       { timeout: 5_000 },
     );

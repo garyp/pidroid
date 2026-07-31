@@ -987,6 +987,7 @@ describe("localModelProviderFactory", () => {
     expect(capturedLoadArgs).toEqual({
       modelPath: "/data/downloads/models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
       backend: "auto",
+      speculativeDecoding: "auto",
     });
   });
 
