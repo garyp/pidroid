@@ -22,10 +22,11 @@
  * `preferHardware` is the `preferHardwareAcceleratedModels` app setting, read
  * (and written, on toggle) through the Pi RPC `client` prop, never
  * `localStorage` (that's reserved for the UI-only "what's actually on disk"
- * bookkeeping — see `local-model-download-selection.ts`'s doc comment). The
- * on-disk destination stays the FIXED `modelRelativePath(entry)` regardless
- * of which variant is selected (Task 6) — only the download source URL and
- * verification sha256 vary.
+ * bookkeeping — see `local-model-download-selection.ts`'s doc comment). Each
+ * variant gets its OWN on-disk destination — `modelRelativePath(entry, soc)`
+ * (`../local-llm/catalog`) — so a device can keep the portable AND a
+ * hardware-optimized build downloaded at the same time; see
+ * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md.
  *
  * Platform guard: both plugins are Android-only for real work (desktop
  * Rust stubs return `UNSUPPORTED_PLATFORM: ...`, see `desktop.rs` in each
@@ -57,8 +58,8 @@ import {
 import { status as getLocalLlmStatus, unloadModel, getDeviceSoc } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
-import { needsRedownload, candidateSlots } from "./local-model-download-selection";
-import { findOrphanedDownloads } from "../local-llm/orphan-sweep";
+import { needsRedownload, candidateSlots, type OnDiskRecord } from "./local-model-download-selection";
+import { findOrphanedDownloads, isKnownCatalogSlot } from "../local-llm/orphan-sweep";
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
 
 import {
@@ -162,6 +163,19 @@ function formatSocBuildLabel(soc: ResolvedArtifact["soc"]): string {
   return `${formatted} build`;
 }
 
+/** Short per-row label for the per-slot render (distinct from
+ * `formatSocBuildLabel`, which describes what's CURRENTLY preferred and
+ * wrongly implies "no build exists" when reused per-row in the two-slot
+ * case — `formatSocBuildLabel("portable")` reads "portable — no optimized
+ * build for this device" even on a row rendered directly above a row that
+ * proves a hardware build DOES exist). `"portable"` -> `"Portable"`;
+ * `"google-tensor-g5"` -> `"Tensor G5"`. */
+function formatSlotRowLabel(soc: string): string {
+  if (soc === "portable") return "Portable";
+  const segments = soc.split("-").slice(1);
+  return segments.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "unknown size";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -234,13 +248,21 @@ function clearVerifiedFlag(entryId: string, sha256Hex: string): void {
  * TARGET slot's on-disk build still matches the catalog's currently-pinned
  * hash for it. `soc` no longer needs to be IN the record — it's now part of
  * the key that selects which record to read.
+ *
+ * The `OnDiskRecord` type itself is imported from
+ * `./local-model-download-selection` (single source of truth — this module
+ * used to redeclare an identical local interface).
  */
-interface OnDiskRecord {
-  downloadedSha256: string;
-}
+/** Shared as named constants (not just inline template literals) between
+ * `onDiskRecordStorageKey`/`activeDownloadStorageKey` below and
+ * `sweepStaleLocalStorageSlots`'s independent `localStorage` scan (fix round
+ * 2, whole-branch review finding #7) so the sweep's key-prefix matching
+ * can't silently drift from the read/write helpers'. */
+const ONDISK_KEY_PREFIX = "pidroid:localModel:onDisk:";
+const ACTIVE_DOWNLOAD_KEY_PREFIX = "pidroid:localModel:activeDownload:";
 
 function onDiskRecordStorageKey(entryId: string, soc: string): string {
-  return `pidroid:localModel:onDisk:${entryId}:${soc}`;
+  return `${ONDISK_KEY_PREFIX}${entryId}:${soc}`;
 }
 
 function readOnDiskRecord(entryId: string, soc: string): OnDiskRecord | null {
@@ -290,7 +312,7 @@ function clearOnDiskRecord(entryId: string, soc: string): void {
  * download doesn't keep re-triggering the reattach path forever.
  */
 function activeDownloadStorageKey(entryId: string, soc: string): string {
-  return `pidroid:localModel:activeDownload:${entryId}:${soc}`;
+  return `${ACTIVE_DOWNLOAD_KEY_PREFIX}${entryId}:${soc}`;
 }
 
 function readActiveDownloadId(entryId: string, soc: string): number | null {
@@ -318,6 +340,69 @@ function clearActiveDownloadId(entryId: string, soc: string): void {
     localStorage.removeItem(activeDownloadStorageKey(entryId, soc));
   } catch {
     // Best-effort, see writeActiveDownloadId.
+  }
+}
+
+/** Parses an `onDisk`/`activeDownload` `localStorage` key back into its
+ * `(entryId, soc)` slot, given the key's own prefix. `entryId` is a plain
+ * catalog id string with no colons, so splitting on the LAST `:` (not the
+ * first) is what correctly separates it from `soc` — mirrors
+ * `onDiskRecordStorageKey`/`activeDownloadStorageKey`'s
+ * `${prefix}${entryId}:${soc}` construction. Returns `null` for a key that
+ * doesn't start with `prefix` at all, or has no `:` past the prefix (should
+ * never happen for a key this module itself wrote, but a foreign/corrupt key
+ * must not crash the sweep). */
+function parseSlotStorageKey(key: string, prefix: string): { entryId: string; soc: string } | null {
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const separatorIndex = rest.lastIndexOf(":");
+  if (separatorIndex <= 0) return null;
+  return { entryId: rest.slice(0, separatorIndex), soc: rest.slice(separatorIndex + 1) };
+}
+
+/**
+ * Second, independent pass of the startup sweep (design spec §5, fix round 2
+ * — whole-branch review finding #7): `findOrphanedDownloads` above only
+ * clears `onDisk`/`activeDownload` bookkeeping for orphans it found IN
+ * `listDownloads()`'s results, so a key can go stale independently of that
+ * — e.g. the download row was already removed through some other path — and
+ * would otherwise accumulate cruft in `localStorage` forever. This scans
+ * `localStorage` itself (no plugin/IPC calls, so no `listDownloads()` row
+ * needs to exist) for every `onDisk`/`activeDownload` key, and removes any
+ * whose `(entryId, soc)` no longer resolves to a real, currently-selectable
+ * catalog slot (`isKnownCatalogSlot`, `../local-llm/orphan-sweep` — the same
+ * validity rule `findOrphanedDownloads` uses).
+ *
+ * Deliberately does NOT touch `verified:*` keys — those are keyed by
+ * `entryId:sha256`, not `entryId:soc` (see `verifiedStorageKey`), and a
+ * stale verified flag is harmless: it just means a future re-verify hashes
+ * the file once instead of trusting a flag that will never match anyway.
+ *
+ * Collects every stale key before removing any of them — mutating
+ * `localStorage` (which `removeItem` does) while iterating it by numeric
+ * index would shift the indices of the keys not yet visited.
+ */
+function sweepStaleLocalStorageSlots(): void {
+  try {
+    const staleKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const prefix = key.startsWith(ONDISK_KEY_PREFIX)
+        ? ONDISK_KEY_PREFIX
+        : key.startsWith(ACTIVE_DOWNLOAD_KEY_PREFIX)
+          ? ACTIVE_DOWNLOAD_KEY_PREFIX
+          : null;
+      if (!prefix) continue;
+      const parsed = parseSlotStorageKey(key, prefix);
+      if (!parsed || !isKnownCatalogSlot(parsed.entryId, parsed.soc, LOCAL_MODEL_CATALOG)) {
+        staleKeys.push(key);
+      }
+    }
+    for (const key of staleKeys) localStorage.removeItem(key);
+  } catch {
+    // Best-effort — see writeVerifiedFlag's doc comment; localStorage may be
+    // unavailable, in which case there's nothing to sweep anyway.
   }
 }
 
@@ -388,16 +473,17 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * `selectArtifact` result the download was started for — portable or a
    * SoC-specific variant; NOT necessarily `entry.sha256`, which is only the
    * portable build's hash), once. On match: persists the verified flag +
-   * the per-entry on-disk record (`{downloadedSha256, soc}`, read by the
-   * toggle handler's `needsRedownload` check) and flips the entry to
-   * "ready". On mismatch: deletes the corrupt file via `removeDownload` and
-   * reverts to "idle" with a retry notice — never leaves a corrupt file
-   * registered as ready.
+   * the on-disk record for this SLOT (`{downloadedSha256}`, keyed by
+   * `(entry.id, soc)` — see `OnDiskRecord` in `./local-model-download-selection`
+   * — and read by the toggle handler's `needsRedownload` check) and flips
+   * the entry to "ready". On mismatch: deletes the corrupt file via
+   * `removeDownload` and reverts to "idle" with a retry notice — never
+   * leaves a corrupt file registered as ready.
    *
    * `isRedownload` (fix round 1, Task 7 review): true only when this
    * verify follows `redownloadEntry` replacing a PREVIOUSLY ready entry's
    * on-disk build. The file-downloader plugin atomically swaps the temp
-   * download onto the fixed `modelRelativePath(entry)` destination the
+   * download onto the slot's `modelRelativePath(entry, soc)` destination the
    * moment DownloadManager reports the transfer complete (see
    * DownloaderPlugin.kt's TEMP_SUFFIX scheme) — i.e. by the time this
    * function ever runs for a redownload, the OLD file is already gone from
@@ -679,21 +765,32 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       // download. Best-effort and non-blocking: a failed removal is logged
       // and simply retried on the next mount (the row stays classified as
       // orphaned), never blocks rendering the rest of the model list.
+      //
+      // Guards `cancelled` like every other await-point in this function
+      // (fix round 2, whole-branch review finding #8) — a StrictMode
+      // double-mounted effect (or a real unmount) resolving after this run
+      // was torn down must not go on to remove downloads / touch
+      // `localStorage` on behalf of a superseded/gone component instance.
+      if (cancelled) return;
       if (root) {
         const orphans = findOrphanedDownloads(downloads, root, LOCAL_MODEL_CATALOG);
         for (const orphan of orphans) {
+          if (cancelled) return;
           try {
             await removeDownload(orphan.downloadId);
           } catch (err) {
             console.warn("[pidroid] orphan-sweep: failed to remove download", orphan.downloadId, err);
             continue;
           }
+          if (cancelled) return;
           if (orphan.id && orphan.soc) {
             clearOnDiskRecord(orphan.id, orphan.soc);
             clearActiveDownloadId(orphan.id, orphan.soc);
           }
         }
       }
+      if (cancelled) return;
+      sweepStaleLocalStorageSlots();
 
       try {
         const st = await getLocalLlmStatus();
@@ -845,8 +942,38 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
   /**
    * Toggle handler: persists the setting via Pi RPC (never `localStorage`
    * for the setting itself), then recomputes `selectArtifact` for every
-   * pinned entry and re-downloads any `ready` entry whose on-disk build no
-   * longer matches (`needsRedownload`).
+   * pinned entry and, for the newly-preferred slot, either starts a FRESH
+   * download (never downloaded this exact slot before, but the ENTRY has
+   * some OTHER slot already downloaded — `readOnDiskRecord` is `null` for
+   * the target slot only), re-downloads it (downloaded before, but the
+   * catalog's pinned hash for this slot has since changed —
+   * `needsRedownload`), or does nothing (already downloaded+verified for
+   * this exact slot — instant switch).
+   *
+   * Fix round 2 (whole-branch review, finding #1): `needsRedownload(null,
+   * preferred)` is `false` BY DESIGN (see that function's own doc comment —
+   * `null` means "nothing downloaded yet", not "stale") — so a bare
+   * `if (!needsRedownload(...)) continue;` silently did nothing when a user
+   * toggled ON to a slot that had never been downloaded at all, and the
+   * worker's `ensureModelLoaded` would then try to `load_model` a
+   * nonexistent file on the next chat turn.
+   *
+   * `entryHasAnyOnDiskRecord` below guards a case the finding's own
+   * suggested fix (and hand-trace) did NOT actually cover: this loop runs
+   * over EVERY pinned catalog entry on EVERY toggle, not just the one(s)
+   * the user has touched. Without this guard, a bare
+   * `onDiskRecord === null -> startEntryDownload` would auto-start a fresh
+   * (potentially multi-gigabyte) download for every OTHER pinned entry the
+   * user has never downloaded at all, the instant they toggle the
+   * preference for an unrelated model — reproduced while writing this fix's
+   * E2E coverage (`local-model-variant-journey.spec.ts`'s
+   * "switching back..." test started seeing 3 unexpected extra
+   * `start_download` calls, one per untouched pinned entry in the real
+   * catalog). The three-way branch below only auto-(re)downloads a slot
+   * when the ENTRY already has at least one OTHER slot downloaded — i.e.
+   * the user has already engaged with this specific model — matching the
+   * finding's own verification hand-trace: "entry never downloaded at all
+   * (both records null) -> toggle does nothing for it".
    */
   async function handlePreferHardwareToggle(next: boolean): Promise<void> {
     setPreferHardwareBusy(true);
@@ -864,9 +991,25 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       if (!isPinned(entry)) continue;
       const preferred = selectArtifact(entry, deviceSoc, next);
       if (!preferred) continue;
+      const entryHasAnyOnDiskRecord = candidateSlots(entry, deviceSoc).some(
+        (slot) => readOnDiskRecord(entry.id, slot.soc) !== null,
+      );
+      if (!entryHasAnyOnDiskRecord) continue; // never downloaded ANY slot of this entry — nothing to reconcile
       const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
-      if (!needsRedownload(onDiskRecord, preferred)) continue; // already downloaded+verified for this exact slot — instant switch, no redownload
-      await redownloadEntry(entry, preferred);
+      if (onDiskRecord === null) {
+        // Never downloaded this exact slot before, but the entry's OTHER
+        // slot is already downloaded (checked above) — fresh download (not
+        // a "re"download, so startEntryDownload directly, not
+        // redownloadEntry, which only acts on an already-"ready" entry).
+        await startEntryDownload(entry, preferred);
+      } else if (needsRedownload(onDiskRecord, preferred)) {
+        // Downloaded before, but the catalog's pinned hash for this slot has
+        // since changed — redownload, preserving revert-to-prior-ready-state
+        // semantics on failure.
+        await redownloadEntry(entry, preferred);
+      }
+      // else: already downloaded+verified for this exact slot — instant
+      // switch, no redownload needed.
     }
 
     setPreferHardwareBusy(false);
@@ -879,6 +1022,11 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     try {
       await cancelDownload(current.downloadId);
     } catch (err) {
+      // Fix round 1 (IMPORTANT): a failed native cancel must NOT be
+      // silently treated as success — the download is presumably still
+      // running. Stay in "downloading" (keep the mapping so a remount can
+      // still reattach) and surface the failure so the user can retry the
+      // cancel, consistent with every other fallible call path here.
       setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice: `Cancel failed: ${err instanceof Error ? err.message : String(err)}` } }));
       return;
     }
@@ -902,6 +1050,10 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
     if (onDiskRecord) clearVerifiedFlag(entry.id, onDiskRecord.downloadedSha256);
     clearOnDiskRecord(entry.id, preferred.soc);
+    // Defensive — the mapping should already be gone by the time an entry
+    // reaches "ready" (cleared on the "complete" event/row), but clear it
+    // unconditionally so a stale mapping can never resurrect a deleted
+    // download on a future mount.
     clearActiveDownloadId(entry.id, preferred.soc);
     setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
   }
@@ -1037,7 +1189,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                 <div className="settings-row" key={slot.soc} data-testid={`local-model-variant-row-${testIdSuffix}`}>
                   <label>
                     {entry.name}
-                    {slots.length > 1 ? ` — ${formatSocBuildLabel(slot.soc)}` : ""}
+                    {slots.length > 1 ? ` — ${formatSlotRowLabel(slot.soc)}` : ""}
                   </label>
                   {(slots.length === 1 || isCurrentlyPreferred) && (
                     <span className="settings-hint" data-testid={`model-build-${entry.id}`}>

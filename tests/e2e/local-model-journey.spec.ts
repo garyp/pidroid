@@ -57,11 +57,13 @@ import type { LlmEvent } from "@pidroid/plugin-local-llm";
 // E2E_TEST_CATALOG_DATA (PIDROID_E2E-gated override) — same constants
 // local-model-settings.spec.ts uses.
 const QWEN_0_6B_ID = "qwen3-0.6b";
-// On-disk filename every model normalizes to — `modelRelativePath(entry)` in
-// src/local-llm/catalog.ts returns a variant-independent
-// `models/<id>/model.litertlm` (per-SoC work's path-normalization task), so
-// the on-disk path (and llmStatus.modelPath) is always this fixed name. Not
-// the remote source filename.
+// On-disk filename every VARIANT normalizes to — `modelRelativePath(entry, soc)`
+// in src/local-llm/catalog.ts returns `models/<id>/<soc>/model.litertlm`
+// (fix round 2, whole-branch review finding #9 — per-slot variant coexistence
+// design, docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md
+// — each variant gets its own soc-segmented folder, so a device can keep the
+// portable AND a hardware-optimized build downloaded at once). Not the
+// remote source filename.
 const MODEL_ON_DISK_FILENAME = "model.litertlm";
 const QWEN_0_6B_SIZE_BYTES = 600_000_000;
 const QWEN_0_6B_SHA256 = "111111111111111111111111111111111111111111111111111111111111111a";
@@ -71,7 +73,10 @@ const LOCAL_LLM_PROVIDER_ID = "pidroid-local";
 
 // tauri-mock.ts's mockDownloadsRoot default.
 const DOWNLOADS_ROOT = "/mock/downloads-root";
-const QWEN_0_6B_PATH = `${DOWNLOADS_ROOT}/models/${QWEN_0_6B_ID}/${MODEL_ON_DISK_FILENAME}`;
+// "portable" — qwen3-0.6b has no hardware variants, so `selectArtifact`
+// always resolves it to the portable slot regardless of the
+// `preferHardwareAcceleratedModels` setting (see `candidateSlots`).
+const QWEN_0_6B_PATH = `${DOWNLOADS_ROOT}/models/${QWEN_0_6B_ID}/portable/${MODEL_ON_DISK_FILENAME}`;
 
 /** Placeholder text on the main editor textarea. */
 const EDITOR_PLACEHOLDER = /Type a message/;

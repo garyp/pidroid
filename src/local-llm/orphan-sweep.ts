@@ -35,6 +35,22 @@ function parseModelSlotPath(absolutePath: string, downloadsRoot: string): { id: 
   return { id, soc };
 }
 
+/**
+ * Whether `(id, soc)` still names a real, currently-selectable slot in
+ * `catalog` — `soc` must be `"portable"` or a currently-PINNED variant's
+ * soc for that entry. Shared by `findOrphanedDownloads` below (checked
+ * against a `listDownloads()` row) and `LocalModelSection.tsx`'s standalone
+ * `localStorage`-key sweep (fix round 2, whole-branch review finding #7 —
+ * same validity rule, applied independently of whether a download row
+ * exists for the key at all).
+ */
+export function isKnownCatalogSlot(id: string, soc: string, catalog: readonly LocalModelEntry[]): boolean {
+  const entry = catalog.find((e) => e.id === id);
+  if (!entry) return false;
+  const validSocs = new Set<string>(["portable", ...(entry.variants ?? []).filter(isVariantPinned).map((v) => v.soc)]);
+  return validSocs.has(soc);
+}
+
 export function findOrphanedDownloads(
   downloads: readonly DownloadEntry[],
   downloadsRoot: string,
@@ -49,13 +65,7 @@ export function findOrphanedDownloads(
       continue;
     }
     const { id, soc } = parsed;
-    const entry = catalog.find((e) => e.id === id);
-    if (!entry) {
-      orphans.push({ downloadId: row.downloadId, id, soc });
-      continue;
-    }
-    const validSocs = new Set<string>(["portable", ...(entry.variants ?? []).filter(isVariantPinned).map((v) => v.soc)]);
-    if (!validSocs.has(soc)) {
+    if (!isKnownCatalogSlot(id, soc, catalog)) {
       orphans.push({ downloadId: row.downloadId, id, soc });
     }
   }

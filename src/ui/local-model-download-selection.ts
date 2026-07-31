@@ -4,10 +4,14 @@
  * (no React, no plugin IPC) — see Task 7 of
  * docs/superpowers/plans/2026-07-25-per-soc-model-selection.md.
  *
- * `LocalModelSection.tsx` persists one `OnDiskRecord` per catalog entry (in
- * `localStorage`, UI-only bookkeeping — never the user-facing SETTING
- * itself, which always goes through the Pi RPC client) once a download
- * verifies. When the `preferHardwareAcceleratedModels` setting toggles, the
+ * `LocalModelSection.tsx` persists one `OnDiskRecord` per `(entry, soc)`
+ * slot (in `localStorage`, UI-only bookkeeping — never the user-facing
+ * SETTING itself, which always goes through the Pi RPC client) once a
+ * download for that slot verifies — a device can keep both the portable AND
+ * a hardware-optimized build downloaded at once, so `entry.id` alone is no
+ * longer a unique key (see
+ * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
+ * When the `preferHardwareAcceleratedModels` setting toggles, the
  * section recomputes `selectArtifact(...)` for every entry and uses
  * `needsRedownload` to decide which `ready` entries' on-disk build no
  * longer matches the newly-preferred variant.
