@@ -674,7 +674,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         // own bookkeeping (the older row(s) are harmless orphans: same
         // reported absolutePath, but a stale downloadId nothing else needs).
         if (!nextStates[entry.id]) {
-          const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry)) : null;
+          const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry, preferred.soc)) : null;
           const matches = expectedPath
             ? downloads.filter((d) => d.status === "complete" && d.absolutePath === expectedPath)
             : [];
@@ -763,7 +763,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       const { downloadId } = await startDownload(
         {
           url: preferred.url,
-          relativePath: modelRelativePath(entry),
+          relativePath: modelRelativePath(entry, preferred.soc),
           headers,
           allowMetered: false,
           title: entry.name,
@@ -1034,10 +1034,6 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         }
 
         const state = entryStates[entry.id] ?? IDLE_STATE;
-        const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry)) : null;
-        const isActive =
-          state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
-        const hfTokenMissing = entry.requiresHfToken && !hfToken;
         // Non-null: isPinned(entry) guarantees selectArtifact's portable
         // fallback. Reflects the CURRENTLY preferred variant's size — may
         // differ from entry.sizeBytes (the portable build's size) once a
@@ -1045,8 +1041,16 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         // build label below (Task 8): which build applies is a function of
         // the SAME `preferredForDisplay.soc`, computed fresh on every render
         // so it stays correct across a `preferHardware`/`deviceSoc` change,
-        // independent of the entry's download/ready state.
+        // independent of the entry's download/ready state. Computed before
+        // `expectedPath` below since that now needs `.soc` too (slot-aware
+        // storage path — see `modelRelativePath`'s doc comment).
         const preferredForDisplay = resolvePreferred(entry)!;
+        const expectedPath = downloadsRoot
+          ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferredForDisplay.soc))
+          : null;
+        const isActive =
+          state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
+        const hfTokenMissing = entry.requiresHfToken && !hfToken;
 
         return (
           <div className="settings-row" key={entry.id} data-testid={`local-model-row-${entry.id}`}>

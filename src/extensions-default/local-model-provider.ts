@@ -109,6 +109,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
+import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
 import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
 import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
 
@@ -120,6 +121,14 @@ export type InvokeFn = typeof tauriInvoke;
 
 export interface LocalModelProviderDeps {
   invoke: InvokeFn;
+  /** Reads the current `preferHardwareAcceleratedModels` app preference
+   * synchronously from the worker's own settings storage. The worker is the
+   * source of truth for this setting — Pi RPC's
+   * `set_prefer_hardware_accelerated_models` handler persists it directly
+   * via `OPFSSettingsStorage` (`src/agent/opfs-settings-storage.ts`), which
+   * runs INSIDE the worker — so, unlike `setLlmActiveProvider`, no
+   * cross-realm mirroring is needed here. */
+  getPreferHardwareModels: () => boolean;
 }
 
 /** Registered provider id — shows up as `pidroid-local` in `models.json`
@@ -244,48 +253,61 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
   // behavior at all.
   let resetCurrentSessionLoadedModel: (() => void) | null = null;
 
+  // Cached once per worker lifetime — device SoC fields never change at
+  // runtime (mirrors LocalModelSection.tsx's own boot-time getDeviceSoc()
+  // caching). `undefined` = not yet fetched; `null` = fetch attempted and
+  // failed (or non-Android) — selectArtifact always falls back to portable
+  // in that case, same "never blocks" contract as the UI side.
+  let cachedDeviceSoc: DeviceSoc | null | undefined;
+
+  async function resolveDeviceSoc(): Promise<DeviceSoc | null> {
+    if (cachedDeviceSoc !== undefined) return cachedDeviceSoc;
+    try {
+      cachedDeviceSoc = await deps.invoke<DeviceSoc>("plugin:local-llm|get_device_soc");
+    } catch {
+      cachedDeviceSoc = null;
+    }
+    return cachedDeviceSoc;
+  }
+
   const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {
-    // Which catalog entry's `.litertlm` file is currently loaded into the
-    // native engine, if any. Closed over per extension-factory instance (one
-    // per worker, re-created on every /clear|switch|fork via
-    // loadExtensionsAsync — see worker.ts's resourceLoader comment) so a
-    // fresh worker always re-loads on its first generate.
-    let loadedModelId: string | null = null;
+    // Which (model id, soc slot) is currently loaded into the native engine,
+    // if any — `"<entry.id>:<soc>"`, not just entry.id, since switching
+    // between two ALREADY-DOWNLOADED slots for the SAME entry (the new
+    // instant-switch case) must still trigger a reload; the Kotlin host's
+    // load_model unloads whatever engine was previously loaded, so a scalar
+    // "currently loaded key" (not a cache/set) still matches that
+    // one-engine-at-a-time reality. Closed over per extension-factory
+    // instance (recreated on every /clear|switch|fork) so a fresh worker
+    // always reloads on its first generate.
+    let loadedModelKey: string | null = null;
     resetCurrentSessionLoadedModel = () => {
-      loadedModelId = null;
+      loadedModelKey = null;
     };
 
     /**
-     * Lazily loads `entry`'s model file into the native engine — only when
-     * it isn't already the active model (first generate, or a model
-     * switch: the Kotlin host's `load_model` unloads whatever engine was
-     * previously loaded, so switching back to a prior model must reload it
-     * too — `loadedModelId` tracking a single scalar, not a cache/set, is
-     * intentional and matches that one-engine-at-a-time reality). Only ever
-     * called for a PINNED entry (checked by the caller); an unpinned entry
-     * has no known `fileName` and short-circuits before this is reached.
-     *
-     * Calls `plugin:file-downloader|get_downloads_root` and
-     * `plugin:local-llm|load_model` directly via `deps.invoke` rather than
-     * the guest-js `getDownloadsRoot()`/`loadModel()` exports
-     * (`@pidroid/plugin-file-downloader`, `@pidroid/plugin-local-llm`)
-     * those modules provide: the guest-js helpers import `invoke` directly
-     * from `@tauri-apps/api/core` at module scope (no DI seam), so they
-     * can't be swapped for a scripted test double the way `deps.invoke` can
-     * (see the `InvokeFn`/`net-host-api.ts` precedent in the file's top doc
-     * comment). This hand-rolls the same command names/argument shapes —
-     * `"plugin:file-downloader|get_downloads_root"`,
-     * `"plugin:local-llm|load_model"` with `{ modelPath, backend }` — as a
-     * DUPLICATE of the contract already defined in those guest-js files;
-     * keep the two in sync if either command's name or argument shape ever
-     * changes.
+     * Lazily loads `entry`'s CURRENTLY PREFERRED variant into the native
+     * engine — only when it isn't already the loaded slot. Resolves the
+     * slot the exact same way the UI does: `selectArtifact(entry,
+     * deviceSoc, preferHardware)`, reading `preferHardware` fresh from
+     * `deps.getPreferHardwareModels()` on every call (not cached) so a
+     * toggle made after this session's extension factory was built is
+     * always picked up on the next generate. Only ever called for a PINNED
+     * entry (checked by the caller); an unpinned entry short-circuits
+     * before this is reached.
      */
     async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
-      if (loadedModelId === entry.id) return;
+      const preferHardware = deps.getPreferHardwareModels();
+      const deviceSoc = await resolveDeviceSoc();
+      // Non-null: entry is pinned (guaranteed by the caller), which
+      // guarantees selectArtifact's portable fallback.
+      const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
+      const modelKey = `${entry.id}:${preferred.soc}`;
+      if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
-      const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry));
+      const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
       await deps.invoke("plugin:local-llm|load_model", { modelPath, backend: "auto" });
-      loadedModelId = entry.id;
+      loadedModelKey = modelKey;
     }
 
     function streamSimple(

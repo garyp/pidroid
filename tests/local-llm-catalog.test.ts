@@ -159,17 +159,18 @@ describe("LOCAL_MODEL_CATALOG — pinned/unpinned network-field consistency", ()
 });
 
 describe("modelRelativePath", () => {
-  it("modelRelativePath is variant-independent (fixed filename)", () => {
+  it("nests the path under a soc-specific slot", () => {
     const entry = LOCAL_MODEL_CATALOG.find((e) => e.id === "gemma-4-e2b-it")!;
-    expect(modelRelativePath(entry)).toBe("models/gemma-4-e2b-it/model.litertlm");
+    expect(modelRelativePath(entry, "portable")).toBe("models/gemma-4-e2b-it/portable/model.litertlm");
+    expect(modelRelativePath(entry, "google-tensor-g5")).toBe("models/gemma-4-e2b-it/google-tensor-g5/model.litertlm");
   });
 
-  it("returns fixed path models/<id>/model.litertlm regardless of fileName or pinning", () => {
+  it("returns the same slot path regardless of fileName or pinning", () => {
     const entry = makePinnedFixture({ id: "some-id", fileName: "some-file.litertlm" });
-    expect(modelRelativePath(entry)).toBe("models/some-id/model.litertlm");
+    expect(modelRelativePath(entry, "portable")).toBe("models/some-id/portable/model.litertlm");
   });
 
-  it("returns the same fixed path for an unpinned entry (path is always computable)", () => {
+  it("returns the same slot path for an unpinned entry (path is always computable)", () => {
     const entry = makePinnedFixture({
       pinned: false,
       url: null,
@@ -178,13 +179,28 @@ describe("modelRelativePath", () => {
       sha256: null,
       id: "unpinned-id",
     });
-    expect(modelRelativePath(entry)).toBe("models/unpinned-id/model.litertlm");
+    expect(modelRelativePath(entry, "portable")).toBe("models/unpinned-id/portable/model.litertlm");
   });
 
-  it("returns the fixed path for every catalog entry (pinned or not)", () => {
+  it("sanitizes an soc value with characters outside [a-z0-9-]", () => {
+    const entry = makePinnedFixture({ id: "some-id" });
+    expect(modelRelativePath(entry, "Qualcomm SM8750!")).toBe("models/some-id/qualcomm-sm8750-/model.litertlm");
+  });
+
+  it("throws if soc sanitizes to an empty segment", () => {
+    const entry = makePinnedFixture({ id: "some-id" });
+    // Every invalid char is replaced with a single "-" (see the
+    // "Qualcomm SM8750!" case above), so only an already-empty soc value
+    // sanitizes to an empty segment.
+    expect(() => modelRelativePath(entry, "")).toThrow(/sanitized to an empty path segment/);
+  });
+
+  it("returns a distinct slot path for every entry x portable/each pinned variant's soc", () => {
     for (const entry of LOCAL_MODEL_CATALOG) {
-      const path = modelRelativePath(entry);
-      expect(path).toBe(`models/${entry.id}/model.litertlm`);
+      expect(modelRelativePath(entry, "portable")).toBe(`models/${entry.id}/portable/model.litertlm`);
+      for (const variant of entry.variants ?? []) {
+        expect(modelRelativePath(entry, variant.soc)).toBe(`models/${entry.id}/${variant.soc}/model.litertlm`);
+      }
     }
   });
 });

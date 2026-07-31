@@ -454,7 +454,10 @@ async function init(): Promise<void> {
   // further down — see local-model-provider.ts's `resetLoadedModel` doc
   // comment for why the Settings toggle's cross-realm `unload_model` call
   // needs this escape hatch.
-  const localModelProvider = localModelProviderFactory({ invoke });
+  const localModelProvider = localModelProviderFactory({
+    invoke,
+    getPreferHardwareModels: () => settingsStorage.getPreferHardwareModels(),
+  });
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
     { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
