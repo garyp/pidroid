@@ -149,7 +149,14 @@ async fn sha256<R: Runtime>(
         .map_err(String::from)?
         .path;
     let path = paths::ensure_within_root(&root, &absolute_path)?;
-    self::sha256::sha256_file(&path.to_string_lossy()).map(|hex| Sha256Response { hex })
+    // Hashing a multi-GB model file is squarely CPU/IO-bound; running it
+    // inline in this async fn would tie up a tokio worker thread (shared
+    // with every other in-flight command) for the whole duration instead of
+    // the dedicated blocking-task pool.
+    let hex = tokio::task::spawn_blocking(move || self::sha256::sha256_file(&path.to_string_lossy()))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Sha256Response { hex })
 }
 
 #[tauri::command]
