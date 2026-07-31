@@ -321,6 +321,43 @@ test.describe("session lifecycle journey", () => {
     await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
   });
 
+  test("deleting the active session switches to a fresh new session instead of erroring", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForWorkerBoot(page);
+
+    // Send a message so there's an active session with history to delete.
+    const textarea = page.getByPlaceholder(/Type a message/);
+    await textarea.fill("session to delete while active");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText(/Hello! You said: session to delete while active/)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await page.getByRole("button", { name: "Sessions", exact: true }).click();
+    await expect(page.locator(".session-row")).toHaveCount(1, { timeout: 5_000 });
+
+    // Mock window.confirm to auto-confirm the delete.
+    await page.evaluate(() => {
+      window.confirm = () => true;
+    });
+
+    // Delete the active (only) session from its actions menu.
+    await page.locator(".session-row.active").locator("[aria-label='Session actions']").click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+
+    // Instead of an error alert, the app should switch to a fresh session and
+    // land back on Chat, matching new_session/switch_session/fork behavior.
+    await expect(page.locator("button.tab.active")).toHaveText("Chat", { timeout: 5_000 });
+    await expect(page.locator(".msg-user")).toHaveCount(0);
+
+    // The old (only) session is gone; the fresh replacement has no messages
+    // yet, so it hasn't been persisted and doesn't appear in the list either.
+    await page.getByRole("button", { name: "Sessions", exact: true }).click();
+    await expect(page.locator(".session-row")).toHaveCount(0, { timeout: 5_000 });
+  });
+
   test("active session path is reflected in the Sessions tab indicator", async ({
     page,
   }) => {

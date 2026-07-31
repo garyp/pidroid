@@ -1248,15 +1248,25 @@ export function createPiRpcServer(
 
       case "delete_session": {
         if (command.sessionPath === currentSession.sessionFile) {
-          return sendResponse(port, {
-            type: "response",
-            id: command.id,
-            success: false,
-            error: "Cannot delete the active session. Switch to another session first.",
+          // Deleting the active session would leave currentSession pointing at a
+          // vanished file. Switch to a fresh session first (same path as
+          // "new_session") so the delete below always targets an inactive file.
+          const { cancelled } = await runtime.newSession({
+            setup: async (sm) => {
+              const file = sm.getSessionFile();
+              if (file) await options.primeOpfsFile?.(opfsParts(file));
+            },
           });
+          if (cancelled) {
+            return sendResponse(port, {
+              type: "response",
+              id: command.id,
+              success: false,
+              error: "Cannot delete the active session: switching away from it was cancelled.",
+            });
+          }
         }
         try {
-          const { unlinkSync } = await import("../stubs/node-fs");
           unlinkSync(command.sessionPath);
         } catch (err) {
           sendResponse(port, {

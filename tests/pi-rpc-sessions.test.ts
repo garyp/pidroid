@@ -421,11 +421,24 @@ describe("pi-rpc-server (session lifecycle)", () => {
     expect(evt.name).toBe("renamed");
   });
 
-  it("delete_session refuses to delete the currently active session", async () => {
+  it("delete_session switches to a new session first, then deletes the file, when deleting the active session", async () => {
     const { port1, port2 } = createInMemoryChannel();
 
     // session.sessionFile is "/sessions/test.jsonl" from makeFakeSession
+    const newSession = makeFakeSession({
+      sessionFile: "/sessions/new.jsonl",
+      sessionId: "sess-002",
+    });
+    runtime.newSession = vi.fn().mockImplementation(async () => {
+      await runtime._triggerRebind(newSession);
+      return { cancelled: false };
+    });
+
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const nodeFs = await import("../src/stubs/node-fs");
+    const unlinkMock = vi.mocked(nodeFs.unlinkSync);
+    unlinkMock.mockClear();
 
     const received: PiRpcResponse[] = [];
     port1.onmessage = ({ data }) => received.push(data as PiRpcResponse);
@@ -444,8 +457,41 @@ describe("pi-rpc-server (session lifecycle)", () => {
 
     const resp = received.find((r) => r.id === "cmd-del-active");
     expect(resp).toBeDefined();
+    expect(resp!.success).toBe(true);
+    expect(runtime.newSession).toHaveBeenCalled();
+    expect(unlinkMock).toHaveBeenCalledWith("/sessions/test.jsonl");
+  });
+
+  it("delete_session leaves the file in place when the active-session switch is cancelled", async () => {
+    const { port1, port2 } = createInMemoryChannel();
+
+    runtime.newSession = vi.fn().mockResolvedValue({ cancelled: true });
+
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
+
+    const nodeFs = await import("../src/stubs/node-fs");
+    const unlinkMock = vi.mocked(nodeFs.unlinkSync);
+    unlinkMock.mockClear();
+
+    const received: PiRpcResponse[] = [];
+    port1.onmessage = ({ data }) => received.push(data as PiRpcResponse);
+
+    port1.postMessage({
+      id: "cmd-del-active-cancelled",
+      type: "delete_session",
+      sessionPath: "/sessions/test.jsonl",
+    });
+
+    await new Promise<void>((resolve) => {
+      const interval = setInterval(() => {
+        if (received.length > 0) { clearInterval(interval); resolve(); }
+      }, 10);
+    });
+
+    const resp = received.find((r) => r.id === "cmd-del-active-cancelled");
+    expect(resp).toBeDefined();
     expect(resp!.success).toBe(false);
-    expect(resp!.error).toMatch(/Cannot delete the active session/);
+    expect(unlinkMock).not.toHaveBeenCalled();
   });
 
   it("export_session_jsonl writes the file, then shares it by path, returning 'shared' (Android path)", async () => {
