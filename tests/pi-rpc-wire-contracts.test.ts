@@ -586,6 +586,53 @@ describe("handleSessionEvent — message lifecycle wire shapes", () => {
     expect(endEv!.messageId).toBe(startEv!.messageId);
   });
 
+  it("message_end: an error-terminated turn emits an error message_update so the UI isn't a silent empty bubble", async () => {
+    const session = makeFakeSession();
+    const { receivedEvents, sessionEventHandler } = setupServerClient(session);
+
+    sessionEventHandler({ type: "message_start", message: { role: "assistant" } });
+    await flushMicrotasks();
+
+    // pi-agent-core emits ONLY message_end (no message_update) for a terminal
+    // error; the final assistant message carries stopReason:"error" +
+    // errorMessage. Without surfacing it here the UI shows nothing.
+    sessionEventHandler({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "Input token ids are too long. Exceeding the maximum number of tokens allowed: 2681 >= 2048",
+        content: [],
+      },
+    });
+    await flushMicrotasks();
+
+    const errUpdate = receivedEvents.find(
+      (e) => e.type === "message_update" && (e as { delta?: { type?: string } }).delta?.type === "error",
+    ) as Extract<PiRpcEvent, { type: "message_update" }> | undefined;
+    expect(errUpdate, "expected an error message_update before message_end").toBeDefined();
+    const delta = errUpdate!.delta as { type: "error"; reason: string; message: string };
+    expect(delta.reason).toBe("error");
+    expect(delta.message).toContain("too long");
+    // The message_end must still fire (turn completes), after the error update.
+    expect(receivedEvents.find((e) => e.type === "message_end")).toBeDefined();
+  });
+
+  it("message_end: a normal (non-error) turn emits NO error message_update", async () => {
+    const session = makeFakeSession();
+    const { receivedEvents, sessionEventHandler } = setupServerClient(session);
+
+    sessionEventHandler({ type: "message_start", message: { role: "assistant" } });
+    await flushMicrotasks();
+    sessionEventHandler({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [] } });
+    await flushMicrotasks();
+
+    const errUpdate = receivedEvents.find(
+      (e) => e.type === "message_update" && (e as { delta?: { type?: string } }).delta?.type === "error",
+    );
+    expect(errUpdate, "a successful turn must not synthesize an error").toBeUndefined();
+  });
+
   it("message_update: wire event carries delta translated via translateAssistantMessageEvent", async () => {
     const session = makeFakeSession();
     const { receivedEvents, sessionEventHandler } = setupServerClient(session);
