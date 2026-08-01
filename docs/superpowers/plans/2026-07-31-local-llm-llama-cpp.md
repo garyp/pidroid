@@ -1096,7 +1096,7 @@ git commit -m "feat(local-llm): route the provider's model load through the entr
 
 **Interfaces:**
 - Consumes: `entry.runtime`, `artifactFileName` (Task 1)
-- Produces: `export function selectGgufSibling(siblings: {rfilename: string}[], quant: string): {rfilename: string}` — throws on multi-part or no match
+- Produces: `export function selectGgufSibling(siblings: {rfilename: string}[], quant: string): {rfilename: string}` — throws on multi-part, on no match, and on an ambiguous match
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1119,6 +1119,19 @@ it("throws when no sibling matches the requested quant", () => {
   expect(() => selectGgufSibling(s("m-Q8_0.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
 });
 
+it("ignores the mmproj projector and the MTP drafter", () => {
+  // Both are ordinary .gguf files sitting in the same repo. Neither is a shard
+  // and neither is the weights file -- selection must be a POSITIVE quant
+  // match, never "the only .gguf present".
+  expect(
+    selectGgufSibling(
+      s("mmproj-F16.gguf", "mtp-gemma-4-E2B-it.gguf", "m-Q4_K_M.gguf"),
+      "Q4_K_M",
+    ).rfilename,
+  ).toBe("m-Q4_K_M.gguf");
+  expect(() => selectGgufSibling(s("mmproj-F16.gguf", "mtp-x.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+});
+
 it("ignores non-gguf siblings", () => {
   expect(() => selectGgufSibling(s("README.md", "config.json"), "Q4_K_M")).toThrow();
 });
@@ -1131,18 +1144,32 @@ Expected: FAIL — not exported.
 
 - [ ] **Step 3: Implement**
 
-Match `*.gguf` siblings whose name contains the quant token, case-insensitively. Detect
-`-\d{5}-of-\d{5}\.gguf$` and throw a message naming the file and saying multi-part GGUF is out of
-scope for v1. Add a `quant` field to `AuthoredModelEntry` for `llama-cpp` entries (authored, not
-auto-selected — it is a quality/size tradeoff) and have the script read it.
+Match `*.gguf` siblings whose name contains the quant token, case-insensitively, as a **positive
+match**. Detect `-\d{5}-of-\d{5}\.gguf$` and throw a message naming the file and saying multi-part
+GGUF is out of scope for v1. Throw on more than one match rather than picking arbitrarily. Add a
+`quant` field to `AuthoredModelEntry` for `llama-cpp` entries (authored, not auto-selected — it is a
+quality/size tradeoff; **Q4_K_M is the floor**, below which small models emit malformed tool calls
+often enough to matter).
 
-- [ ] **Step 4: Run tests and commit**
+- [ ] **Step 4: Pin the repo REVISION, not a branch**
+
+Resolve and record the HF revision SHA for each `llama-cpp` entry, and build the download URL against
+that SHA rather than `main`. Add a `revision` field to the catalog data alongside `url`.
+
+This is load-bearing, not hygiene. Tool calling is inferred by llama.cpp's autoparser **from the chat
+template embedded in the GGUF** (see the spec's "How llama.cpp actually parses tool calls"), and
+publishers — unsloth especially — re-publish corrected templates in place, having previously shipped
+template changes that broke tool calling. A floating pin means an upstream edit can break tool calls
+on-device with no change on our side. The sha256 check would catch the *file* changing, but only
+after a user has downloaded it; pinning the revision stops it at the source.
+
+- [ ] **Step 5: Run tests and commit**
 
 Run: `npx vitest run tests/pin-local-models.test.ts && npm test`
 
 ```bash
 git add scripts/pin-local-models.mjs tests/pin-local-models.test.ts src/local-llm/catalog.ts
-git commit -m "feat(local-llm): pin GGUF artifacts from Hugging Face"
+git commit -m "feat(local-llm): pin GGUF artifacts from Hugging Face by revision"
 ```
 
 ---

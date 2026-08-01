@@ -15,8 +15,9 @@ catalog is four community conversions, one of which we had to convert ourselves
 (`scripts/model-conversion/`) to get a usable chat template. And llama.cpp gives us **real tool
 calling**: `docs/architecture/local-llm.md` records that a stripped-template `.litertlm` artifact
 returns tool calls as plain text, and even a jinja-preserving one depends on
-`enableConversationConstrainedDecoding` behaving. llama.cpp ships per-model-family tool-call grammars
-and parsers, which is the difference between "the agent sometimes works" and "the agent works".
+`enableConversationConstrainedDecoding` behaving. llama.cpp infers a model's tool-call syntax from
+its own chat template and generates a parser for it, which is the difference between "the agent
+sometimes works" and "the agent works".
 
 ## Decisions taken
 
@@ -253,8 +254,35 @@ moderate rather than large. `llama-cpp-2` exposes llama.cpp's own OpenAI-compat 
    text run via `.update(text, is_partial)` returns OpenAI-format delta JSON containing `content`,
    `reasoning_content`, and `tool_calls[]` — already parsed, per model family, by llama.cpp.
 
-So per-family tool-call syntax, reasoning separation, and stop handling are upstream's problem, not
-ours. Our job is to map those deltas onto the existing `LlmEvent` union.
+So tool-call syntax, reasoning separation, and stop handling are upstream's problem, not ours. Our
+job is to map those deltas onto the existing `LlmEvent` union.
+
+#### How llama.cpp actually parses tool calls — and what that means for us
+
+An earlier draft of this spec said llama.cpp ships "per-model-family tool-call grammars and parsers",
+implying a fixed list of supported families a model must be on. **That is wrong**, and the
+correction changes where the risk sits. Verified by reading the `common/` sources vendored in
+`llama-cpp-sys-2` 0.1.146 — the exact copy we would ship, not upstream master:
+
+`common/chat.h`'s format enum is only four values: `CONTENT_ONLY`, `PEG_SIMPLE`, `PEG_NATIVE`,
+`PEG_GEMMA4`. The mechanism (`chat-auto-parser-generator.cpp`, `chat-diff-analyzer.cpp`) is a
+**differential autoparser**: it renders the model's own Jinja template several times under varied
+inputs, diffs the renderings to infer the tool-call syntax, classifies it as
+`tool_format::{JSON_NATIVE, TAG_WITH_JSON, TAG_WITH_TAGGED}`, and generates a PEG parser. Only nine
+templates need hardcoded special-casing in our pin — `deepseek_v3_2`, `functionary_v3_2`, **`gemma4`**,
+`gigachat_v3`, `gpt_oss`, `kimi_k2`, **`lfm2`**, **`lfm2_5`**, `ministral_3`.
+
+Two consequences:
+
+- **"Is my model's tool-call format supported?" is largely not a gating question.** Hermes-style,
+  Qwen-style and Llama-3.x-style formats are all handled generically. This is a *better* position
+  than the spec originally claimed.
+- **The risk moves to template provenance.** The autoparser works from the template embedded in the
+  GGUF, so a mangled or hand-edited template breaks tool calling outright rather than degrading. That
+  is the reason for the pinning rule in §7.
+
+Note also that llama.cpp's own `docs/function-calling.md` still describes the old per-family handler
+table and is stale — read `common/chat.cpp`, not the doc.
 
 **This API surface is version-fragile** and must be pinned hard — see "Version pinning" below.
 
@@ -296,6 +324,54 @@ deliberately out of scope.
 
 Which quant to pin is authored per entry (e.g. `Q4_K_M`), not auto-selected: it is a
 quality/size/speed tradeoff that belongs with the other hand-authored metadata in `AUTHORED_MODELS`.
+
+### Which models, and from where
+
+**Evidence quality warning.** Everything in this subsection about *Hugging Face repos* is
+second-hand: huggingface.co was blocked from the research environment, so no file listing was opened
+directly. Repo names are corroborated across many independent search results; **file sizes and repo
+contents are not verified**. Everything about *llama.cpp* below was read from the vendored sources
+and is verified. Confirm each repo by hand during the pin run
+(`docs/dev/local-llm-emulator-runsheet.md` "Part 0" already exists for exactly this).
+
+**Recommended first two entries:**
+
+1. **Qwen3.5-4B** — the default. Apache 2.0, ~2.5 GB at Q4, and decisively: it has a dedicated
+   fixture in llama.cpp's own `tests/test-chat.cpp`, so its tool-call parsing is regression-tested
+   upstream rather than merely expected to work.
+2. **Gemma 4 E2B (QAT)** — the vendor-blessed alternative. It is the one family in reach with a
+   **specialized** parser in our pin (`common_chat_params_init_gemma4`, `COMMON_CHAT_FORMAT_PEG_GEMMA4`)
+   rather than an inferred one.
+
+**On Google's `wNa8o8` mobile-optimized Gemma 4 builds: we cannot use them, and do not need to.**
+`wNa8o8` (mixed 2/4/8-bit weights, static 8-bit activations) is a **LiteRT-LM format**, published as
+`-qat-mobile-ct` / `-qat-mobile-transformers`. It is not GGUF and llama.cpp cannot load it — there is
+no trace of it in the vendored converter or `gguf-py/constants.py`. If we want it, it belongs to the
+*LiteRT-LM* engine, where it would be a genuinely interesting catalog addition on its own merits.
+
+The good news is that the QAT benefit is available to us anyway: Google reportedly also publishes
+**`google/gemma-4-E{2,4}B-it-qat-q4_0-gguf`** — the same QAT training, exported to Q4_0 GGUF. That is
+the artifact to pin, not wNa8o8.
+
+One sizing trap: Gemma 4's "E2B" means **2.3B *effective* of 5B total** (Per-Layer Embeddings +
+MatFormer — confirmed in the vendored `src/models/gemma4.cpp`, which builds `per_layer_token_embd`
+and friends). The GGUF carries the full PLE tables, so E2B is reportedly ~3.1 GB at Q4_K_M, not
+2B-sized. **Budget RAM against total, not effective, parameters.**
+
+**Publisher preference:** `unsloth` first, `bartowski` as second source, `google/*-qat-q4_0-gguf`
+when we want the vendor's own template. unsloth's template work is credible enough that llama.cpp
+vendors two of their corrected templates as reference fixtures (`models/templates/unsloth-*.jinja`).
+
+**Pin by git revision SHA, not by tag or branch.** This is not generic caution: unsloth actively
+re-publishes corrected chat templates, and has shipped template changes that *broke* tool calling
+before. The quant tensors are stable; the embedded Jinja template is a moving target — and per the
+autoparser discussion above, the template is precisely what tool calling is inferred from. A
+floating pin means a silent upstream edit can break tool calling on a device with no change on our
+side. `scripts/pin-local-models.mjs` should therefore record and request the revision SHA, not
+`main`.
+
+**Quality floor: Q4_K_M.** Below that, small models reportedly emit malformed tool calls often
+enough to matter. Do not trade quant quality for RAM on a tool-driven agent.
 
 ## Version pinning: 0.1.146, and why not the latest
 
@@ -378,11 +454,23 @@ all-or-nothing completion rule, `llama_model_load_from_splits` instead of `load_
 orphan sweep that understands partial sets. That is a real feature in the downloader and catalog
 layers, and it is orthogonal to whether llama.cpp works at all.
 
-The reason it is an acceptable v1 limitation is that it mostly does not bind at the sizes we target:
-a ≤8B model at Q4 is roughly 2–5 GB, which publishers generally ship as one file — splits are a
-large-model convention. The pin script rejects a split artifact loudly at pin time rather than
-silently pinning part 1, so the limitation surfaces as a clear authoring error, never as a corrupt
-download.
+The reason it is an acceptable v1 limitation is that it does not bind at the sizes we target.
+Splitting is driven by **Hugging Face's ~50 GB per-file limit** and essentially nothing else; a ≤8B
+model at Q4 is 2.5–5 GB, an order of magnitude under it. Splits are a 70B+/MoE convention. The pin
+script rejects a split artifact loudly at pin time rather than silently pinning part 1, so the
+limitation surfaces as a clear authoring error, never as a corrupt download.
+
+**Two files that are not shards but will sit in the same repo**, and which the pin script must not
+mistake for one:
+
+- **`mmproj-*.gguf`** — the vision/audio projector (~1–2 GB). Only needed for multimodal, which is
+  out of v1 scope; skip it.
+- **`mtp-*.gguf`** — an MTP drafter for speculative decoding (Gemma 4 ships one; the
+  `gemma4-assistant` architecture is present in our pinned llama.cpp). Unusable at our pinned crate
+  version anyway, per the speculative-decoding note above.
+
+Both are additional *entries* in a repo listing, so "pick the file matching the requested quant"
+must be a positive match, not "the only `.gguf` present".
 
 ### No speculative decoding
 
