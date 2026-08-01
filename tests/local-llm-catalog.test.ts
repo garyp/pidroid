@@ -269,13 +269,21 @@ describe("LocalModelVariant / isVariantPinned", () => {
 });
 
 describe("scripts/pin-local-models.mjs — CATALOG_REPOS stays in sync with the app catalog", () => {
-  it("has exactly one CATALOG_REPOS entry per AUTHORED_MODELS entry, matching id/hfRepo/requiresHfToken", () => {
+  it("has exactly one CATALOG_REPOS entry per AUTHORED_MODELS entry, matching id/hfRepo/requiresHfToken/runtime/quant", () => {
     expect(CATALOG_REPOS.length).toBe(AUTHORED_MODELS.length);
     for (const authored of AUTHORED_MODELS) {
       const repoEntry = CATALOG_REPOS.find((r) => r.id === authored.id);
       expect(repoEntry, `no CATALOG_REPOS entry for id "${authored.id}"`).toBeDefined();
       expect(repoEntry?.hfRepo).toBe(authored.hfRepo);
       expect(repoEntry?.requiresHfToken).toBe(authored.requiresHfToken);
+      expect(repoEntry?.runtime, `id "${authored.id}"`).toBe(authored.runtime);
+      expect(repoEntry?.quant, `id "${authored.id}"`).toBe(authored.quant);
+    }
+  });
+
+  it("every CATALOG_REPOS entry ships litert-lm today — this feature ships dormant", () => {
+    for (const repoEntry of CATALOG_REPOS) {
+      expect(repoEntry.runtime, repoEntry.id).toBe("litert-lm");
     }
   });
 });
@@ -394,14 +402,29 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
     expect(parseVariant("gemma-4-E2B-it-web.litertlm")).toBeNull();
   });
 
-  it("selectModelFileVariants pins one variant per hardware build", () => {
+  it("selectModelFileVariants pins one variant per hardware build, with an EXACT shape (regression guard for `runtime` silently going missing — see review round 1, Important 2)", () => {
     const tree = [
       { type: "file", path: "M.litertlm", size: 600 },
       { type: "file", path: "M_Google_Tensor_G5.litertlm", size: 700, lfs: { oid: "a".repeat(64), size: 700, pointerSize: 1 } },
       { type: "file", path: "M-web.litertlm", size: 500 },
     ];
     const variants = selectModelFileVariants(tree);
-    expect(variants.map((v) => v.soc)).toEqual(["google-tensor-g5"]);
-    expect(variants[0]).toMatchObject({ vendor: "google", fileName: "M_Google_Tensor_G5.litertlm", pinned: true, sha256: "a".repeat(64) });
+    // toEqual (not toMatchObject): every field must be present, `runtime`
+    // included — LocalModelVariant.runtime is REQUIRED, so a pin run that
+    // silently dropped it would ship a variant record TypeScript's own type
+    // says can't exist. toMatchObject would not have caught that.
+    expect(variants).toEqual([
+      {
+        vendor: "google",
+        soc: "google-tensor-g5",
+        runtime: "litert-lm",
+        backends: ["npu", "gpu", "cpu"],
+        pinned: true,
+        url: "https://huggingface.co//resolve/main/M_Google_Tensor_G5.litertlm",
+        fileName: "M_Google_Tensor_G5.litertlm",
+        sizeBytes: 700,
+        sha256: "a".repeat(64),
+      },
+    ]);
   });
 });

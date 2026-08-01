@@ -58,14 +58,29 @@ const __dirname = path.dirname(__filename);
 const CATALOG_DATA_PATH = path.join(__dirname, "..", "src", "local-llm", "catalog-data.json");
 
 // Mirrors src/local-llm/catalog.ts's AUTHORED_MODELS (id, hfRepo,
-// requiresHfToken only — the rest of that file's authored metadata doesn't
-// matter here). tests/local-llm-catalog.test.ts cross-checks these two
-// lists stay in sync so this can't silently drift from the real catalog.
+// requiresHfToken, runtime, and — for a "llama-cpp" row — quant; the rest of
+// that file's authored metadata doesn't matter here).
+// tests/local-llm-catalog.test.ts cross-checks these two lists stay in sync
+// so this can't silently drift from the real catalog. Every row today is
+// "litert-lm" — no shipping entry declares "llama-cpp" (see the module
+// header) — but `runtime` still drives `main()`'s dispatch below via
+// `recordForRepo`, so a future `llama-cpp` AUTHORED_MODELS entry only needs
+// a matching row here (with `quant`) to be pinnable.
 export const CATALOG_REPOS = [
-  { id: "qwen3-0.6b", hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja", requiresHfToken: false },
-  { id: "qwen3-8b", hfRepo: "litert-community/Qwen3-8B", requiresHfToken: false },
-  { id: "gemma-4-e2b-it", hfRepo: "litert-community/gemma-4-E2B-it-litert-lm", requiresHfToken: false },
-  { id: "gemma-4-e4b-it", hfRepo: "litert-community/gemma-4-E4B-it-litert-lm", requiresHfToken: false },
+  { id: "qwen3-0.6b", hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja", requiresHfToken: false, runtime: "litert-lm" },
+  { id: "qwen3-8b", hfRepo: "litert-community/Qwen3-8B", requiresHfToken: false, runtime: "litert-lm" },
+  {
+    id: "gemma-4-e2b-it",
+    hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
+    requiresHfToken: false,
+    runtime: "litert-lm",
+  },
+  {
+    id: "gemma-4-e4b-it",
+    hfRepo: "litert-community/gemma-4-E4B-it-litert-lm",
+    requiresHfToken: false,
+    runtime: "litert-lm",
+  },
 ];
 
 // A `.litertlm` filename token (split on `.` `_` `-`) that marks the build as
@@ -178,7 +193,14 @@ export function parseVariant(fileName) {
  * All hardware-specific `.litertlm` builds in a tree, as pinned variant
  * records (one per recognized SoC build; portable and web/wasm builds are
  * excluded). `hfRepo` is forwarded to `buildPinnedRecord` to compose each
- * variant's download `url`.
+ * variant's download `url`. This function only ever looks at `.litertlm`
+ * tree entries, so every variant it emits is `runtime: "litert-lm"` —
+ * `LocalModelVariant.runtime` (`src/local-llm/catalog.ts`) is a REQUIRED
+ * field, so omitting it here would silently strip it from
+ * `catalog-data.json` on the next `npm run pin-local-models` run and let
+ * `runtimeForSlot`'s `?? entry.runtime` fallback mask the loss for every
+ * variant that happens to share its parent's runtime — masking it exactly
+ * for the mixed-runtime case the field exists to support.
  */
 export function selectModelFileVariants(treeEntries, hfRepo = "") {
   const out = [];
@@ -189,7 +211,7 @@ export function selectModelFileVariants(treeEntries, hfRepo = "") {
     const parsed = parseVariant(name);
     if (!parsed) continue; // e.g. a "-web"/wasm build: hardware-flagged but no vendor/SoC token
     const rec = buildPinnedRecord(hfRepo, entry);
-    out.push({ vendor: parsed.vendor, soc: parsed.soc, backends: ["npu", "gpu", "cpu"], ...rec });
+    out.push({ vendor: parsed.vendor, soc: parsed.soc, runtime: "litert-lm", backends: ["npu", "gpu", "cpu"], ...rec });
   }
   return out.sort((a, b) => a.soc.localeCompare(b.soc));
 }
@@ -219,27 +241,62 @@ export function mergeCatalogData(existing, id, record) {
 // would silently ship a truncated, unloadable model, so this throws instead.
 const MULTI_PART_GGUF_RE = /-\d{5}-of-\d{5}\.gguf$/i;
 
+// A `.gguf` sibling that is NEVER the model weights, even if its name
+// happens to contain a quant token — `mmproj-*.gguf` (vision projector) and
+// `mtp-*.gguf` (speculative-decoding MTP drafter) both ship alongside the
+// weights in real repos, and the drafter is routinely quant-suffixed (e.g.
+// unsloth's `MTP/mtp-gemma-4-E2B-it-Q8_0.gguf`), so a plain positive quant
+// match alone is not enough to exclude it — see
+// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §4, whose
+// own recommendation this implements: "Constrain the search to the repo
+// root AND match the quant, or blocklist the mtp-/mmproj- prefixes
+// explicitly — preferably both." `isGgufWeightCandidate` below does both.
+const NON_WEIGHT_GGUF_PREFIX_RE = /^(?:mmproj|mtp)-/i;
+
+function escapeRegExp(literal) {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * True if `rfilename` could possibly be a model-weights GGUF: ends in
+ * `.gguf`, sits at the REPO ROOT (no `/` — excludes e.g. the `MTP/`
+ * subdirectory some repos ship), and does not start with a known
+ * never-the-weights prefix (`mmproj-`, `mtp-`) even when that file also sits
+ * at the repo root (some repos ship a root-level `mtp-*.gguf` convenience
+ * alias, see the decision doc §4). Does NOT check the quant — see
+ * `selectGgufSibling`.
+ */
+function isGgufWeightCandidate(rfilename) {
+  if (typeof rfilename !== "string" || !rfilename.toLowerCase().endsWith(".gguf")) return false;
+  if (rfilename.includes("/")) return false;
+  return !NON_WEIGHT_GGUF_PREFIX_RE.test(rfilename);
+}
+
 /**
  * Pure selection rule: given a Hugging Face repo's `siblings` list (as
  * returned by `/api/models/<repo>`, `{rfilename}` per entry — deliberately
  * NOT the tree API's `{path, size, lfs}` shape, since only the filename is
  * needed to pick a quant) and the target quant token (e.g. "Q4_K_M"),
- * return the one `.gguf` sibling whose filename contains that token,
- * case-insensitively, as a positive substring match.
+ * return the one repo-root `.gguf` sibling whose filename contains that
+ * quant as a whole TOKEN (`\b`-bounded, case-insensitive — underscore counts
+ * as part of the token, so requesting "Q4_K_M" does NOT match
+ * "...-Q4_K_M_XL.gguf": the character after the match would be `_`, which is
+ * a word character, so there is no boundary there and the match is
+ * rejected). A plain substring match would also wrongly accept that case.
+ *
+ * `mmproj-*`/`mtp-*` siblings and anything outside the repo root are
+ * excluded before quant matching even runs — see `isGgufWeightCandidate`.
  *
  * Throws (never silently guesses) when: the match is a multi-part shard
  * (`-\d{5}-of-\d{5}\.gguf`); there is no match at all; or there is more than
- * one match (ambiguous — e.g. a repo shipping both `Q4_K_M` and
- * `Q4_K_M_XL` would otherwise pin arbitrarily).
+ * one match (ambiguous — e.g. a repo shipping both `Q4_K_M` and a
+ * differently-suffixed same-tier file that both happen to contain the token
+ * would otherwise pin arbitrarily).
  */
 export function selectGgufSibling(siblings, quant) {
-  const quantLower = quant.toLowerCase();
-  const matches = siblings.filter(
-    (sibling) =>
-      typeof sibling.rfilename === "string" &&
-      sibling.rfilename.toLowerCase().endsWith(".gguf") &&
-      sibling.rfilename.toLowerCase().includes(quantLower),
-  );
+  const quantTokenRe = new RegExp(`\\b${escapeRegExp(quant)}\\b`, "i");
+  const candidates = siblings.filter((sibling) => isGgufWeightCandidate(sibling.rfilename));
+  const matches = candidates.filter((sibling) => quantTokenRe.test(sibling.rfilename));
   const multiPart = matches.find((sibling) => MULTI_PART_GGUF_RE.test(sibling.rfilename));
   if (multiPart) {
     throw new Error(
@@ -300,8 +357,13 @@ export function buildGgufPinnedRecord(hfRepo, revision, entry) {
   };
 }
 
-async function fetchTree(hfRepo, token) {
-  const url = `https://huggingface.co/api/models/${hfRepo}/tree/main?recursive=true`;
+/**
+ * `revision` defaults to `"main"` — the existing `litert-lm` behavior,
+ * unchanged by this task (those entries are not revision-pinned). A
+ * `llama-cpp` caller passes the SHA resolved by `fetchModelInfo` instead.
+ */
+async function fetchTree(hfRepo, token, revision = "main") {
+  const url = `https://huggingface.co/api/models/${hfRepo}/tree/${revision}?recursive=true`;
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const res = await fetch(url, { headers });
   if (!res.ok) {
@@ -310,28 +372,104 @@ async function fetchTree(hfRepo, token) {
   return res.json();
 }
 
+/**
+ * The plain HF model-info endpoint (as opposed to `fetchTree`'s "tree" one):
+ * gives `.sha` — "the revision SHA of `main` at the time of reading" (see
+ * the decision doc's §9 "Hugging Face metadata + tree listings" note) — and
+ * `.siblings` (`{rfilename}[]`, no size/hash — see `selectGgufSibling`'s doc
+ * comment for why that's the right shape for quant selection). This is how
+ * a `llama-cpp` entry's revision gets RESOLVED rather than hardcoded: pin
+ * against whatever `.sha` reads back today, not against the literal string
+ * "main".
+ */
+export async function fetchModelInfo(hfRepo, token) {
+  const url = `https://huggingface.co/api/models/${hfRepo}`;
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    throw new Error(`fetchModelInfo: GET ${url} -> ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/**
+ * Pure dispatcher: given one `CATALOG_REPOS`-shaped entry (`id`, `hfRepo`,
+ * `requiresHfToken`, `runtime`, and — for `"llama-cpp"` — `quant`) and the
+ * network data already fetched for it, returns the `catalog-data.json`
+ * record for that id. Contains NO I/O itself, so it's fully testable with
+ * synthetic data — including a synthetic `llama-cpp` row, which exercises
+ * the whole GGUF pinning path without any shipping catalog entry declaring
+ * `runtime: "llama-cpp"` (that stays forbidden — see the module header).
+ *
+ * - `runtime: "litert-lm"`: `data` is `{ tree }` (the repo's recursive tree
+ *   listing at `main`, unchanged behavior). Returns
+ *   `{ ...buildPinnedRecord(...), variants: selectModelFileVariants(...) }`.
+ * - `runtime: "llama-cpp"`: `data` is `{ modelInfo, tree }` — `modelInfo` is
+ *   the `/api/models/<repo>` response (its `.sha` is the RESOLVED revision;
+ *   its `.siblings` is what `selectGgufSibling` picks a quant from), and
+ *   `tree` is that same repo's recursive tree listing AT `modelInfo.sha`
+ *   (used to look up the selected file's size + LFS sha256, which the plain
+ *   siblings list doesn't carry). Throws if `repoEntry.quant` is missing, or
+ *   if the sibling `selectGgufSibling` picked isn't present in `tree` at
+ *   that revision (shouldn't happen — `tree` is fetched at the same `.sha`
+ *   `siblings` came from — but never silently pin a fabricated entry).
+ */
+export function recordForRepo(repoEntry, data) {
+  if (repoEntry.runtime === "llama-cpp") {
+    if (!repoEntry.quant) {
+      throw new Error(`recordForRepo: "${repoEntry.hfRepo}" (id "${repoEntry.id}") is runtime "llama-cpp" but has no quant`);
+    }
+    const sibling = selectGgufSibling(data.modelInfo.siblings, repoEntry.quant);
+    const treeEntry = data.tree.find((entry) => entry.path === sibling.rfilename);
+    if (!treeEntry) {
+      throw new Error(
+        `recordForRepo: "${repoEntry.hfRepo}"'s selected file "${sibling.rfilename}" was not found in the ` +
+          `tree listing at revision "${data.modelInfo.sha}"`,
+      );
+    }
+    return buildGgufPinnedRecord(repoEntry.hfRepo, data.modelInfo.sha, {
+      rfilename: treeEntry.path,
+      size: treeEntry.size,
+      lfs: treeEntry.lfs,
+    });
+  }
+  const selected = selectModelFile(data.tree);
+  const record = buildPinnedRecord(repoEntry.hfRepo, selected);
+  const variants = selectModelFileVariants(data.tree, repoEntry.hfRepo);
+  return { ...record, variants };
+}
+
 async function main() {
   const existingRaw = await readFile(CATALOG_DATA_PATH, "utf-8");
-  let data = JSON.parse(existingRaw);
+  let catalogData = JSON.parse(existingRaw);
 
-  for (const { id, hfRepo, requiresHfToken } of CATALOG_REPOS) {
+  for (const repoEntry of CATALOG_REPOS) {
+    const { id, hfRepo, requiresHfToken, runtime } = repoEntry;
     const token = requiresHfToken ? process.env.HF_TOKEN : undefined;
     if (requiresHfToken && !token) {
       throw new Error(`main: "${hfRepo}" (id "${id}") requires HF_TOKEN to be set to query a gated repo`);
     }
     console.log(`Querying ${hfRepo}...`);
-    const tree = await fetchTree(hfRepo, token);
-    const selected = selectModelFile(tree);
-    const record = buildPinnedRecord(hfRepo, selected);
-    const variants = selectModelFileVariants(tree, hfRepo);
-    data = mergeCatalogData(data, id, { ...record, variants });
+    const data =
+      runtime === "llama-cpp"
+        ? await (async () => {
+            const modelInfo = await fetchModelInfo(hfRepo, token);
+            const tree = await fetchTree(hfRepo, token, modelInfo.sha);
+            return { modelInfo, tree };
+          })()
+        : { tree: await fetchTree(hfRepo, token) };
+    const record = recordForRepo(repoEntry, data);
+    catalogData = mergeCatalogData(catalogData, id, record);
     console.log(`  -> ${record.fileName} (${record.sizeBytes} bytes, sha256 ${record.sha256})`);
-    if (variants.length > 0) {
-      console.log(`  -> variants: ${variants.map((v) => v.soc).join(", ")}`);
+    if (record.revision) {
+      console.log(`  -> revision: ${record.revision}`);
+    }
+    if (record.variants?.length > 0) {
+      console.log(`  -> variants: ${record.variants.map((v) => v.soc).join(", ")}`);
     }
   }
 
-  await writeFile(CATALOG_DATA_PATH, JSON.stringify(data, null, 2) + "\n", "utf-8");
+  await writeFile(CATALOG_DATA_PATH, JSON.stringify(catalogData, null, 2) + "\n", "utf-8");
   console.log(`Wrote ${CATALOG_DATA_PATH}`);
 }
 

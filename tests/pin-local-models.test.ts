@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectGgufSibling, buildGgufPinnedRecord } from "../scripts/pin-local-models.mjs";
+import { selectGgufSibling, buildGgufPinnedRecord, recordForRepo } from "../scripts/pin-local-models.mjs";
 
 const s = (...names: string[]) => names.map((rfilename) => ({ rfilename }));
 
@@ -30,14 +30,65 @@ describe("selectGgufSibling", () => {
     expect(() => selectGgufSibling(s("README.md", "config.json"), "Q4_K_M")).toThrow();
   });
 
+  it("requires an actual .gguf extension — rejects a sidecar file that merely CONTAINS the quant token (regression guard: deleting the extension check must not leave this suite green)", () => {
+    // A sha256 checksum sidecar sitting next to the real weights: it
+    // contains the exact quant token, bounded correctly on both sides
+    // ("-" before, end-of-string after strip of ".sha256" would still leave
+    // ".gguf" mid-string) — the ONLY thing that excludes it is the
+    // `.gguf`-extension check, so this fails if that check is ever removed
+    // (the pre-existing README.md/config.json case above does NOT catch
+    // that mutation, since neither contains "Q4_K_M" at all).
+    expect(() => selectGgufSibling(s("m-Q4_K_M.gguf.sha256", "m-Q8_0.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+  });
+
   it("throws on an ambiguous match rather than picking arbitrarily", () => {
-    // A repo shipping both a plain Q4_K_M and a "_XL" variant of the same
-    // tier would otherwise be pinned non-deterministically.
-    expect(() => selectGgufSibling(s("m-Q4_K_M.gguf", "m-Q4_K_M_XL.gguf"), "Q4_K_M")).toThrow(/ambiguous/i);
+    // Two distinct repo-root .gguf files that both contain "Q4_K_M" as a
+    // whole token — must not be pinned non-deterministically.
+    expect(() => selectGgufSibling(s("model-a-Q4_K_M.gguf", "model-b-Q4_K_M.gguf"), "Q4_K_M")).toThrow(/ambiguous/i);
   });
 
   it("matches case-insensitively", () => {
     expect(selectGgufSibling(s("m-q4_k_m.gguf"), "Q4_K_M").rfilename).toBe("m-q4_k_m.gguf");
+  });
+
+  it("is token-boundary aware — does NOT match a quant that is a prefix of a longer quant token", () => {
+    // A plain substring match would wrongly accept "Q4_K_M_XL" when "Q4_K_M"
+    // is requested (round-1 review minor, same root cause as the MTP-drafter
+    // finding below: an insufficiently precise match).
+    expect(() => selectGgufSibling(s("m-Q4_K_M_XL.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+  });
+
+  it("excludes a quant-suffixed MTP drafter living in a subdirectory (real filename from the catalog decision doc §4)", () => {
+    // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §4:
+    // unsloth/gemma-4-E2B-it-GGUF ships MTP/mtp-gemma-4-E2B-it-{BF16,F16,Q8_0}.gguf
+    // alongside the repo-root weights. A naive quant-substring match against
+    // a RECURSIVE siblings listing would happily select the Q8_0 drafter
+    // when quant "Q8_0" is requested for the model itself — this is the
+    // exact trap the doc names and round-1 review caught as unmitigated.
+    expect(
+      selectGgufSibling(
+        s(
+          "mmproj-BF16.gguf",
+          "MTP/mtp-gemma-4-E2B-it-BF16.gguf",
+          "MTP/mtp-gemma-4-E2B-it-F16.gguf",
+          "MTP/mtp-gemma-4-E2B-it-Q8_0.gguf",
+          "mtp-gemma-4-E2B-it.gguf", // repo-root convenience alias, no quant suffix
+          "gemma-4-E2B-it-Q8_0.gguf", // the real weights
+        ),
+        "Q8_0",
+      ).rfilename,
+    ).toBe("gemma-4-E2B-it-Q8_0.gguf");
+  });
+
+  it("excludes any .gguf outside the repo root, even with no mtp-/mmproj- prefix", () => {
+    // Belt-and-suspenders per the decision doc's "preferably both" — the
+    // repo-root constraint alone must also exclude a subdirectory file that
+    // doesn't happen to start with a blocklisted prefix.
+    expect(() => selectGgufSibling(s("weights/m-Q4_K_M.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+  });
+
+  it("excludes a root-level mmproj-/mtp- file even when it matches the quant token", () => {
+    expect(() => selectGgufSibling(s("mmproj-Q4_K_M.gguf", "mtp-model-Q4_K_M.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
   });
 });
 
@@ -136,5 +187,69 @@ describe("buildGgufPinnedRecord", () => {
         lfs: { oid: "a".repeat(64), size: 0, pointerSize: 1 },
       }),
     ).toThrow(/no positive size/i);
+  });
+});
+
+describe("recordForRepo — pure dispatcher (no network; synthetic data)", () => {
+  const litertTree = [
+    { type: "file", path: "README.md", size: 512 },
+    {
+      type: "file",
+      path: "model-fp16.litertlm",
+      size: 900_000_000,
+      lfs: { oid: "b".repeat(64), size: 900_000_000, pointerSize: 134 },
+    },
+  ];
+
+  it("dispatches a litert-lm CATALOG_REPOS row to selectModelFile/buildPinnedRecord + variants", () => {
+    const repoEntry = { id: "fixture", hfRepo: "litert-community/Fixture-Model", requiresHfToken: false, runtime: "litert-lm" as const };
+    const record = recordForRepo(repoEntry, { tree: litertTree });
+    expect(record).toEqual({
+      pinned: true,
+      url: "https://huggingface.co/litert-community/Fixture-Model/resolve/main/model-fp16.litertlm",
+      fileName: "model-fp16.litertlm",
+      sizeBytes: 900_000_000,
+      sha256: "b".repeat(64),
+      variants: [],
+    });
+  });
+
+  it("dispatches a synthetic llama-cpp CATALOG_REPOS row (no such row ships today) to selectGgufSibling/buildGgufPinnedRecord, resolving the revision from modelInfo.sha", () => {
+    const repoEntry = {
+      id: "fixture-gguf",
+      hfRepo: "acme/Fixture-GGUF",
+      requiresHfToken: false,
+      runtime: "llama-cpp" as const,
+      quant: "Q4_K_M",
+    };
+    const modelInfo = {
+      sha: "deadbeefcafe0123456789abcdef0123456789a",
+      siblings: [{ rfilename: "mmproj-F16.gguf" }, { rfilename: "model-Q4_K_M.gguf" }, { rfilename: "model-Q8_0.gguf" }],
+    };
+    const tree = [
+      { type: "file", path: "mmproj-F16.gguf", size: 111, lfs: { oid: "1".repeat(64), size: 111, pointerSize: 1 } },
+      { type: "file", path: "model-Q4_K_M.gguf", size: 222, lfs: { oid: "2".repeat(64), size: 222, pointerSize: 1 } },
+      { type: "file", path: "model-Q8_0.gguf", size: 333, lfs: { oid: "3".repeat(64), size: 333, pointerSize: 1 } },
+    ];
+    const record = recordForRepo(repoEntry, { modelInfo, tree });
+    expect(record).toEqual({
+      pinned: true,
+      url: "https://huggingface.co/acme/Fixture-GGUF/resolve/deadbeefcafe0123456789abcdef0123456789a/model-Q4_K_M.gguf",
+      fileName: "model-Q4_K_M.gguf",
+      sizeBytes: 222,
+      sha256: "2".repeat(64),
+      revision: "deadbeefcafe0123456789abcdef0123456789a",
+    });
+  });
+
+  it("throws when a llama-cpp row has no quant authored", () => {
+    const repoEntry = { id: "x", hfRepo: "acme/x", requiresHfToken: false, runtime: "llama-cpp" as const };
+    expect(() => recordForRepo(repoEntry, { modelInfo: { sha: "abc", siblings: [] }, tree: [] })).toThrow(/quant/i);
+  });
+
+  it("throws (never fabricates) when the selected sibling is missing from the tree at the resolved revision", () => {
+    const repoEntry = { id: "x", hfRepo: "acme/x", requiresHfToken: false, runtime: "llama-cpp" as const, quant: "Q4_K_M" };
+    const modelInfo = { sha: "deadbeef", siblings: [{ rfilename: "model-Q4_K_M.gguf" }] };
+    expect(() => recordForRepo(repoEntry, { modelInfo, tree: [] })).toThrow(/not found/i);
   });
 });

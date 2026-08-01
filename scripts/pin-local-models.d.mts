@@ -11,7 +11,7 @@
 // you add/rename/retype an export in pin-local-models.mjs (CATALOG_REPOS,
 // isHardwareSpecific, selectModelFile, buildPinnedRecord, mergeCatalogData,
 // parseVariant, selectModelFileVariants, selectGgufSibling,
-// buildGgufPinnedRecord), you MUST update
+// buildGgufPinnedRecord, fetchModelInfo, recordForRepo), you MUST update
 // the matching declaration here by hand in the same change, or `tsc` will
 // happily typecheck against a stale/wrong shape. tests/local-llm-catalog.test.ts
 // importing and exercising every one of these functions is the runtime
@@ -22,6 +22,8 @@ export interface CatalogRepoEntry {
   id: string;
   hfRepo: string;
   requiresHfToken: boolean;
+  runtime: "litert-lm" | "llama-cpp";
+  quant?: string;
 }
 
 export const CATALOG_REPOS: CatalogRepoEntry[];
@@ -52,6 +54,7 @@ export function parseVariant(fileName: string): { vendor: string; soc: string } 
 export interface VariantRecord extends PinnedRecord {
   vendor: string;
   soc: string;
+  runtime: "litert-lm";
   backends: string[];
 }
 
@@ -83,3 +86,19 @@ export interface GgufPinnedRecord {
 }
 
 export function buildGgufPinnedRecord(hfRepo: string, revision: string, entry: HfSibling): GgufPinnedRecord;
+
+export interface HfModelInfo {
+  sha: string;
+  siblings: HfSibling[];
+  gated?: boolean | string;
+  [key: string]: unknown;
+}
+
+export function fetchModelInfo(hfRepo: string, token?: string): Promise<HfModelInfo>;
+
+export type CatalogDataRecord = (PinnedRecord & { variants: VariantRecord[] }) | GgufPinnedRecord;
+
+export function recordForRepo(
+  repoEntry: CatalogRepoEntry,
+  data: { tree: HfTreeEntry[] } | { modelInfo: HfModelInfo; tree: HfTreeEntry[] },
+): CatalogDataRecord;
