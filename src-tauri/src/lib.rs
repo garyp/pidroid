@@ -8,6 +8,7 @@ mod fs_bridge;
 #[cfg(target_os = "android")]
 mod jni_util;
 mod llm_request;
+mod model_catalog;
 mod mount;
 mod net_fetch;
 mod oauth_window;
@@ -72,6 +73,13 @@ pub fn run() {
         .manage(approvals)
         .manage(llm_request::ActiveProvider::default())
         .manage(net_fetch::StreamRegistry::default())
+        // Shared HTTP client for the static-allowlist command family
+        // (llm_request, oauth_token_exchange/refresh, model_catalog_fetch) —
+        // plain connection-pool/TLS config, no policy. `net_fetch` builds its
+        // own client per request instead: its manual-redirect-with-reapproval
+        // loop needs `redirect::Policy::none()`, which is itself
+        // security-relevant and must not leak into the other commands.
+        .manage(reqwest::Client::new())
         .invoke_handler(tauri::generate_handler![
             // fs_bridge
             fs_bridge::fs_read_bytes,
@@ -97,6 +105,8 @@ pub fn run() {
             // llm_request
             llm_request::llm_request,
             llm_request::llm_set_active_provider,
+            // model_catalog
+            model_catalog::model_catalog_fetch,
             // net_fetch streaming — javascript tool network access (per-origin
             // approval), pull-based read-ahead
             net_fetch::net_fetch_open,

@@ -522,14 +522,6 @@ export function SettingsView({ client }: Props) {
               <option key={p} value={p}>{p}</option>
             ))}
           </select>
-          <button
-            type="button"
-            data-testid="refresh-models-btn"
-            onClick={() => void handleRefreshModels()}
-            disabled={refreshingModels}
-          >
-            {refreshingModels ? "Refreshing…" : "Refresh models"}
-          </button>
         </div>
         <div className="settings-row">
           <label htmlFor="settings-model">Model</label>
@@ -575,6 +567,20 @@ export function SettingsView({ client }: Props) {
               <option key={level} value={level}>{level}</option>
             ))}
           </select>
+        </div>
+        <div className="settings-row">
+          <label>Model catalog</label>
+          <button
+            type="button"
+            data-testid="refresh-models-btn"
+            onClick={() => void handleRefreshModels()}
+            disabled={refreshingModels}
+          >
+            {refreshingModels ? "Refreshing…" : "Refresh models"}
+          </button>
+          <span className="settings-hint">
+            Fetches the latest catalog for every connected provider, not just the one selected above.
+          </span>
         </div>
       </section>
 

@@ -45,6 +45,7 @@ afterEach(() => {
   setLlmActiveProvider(null);
   mockGetStoredOAuthTokenSet.mockReset();
   mockEnsureFreshToken.mockReset();
+  mockInvoke.mockReset();
 });
 
 describe("llmFetch", () => {
@@ -158,5 +159,73 @@ describe("llmFetch", () => {
 
     expect(sent.headers?.authorization).toBe("Bearer fresh-google-token");
     expect(mockEnsureFreshToken).toHaveBeenCalledWith("google");
+  });
+
+  // --- Model-catalog routing -------------------------------------------------
+
+  it("routes a pi.dev model-catalog GET to model_catalog_fetch instead of llm_request", async () => {
+    mockInvoke.mockImplementation(async (cmd: string, _args: any) => {
+      expect(cmd).toBe("model_catalog_fetch");
+      return { status: 200, body: JSON.stringify({ models: [] }) };
+    });
+
+    const response = await llmFetch("https://pi.dev/api/models/providers/anthropic", {
+      headers: { accept: "application/json", "user-agent": "pi/1.0" },
+    });
+
+    expect(mockInvoke).toHaveBeenCalledWith("model_catalog_fetch", { providerId: "anthropic" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [] });
+  });
+
+  it("passes a percent-decoded provider id and never calls llm_request for a catalog URL", async () => {
+    mockInvoke.mockResolvedValue({ status: 404, body: "" });
+
+    const response = await llmFetch("https://pi.dev/api/models/providers/pidroid-local");
+
+    expect(mockInvoke).toHaveBeenCalledWith("model_catalog_fetch", { providerId: "pidroid-local" });
+    expect(mockInvoke).not.toHaveBeenCalledWith("llm_request", expect.anything());
+    expect(response.status).toBe(404);
+  });
+
+  it("does not consult the OAuth-bearer shim for a catalog request even when a provider is active", async () => {
+    setLlmActiveProvider("google");
+    mockGetStoredOAuthTokenSet.mockResolvedValue({
+      accessToken: "should-never-be-attached-to-pi-dev",
+      refreshToken: "refresh-token",
+      expiresAt: Date.now() + 999_999,
+    });
+    mockInvoke.mockResolvedValue({ status: 200, body: "{}" });
+
+    await llmFetch("https://pi.dev/api/models/providers/google");
+
+    expect(mockGetStoredOAuthTokenSet).not.toHaveBeenCalled();
+    expect(mockEnsureFreshToken).not.toHaveBeenCalled();
+    // Only the provider id reaches Rust — no headers argument at all, so
+    // there is nothing a bearer token could have been smuggled inside.
+    expect(mockInvoke).toHaveBeenCalledWith("model_catalog_fetch", { providerId: "google" });
+  });
+
+  it("accepts a URL instance, matching how withRemoteCatalog actually calls fetch()", async () => {
+    mockInvoke.mockResolvedValue({ status: 200, body: "[]" });
+
+    const response = await llmFetch(new URL("/api/models/providers/openai", "https://pi.dev"));
+
+    expect(mockInvoke).toHaveBeenCalledWith("model_catalog_fetch", { providerId: "openai" });
+    expect(await response.json()).toEqual([]);
+  });
+
+  it("does not treat a different host as a catalog request even with a matching path", async () => {
+    mockInvoke.mockImplementation(async (_cmd: string, args: any) => {
+      const ch = args.onEvent as Channel<any>;
+      queueMicrotask(() => {
+        ch.onmessage!({ kind: "headers", status: 200, headers: {} });
+        ch.onmessage!({ kind: "end" });
+      });
+    });
+
+    await llmFetch("https://evil.example.com/api/models/providers/anthropic");
+
+    expect(mockInvoke).toHaveBeenCalledWith("llm_request", expect.anything());
   });
 });

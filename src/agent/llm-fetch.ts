@@ -40,10 +40,46 @@ export function setLlmActiveProvider(providerId: string | null): void {
   activeProviderId = providerId;
 }
 
+/**
+ * pi-coding-agent's `ModelRuntime` refreshes model-catalog metadata (new
+ * models, pricing, context windows) for every configured provider via an
+ * unauthenticated GET to this host — see `withRemoteCatalog` in
+ * `@earendil-works/pi-coding-agent`. That request reaches this same
+ * `globalThis.fetch` shim (it's ordinary library code, not something PiDroid
+ * calls directly), but it isn't an LLM inference call: it's not scoped to
+ * `activeProviderId`, carries no credential, and always has this exact
+ * shape. Routing it to the dedicated `model_catalog_fetch` Rust command
+ * (rather than `llm_request`, which is gated per active provider) means
+ * Rust builds the URL itself from a provider id — no caller-supplied URL,
+ * method, or headers ever reach it, so there's no allowlist to maintain and,
+ * in particular, no way for the OAuth-bearer injection below to attach a
+ * token meant for a different provider. See
+ * `docs/architecture/security.md`'s "Model Catalog Fetch" section.
+ */
+const MODEL_CATALOG_HOST = "pi.dev";
+const MODEL_CATALOG_PATH_PREFIX = "/api/models/providers/";
+
+async function modelCatalogFetch(url: URL): Promise<Response> {
+  const providerId = decodeURIComponent(url.pathname.slice(MODEL_CATALOG_PATH_PREFIX.length));
+  const result = await invoke<{ status: number; body: string }>("model_catalog_fetch", {
+    providerId,
+  });
+  return new Response(result.body, {
+    status: result.status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 export async function llmFetch(
-  url: string,
+  url: string | URL,
   init: RequestInit = {},
 ): Promise<Response> {
+  const urlStr = url.toString();
+  const parsedUrl = new URL(urlStr);
+  if (parsedUrl.host === MODEL_CATALOG_HOST && parsedUrl.pathname.startsWith(MODEL_CATALOG_PATH_PREFIX)) {
+    return modelCatalogFetch(parsedUrl);
+  }
+
   const headers: Record<string, string> = {};
   if (init.headers) {
     if (init.headers instanceof Headers) {
@@ -131,7 +167,7 @@ export async function llmFetch(
   // Errors surface via the channel; we still await it for cleanup.
   invoke("llm_request", {
     req: {
-      url,
+      url: urlStr,
       method: init.method ?? "GET",
       headers,
       body: typeof init.body === "string" ? init.body : init.body ? String(init.body) : undefined,

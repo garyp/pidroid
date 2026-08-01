@@ -74,9 +74,17 @@ pub enum LlmStreamEvent {
     },
 }
 
+/// All LLM inference requests go through here, gated on the host of the
+/// request matching the *active* provider's own allowlisted API host — see
+/// `docs/architecture/security.md`'s "LLM Request Allowlist" section. This
+/// command does exactly one job; the model-catalog refresh (a
+/// provider-independent, unauthenticated pi.dev fetch) is a deliberately
+/// separate command — `model_catalog::model_catalog_fetch` — rather than a
+/// special case here. See that module's doc comment for why.
 #[tauri::command]
 pub async fn llm_request(
     _app: AppHandle,
+    client: State<'_, reqwest::Client>,
     active: State<'_, ActiveProvider>,
     req: LlmRequest,
     on_event: Channel<LlmStreamEvent>,
@@ -95,7 +103,6 @@ pub async fn llm_request(
         ));
     }
 
-    let client = reqwest::Client::new();
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("invalid method: {e}"))?;
     let mut builder = client.request(method, &req.url);
