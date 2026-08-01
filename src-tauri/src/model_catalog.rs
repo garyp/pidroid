@@ -29,6 +29,24 @@ use tauri::State;
 /// See `docs/architecture/security.md`'s "Model Catalog Fetch" section.
 const MODEL_CATALOG_BASE_URL: &str = "https://pi.dev";
 
+/// The original JS implementation (`withRemoteCatalog` in
+/// `@earendil-works/pi-coding-agent`) always sent a descriptive `User-Agent`
+/// alongside `accept`. Moving this request to Rust dropped that header
+/// entirely, which is a real behavior change, not just a cosmetic one: it's
+/// common for edge/WAF layers in front of a service like pi.dev to reject
+/// requests with no `User-Agent` at all (`reqwest` sends none by default),
+/// independent of anything provider- or credential-related. Send an
+/// app-identifying one so this request looks like a normal client request
+/// again.
+fn user_agent() -> String {
+    format!(
+        "PiDroid/{} ({}; {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ModelCatalogResponse {
     /// HTTP status pi.dev returned. `withRemoteCatalog` branches on this
@@ -55,6 +73,7 @@ pub async fn model_catalog_fetch(
     let response = client
         .get(url)
         .header("accept", "application/json")
+        .header("user-agent", user_agent())
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -92,5 +111,12 @@ mod tests {
             catalog_url("weird/../id"),
             "https://pi.dev/api/models/providers/weird%2F..%2Fid"
         );
+    }
+
+    #[test]
+    fn user_agent_identifies_the_app_and_is_never_empty() {
+        let ua = user_agent();
+        assert!(ua.starts_with("PiDroid/"));
+        assert!(!ua.is_empty());
     }
 }
