@@ -361,21 +361,43 @@ so a 3.5 model loads; a 3.6 would need its architecture confirmed present before
   and unsloth has shipped template changes that *broke* tool calling. A floating pin lets an upstream
   edit break tool calls on a device with no change on our side.
 
-### `wNa8o8` belongs to the LiteRT-LM engine, not this one
+### `wNa8o8`: a quantization recipe, not a container format
 
-`wNa8o8` (mixed 2/4/8-bit weights, static 8-bit activations) is a **LiteRT-LM format**. llama.cpp
-cannot load it — there is no trace of it in the vendored converter or `gguf-py/constants.py`, which
-is a first-hand check.
+**Correction to an earlier draft**, which called wNa8o8 "a LiteRT-LM format" and concluded llama.cpp
+could never use it. That overstated what was actually verified.
 
-This holds regardless of **who** publishes it. If unsloth ships a wNa8o8 build as well as Google, it
-is still a `.litertlm`-family artifact, so it would be a **LiteRT-LM catalog entry** — potentially a
-very good one, since a mobile-QAT Gemma 4 is exactly what that engine is for — and not a llama.cpp
-one. Task 7 is asked to check for it explicitly and, if it exists, to propose it as a `litert-lm`
-entry rather than discarding it. That is a real opportunity this evaluation surfaced, just on the
-other side of the runtime split.
+What *is* verified, first-hand: the string `wna8o8` appears nowhere in the vendored llama.cpp
+converter or `gguf-py/constants.py`. That proves there is **no GGUF tensor type by that name** — it
+does not prove a wNa8o8-trained checkpoint cannot be converted.
 
-For the llama.cpp side the QAT benefit is reachable anyway through a Q4_0 QAT **GGUF** export, if one
-exists for the chosen models — Task 7 confirms.
+The accurate framing: **wNa8o8 describes a quantization scheme** — N-bit weights with 8-bit
+activations (and 8-bit outputs) — i.e. a property of how the model was trained and exported, likely
+recorded only in the model card or config. It is orthogonal to the container. The relevant question
+is therefore not "is wNa8o8 a GGUF format" but:
+
+1. **What container is the artifact published in?** If it is a `.litertlm`, it is for the LiteRT-LM
+   engine. If it is compressed-tensors or safetensors (Google's `-qat-mobile-ct` naming suggests
+   compressed-tensors), it is a checkpoint that a converter could in principle read.
+2. **How much of the scheme survives a GGUF conversion?** This is the real limit. GGUF quantization
+   is **weight-only** — `Q4_K_M` and friends quantize tensors, and activations are computed in
+   f16/f32. There is no static-activation-quantization concept in GGUF at all. So the `wN` half has a
+   rough GGUF analogue; the `a8o8` half simply has nowhere to go. A wNa8o8 checkpoint converted to
+   GGUF is a *weight-quantized* model that has lost the activation half of the recipe — which may
+   still be a fine model, but it is not "wNa8o8 on llama.cpp".
+
+**So the honest answer is: it depends on the published artifact, and we have not checked.** Task 7
+resolves it, and should consider both outcomes:
+
+- Artifact is `.litertlm` → a **`runtime: "litert-lm"` catalog entry**, potentially a very good one,
+  since a mobile-QAT Gemma 4 is exactly what that engine exists for. Propose it there rather than
+  discarding it.
+- Artifact is a convertible checkpoint → evaluate whether a GGUF derived from it beats the ordinary
+  community quants. Do not assume it does; QAT checkpoints naively converted are reported to
+  underperform plain PTQ, so prefer a pre-converted QAT GGUF (e.g. a `-qat-q4_0-gguf` export) over
+  rolling our own.
+
+This applies regardless of **who** publishes it — Google or unsloth. The publisher does not change
+which container it is in or what GGUF can represent.
 
 ## Version pinning: 0.1.146, and why not the latest
 
@@ -430,9 +452,33 @@ What has no replacement:
 - **Turning generated text back into structured tool calls.** No parser, and no trigger patterns to
   drive the lazy grammar with.
 
-So constrained decoding survives; templating-with-tools and parsing do not. Reimplementing them in
-Rust would mean rewriting the differential autoparser — the cleverest part of `common/chat.cpp` —
-which is not a reasonable trade.
+Two further APIs are present that an earlier draft missed, and both narrow what a shim would need to
+cover:
+
+- **`llguidance_sampler`** (behind the `llguidance` feature, present in *both* 0.1.146 and 0.1.153) —
+  a pure-Rust constrained-decoding sampler built on the `llguidance`/`toktrie` crates, enforcing
+  **JSON Schema, regex, or Lark** grammars directly. This is arguably a *better* constraint mechanism
+  than GBNF for our purposes: a tool's parameter schema is already JSON Schema, so it can be enforced
+  without a grammar-conversion step. Note the documented cost — building the `TokEnv` walks the whole
+  vocabulary (hundreds of ms), so it must be built once per model and reused, never per request.
+- **`gguf` module** — a metadata reader (`from_file`, `find_key`, `val_str`). Lets us read the chat
+  template and arbitrary KV out of the file ourselves.
+
+So constrained decoding is *well* served natively. What has no replacement is still
+templating-with-tools and output parsing.
+
+That leaves a third option worth naming, beyond "pin 0.1.146" and "write a C++ shim":
+
+**(c) Rust-native**: render the template with the `minijinja` crate, constrain with `llguidance`
+against the tool schema, and parse tool calls ourselves. No C++ FFI at all. Its weak points are
+template fidelity (minijinja vs the C++ minja llama.cpp uses) and, decisively, **parsing**: we would
+still need to know each model family's tool-call convention, which is exactly the knowledge the
+autoparser derives automatically. That makes (c) worse than the shim for the same reason
+reimplementing the autoparser is: the hard part is not constraint, it is knowing the convention.
+
+Ranking, for Task 3: **shim > pin 0.1.146 > Rust-native**. But adopt `llguidance` for the constraint
+half regardless of which path wins — it is available in both versions and is a cleaner fit than
+`json_schema_to_grammar` + GBNF.
 
 ### The shim exit — better than it first appears
 
@@ -507,38 +553,42 @@ must be a positive match, not "the only `.gguf` present".
 
 ### No speculative decoding
 
-**This is not a scope choice — it is a consequence of the version decision**, and it is coupled to
-Task 3's outcome. `llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in
-0.1.153; it is absent from 0.1.146.
+**This is a consequence of the version decision** (Task 3), not an independent scope choice.
+`llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in 0.1.153; it is
+absent from 0.1.146.
 
-**What it would take beyond a newer llama.cpp.** The exposed API is `MtpSpeculative` — *same-model
-MTP*, not a separate draft model:
+**Correction to an earlier draft of this spec.** That draft claimed speculative decoding needs a
+second GGUF per entry, and therefore shared the multi-artifact-catalog prerequisite with `mtmd`
+vision. **That is wrong**, and the correction makes it substantially cheaper than described.
+Verified in the vendored sources:
 
-```rust
-MtpSpeculative::new(target_ctx, draft_ctx, MtpSpeculativeParams { max_draft, min_draft, min_p })
-    .begin(&prompt_tokens)   // then .process(batch) per decode
-```
+- MTP weights live **inside the main GGUF** as per-block `blk.%d.nextn.*` tensors
+  (`llama-arch.cpp:457-464`), with a `%s.nextn_predict_layers` metadata key saying how many blocks
+  carry them.
+- `MtpSpeculative::new(target_context: LlamaContext<'model>, draft_context: LlamaContext<'model>, …)`
+  takes both contexts with the **same `'model` lifetime** — both borrow one `LlamaModel`. It is
+  same-model MTP: one file, two contexts.
 
-Four requirements, only one of which is the version:
+So for a model with bundled NextN tensors there is **no second artifact and no download change at
+all**. What remains:
 
-1. **A second artifact per catalog entry.** The MTP head is a separate GGUF — Gemma 4 ships
-   `mtp-gemma-4-E2B-it.gguf` alongside the weights. So an entry needs two URLs, two hashes, and two
-   download slots. **This is the same prerequisite `mmproj` vision needs**: multi-artifact catalog
-   entries are the shared blocker behind both deferred features, and doing that work once unlocks
-   both.
-2. **A second context in memory.** `MtpSpeculative` holds a target *and* a draft context. On a phone
-   that is a real budget question, not a free speedup.
-3. **Prefix-reuse becomes two-sided.** Our six-line `append_only_prefix_len` assumes one context's
-   `cached_tokens`. With a draft context the KV rollback has to keep both in sync — `speculative.rs`
-   exposes `draft_context_mut()` "for cache rollback operations" precisely because callers must.
-   This is the part that would genuinely complicate the engine.
-4. **Catalog fields** marking which entries carry an MTP head, plus its URL/hash.
+1. **A second context in memory.** Real on a phone, but a RAM question, not a catalog one.
+2. **Two-sided KV rollback.** Our six-line `append_only_prefix_len` assumes one context's
+   `cached_tokens`; `speculative.rs` exposes `draft_context_mut()` "for cache rollback operations"
+   precisely because callers must keep both in sync. This is the genuine engine complication.
+3. **A catalog flag** for which entries carry an MTP head — one boolean, not a second URL and hash.
 
 The sequence-0-only constraint `MtpSpeculative` documents is already satisfied — our decode loop
 uses sequence 0 throughout.
 
-So even on the latest crate, speculative decoding is a multi-artifact-catalog feature first and a
-decode-loop feature second. It stays out of v1 on its own merits, not only on the version.
+**Gemma 4 is the exception, and it does not fit this API.** `gemma4-assistant` is a *separate
+architecture* (`LLM_ARCH_GEMMA4_ASSISTANT`, `llama-arch.cpp:60`), so its drafter is a separate model
+file — which is classic draft-model speculative decoding, not the same-model MTP `MtpSpeculative`
+implements. Any Gemma 4 drafter GGUF is therefore **not** consumable through this path.
+
+Net: on a newer crate, speculative decoding for a bundled-MTP model is a decode-loop feature only.
+It stays out of v1 because of the version pin and the KV-rollback complexity, **not** because of
+catalog work. It is a considerably better follow-up candidate than the earlier draft implied.
 
 The LiteRT-LM engine's existing MTP support is untouched by any of this.
 
@@ -583,6 +633,23 @@ Per `AGENTS.md`'s three-layer policy, plus a journey test.
 - **Android emulator:** required (worker-side + Rust + real Tauri IPC). x86_64 emulators run
   llama.cpp's CPU backend, so this is genuinely testable — provision a small GGUF through the same
   TOFU-sidecar mechanism `ensureLocalLlmModelCached()` already uses.
+
+**Yes, keep SmolLM2-135M as the test model — a GGUF of it should work.** The emulator suite already
+uses `litert-community/SmolLM2-135M-Instruct` (~100–140 MB) for the LiteRT-LM path, and staying on
+the same model family for the llama.cpp path keeps the two specs comparable and the download small.
+SmolLM2 converts to GGUF under the ordinary `llama` architecture, which is obviously present in our
+vendored copy, so **architecture support is not in question**. At Q8_0 a 135M model is roughly
+140 MB — comparable to the existing artifact, so no change to the provisioning budget.
+
+Two caveats carried over from the existing spec, both already documented for the LiteRT-LM path:
+
+- **SmolLM2 is not tool-tuned.** Its tool-call sub-checks exercise the documented capability-gap
+  path, not a plumbing failure. Any *real* tool-calling verification needs a tool-tuned model — which
+  is why Task 5 Step 8's on-device check calls for one explicitly rather than relying on the emulator
+  spec.
+- **The specific repo is unconfirmed.** huggingface.co was blocked while writing this, so the exact
+  GGUF repo/filename must be resolved at provisioning time — which the TOFU sidecar mechanism already
+  does by design (it discovers the filename from the HF API and records a hash on first download).
 
 **Nothing in this spec has been verified at runtime.** The spike proved the build integrates and
 packages; it did not run inference. In particular the `oaicompat` streaming parser producing usable

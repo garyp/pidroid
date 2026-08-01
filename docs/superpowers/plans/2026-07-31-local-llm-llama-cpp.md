@@ -462,6 +462,17 @@ current 0.1.153, behind a `common` cargo feature that is on by default. Only the
 link it against `llama-cpp-sys-2`'s build? If yes, we take current llama.cpp plus a small shim we
 own. If no, we pin 0.1.146 and accept a dead end.
 
+**Option ranking, for when you write the decision:** shim > pin 0.1.146 > Rust-native. The
+Rust-native option (render with `minijinja`, constrain with `llguidance`, parse ourselves) is real
+but ranks last: constraint is the easy half, and it still leaves us needing each model family's
+tool-call convention — exactly what llama.cpp's autoparser derives for free.
+
+**Independently of the outcome, adopt `llguidance` for constrained decoding.** The
+`llguidance_sampler` module exists in *both* 0.1.146 and 0.1.153 and enforces JSON Schema directly,
+so a tool's parameter schema needs no grammar-conversion step. One caveat from its own docs: building
+the `TokEnv` walks the entire vocabulary (hundreds of ms), so build it **once per model** and reuse
+the `Arc`-backed handle — never per request or per grammar.
+
 **Files:** throwaway. Work in a scratch directory or a branch you discard; commit only the findings
 doc.
 
@@ -1215,16 +1226,27 @@ Sizing check while you are there: Gemma 4's "E2B" is 2.3B *effective* of 5B tota
 Embeddings), so the GGUF carries full PLE tables. Record the **real** file size and budget RAM
 against it, not against "2B".
 
-- [ ] **Step 4: Check whether unsloth publishes a wNa8o8 variant — for the OTHER engine**
+- [ ] **Step 4: Resolve the wNa8o8 question — check the CONTAINER, not the name**
 
-`wNa8o8` is a **LiteRT-LM** format; llama.cpp cannot load it (no trace in the vendored converter or
-`gguf-py/constants.py`). That is true regardless of who publishes it.
+`wNa8o8` is a **quantization recipe** (N-bit weights, 8-bit activations/outputs), not a container
+format — it may appear only in a model card or config. So "is it wNa8o8" is the wrong question. Ask:
 
-So if unsloth does ship one, it is **not** a llama.cpp catalog entry — it is a candidate
-`runtime: "litert-lm"` entry, and potentially a good one, since a mobile-QAT Gemma 4 is exactly what
-that engine exists for. Check, and if it exists, propose it as a LiteRT-LM entry in your findings
-note rather than discarding it or mis-filing it here. Confirm the artifact is genuinely
-`.litertlm`-loadable before proposing it.
+1. **What container is it published in?** Look for `.litertlm` vs compressed-tensors/safetensors.
+   Google's `-qat-mobile-ct` naming suggests compressed-tensors for at least one variant.
+2. **Is there a pre-converted QAT GGUF** of the same base model (e.g. `-qat-q4_0-gguf`)?
+
+Then route the outcome:
+
+- **`.litertlm` container** → propose it as a **`runtime: "litert-lm"` entry** in your findings note.
+  It is not a llama.cpp entry, but a mobile-QAT Gemma 4 is exactly what that engine exists for, so
+  this is an opportunity, not a dead end. Do not discard it and do not mis-file it here.
+- **Convertible checkpoint** → note that GGUF quantization is **weight-only**; there is no static
+  activation quantization in GGUF, so the `a8o8` half of the recipe cannot survive conversion. A
+  derived GGUF is a weight-quantized model that has lost half the recipe. Prefer a **pre-converted**
+  QAT GGUF over rolling our own — naively converted QAT checkpoints are reported to underperform
+  plain PTQ.
+
+Record what you actually found, including the container, rather than reasoning from the name.
 
 - [ ] **Step 5: Write the entries and the findings note**
 
@@ -1396,9 +1418,20 @@ git commit -m "feat(local-llm): show the engine runtime in Settings"
 
 Extend `ensureLocalLlmModelCached()` to fetch a small GGUF through the same TOFU-sidecar mechanism it
 already uses (HF `lfs.sha256` when present, else trust-on-first-download, cached in
-`~/.cache/pidroid-test-models/`). Default to a SmolLM2-135M Q8_0 build (~140 MB); allow override via
-an env var as the existing model does. x86_64 emulators run llama.cpp's CPU backend, so this is
-genuinely runnable.
+`~/.cache/pidroid-test-models/`). x86_64 emulators run llama.cpp's CPU backend, so this is genuinely
+runnable.
+
+**Stay on SmolLM2-135M.** The LiteRT-LM spec already uses `litert-community/SmolLM2-135M-Instruct`,
+and keeping the same model family for the GGUF path makes the two specs directly comparable and keeps
+the download small — Q8_0 of a 135M model is ~140 MB, comparable to the existing artifact.
+Architecture support is not in question: SmolLM2 converts to GGUF as the ordinary `llama`
+architecture. Resolve the exact repo/filename at provisioning time (the TOFU mechanism already
+discovers the filename from the HF API), and allow an env-var override exactly as the existing model
+does.
+
+Its tool-call sub-checks are expected to hit the documented capability-gap path — SmolLM2 is not
+tool-tuned. That is fine here: real tool-calling verification is Task 5 Step 8's job, on a tool-tuned
+model. Say so in a comment so a future reader does not mistake it for a plumbing failure.
 
 - [ ] **Step 2: Write the emulator spec**
 
@@ -1447,9 +1480,11 @@ git commit -m "test(local-llm): cover the llama.cpp runtime on the emulator"
   emulator + docs (T10). The spec's "Version pinning" section is decided by T3 and applied in T4
   Step 1; "Build and toolchain" in T4 Steps 8–9; "Which models, and from where" in T7.
 - **Deliberately deferred, per the spec's v1 scope:** `mtmd` multimodal, multi-part GGUF splits,
-  speculative decoding, and making `constrainedDecoding` per-model rather than global. Note that
-  multimodal and speculative decoding share a prerequisite — multi-artifact catalog entries (an
-  `mmproj` or `mtp` GGUF alongside the weights) — so whichever is done first pays for both.
+  speculative decoding, and making `constrainedDecoding` per-model rather than global. Multimodal
+  needs multi-artifact catalog entries (an `mmproj` GGUF alongside the weights). Speculative decoding
+  does **not** — MTP weights are bundled in the main GGUF as `blk.%d.nextn.*` tensors and
+  `MtpSpeculative` is same-model, so it is a decode-loop feature (two contexts, two-sided KV
+  rollback), not a catalog one. It is the cheaper of the two follow-ups.
 - **Two tasks are decision-gates, not implementation.** T3 chooses the crate version and can change
   T4's `Cargo.toml`; T7 needs real network access to huggingface.co and replaces the spec's
   explicitly-unverified model guesses. Neither should be rubber-stamped.
