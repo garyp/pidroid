@@ -533,6 +533,92 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The release-before-load OOM invariant, **with no GGUF anywhere** — so
+    /// this runs in CI, unlike the same check inside
+    /// `loads_a_real_gguf_when_one_is_configured` below, which is gated on
+    /// `PIDROID_GGUF_TEST_MODEL` that nothing in CI sets.
+    ///
+    /// # Why this needs no weights
+    ///
+    /// `release` is the only thing in the engine that (a) clears `model_path`
+    /// and (b) cancels-and-joins the in-flight decodes registered in `jobs`.
+    /// Both are observable without a model: the test occupies the slot by
+    /// writing `model_path` directly (private field, same module) and
+    /// registers a job with a real thread holding its `JobGuard`, exactly as
+    /// `generate` leaves one.
+    ///
+    /// The new load is then pointed at a path that does not exist, so it
+    /// FAILS. That is what makes this an *ordering* test rather than a
+    /// state-after-load test: nothing that runs after `Model::load` can
+    /// possibly have produced the observed effects, so seeing them at all
+    /// proves `release` ran first. Deleting `self.release()?`, or moving it
+    /// below the load, leaves both assertions red.
+    ///
+    /// The join half is the part that actually prevents the OOM: `generate`
+    /// clones `Arc<Context>` into its decode thread, so clearing the engine's
+    /// own fields is a refcount decrement, not a free. Two multi-gigabyte
+    /// models resident at once is what this invariant exists to stop.
+    #[test]
+    fn load_releases_the_previous_model_before_attempting_the_new_one() {
+        let mut engine = LlamaCppEngine::new();
+
+        // Occupy the slot the way a successful load leaves it. `model_path`
+        // is written only by `load` (on success) and cleared only by
+        // `release`, so it is an honest stand-in for "something is resident".
+        engine.model_path = Some("/previously/loaded/model.gguf".into());
+
+        // A decode in flight, registered exactly as `generate` registers one:
+        // in `jobs`, with a `JobGuard` that deregisters it when the thread's
+        // stack unwinds.
+        let (job_id, cancel) = engine.jobs.begin("in-flight-request");
+        let guard = JobGuard { jobs: Arc::clone(&engine.jobs), id: job_id };
+        let observed_cancel = Arc::clone(&cancel);
+        // Bounded so a regression is a clean FAILURE rather than a hung test
+        // run: if `release` never signals the flag, this thread still exits
+        // and `join` below still returns.
+        let decode = std::thread::spawn(move || {
+            let _guard = guard;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        let err = engine
+            .load(&LoadModelRequest {
+                model_path: "/definitely/not/a/model.gguf".into(),
+                backend: "auto".into(),
+                cache_dir: None,
+                speculative_decoding: None,
+                runtime: Runtime::LlamaCpp.as_str().into(),
+                context_size: None,
+            })
+            .expect_err("a missing file must not load");
+        assert!(err.to_string().contains("Model file not found"), "{err}");
+
+        assert!(
+            observed_cancel.load(Ordering::Relaxed),
+            "the in-flight decode was never cancelled, so `release` did not run before the new \
+             load was attempted — a decode holding an Arc to the previous model would keep those \
+             weights resident while the next model allocates its own",
+        );
+        assert_eq!(
+            engine.model_path, None,
+            "the previous model is still recorded as resident after a FAILED load — `release` \
+             must run BEFORE the new load is attempted, not after",
+        );
+        assert!(
+            !engine.status().expect("status never fails").loaded,
+            "a failed load must leave nothing loaded",
+        );
+
+        decode.join().expect("the decode thread must not panic");
+        assert!(
+            engine.jobs.cancel_all_and_join(Duration::from_secs(5)),
+            "the job registry must be empty once the decode thread has let go",
+        );
+    }
+
     #[test]
     fn status_reports_nothing_loaded_before_a_load() {
         let engine = LlamaCppEngine::new();

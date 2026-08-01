@@ -10,11 +10,13 @@ one Rust trait: the original **LiteRT-LM** engine (a thin forwarder into a Kotli
 only) and a newer **llama.cpp** engine (Rust-native via `llama-cpp-2`, every platform the crate
 targets — Android, Linux, macOS, Windows). Which one runs a given catalog entry is a per-entry (and
 per hardware-variant) **catalog field**, not something sniffed from the file — see "Two runtimes
-behind one plugin" below. **As of this writing every shipping catalog entry is still `runtime:
-"litert-lm"`; the llama.cpp path ships dormant** — built, unit- and host-integration-tested, wired
-into Settings and the provider, but with no catalog entry actually routing a real user through it
-yet, and never verified on a real Android device or emulator (see "What remains unverified" at the
-bottom of this document).
+behind one plugin" below. **The shipping catalog now carries both**: four `litert-lm` entries
+(`qwen3-0.6b`, `qwen3-8b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`) and four `llama-cpp` GGUF entries
+(`qwen3.5-0.8b`, `qwen3.5-9b`, `gemma-4-e2b-it-gguf`, `gemma-4-e4b-it-gguf` — pinned by HF revision
+SHA, see `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md`). The llama.cpp path is
+therefore no longer dormant, but it has still **never been verified on a real Android device or
+emulator**, and constrained decoding is gated OFF by default for it — see "llama.cpp's own
+constrained decoding" and "What remains unverified" below.
 
 Most of this document — everything under "The `pidroid-local` provider seam" through "Speculative
 decoding (MTP) knob" — describes the **LiteRT-LM engine specifically** and is marked as such in each
@@ -507,15 +509,27 @@ produced turns spent entirely on reasoning with no answer and no tool call.
 ### llama.cpp's own constrained decoding — and the `GGML_ASSERT` abort risk
 
 `constrained_decoding_enabled(request)` in `generate.rs` is the same three-way `"auto"/"on"/"off"`
-REQUEST FIELD as LiteRT-LM's, but its actual condition is narrower and does **not** mirror LiteRT-LM's
-tools-present heuristic: `!matches!(request.constrained_decoding.as_deref(), Some("off"))` — i.e.
-"auto" (the default, same as an absent field) and "on" both enable it; only an explicit "off"
-disables it. Whether the grammar sampler is actually ADDED to the chain is gated separately, at the
-call site (`!applied.grammar.is_empty() && constrained_decoding_enabled(request)`): a template that
-produced a grammar AND a request that didn't explicitly turn constrained decoding off. **There is no
+REQUEST FIELD as LiteRT-LM's, but its actual condition does **not** mirror LiteRT-LM's tools-present
+heuristic, and since the first `runtime: "llama-cpp"` catalog entries landed it resolves `"auto"`
+**per runtime** (`constrained_decoding_enabled_for(runtime, request)`, with
+`constrained_decoding_enabled` passing this module's own `Runtime::LlamaCpp`):
+
+| `constrained_decoding` | `litert-lm` | `llama-cpp` |
+|---|---|---|
+| absent / `"auto"` / unrecognized | enabled | **disabled** — the abort gate below |
+| `"on"` | enabled | enabled |
+| `"off"` | disabled | disabled |
+
+The `llama-cpp` column's `"auto"` cell is the `GGML_ASSERT` gate described two subsections down: it
+is off by default and `"on"` is the deliberate opt-in that arms the grammar. Before the gate the
+condition was the runtime-independent `!matches!(request.constrained_decoding.as_deref(),
+Some("off"))`, i.e. the `litert-lm` column applied everywhere. Whether the grammar sampler is
+actually ADDED to the chain is gated separately, at the call site
+(`!applied.grammar.is_empty() && constrained_decoding_enabled(request)`) — unchanged by the gate: a
+template that produced a grammar AND a request the table above resolves to enabled. **There is no
 "declares tools" condition anywhere in this check** — a tool-FREE request against a template that
-happens to emit a grammar (uncommon today, but not something this function rules out) arms the
-grammar exactly the same as a tool-declaring one would. This matters for the abort risk two
+happens to emit a grammar (uncommon today, but not something this function rules out) is treated
+exactly the same as a tool-declaring one. This matters for the abort risk two
 subsections down: do not read "auto" as "only engages when tools are declared." What it toggles is
 completely different from LiteRT-LM's flag, too: whether llama.cpp's own **grammar sampler**
 (`LlamaSampler::grammar`/`grammar_lazy_patterns`) is added to the sampling chain at all. The grammar
@@ -557,23 +571,30 @@ abort() inside the foreground service's hidden WebView process take the visible 
 it, or only the background one?) is also unverified — see "What remains unverified" at the end of
 this document.
 
-**Recommendation, recorded here per the Task 10 brief.** Documenting this rather than landing a code
-change was the right call for Task 10 — a Settings-default flip today would be unobservable (no
-shipping catalog entry is `runtime: "llama-cpp"` yet) while touching files outside this task's brief.
-But precisely BECAUSE "auto" arms the grammar for any grammar-producing template regardless of
-whether the request declares tools (see the correction above), a Settings-level default is the wrong
-SHAPE of fix even when someone does act on this: a global localStorage toggle can't distinguish "this
+**The gate that landed, and what retires it.** This was documented-only through Task 10 (a
+Settings-default flip would have been unobservable while no shipping catalog entry was
+`runtime: "llama-cpp"`). Task 11 landed the four GGUF entries, so it landed the gate in the same
+change, in the shape this section prescribed: **runtime-keyed, inside
+`constrained_decoding_enabled` itself**, not a Settings default. A global localStorage toggle was the
+wrong shape precisely BECAUSE "auto" arms the grammar for any grammar-producing template regardless
+of whether the request declares tools (see the correction above) — it cannot distinguish "this
 catalog entry's template is known to arm a grammar, gate it" from "this one never produces a grammar,
-there's nothing to gate." **The follow-up should be a RUNTIME-KEYED gate inside
-`constrained_decoding_enabled` itself** (e.g. defaulting to `false` for `runtime: "llama-cpp"`
-specifically, independent of the Settings toggle, until on-device evidence says otherwise) — landed
-in the SAME commit as the first `runtime: "llama-cpp"` catalog entry, not as a separate Settings
-change beforehand. That entry-adding commit is also the first one with a concrete model/template pair
-to actually test against: real device testing — sampled (not just greedy), across several catalog
-models (both Qwen3.5 sizes at minimum, ideally a Gemma 4 entry too, since Gemma 4 uses an entirely
-different parser, `COMMON_CHAT_FORMAT_PEG_GEMMA4`) — exercising tool-calling without triggering this
-abort is what should unblock removing the gate. Whoever adds that first entry should treat resolving
-this as blocking, not a nice-to-have — see "What remains unverified" at the end of this document.
+there's nothing to gate", and it would have gated LiteRT-LM's unrelated flag along with it.
+
+`constrained_decoding_enabled_for` is unit-tested over the whole three-way x two-runtime table
+(`llama::generate::tests::auto_is_runtime_keyed_while_on_and_off_mean_the_same_everywhere`), plus a
+second test that this module's own decode path really routes through the `llama-cpp` key rather than
+retaining the old unkeyed rule.
+
+**What retires it:** real device testing — sampled (not just greedy), across several catalog models
+(both Qwen3.5 sizes at minimum, ideally a Gemma 4 entry too, since Gemma 4 uses an entirely different
+parser, `COMMON_CHAT_FORMAT_PEG_GEMMA4`) — exercising tool-calling without triggering this abort.
+Until then, `constrained_decoding: "on"` is how that testing reaches the armed path; it is what
+`a_tool_tuned_model_emits_a_structured_tool_call` sets, which is why that test still exercises the
+grammar under the gate. Note what the gate costs while it is on: llama.cpp's tool-call PARSING is
+unaffected (`common_chat_parse` and the PEG arena run either way — the env-gated tool test passes
+with the grammar armed *or* not), so what is given up is the sampler-level guarantee that post-trigger
+text is well-formed, not tool calling itself.
 
 ---
 
@@ -965,12 +986,14 @@ recorded here rather than left implicit in a "should be fine" assumption:
 - **The `GGML_ASSERT(!stacks.empty())` abort risk (see "llama.cpp's own constrained decoding" above)
   has not been exercised on-device, across multiple catalog models, or under sampled (non-greedy)
   decoding.** This is the risk most likely to matter in practice: it is a hard process abort, not a
-  recoverable error, and it can only be ruled out empirically, not by code review. Recorded
-  recommendation: gate it OFF by default for `runtime: "llama-cpp"` inside
-  `constrained_decoding_enabled` itself (not a Settings-default tweak — see that section for why the
-  fix needs to be runtime-keyed, not global), landed in the SAME commit as the first `runtime:
-  "llama-cpp"` catalog entry. This is a documented recommendation, not a landed code change; Task 10's
-  scope was `tests/android/**` and documentation.
+  recoverable error, and it can only be ruled out empirically, not by code review. **The recommended
+  gate is now LANDED** (Task 11, in the same change as the four GGUF catalog entries): `"auto"` — the
+  default, and what every request the app sends today carries — resolves to `false` for
+  `runtime: "llama-cpp"` inside `constrained_decoding_enabled_for`, so the grammar sampler is not
+  armed unless a request explicitly asks for `"on"`. That converts this from an open risk into a
+  closed-by-default one; what stays unverified is the underlying hazard, and the gate is what should
+  be REMOVED once on-device, sampled, multi-model tool-calling has exercised the armed path without
+  aborting.
 - **On-device performance and memory are unmeasured.** Every real-GGUF `cargo test` run in this
   environment ran on an x86-64 development host with no memory pressure and (per-test) `max_tokens:
   64` prompts — nothing here says anything about decode throughput on an actual ARM phone CPU, peak
@@ -990,6 +1013,9 @@ recorded here rather than left implicit in a "should be fine" assumption:
   (see the `GGML_ASSERT` point above) takes the visible Activity down with it or only the background
   one, are all open questions belonging to on-device testing that has not happened.
 
-None of the above blocks landing this branch's code (it ships dormant — see the top of this
-document), but every item above should be resolved, in roughly the order listed, before the first
-`runtime: "llama-cpp"` entry is added to the shipping catalog.
+The four `runtime: "llama-cpp"` catalog entries have now landed (Task 11), so "before the first
+entry is added" is no longer the deadline for any of the above — the two items that were named as
+must-precede-that-entry (the `GGML_ASSERT` gate, and CI coverage for the release-before-load OOM
+invariant) were closed in that same change. Everything still listed above remains open and needs a
+real Android device or emulator; it should be worked in roughly the order listed, and none of it is
+reachable from this environment (no KVM).

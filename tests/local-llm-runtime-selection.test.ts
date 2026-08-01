@@ -41,10 +41,28 @@ describe("artifact filename is runtime-derived", () => {
     );
   });
 
-  it("ships every existing catalog entry as litert-lm", () => {
+  it("ships both runtimes, and every entry's slot path follows its OWN runtime", () => {
     expect(LOCAL_MODEL_CATALOG.length).toBeGreaterThan(0);
+    // Exact id -> runtime map, not a "some of each" spot check: the catalog
+    // pairs like-named models across the two runtimes (the litert-lm
+    // `gemma-4-e2b-it` and the llama-cpp `gemma-4-e2b-it-gguf`), so a
+    // copy-paste that flipped one entry's runtime would move its download to
+    // the wrong artifact filename AND route it to the wrong native engine
+    // while leaving any "at least one of each" assertion green.
+    expect(Object.fromEntries(LOCAL_MODEL_CATALOG.map((e) => [e.id, e.runtime]))).toEqual({
+      "qwen3-0.6b": "litert-lm",
+      "qwen3-8b": "litert-lm",
+      "gemma-4-e2b-it": "litert-lm",
+      "gemma-4-e4b-it": "litert-lm",
+      "qwen3.5-0.8b": "llama-cpp",
+      "qwen3.5-9b": "llama-cpp",
+      "gemma-4-e2b-it-gguf": "llama-cpp",
+      "gemma-4-e4b-it-gguf": "llama-cpp",
+    });
     for (const e of LOCAL_MODEL_CATALOG) {
-      expect(e.runtime, `${e.id} must declare a runtime`).toBe("litert-lm");
+      expect(modelRelativePath(e, "portable"), `${e.id}'s portable slot`).toBe(
+        `models/${e.id}/portable/${artifactFileName(e.runtime)}`,
+      );
     }
   });
 });

@@ -54,7 +54,7 @@ use super::chat_shim::{
 use super::context::ContextRef;
 use super::stream_decode::{append_only_prefix_len, StreamDecoder};
 use super::Error;
-use crate::models::{LlmEvent, LlmMessage, LocalLlmRequest};
+use crate::models::{LlmEvent, LlmMessage, LocalLlmRequest, Runtime};
 
 /// llama.cpp's "pick a seed for me" sentinel (`LLAMA_DEFAULT_SEED`). We have no
 /// seed on the wire and no reproducibility requirement, and a fixed seed would
@@ -240,11 +240,75 @@ fn push_assistant(out: &mut Vec<ChatMsg>, message: &LlmMessage) {
     });
 }
 
-/// "auto" (default) | "on" | "off", per the wire field's documented semantics.
-/// "auto" means "honour the grammar when the template produced one", which is
-/// why an absent grammar is not a disagreement.
+/// The runtime whose decode loop this module *is*. Every path through this file
+/// runs under `LlamaCppEngine`, so this is a constant rather than something read
+/// off the request — but naming it is what makes the gate below legible as
+/// runtime-keyed rather than as a bare default flip, and it is what
+/// `constrained_decoding_enabled_for`'s tests vary.
+const THIS_RUNTIME: Runtime = Runtime::LlamaCpp;
+
+/// "auto" (default) | "on" | "off", per the wire field's documented semantics,
+/// **with `"auto"` resolved per RUNTIME** — see
+/// `constrained_decoding_enabled_for`.
 fn constrained_decoding_enabled(request: &LocalLlmRequest) -> bool {
-    !matches!(request.constrained_decoding.as_deref(), Some("off"))
+    constrained_decoding_enabled_for(THIS_RUNTIME, request)
+}
+
+/// Resolves the three-way `constrained_decoding` request field into a yes/no,
+/// keyed on the runtime that would execute the turn.
+///
+/// `"on"` and `"off"` are explicit and mean what they say on every runtime. It
+/// is `"auto"` — which is also what an ABSENT field means, i.e. the default for
+/// every request the app sends today — that is runtime-dependent:
+///
+/// | runtime | `"auto"` resolves to |
+/// |---|---|
+/// | `litert-lm` | `true` — honour the grammar when the template produced one |
+/// | `llama-cpp` | **`false`** — see below |
+///
+/// # Why `llama-cpp`'s auto is off
+///
+/// Arming llama.cpp's grammar sampler puts `GGML_ASSERT(!stacks.empty())`
+/// (`llama-grammar.cpp`, in `llama_grammar_accept`) on a live decode path. If the
+/// model emits tool-call-shaped text the grammar then REJECTS — a
+/// template/grammar mismatch, or the model drifting off-script after its trigger
+/// phrase fires — that assert calls `abort()`. That is a process-level abort, not
+/// a Rust panic: `llama_cpp_engine.rs`'s `catch_unwind` around the decode thread
+/// cannot intercept it, because there is nothing to unwind. The user loses the
+/// whole app, not the turn.
+///
+/// Nothing has ruled that out empirically. The evidence that exists is one model
+/// (Qwen3.5-0.8B), one prompt, greedy sampling, on an x86-64 host — see
+/// `llama_cpp_engine.rs`'s `a_tool_tuned_model_emits_a_structured_tool_call`,
+/// which is itself env-gated. It has never run on a device, sampled, or against
+/// Gemma 4 (a different parser entirely, `COMMON_CHAT_FORMAT_PEG_GEMMA4`). So the
+/// safe default for the runtime that ships those catalog entries is off, and
+/// `"on"` remains the opt-in that makes the grammar-armed path reachable for the
+/// testing that would retire this gate.
+///
+/// # Why this is keyed on the runtime and not on a setting
+///
+/// A global Settings toggle cannot distinguish "this catalog entry's template is
+/// known to arm a grammar" from "this one never produces one" — and the risk is
+/// specific to llama.cpp's grammar sampler, which LiteRT-LM does not have (its
+/// own `constrained_decoding` flag toggles something else entirely; see
+/// `docs/architecture/local-llm.md`). Keying on the runtime puts the gate exactly
+/// where the hazard is.
+///
+/// # What this does NOT change
+///
+/// The call site is unchanged: `!applied.grammar.is_empty() &&
+/// constrained_decoding_enabled(request)`. There is still **no "declares tools"
+/// condition** anywhere in this check — a tool-free request against a template
+/// that happens to emit a grammar is treated identically to a tool-declaring one.
+/// Do not read "auto" as "only when tools are declared."
+fn constrained_decoding_enabled_for(runtime: Runtime, request: &LocalLlmRequest) -> bool {
+    match request.constrained_decoding.as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        // "auto", and an absent field, which means the same thing.
+        _ => !matches!(runtime, Runtime::LlamaCpp),
+    }
 }
 
 /// Splits the template's grammar triggers into the two lists
@@ -917,12 +981,57 @@ mod tests {
         assert!(!build_template_inputs(&req).enable_thinking);
     }
 
+    /// The whole three-way x two-runtime table in one exact comparison, so a
+    /// mutation to any single cell is caught. A per-cell `assert!` chain would
+    /// let a change that flipped only the litert-lm/auto cell pass under a
+    /// "llama-cpp auto is off" spot check, and vice versa.
     #[test]
-    fn constrained_decoding_is_on_unless_explicitly_off() {
+    fn auto_is_runtime_keyed_while_on_and_off_mean_the_same_everywhere() {
+        let resolve = |runtime: Runtime, field: Option<&str>| {
+            let mut req = request(vec![]);
+            req.constrained_decoding = field.map(str::to_string);
+            constrained_decoding_enabled_for(runtime, &req)
+        };
+        let table = |runtime: Runtime| {
+            [
+                // An absent field is "auto" — this is what every request the
+                // app sends today actually carries.
+                resolve(runtime, None),
+                resolve(runtime, Some("auto")),
+                resolve(runtime, Some("on")),
+                resolve(runtime, Some("off")),
+                // Anything unrecognized falls through to the "auto" arm rather
+                // than to "on": an unknown value must not be the one that arms
+                // the abort-risky path.
+                resolve(runtime, Some("nonsense")),
+            ]
+        };
+
+        // llama-cpp: auto (and absent, and unknown) is OFF — the
+        // GGML_ASSERT(!stacks.empty()) abort gate. Only an explicit "on" arms
+        // the grammar sampler.
+        assert_eq!(
+            table(Runtime::LlamaCpp),
+            [false, false, true, false, false],
+            "llama-cpp's auto must be OFF (see constrained_decoding_enabled_for)",
+        );
+        // litert-lm: auto stays ON, the documented pre-existing semantics.
+        assert_eq!(
+            table(Runtime::LitertLm),
+            [true, true, true, false, true],
+            "the gate must be keyed on llama-cpp specifically, not a global default flip",
+        );
+    }
+
+    /// The gate is not just *available* — it is what this module's own decode
+    /// path uses. Without this, `constrained_decoding_enabled` could be left
+    /// calling the old unkeyed rule and every assertion above would still pass.
+    #[test]
+    fn this_modules_decode_path_resolves_auto_through_the_llama_cpp_key() {
         let mut req = request(vec![]);
-        assert!(constrained_decoding_enabled(&req), "absent means auto");
+        assert!(!constrained_decoding_enabled(&req), "absent means auto, and auto is off here");
         req.constrained_decoding = Some("auto".into());
-        assert!(constrained_decoding_enabled(&req));
+        assert!(!constrained_decoding_enabled(&req));
         req.constrained_decoding = Some("on".into());
         assert!(constrained_decoding_enabled(&req));
         req.constrained_decoding = Some("off".into());

@@ -40,6 +40,7 @@ the two decision docs linked above.
 | 8. GGUF support in the pin script | ✅ complete, review clean after 1 fix round | `92a51dd`, `c5ade53` |
 | 9. Settings UI and the cross-tab journey | ✅ complete, review clean after 1 fix round | `e76a5c7`, `ec7951a` |
 | 10. Android emulator coverage and documentation | ✅ complete, review clean after 1 fix round; unverified on a real device (no emulator/KVM in this environment) — see "The feature ships dormant" below and `docs/architecture/local-llm.md`'s "What remains unverified" | `a4f747b`, `5ebfbe1` |
+| 11. Ship the four GGUF catalog entries + close both must-precede blockers | ✅ complete | this commit |
 
 **Whole-branch final review (opus), after all ten tasks: "merge after one fix wave."** It confirmed
 the runtime-resolution bug family closed (every `.runtime` read in `src/` enumerated, no fifth
@@ -50,7 +51,23 @@ in one fix wave, `5ebfbe1..929eb0d`. Scoped re-review re-ran every mutation itse
 reverting the runtime-resolution fix two different ways) and confirmed **MERGE VERDICT: SAFE TO
 MERGE.**
 
-### The feature ships dormant — read this first
+### The feature shipped dormant through Task 10 — SUPERSEDED by Task 11
+
+> **Read this first.** Everything in this subsection describes the state of Tasks 1–10, and Task 11
+> ended it deliberately. `src/local-llm/catalog.ts` now ships four real `runtime: "llama-cpp"`
+> entries — `qwen3.5-0.8b`, `qwen3.5-9b`, `gemma-4-e2b-it-gguf`, `gemma-4-e4b-it-gguf` — pinned by
+> HF revision SHA from `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md` §10.
+> Dormancy was the reason the on-device gap below was acceptable to merge, so it no longer is:
+> the two blockers named as must-precede-the-first-entry were closed in the same change (see the
+> table above), and everything else in `docs/architecture/local-llm.md`'s "What remains unverified"
+> is now a live gap on a shipping path, still unreachable from this environment (no KVM).
+>
+> The constraint below ("existing catalog entries stay `litert-lm`") still holds in its literal
+> form: the four LiteRT-LM entries were not touched. The Gemma pair's llama-cpp ids carry a `-gguf`
+> suffix precisely because of that — `id` is a primary key three ways (the `catalog-data.json`
+> object key, the `models/<id>/<soc>/` download slot, and the registered pi-ai model id), so the
+> decision doc's ids, written assuming these entries REPLACED the like-named litert-lm ones, would
+> have collided.
 
 **Every shipping catalog entry stays `runtime: "litert-lm"`.** The only `runtime: "llama-cpp"`
 entry anywhere in `src/local-llm/catalog.ts` is a single E2E fixture gated behind
@@ -85,7 +102,22 @@ the end of that document) is the detailed, current version of this list — cros
 than re-deriving it; it is kept in sync with this branch and is more precise on each point than a
 summary here can be.
 
-### Two risks that must close before the first `llama-cpp` catalog entry ships
+### Two risks that must close before the first `llama-cpp` catalog entry ships — BOTH CLOSED (Task 11)
+
+> **Status: both closed**, in the same change as the four GGUF catalog entries, as required.
+> 1. `llama_cpp_engine::tests::load_releases_the_previous_model_before_attempting_the_new_one` —
+>    unconditional, no GGUF and no env var. It occupies the slot by writing `model_path` and
+>    registering a real in-flight job (both private, same module), then loads a path that does not
+>    exist: nothing after `Model::load` can run, so observing the release's effects at all proves
+>    it ran first. Mutation-verified — deleting `self.release()?` gives `57 passed; 1 failed` with
+>    no env var set.
+> 2. `constrained_decoding_enabled_for(runtime, request)` in `generate.rs` — `"auto"` (the default,
+>    and what an absent field means) now resolves to `false` for `Runtime::LlamaCpp` and stays
+>    `true` for `Runtime::LitertLm`. `"on"`/`"off"` are unchanged on both. Not a Settings default,
+>    as prescribed. The whole 3x2 table is pinned by one exact-comparison test, plus a second test
+>    that this module's decode path really routes through the llama-cpp key.
+>
+> The original write-up follows, unedited, for the reasoning.
 
 These are the two items from the deferred-findings triage (full table below) that will actually
 bite whoever adds the first real `llama-cpp` entry to the shipping catalog. Both are already
@@ -358,7 +390,9 @@ rollback leaves both caches pristine. Same-runtime reload is memory-safe.
 - **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
 - **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding.
 - **Never modify** `src/agent/local-llm/event-adapter.ts` or `src/agent/local-llm/request-mapping.ts`. If you believe you need to, the wire protocol has drifted from the spec — stop and escalate.
-- **Existing catalog entries stay `runtime: "litert-lm"`.** This feature ships dormant.
+- **Existing catalog entries stay `runtime: "litert-lm"`.** This feature shipped dormant through
+  Task 10; Task 11 added four NEW `llama-cpp` entries beside them without touching the four
+  existing ones. The constraint remains "do not convert an existing entry", not "add none".
 - **Every Rust change must pass** `cargo check --target aarch64-linux-android`, not just a host check — a host check skips all `#[cfg(target_os = "android")]` code.
 
 ## File Structure

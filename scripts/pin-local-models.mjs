@@ -31,14 +31,17 @@
 // not this single pinned default. Override by editing CATALOG_REPOS if a repo
 // needs a specific variant.
 //
-// GGUF (runtime: "llama-cpp") capability: `selectGgufSibling` and
-// `buildGgufPinnedRecord` below give this script the ability to pin a GGUF
-// artifact by REVISION SHA (never a branch — see their doc comments). No
-// CATALOG_REPOS entry currently declares `runtime: "llama-cpp"`; every
-// shipping model stays `litert-lm` and goes through `selectModelFile` /
-// `buildPinnedRecord` above. This ships deliberately dormant — see
-// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md for the
-// verified repo/revision/quant values a future task wires in.
+// GGUF (runtime: "llama-cpp") selection rule, used by the four `unsloth/*`
+// rows in CATALOG_REPOS: resolve the repo's CURRENT revision SHA via
+// `fetchModelInfo`, pick the one repo-root `.gguf` whose name carries the
+// requested `quant` as a whole token (`selectGgufSibling` — a positive match,
+// never "the only/largest .gguf": these repo roots also hold `mmproj-*.gguf`
+// vision projectors and `mtp-*.gguf` speculative-decoding drafters), then pin
+// it by that SHA rather than by `main` (`buildGgufPinnedRecord`). A floating
+// pin would let an upstream chat-template edit silently change on-device
+// tool-calling behaviour, since llama.cpp infers its tool-call parser from
+// the template embedded in the GGUF. See
+// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §4/§10.
 //
 // sha256 caveat: HF's LFS metadata's `oid` IS the sha256 of the file for the
 // default (sha256-keyed) LFS backend, which is what huggingface.co uses —
@@ -61,11 +64,10 @@ const CATALOG_DATA_PATH = path.join(__dirname, "..", "src", "local-llm", "catalo
 // requiresHfToken, runtime, and — for a "llama-cpp" row — quant; the rest of
 // that file's authored metadata doesn't matter here).
 // tests/local-llm-catalog.test.ts cross-checks these two lists stay in sync
-// so this can't silently drift from the real catalog. Every row today is
-// "litert-lm" — no shipping entry declares "llama-cpp" (see the module
-// header) — but `runtime` still drives `main()`'s dispatch below via
-// `recordForRepo`, so a future `llama-cpp` AUTHORED_MODELS entry only needs
-// a matching row here (with `quant`) to be pinnable.
+// so this can't silently drift from the real catalog. `runtime` drives
+// `main()`'s dispatch below via `recordForRepo`: a "litert-lm" row is pinned
+// against `main` from a tree listing, a "llama-cpp" row resolves a revision
+// SHA first and pins the quant named by its `quant` field against that SHA.
 export const CATALOG_REPOS = [
   { id: "qwen3-0.6b", hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja", requiresHfToken: false, runtime: "litert-lm" },
   { id: "qwen3-8b", hfRepo: "litert-community/Qwen3-8B", requiresHfToken: false, runtime: "litert-lm" },
@@ -80,6 +82,26 @@ export const CATALOG_REPOS = [
     hfRepo: "litert-community/gemma-4-E4B-it-litert-lm",
     requiresHfToken: false,
     runtime: "litert-lm",
+  },
+  // The GGUF rows. `quant` is REQUIRED for a "llama-cpp" row (`recordForRepo`
+  // throws without it) and is the POSITIVE match `selectGgufSibling` uses to
+  // pick the weights out of a repo root that also holds `mmproj-*.gguf`
+  // vision projectors and `mtp-*.gguf` speculative-decoding drafters.
+  { id: "qwen3.5-0.8b", hfRepo: "unsloth/Qwen3.5-0.8B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
+  { id: "qwen3.5-9b", hfRepo: "unsloth/Qwen3.5-9B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
+  {
+    id: "gemma-4-e2b-it-gguf",
+    hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
+    requiresHfToken: false,
+    runtime: "llama-cpp",
+    quant: "Q4_K_M",
+  },
+  {
+    id: "gemma-4-e4b-it-gguf",
+    hfRepo: "unsloth/gemma-4-E4B-it-GGUF",
+    requiresHfToken: false,
+    runtime: "llama-cpp",
+    quant: "Q4_K_M",
   },
 ];
 
@@ -397,9 +419,9 @@ export async function fetchModelInfo(hfRepo, token) {
  * `requiresHfToken`, `runtime`, and — for `"llama-cpp"` — `quant`) and the
  * network data already fetched for it, returns the `catalog-data.json`
  * record for that id. Contains NO I/O itself, so it's fully testable with
- * synthetic data — including a synthetic `llama-cpp` row, which exercises
- * the whole GGUF pinning path without any shipping catalog entry declaring
- * `runtime: "llama-cpp"` (that stays forbidden — see the module header).
+ * synthetic data — which is how both branches are unit-tested, independently
+ * of the four real `llama-cpp` rows in `CATALOG_REPOS` that exercise this
+ * against the live API on a `npm run pin-local-models` run.
  *
  * - `runtime: "litert-lm"`: `data` is `{ tree }` (the repo's recursive tree
  *   listing at `main`, unchanged behavior). Returns

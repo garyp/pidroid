@@ -441,6 +441,25 @@ Rejected: `bartowski/SmolLM2-135M-Instruct-GGUF` (publisher order); `owalsh/Smol
 The brief's "Produces" contract: `id`, `hfRepo`, `revision`, `fileName`, `sizeBytes`, `sha256`,
 `quant`, `contextWindow`, `toolCalling`, `thinking`.
 
+> **How this landed (Task 11, 2026-08-01) — one correction, to the two Gemma `id`s only.** Every
+> other value below shipped verbatim into `src/local-llm/catalog.ts` + `catalog-data.json`, and a
+> real `npm run pin-local-models` run reproduced all five network-derived fields (`url`,
+> `fileName`, `sizeBytes`, `sha256`, `revision`) byte-for-byte against the live HF API.
+>
+> The correction: §1 and §5 above assume these four entries **replace** the like-named LiteRT-LM
+> ones ("the `qwen3-0.6b`/`qwen3-8b` entries we are replacing"). They do not — both runtimes ship
+> side by side, so `gemma-4-e2b-it` / `gemma-4-e4b-it` would have collided with the existing
+> LiteRT-LM entries of exactly those ids. `id` is a primary key in three independent ways (the
+> `catalog-data.json` object key, the `models/<id>/<soc>/` on-disk download slot, and the id the
+> `pidroid-local` provider registers with pi-ai), so the collision would have been silent, not a
+> type error. The two GGUF Gemma entries therefore ship as **`gemma-4-e2b-it-gguf`** and
+> **`gemma-4-e4b-it-gguf`**, with display names suffixed "(instruction-tuned, GGUF)". The Qwen pair
+> needed no change: `qwen3.5-*` does not collide with the LiteRT-LM `qwen3-*`.
+>
+> `smollm2-135m-instruct` stayed out of the user catalog, per §7 — it is a test asset only, and
+> `tests/local-llm-catalog.test.ts` asserts its absence from both `LOCAL_MODEL_CATALOG` and
+> `CATALOG_REPOS`.
+
 ```
 id:            "qwen3.5-0.8b"
 name:          "Qwen3.5 0.8B"

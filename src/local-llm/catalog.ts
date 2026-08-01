@@ -145,6 +145,15 @@ export interface LocalModelEntry {
   backends: LocalLlmBackend[];
   /** Model's native context window, in tokens. */
   contextWindow: number;
+  /** GGUF quantization tier this entry pins, e.g. "Q4_K_M". Present only on
+   * a `runtime: "llama-cpp"` entry — see `AuthoredModelEntry.quant`, which is
+   * where it is authored and where the rationale lives. Declared here because
+   * `buildCatalog` spreads the authored record wholesale, so the field is
+   * genuinely present on the shipped object; nothing reads it at runtime
+   * today (`scripts/pin-local-models.mjs` takes its own copy from
+   * `CATALOG_REPOS`), but a type that omitted it would be lying about the
+   * value's shape. */
+  quant?: string;
   /** Optional per-SoC model variants. */
   variants?: LocalModelVariant[];
 }
@@ -197,7 +206,7 @@ interface AuthoredModelEntry {
   quant?: string;
 }
 
-// contextWindow: 32768 on all three entries below is a documented
+// contextWindow: 32768 on the three LITERT-LM entries below is a documented
 // PLACEHOLDER, not independently verified per repo — it's Qwen3's published
 // native context length, reused for the Gemma entry too since no
 // repo-specific figure was available without querying huggingface.co (this
@@ -208,6 +217,18 @@ interface AuthoredModelEntry {
 // huggingface.co and correct this field by hand if it's wrong — the
 // `npm run pin-local-models` script does NOT touch this field, only the four
 // network-derived ones in catalog-data.json.
+//
+// The same 32768 on the four LLAMA-CPP entries is NOT a placeholder and is
+// load-bearing: `local-model-provider.ts` passes `contextSize:
+// entry.contextWindow` into `plugin:local-llm|load_model` for a llama-cpp
+// slot, which becomes llama.cpp's `n_ctx` — so the number the app advertises
+// and the KV cache it actually opens are the same number by construction.
+// See docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §8
+// ("register what we actually open, not what the model claims"): the models'
+// own advertised windows (262144 for Qwen3.5, 131072 for Gemma 4) would
+// allocate a KV cache far past a phone's whole RAM budget. 32768 is a
+// recommendation from that document, not an on-device measurement — see
+// docs/architecture/local-llm.md's "What remains unverified".
 export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3-0.6b",
@@ -283,6 +304,97 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     thinking: true,
     backends: ["gpu", "cpu"],
     contextWindow: 32768, // placeholder — verify against the HF model card, see comment above
+  },
+
+  // ---------------------------------------------------------------------
+  // runtime: "llama-cpp" (GGUF). Every field below other than `id`/`name`
+  // is taken VERBATIM from
+  // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §8/§10,
+  // which verified each one first-hand against huggingface.co (GGUF headers
+  // read by HTTP Range request, `gated` flags, `lfs.oid` cross-checked
+  // against `x-linked-etag`). The network-derived four plus `revision` live
+  // in catalog-data.json and are written by `npm run pin-local-models`.
+  //
+  // `id` and `name` are the two fields NOT taken verbatim, and only for the
+  // Gemma pair: the decision doc wrote them as `gemma-4-e2b-it` /
+  // `gemma-4-e4b-it` because §1/§5 assumed these entries REPLACED the
+  // like-named litert-lm ones. They don't — both runtimes ship side by side
+  // — and `id` is a primary key here in three independent ways (the
+  // `catalog-data.json` object key, the `models/<id>/<soc>/` download slot,
+  // and the provider's registered pi-ai model id), so a duplicate would be a
+  // silent collision rather than a type error. Hence the `-gguf` suffix and
+  // the disambiguated display names. The Qwen pair needs neither: `qwen3.5-*`
+  // does not collide with the litert-lm `qwen3-*`.
+  //
+  // `backends: ["cpu"]` is not a hedge: `llama-cpp-sys-2`'s default features
+  // build ggml's CPU backend only (see `ACTIVE_BACKEND` in
+  // `llama_cpp_engine.rs`), so "gpu"/"npu" here would be a lie the Settings
+  // row would then print. `LocalModelSection.tsx`'s `formatBackendsLabel`
+  // overrides the field entirely for a llama-cpp row anyway.
+  {
+    id: "qwen3.5-0.8b",
+    name: "Qwen3.5 0.8B",
+    hfRepo: "unsloth/Qwen3.5-0.8B-GGUF",
+    runtime: "llama-cpp",
+    requiresHfToken: false,
+    // <tool_call>-delimited JSON, embedded in the GGUF's own chat template,
+    // with an upstream llama.cpp PEG fixture (decision doc §3).
+    toolCalling: true,
+    // enable_thinking, <think>/</think> — `response-text-scanner.ts` already
+    // knows this delimiter family, so no scanner change is needed here.
+    thinking: true,
+    backends: ["cpu"],
+    contextWindow: 32768, // native 262144 — see the comment above this array
+    quant: "Q4_K_M",
+  },
+  {
+    id: "qwen3.5-9b",
+    name: "Qwen3.5 9B",
+    hfRepo: "unsloth/Qwen3.5-9B-GGUF",
+    runtime: "llama-cpp",
+    requiresHfToken: false,
+    toolCalling: true,
+    thinking: true,
+    backends: ["cpu"],
+    contextWindow: 32768, // native 262144
+    quant: "Q4_K_M",
+  },
+  {
+    id: "gemma-4-e2b-it-gguf",
+    name: "Gemma 4 E2B (instruction-tuned, GGUF)",
+    hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
+    runtime: "llama-cpp",
+    requiresHfToken: false,
+    // Better than "inferred": llama.cpp carries a SPECIALIZED Gemma 4
+    // tool-call parser (COMMON_CHAT_FORMAT_PEG_GEMMA4) at the pinned
+    // `llama-cpp-sys-2` vendoring (decision doc §4).
+    toolCalling: true,
+    // CONFIRMED first-hand from the template, no longer a caveat (decision
+    // doc §4): Gemma 4 delimits thinking with `<|channel>`/`<channel|>` and
+    // contains ZERO `<think>` tags, so `response-text-scanner.ts` — which
+    // only knows the `<think>`/`<thinking>` families — will render this
+    // model's thinking as ordinary answer text until those markers are
+    // added. `thinking: true` is still correct: the field means "the
+    // template reads enable_thinking" (it does, 5 occurrences), not "the
+    // scanner can find the block". The two are deliberately separate
+    // concerns — see the field's own doc comment.
+    thinking: true,
+    backends: ["cpu"],
+    contextWindow: 32768, // native 131072
+    quant: "Q4_K_M",
+  },
+  {
+    id: "gemma-4-e4b-it-gguf",
+    name: "Gemma 4 E4B (instruction-tuned, GGUF)",
+    hfRepo: "unsloth/gemma-4-E4B-it-GGUF",
+    runtime: "llama-cpp",
+    requiresHfToken: false,
+    toolCalling: true,
+    // Same family, same `<|channel>` delimiter caveat as the E2B entry.
+    thinking: true,
+    backends: ["cpu"],
+    contextWindow: 32768, // native 131072
+    quant: "Q4_K_M",
   },
 ];
 
