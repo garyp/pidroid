@@ -1,8 +1,10 @@
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
 use self_cell::self_cell;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::model::ModelRef;
@@ -92,6 +94,12 @@ struct ContextState {
 
 pub struct Context {
     state: Mutex<ContextState>,
+    /// How many prompt tokens the most recent turn reused from the KV cache.
+    ///
+    /// Diagnostics only — nothing branches on it. It exists because "did prefix
+    /// reuse actually happen" is otherwise invisible from outside the decode
+    /// loop, and that question is the whole justification for `N_RS_SEQ` above.
+    last_kv_reuse: AtomicUsize,
 }
 
 /// `Arc` for the same reason as `ModelRef`: `generate` clones the handle into a
@@ -125,16 +133,13 @@ impl Context {
         })?;
         Ok(Arc::new(Context {
             state: Mutex::new(ContextState { cell, cached_tokens: Vec::new() }),
+            last_kv_reuse: AtomicUsize::new(0),
         }))
     }
 
     /// The single access point to the raw context, so the token cache can never
     /// drift from the KV cache it describes: both are handed to the closure
     /// together, under one lock.
-    ///
-    /// `allow(dead_code)` until Task 6's decode loop is the caller. Delete the
-    /// allow then, not the method.
-    #[allow(dead_code)]
     pub(crate) fn with_context_and_cache_mut<R>(
         &self,
         f: impl for<'a, 'b> FnOnce(&'b mut LlamaContext<'a>, &'b mut Vec<LlamaToken>) -> R,
@@ -145,9 +150,56 @@ impl Context {
     }
 
     /// Called after a panic or a cancelled decode, where the KV cache and the
-    /// token cache may disagree. `allow(dead_code)` for the same reason as above.
-    #[allow(dead_code)]
+    /// token cache may disagree.
     pub(crate) fn invalidate_cache(&self) {
         lock(&self.state).cached_tokens.clear();
+    }
+
+    pub(crate) fn record_kv_reuse(&self, tokens: usize) {
+        self.last_kv_reuse.store(tokens, Ordering::Relaxed);
+    }
+
+    /// How many prompt tokens the most recent turn reused. See the field.
+    pub(crate) fn last_kv_reuse(&self) -> usize {
+        self.last_kv_reuse.load(Ordering::Relaxed)
+    }
+
+    /// `N_RS_SEQ` as llama.cpp will actually have applied it for this model.
+    pub(crate) fn effective_n_rs_seq(&self) -> u32 {
+        self.state
+            .lock()
+            .map(|state| effective_n_rs_seq(state.cell.borrow_owner().model()))
+            .unwrap_or(0)
+    }
+}
+
+/// What `llama_n_rs_seq(ctx)` would report for a context built over `model`.
+///
+/// # Why this is derived rather than read back
+///
+/// `llama_n_rs_seq` needs the raw `llama_context *`, and `LlamaContext` keeps
+/// its `NonNull<llama_context>` in a `pub(crate)` field with no accessor
+/// (`llama-cpp-2-0.1.153/src/context.rs:27`). Unlike `LlamaModel` it is **not**
+/// `#[repr(transparent)]` — it carries four more fields, and Rust's default
+/// layout gives no guarantee about which one sits at offset 0 — so reading the
+/// pointer back out would be genuine UB rather than a documented
+/// reinterpretation, and there is no safe accessor to use instead.
+///
+/// So llama.cpp's clamp is mirrored instead: `llama-context.cpp:55` zeroes
+/// `n_rs_seq` unless `llm_arch_supports_rs_rollback(model.arch)`, which
+/// `llama-arch.cpp:895` defines as exactly `qwen35` and `qwen35moe`. The
+/// authoritative read-back remains llama.cpp's own `llama_context: n_rs_seq = N`
+/// line at LLAMA_LOG_INFO (`llama-context.cpp:243`), emitted on stderr when the
+/// context is constructed; this function exists so the same number can sit in
+/// one log line next to `keep`, which is what trap T5-C asks for.
+///
+/// If llama.cpp ever adds a third rollback-capable architecture, this list goes
+/// stale in the *conservative* direction: it under-reports, and the reported
+/// value is a diagnostic that nothing branches on.
+pub(crate) fn effective_n_rs_seq(model: &LlamaModel) -> u32 {
+    const ROLLBACK_ARCHES: &[&str] = &["qwen35", "qwen35moe"];
+    match model.meta_val_str("general.architecture") {
+        Ok(arch) if ROLLBACK_ARCHES.contains(&arch.as_str()) => N_RS_SEQ,
+        _ => 0,
     }
 }

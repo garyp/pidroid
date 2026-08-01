@@ -10,20 +10,22 @@
 
 mod chat_shim;
 mod context;
+mod generate;
 mod model;
+mod stream_decode;
 
 pub use context::*;
+pub use generate::*;
 pub use model::*;
 
 use llama_cpp_2::llama_backend::LlamaBackend;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-/// `allow(dead_code)`: `Cancelled`, `Panicked`, `Unsupported` and
-/// `PromptTooLong` are the decode loop's vocabulary and are constructed by
-/// Task 6, not by the load path this task landed. They are declared now because
-/// they are part of the interface Task 5 was specified to produce — delete the
-/// allow once the decode loop exists, not the variants.
-#[allow(dead_code)]
+/// Every variant is constructed somewhere: `Cancelled` and `PromptTooLong` by
+/// the decode loop, `Panicked` by the engine's `catch_unwind`, the rest by the
+/// load path and the chat shim. (Task 5 declared an `Unsupported` variant
+/// speculatively; Task 6 landed the decode loop without ever needing it, so it
+/// is gone rather than carrying a `dead_code` allow for it.)
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Generation cancelled")]
@@ -34,8 +36,6 @@ pub enum Error {
     InvalidInput(String),
     #[error("{what} not found at {path}")]
     NotFound { what: &'static str, path: String },
-    #[error("{0}")]
-    Unsupported(&'static str),
     #[error("Prompt length {tokens} exceeds context size {context_size}")]
     PromptTooLong { tokens: usize, context_size: u32 },
     #[error("{op}: {message}")]
@@ -64,3 +64,5 @@ pub(crate) fn backend() -> Result<&'static LlamaBackend> {
 }
 
 pub(crate) use chat_shim::verify_linkage as verify_chat_shim_linkage;
+pub(crate) use chat_shim::ChatTemplates;
+

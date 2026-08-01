@@ -92,7 +92,11 @@ pub struct LlmMessage {
 /// builds `StartDownloadRequest` internally rather than deserializing it
 /// directly off the wire — so this type exists for internal grouping and for
 /// `mobile.rs`'s `run_mobile_plugin` forward, not as a command parameter.
-#[derive(Debug, Deserialize)]
+///
+/// `Clone` because `LlamaCppEngine::generate` has to hand an owned copy to the
+/// decode thread: the trait method takes `&LocalLlmRequest` (the Kotlin
+/// forwarder needs nothing more) and the decode outlives the call by design.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalLlmRequest {
     pub request_id: String,

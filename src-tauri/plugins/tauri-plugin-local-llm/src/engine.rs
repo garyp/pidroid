@@ -26,14 +26,8 @@ use crate::mobile::Platform;
 /// doc comments.
 pub const NO_MODEL_LOADED: &str = "NO_MODEL_LOADED: no on-device model is loaded";
 
-/// Returned by `LlamaCppEngine`'s `generate`/`cancel_generation` until the
-/// decode loop lands. Loading, unloading and status are real already; only
-/// generation is outstanding.
-pub const LLAMA_CPP_NOT_IMPLEMENTED: &str = "llama-cpp runtime not yet implemented";
-
 /// Returned by the factories on a target outside the llama.cpp dependency table
-/// (in practice only iOS, which PiDroid does not ship). Distinct from
-/// `LLAMA_CPP_NOT_IMPLEMENTED`: nothing about it is coming later.
+/// (in practice only iOS, which PiDroid does not ship).
 #[cfg(not(llama_cpp))]
 pub const LLAMA_CPP_UNSUPPORTED_TARGET: &str =
     "UNSUPPORTED_PLATFORM: the llama-cpp runtime is not built for this target";
@@ -263,6 +257,10 @@ mod tests {
 
     use super::*;
 
+    /// Any factory error will do; the assertions are about what the slot looks
+    /// like afterwards, not about the wording.
+    const FACTORY_FAILURE: &str = "the factory refused to build an engine";
+
     /// Counts what the swap did to it. `generate`/`cancel_generation`/`status`
     /// are unreachable here on purpose — `load_into_slot` must never touch
     /// them, and a panic is a louder failure than a recorded call.
@@ -398,11 +396,11 @@ mod tests {
         let mut slot: Option<Box<dyn LocalLlmEngine>> = Some(Box::new(old));
 
         let err = load_into_slot(&mut slot, Runtime::LlamaCpp, &request(Runtime::LlamaCpp), |_| {
-            Err(Error::Message(LLAMA_CPP_NOT_IMPLEMENTED.into()))
+            Err(Error::Message(FACTORY_FAILURE.into()))
         })
         .expect_err("factory failure must propagate");
 
-        assert_eq!(err.to_string(), LLAMA_CPP_NOT_IMPLEMENTED);
+        assert_eq!(err.to_string(), FACTORY_FAILURE);
         assert_eq!(unloads.load(Ordering::SeqCst), 1, "the old engine was still released");
         assert!(slot.is_none(), "a failed factory must not leave a stale engine resident");
     }

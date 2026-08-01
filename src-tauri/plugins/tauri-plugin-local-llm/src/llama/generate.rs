@@ -1,0 +1,878 @@
+//! The decode loop: prompt rendering, sampling, streaming, and the bridge from
+//! llama.cpp's chat parser to our wire `LlmEvent`s.
+//!
+//! # Shape of a turn
+//!
+//! ```text
+//!   request  --to_chat_messages-->  ChatMsg[]
+//!                                       |
+//!            ChatTemplates::apply <------+   (+ tools, + enable_thinking)
+//!                    |
+//!                    +--> prompt ----------> tokenize -> KV-prefix reuse -> decode
+//!                    +--> grammar ---------> LlamaSampler::grammar[_lazy_patterns]
+//!                    +--> additional_stops -> StreamDecoder
+//!                    +--> parser (PEG arena) + chat_format + generation_prompt
+//!                                            |
+//!   sample -> detokenize -> StreamDecoder ---+--> chat_shim::parse (is_partial)
+//!                                                     |
+//!                                             compute_diffs(prev, new)
+//!                                                     |
+//!                                             chat_delta_to_events -> LlmEvent
+//! ```
+//!
+//! # Why the parser is the source of truth for emitted text
+//!
+//! The raw token stream contains the model family's tool-call syntax and its
+//! `<think>` markers verbatim. Emitting it directly would put the whole chain of
+//! thought and a chunk of JSON into the assistant's visible answer — which is
+//! precisely the field report that forced `response-text-scanner.ts` to exist on
+//! the LiteRT-LM side. Here we do not have to guess: `common_chat_parse` knows
+//! this template's grammar, so `content` / `reasoning_content` / `tool_calls`
+//! arrive already separated, and the raw stream is used only for stop-sequence
+//! detection and as a last-resort fallback if the parser produces nothing at all.
+//!
+//! # Streaming model: parse-then-diff, not a stateful updater
+//!
+//! `common_chat_parse` is a pure function over the whole generated text so far,
+//! so deltas come from diffing consecutive parses (`compute_diffs`). The caller
+//! therefore owns `prev_msg`. This replaces 0.1.146's
+//! `ChatParseStateOaicompat::update`, which did the diffing internally and was
+//! deleted along with the rest of the OpenAI-compat FFI.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::LlamaToken;
+
+use super::chat_shim::{
+    self, ChatMsg, ChatMsgDiff, ChatTemplateInputs, ChatTemplateResult, ChatTemplates, ChatTool,
+    ChatToolCall, GrammarTriggerType, ParseOutcome,
+};
+use super::context::ContextRef;
+use super::stream_decode::{append_only_prefix_len, StreamDecoder};
+use super::Error;
+use crate::models::{LlmEvent, LlmMessage, LocalLlmRequest};
+
+/// llama.cpp's "pick a seed for me" sentinel (`LLAMA_DEFAULT_SEED`). We have no
+/// seed on the wire and no reproducibility requirement, and a fixed seed would
+/// make every regenerate of the same prompt return the same words.
+const RANDOM_SEED: u32 = 0xFFFF_FFFF;
+
+/// Used when the request carries no `temperature`. Matches llama.cpp's own
+/// default rather than inventing one.
+const DEFAULT_TEMPERATURE: f32 = 0.8;
+
+/// Only one sequence is ever in flight — the context is per-loaded-model and
+/// `LocalLlm` serializes generations behind it.
+const SEQ_ID: i32 = 0;
+
+/// Everything one `generate` call needs that is not on the request.
+pub struct GenerationInputs<'a> {
+    pub context: &'a ContextRef,
+    pub templates: &'a ChatTemplates,
+    pub request: &'a LocalLlmRequest,
+    /// Polled once per token. Set by `cancel_generation`, and also by the
+    /// engine's `release()` — see `LlamaCppEngine::release`, where cancelling
+    /// and *joining* is the only way to be sure a decode thread has dropped its
+    /// `Arc<Model>` before a second model is loaded.
+    pub cancel: &'a AtomicBool,
+}
+
+/// Runs one turn to completion, emitting events as they are produced.
+///
+/// Emits `TextDelta` / `ThinkingDelta` / `ToolCall` / `Usage`. It deliberately
+/// does **not** emit `Done` or `Error`: the caller owns the terminal event, so
+/// that "exactly one terminal event per generation" is enforced in one place
+/// rather than on every early-return path here. `local-model-provider.ts`'s
+/// settle-on-reject depends on that invariant.
+pub fn generate(
+    inputs: GenerationInputs<'_>,
+    emit: &mut dyn FnMut(LlmEvent),
+) -> Result<(), Error> {
+    let GenerationInputs { context, templates, request, cancel } = inputs;
+
+    let applied = templates.apply(&build_template_inputs(request))?;
+
+    let result = context.with_context_and_cache_mut(|ctx, cached| {
+        let result = decode_turn(ctx, cached, request, cancel, &applied, emit, context);
+        if result.is_err() {
+            // A half-decoded KV cache must never be reused: `cached` claims a
+            // prefix the cache may no longer hold, and the next turn would
+            // decode from a position the model was never advanced to. Cheaper
+            // to throw the cache away than to reason about how far it got.
+            ctx.clear_kv_cache();
+            cached.clear();
+        }
+        result
+    });
+
+    // `n_rs_seq` next to `keep`, per decision doc §7 trap T5-C: llama.cpp
+    // clamps `n_rs_seq` to 0 for architectures without recurrent rollback and
+    // says so only at LLAMA_LOG_DEBUG, so without this line a clamp and a
+    // genuine "reuse does not work" are indistinguishable from the outside.
+    // Logged after the decode rather than inside it because reading either
+    // value takes the context lock the decode is holding.
+    eprintln!(
+        "[pidroid][llama] kv-prefix reuse: keep={} tokens, n_rs_seq={}",
+        context.last_kv_reuse(),
+        context.effective_n_rs_seq(),
+    );
+
+    result
+}
+
+/// Builds the per-turn template inputs. Pure, so the message flattening below
+/// is testable without a model.
+fn build_template_inputs(request: &LocalLlmRequest) -> ChatTemplateInputs {
+    ChatTemplateInputs {
+        messages: to_chat_messages(request),
+        tools: request
+            .tools
+            .as_ref()
+            .map(|tools| {
+                tools
+                    .iter()
+                    .map(|tool| ChatTool {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                        parameters: tool.parameters_json_schema.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        add_generation_prompt: true,
+        // `enable_thinking` is the request's, but `reasoning_format` is ours
+        // unconditionally: it is what makes the generated parser route thinking
+        // into `reasoning_content` instead of leaving it inline in the answer,
+        // and a model that is not thinking simply produces none. "auto" is
+        // upstream's recommended value (common.h:399 — "in most cases, use
+        // COMMON_REASONING_FORMAT_AUTO").
+        reasoning_format: "auto".to_string(),
+        enable_thinking: request.enable_thinking.unwrap_or(true),
+        ..Default::default()
+    }
+}
+
+/// Flattens the wire message list into `common_chat_msg`s.
+///
+/// Two shape mismatches to absorb, both from `request-mapping.ts`:
+///
+/// - `system_prompt` is a separate request field rather than a message, so it
+///   becomes the leading system message.
+/// - An assistant turn with N tool calls arrives as N separate wire messages,
+///   one per call (`request-mapping.ts:267-276`), plus possibly a text-only
+///   assistant message. A chat template expects **one** assistant message with
+///   a `tool_calls` array; rendering N adjacent assistant turns would put N
+///   turn headers in the prompt and teach the model a format it never saw in
+///   training. So consecutive assistant messages are merged.
+fn to_chat_messages(request: &LocalLlmRequest) -> Vec<ChatMsg> {
+    let mut out: Vec<ChatMsg> = Vec::with_capacity(request.messages.len() + 1);
+
+    if let Some(system) = request.system_prompt.as_ref().filter(|s| !s.is_empty()) {
+        out.push(ChatMsg {
+            role: "system".into(),
+            content: system.clone(),
+            ..Default::default()
+        });
+    }
+
+    for message in &request.messages {
+        match message.role.as_str() {
+            "assistant" => push_assistant(&mut out, message),
+            "toolResult" => out.push(ChatMsg {
+                role: "tool".into(),
+                content: message.result_json.clone().unwrap_or_default(),
+                tool_name: message.tool_name.clone().unwrap_or_default(),
+                tool_call_id: message.tool_call_id.clone().unwrap_or_default(),
+                ..Default::default()
+            }),
+            // "user" and anything unrecognized. An unknown role is passed
+            // through as a user turn rather than dropped: losing a message
+            // silently would corrupt the conversation far more than mislabeling
+            // one, and the wire type is closed on the TS side anyway.
+            _ => out.push(ChatMsg {
+                role: "user".into(),
+                content: message.text.clone().unwrap_or_default(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    out
+}
+
+fn push_assistant(out: &mut Vec<ChatMsg>, message: &LlmMessage) {
+    let tool_call = message.tool_name.as_ref().map(|name| ChatToolCall {
+        name: name.clone(),
+        arguments: message.args_json.clone().unwrap_or_else(|| "{}".to_string()),
+        id: message.tool_call_id.clone().unwrap_or_default(),
+    });
+
+    if let Some(previous) = out.last_mut().filter(|m| m.role == "assistant") {
+        if let Some(text) = message.text.as_ref().filter(|t| !t.is_empty()) {
+            if !previous.content.is_empty() {
+                previous.content.push('\n');
+            }
+            previous.content.push_str(text);
+        }
+        previous.tool_calls.extend(tool_call);
+        return;
+    }
+
+    out.push(ChatMsg {
+        role: "assistant".into(),
+        content: message.text.clone().unwrap_or_default(),
+        tool_calls: tool_call.into_iter().collect(),
+        ..Default::default()
+    });
+}
+
+/// "auto" (default) | "on" | "off", per the wire field's documented semantics.
+/// "auto" means "honour the grammar when the template produced one", which is
+/// why an absent grammar is not a disagreement.
+fn constrained_decoding_enabled(request: &LocalLlmRequest) -> bool {
+    !matches!(request.constrained_decoding.as_deref(), Some("off"))
+}
+
+/// The sampler chain for one turn.
+///
+/// Grammar first: it is a *constraint*, and constraining after a distribution
+/// has already been sampled from would do nothing.
+fn build_sampler(
+    model: &LlamaModel,
+    request: &LocalLlmRequest,
+    applied: &ChatTemplateResult,
+) -> Result<LlamaSampler, Error> {
+    let mut samplers: Vec<LlamaSampler> = Vec::new();
+
+    if !applied.grammar.is_empty() && constrained_decoding_enabled(request) {
+        let patterns: Vec<String> = applied
+            .grammar_triggers
+            .iter()
+            .filter(|t| {
+                matches!(
+                    GrammarTriggerType::from_raw(t.trigger_type),
+                    Some(GrammarTriggerType::Pattern) | Some(GrammarTriggerType::PatternFull)
+                )
+            })
+            .map(|t| t.value.clone())
+            .collect();
+        let tokens: Vec<LlamaToken> = applied
+            .grammar_triggers
+            .iter()
+            .filter(|t| GrammarTriggerType::from_raw(t.trigger_type) == Some(GrammarTriggerType::Token))
+            .map(|t| LlamaToken(t.token))
+            .collect();
+
+        let grammar = if applied.grammar_lazy {
+            // Lazy: the model writes prose freely and is constrained to valid
+            // tool-call JSON only once a trigger fires. Eager-constraining a
+            // whole turn would force a tool call on every single reply.
+            LlamaSampler::grammar_lazy_patterns(model, &applied.grammar, "root", &patterns, &tokens)
+        } else {
+            LlamaSampler::grammar(model, &applied.grammar, "root")
+        }
+        .map_err(|e| Error::InvalidInput(format!("Invalid grammar: {e}")))?;
+        samplers.push(grammar);
+    }
+
+    let temperature = request.temperature.unwrap_or(f64::from(DEFAULT_TEMPERATURE)) as f32;
+    if temperature <= 0.0 {
+        // Not `temp(0.0)` + `dist`: llama.cpp's temp sampler with t <= 0 keeps
+        // the max logit and -infs the rest, which greedy expresses directly and
+        // without a redundant distribution draw.
+        samplers.push(LlamaSampler::greedy());
+    } else {
+        samplers.push(LlamaSampler::temp(temperature));
+        samplers.push(LlamaSampler::top_p(0.95, 1));
+        samplers.push(LlamaSampler::dist(RANDOM_SEED));
+    }
+
+    Ok(LlamaSampler::chain_simple(samplers))
+}
+
+/// Detokenizes one token.
+///
+/// `special = true` on purpose: the chat parser is matching this template's own
+/// markers, and some of them (`<think>`, `<tool_call>`) are real vocabulary
+/// tokens on some models and plain text on others. Hiding specials would make
+/// the parse depend on which of those two a given GGUF chose.
+///
+/// The two-step buffer sizing mirrors the deprecated `token_to_bytes`, which is
+/// the only reason this helper exists rather than a direct call.
+fn detokenize(model: &LlamaModel, token: LlamaToken) -> Result<Vec<u8>, Error> {
+    use llama_cpp_2::TokenToStringError;
+    match model.token_to_piece_bytes(token, 32, true, None) {
+        Err(TokenToStringError::InsufficientBufferSpace(needed)) => model
+            .token_to_piece_bytes(
+                token,
+                usize::try_from(-needed).unwrap_or(1024),
+                true,
+                None,
+            )
+            .map_err(|e| Error::Llama { op: "Failed to detokenize", message: e.to_string() }),
+        // A token with no printable form (some control tokens) is not an error;
+        // it contributes nothing to the text stream.
+        Err(TokenToStringError::UnknownTokenType) => Ok(Vec::new()),
+        other => other.map_err(|e| Error::Llama {
+            op: "Failed to detokenize",
+            message: e.to_string(),
+        }),
+    }
+}
+
+/// Reuses as much of the KV cache as is provably safe and returns how many
+/// prompt tokens are already resident.
+///
+/// # The `false` return is not advisory
+///
+/// `llama_memory_seq_rm` returns false when it cannot honour the truncation —
+/// on a recurrent memory that means the rollback is longer than the `n_rs_seq`
+/// snapshot ring. Decoding from `keep` anyway would produce **wrong output**,
+/// not merely stale output, because the recurrent state still reflects tokens
+/// that are no longer in the prompt. A false therefore falls all the way back
+/// to a full reprocess, which is slower and always correct.
+fn reuse_kv_prefix(
+    ctx: &mut LlamaContext<'_>,
+    cached: &mut Vec<LlamaToken>,
+    prompt_tokens: &[LlamaToken],
+) -> usize {
+    let mut keep = append_only_prefix_len(cached, prompt_tokens);
+
+    let removed = ctx
+        .clear_kv_cache_seq(Some(SEQ_ID as u32), Some(keep as u32), None)
+        .unwrap_or(false);
+    if !removed {
+        keep = 0;
+    }
+    if keep == 0 {
+        ctx.clear_kv_cache();
+        cached.clear();
+    } else {
+        cached.truncate(keep);
+    }
+
+    keep
+}
+
+/// The whole turn, from a rendered prompt to the last event.
+///
+/// Split out of `generate` so the caller can wrap it in one place with the
+/// "invalidate the cache on any failure" guard, rather than repeating that on
+/// every `?`.
+fn decode_turn(
+    ctx: &mut LlamaContext<'_>,
+    cached: &mut Vec<LlamaToken>,
+    request: &LocalLlmRequest,
+    cancel: &AtomicBool,
+    applied: &ChatTemplateResult,
+    emit: &mut dyn FnMut(LlmEvent),
+    context: &ContextRef,
+) -> Result<(), Error> {
+    // `model` is a `&LlamaModel` field on the context, so copying it out ends
+    // the borrow immediately and leaves `ctx` free to be borrowed mutably.
+    let model: &LlamaModel = ctx.model;
+
+    // `AddBos::Never`: `common_chat_templates_init` reads `add_bos` off the
+    // vocab and the template already emitted BOS if the model wants one.
+    // Adding a second one here would double it.
+    let prompt_tokens = model.str_to_token(&applied.prompt, AddBos::Never).map_err(|e| {
+        Error::Llama { op: "Failed to tokenize the prompt", message: e.to_string() }
+    })?;
+
+    // Not merely defensive: an empty prompt would leave the batch empty and
+    // the first `sample` would read logits at index -1. Every chat template
+    // renders something, so reaching this means the template is broken.
+    if prompt_tokens.is_empty() {
+        return Err(Error::InvalidInput(
+            "the chat template rendered an empty prompt".into(),
+        ));
+    }
+
+    let n_ctx = ctx.n_ctx() as usize;
+    if prompt_tokens.len() >= n_ctx {
+        return Err(Error::PromptTooLong {
+            tokens: prompt_tokens.len(),
+            context_size: n_ctx as u32,
+        });
+    }
+
+    let keep = reuse_kv_prefix(ctx, cached, &prompt_tokens);
+    context.record_kv_reuse(keep);
+
+    let n_batch = (ctx.n_batch() as usize).max(1);
+    let mut batch = LlamaBatch::new(n_batch, 1);
+    let mut pos = keep as i32;
+
+    let mut index = keep;
+    while index < prompt_tokens.len() {
+        let end = (index + n_batch).min(prompt_tokens.len());
+        batch.clear();
+        for (offset, token) in prompt_tokens[index..end].iter().enumerate() {
+            // Logits are only needed for the very last prompt token — that is
+            // what the first sample reads.
+            let is_last = index + offset == prompt_tokens.len() - 1;
+            batch.add(*token, pos, &[SEQ_ID], is_last).map_err(|e| Error::Llama {
+                op: "Failed to build the prompt batch",
+                message: e.to_string(),
+            })?;
+            pos += 1;
+        }
+        ctx.decode(&mut batch).map_err(|e| Error::Llama {
+            op: "Failed to decode the prompt",
+            message: e.to_string(),
+        })?;
+        index = end;
+    }
+    cached.clear();
+    cached.extend_from_slice(&prompt_tokens);
+
+    let mut sampler = build_sampler(model, request, applied)?;
+
+    // The template's stop sequences. The wire request has no stop-sequence
+    // field of its own, so these are the whole set — and they are the ones that
+    // matter anyway: a turn-closing marker that the vocab does not expose as an
+    // EOG token would otherwise run the decode straight past the end of the
+    // turn, which is the exact failure `response-text-scanner.ts` was added to
+    // paper over on the LiteRT-LM side.
+    let mut decoder = StreamDecoder::new(&applied.additional_stops);
+
+    // The turn budget. `max_tokens` caps it, and the context always does — a
+    // decode past `n_ctx` is an error inside llama.cpp, not a truncation.
+    let budget = request
+        .max_tokens
+        .map(|m| m as usize)
+        .filter(|m| *m > 0)
+        .unwrap_or(usize::MAX)
+        .min(n_ctx - prompt_tokens.len());
+
+    let mut prev_msg = ChatMsg::default();
+    let mut raw_text = String::new();
+    let mut emitted_anything = false;
+    // Counts tokens the model produced, including the EOG or stop-sequence
+    // token it ended on — that is what `Usage.completionTokens` means. It is
+    // deliberately not the same as the number appended to `cached`, which
+    // excludes that final token because it is never decoded.
+    let mut sampled = 0usize;
+
+    while sampled < budget {
+        // Once per token, before the expensive part, so a cancel lands within
+        // one token rather than at the end of the turn.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+
+        let token = sampler.sample(ctx, batch.n_tokens() - 1);
+        sampler.accept(token);
+        sampled += 1;
+        if model.is_eog_token(token) {
+            break;
+        }
+
+        let step = decoder.push_bytes(&detokenize(model, token)?);
+        if let Some(text) = step.text {
+            raw_text.push_str(&text);
+        }
+
+        if let Some(msg) = parse_partial(&decoder, applied) {
+            emitted_anything |= emit_message_deltas(&prev_msg, &msg, emit);
+            prev_msg = msg;
+        }
+
+        if step.stop {
+            break;
+        }
+
+        batch.clear();
+        batch.add(token, pos, &[SEQ_ID], true).map_err(|e| Error::Llama {
+            op: "Failed to build the decode batch",
+            message: e.to_string(),
+        })?;
+        pos += 1;
+        ctx.decode(&mut batch).map_err(|e| Error::Llama {
+            op: "Failed to decode",
+            message: e.to_string(),
+        })?;
+        cached.push(token);
+    }
+
+    if let Some(text) = decoder.flush() {
+        raw_text.push_str(&text);
+    }
+
+    // One last parse with `is_partial = false`, which is what lets the parser
+    // settle a trailing tool call it was still treating as incomplete.
+    match chat_shim::parse(
+        decoder.text(),
+        false,
+        applied.format,
+        true,
+        &applied.parser,
+        &applied.generation_prompt,
+    ) {
+        Ok(ParseOutcome::Parsed(msg)) => {
+            emitted_anything |= emit_message_deltas(&prev_msg, &msg, emit);
+            prev_msg = msg;
+        }
+        Ok(ParseOutcome::NotParseable(why)) => {
+            eprintln!("[pidroid][llama] final parse did not match the template: {why}");
+        }
+        Err(err) => {
+            eprintln!("[pidroid][llama] final parse failed: {err}");
+        }
+    }
+
+    // Tool calls are emitted here, from the settled message, and NOT from the
+    // per-token diffs. `LlmEvent::ToolCall` carries a complete `argsJson` — the
+    // TS adapter documents it as arriving "as ONE complete wire event, never
+    // incrementally" (event-adapter.ts) and immediately `JSON.parse`s it — so
+    // forwarding `compute_diffs`'s incremental argument fragments would hand it
+    // a stream of unparseable half-objects.
+    for event in tool_calls_to_events(&prev_msg, &request.request_id) {
+        emitted_anything = true;
+        emit(event);
+    }
+
+    // Last resort: the parser produced nothing at all for a turn that did
+    // generate text. Better a raw answer than a silently empty one.
+    if !emitted_anything && !raw_text.is_empty() {
+        emit(LlmEvent::TextDelta { text: raw_text });
+    }
+
+    emit(LlmEvent::Usage {
+        prompt_tokens: prompt_tokens.len() as u32,
+        completion_tokens: sampled as u32,
+    });
+    Ok(())
+}
+
+/// Parses the turn so far, treating "does not parse yet" as "no update".
+///
+/// A half-written tool call fails to parse on most of the tokens that make it
+/// up; that is the normal state of a stream, not an error, and it must not end
+/// the turn.
+fn parse_partial(decoder: &StreamDecoder, applied: &ChatTemplateResult) -> Option<ChatMsg> {
+    match chat_shim::parse(
+        decoder.text(),
+        true,
+        applied.format,
+        true,
+        &applied.parser,
+        &applied.generation_prompt,
+    ) {
+        Ok(ParseOutcome::Parsed(msg)) => Some(msg),
+        Ok(ParseOutcome::NotParseable(_)) => None,
+        Err(err) => {
+            eprintln!("[pidroid][llama] partial parse failed: {err}");
+            None
+        }
+    }
+}
+
+/// Emits the text/reasoning deltas between two consecutive parses. Returns
+/// whether anything was emitted.
+///
+/// A `compute_diffs` failure is swallowed rather than propagated: it throws
+/// when a partial re-parse *loses* a tool call (upstream's "Invalid diff: now
+/// finding less tool calls"), which a mid-stream reparse can legitimately do.
+/// Keeping `prev_msg` where it is lets the next token's diff catch up, whereas
+/// failing the turn would throw away a working generation over a transient
+/// parser state.
+fn emit_message_deltas(
+    prev: &ChatMsg,
+    next: &ChatMsg,
+    emit: &mut dyn FnMut(LlmEvent),
+) -> bool {
+    let diffs = match chat_shim::compute_diffs(prev, next) {
+        Ok(diffs) => diffs,
+        Err(err) => {
+            eprintln!("[pidroid][llama] skipping an unstable streaming diff: {err}");
+            return false;
+        }
+    };
+
+    let mut emitted = false;
+    for diff in &diffs {
+        for event in chat_delta_to_events(diff) {
+            emitted = true;
+            emit(event);
+        }
+    }
+    emitted
+}
+
+/// One `common_chat_msg_diff` -> wire events.
+///
+/// Pure, and deliberately narrow: `content` and `reasoning_content` only. Tool
+/// calls are excluded because the diff's `tool_call_delta.arguments` is an
+/// argument *fragment* and `LlmEvent::ToolCall` has no fragment representation
+/// — see the comment at the emit site in `decode_turn`.
+fn chat_delta_to_events(diff: &ChatMsgDiff) -> Vec<LlmEvent> {
+    let mut events = Vec::new();
+    if !diff.reasoning_content_delta.is_empty() {
+        events.push(LlmEvent::ThinkingDelta { text: diff.reasoning_content_delta.clone() });
+    }
+    if !diff.content_delta.is_empty() {
+        events.push(LlmEvent::TextDelta { text: diff.content_delta.clone() });
+    }
+    events
+}
+
+/// The settled message's tool calls -> wire events.
+///
+/// `common_chat_msg` leaves `id` empty for most templates (only a few carry one
+/// in the generated text), but `LlmEvent::ToolCall.id` is what pi-ai matches a
+/// later `toolResult` message against, so an empty id would make every result
+/// unattributable. Synthesised ids are derived from the request id and the call
+/// index so they are unique across concurrent requests and stable across a
+/// retry of the same one.
+fn tool_calls_to_events(msg: &ChatMsg, request_id: &str) -> Vec<LlmEvent> {
+    msg.tool_calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| LlmEvent::ToolCall {
+            id: if call.id.is_empty() {
+                format!("{request_id}-tool-{index}")
+            } else {
+                call.id.clone()
+            },
+            name: call.name.clone(),
+            // An empty arguments string is not valid JSON, and the TS side
+            // parses this eagerly. A no-argument call is `{}`.
+            args_json: if call.arguments.is_empty() {
+                "{}".to_string()
+            } else {
+                call.arguments.clone()
+            },
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::LlmToolDecl;
+
+    fn request(messages: Vec<LlmMessage>) -> LocalLlmRequest {
+        LocalLlmRequest {
+            request_id: "req-1".into(),
+            messages,
+            system_prompt: None,
+            tools: None,
+            max_tokens: None,
+            temperature: None,
+            enable_thinking: None,
+            constrained_decoding: None,
+        }
+    }
+
+    fn wire(role: &str) -> LlmMessage {
+        LlmMessage {
+            role: role.into(),
+            text: None,
+            tool_call_id: None,
+            tool_name: None,
+            args_json: None,
+            result_json: None,
+        }
+    }
+
+    #[test]
+    fn the_system_prompt_becomes_the_leading_system_message() {
+        let mut req = request(vec![LlmMessage { text: Some("hi".into()), ..wire("user") }]);
+        req.system_prompt = Some("be terse".into());
+
+        let msgs = to_chat_messages(&req);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "system");
+        assert_eq!(msgs[0].content, "be terse");
+        assert_eq!(msgs[1].role, "user");
+    }
+
+    /// An empty system prompt must not produce an empty system turn — some
+    /// templates render one unconditionally and the model then sees a blank
+    /// instruction block.
+    #[test]
+    fn an_empty_system_prompt_produces_no_message() {
+        let mut req = request(vec![LlmMessage { text: Some("hi".into()), ..wire("user") }]);
+        req.system_prompt = Some(String::new());
+        assert_eq!(to_chat_messages(&req).len(), 1);
+    }
+
+    /// `request-mapping.ts` emits one wire message per tool call. A template
+    /// expects one assistant turn carrying them all.
+    #[test]
+    fn consecutive_assistant_tool_calls_merge_into_one_turn() {
+        let req = request(vec![
+            LlmMessage { text: Some("hi".into()), ..wire("user") },
+            LlmMessage { text: Some("on it".into()), ..wire("assistant") },
+            LlmMessage {
+                tool_name: Some("a".into()),
+                args_json: Some(r#"{"x":1}"#.into()),
+                tool_call_id: Some("call_a".into()),
+                ..wire("assistant")
+            },
+            LlmMessage {
+                tool_name: Some("b".into()),
+                args_json: Some(r#"{"y":2}"#.into()),
+                tool_call_id: Some("call_b".into()),
+                ..wire("assistant")
+            },
+            LlmMessage {
+                tool_name: Some("a".into()),
+                tool_call_id: Some("call_a".into()),
+                result_json: Some(r#"{"ok":true}"#.into()),
+                ..wire("toolResult")
+            },
+        ]);
+
+        let msgs = to_chat_messages(&req);
+        assert_eq!(msgs.len(), 3, "expected user + one assistant + one tool: {msgs:?}");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs[1].content, "on it");
+        assert_eq!(msgs[1].tool_calls.len(), 2);
+        assert_eq!(msgs[1].tool_calls[0].name, "a");
+        assert_eq!(msgs[1].tool_calls[1].name, "b");
+        assert_eq!(msgs[2].role, "tool", "toolResult maps to the template's `tool` role");
+        assert_eq!(msgs[2].tool_call_id, "call_a");
+        assert_eq!(msgs[2].content, r#"{"ok":true}"#);
+    }
+
+    /// Splitting the turn with a tool result must start a new assistant turn,
+    /// not append to the one before it.
+    #[test]
+    fn a_tool_result_breaks_the_assistant_merge_run() {
+        let req = request(vec![
+            LlmMessage { tool_name: Some("a".into()), ..wire("assistant") },
+            LlmMessage { result_json: Some("{}".into()), ..wire("toolResult") },
+            LlmMessage { tool_name: Some("b".into()), ..wire("assistant") },
+        ]);
+        let msgs = to_chat_messages(&req);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].tool_calls.len(), 1);
+        assert_eq!(msgs[2].tool_calls.len(), 1);
+    }
+
+    #[test]
+    fn tools_carry_their_json_schema_through() {
+        let mut req = request(vec![]);
+        req.tools = Some(vec![LlmToolDecl {
+            name: "get_weather".into(),
+            description: "get the weather".into(),
+            parameters_json_schema: r#"{"type":"object"}"#.into(),
+        }]);
+
+        let inputs = build_template_inputs(&req);
+        assert_eq!(inputs.tools.len(), 1);
+        assert_eq!(inputs.tools[0].parameters, r#"{"type":"object"}"#);
+    }
+
+    /// Criterion (2) in one assertion: reasoning must be requested at apply
+    /// time or the parser leaves `<think>` inline in the answer and nothing
+    /// reports it. See the matching comment in `shim/chat_shim.cpp`.
+    #[test]
+    fn reasoning_extraction_is_always_requested() {
+        let inputs = build_template_inputs(&request(vec![]));
+        assert_eq!(inputs.reasoning_format, "auto");
+    }
+
+    #[test]
+    fn enable_thinking_defaults_on_and_is_honoured_when_set() {
+        assert!(build_template_inputs(&request(vec![])).enable_thinking);
+        let mut req = request(vec![]);
+        req.enable_thinking = Some(false);
+        assert!(!build_template_inputs(&req).enable_thinking);
+    }
+
+    #[test]
+    fn constrained_decoding_is_on_unless_explicitly_off() {
+        let mut req = request(vec![]);
+        assert!(constrained_decoding_enabled(&req), "absent means auto");
+        req.constrained_decoding = Some("auto".into());
+        assert!(constrained_decoding_enabled(&req));
+        req.constrained_decoding = Some("on".into());
+        assert!(constrained_decoding_enabled(&req));
+        req.constrained_decoding = Some("off".into());
+        assert!(!constrained_decoding_enabled(&req));
+    }
+
+    fn diff(reasoning: &str, content: &str) -> ChatMsgDiff {
+        ChatMsgDiff {
+            reasoning_content_delta: reasoning.into(),
+            content_delta: content.into(),
+            tool_call_index: -1,
+            tool_call_delta: ChatToolCall::default(),
+        }
+    }
+
+    #[test]
+    fn a_content_delta_becomes_a_text_delta() {
+        let events = chat_delta_to_events(&diff("", "hello"));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], LlmEvent::TextDelta { text } if text == "hello"));
+    }
+
+    #[test]
+    fn a_reasoning_delta_becomes_a_thinking_delta() {
+        let events = chat_delta_to_events(&diff("hmm", ""));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], LlmEvent::ThinkingDelta { text } if text == "hmm"));
+    }
+
+    #[test]
+    fn an_empty_delta_produces_no_events() {
+        assert!(chat_delta_to_events(&diff("", "")).is_empty());
+    }
+
+    /// A diff carrying only a tool-call fragment must produce nothing here —
+    /// the fragment is not a complete `argsJson` and the wire type has no way
+    /// to say "partial".
+    #[test]
+    fn a_tool_call_fragment_delta_produces_no_events() {
+        let d = ChatMsgDiff {
+            tool_call_index: 0,
+            tool_call_delta: ChatToolCall {
+                name: "f".into(),
+                arguments: r#"{"a":"#.into(),
+                id: String::new(),
+            },
+            ..diff("", "")
+        };
+        assert!(chat_delta_to_events(&d).is_empty());
+    }
+
+    #[test]
+    fn tool_calls_get_ids_and_never_an_empty_args_json() {
+        let msg = ChatMsg {
+            tool_calls: vec![
+                ChatToolCall { name: "a".into(), arguments: String::new(), id: String::new() },
+                ChatToolCall {
+                    name: "b".into(),
+                    arguments: r#"{"x":1}"#.into(),
+                    id: "given".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let events = tool_calls_to_events(&msg, "req-1");
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            LlmEvent::ToolCall { id, name, args_json } => {
+                assert_eq!(id, "req-1-tool-0", "an id must be synthesised when the model gives none");
+                assert_eq!(name, "a");
+                assert_eq!(args_json, "{}", "an empty args string is not parseable JSON");
+            }
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+        match &events[1] {
+            LlmEvent::ToolCall { id, args_json, .. } => {
+                assert_eq!(id, "given", "a model-supplied id must be preserved");
+                assert_eq!(args_json, r#"{"x":1}"#);
+            }
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+    }
+}

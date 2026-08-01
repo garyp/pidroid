@@ -1,15 +1,24 @@
 //! The llama.cpp engine: Rust-native, every platform we ship on.
 //!
 //! Unlike `litertlm_engine.rs` (a forwarder to Kotlin), this one owns the
-//! weights. Task 5 landed load / unload / status; `generate` is Task 6.
+//! weights — which is what makes `release` here a real memory operation rather
+//! than a message to somebody else, and why it has to reckon with an in-flight
+//! decode holding `Arc`s to the very model it is about to free.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::available_parallelism;
+use std::time::Duration;
 
 use tauri::ipc::Channel;
 
-use crate::engine::{LocalLlmEngine, LLAMA_CPP_NOT_IMPLEMENTED};
-use crate::llama::{self, Context, ContextParams, ContextRef, Model, ModelLoadParams, ModelRef};
+use crate::engine::LocalLlmEngine;
+use crate::llama::{
+    self, ChatTemplates, Context, ContextParams, ContextRef, GenerationInputs, Model,
+    ModelLoadParams, ModelRef,
+};
 use crate::models::{
     LlmEvent, LoadModelRequest, LoadModelResponse, LocalLlmRequest, Runtime, StatusResponse,
 };
@@ -31,34 +40,163 @@ const ACTIVE_BACKEND: &str = "cpu";
 /// to be wrong in.
 const DEFAULT_CONTEXT_SIZE: u32 = 4096;
 
+/// How long `release` waits for in-flight decodes to notice their cancel flag.
+///
+/// The flag is polled once per token, so the real bound is one token — tens of
+/// milliseconds on a phone, worst case a few hundred on a large prompt's first
+/// token. Anything approaching this timeout means a decode is wedged inside
+/// llama.cpp, which is a bug rather than slowness, and the right answer then is
+/// to report a failed release (see `release`) rather than to free the weights
+/// out from under it.
+const RELEASE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The in-flight generations, and the barrier `release` waits on.
+///
+/// # Why a barrier and not just a flag
+///
+/// `generate` clones `Arc<Context>`/`Arc<ChatTemplates>` into a decode thread
+/// and returns immediately, as `LocalLlmEngine::generate`'s contract requires.
+/// That makes `release` a *refcount decrement*, not a free: a `load_model`
+/// issued mid-decode would drop the engine's handles, construct and load the
+/// next model, and only then would the finishing decode drop the last reference
+/// to the previous one — two multi-gigabyte models resident at once, which is
+/// precisely the OOM this plugin exists to prevent.
+///
+/// So `release` must cancel **and join**. `running` is incremented while the
+/// engine's handles are still cloned into the thread and decremented only after
+/// that thread has dropped them, and `idle` is notified on the decrement.
+#[derive(Default)]
+struct JobsState {
+    cancels: HashMap<String, Arc<AtomicBool>>,
+    /// Threads that have begun and not yet dropped their handles. Distinct from
+    /// `cancels.len()`: a cancelled job stays running until it notices.
+    running: usize,
+}
+
+#[derive(Default)]
+struct Jobs {
+    state: Mutex<JobsState>,
+    idle: Condvar,
+}
+
+impl Jobs {
+    /// Registers a generation and hands back its cancel flag.
+    ///
+    /// Called on the caller's thread *before* the decode thread is spawned, so
+    /// a `cancel_generation` issued the instant `generate` returns can never
+    /// race ahead of the registration.
+    fn begin(&self, request_id: &str) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut state = llama::lock(&self.state);
+        // Same request id twice: the newer registration wins the map slot, but
+        // both threads keep their own flag, so cancelling the id only reaches
+        // the newer one. That is the same "last writer wins" the Kotlin host
+        // has, and the TS layer never reuses a request id anyway.
+        state.cancels.insert(request_id.to_string(), Arc::clone(&flag));
+        state.running += 1;
+        flag
+    }
+
+    /// Called by the decode thread once it has dropped every engine handle.
+    fn finish(&self, request_id: &str) {
+        let mut state = llama::lock(&self.state);
+        state.cancels.remove(request_id);
+        state.running = state.running.saturating_sub(1);
+        drop(state);
+        self.idle.notify_all();
+    }
+
+    fn cancel(&self, request_id: &str) {
+        if let Some(flag) = llama::lock(&self.state).cancels.get(request_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Cancels everything in flight and waits for the threads to let go.
+    /// Returns false on timeout, which the caller must treat as a failed
+    /// release rather than as a slow one.
+    fn cancel_all_and_join(&self, timeout: Duration) -> bool {
+        let mut state = llama::lock(&self.state);
+        for flag in state.cancels.values() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        while state.running > 0 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, wait) = self
+                .idle
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            if wait.timed_out() && state.running > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 pub struct LlamaCppEngine {
     /// `Option` because an engine exists before it has a model — `load_into_slot`
-    /// constructs it, then calls `load`. Both handles are `Arc`s so Task 6's
-    /// `generate` can clone them into a blocking task and let the dispatcher's
-    /// read guard drop; see `LocalLlmEngine::generate`'s contract.
+    /// constructs it, then calls `load`. Every handle is an `Arc` so `generate`
+    /// can clone them into a decode thread and let the dispatcher's read guard
+    /// drop; see `LocalLlmEngine::generate`'s contract.
     model: Option<ModelRef>,
     context: Option<ContextRef>,
+    /// Parsed once per model, not per turn: `common_chat_templates_init` lexes
+    /// and parses the Jinja source.
+    templates: Option<Arc<ChatTemplates>>,
     model_path: Option<String>,
+    jobs: Arc<Jobs>,
 }
 
 impl LlamaCppEngine {
     pub fn new() -> Self {
-        Self { model: None, context: None, model_path: None }
+        Self {
+            model: None,
+            context: None,
+            templates: None,
+            model_path: None,
+            jobs: Arc::new(Jobs::default()),
+        }
     }
 
-    /// Drops the resident model and context, in that order of declaration but
-    /// context-first at runtime (the context borrows the model through the
-    /// `self_cell`, so its `Arc` must go first for the model's to reach zero).
+    /// Cancels every in-flight decode, waits for it, then drops the resident
+    /// model and context — context first at runtime (the context borrows the
+    /// model through the `self_cell`, so its `Arc` must go first for the
+    /// model's to reach zero).
     ///
     /// The dispatcher only swaps engines when the *runtime* changes, so a
     /// same-runtime reload lands on `load` with this engine still holding the
     /// previous weights. Releasing here is what keeps two multi-gigabyte models
     /// from being resident at once — the Kotlin host does exactly the same thing
     /// in `LiteRtLmEngineHost.load`.
-    fn release(&mut self) {
+    ///
+    /// **The join is the load-bearing part.** Since `generate` clones the
+    /// handles into a decode thread, clearing these fields on its own is only a
+    /// refcount decrement; a decode still running would keep the old weights
+    /// alive right through the next model's load. Failing here is deliberately
+    /// preferred to freeing anyway: `load_into_slot` aborts the swap on a failed
+    /// unload and leaves the slot empty, which is the outcome that does not
+    /// double-allocate.
+    fn release(&mut self) -> Result<()> {
+        let joined = self.jobs.cancel_all_and_join(RELEASE_JOIN_TIMEOUT);
         self.context = None;
         self.model = None;
+        self.templates = None;
         self.model_path = None;
+        if joined {
+            Ok(())
+        } else {
+            Err(Error::Message(format!(
+                "a llama.cpp generation did not stop within {}s; refusing to report the model as \
+                 released while a decode may still hold it",
+                RELEASE_JOIN_TIMEOUT.as_secs(),
+            )))
+        }
     }
 }
 
@@ -105,22 +243,23 @@ impl LocalLlmEngine for LlamaCppEngine {
         // Released BEFORE the new load, not after: two resident models is the
         // OOM this plugin exists to avoid. Also means a failed load leaves
         // nothing loaded, which is the same contract the Kotlin host documents.
-        self.release();
+        // A release that could not join an in-flight decode aborts the load
+        // outright — see `release`.
+        self.release()?;
 
-        // NOTE: this runs inline on the caller's thread, NOT on
-        // `spawn_blocking`. A `spawn_blocking` here would have to be awaited,
-        // and `LocalLlmEngine::load` is a synchronous trait method invoked from
-        // inside Tauri's async runtime — `block_on` from a runtime worker
-        // thread panics. Blocking here is acceptable and bounded: `LocalLlm`'s
-        // doc already states that a `status` overlapping a `load` waits for it,
-        // and an mmap'd GGUF load is sub-second to a few seconds.
+        // NOTE: this runs inline on the caller's thread, NOT on a worker. A
+        // worker here would have to be awaited, and `LocalLlmEngine::load` is a
+        // synchronous trait method invoked from inside Tauri's async runtime —
+        // `block_on` from a runtime worker thread panics. Blocking here is
+        // acceptable and bounded: `LocalLlm`'s doc already states that a
+        // `status` overlapping a `load` waits for it, and an mmap'd GGUF load is
+        // sub-second to a few seconds.
         //
-        // Task 6's `generate` is the opposite case and MUST use
-        // `spawn_blocking`: it has no result to await (tokens stream over the
-        // `Channel`), so it can spawn the decode with cloned `Arc`s and return
-        // immediately, which is what `LocalLlmEngine::generate`'s contract
-        // requires.
-        let (model, context) = guarded("Failed to load model", || {
+        // `generate` is the opposite case: it has no result to await (tokens
+        // stream over the `Channel`), so it spawns the decode with cloned `Arc`s
+        // and returns immediately, which is what `LocalLlmEngine::generate`'s
+        // contract requires.
+        let (model, context, templates) = guarded("Failed to load model", || {
             let model = Model::load(ModelLoadParams {
                 model_path: req.model_path.clone(),
                 // CPU-only build: offloading layers to a GPU backend that was
@@ -136,12 +275,14 @@ impl LocalLlmEngine for LlamaCppEngine {
                     n_threads: Some(default_n_threads()),
                 },
             )?;
-            Ok((model, context))
+            let templates = ChatTemplates::new(model.model())?;
+            Ok((model, context, templates))
         })
         .map_err(to_plugin_error)?;
 
         self.model = Some(model);
         self.context = Some(context);
+        self.templates = Some(Arc::new(templates));
         self.model_path = Some(req.model_path.clone());
 
         Ok(LoadModelResponse {
@@ -153,23 +294,115 @@ impl LocalLlmEngine for LlamaCppEngine {
         })
     }
 
-    fn generate(&self, _req: &LocalLlmRequest, _on_event: Channel<LlmEvent>) -> Result<()> {
-        Err(Error::Message(LLAMA_CPP_NOT_IMPLEMENTED.into()))
+    /// Spawns the decode and returns.
+    ///
+    /// Returning promptly is a hard requirement, not a preference:
+    /// `LocalLlm::generate` holds the dispatcher's RwLock **read** guard for the
+    /// duration of this call, and `std::sync::RwLock` on Linux is
+    /// writer-preferring — so a decode-long hold would let one queued
+    /// `load_model`/`unload_model` park every subsequent `cancel_generation`
+    /// (itself only a reader) behind it, and the user's cancel button would do
+    /// nothing until the generation finished on its own. See the "Contract for
+    /// engine implementors" section on `LocalLlm`.
+    ///
+    /// A dedicated `std::thread` rather than a runtime worker: this is a
+    /// CPU-bound loop that can run for minutes, it must be *joinable* (see
+    /// `release`), and it must not depend on a Tokio runtime being present —
+    /// the same engine is exercised from plain `cargo test`.
+    fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()> {
+        let (Some(context), Some(templates)) = (self.context.as_ref(), self.templates.as_ref())
+        else {
+            return Err(Error::Message(crate::engine::NO_MODEL_LOADED.into()));
+        };
+        let context = Arc::clone(context);
+        let templates = Arc::clone(templates);
+        let jobs = Arc::clone(&self.jobs);
+        let request = req.clone();
+        let request_id = req.request_id.clone();
+
+        // Registered on THIS thread, before the spawn: a `cancel_generation`
+        // issued the instant this function returns must find the job.
+        let cancel = jobs.begin(&request_id);
+
+        // Kept out of the closure so the spawn-failure path below can still
+        // unregister the job it just created.
+        let jobs_for_thread = Arc::clone(&jobs);
+        let id_for_thread = request_id.clone();
+
+        let spawned = std::thread::Builder::new()
+            // Linux caps thread names at 15 bytes and silently drops longer
+            // ones, so this is short enough to actually show up in a trace.
+            .name("pidroid-decode".into())
+            .spawn(move || {
+                let terminal = {
+                    // Scoped so both handles are dropped BEFORE `finish` below
+                    // decrements the running count — `release` treats that
+                    // count reaching zero as "no decode still holds the model",
+                    // and a handle outliving it would make the join a lie.
+                    let context = context;
+                    let templates = templates;
+                    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        llama::generate(
+                            GenerationInputs {
+                                context: &context,
+                                templates: &templates,
+                                request: &request,
+                                cancel: &cancel,
+                            },
+                            &mut |event| {
+                                // A send failure means the webview dropped the
+                                // channel; the decode is then pointless, so ask
+                                // it to stop rather than burning CPU into a
+                                // closed pipe.
+                                if on_event.send(event).is_err() {
+                                    cancel.store(true, Ordering::Relaxed);
+                                }
+                            },
+                        )
+                    }));
+                    match outcome {
+                        Ok(Ok(())) => LlmEvent::Done,
+                        Ok(Err(err)) => LlmEvent::Error { message: err.to_string() },
+                        Err(_) => {
+                            // The KV cache and the token cache may disagree
+                            // after a panic; the next turn must not reuse it.
+                            context.invalidate_cache();
+                            LlmEvent::Error {
+                                message: llama::Error::Panicked.to_string(),
+                            }
+                        }
+                    }
+                };
+                // Exactly one terminal event per generation, on every path
+                // including a panic — `local-model-provider.ts` settles the
+                // stream on it and would otherwise hang forever.
+                let _ = on_event.send(terminal);
+                jobs_for_thread.finish(&id_for_thread);
+            });
+
+        if let Err(err) = spawned {
+            jobs.finish(&request_id);
+            return Err(Error::Message(format!("could not start the decode thread: {err}")));
+        }
+        Ok(())
     }
 
-    fn cancel_generation(&self, _request_id: &str) -> Result<()> {
-        // Deliberately an error and not a silent `Ok(())`: nothing can be
-        // generating, so reporting success would be a lie the UI cannot see
-        // through.
-        Err(Error::Message(LLAMA_CPP_NOT_IMPLEMENTED.into()))
+    /// Idempotent and never an error for an unknown id.
+    ///
+    /// Cancellation races completion by nature — the UI aborts a stream at the
+    /// same moment the last token arrives — and reporting that race as a
+    /// failure would surface a spurious error on a generation that in fact
+    /// succeeded.
+    fn cancel_generation(&self, request_id: &str) -> Result<()> {
+        self.jobs.cancel(request_id);
+        Ok(())
     }
 
     fn unload(&mut self) -> Result<()> {
-        // Infallible, unlike the LiteRT-LM forwarder: the weights are ours, and
-        // dropping the `Arc`s frees them. There is no other party that could
-        // refuse.
-        self.release();
-        Ok(())
+        // Fallible, unlike a plain drop: the weights are ours, but an in-flight
+        // decode holds `Arc`s to them, so releasing means cancelling and
+        // joining. See `release`.
+        self.release()
     }
 
     fn status(&self) -> Result<StatusResponse> {
@@ -297,6 +530,8 @@ mod tests {
         }
     }
 
+    const MODEL_ENV: &str = "PIDROID_GGUF_TEST_MODEL";
+
     /// Loads a real GGUF end to end — the one test here that exercises
     /// llama.cpp's loader rather than our guards around it.
     ///
@@ -306,18 +541,10 @@ mod tests {
     /// see that directory's `gguf-manifest.json` for the pinned revisions).
     #[test]
     fn loads_a_real_gguf_when_one_is_configured() {
-        const ENV: &str = "PIDROID_GGUF_TEST_MODEL";
-        let Some(path) = std::env::var_os(ENV) else {
-            announce_skip(&format!(
-                "SKIP loads_a_real_gguf_when_one_is_configured: {ENV} is not set"
-            ));
+        let Some(path) = model_from_env(MODEL_ENV, "loads_a_real_gguf_when_one_is_configured")
+        else {
             return;
         };
-        let path = path.to_string_lossy().into_owned();
-        assert!(
-            std::path::Path::new(&path).is_file(),
-            "{ENV}={path} does not exist — unset it or point it at a GGUF",
-        );
 
         let mut engine = LlamaCppEngine::new();
         let response = engine
@@ -365,7 +592,569 @@ mod tests {
              release() must run BEFORE the new load is attempted, not after"
         );
 
-        engine.unload().expect("unload is infallible");
+        engine.unload().expect("nothing is in flight, so the release must join immediately");
         assert!(!engine.status().expect("status never fails").loaded);
     }
+
+    // -----------------------------------------------------------------------
+    // End-to-end generation against real GGUFs.
+    //
+    // These are the closest thing to the on-device gate (task brief Step 8)
+    // that can run without an emulator: the same Rust decode loop, the same
+    // shim, the same models, on the host. What they do NOT cover is the Android
+    // WebView/JNI hop and the Tauri IPC that carries `LlmEvent` to JS — see the
+    // task report's "what remains unverified" section.
+    //
+    // Two env vars because the four criteria need two different models:
+    //
+    //   PIDROID_GGUF_TEST_MODEL        any GGUF. Used for load and plain text
+    //                                  streaming. SmolLM2-135M-Instruct-Q8_0 is
+    //                                  the cheap one (139 MB, plain `llama`
+    //                                  arch, NO tool support in its template).
+    //   PIDROID_GGUF_TEST_MODEL_TOOLS  a TOOL-TUNED, THINKING model. Qwen3.5-0.8B
+    //                                  -Q4_K_M (508 MB, hybrid-recurrent). This
+    //                                  one is not interchangeable with the
+    //                                  first: SmolLM2's template has no tool
+    //                                  section at all, so it cannot exercise
+    //                                  tool calls, and it is not
+    //                                  hybrid-recurrent, so a KV-reuse result
+    //                                  from it says nothing about the
+    //                                  architecture `n_rs_seq` exists for
+    //                                  (decision doc §7 trap T6-E).
+    //
+    // Both live in ~/.cache/pidroid-test-models with a gguf-manifest.json
+    // pinning the revisions and sha256s from
+    // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md.
+    // -----------------------------------------------------------------------
+
+    const TOOL_MODEL_ENV: &str = "PIDROID_GGUF_TEST_MODEL_TOOLS";
+
+    /// Resolves a model env var, announcing a skip if it is unset.
+    fn model_from_env(var: &str, test: &str) -> Option<String> {
+        let Some(path) = std::env::var_os(var) else {
+            announce_skip(&format!("SKIP {test}: {var} is not set"));
+            return None;
+        };
+        let path = path.to_string_lossy().into_owned();
+        assert!(
+            std::path::Path::new(&path).is_file(),
+            "{var}={path} does not exist — unset it or point it at a GGUF",
+        );
+        Some(path)
+    }
+
+    fn load(path: &str, context_size: Option<u32>) -> LlamaCppEngine {
+        let mut engine = LlamaCppEngine::new();
+        engine
+            .load(&LoadModelRequest {
+                model_path: path.to_string(),
+                backend: "auto".into(),
+                cache_dir: None,
+                speculative_decoding: None,
+                runtime: Runtime::LlamaCpp.as_str().into(),
+                context_size,
+            })
+            .expect("a real GGUF must load");
+        engine
+    }
+
+    fn user_message(text: &str) -> crate::models::LlmMessage {
+        crate::models::LlmMessage {
+            role: "user".into(),
+            text: Some(text.into()),
+            tool_call_id: None,
+            tool_name: None,
+            args_json: None,
+            result_json: None,
+        }
+    }
+
+    fn assistant_message(text: &str) -> crate::models::LlmMessage {
+        crate::models::LlmMessage { role: "assistant".into(), ..user_message(text) }
+    }
+
+    fn request(id: &str, messages: Vec<crate::models::LlmMessage>) -> LocalLlmRequest {
+        LocalLlmRequest {
+            request_id: id.into(),
+            messages,
+            system_prompt: None,
+            tools: None,
+            // Small on purpose: these tests are about the plumbing, not about
+            // the model's prose, and every token costs wall-clock CPU time.
+            max_tokens: Some(64),
+            // Greedy. A sampled turn would make the tool-call and thinking
+            // assertions below flaky for no benefit.
+            temperature: Some(0.0),
+            enable_thinking: None,
+            constrained_decoding: None,
+        }
+    }
+
+    /// Drives one generation to its terminal event and returns everything the
+    /// engine emitted, in order.
+    ///
+    /// `generate` is asynchronous by contract (it spawns and returns), so the
+    /// harness has to wait for the terminal event rather than for the call.
+    /// That is also what makes "exactly one terminal event" assertable.
+    fn run_generation(engine: &LlamaCppEngine, req: LocalLlmRequest) -> Vec<LlmEvent> {
+        let (tx, rx) = std::sync::mpsc::channel::<LlmEvent>();
+        let channel = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+            let json = match body {
+                tauri::ipc::InvokeResponseBody::Json(json) => json,
+                tauri::ipc::InvokeResponseBody::Raw(bytes) => {
+                    String::from_utf8(bytes).expect("an LlmEvent is always JSON text")
+                }
+            };
+            let event: LlmEvent = serde_json::from_str(&json).expect("LlmEvent must round-trip");
+            let _ = tx.send(event);
+            Ok(())
+        });
+
+        engine.generate(&req, channel).expect("generate must return promptly");
+
+        let mut events = Vec::new();
+        loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(300))
+                .expect("the generation must produce a terminal event");
+            let terminal = matches!(event, LlmEvent::Done | LlmEvent::Error { .. });
+            events.push(event);
+            if terminal {
+                break;
+            }
+        }
+        // Nothing may follow the terminal event.
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "an event arrived after the terminal one",
+        );
+        events
+    }
+
+    fn text_of(events: &[LlmEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                LlmEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn thinking_of(events: &[LlmEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                LlmEvent::ThinkingDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_settled_once(events: &[LlmEvent]) {
+        let terminals =
+            events.iter().filter(|e| matches!(e, LlmEvent::Done | LlmEvent::Error { .. })).count();
+        assert_eq!(terminals, 1, "exactly one terminal event is required: {events:?}");
+        if let Some(LlmEvent::Error { message }) = events.iter().find_map(|e| match e {
+            LlmEvent::Error { .. } => Some(e.clone()),
+            _ => None,
+        }) {
+            panic!("generation failed: {message}");
+        }
+    }
+
+    /// Step 8 criterion (1): text streams.
+    #[test]
+    fn streams_text_from_a_real_gguf() {
+        let Some(path) = model_from_env(MODEL_ENV, "streams_text_from_a_real_gguf") else {
+            return;
+        };
+        let engine = load(&path, Some(1024));
+
+        let events =
+            run_generation(&engine, request("t1", vec![user_message("Say hello in one word.")]));
+        assert_settled_once(&events);
+
+        let text = text_of(&events);
+        assert!(!text.trim().is_empty(), "no text streamed: {events:?}");
+        assert!(
+            events.iter().any(|e| matches!(e, LlmEvent::Usage { .. })),
+            "a Usage event must precede Done: {events:?}",
+        );
+        // Streaming, not one lump: a single delta carrying the whole answer
+        // would mean the decoder was only flushed at the end.
+        let deltas = events.iter().filter(|e| matches!(e, LlmEvent::TextDelta { .. })).count();
+        assert!(deltas > 1, "expected incremental deltas, got {deltas}: {events:?}");
+    }
+
+    /// Step 8 criterion (4), on the plain-`llama` model. Necessary but NOT
+    /// sufficient — see the Qwen3.5 twin below, which is the one that matters
+    /// (decision doc §7 trap T6-E).
+    #[test]
+    fn a_second_turn_reuses_the_kv_prefix() {
+        let Some(path) = model_from_env(MODEL_ENV, "a_second_turn_reuses_the_kv_prefix") else {
+            return;
+        };
+        let (engine, context) = run_two_turns(&path);
+        let keep = context.last_kv_reuse();
+        announce_skip(&format!(
+            "[smollm2] kv-prefix reuse on turn 2: keep={keep} tokens, n_rs_seq={}",
+            context.effective_n_rs_seq(),
+        ));
+        drop(engine);
+        assert!(keep > 0, "the second turn reused nothing; the KV prefix path is not working");
+    }
+
+    /// Step 8 criterion (4) on a HYBRID-RECURRENT model — decision doc §7 trap
+    /// T6-E, the case the plain-`llama` test above cannot speak for.
+    ///
+    /// # This is a characterization test. It asserts what is TRUE today, and
+    /// what is true today is that reuse does not happen.
+    ///
+    /// Three things are measured, in increasing order of surprise:
+    ///
+    /// 1. **`n_rs_seq` is 2, not 0.** llama.cpp clamps it to 0 for
+    ///    architectures without recurrent rollback and says so only at
+    ///    `LLAMA_LOG_DEBUG`, so this rules out "the knob never took effect" as
+    ///    an explanation for anything below. (llama.cpp's own
+    ///    `llama_context: n_rs_seq = 2` line on stderr agrees, as does the
+    ///    `CPU RS buffer size = 57.80 MiB` it allocates — 3 × 19.27 MiB, exactly
+    ///    the `1 + n_rs_seq` multiplier `N_RS_SEQ`'s doc comment predicts.)
+    ///
+    /// 2. **The rollback mechanism works, and is bounded at exactly
+    ///    `N_RS_SEQ`.** A 2-token truncation returns true; a 3-token one
+    ///    returns false. So `llama_memory_recurrent::seq_rm` is behaving
+    ///    exactly as designed.
+    ///
+    /// 3. **And yet `keep` is 0 on the second turn**, because the *required*
+    ///    rollback is far larger than 2. Qwen3.5's template appends
+    ///    `<think>\n\n</think>\n\n` to the **generation prompt** and does not
+    ///    reproduce it when it re-renders that same turn as history. So turn
+    ///    2's prompt diverges from the cache at the position where turn 1's
+    ///    generation prompt ended — a rollback of the empty-think block (~5
+    ///    tokens) plus every token the model generated. For any turn that
+    ///    generated more than a word, that is tens to hundreds of tokens, and
+    ///    covering it would need an `n_rs_seq` in the same range: at 19.27 MiB
+    ///    per snapshot on the 0.8B (50.3 MiB on the 9B), `n_rs_seq = 64` is
+    ///    1.2 GB on the small model. There is no setting of this knob that
+    ///    makes cross-turn reuse work for this template.
+    ///
+    /// `append_only_prefix_len` returning 0 here is therefore correct, not a
+    /// bug: it declines a reuse that `seq_rm` would refuse anyway, and the
+    /// fallback (full reprocess) is slower but never wrong.
+    ///
+    /// **If this test starts failing, that is good news** — something changed
+    /// such that Qwen3.5 can reuse a prefix, and the finding recorded in
+    /// `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-6-report.md`
+    /// (along with the open question of whether `N_RS_SEQ` should be 0) needs
+    /// revisiting rather than the test being edited back to green.
+    #[test]
+    fn a_hybrid_recurrent_model_cannot_reuse_the_kv_prefix_across_turns() {
+        let Some(path) = model_from_env(
+            TOOL_MODEL_ENV,
+            "a_hybrid_recurrent_model_cannot_reuse_the_kv_prefix_across_turns",
+        ) else {
+            return;
+        };
+        let (engine, context) = run_two_turns(&path);
+
+        let keep = context.last_kv_reuse();
+        let n_rs_seq = context.effective_n_rs_seq();
+        announce_skip(&format!(
+            "[qwen3.5] kv-prefix reuse on turn 2: keep={keep} tokens, n_rs_seq={n_rs_seq}"
+        ));
+
+        assert_eq!(
+            n_rs_seq,
+            crate::llama::N_RS_SEQ,
+            "n_rs_seq was clamped to 0 — this arch is supposed to support recurrent rollback",
+        );
+
+        // (2): the mechanism itself. Each probe consumes the snapshot it uses,
+        // so the boundary is measured on a fresh cache each time.
+        assert_eq!(
+            rollback_probe(&path, crate::llama::N_RS_SEQ as usize),
+            Some(true),
+            "a rollback of exactly n_rs_seq tokens must succeed",
+        );
+        assert_eq!(
+            rollback_probe(&path, crate::llama::N_RS_SEQ as usize + 1),
+            Some(false),
+            "a rollback longer than n_rs_seq must fail gracefully, not silently succeed",
+        );
+
+        drop(engine);
+        assert_eq!(
+            keep, 0,
+            "Qwen3.5 reused a KV prefix across turns — see this test's doc comment; the finding \
+             in the task-6 report needs updating rather than this assertion",
+        );
+    }
+
+    /// Runs turn 1, feeds its reply back as history, runs turn 2. Returns the
+    /// engine (so the caller controls when the model is freed) and its context,
+    /// whose `last_kv_reuse` then describes turn 2.
+    fn run_two_turns(path: &str) -> (LlamaCppEngine, ContextRef) {
+        let engine = load(path, Some(2048));
+        let context = engine.context.as_ref().expect("loaded").clone();
+
+        // Thinking off for both turns: a thinking model's reasoning is dropped
+        // when the template re-renders the assistant turn, which would break
+        // the prefix for a second, unrelated reason and muddle the measurement.
+        let mut first = request("kv-1", vec![user_message("Say hello.")]);
+        first.enable_thinking = Some(false);
+        first.max_tokens = Some(16);
+        let events = run_generation(&engine, first);
+        assert_settled_once(&events);
+        let reply = text_of(&events);
+        assert_eq!(context.last_kv_reuse(), 0, "the first turn has nothing to reuse");
+
+        let mut second = request(
+            "kv-2",
+            vec![
+                user_message("Say hello."),
+                assistant_message(&reply),
+                user_message("Now say goodbye."),
+            ],
+        );
+        second.enable_thinking = Some(false);
+        second.max_tokens = Some(16);
+        let events = run_generation(&engine, second);
+        assert_settled_once(&events);
+
+        (engine, context)
+    }
+
+    /// Loads the model, generates one short turn, then asks the memory to
+    /// truncate the last `back` tokens. `Some(true)`/`Some(false)` is
+    /// `llama_memory_seq_rm`'s answer; `None` means the call could not be made
+    /// at all.
+    ///
+    /// A fresh load per probe on purpose: a successful rollback consumes the
+    /// snapshot it rewinds to, so two probes against one context would not be
+    /// independent.
+    fn rollback_probe(path: &str, back: usize) -> Option<bool> {
+        let engine = load(path, Some(1024));
+        let context = engine.context.as_ref().expect("loaded").clone();
+        let mut req = request("probe", vec![user_message("Say hello.")]);
+        req.enable_thinking = Some(false);
+        req.max_tokens = Some(8);
+        assert_settled_once(&run_generation(&engine, req));
+
+        context.with_context_and_cache_mut(|ctx, cached| {
+            let p0 = u32::try_from(cached.len().checked_sub(back)?).ok()?;
+            ctx.clear_kv_cache_seq(Some(0), Some(p0), None).ok()
+        })
+    }
+
+    /// Step 8 criterion (3): a tool call arrives as a structured event, not as
+    /// tool-call syntax pasted into the answer text.
+    ///
+    /// If this fails, the PEG-arena round trip in `shim/chat_shim.cpp` is the
+    /// first thing to check — an arena that never makes it back into
+    /// `common_chat_parser_params` degrades every parse to content-only with no
+    /// error of any kind (decision doc §7 T5-D landmine 2).
+    #[test]
+    fn a_tool_tuned_model_emits_a_structured_tool_call() {
+        let Some(path) =
+            model_from_env(TOOL_MODEL_ENV, "a_tool_tuned_model_emits_a_structured_tool_call")
+        else {
+            return;
+        };
+        let engine = load(&path, Some(2048));
+
+        let mut req = request(
+            "tool-1",
+            vec![user_message("What is the weather in Paris? Call the tool.")],
+        );
+        req.max_tokens = Some(256);
+        req.enable_thinking = Some(false);
+        req.tools = Some(vec![crate::models::LlmToolDecl {
+            name: "get_weather".into(),
+            description: "Get the current weather in a given city".into(),
+            parameters_json_schema:
+                r#"{"type":"object","properties":{"city":{"type":"string","description":"City name"}},"required":["city"]}"#
+                    .into(),
+        }]);
+
+        let events = run_generation(&engine, req);
+        assert_settled_once(&events);
+
+        let call = events
+            .iter()
+            .find_map(|e| match e {
+                LlmEvent::ToolCall { id, name, args_json } => Some((id, name, args_json)),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no structured tool_call event; check the PEG arena round trip first.\n\
+                     text was: {:?}\nevents: {events:?}",
+                    text_of(&events)
+                )
+            });
+        let (id, name, args_json) = call;
+        assert_eq!(name, "get_weather");
+        assert!(!id.is_empty(), "a tool call needs an id for the result to be attributable");
+        let args: serde_json::Value =
+            serde_json::from_str(args_json).unwrap_or_else(|e| panic!("argsJson {args_json:?}: {e}"));
+        assert!(args.is_object(), "argsJson must be a JSON object: {args_json}");
+
+        // The other half of "structured": the tool-call syntax must not ALSO
+        // have been streamed as visible answer text.
+        let text = text_of(&events);
+        assert!(
+            !text.contains("get_weather"),
+            "the tool call leaked into the answer text: {text:?}",
+        );
+    }
+
+    /// Step 8 criterion (2): reasoning lands in the thinking channel, not in
+    /// the answer.
+    #[test]
+    fn a_thinking_model_routes_reasoning_to_thinking_deltas() {
+        let Some(path) = model_from_env(
+            TOOL_MODEL_ENV,
+            "a_thinking_model_routes_reasoning_to_thinking_deltas",
+        ) else {
+            return;
+        };
+        let engine = load(&path, Some(2048));
+
+        let mut req = request("think-1", vec![user_message("What is 17 * 23? Think it through.")]);
+        req.max_tokens = Some(256);
+        req.enable_thinking = Some(true);
+        let events = run_generation(&engine, req);
+        assert_settled_once(&events);
+
+        let thinking = thinking_of(&events);
+        let text = text_of(&events);
+        announce_skip(&format!(
+            "[qwen3.5] thinking on: thinking={} chars, answer={} chars",
+            thinking.len(),
+            text.len()
+        ));
+
+        assert!(!thinking.is_empty(), "no ThinkingDelta was emitted: {events:?}");
+        for marker in ["<think>", "</think>"] {
+            assert!(
+                !text.contains(marker),
+                "raw {marker} leaked into the answer text: {text:?}",
+            );
+        }
+        // Note: Qwen3.5-0.8B routinely spends more than this 256-token budget
+        // thinking, so `text` is often empty here. That is why the answer
+        // channel is proven separately below rather than by asserting on this
+        // turn — an assertion that the answer is non-empty would be a
+        // budget-dependent flake, not a check of the routing.
+
+        // The other direction, and the cheap half: thinking off must produce
+        // an answer and NO thinking. Without this, a bug that routed every
+        // token into the thinking channel would still pass the assertions
+        // above.
+        let mut req = request("think-2", vec![user_message("Say hello in one word.")]);
+        req.enable_thinking = Some(false);
+        let events = run_generation(&engine, req);
+        assert_settled_once(&events);
+        let thinking = thinking_of(&events);
+        let text = text_of(&events);
+        announce_skip(&format!(
+            "[qwen3.5] thinking off: thinking={} chars, answer={} chars",
+            thinking.len(),
+            text.len()
+        ));
+        assert!(!text.trim().is_empty(), "no answer text with thinking off: {events:?}");
+        assert!(thinking.is_empty(), "thinking was emitted with thinking off: {thinking:?}");
+    }
+
+    /// A cancel must land within a token or so, and must still settle the
+    /// stream — `local-model-provider.ts` waits for a terminal event and would
+    /// otherwise hang.
+    #[test]
+    fn a_cancelled_generation_settles_with_an_error() {
+        let Some(path) = model_from_env(MODEL_ENV, "a_cancelled_generation_settles_with_an_error")
+        else {
+            return;
+        };
+        let engine = load(&path, Some(1024));
+
+        let (tx, rx) = std::sync::mpsc::channel::<LlmEvent>();
+        let channel = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                let _ = tx.send(serde_json::from_str(&json).expect("LlmEvent"));
+            }
+            Ok(())
+        });
+
+        let mut req = request("cancel-1", vec![user_message("Write a long story.")]);
+        req.max_tokens = Some(4096);
+        engine.generate(&req, channel).expect("generate must return promptly");
+
+        // Wait for the decode to be genuinely under way before cancelling, so
+        // this exercises the in-loop poll rather than a pre-start short circuit.
+        let first = rx.recv_timeout(Duration::from_secs(120)).expect("some event must arrive");
+        assert!(!matches!(first, LlmEvent::Error { .. }), "unexpected error: {first:?}");
+        engine.cancel_generation("cancel-1").expect("cancel is idempotent");
+
+        let mut settled = None;
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(60)) {
+            if matches!(event, LlmEvent::Done | LlmEvent::Error { .. }) {
+                settled = Some(event);
+                break;
+            }
+        }
+        match settled {
+            Some(LlmEvent::Error { message }) => {
+                assert!(message.contains("cancel"), "expected a cancellation error, got {message}")
+            }
+            other => panic!("a cancelled generation must settle with an Error, got {other:?}"),
+        }
+
+        // And cancelling something that is no longer running is a no-op.
+        engine.cancel_generation("cancel-1").expect("cancelling a finished job is not an error");
+    }
+
+    /// LANDMINE 3: `release` must cancel AND JOIN. With `generate` holding
+    /// cloned `Arc`s in a decode thread, clearing the engine's fields is only a
+    /// refcount decrement — a load issued mid-decode would otherwise keep two
+    /// models resident, which is the OOM this plugin exists to prevent.
+    ///
+    /// The observable proxy for "joined" is the model's `Arc` strong count
+    /// dropping back to 1 (the test's own handle) by the time `unload` returns.
+    #[test]
+    fn unload_joins_an_in_flight_decode_before_freeing_the_model() {
+        let Some(path) =
+            model_from_env(MODEL_ENV, "unload_joins_an_in_flight_decode_before_freeing_the_model")
+        else {
+            return;
+        };
+        let mut engine = load(&path, Some(1024));
+        let model = engine.model.as_ref().expect("loaded").clone();
+        assert_eq!(
+            Arc::strong_count(&model),
+            3,
+            "expected the engine's handle, the context's self_cell owner, and this test's",
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel::<LlmEvent>();
+        let channel = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                let _ = tx.send(serde_json::from_str(&json).expect("LlmEvent"));
+            }
+            Ok(())
+        });
+        let mut req = request("join-1", vec![user_message("Write a long story.")]);
+        req.max_tokens = Some(4096);
+        engine.generate(&req, channel).expect("generate must return promptly");
+        rx.recv_timeout(Duration::from_secs(120)).expect("the decode must actually start");
+
+        engine.unload().expect("unload must cancel and join");
+
+        assert_eq!(
+            Arc::strong_count(&model),
+            1,
+            "a decode thread still holds the model after unload returned — release() did not join",
+        );
+    }
+
 }
