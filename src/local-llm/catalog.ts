@@ -61,6 +61,13 @@ export interface LocalModelVariant {
   sizeBytes: number | null;
   sha256: string | null;
   pinned: boolean;
+  /** Hugging Face revision SHA the download URL is pinned against, for a
+   * `runtime: "llama-cpp"` variant. `null`/absent for `litert-lm`, whose
+   * `url` resolves against `main` (see `scripts/pin-local-models.mjs`'s
+   * `buildPinnedRecord` vs `buildGgufPinnedRecord`). Optional so every
+   * existing `litert-lm` variant fixture stays valid unchanged — this field
+   * is dormant until a `llama-cpp` variant actually ships. */
+  revision?: string | null;
 }
 
 /**
@@ -102,6 +109,11 @@ export interface LocalModelEntry {
   /** Whether the four network-derived fields above have been verified
    * against the real Hugging Face API (see `isPinned`). */
   pinned: boolean;
+  /** Hugging Face revision SHA `url` is pinned against, for a
+   * `runtime: "llama-cpp"` entry — see `LocalModelVariant.revision`'s doc
+   * comment for why this is a SHA and not a branch, and why the field is
+   * optional/dormant for `litert-lm`. */
+  revision?: string | null;
   /** Whether downloading this model requires a Hugging Face access token
    * (gated repo). Drives the Settings token-input row (Task 9). */
   requiresHfToken: boolean;
@@ -144,6 +156,9 @@ interface CatalogDataEntry {
   fileName: string | null;
   sizeBytes: number | null;
   sha256: string | null;
+  /** See `LocalModelEntry.revision`'s doc comment. Optional/dormant for the
+   * `litert-lm` entries this file ships today. */
+  revision?: string | null;
   variants?: LocalModelVariant[];
 }
 
@@ -170,6 +185,14 @@ interface AuthoredModelEntry {
   thinking: boolean;
   backends: LocalLlmBackend[];
   contextWindow: number;
+  /** GGUF quantization to pin, e.g. "Q4_K_M" — authored, not auto-selected:
+   * it is a quality/size/speed tradeoff (see
+   * `scripts/pin-local-models.mjs`'s `selectGgufSibling`). Q4_K_M is the
+   * quality floor; below it, small models emit malformed tool calls often
+   * enough to matter on a tool-driven agent. Only meaningful for a
+   * `runtime: "llama-cpp"` entry — optional so every existing `litert-lm`
+   * entry stays valid unchanged. */
+  quant?: string;
 }
 
 // contextWindow: 32768 on all three entries below is a documented
@@ -406,16 +429,39 @@ function sanitizeSocSegment(soc: string): string {
   return cleaned;
 }
 
+/**
+ * Which runtime backs a specific on-disk slot: the "portable" slot always
+ * means the parent entry's own runtime, and a per-SoC slot means that
+ * VARIANT's own `runtime` — not the parent's. A variant is free to declare a
+ * different runtime than its parent entry (e.g. an NPU-optimized
+ * `.litertlm` variant alongside a portable GGUF fallback), so the filename
+ * one variant's slot resolves to must come from that variant, never from
+ * sibling data. Falls back to the parent entry's runtime when `soc` doesn't
+ * match any of `entry.variants` (covers `"portable"` itself, and any soc
+ * with no variant record at all — never throws, since every caller of
+ * `modelRelativePath` needs a path even before a variant is known/pinned).
+ *
+ * Shared by `modelRelativePath` below and `orphan-sweep.ts`'s runtime-
+ * mismatch check, the two places that need a slot's ACTUAL artifact
+ * filename rather than the parent entry's.
+ */
+export function runtimeForSlot(entry: LocalModelEntry, soc: string): LocalLlmRuntime {
+  if (soc === "portable") return entry.runtime;
+  return entry.variants?.find((v) => v.soc === soc)?.runtime ?? entry.runtime;
+}
+
 /** Composes the on-disk path (relative to the downloader plugin's downloads
  * root) a specific VARIANT of a catalog entry's file lives/will live at:
- * `models/<id>/<soc>/model.litertlm`. `soc` is a `ResolvedArtifact.soc` value
- * (`"portable"` or a vendor/SoC-specific string, see `./select-variant`) —
- * each variant gets its own slot so a device can keep the portable AND a
- * hardware-optimized build downloaded at the same time (see
+ * `models/<id>/<soc>/model.litertlm` or `models/<id>/<soc>/model.gguf`,
+ * depending on that VARIANT's own runtime (see `runtimeForSlot`). `soc` is a
+ * `ResolvedArtifact.soc` value (`"portable"` or a vendor/SoC-specific
+ * string, see `./select-variant`) — each variant gets its own slot so a
+ * device can keep the portable AND a hardware-optimized build downloaded at
+ * the same time (see
  * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
  * Before that design this returned one fixed variant-independent path; every
  * caller now resolves the artifact it means via `selectArtifact` first and
  * passes its `soc` here. */
 export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
-  return `models/${entry.id}/${sanitizeSocSegment(soc)}/${artifactFileName(entry.runtime)}`;
+  return `models/${entry.id}/${sanitizeSocSegment(soc)}/${artifactFileName(runtimeForSlot(entry, soc))}`;
 }

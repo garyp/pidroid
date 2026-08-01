@@ -17,7 +17,7 @@
  * runtime-derived filename). Running/paused/failed rows are never flagged —
  * only a "complete" row can be a stale leftover FILE worth reclaiming.
  */
-import { artifactFileName, isVariantPinned, modelRelativePath, type LocalModelEntry } from "./catalog";
+import { artifactFileName, isVariantPinned, modelRelativePath, runtimeForSlot, type LocalModelEntry } from "./catalog";
 import { selectArtifact, type DeviceSoc } from "./select-variant";
 import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
 
@@ -79,11 +79,16 @@ export function findOrphanedDownloads(
       orphans.push({ downloadId: row.downloadId, id, soc });
       continue;
     }
-    const expected = artifactFileName(catalog.find((e) => e.id === id)!.runtime);
+    // Runtime comes from the SLOT (`runtimeForSlot`), not the parent entry:
+    // a variant may declare a different runtime than its parent (see
+    // catalog.ts's `runtimeForSlot` doc comment), and this mismatch check
+    // must agree with `modelRelativePath` about which filename a given
+    // (id, soc) slot actually resolves to.
+    const expected = artifactFileName(runtimeForSlot(catalog.find((e) => e.id === id)!, soc));
     if (fileName !== expected) {
-      // A stale filename left behind when an entry switched runtime (e.g.
-      // .litertlm on disk for an entry now declared llama-cpp) can never be
-      // selected again — treat it as an orphan too.
+      // A stale filename left behind when an entry/variant switched runtime
+      // (e.g. .litertlm on disk for a slot now declared llama-cpp) can never
+      // be selected again — treat it as an orphan too.
       orphans.push({ downloadId: row.downloadId, id, soc });
     }
   }

@@ -83,4 +83,46 @@ describe("orphan sweep is runtime-aware", () => {
       findOrphanedDownloads([row(4, `${ROOT}/models/removed/portable/model.gguf`)], ROOT, catalog),
     ).toHaveLength(1);
   });
+
+  it("checks a variant slot's runtime against the VARIANT's own runtime, not the parent entry's", () => {
+    const mixedCatalog = [
+      entry({
+        id: "mixed-runtime-entry",
+        runtime: "litert-lm",
+        pinned: true,
+        variants: [
+          {
+            vendor: "qualcomm",
+            soc: "qualcomm-sm8750",
+            runtime: "llama-cpp",
+            backends: ["cpu"],
+            url: "https://huggingface.co/acme/test/resolve/deadbeef/model-q4_k_m.gguf",
+            fileName: "model-q4_k_m.gguf",
+            sizeBytes: 500,
+            sha256: "d".repeat(64),
+            pinned: true,
+            revision: "deadbeef",
+          },
+        ],
+      }),
+    ];
+    // The variant's own slot holds a .gguf — matches the VARIANT's llama-cpp
+    // runtime, so it's kept even though the parent entry is litert-lm.
+    expect(
+      findOrphanedDownloads(
+        [row(5, `${ROOT}/models/mixed-runtime-entry/qualcomm-sm8750/model.gguf`)],
+        ROOT,
+        mixedCatalog,
+      ),
+    ).toEqual([]);
+    // A stale .litertlm sitting in that same variant slot is now an orphan —
+    // the slot's runtime is llama-cpp, not the parent's litert-lm.
+    expect(
+      findOrphanedDownloads(
+        [row(6, `${ROOT}/models/mixed-runtime-entry/qualcomm-sm8750/model.litertlm`)],
+        ROOT,
+        mixedCatalog,
+      ),
+    ).toHaveLength(1);
+  });
 });

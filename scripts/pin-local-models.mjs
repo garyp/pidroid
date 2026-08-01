@@ -31,6 +31,15 @@
 // not this single pinned default. Override by editing CATALOG_REPOS if a repo
 // needs a specific variant.
 //
+// GGUF (runtime: "llama-cpp") capability: `selectGgufSibling` and
+// `buildGgufPinnedRecord` below give this script the ability to pin a GGUF
+// artifact by REVISION SHA (never a branch — see their doc comments). No
+// CATALOG_REPOS entry currently declares `runtime: "llama-cpp"`; every
+// shipping model stays `litert-lm` and goes through `selectModelFile` /
+// `buildPinnedRecord` above. This ships deliberately dormant — see
+// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md for the
+// verified repo/revision/quant values a future task wires in.
+//
 // sha256 caveat: HF's LFS metadata's `oid` IS the sha256 of the file for the
 // default (sha256-keyed) LFS backend, which is what huggingface.co uses —
 // see https://huggingface.co/docs/hub/en/repositories-next-steps (LFS
@@ -191,6 +200,104 @@ export function selectModelFileVariants(treeEntries, hfRepo = "") {
  */
 export function mergeCatalogData(existing, id, record) {
   return { ...existing, [id]: record };
+}
+
+// --- GGUF (runtime: "llama-cpp") sibling selection -------------------------
+//
+// A GGUF repo's "quant" is a real file, not a hardware target: publishers
+// (unsloth especially) put several quants of the same model AND unrelated
+// same-format artifacts side by side in one repo root — a vision-projector
+// (`mmproj-*.gguf`) and, for Gemma-4-family repos, a speculative-decoding
+// drafter (`mtp-*.gguf`). Neither is the weights file. Selection therefore
+// must be a POSITIVE match on the requested quant token, never "the only
+// .gguf present" or "the largest .gguf" — see
+// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §4.
+//
+// Multi-part GGUF (`-00001-of-00003.gguf` and friends) is explicitly out of
+// v1 scope (the downloader fetches one URL per artifact; stitching several
+// shards into one logical file is a separate feature). Pinning part 1 alone
+// would silently ship a truncated, unloadable model, so this throws instead.
+const MULTI_PART_GGUF_RE = /-\d{5}-of-\d{5}\.gguf$/i;
+
+/**
+ * Pure selection rule: given a Hugging Face repo's `siblings` list (as
+ * returned by `/api/models/<repo>`, `{rfilename}` per entry — deliberately
+ * NOT the tree API's `{path, size, lfs}` shape, since only the filename is
+ * needed to pick a quant) and the target quant token (e.g. "Q4_K_M"),
+ * return the one `.gguf` sibling whose filename contains that token,
+ * case-insensitively, as a positive substring match.
+ *
+ * Throws (never silently guesses) when: the match is a multi-part shard
+ * (`-\d{5}-of-\d{5}\.gguf`); there is no match at all; or there is more than
+ * one match (ambiguous — e.g. a repo shipping both `Q4_K_M` and
+ * `Q4_K_M_XL` would otherwise pin arbitrarily).
+ */
+export function selectGgufSibling(siblings, quant) {
+  const quantLower = quant.toLowerCase();
+  const matches = siblings.filter(
+    (sibling) =>
+      typeof sibling.rfilename === "string" &&
+      sibling.rfilename.toLowerCase().endsWith(".gguf") &&
+      sibling.rfilename.toLowerCase().includes(quantLower),
+  );
+  const multiPart = matches.find((sibling) => MULTI_PART_GGUF_RE.test(sibling.rfilename));
+  if (multiPart) {
+    throw new Error(
+      `selectGgufSibling: "${multiPart.rfilename}" matches quant "${quant}" but is a multi-part GGUF shard ` +
+        "(multi-part GGUF is out of scope for v1) — refusing to pin part 1 alone.",
+    );
+  }
+  if (matches.length === 0) {
+    throw new Error(`selectGgufSibling: no .gguf sibling matched quant "${quant}"`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `selectGgufSibling: ambiguous match for quant "${quant}" — multiple .gguf siblings matched: ` +
+        matches.map((sibling) => sibling.rfilename).join(", "),
+    );
+  }
+  return matches[0];
+}
+
+/**
+ * Pure builder: turns a selected GGUF file (`{rfilename, size, lfs}`, the
+ * shape a HF tree-API lookup for that one filename returns — see
+ * `buildPinnedRecord`'s sha256 caveat, which applies identically here) plus
+ * the repo id and REVISION SHA it was resolved at into the
+ * `catalog-data.json` record shape for a `runtime: "llama-cpp"` entry.
+ *
+ * The URL is built against `revision`, never `main` or a branch name: a
+ * floating pin means an upstream template edit (unsloth has shipped
+ * corrected chat templates in place before) can silently change or break
+ * tool-calling on-device with no change on our side, since llama.cpp infers
+ * its tool-call parser from the chat template embedded in the GGUF. See
+ * docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md and
+ * docs/superpowers/specs/2026-07-31-local-llm-llama-cpp-design.md.
+ *
+ * Throws with a clear message if the file has no LFS sha256 or no positive
+ * size — never fabricates either, matching `buildPinnedRecord`.
+ */
+export function buildGgufPinnedRecord(hfRepo, revision, entry) {
+  const oid = entry.lfs?.oid;
+  if (!oid || !/^[0-9a-f]{64}$/i.test(oid)) {
+    throw new Error(
+      `buildGgufPinnedRecord: "${hfRepo}"@"${revision}"'s selected file "${entry.rfilename}" has no usable ` +
+        `LFS sha256 (entry.lfs.oid was ${JSON.stringify(oid)}). Refusing to pin without a verified hash — ` +
+        "inspect the tree API response for this repo/revision manually.",
+    );
+  }
+  const sizeBytes = entry.size ?? entry.lfs?.size;
+  if (typeof sizeBytes !== "number" || sizeBytes <= 0) {
+    throw new Error(`buildGgufPinnedRecord: "${hfRepo}"'s selected file "${entry.rfilename}" has no positive size`);
+  }
+  return {
+    pinned: true,
+    url: `https://huggingface.co/${hfRepo}/resolve/${revision}/${entry.rfilename}`,
+    fileName: entry.rfilename,
+    sizeBytes,
+    sha256: oid.toLowerCase(),
+    revision,
+  };
 }
 
 async function fetchTree(hfRepo, token) {

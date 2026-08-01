@@ -10,7 +10,8 @@
 // these signatures, not that the .mjs actually exports them this way. If
 // you add/rename/retype an export in pin-local-models.mjs (CATALOG_REPOS,
 // isHardwareSpecific, selectModelFile, buildPinnedRecord, mergeCatalogData,
-// parseVariant, selectModelFileVariants), you MUST update
+// parseVariant, selectModelFileVariants, selectGgufSibling,
+// buildGgufPinnedRecord), you MUST update
 // the matching declaration here by hand in the same change, or `tsc` will
 // happily typecheck against a stale/wrong shape. tests/local-llm-catalog.test.ts
 // importing and exercising every one of these functions is the runtime
@@ -61,3 +62,24 @@ export function mergeCatalogData(
   id: string,
   record: PinnedRecord | (PinnedRecord & { variants: VariantRecord[] }),
 ): Record<string, unknown>;
+
+// --- GGUF (runtime: "llama-cpp") sibling selection -------------------------
+
+export interface HfSibling {
+  rfilename: string;
+  size?: number;
+  lfs?: { oid: string; size: number; pointerSize: number };
+}
+
+export function selectGgufSibling(siblings: HfSibling[], quant: string): HfSibling;
+
+export interface GgufPinnedRecord {
+  pinned: true;
+  url: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  revision: string;
+}
+
+export function buildGgufPinnedRecord(hfRepo: string, revision: string, entry: HfSibling): GgufPinnedRecord;

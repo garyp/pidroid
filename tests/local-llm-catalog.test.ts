@@ -204,6 +204,35 @@ describe("modelRelativePath", () => {
       }
     }
   });
+
+  it("a VARIANT's own runtime drives its slot's filename, independent of the parent entry's runtime", () => {
+    // Regression guard for the field going inert again: a litert-lm parent
+    // entry with a llama-cpp variant must land that variant under
+    // model.gguf, not model.litertlm — the whole point of per-variant slots
+    // (docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
+    const entry = makePinnedFixture({
+      id: "mixed-runtime-entry",
+      runtime: "litert-lm",
+      variants: [
+        {
+          vendor: "qualcomm",
+          soc: "qualcomm-sm8750",
+          runtime: "llama-cpp",
+          backends: ["cpu"],
+          url: "https://huggingface.co/acme/test/resolve/deadbeef/model-q4_k_m.gguf",
+          fileName: "model-q4_k_m.gguf",
+          sizeBytes: 500,
+          sha256: "d".repeat(64),
+          pinned: true,
+          revision: "deadbeef",
+        },
+      ],
+    });
+    // Parent's own ("portable") slot still resolves via the parent's runtime.
+    expect(modelRelativePath(entry, "portable")).toBe("models/mixed-runtime-entry/portable/model.litertlm");
+    // The variant's slot resolves via the VARIANT's runtime, not the parent's.
+    expect(modelRelativePath(entry, "qualcomm-sm8750")).toBe("models/mixed-runtime-entry/qualcomm-sm8750/model.gguf");
+  });
 });
 
 describe("isPinned", () => {
