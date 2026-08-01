@@ -18,13 +18,15 @@
 
 ## Execution status — as of 2026-08-01
 
-**Branch:** `claude/local-llm-llama-cpp-2f5ksi` (pushed). **Tasks 1-10 complete.**
+**Branch:** `claude/local-llm-llama-cpp-2f5ksi` (pushed). **Tasks 1-10 complete. Whole-branch
+final review returned "safe to merge."**
 
 Executed with superpowers:subagent-driven-development: an implementer subagent per task, a
-spec+quality review after each, a fix loop, and a scoped re-review of every fix. The per-task
-briefs, implementer reports and progress ledger live in `.superpowers/sdd/<plan-basename>/`, which
-is **git-ignored and does not transfer between machines** — everything load-bearing has been folded
-into this document and the two decision docs linked above.
+spec+quality review after each, a fix loop, and a scoped re-review of every fix, followed by a
+whole-branch final review across all ten tasks together. The per-task briefs, implementer reports
+and progress ledger live in `.superpowers/sdd/<plan-basename>/`, which is **git-ignored and does
+not transfer between machines** — everything load-bearing has been folded into this document and
+the two decision docs linked above.
 
 | Task | State | Commit(s) |
 |---|---|---|
@@ -33,11 +35,86 @@ into this document and the two decision docs linked above.
 | 3. Wire protocol and engine dispatch | ✅ complete, review clean | `4c5c54f`, `f66e00d` |
 | 4. Decide the crate version | ✅ complete | `126189e`, `d176f83` |
 | 5. llama.cpp dependency, toolchain, model loading | ✅ complete, review clean | `ea42472`..`377be95` (fixes `ef6093b`, `5f529cd`, `377be95`) |
-| 6. Generation — templating, tool calls, streaming | ✅ complete, review clean after 2 fix rounds | `ebcada5`, `8abd683`, + fix round 2 |
-| 7. Provider wiring | ✅ complete | `056afb8`, `15267de` |
-| 8. GGUF support in the pin script | ✅ complete | `92a51dd`, `c5ade53` |
-| 9. Settings UI and the cross-tab journey | ✅ complete | `e76a5c7`, `ec7951a` |
-| 10. Android emulator coverage and documentation | ✅ complete, unverified on a real device (no emulator in this environment — see `docs/architecture/local-llm.md`'s "What remains unverified" and `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-10-report.md`) | this commit |
+| 6. Generation — templating, tool calls, streaming | ✅ complete, review clean after 2 fix rounds | `ebcada5`..`65a3d7f` (fix rounds `8abd683`, `65a3d7f`) |
+| 7. Provider wiring | ✅ complete, review clean after 1 fix round | `056afb8`, `15267de` |
+| 8. GGUF support in the pin script | ✅ complete, review clean after 1 fix round | `92a51dd`, `c5ade53` |
+| 9. Settings UI and the cross-tab journey | ✅ complete, review clean after 1 fix round | `e76a5c7`, `ec7951a` |
+| 10. Android emulator coverage and documentation | ✅ complete, review clean after 1 fix round; unverified on a real device (no emulator/KVM in this environment) — see "The feature ships dormant" below and `docs/architecture/local-llm.md`'s "What remains unverified" | `a4f747b`, `5ebfbe1` |
+
+**Whole-branch final review (opus), after all ten tasks: "merge after one fix wave."** It confirmed
+the runtime-resolution bug family closed (every `.runtime` read in `src/` enumerated, no fifth
+instance), dormancy verified end to end, and test-suite integrity spot-checked by mutation on 4
+areas. It found 3 cross-task issues no single task's review could see, plus one already-known
+must-fix (the vacuous blocklist mutation-test assertion, see the triage table below) — all 4 landed
+in one fix wave, `5ebfbe1..929eb0d`. Scoped re-review re-ran every mutation itself (including
+reverting the runtime-resolution fix two different ways) and confirmed **MERGE VERDICT: SAFE TO
+MERGE.**
+
+### The feature ships dormant — read this first
+
+**Every shipping catalog entry stays `runtime: "litert-lm"`.** The only `runtime: "llama-cpp"`
+entry anywhere in `src/local-llm/catalog.ts` is a single E2E fixture gated behind
+`import.meta.env.PIDROID_E2E === "1"` (set only by `playwright.config.ts`'s webServer command; a
+production build's Vite define bakes it to `""`, so the branch has zero effect on what a real
+device downloads or runs). This is the load-bearing fact that makes the on-device gap below
+acceptable to merge: nothing a shipping build does today exercises the llama.cpp engine at all.
+
+**Nothing on this branch ran on a real device.** No task had emulator/KVM access in its
+environment. What DID run and pass, repeatedly, across the branch:
+
+- `cargo check --target aarch64-linux-android` and `cargo check --target x86_64-linux-android`
+  (both re-verified in this documentation session: clean, 0 errors)
+- 57 Rust tests (`cargo test -p tauri-plugin-local-llm`), including env-gated runs against two real
+  GGUFs (SmolLM2-135M-Instruct and Qwen3.5-0.8B, both downloaded and sha256-verified) when
+  `PIDROID_GGUF_TEST_MODEL` was set by hand
+- 196 files / 1894 JS tests (`npm test`, re-verified in this session)
+- `npm run build`
+- targeted Playwright, including `tests/e2e/local-model-runtime-journey.spec.ts`
+
+What did NOT run:
+
+- `tests/android/local-llm-llama.spec.ts` (737 lines, Task 10) has never executed — only
+  type-checked and hand-reviewed against `models.rs`/`lib.rs`'s wire shapes
+- `scripts/check-llama-shim-symbols.sh` has never run against a real built APK
+- the real Tauri IPC hop for the new `plugin:local-llm` fields, ARM decode throughput/RSS, and the
+  foreground service's interaction with `LlamaCppEngine::generate`'s dedicated decode thread are
+  all unverified
+
+`docs/architecture/local-llm.md`'s **"What remains unverified (llama.cpp runtime)"** section (near
+the end of that document) is the detailed, current version of this list — cross-reference it rather
+than re-deriving it; it is kept in sync with this branch and is more precise on each point than a
+summary here can be.
+
+### Two risks that must close before the first `llama-cpp` catalog entry ships
+
+These are the two items from the deferred-findings triage (full table below) that will actually
+bite whoever adds the first real `llama-cpp` entry to the shipping catalog. Both are already
+documented in code/architecture docs; they are called out here so they are not just one row in a
+long table.
+
+1. **The release-before-load OOM invariant has no CI coverage.** The one Critical invariant Task 5
+   added — release the previous model before loading the next, so two multi-gigabyte engines are
+   never resident at once — is asserted only inside the env-gated real-GGUF test
+   (`loads_a_real_gguf_when_one_is_configured` in `llama_cpp_engine.rs`). **Nothing in CI sets
+   `PIDROID_GGUF_TEST_MODEL`**, so that test SKIPs and reports `ok` (re-verified in this session:
+   `cargo test -p tauri-plugin-local-llm` → "57 passed" with the skip message printed but the run
+   still green). Deleting `self.release()?` from `llama_cpp_engine.rs` leaves the full suite green
+   without the env var, and only goes red with it set. **Must close before the first `llama-cpp`
+   catalog entry ships** — a tiny fixture GGUF or a fake-engine-level seam (the dispatcher half is
+   already covered unconditionally by `engine.rs`'s fake-engine tests; only `LlamaCppEngine`'s own
+   same-runtime reload path is uncovered).
+2. **`GGML_ASSERT(!stacks.empty())` is on a live path and `abort()`s past `catch_unwind`.** Task 6's
+   fix round armed the lazy grammar for real (it was previously a silent no-op — see the trigger
+   dropping defect below); a grammar rejecting the text that follows a trigger now hits
+   `llama-grammar.cpp:940`'s `GGML_ASSERT(!stacks.empty())`, which calls `abort()`. No
+   `catch_unwind` in Rust can intercept a C `abort()`; it kills the process, not just the turn. The
+   prescribed fix is a **runtime-keyed gate inside `constrained_decoding_enabled`** (in
+   `generate.rs`) — e.g. default OFF for `runtime: "llama-cpp"` until the grammar-armed path is
+   exercised on device — **landed in the SAME commit as the first `llama-cpp` catalog entry, not as
+   a Settings-default tweak.** Documenting this (Task 10) was judged sufficient for now, since no
+   shipping entry is `llama-cpp` and the risk is unobservable today; see
+   `docs/architecture/local-llm.md`'s "llama.cpp's own constrained decoding" and "What remains
+   unverified" sections for the full mechanics.
 
 ### What Task 4 changed about this plan
 
@@ -84,38 +161,101 @@ for auditability only — they are not instructions.
   of the version-choice decision doc; when MTP lands, derive the value from the load request rather
   than restoring a constant.
 
-### Open items carried forward — read before continuing
+### Open items carried forward — post-review status
 
-1. **`npm run test:android` is RED and expected to be**, until Task 7 threads `runtime` through
-   `src/extensions-default/local-model-provider.ts` (two hand-rolled `deps.invoke` sites) and
-   `tests/android/local-llm.spec.ts` (two `mod.loadModel(...)` calls inside eval'd template strings,
-   so untypechecked). `runtime` is a required wire field as of Task 3 and no caller sends it yet.
-   **This must close before merge.**
-2. **PR CI will not catch that.** `android.yml` (emulator) and `playwright.yml` run on nightly cron
-   and manual dispatch only; PR CI is `ci.yml` (unit + build), which is green. The nightly goes red
-   once this merges unless item 1 is closed.
-3. **Host CI now builds llama.cpp**, because the dependency table covers `target_os = "linux"`.
-   `cmake` / `ninja-build` / `libclang-dev` were added to `_fast-suite.yml`'s rust job and both
-   `android-build.yml` jobs — without libclang, bindgen fails outright. That job's
-   `timeout-minutes: 20` is now closer to the wire on a cold, uncached runner.
-4. **`LocalModelVariant.runtime` is currently inert.** Both consumers read `entry.runtime`
-   (`catalog.ts` `modelRelativePath`, `orphan-sweep.ts`'s mismatch check); nothing reads the
-   variant's own field. A variant could declare `llama-cpp` under a `litert-lm` parent and nothing
-   would notice. Plan-mandated and harmless today — **decide it in Task 8**, which is where real
-   GGUF entries first land in `catalog-data.json`. If per-variant runtime should be real, wire
-   `modelRelativePath` and the orphan mismatch check to a *resolved variant's* runtime and add a
-   test; if not, derive it from the parent.
-5. **Accepted residual in the engine swap:** after a failed cross-runtime unload the Rust slot is
-   empty but the Kotlin engine may still hold weights. Retrying `load_model("litert-lm")` self-heals
-   (Kotlin unloads first); retrying `"llama-cpp"` constructs a Rust-native engine alongside the
-   orphaned Kotlin one. Documented at `engine.rs:200-204`; the user sees an attributable error
-   first. This is the accepted cost of never putting a failed-unload engine back in the slot.
-6. **Two deferred minors** from Task 3's review: `litertlm_engine.rs:22-24`'s field doc says the
-   cache is "cleared on `unload`" but it is now cleared at the start of *both* `load` and `unload`;
-   and the generate-must-return-promptly contract sits on `LocalLlm`'s struct doc rather than on
-   `LocalLlmEngine::generate`, which is the item an implementor reads.
-7. **`use_mmap` / `use_mlock` / `n_gpu_layers`** are plumbed through `ModelLoadParams` per the
-   specified interface but the engine passes `None` for all three. Delete them if no caller appears.
+This section originally listed 7 items written as each task landed. By the time of the
+whole-branch final review, 5 of the 7 were resolved by later tasks or by the final fix wave; they
+are kept here (marked RESOLVED) rather than deleted, so the history of what closed them is not
+lost. The genuinely still-open items are last.
+
+1. ~~`npm run test:android` is RED until Task 7 threads `runtime`~~ — **RESOLVED by Task 7**
+   (`056afb8`, `15267de`). Both `local-model-provider.ts` call sites and both eval'd
+   `mod.loadModel(...)` sites in the Android spec now carry `runtime`/`contextSize`; Task 7's review
+   independently confirmed no other raw `load_model` payload exists anywhere under `tests/android/`.
+2. ~~PR CI will not catch that~~ — moot now that item 1 is resolved. The underlying CI-structure
+   fact still holds and matters for a different reason: `android.yml`/`playwright.yml` run on
+   nightly cron and manual dispatch only, and **nothing in any CI job — nightly or PR — sets
+   `PIDROID_GGUF_TEST_MODEL`**, which is exactly the gap behind headline risk 1 above.
+3. **Still true, informational:** host CI now builds llama.cpp, because the dependency table covers
+   `target_os = "linux"`. `cmake` / `ninja-build` / `libclang-dev` were added to `_fast-suite.yml`'s
+   rust job and both `android-build.yml` jobs — without libclang, bindgen fails outright. That job's
+   `timeout-minutes: 20` is closer to the wire on a cold, uncached runner than it used to be.
+4. ~~`LocalModelVariant.runtime` is currently inert~~ — **RESOLVED, decided and implemented in
+   Tasks 8-9.** `runtimeForSlot(entry, soc)` and the analogous `backendsForSlot(entry, soc)`
+   (`src/local-llm/catalog.ts`) resolve a *slot's own* runtime/backends — parent's field for
+   `"portable"` or a soc with no matching variant, the variant's own field otherwise — and every
+   consumer (`modelRelativePath`, `orphan-sweep.ts`'s mismatch check, the Settings runtime badge,
+   the wire-payload `runtime` sent to `load_model`, and the per-slot error-message runtime) now
+   goes through one of these two helpers. This closed a whole bug *family*: reviewers found and
+   fixed four separate instances of code reading the parent's `.runtime` where a slot's was needed
+   (Task 9's original badge, Task 9's fix-round `backendsForSlot`, and — last, in the whole-branch
+   final fix wave `929eb0d` — `describeLoadError`/`toReadableStreamError`'s `UNSUPPORTED_PLATFORM`
+   text). The whole-branch review re-audited `src/` for a fifth instance and found none.
+5. **Still open, accepted residual in the engine swap:** after a failed cross-runtime unload, the
+   swap aborts and the Rust slot is left empty (this abort behavior itself was added by Task 3,
+   `f66e00d` — before this item was first written), but the Kotlin engine may still hold its
+   weights, since only its own `unload()` releases them and that is exactly the call that failed.
+   Retrying `load_model("litert-lm")` self-heals (the Kotlin host's own `loadModel` releases its
+   previous model first); retrying `"llama-cpp"` constructs a Rust-native engine alongside the
+   orphaned Kotlin one. Documented in `engine.rs`'s `load_into_slot` doc comment ("Ordering, and why
+   each step is where it is"); the user sees an attributable error first ("could not release the
+   resident … model before switching to …"). This is the accepted cost of never putting a
+   failed-unload engine back in the slot, and no task on this branch changed that trade-off.
+6. ~~Two deferred minors from Task 3's review~~ — **RESOLVED.** The `litertlm_engine.rs` field whose
+   doc comment was stale (cache "cleared on unload" vs. actually cleared at the start of both `load`
+   and `unload`) no longer exists — the whole-branch final fix wave (`929eb0d`) deleted it outright
+   along with the dead `supports_speculative_decoding` trait method, per that method's own
+   `#[allow(dead_code)]` "delete when the llama.cpp work is finished" note (itself a cross-task
+   finding only the whole-branch review could see, spanning Task 3 → Task 10). The
+   generate-must-return-promptly contract now also has a short pointer directly on
+   `LocalLlmEngine::generate`'s doc comment (`engine.rs`), not only on `LocalLlm`'s struct doc.
+7. **Still open, low severity:** `use_mmap` / `use_mlock` / `n_gpu_layers` are plumbed through
+   `ModelLoadParams` per the specified interface, but the engine still passes `None` for all three
+   (`llama_cpp_engine.rs`). No caller has appeared across Tasks 5-10. Delete them if none appears
+   before the first real `llama-cpp` catalog entry, or wire them if device tuning needs them.
+
+### Deferred-findings triage — whole-branch final review
+
+Tasks 5-9's reviews parked 14 minor findings rather than blocking on them (4 + 4 + 1 + 3 + 2 —
+see the per-task sections below for the full text of each). The whole-branch final review re-read
+all 14 together and ruled on each: which are genuinely safe to ship dormant with, and which
+actually need to close before the first real `llama-cpp` catalog entry lands. Ordered by how much
+it would hurt if ignored:
+
+| # | Finding (task) | Ruling | Why |
+|---|---|---|---|
+| 1 | Release-before-load OOM invariant asserted only in an env-gated test; CI never sets `PIDROID_GGUF_TEST_MODEL` (Task 5) | **Must fix before first `llama-cpp` catalog entry** | Deleting `self.release()?` leaves the full suite green without the env var; nothing in CI would catch a real regression of the one Critical memory invariant. |
+| 2 | `GGML_ASSERT(!stacks.empty())` now on a live path, `abort()`s past `catch_unwind` (Task 6) | **Must fix (runtime-keyed gate) before first `llama-cpp` catalog entry**, landed in the same commit — not a Settings-default tweak | A grammar rejecting post-trigger text kills the whole process, not just the turn; documenting it (Task 10) was sufficient only because nothing ships `llama-cpp` yet. |
+| 3 | MTP-drafter blocklist regex requires a trailing `-`, so root-level `mtp_x-Q8_0.gguf` / `mtp.x-Q8_0.gguf` bypass it; `m-Q4_K_M-XL.gguf` substring-matches `Q4_K_M` (Task 8) | Deferred | Not reachable on any currently pinned repo; the exact trap this guard was built for (`gemma-4-e2b-it`'s `MTP/mtp-gemma-4-E2B-it-Q8_0.gguf`) is closed and re-verified live against huggingface.co. |
+| 4 | `llama_sampler_sample`'s early return (backend-sampler path) skips `accept`, so "sample always accepts" is conditionally, not unconditionally, true (Task 6) | Deferred | Unreachable today — the engine installs no backend sampler; revisit if one is ever added. |
+| 5 | An unrecognized upstream grammar-trigger enum value fails the turn at runtime rather than failing the build (Task 6) | Deferred | Acceptable failure mode — surfaces as one bad turn, not silent corruption or a process abort. |
+| 6 | `use_mmap`/`use_mlock`/`n_gpu_layers` plumbed through `ModelLoadParams` but always `None` (open item 7 above) | Deferred | No caller has appeared through Task 10; revisit when device tuning needs them. |
+| 7 | Revision propagation from `catalog-data.json` into `LocalModelEntry` is untested (Task 8) | Deferred | Mechanical fix — `buildCatalog` already takes injectable data, so closing this needs only a test, no design change. |
+| 8 | `tests/local-model-provider.test.ts` test 4 mutates the shared mocked `LOCAL_MODEL_CATALOG` in place (Task 7) | Deferred | Safe today (`finally`-restore + file-sequential test runs); a clean fix needs a DI/mocking restructure, not a quick patch. |
+| 9 | `modelKey` regression guard can't actually distinguish the two key shapes it claims to guard, because both fixtures' `soc` values already differ (Task 9) | Deferred | Reported honestly by the implementer as a documented weak guard, not a false claim; needs a better fixture, not new code. |
+| 10 | `scripts/android-env.sh`'s `CMAKE_GENERATOR=Ninja` export is unguarded and shell-global; if `ninja` is absent, CMake now hard-fails instead of falling back to Unix Makefiles (Task 5) | Deferred | A one-line `command -v ninja` guard closes it; not hit in this repo's CI or the standard setup path, which always installs ninja first. |
+| 11 | Truncated-GGUF-file test fixture uses a fixed filename under `temp_dir()` (Task 5) | Deferred | Collision only under concurrent same-crate test runs, which this repo's test runner does not do. |
+| 12 | `scripts/android-env.sh`'s comment listing "workflows that install ninja without sourcing it" omits `_fast-suite.yml`'s rust job (Task 5) | Deferred | Doc-accuracy only, no behavioral effect. |
+| 13 | Vacuous mutation-test assertion: deleting the mmproj-/mtp- blocklist entirely still left all 60 pin-script tests green, because the *ambiguous-match* fallback error also contains the string `"Q4_K_M"` that the test asserted on (Task 8) | **RESOLVED** — landed in the whole-branch final fix wave (`5ebfbe1..929eb0d`) | This was the review's "one blocker": the guard against Task 8's most dangerous finding (silently pinning an MTP drafter as model weights) had no load-bearing test. Assertion tightened to `/no \.gguf sibling matched/`, which the mutation now actually catches. |
+| 14 | Plan's own execution-status table had two duplicate "Provider wiring" rows (Task 6) | **RESOLVED** — this documentation pass | Cosmetic; folded into the table update above. |
+
+Three more findings surfaced only from the whole-branch view (no single task's diff could see them)
+and are not part of the 14 above; all three landed in the same final fix wave (`929eb0d`):
+
+- The dead `supports_speculative_decoding` trait method and its litert-lm-only cache field
+  outlived the "delete it when the llama.cpp work is finished" comment attached to their
+  `#[allow(dead_code)]` — closed by deleting both (folds into open item 6's resolution above).
+- Three places in `docs/architecture/local-llm.md`, `catalog.ts` and `local-model-provider.ts`
+  claimed **both** engines verify GGUF magic bytes at load time. `LiteRtLmEngineHost.kt` does no
+  such check and no Kotlin file was touched by this branch — the claim was never true. Scoped to
+  llama-cpp only.
+- The runtime-resolution bug family (open item 4 above) had a fifth, final instance:
+  `describeLoadError`/`toReadableStreamError`'s `UNSUPPORTED_PLATFORM` error text still read the
+  parent entry's `.runtime` instead of the slot's. Closing it needed a control-flow change, not the
+  simple field swap used for the other four instances — `ensureModelLoaded` rejects on exactly the
+  path that needs the slot's runtime, so a return value never arrives; resolved with a synchronous
+  `onSlotResolved` callback fired before the cache-hit early return, so both the success and error
+  paths get it right.
 
 ### Verified by Task 6, on real GGUFs (host — no emulator available)
 
