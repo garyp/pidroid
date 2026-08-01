@@ -65,7 +65,15 @@ import {
   type DownloadEvent,
 } from "@pidroid/plugin-file-downloader";
 import { status as getLocalLlmStatus, unloadModel, getDeviceSoc } from "@pidroid/plugin-local-llm";
-import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
+import {
+  LOCAL_MODEL_CATALOG,
+  isPinned,
+  modelRelativePath,
+  runtimeForSlot,
+  type LocalModelEntry,
+  type LocalLlmRuntime,
+  type LocalLlmBackend,
+} from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
 import { needsRedownload, candidateSlots, type OnDiskRecord } from "./local-model-download-selection";
 import { findOrphanedDownloads, isKnownCatalogSlot } from "../local-llm/orphan-sweep";
@@ -192,6 +200,25 @@ function formatSlotRowLabel(soc: string): string {
   if (soc === "portable") return "Portable";
   const segments = soc.split("-").slice(1);
   return segments.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(" ");
+}
+
+/**
+ * Task 9 (Settings UI for the llama.cpp runtime): the row's backend-hint
+ * label — deliberately runtime-scoped, NOT a bare `entry.backends.join(...)`.
+ * `LocalModelEntry.backends`'s own doc comment already says it's LiteRT-LM's
+ * automatic NPU→GPU→CPU fallback order — a `llama-cpp` variant's plugin
+ * build (Task 5/6 of the llama.cpp plan) only implements CPU inference on
+ * Android today, so trusting that field for a llama-cpp slot risks showing
+ * "GPU" for a runtime that cannot run on one. That would be a lie a user
+ * could act on (e.g. assuming a battery/thermal budget that doesn't apply),
+ * so this hardcodes the llama-cpp case instead of reading the catalog at
+ * all. `runtime` here is the SLOT's own runtime (`runtimeForSlot`), not
+ * necessarily the parent entry's — see that function's doc comment for why
+ * a variant can differ from its parent.
+ */
+function formatBackendsLabel(runtime: LocalLlmRuntime, backends: LocalLlmBackend[]): string {
+  if (runtime === "llama-cpp") return "CPU-only on Android";
+  return backends.map((b) => b.toUpperCase()).join(" / ");
 }
 
 function formatBytes(bytes: number): string {
@@ -1517,6 +1544,19 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                     {entry.name}
                     {slots.length > 1 ? ` — ${formatSlotRowLabel(slot.soc)}` : ""}
                   </label>
+                  {/* Task 9: engine runtime badge + runtime-scoped backend
+                      label. Resolved per SLOT via `runtimeForSlot` (not
+                      `entry.runtime` directly) — a variant is free to declare
+                      a different runtime than its parent entry, and this is
+                      exactly the slot whose artifact will actually be
+                      downloaded/loaded. See `runtimeForSlot`'s doc comment in
+                      ../local-llm/catalog and `formatBackendsLabel` above. */}
+                  <span className="settings-hint" data-testid={`local-model-runtime-${testIdSuffix}`}>
+                    {runtimeForSlot(entry, slot.soc)}
+                  </span>
+                  <span className="settings-hint" data-testid={`local-model-backends-${testIdSuffix}`}>
+                    {formatBackendsLabel(runtimeForSlot(entry, slot.soc), entry.backends)}
+                  </span>
                   {(slots.length === 1 || isCurrentlyPreferred) && (
                     <span className="settings-hint" data-testid={`model-build-${entry.id}`}>
                       {formatSocBuildLabel(preferredForDisplay.soc)}

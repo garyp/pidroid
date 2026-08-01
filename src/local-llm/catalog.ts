@@ -322,6 +322,20 @@ function buildCatalog(data: CatalogData, authoredModels: readonly AuthoredModelE
  * real catalog's so `modelRelativePath`/`isPinned`/localStorage key helpers
  * (all keyed by `entry.id`) exercise the exact same code paths a production
  * catalog entry would.
+ *
+ * `llama-guard-7b-gguf` (Task 9 of
+ * docs/superpowers/plans/2026-07-31-local-llm-llama-cpp.md, added alongside
+ * the Settings runtime badge/backend-label work): pinned, `runtime:
+ * "llama-cpp"`. The real catalog ships every entry as `runtime: "litert-lm"`
+ * (this feature ships dormant — see `LocalLlmRuntime`'s doc comment), so
+ * this is the ONLY fixture that exercises the llama-cpp UI paths — the
+ * runtime badge/backend label rendering a llama-cpp row correctly, and the
+ * cross-tab journey (`tests/e2e/local-model-runtime-journey.spec.ts`)
+ * proving Settings' choice of a llama-cpp model actually reaches the
+ * worker's `plugin:local-llm|load_model` call with `runtime: "llama-cpp"`
+ * and a `model.gguf` path. No id collision risk with the real catalog (it
+ * has no llama-cpp entries to collide with), unlike the three litert-lm
+ * fixtures above.
  */
 const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
@@ -369,6 +383,25 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     backends: ["gpu", "cpu"],
     contextWindow: 32768,
   },
+  {
+    id: "llama-guard-7b-gguf",
+    name: "Llama Guard 7B (E2E test, llama.cpp)",
+    hfRepo: "TheBloke/LlamaGuard-7B-GGUF",
+    runtime: "llama-cpp",
+    requiresHfToken: false,
+    toolCalling: true,
+    thinking: false,
+    // CPU-only on Android today (Task 5/6 of the llama.cpp plan) — this
+    // fixture's `backends` intentionally does NOT include "gpu"/"npu" even
+    // though the field's own doc comment scopes it to litert-lm's fallback
+    // order; a llama-cpp entry that listed "gpu" here would already be
+    // lying before the Settings UI even renders it. See
+    // `formatBackendsLabel` in LocalModelSection.tsx, which overrides this
+    // field entirely for a llama-cpp row rather than trusting it.
+    backends: ["cpu"],
+    contextWindow: 4096,
+    quant: "Q4_K_M",
+  },
 ];
 
 const E2E_TEST_CATALOG_DATA: CatalogData = {
@@ -387,6 +420,13 @@ const E2E_TEST_CATALOG_DATA: CatalogData = {
     sha256: "222222222222222222222222222222222222222222222222222222222222222b", // 64 hex chars
   },
   "gemma-4-e2b-it": UNPINNED_DATA,
+  "llama-guard-7b-gguf": {
+    pinned: true,
+    url: "https://e2e-test.invalid/llama-guard-7b-gguf.gguf",
+    fileName: "llama-guard-7b-gguf.gguf",
+    sizeBytes: 700_000_000,
+    sha256: "333333333333333333333333333333333333333333333333333333333333333c", // 64 hex chars
+  },
 };
 
 export const LOCAL_MODEL_CATALOG: LocalModelEntry[] =
