@@ -53,21 +53,6 @@ pub trait LocalLlmEngine: Send + Sync {
 
     /// Which runtime this engine is, for `status()` and the swap check.
     fn runtime(&self) -> Runtime;
-
-    /// LiteRT-LM-only introspection. Defaulted rather than mandatory: llama.cpp
-    /// at the pinned version has no MTP support to report on, and forcing every
-    /// engine to answer would push a LiteRT-LM-shaped question into an engine
-    /// with no opinion on it.
-    ///
-    /// `allow(dead_code)` because nothing in Rust reads it *yet*: the value
-    /// reaches JS on `LoadModelResponse`/`StatusResponse` straight from the
-    /// engine, so this accessor exists only as the seam a future caller (or a
-    /// second engine) asks through. If nothing has consumed it by the time the
-    /// llama.cpp work is finished, delete it rather than keeping the allow.
-    #[allow(dead_code)]
-    fn supports_speculative_decoding(&self) -> Option<bool> {
-        None
-    }
 }
 
 /// Plugin state: the platform factory plus the at-most-one resident engine.

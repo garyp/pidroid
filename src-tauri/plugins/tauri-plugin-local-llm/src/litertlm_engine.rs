@@ -19,16 +19,11 @@ use crate::Result;
 
 pub struct LiteRtLmEngine<R: TauriRuntime> {
     handle: PluginHandle<R>,
-    /// Cached from the last successful `load` so `supports_speculative_decoding`
-    /// can answer without a round trip. Cleared at the START of both `load` and
-    /// `unload` — see those methods for why invalidating first, not last, is
-    /// what keeps a rejected call from leaving a stale answer behind.
-    supports_speculative_decoding: Option<bool>,
 }
 
 impl<R: TauriRuntime> LiteRtLmEngine<R> {
     pub fn new(handle: PluginHandle<R>) -> Self {
-        Self { handle, supports_speculative_decoding: None }
+        Self { handle }
     }
 }
 
@@ -71,23 +66,17 @@ struct CancelGenerationArgs<'a> {
 
 impl<R: TauriRuntime> LocalLlmEngine for LiteRtLmEngine<R> {
     fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse> {
-        // Invalidated BEFORE the call, not after it: Kotlin documents that a
-        // rejected `loadModel` leaves NO model loaded (`LiteRtLmEngineHost.load`
-        // unloads the previous engine before its first attempt), so a failure
-        // here must not leave the *previous* model's answer cached against a
-        // model that is no longer loaded.
-        self.supports_speculative_decoding = None;
-        let response: LoadModelResponse = self.handle.run_mobile_plugin(
-            "loadModel",
-            LoadModelArgs {
-                model_path: &req.model_path,
-                backend: &req.backend,
-                cache_dir: req.cache_dir.as_deref(),
-                speculative_decoding: req.speculative_decoding.as_deref(),
-            },
-        )?;
-        self.supports_speculative_decoding = response.supports_speculative_decoding;
-        Ok(response)
+        self.handle
+            .run_mobile_plugin(
+                "loadModel",
+                LoadModelArgs {
+                    model_path: &req.model_path,
+                    backend: &req.backend,
+                    cache_dir: req.cache_dir.as_deref(),
+                    speculative_decoding: req.speculative_decoding.as_deref(),
+                },
+            )
+            .map_err(Into::into)
     }
 
     fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()> {
@@ -116,10 +105,6 @@ impl<R: TauriRuntime> LocalLlmEngine for LiteRtLmEngine<R> {
     }
 
     fn unload(&mut self) -> Result<()> {
-        // Same reasoning as `load`: invalidate first, so a rejected unload
-        // (Kotlin's `unloadModel` can reject, e.g. "plugin has been destroyed")
-        // cannot leave a stale answer behind either.
-        self.supports_speculative_decoding = None;
         // Turbofished because the discarded result would otherwise land on the
         // never-type fallback, which is a hard error from edition 2024 on.
         self.handle.run_mobile_plugin::<()>("unloadModel", ())?;
@@ -132,9 +117,5 @@ impl<R: TauriRuntime> LocalLlmEngine for LiteRtLmEngine<R> {
 
     fn runtime(&self) -> Runtime {
         Runtime::LitertLm
-    }
-
-    fn supports_speculative_decoding(&self) -> Option<bool> {
-        self.supports_speculative_decoding
     }
 }

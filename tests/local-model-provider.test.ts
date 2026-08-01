@@ -1484,6 +1484,93 @@ describe("localModelProviderFactory", () => {
         });
       });
     });
+
+    // -------------------------------------------------------------------
+    // Final-fix wave (Fix 4): the fourth and last instance of the
+    // per-slot-runtime bug family — `describeLoadError`/`toReadableStreamError`
+    // (via `streamSimple`'s catch) and `loadEntryNow`'s catch block both used
+    // to gate their UNSUPPORTED_PLATFORM handling on `entry.runtime` (the
+    // PARENT's runtime) instead of the resolved SLOT runtime. Unlike the
+    // other three instances this doesn't corrupt the wire payload — it only
+    // mislabels the error message — which is why it was deferred, but the
+    // same `PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT` fixture (litert-lm
+    // parent, llama-cpp `qualcomm-sm8750` variant) proves it: llama.cpp DOES
+    // run on desktop, so an UNSUPPORTED_PLATFORM rejection for the variant's
+    // SLOT must never be mislabelled "On-device models require Android"
+    // (`DESKTOP_UNSUPPORTED_MESSAGE`), even though the PARENT entry's own
+    // `runtime` field says "litert-lm".
+    // -------------------------------------------------------------------
+    describe("error-message runtime resolution (final-fix wave, Fix 4)", () => {
+      function withMixedRuntimeVariantInCatalog<T>(run: () => Promise<T>): Promise<T> {
+        const originalEntries = [...LOCAL_MODEL_CATALOG];
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT);
+        return run().finally(() => {
+          LOCAL_MODEL_CATALOG.length = 0;
+          LOCAL_MODEL_CATALOG.push(...originalEntries);
+        });
+      }
+
+      it("streamSimple: an UNSUPPORTED_PLATFORM rejection for the llama-cpp VARIANT is not mislabelled desktop-unsupported (the litert-lm PARENT's runtime must not gate this)", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              throw new Error("UNSUPPORTED_PLATFORM: nope");
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => true })(pi as any);
+
+          const events = await collectEvents(
+            pi.config!.streamSimple!(makeModel("fixture-mixed-runtime-variant"), emptyContext(), undefined) as any,
+          );
+          const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+            | { type: "error"; error: { errorMessage?: string } }
+            | undefined;
+          expect(errorEvent).toBeDefined();
+          // Old (pre-Fix-4) behavior: `entry.runtime === "litert-lm"` gated
+          // this to DESKTOP_UNSUPPORTED_MESSAGE. Correct behavior: the SLOT
+          // that actually failed to load is llama-cpp, so this falls through
+          // to the generic DOWNLOAD_FIRST_MESSAGE fallback instead.
+          expect(errorEvent!.error.errorMessage).toBe(DOWNLOAD_FIRST_MESSAGE);
+        });
+      });
+
+      it("loadEntryNow: an UNSUPPORTED_PLATFORM rejection for the llama-cpp VARIANT is not mislabelled desktop-unsupported (the litert-lm PARENT's runtime must not gate this)", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              throw new Error("UNSUPPORTED_PLATFORM: nope");
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => true });
+          factory(makeFakePi() as any);
+
+          const result = await factory.loadEntryNow("fixture-mixed-runtime-variant");
+
+          // Old (pre-Fix-4) behavior: `entry.runtime === "litert-lm"` gated
+          // this to `{ ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE }`.
+          // Correct behavior: the SLOT that actually failed to load is
+          // llama-cpp, so this falls through to the generic "Load failed"
+          // message instead.
+          expect(result).toEqual({ ok: false, error: "Load failed: UNSUPPORTED_PLATFORM: nope" });
+        });
+      });
+    });
   });
 });
 

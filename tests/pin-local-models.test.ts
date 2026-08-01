@@ -88,7 +88,17 @@ describe("selectGgufSibling", () => {
   });
 
   it("excludes a root-level mmproj-/mtp- file even when it matches the quant token", () => {
-    expect(() => selectGgufSibling(s("mmproj-Q4_K_M.gguf", "mtp-model-Q4_K_M.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+    // Both siblings match the quant token, but both are blocklisted by
+    // NON_WEIGHT_GGUF_PREFIX_RE, so `matches` must end up empty — this must
+    // throw the "no sibling matched" error, NOT the "ambiguous match" error.
+    // Asserting only /Q4_K_M/ here is vacuous: deleting the prefix blocklist
+    // makes both files match, `matches.length` becomes 2, and the resulting
+    // "ambiguous match" error text ALSO contains "Q4_K_M" for both offending
+    // filenames — so a substring match on /Q4_K_M/ passes either way and
+    // never catches the deletion.
+    expect(() => selectGgufSibling(s("mmproj-Q4_K_M.gguf", "mtp-model-Q4_K_M.gguf"), "Q4_K_M")).toThrow(
+      /no \.gguf sibling matched/,
+    );
   });
 });
 

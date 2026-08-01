@@ -42,9 +42,11 @@ export type LocalLlmBackend = "npu" | "gpu" | "cpu";
  * ("Why not a global setting"). */
 export type LocalLlmRuntime = "litert-lm" | "llama-cpp";
 
-/** Final path segment for a runtime's artifact. The engine additionally
- * asserts the file's magic bytes match the declared runtime at load time, so a
- * mis-authored entry fails loudly rather than confusingly downstream. */
+/** Final path segment for a runtime's artifact. The `llama-cpp` engine
+ * additionally asserts the file's magic bytes match the declared runtime at
+ * load time, so a mis-authored `llama-cpp` entry fails loudly rather than
+ * confusingly downstream. The `litert-lm` engine (Kotlin) has no equivalent
+ * check — a mis-authored `litert-lm` entry fails inside LiteRT-LM itself. */
 export function artifactFileName(runtime: LocalLlmRuntime): string {
   return runtime === "llama-cpp" ? "model.gguf" : "model.litertlm";
 }

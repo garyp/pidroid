@@ -722,12 +722,14 @@ engine (Kotlin host or, for `llama-cpp`, the Rust engine itself) loads them by a
 
 This layout is identical for both engines — only the final path segment's EXTENSION differs
 (`artifactFileName(runtime)`: `model.litertlm` vs `model.gguf`), driven by the SLOT's own effective
-runtime (`runtimeForSlot`, see "Two runtimes behind one plugin" above), not the parent entry's. Both
-engines additionally verify the file's magic bytes match the declared runtime at load time
-(`llama_cpp_engine.rs`'s `Model::load` rejects a non-GGUF file before llama.cpp itself ever sees it —
-see `model.rs`'s `accepts_a_gguf_header`/`rejects_a_non_gguf_header` tests), so a mis-authored catalog
-entry (or the wrong file sitting in the slot) fails loudly and specifically, not with a generic native
-crash.
+runtime (`runtimeForSlot`, see "Two runtimes behind one plugin" above), not the parent entry's. The
+`llama-cpp` engine additionally verifies the file's magic bytes match the declared runtime at load
+time (`llama_cpp_engine.rs`'s `Model::load` rejects a non-GGUF file before llama.cpp itself ever
+sees it — see `model.rs`'s `accepts_a_gguf_header`/`rejects_a_non_gguf_header` tests), so a
+mis-authored `llama-cpp` catalog entry (or the wrong file sitting in the slot) fails loudly and
+specifically, not with a generic native crash. `LiteRtLmEngineHost` (Kotlin) does **not** perform an
+equivalent check — a mis-authored `litert-lm` entry fails inside LiteRT-LM itself, not with an
+attributable "wrong file type" error.
 
 `src/local-llm/catalog.ts`'s `modelRelativePath(entry, soc)` (`models/<id>/<soc>/model.litertlm` or
 `.../model.gguf`) is joined onto the downloads root by both `local-model-provider.ts` (before
