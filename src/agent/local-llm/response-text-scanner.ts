@@ -24,7 +24,7 @@
  *     `SamplerConfig` exposes only topK/topP/temperature/seed — there is no
  *     stop-sequence knob to set — so the stop has to be enforced here.
  *
- * **Why this lives in the app and not in `LlmEngineHost.kt`.** Both plugins
+ * **Why this lives in the app and not in `LiteRtLmEngineHost.kt`.** Both plugins
  * under `src-tauri/plugins/` are deliberately model-agnostic and structured for
  * extraction into standalone repos: "Anything PiDroid-specific (the model
  * catalog, Settings UI, the worker provider, capability grants) lives in the

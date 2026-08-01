@@ -70,7 +70,7 @@
  * A. Abort during (or immediately after) the lazy `load_model` call used to
  *    fall through to `generate` unconditionally — `cancelOnAbort` was wired
  *    up but calling it while `load_model` was still in flight is a no-op
- *    (`LlmEngineHost.kt`'s cancellation keys off a `requestId` that the
+ *    (`LiteRtLmEngineHost.kt`'s cancellation keys off a `requestId` that the
  *    native side has never seen yet, since `generate` hadn't been invoked).
  *    Model load is the multi-second operation users are most likely to
  *    cancel, so `streamSimple` now checks `options?.signal?.aborted` TWICE:
@@ -329,7 +329,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         // turn (see response-text-scanner.ts). The adapter has already settled
         // the stream; cancelling here is what stops the wasted decode.
         //
-        // It also protects the NEXT turn. `LlmEngineHost.generate`'s
+        // It also protects the NEXT turn. `LiteRtLmEngineHost.generate`'s
         // `CancellationException` arm discards the conversation, so the
         // polluted KV cache — which holds the run-on continuation the adapter
         // just dropped — is thrown away and the following request replays a
@@ -354,7 +354,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         }
 
         // Mint a UNIQUE requestId for THIS generate call. Uniqueness
-        // contract: the Kotlin host (`LlmEngineHost.kt`) derives tool-call
+        // contract: the Kotlin host (`LiteRtLmEngineHost.kt`) derives tool-call
         // ids from `requestId`, and `cancelGeneration(requestId)` keys
         // cancellation on it — reusing an id across two in-flight or
         // sequential calls would let a stale `cancelGeneration` cancel the

@@ -6,14 +6,14 @@
 
 **Architecture:** A second engine inside the existing `tauri-plugin-local-llm`, written in the plugin's own Rust core (no Kotlin, no JNI, no new Gradle module) using `llama-cpp-2`. Both engines share one lock so only one model is ever resident. The runtime is a catalog field, so it is known before download; the wire `LlmEvent` union is unchanged, so `event-adapter.ts` and `request-mapping.ts` need no edits.
 
-**Tech Stack:** Rust (`llama-cpp-2` 0.1.144, `llama-cpp-sys-2` 0.1.144, `self_cell`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
+**Tech Stack:** Rust (`llama-cpp-2` 0.1.146, `llama-cpp-sys-2` 0.1.146, `self_cell`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
 
 **Spec:** [`../specs/2026-07-31-local-llm-llama-cpp-design.md`](../specs/2026-07-31-local-llm-llama-cpp-design.md)
 **Build evidence (read §2 and §6 before Task 3):** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md)
 
 ## Global Constraints
 
-- **Pin both crates with `=`**: `llama-cpp-2 = "=0.1.144"` AND `llama-cpp-sys-2 = "=0.1.144"`. The facade does not pin the sys crate; a skew removes `llama_rs_apply_chat_template_oaicompat` and fails with 22 errors after ~3.5 min of wasted CMake.
+- **Pin both crates with `=`**: `llama-cpp-2 = "=0.1.146"` AND `llama-cpp-sys-2 = "=0.1.146"`. Do **not** "upgrade to latest" — 0.1.146 is the *newest* release that still has the tool-calling API; it was deleted upstream in `fed596a` (2026-06-08) and 0.1.149+ have no tool support at all. The facade does not pin the sys crate, and a skew is a hard compile error after ~3.5 min of wasted CMake. See the spec's "Version pinning" section before touching these values.
 - **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
 - **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
 - **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding.
@@ -24,6 +24,8 @@
 ## File Structure
 
 **Created:**
+- `src-tauri/plugins/tauri-plugin-local-llm/src/engine.rs` — the `LocalLlmEngine` trait both engines implement
+- `src-tauri/plugins/tauri-plugin-local-llm/src/litertlm_engine.rs` — trait impl forwarding to the Kotlin plugin (Android only)
 - `src-tauri/plugins/tauri-plugin-local-llm/src/llama/mod.rs` — backend singleton, error enum, re-exports
 - `src-tauri/plugins/tauri-plugin-local-llm/src/llama/model.rs` — GGUF load, magic assertion
 - `src-tauri/plugins/tauri-plugin-local-llm/src/llama/context.rs` — context + `cached_tokens`
@@ -343,30 +345,80 @@ mod tests {
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm`
 Expected: PASS (2 tests)
 
-- [ ] **Step 4: Dispatch in `mobile.rs`**
+- [ ] **Step 4: Extract the `LocalLlmEngine` trait**
 
-Add plugin state tracking the loaded runtime (an `Arc<Mutex<Option<Runtime>>>` alongside the existing
-handle). In `load_model`, parse `payload.runtime` first and reject an unknown value before doing any
-work. Route:
+Create `src/engine.rs`. This is the seam both engines implement, so the dispatch below is one code
+path rather than a `match` repeated at every command:
 
-- `Runtime::LitertLm` → existing `run_mobile_plugin` forward, then record the loaded runtime.
-- `Runtime::LlamaCpp` → `Err(Error::Message("llama-cpp runtime not yet implemented".into()))` for now.
+```rust
+use tauri::ipc::Channel;
+use crate::models::{LlmEvent, LoadModelRequest, LoadModelResponse, LocalLlmRequest, Runtime, StatusResponse};
+use crate::Result;
 
-`generate`, `cancel_generation`, `unload_model` and `status` read the recorded runtime and route to
-the Kotlin path when it is `LitertLm` or absent. Add a comment stating the invariant:
+/// The contract every on-device engine satisfies.
+///
+/// Implemented by `LiteRtLmEngine` (a thin forwarder to the Kotlin plugin,
+/// Android only) and `LlamaCppEngine` (Rust-native, every platform). The trait
+/// lives here rather than being implied by a match in mobile.rs so the
+/// one-engine-at-a-time invariant has exactly one enforcement point: the
+/// `Option<Box<dyn LocalLlmEngine>>` in plugin state.
+pub trait LocalLlmEngine: Send + Sync {
+    fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse>;
+    fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()>;
+    fn cancel_generation(&self, request_id: &str) -> Result<()>;
+    fn unload(&mut self) -> Result<()>;
+    fn status(&self) -> Result<StatusResponse>;
+
+    /// Which runtime this engine is, for `status()` and the swap check.
+    fn runtime(&self) -> Runtime;
+
+    /// LiteRT-LM-only introspection. Defaulted rather than mandatory: llama.cpp
+    /// at the pinned version has no MTP support to report on, and forcing every
+    /// engine to answer would push a LiteRT-LM-shaped question into an engine
+    /// with no opinion on it.
+    fn supports_speculative_decoding(&self) -> Option<bool> { None }
+}
+```
+
+Create `src/litertlm_engine.rs` (`#[cfg(mobile)]`) holding a `LiteRtLmEngine` struct whose methods
+are the `run_mobile_plugin` forwards currently inlined in `mobile.rs`. **The Kotlin side does not
+change at all** — this is a pure move. `runtime()` returns `Runtime::LitertLm`;
+`supports_speculative_decoding` returns what the Kotlin `status`/`load` response already carries.
+
+- [ ] **Step 5: Route every command through the resident engine**
+
+Plugin state becomes `Mutex<Option<Box<dyn LocalLlmEngine>>>`. `load_model` parses
+`payload.runtime` first (rejecting an unknown value before doing any work), then:
 
 ```rust
 // One engine at a time, across BOTH runtimes. This is a memory constraint, not
 // tidiness: each engine holds multi-gigabyte weights and loading a second
-// before releasing the first is an OOM kill on a phone. It is also the concrete
-// reason llama.cpp lives in THIS plugin rather than a second one — two plugins
-// would mean two independent locks and no shared view of what is resident.
+// before releasing the first is an OOM kill on a phone. Dropping the resident
+// engine BEFORE constructing the new one is the whole invariant, and it lives
+// here and nowhere else. It is also the concrete reason llama.cpp is in THIS
+// plugin rather than a second one — two plugins would mean two independent
+// locks and no shared view of what is resident.
+let mut slot = self.engine.lock();
+if slot.as_ref().map(|e| e.runtime()) != Some(requested) {
+    if let Some(mut old) = slot.take() { let _ = old.unload(); }
+    *slot = Some(new_engine(requested)?);
+}
+slot.as_mut().expect("just populated").load(&payload)
 ```
 
-In `desktop.rs`, leave every command rejecting with `UNSUPPORTED_PLATFORM` for now; Task 3 makes the
-llama.cpp arm work there.
+`new_engine(runtime)` is the platform-dependent factory: on mobile it can build either; on desktop
+`Runtime::LitertLm` returns `UNSUPPORTED_PLATFORM` (there is no Kotlin there) while
+`Runtime::LlamaCpp` succeeds. Keep the trait itself platform-neutral — the asymmetry belongs in the
+factory.
 
-- [ ] **Step 5: Update `guest-js/index.ts`**
+For now `new_engine` returns "llama-cpp runtime not yet implemented" for `Runtime::LlamaCpp`; Task 3
+fills it in. `generate`, `cancel_generation`, `unload_model` and `status` delegate to the resident
+engine or return a "no model loaded" error.
+
+`get_device_soc` stays **outside** the trait — it answers a question about the device, not a loaded
+engine, and must work with nothing loaded (the download UI calls it at boot).
+
+- [ ] **Step 6: Update `guest-js/index.ts`**
 
 Add to `loadModel`'s parameter object and to the `status()` return type:
 
@@ -380,12 +432,12 @@ Add to `loadModel`'s parameter object and to the `status()` return type:
   contextSize?: number;
 ```
 
-- [ ] **Step 6: Verify both targets compile**
+- [ ] **Step 7: Verify both targets compile**
 
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm && source ../scripts/android-env.sh && cargo check --target aarch64-linux-android`
 Expected: PASS both. A host-only check does not compile the `#[cfg(target_os = "android")]` arms.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add src-tauri/plugins/tauri-plugin-local-llm/
@@ -420,20 +472,26 @@ First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 be
 In `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml`:
 
 ```toml
-# llama.cpp engine. BOTH crates pinned with `=` deliberately: llama-cpp-2 does
-# NOT pin llama-cpp-sys-2, and a skew removes the
-# `llama_rs_apply_chat_template_oaicompat` FFI symbol the tool-calling path
-# depends on — 22 compile errors, after ~3.5 min of wasted CMake work, because
-# the sys crate builds before the facade fails. Treat a version bump here as an
-# integration event, not a routine update. See
+# llama.cpp engine. 0.1.146 is the NEWEST release that still has the
+# OpenAI-compat tool-calling API (apply_chat_template_oaicompat,
+# ChatParseStateOaicompat). Upstream deleted it in fed596a (2026-06-08,
+# "remove openai-compatible api functionality"), so 0.1.149+ — including the
+# current 0.1.153 — cannot pass tools into a chat template at all. This is a
+# deliberate dead-end pin, NOT a version to bump. Read the spec's "Version
+# pinning: 0.1.146, and why not the latest" before changing either number.
+#
+# BOTH pinned with `=`: llama-cpp-2 does not pin llama-cpp-sys-2, and a skew
+# removes the `llama_rs_apply_chat_template_oaicompat` FFI symbol — 22 compile
+# errors, after ~3.5 min of wasted CMake, because the sys crate builds before
+# the facade fails. See
 # docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §6.
 #
 # Default features (`openmp`, `android-shared-stdcxx`) are correct on Android:
 # build.rs skips openmp there, and android-shared-stdcxx is what makes CMake use
 # ANDROID_STL=c++_shared and emit `cargo:rustc-link-lib=c++_shared` — which is
 # in turn what makes cargo_mobile2 auto-package libc++_shared.so into jniLibs.
-llama-cpp-2 = "=0.1.144"
-llama-cpp-sys-2 = "=0.1.144"
+llama-cpp-2 = "=0.1.146"
+llama-cpp-sys-2 = "=0.1.146"
 self_cell = "1"
 ```
 
@@ -442,7 +500,7 @@ Scope these to `[target.'cfg(any(target_os = "android", target_os = "linux", tar
 
 - [ ] **Step 2: Verify the dependency resolves and builds for Android**
 
-Run: `cd src-tauri && cargo update -p llama-cpp-sys-2 --precise 0.1.144 && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
+Run: `cd src-tauri && cargo update -p llama-cpp-sys-2 --precise 0.1.146 && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
 Expected: PASS. Budget ~2.5 min for the cold CMake stage. If it panics with
 `Android NDK not found`, `ANDROID_NDK_ROOT` is not exported — re-source `scripts/android-env.sh`.
 

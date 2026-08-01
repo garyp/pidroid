@@ -160,7 +160,7 @@ function assertEventShape(e: unknown): asserts e is LlmEventLike {
       break;
     case "thinking_delta":
       // Native thought-channel thinking, only emitted by a jinja-preserving
-      // artifact (see LlmEngineHost.kt's THOUGHT_CHANNEL and
+      // artifact (see LiteRtLmEngineHost.kt's THOUGHT_CHANNEL and
       // docs/architecture/local-llm.md). Stripped-template artifacts (the
       // default SmolLM/community Qwen) never produce it — this arm exists so
       // the shape check does not throw "unknown LlmEvent type" if the suite is
@@ -250,7 +250,7 @@ function assertDeltasLookIncremental(deltaTexts: string[]): void {
     `text_delta chunks look CUMULATIVE, not incremental: the last chunk alone ` +
       `(${lastLength} chars) is implausibly close to the naive concatenation of all ` +
       `${deltaTexts.length} chunks (${concatenatedLength} chars). Each delta must carry ` +
-      `only the NEW text — see LlmEngineHost.kt's runGeneration comment and task-4 report risk #11. ` +
+      `only the NEW text — see LiteRtLmEngineHost.kt's runGeneration comment and task-4 report risk #11. ` +
       `TUNE THE THRESHOLD FIRST if this looks like a false positive (see this function's doc ` +
       `comment) — do not assume a regression. Chunk-length sequence (in emission order): ` +
       `[${lengths.join(", ")}]`,
@@ -387,7 +387,7 @@ function makeGenerateToCompletionScript(opts: {
  * wall-clock cost even if the model NEVER reaches a natural terminal event
  * on its own — which is a real risk for the open-ended/long-form prompts
  * this is used for (fix round 2, design-risk fix): `maxTokens` is
- * documented-ignored by the plugin (`LlmEngineHost.kt` / the plugin
+ * documented-ignored by the plugin (`LiteRtLmEngineHost.kt` / the plugin
  * README's "Deliberate gaps"), and `EngineConfig.maxNumTokens` caps the
  * whole KV-cache size, not per-request output length — so a small,
  * non-tool-tuned model asked for a "long, detailed story" or to "count to
@@ -1121,7 +1121,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
                 `signal): received only ${streamDeltaTexts.length} text_delta events for a turn that grew ` +
                 `the KV cache by ${completionTokens} tokens (ratio ${ratio.toFixed(2)}). This does not ` +
                 `depend on model content — investigate the 64-element trySend buffer in ` +
-                `Conversation.sendMessageAsync / LlmEngineHost.kt.`,
+                `Conversation.sendMessageAsync / LiteRtLmEngineHost.kt.`,
             );
           }
         }
@@ -1692,7 +1692,7 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
         opensThinking(withoutThinking.text),
         "enableThinking=false did not suppress the reasoning block on a model that emits one. " +
           "That means the `enable_thinking` extraContext variable is not reaching the prompt " +
-          "template — check LlmEngineHost.extraContext() and that LocalLlmPlugin's " +
+          "template — check LiteRtLmEngineHost.extraContext() and that LocalLlmPlugin's " +
           "@InvokeArg `enableThinking` actually binds. " +
           `text=${JSON.stringify(withoutThinking.text.slice(0, 400))}`,
       ).toBe(false);

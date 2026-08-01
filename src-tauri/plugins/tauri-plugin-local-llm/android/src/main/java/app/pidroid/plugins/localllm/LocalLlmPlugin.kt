@@ -2,15 +2,15 @@
 //
 // Deliberately self-contained: no PiDroid-specific imports or references.
 // Everything this plugin needs comes from the Android SDK, kotlinx.coroutines,
-// the LiteRT-LM Kotlin API (via LlmEngineHost) and the Tauri Android core
+// the LiteRT-LM Kotlin API (via LiteRtLmEngineHost) and the Tauri Android core
 // (`app.tauri.*`, provided by the `:tauri-android` Gradle project every Tauri
 // Android app/plugin depends on).
 //
 // This class is only the adapter: it parses `Invoke` args into the Tauri-free
-// shapes LlmEngineHost speaks, moves the work off the IPC thread, owns the
+// shapes LiteRtLmEngineHost speaks, moves the work off the IPC thread, owns the
 // per-request `Job` registry, and serializes `HostEvent`s onto the `onEvent`
 // channel in the wire shape frozen in src/models.rs. All engine and
-// conversation-state logic lives in LlmEngineHost.kt.
+// conversation-state logic lives in LiteRtLmEngineHost.kt.
 package app.pidroid.plugins.localllm
 
 import android.app.Activity
@@ -55,7 +55,7 @@ class LoadModelArgs {
     lateinit var backend: String
     var cacheDir: String? = null
 
-    /** "auto" | "on" | "off". Missing/null means "auto" — see LlmEngineHost.load's KDoc. */
+    /** "auto" | "on" | "off". Missing/null means "auto" — see LiteRtLmEngineHost.load's KDoc. */
     var speculativeDecoding: String? = null
 }
 
@@ -108,11 +108,11 @@ class CancelGenerationArgs {
 class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
 
     // applicationContext only — never the Activity. The engine outlives any
-    // single Activity instance, and LlmEngineHost only needs the context to
+    // single Activity instance, and LiteRtLmEngineHost only needs the context to
     // resolve applicationInfo.nativeLibraryDir for the NPU backend.
     private val appContext: Context = activity.applicationContext
 
-    private val host = LlmEngineHost(appContext)
+    private val host = LiteRtLmEngineHost(appContext)
 
     // Dispatchers.Default: everything dispatched here is CPU-bound native work
     // (model load, prefill, decode), not I/O waiting. SupervisorJob so one
@@ -134,7 +134,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      * its MainPipe callback on `ThreadLooper::for_thread()` from the Activity's
      * thread, and `PluginManager.dispatchPluginMessage` then calls
      * `plugin.invoke(invoke)` synchronously with no thread hop. So a `@Command`
-     * that invoked `LlmEngineHost.captureNativeCancel`'s closure directly would
+     * that invoked `LiteRtLmEngineHost.captureNativeCancel`'s closure directly would
      * wait on the host's `nativeLifecycle` monitor *on the UI thread*, and a
      * teardown holding that monitor across
      * `nativeDeleteConversation`/`nativeDeleteEngine` (a multi-hundred-MB free,
@@ -167,14 +167,14 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
      *
      * In-flight generations are cancelled first, for the same reason
      * [unloadModel] does it — and here it is a correctness requirement rather
-     * than just responsiveness. `LlmEngineHost.load` unloads the previous engine
+     * than just responsiveness. `LiteRtLmEngineHost.load` unloads the previous engine
      * before its first attempt, so leaving a generation running would leave it
      * decoding against an engine that is about to be closed; and since `load`
      * queues on the same mutex the generation holds, the JS promise would
      * otherwise hang for the whole remaining decode with no timeout.
      *
      * Callers should note that a rejected `loadModel` leaves *no* model loaded,
-     * not the previous one — see `LlmEngineHost.load`'s "not atomic" note.
+     * not the previous one — see `LiteRtLmEngineHost.load`'s "not atomic" note.
      */
     @Command
     fun loadModel(invoke: Invoke) {
@@ -246,7 +246,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
         // Unique requestIds per generate call are the CALLER's contract. This
         // swap is only a last-resort defence: it cancels the displaced Job
         // without a preceding native cancel (the round-3 ordering cannot be
-        // provided here — with a reused id, LlmEngineHost's id-keyed cancel
+        // provided here — with a reused id, LiteRtLmEngineHost's id-keyed cancel
         // guard cannot distinguish the displaced generation from this new one,
         // so a targeted native cancel could kill the wrong request). A caller
         // that reuses a live requestId therefore risks its displaced decode
@@ -279,7 +279,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
 
         // Phase 1, here on the UI thread: decide *what* to stop. Both reads are
         // cheap and lock-free. Capturing now is what stops the racing teardown
-        // from invalidating the decision — see LlmEngineHost.captureNativeCancel.
+        // from invalidating the decision — see LiteRtLmEngineHost.captureNativeCancel.
         val nativeCancel = host.captureNativeCancel(requestId)
         val job = jobs[requestId]
 
@@ -321,7 +321,7 @@ class LocalLlmPlugin(activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Answered on the calling thread. [LlmEngineHost.status] is deliberately
+     * Answered on the calling thread. [LiteRtLmEngineHost.status] is deliberately
      * lock-free so this stays truthful and instant even mid-generation, which is
      * what lets callers poll it unconditionally.
      */

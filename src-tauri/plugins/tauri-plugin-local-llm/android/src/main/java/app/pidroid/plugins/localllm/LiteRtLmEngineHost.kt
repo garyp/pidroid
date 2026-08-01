@@ -90,7 +90,7 @@ data class HostRequest(
     val temperature: Double? = null,
     /**
      * Value for the `enable_thinking` prompt-template variable, passed through
-     * LiteRT-LM's `extraContext` (see [LlmEngineHost.extraContext]).
+     * LiteRT-LM's `extraContext` (see [LiteRtLmEngineHost.extraContext]).
      *
      * Null means "say nothing", which leaves whatever default the model's own
      * template declares. That default is not "off": Qwen3's template reads
@@ -145,12 +145,12 @@ data class HostStatus(
      * Whether the currently-loaded model file carries an MTP (multi-token
      * prediction) head, per [Capabilities.hasSpeculativeDecodingSupport].
      * Null when no model is loaded, or when the introspection itself failed
-     * (best-effort — see [LlmEngineHost.probeSpeculativeDecodingSupport]).
+     * (best-effort — see [LiteRtLmEngineHost.probeSpeculativeDecodingSupport]).
      */
     val supportsSpeculativeDecoding: Boolean? = null,
 )
 
-/** Result of [LlmEngineHost.load]. */
+/** Result of [LiteRtLmEngineHost.load]. */
 data class LoadResult(
     val activeBackend: String,
     val supportsSpeculativeDecoding: Boolean?,
@@ -167,7 +167,7 @@ data class LoadResult(
  * deliberately do *not* take the lock — they must stay responsive while a
  * generation holds it, so the fields they read are `@Volatile`.
  */
-class LlmEngineHost(private val appContext: Context) {
+class LiteRtLmEngineHost(private val appContext: Context) {
 
     private val lock = Mutex()
 
@@ -1183,7 +1183,7 @@ class LlmEngineHost(private val appContext: Context) {
         const val ROLE_ASSISTANT = "assistant"
         const val ROLE_TOOL_RESULT = "toolResult"
 
-        /** Prompt-template variable name; see [LlmEngineHost.extraContext]. */
+        /** Prompt-template variable name; see [LiteRtLmEngineHost.extraContext]. */
         private const val EXTRA_CONTEXT_ENABLE_THINKING = "enable_thinking"
 
         /**

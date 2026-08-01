@@ -29,8 +29,9 @@ and parsers, which is the difference between "the agent sometimes works" and "th
   Gradle module. This is a genuine architectural divergence from the LiteRT-LM path and is justified
   below.
 - **Desktop support falls out and we take it.** `desktop.rs` stops being a stub for GGUF models.
-- **v1 is text-only, single-file quants, no speculative decoding** — matching where LiteRT-LM started.
-  `mtmd` multimodal, multi-part GGUF splits, and draft-model speculative decoding are explicitly out.
+- **Both engines implement one Rust trait**, `LocalLlmEngine`. See "A shared engine interface" below.
+- **v1 is text-only, single-file quants, no speculative decoding.** Each exclusion has its own
+  reason — see "v1 scope, and why" below; they are not one blanket "keep it small" decision.
 
 ## Current state
 
@@ -42,7 +43,7 @@ and parsers, which is the difference between "the agent sometimes works" and "th
   (`models.rs:83-111`) is `TextDelta | ThinkingDelta | ToolCall | Usage | Done | Error`. That union is
   a near-exact match for what llama.cpp's OpenAI-compatible streaming parser emits, which is why this
   spec does not change it.
-- `LlmEngineHost.kt` (1241 lines) holds the LiteRT-LM engine: a single `Mutex`, one live
+- `LiteRtLmEngineHost.kt` (1241 lines) holds the LiteRT-LM engine: a single `Mutex`, one live
   `Conversation`, and ~350 lines of prefix-delta machinery (`ConversationSignature`, `IngestedEntry`,
   `appendPlan`, `rebuildPlan`) whose `EngineTurn` role-matching cap is documented at `:753` as a
   known-weaker guarantee than content matching.
@@ -143,7 +144,53 @@ at all**, and `response-text-scanner.ts` is simply not engaged on the llama.cpp 
 separates reasoning for us, and llama.cpp honours the GGUF's EOG tokens, so the `STOP_MARKERS`
 workaround has nothing to do).
 
-### 3. Engine dispatch and the one-engine-at-a-time invariant
+### 3. A shared engine interface
+
+Both engines implement one Rust trait. The dispatch point is `mobile.rs`/`desktop.rs`, which is
+already Rust for both paths — the Kotlin engine is reached through `run_mobile_plugin`, so a Rust
+trait can front it without the Kotlin side changing at all.
+
+```rust
+/// The contract every on-device engine satisfies. Implemented by
+/// `LiteRtLmEngine` (a thin forwarder to the Kotlin plugin, Android only) and
+/// `LlamaCppEngine` (Rust-native, every platform).
+pub trait LocalLlmEngine: Send + Sync {
+    fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse>;
+    fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()>;
+    fn cancel_generation(&self, request_id: &str) -> Result<()>;
+    fn unload(&mut self) -> Result<()>;
+    fn status(&self) -> Result<StatusResponse>;
+
+    /// Which runtime this is, for `status()` and for the swap check below.
+    fn runtime(&self) -> Runtime;
+
+    /// LiteRT-LM-only introspection. Defaulted rather than mandatory: llama.cpp
+    /// at the pinned version has no MTP support to report on, and a trait that
+    /// forced every engine to answer would push a LiteRT-LM-shaped question
+    /// into an engine that has no opinion.
+    fn supports_speculative_decoding(&self) -> Option<bool> { None }
+}
+```
+
+Plugin state holds `Option<Box<dyn LocalLlmEngine>>`. `load_model` parses the requested runtime,
+and if it differs from the resident engine's, drops that engine before constructing the new one —
+which is how the one-engine-at-a-time invariant below becomes a single enforced code path rather
+than a rule repeated at five call sites. Every other command is a straight delegation to the
+resident engine, or a "no model loaded" error.
+
+**The refactor this needs on the existing engine is small**: no Kotlin changes, and `mobile.rs`'s
+existing `run_mobile_plugin` forwards move into a `LiteRtLmEngine` struct that implements the trait.
+Its `unload` and `status` already exist; `runtime()` returns a constant.
+
+Platform asymmetry is handled by construction, not by the trait: on desktop there is no Kotlin, so
+`LiteRtLmEngine` is `#[cfg(mobile)]` and the desktop factory returns `UNSUPPORTED_PLATFORM` for
+`Runtime::LitertLm` while `Runtime::LlamaCpp` succeeds. The trait itself stays platform-neutral.
+
+`get_device_soc` stays **off** the trait. It answers a question about the device, not about a loaded
+engine, and it must work with no engine loaded at all (the download UI calls it at boot to pick a
+variant).
+
+### 4. Engine dispatch and the one-engine-at-a-time invariant
 
 `mobile.rs` currently forwards every command to Kotlin. It gains a dispatch on the *currently loaded*
 runtime, held in plugin state:
@@ -161,7 +208,7 @@ That is the concrete reason for "one plugin, two engines".
 
 `status()` gains `runtime: Option<String>` so callers can see which engine is live.
 
-### 4. The llama.cpp engine (`src-tauri/plugins/tauri-plugin-local-llm/src/llama/`)
+### 5. The llama.cpp engine (`src-tauri/plugins/tauri-plugin-local-llm/src/llama/`)
 
 Four modules, mirroring the reference implementation's decomposition because it is a good one:
 
@@ -185,7 +232,7 @@ fn append_only_prefix_len(cached: &[LlamaToken], prompt: &[LlamaToken]) -> usize
 
 Strict token-prefix extension, else clear the KV cache and re-decode. This replaces the entire
 `ConversationSignature`/`IngestedEntry`/`appendPlan`/`rebuildPlan` apparatus, and it has **no**
-equivalent of the `EngineTurn` weakness documented at `LlmEngineHost.kt:753`: the engine's own output
+equivalent of the `EngineTurn` weakness documented at `LiteRtLmEngineHost.kt:753`: the engine's own output
 is literally in the token buffer, so there is nothing to approximate by role. A caller-inserted
 assistant message simply breaks the prefix and costs a replay — never a silently wrong context.
 
@@ -227,7 +274,7 @@ existing `cancel_generation(requestId)` command maps the provider's `requestId` 
 generation runs on `spawn_blocking` — decode is CPU-bound and must never occupy an async runtime
 thread.
 
-### 5. Provider changes are small and confined
+### 6. Provider changes are small and confined
 
 `local-model-provider.ts` gains exactly two behaviours:
 
@@ -239,7 +286,7 @@ thread.
 `DESKTOP_UNSUPPORTED_MESSAGE` (`:149`) must become conditional: it is correct for a `litert-lm` entry
 on desktop and wrong for a `llama-cpp` one, which now works there.
 
-### 6. Downloads and pinning
+### 7. Downloads and pinning
 
 `scripts/pin-local-models.mjs` learns to pick a GGUF sibling from a Hugging Face repo. v1 constrains
 this to **single-file quants** — a repo whose chosen quant is split into
@@ -250,16 +297,105 @@ deliberately out of scope.
 Which quant to pin is authored per entry (e.g. `Q4_K_M`), not auto-selected: it is a
 quality/size/speed tradeoff that belongs with the other hand-authored metadata in `AUTHORED_MODELS`.
 
-## Version pinning
+## Version pinning: 0.1.146, and why not the latest
 
-The spike found that `llama-cpp-2 = "=0.1.144"` does **not** pin `llama-cpp-sys-2`; cargo resolved
-0.1.153, and the build failed with 22 errors including
-`cannot find function llama_rs_apply_chat_template_oaicompat in crate llama_cpp_sys_2`. That is
-precisely the FFI symbol the tool-calling design above depends on.
+**The newest `llama-cpp-2` cannot do tool calling.** This is the most consequential constraint in
+the design, and it is not a preference.
 
-Both crates are therefore pinned with `=` in `Cargo.toml`, and a comment records that the
-`oaicompat` surface is the reason. A future llama.cpp bump is a real integration event for the
-tool-calling path — not a routine dependency update — and should be treated as such.
+The entire OpenAI-compat layer was **deleted upstream** in commit `fed596a` (2026-06-08,
+"remove openai-compatible api functionality"). Verified by inspecting the published crates:
+
+| Version | Released | `src/openai.rs` | Tool calling | `src/speculative.rs` | llama.cpp archs |
+|---|---|---|---|---|---|
+| 0.1.144 | 2026-04-19 | yes | yes | no | 179 |
+| **0.1.146** | **2026-04-30** | **yes** | **yes** | **no** | **179** |
+| 0.1.149+ | 2026-06-16 | **gone** | **none** | — | — |
+| 0.1.153 (latest) | 2026-07-28 | **gone** | **none** | yes | 187 |
+
+In 0.1.153 there is no `tools_json`, no `parse_tool_calls`, no `ChatParseStateOaicompat` — and the
+underlying `llama_rs_*_oaicompat` C shim is gone from `llama-cpp-sys-2` as well, so it cannot be
+re-wrapped from the outside either. What survives is `apply_chat_template(&[LlamaChatMessage], bool)`,
+which takes role/content pairs only: **there is no way to pass tools into the template at all.**
+
+So "use the latest" would mean giving up the single thing that most justifies preferring llama.cpp
+over LiteRT-LM. We pin **`llama-cpp-2 = "=0.1.146"`** — the newest release that still has the API —
+and `llama-cpp-sys-2 = "=0.1.146"` alongside it, because the facade does not pin the sys crate and
+the skew is a hard compile error (the spike hit exactly this: cargo resolved sys 0.1.153 against
+facade 0.1.144, 22 errors, after ~3.5 min of wasted CMake).
+
+### What 0.1.146 costs us
+
+- **8 model architectures**, out of 187. Its vendored llama.cpp already has `GEMMA4`, `QWEN3`,
+  `QWEN35`, `QWEN3NEXT`, `SMOLLM3`, `LLAMA4` — every family we would realistically ship on a phone.
+  The gap is mostly newer/larger architectures plus `GEMMA4_ASSISTANT`.
+- **Speculative decoding.** This is *why* it is out of v1 scope, not an independent choice:
+  `src/speculative.rs` and the `llama_rs_mtp_speculative_*` symbols appear only in 0.1.153. Pinning
+  for tool calling forfeits them. (The LiteRT-LM engine keeps its own MTP support — that path is
+  unaffected.)
+- **No upstream security or bug fixes** for the vendored llama.cpp without leaving this API.
+
+### The exit, when we need it
+
+`common/chat.cpp` — the real tool-calling engine (`common_chat_templates_apply`,
+`common_chat_parse`) — **is still vendored and compiled** in 0.1.153, behind a new `common` cargo
+feature. Only the Rust and C wrappers were deleted. So the escape hatch is to carry our own small
+C++ shim over `common_chat_*` in the plugin crate, re-exposing what `fed596a` removed, scoped to
+what we need.
+
+That is deliberately **not** v1. Two reasons: it is unverified (whether a downstream crate can link
+`common_chat_*` symbols out of `llama-cpp-sys-2`'s build needs its own spike), and it is premature —
+we should first learn from a real device whether this tool-calling approach works *at all* before
+paying to own it. If Task 4 Step 8 shows tool calls don't work, we never need the shim; if they work
+well, owning the shim becomes clearly worth it and we do it as a follow-up with real evidence
+behind it.
+
+**Treat 0.1.146 as a deliberate dead-end pin with a known exit, not as a version we will routinely
+bump.**
+
+## v1 scope, and why
+
+Three exclusions, three different reasons. None of them is "keep v1 small".
+
+### Text-only (no `mtmd` vision)
+
+This is a **shared-wire-protocol change, not a llama.cpp feature**. `LlmMessage` (`models.rs:40-52`)
+has no image slot, and `request-mapping.ts` deliberately drops `ImageContent`, substituting
+`ATTACHMENT_OMITTED_MARKER`. Adding vision means changing the wire types both engines speak — and
+LiteRT-LM's Kotlin host has no vision support to change *to*, so the two engines would immediately
+stop implementing the same interface (§3), which is the opposite of the direction this spec sets.
+
+It also needs a second artifact per model: `mtmd` requires an `mmproj` projector file alongside the
+GGUF, which means a catalog entry with two URLs, two hashes, and two download slots — touching
+exactly the machinery the variant-coexistence design just stabilised.
+
+Worth doing, worth doing **once, deliberately, for both engines**, and not as a rider on this work.
+
+### Single-file quants only
+
+The downloader plugin maps one URL to one file. A multi-part GGUF
+(`model-00001-of-00003.gguf`) is N URLs forming one logical artifact, which needs N hashes, an
+all-or-nothing completion rule, `llama_model_load_from_splits` instead of `load_from_file`, and an
+orphan sweep that understands partial sets. That is a real feature in the downloader and catalog
+layers, and it is orthogonal to whether llama.cpp works at all.
+
+The reason it is an acceptable v1 limitation is that it mostly does not bind at the sizes we target:
+a ≤8B model at Q4 is roughly 2–5 GB, which publishers generally ship as one file — splits are a
+large-model convention. The pin script rejects a split artifact loudly at pin time rather than
+silently pinning part 1, so the limitation surfaces as a clear authoring error, never as a corrupt
+download.
+
+### No speculative decoding
+
+**This one is not a scope choice at all — it is a consequence of the version pin.** `llama-cpp-2`
+gained speculative decoding (`src/speculative.rs`, the `llama_rs_mtp_speculative_*` symbols) in
+0.1.153, and we are pinned to 0.1.146 to keep tool calling. It is simply not reachable from the
+version we can use.
+
+Framing it as "matching where LiteRT-LM started" would have been dishonest. If we later take the
+`common_chat_*` shim exit described above and move to a current `llama-cpp-2`, speculative decoding
+becomes available in the same step — the two are coupled, and should be evaluated together.
+
+The LiteRT-LM engine's existing MTP support is untouched by any of this.
 
 ## Build and toolchain
 

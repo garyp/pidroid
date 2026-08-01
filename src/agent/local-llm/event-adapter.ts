@@ -107,7 +107,7 @@
  *
  * - `done`: `stopReason` is `"toolUse"` if any `toolCall` content block was
  *   emitted this turn, else `"stop"` — the wire protocol has no `"length"`
- *   signal (no per-request output cap; see `LlmEngineHost.kt`'s doc comment
+ *   signal (no per-request output cap; see `LiteRtLmEngineHost.kt`'s doc comment
  *   on `HostRequest.maxTokens` being accepted-then-ignored), so this
  *   adapter never produces a `"length"` done reason.
  *

@@ -77,7 +77,7 @@ chunk against the sum of the *other* chunks instead of the grand total) and re-r
 a regression.
 
 **General triage table** (point failures here before assuming a logic bug in
-`LlmEngineHost`/`LocalLlmPlugin` — full detail in `task-4-report.md`'s risk list):
+`LiteRtLmEngineHost`/`LocalLlmPlugin` — full detail in `task-4-report.md`'s risk list):
 
 - Any `NoSuchMethodError`/`AbstractMethodError`/`ClassCastException` crossing into
   `com.google.ai.edge.litertlm.*` → toolchain, not application logic. **Note: as of `6cda9cf` the
@@ -98,7 +98,7 @@ a regression.
   back up — they were sized down for SmolLM's smaller/faster profile).
 - A regression to a slow `cancelGeneration`/`unloadModel` resolve, or an actual ANR, points
   straight at the executor-hop cancel work (`nativeCancelExecutor`, `captureNativeCancel` in
-  `LlmEngineHost.kt`) being bypassed somewhere.
+  `LiteRtLmEngineHost.kt`) being bypassed somewhere.
 
 ## Additions from the final review fix wave (2026-07-25)
 

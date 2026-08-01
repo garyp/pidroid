@@ -28,7 +28,7 @@ Standard Tauri v2 plugin layout:
   - `src/main/java/app/pidroid/plugins/localllm/LocalLlmPlugin.kt` — the
     `@TauriPlugin` adapter (arg parsing, coroutine dispatch, per-`requestId`
     job registry, `onEvent` serialization). No LiteRT-LM logic.
-  - `src/main/java/app/pidroid/plugins/localllm/LlmEngineHost.kt` — the
+  - `src/main/java/app/pidroid/plugins/localllm/LiteRtLmEngineHost.kt` — the
     LiteRT-LM adapter (engine + backend fallback, one `Conversation` plus its
     ingested-prefix record, tool declarations, streaming). No Tauri types.
   - `src/main/AndroidManifest.xml` — the GPU `<uses-native-library>` entries.
@@ -165,7 +165,7 @@ backend loop and fails fast (before any `Engine.initialize()` call) on a
 definite "unsupported." A probe *failure* (introspection itself broke, not
 "unsupported") does not fail fast — it falls through and lets
 `Engine.initialize()` remain the authoritative check, so a broken probe can
-never block an otherwise-working `"on"` load. See `LlmEngineHost.load`'s
+never block an otherwise-working `"on"` load. See `LiteRtLmEngineHost.load`'s
 KDoc for the full reasoning, including the explicit assumption that
 MTP support is backend-independent (inferred from the Kotlin/JNI surface;
 the native implementation was not inspectable) and why the alternative —
@@ -185,7 +185,7 @@ this account) before assuming `"on"` will work for a given model file.
 ## Conversation-state mapping
 
 pi-ai sends the full message history every request; a LiteRT-LM `Conversation`
-holds KV-cache state. `LlmEngineHost` keeps one live conversation plus a record
+holds KV-cache state. `LiteRtLmEngineHost` keeps one live conversation plus a record
 of the prefix it has ingested:
 
 - **Fast path** — the incoming history extends that prefix and the conversation
