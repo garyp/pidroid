@@ -69,6 +69,12 @@ struct CancelGenerationArgs<'a> {
 
 impl<R: TauriRuntime> LocalLlmEngine for LiteRtLmEngine<R> {
     fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse> {
+        // Invalidated BEFORE the call, not after it: Kotlin documents that a
+        // rejected `loadModel` leaves NO model loaded (`LiteRtLmEngineHost.load`
+        // unloads the previous engine before its first attempt), so a failure
+        // here must not leave the *previous* model's answer cached against a
+        // model that is no longer loaded.
+        self.supports_speculative_decoding = None;
         let response: LoadModelResponse = self.handle.run_mobile_plugin(
             "loadModel",
             LoadModelArgs {
@@ -108,10 +114,13 @@ impl<R: TauriRuntime> LocalLlmEngine for LiteRtLmEngine<R> {
     }
 
     fn unload(&mut self) -> Result<()> {
+        // Same reasoning as `load`: invalidate first, so a rejected unload
+        // (Kotlin's `unloadModel` can reject, e.g. "plugin has been destroyed")
+        // cannot leave a stale answer behind either.
+        self.supports_speculative_decoding = None;
         // Turbofished because the discarded result would otherwise land on the
         // never-type fallback, which is a hard error from edition 2024 on.
         self.handle.run_mobile_plugin::<()>("unloadModel", ())?;
-        self.supports_speculative_decoding = None;
         Ok(())
     }
 
