@@ -988,7 +988,7 @@ git commit -m "feat(local-llm): load GGUF models through llama.cpp in the plugin
 ### Task 6: Generation — templating, tool calls, and streaming
 
 **This is the riskiest task in the plan.** Everything else is predictable plumbing; this is where the
-assumption that llama.cpp's OpenAI-compat parser yields usable tool calls gets tested. Budget
+assumption that llama.cpp's chat autoparser yields usable tool calls gets tested. Budget
 accordingly, and do the on-device check in Step 8 before declaring it done.
 
 **Files:**
@@ -996,6 +996,10 @@ accordingly, and do the on-device check in Step 8 before declaring it done.
 - Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/generate.rs`
 - Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/mod.rs`
 - Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/mobile.rs`, `desktop.rs`
+- **Grow (created by Task 5 — do not recreate or rewrite):**
+  `shim/chat_shim.h`, `shim/chat_shim.cpp`, `src/llama/chat_shim.rs`. Added to this list as an
+  outcome of Task 4: the shim did not exist when this plan was written, and Steps 5–6 now route the
+  template/parse path through it. See Step 5 for what each file already provides.
 
 **Interfaces:**
 - Consumes: `Context::with_context_and_cache_mut`, `Error` (Task 5); `LlmEvent`, `LocalLlmRequest` (existing `models.rs`)
@@ -1067,8 +1071,73 @@ Expected: PASS (3 tests)
 
 - [ ] **Step 5: Implement `generate.rs` — prompt and grammar**
 
-Build the prompt through llama.cpp's own OpenAI-compat layer so per-family tool syntax stays
+> **REWRITTEN as an outcome of Task 4 (2026-08-01).** This step and Step 6 were originally written
+> against `llama-cpp-2` 0.1.146's OpenAI-compat API — `OpenAIChatTemplateParams`,
+> `model.apply_chat_template_oaicompat(...)`, `applied.streaming_state_oaicompat()`. **None of those
+> exist in 0.1.153**; they are exactly what `fed596a` deleted. We now pin `=0.1.153` and carry our
+> own shim — see [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md).
+> **Only the call surface changed. The intent of both steps — render with tools, install a lazy
+> grammar, stream deltas, map to `LlmEvent` — is unchanged and still exactly right.** Do not
+> "restore" the old API by pinning 0.1.146: that would silently undo the version decision and break
+> Qwen3.5 prefix reuse (Step 8 criterion 4). The original code blocks are preserved below each
+> replacement as `<details>` so the mapping is auditable.
+
+**Task 5 already landed the shim skeleton. Task 6 GROWS these three files — it does not create or
+rewrite them:**
+
+- `src-tauri/plugins/tauri-plugin-local-llm/shim/chat_shim.h` — the contract file. The full planned
+  C surface (`pidroid_chat_templates_init` / `_free` / `_apply`, `pidroid_chat_parse`,
+  `pidroid_chat_compute_diffs`) is already written out there as a comment block, taken from decision
+  doc §5.3. Implement that surface; do not invent a different one.
+- `src-tauri/plugins/tauri-plugin-local-llm/shim/chat_shim.cpp` — has the reusable
+  `guarded(fn, on_error)` wrapper and `pidroid_chat_string_free`. **Every new entry point must go
+  through `guarded`** (a C++ exception crossing `extern "C"` is UB, and llama.cpp's chat/jinja/PEG
+  code throws freely) and must allocate `char **` out-params with `malloc`, because the ownership
+  convention is already settled by `pidroid_chat_string_free`.
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/chat_shim.rs` — holds the `extern "C"` decls
+  and the memoised `verify_linkage()`. Add the marshalling layer (`CString`/`CStr`, serde types for
+  the inputs/result/msg/diff JSON, an RAII handle for `common_chat_templates`) here.
+
+**Call-surface map — old API → what replaces it:**
+
+| Deleted 0.1.146 call | Replacement |
+|---|---|
+| `OpenAIChatTemplateParams { … }` | a serde struct serialised to the `inputs_json` string |
+| `model.apply_chat_template_oaicompat(&template, &params)` | `pidroid_chat_templates_init` once per model + `pidroid_chat_templates_apply` per turn, over `common_chat_templates_apply` |
+| `applied.{prompt,grammar,grammar_lazy,grammar_triggers,additional_stops}` | fields of the result JSON that `_apply` returns (plus `chat_format`, `generation_prompt`, `parser`) |
+| `applied.streaming_state_oaicompat().update(...)` | `pidroid_chat_parse` over `common_chat_parse` + `pidroid_chat_compute_diffs` over `common_chat_msg_diff::compute_diffs` |
+
+Build the prompt through llama.cpp's own chat layer — via the shim — so per-family tool syntax stays
 upstream's problem:
+
+```rust
+// Once per model, not per turn: templates_init parses the Jinja source.
+// Hold the handle on the loaded-model state alongside the ContextRef.
+let tmpls = chat_shim::TemplatesHandle::new(model, /*template_override=*/ None)?;
+
+// One serde struct -> one JSON string. Mirrors common_chat_templates_inputs
+// (chat.h:189): messages, tools, tool_choice, json_schema,
+// add_generation_prompt, enable_thinking, chat_template_kwargs.
+let inputs = ChatTemplateInputs {
+    messages: oai_messages,                       // from request.messages
+    tools: request.tools.clone(),                 // <-- the whole point: 0.1.153's
+                                                  //     apply_chat_template has no
+                                                  //     parameter tools could travel through
+    add_generation_prompt: true,
+    enable_thinking: request.enable_thinking.unwrap_or(true),
+    ..Default::default()
+};
+
+// -> prompt, grammar, grammar_lazy, grammar_triggers, preserved_tokens,
+//    additional_stops, chat_format, generation_prompt, parser
+let applied: ChatTemplateResult = tmpls.apply(&inputs)
+    .map_err(|e| Error::Llama { op: "Failed to apply chat template", message: e.to_string() })?;
+```
+
+**Keep `applied.parser`.** It is the PEG arena, serialised by `common_peg_arena::save()`, and Step 6
+must feed it back in. See the landmine note there — this is the field whose loss degrades silently.
+
+<details><summary>Original (0.1.146) block, superseded — kept for auditability</summary>
 
 ```rust
 let template_text = model.chat_template(None).ok()
@@ -1102,9 +1171,18 @@ let applied = model.apply_chat_template_oaicompat(&template, &params)
     .map_err(|e| Error::Llama { op: "Failed to apply chat template", message: e.to_string() })?;
 ```
 
+</details>
+
 Install the grammar the template produced. `constrained_decoding` selects between honouring it and
 ignoring it — `"auto"` (default) means "use it when the template produced one", matching the existing
-field's documented semantics:
+field's documented semantics.
+
+**Unchanged by Task 4:** the *samplers* were never part of the deleted API.
+`LlamaSampler::grammar` / `grammar_lazy_patterns` are present in 0.1.153 exactly as before (the
+underlying `llama_rs_sampler_init_grammar*` symbols are still in `wrapper_common.h`). Only the
+*source* of `grammar` / `grammar_lazy` / `grammar_triggers` changed: they now come off the shim's
+result JSON rather than off an `applied` value returned by the crate, so `trigger_type` is our own
+deserialised enum mirroring `common_grammar_trigger`, not a crate type:
 
 ```rust
 if let Some(grammar) = applied.grammar.as_deref() {
@@ -1129,6 +1207,18 @@ if let Some(grammar) = applied.grammar.as_deref() {
 
 - [ ] **Step 6: Implement the decode loop and the parser bridge**
 
+> **REWRITTEN as an outcome of Task 4** — see the note on Step 5. The parser bridge below replaces
+> `applied.streaming_state_oaicompat()`, which does not exist in 0.1.153.
+
+**Do not block the caller.** `LocalLlm::generate` holds the RwLock **read** lock for the whole
+`engine.generate()` call, and `std::sync::RwLock` on Linux is **writer-preferring**: a decode-long
+hold lets one queued `load_model`/`unload_model` (a writer) park every subsequent
+`cancel_generation` — itself only a reader — behind it, and the user's cancel button does nothing
+until the generation finishes on its own. So `generate` must spawn the decode and stream through the
+`Channel`, or clone an `Arc` handle and drop the read guard before decoding. The contract is written
+on `LocalLlm` in `src-tauri/plugins/tauri-plugin-local-llm/src/engine.rs` ("Contract for engine
+implementors: `generate` MUST return promptly"); Task 3 landed it, and it binds this step.
+
 Tokenize `applied.prompt`, reuse the KV prefix via `append_only_prefix_len`, decode the remainder in
 `n_batch` chunks, then loop: sample → accept → break on `is_eog_token` → detokenize →
 `StreamDecoder::push_bytes` → feed the parser → decode the token → append to `cached_tokens`.
@@ -1137,7 +1227,61 @@ Stop sequences are `applied.additional_stops` plus anything in the request. Chec
 once per token. On decode error, `ctx.clear_kv_cache()` and clear `cached_tokens` — a partially
 decoded cache must never be reused.
 
-The parser bridge is where OAI deltas become `LlmEvent`s:
+The parser bridge is where parsed messages become `LlmEvent`s. The streaming model is
+**parse-then-diff** rather than a stateful `update()`: `common_chat_parse` is a pure function over
+the full generated text so far, and deltas come from diffing consecutive parses.
+
+```rust
+// Per turn. `applied.parser` and `applied.chat_format` both come from Step 5's
+// templates_apply result.
+let mut prev_msg = ChatMsg::default();
+
+// ... inside the decode loop, after StreamDecoder yields more text:
+let msg = chat_shim::parse(
+    &generated_so_far,
+    /*is_partial=*/ true,
+    applied.chat_format,
+    /*parse_tool_calls=*/ true,
+    applied.parser.as_deref(),          // <-- LANDMINE 2, see below. Not optional.
+    applied.generation_prompt.as_deref(),
+)?;
+for delta in chat_shim::compute_diffs(&prev_msg, &msg)? {
+    for event in chat_delta_to_events(&delta, request_id)? {
+        emit(event);
+    }
+}
+prev_msg = msg;
+
+// Once more at the end with is_partial=false, so the parser can settle a
+// trailing partial tool call.
+```
+
+**Two landmines, both of which fail silently rather than loudly** (decision doc §7 trap T5-D; also
+restated in `shim/chat_shim.h` and at the call site in `shim/chat_shim.cpp`):
+
+1. **`common_chat_msg_diff_to_json_oaicompat` is GONE from `common`** — it moved into llama.cpp's
+   `server`, which is the very change that triggered the crate's removal of the API. There is no
+   drop-in. `pidroid_chat_compute_diffs` must serialize `common_chat_msg_diff` itself: 4 fields
+   (`chat.h:131`), ~25 lines of nlohmann. This is arguably an improvement — our wire type is
+   `LlmEvent`, not an OpenAI SSE delta, so we are free to emit our own shape.
+2. **`common_chat_parser_params(const common_chat_params &)` does not carry the PEG arena.** The
+   converting constructor (`chat.h:239`) copies only `format` and `generation_prompt`; the arena is
+   a separate `parser` field. It must be round-tripped as a string through
+   `common_peg_arena::save()` / `::load()` (`peg-parser.h:331-332`) — exactly what the deleted
+   `wrapper_oai.cpp:474` and `:556` did. **Skip it and every parse silently degrades to
+   content-only: no exception, no error, just tool calls that never appear.** If Step 8's criterion
+   (3) fails, check this *first*, before concluding the spec's tool-calling premise is wrong.
+
+`chat_delta_to_events` maps `content` → `LlmEvent::TextDelta`, `reasoning_content` →
+`LlmEvent::ThinkingDelta`, and each tool-call entry → `LlmEvent::ToolCall`. Write it as a pure
+function over `&str` so it is unit-testable without an engine, and test it with captured delta JSON
+for all three shapes plus an empty delta.
+
+Emit `LlmEvent::Usage` then exactly one `LlmEvent::Done` — or one `LlmEvent::Error`. Every path must
+emit exactly one terminal event; `local-model-provider.ts`'s settle-on-reject depends on it
+(`local-model-provider.ts:426-435`).
+
+<details><summary>Original (0.1.146) parser-bridge block, superseded — kept for auditability</summary>
 
 ```rust
 let mut parse_state = applied.streaming_state_oaicompat()
@@ -1154,14 +1298,10 @@ for delta_json in parse_state.update(&new_text, true)? {
 }
 ```
 
-`oai_delta_to_events` maps `content` → `LlmEvent::TextDelta`, `reasoning_content` →
-`LlmEvent::ThinkingDelta`, and each `tool_calls[]` entry → `LlmEvent::ToolCall`. Write it as a pure
-function over `&str` so it is unit-testable without an engine, and test it with captured delta JSON
-for all three shapes plus an empty delta.
+The stateful `ChatParseStateOaicompat` handled the diffing internally. Its replacement splits that
+into an explicit parse + `compute_diffs` pair, which is why `prev_msg` is now the caller's to hold.
 
-Emit `LlmEvent::Usage` then exactly one `LlmEvent::Done` — or one `LlmEvent::Error`. Every path must
-emit exactly one terminal event; `local-model-provider.ts`'s settle-on-reject depends on it
-(`local-model-provider.ts:426-435`).
+</details>
 
 - [ ] **Step 7: Cancellation, then run the full Rust suite**
 
@@ -1183,8 +1323,26 @@ Confirm four things and record the results in the task report: (1) text streams;
 in the thinking block, not the answer; (3) a tool call arrives as a structured `tool_call` event;
 (4) a second turn in the same conversation reuses the KV prefix (log `keep` and check it is non-zero).
 
-If (3) fails, stop and escalate — the spec's tool-calling premise is wrong and the design needs
-revisiting, not a workaround.
+**Criterion (4) must be exercised on a Qwen3.5 entry** (`qwen3.5-0.8b` is the cheap one), not only
+on the SmolLM test model — decision doc §7 trap T6-E. Prefix reuse behaves differently by
+architecture: SmolLM2 is plain `llama` and the Gemma 4 entries are not hybrid-recurrent, so all
+three would pass criterion (4) on a build where Qwen3.5 reuse is entirely broken. If you cannot run
+a Qwen3.5 entry, say so explicitly in the task report rather than reporting (4) as simply green.
+
+**Log `llama_n_rs_seq(ctx)` next to `keep`.** Task 5 set `N_RS_SEQ = 2`
+(`src/llama/context.rs`), sized against measured cost — 19.3 MiB per snapshot on Qwen3.5-0.8B and
+50.3 MiB on the 9B, because llama.cpp multiplies the *entire* recurrent-state buffer by
+`1 + n_rs_seq`. llama.cpp clamps the value to 0 for architectures that do not support rollback, and
+that clamp is a `LLAMA_LOG_DEBUG` and nothing else — so without this log, a clamp and a genuine
+"reuse doesn't work" are indistinguishable. Note also that a rollback longer than 2 tokens fails
+*gracefully*: `seq_rm` returns false and the caller falls back to a full reprocess, which is slower
+and never incorrect. So a low reuse rate is a tuning finding, not a bug; `keep == 0` on **every**
+turn is the bug.
+
+If (3) fails, check the PEG-arena round-trip in Step 6 (landmine 2) **first** — a missing
+`common_peg_arena::load()` makes every parse return content-only with no error of any kind. Only if
+that is correct and (3) still fails, stop and escalate: the spec's tool-calling premise is wrong and
+the design needs revisiting, not a workaround.
 
 - [ ] **Step 9: Commit**
 
@@ -1505,11 +1663,13 @@ the emulator layer, never for a missing toolchain.
 throughout. Retitle it, add a section explaining the two runtimes and how selection works, and mark
 the LiteRT-LM-specific sections (prefix-delta rule, `extraContext`/`enable_thinking`, constrained
 decoding, speculative decoding, the response-text scanner) as applying to that engine only. Add the
-llama.cpp equivalents: token-prefix reuse, the `oaicompat` template/parser path, and the
-`libc++_shared.so` packaging behaviour.
+llama.cpp equivalents: token-prefix reuse (including `n_rs_seq` and why Qwen3.5 needs it), the
+`common_chat_*` shim's template/parser path, and the `libc++_shared.so` packaging behaviour.
 
-Add to `AGENTS.md`'s "Critical gotchas": the dual crate pin, and that `ANDROID_NDK_ROOT` is
-load-bearing for CMake-based crates.
+Add to `AGENTS.md`'s "Critical gotchas": the dual crate pin at `=0.1.153` and that it is a *floor*
+we own a shim for rather than a frozen dead end; that `ANDROID_NDK_ROOT` is load-bearing for
+CMake-based crates; and that a cdylib links silently with dangling `common_chat_*` symbols unless
+the Rust side references `llama_cpp_2` (`scripts/check-llama-shim-symbols.sh` is the guard).
 
 - [ ] **Step 5: Full verification**
 
