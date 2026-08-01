@@ -679,41 +679,61 @@ mod tests {
     /// GGUF: chat.cpp's Gemma 4 detection is a substring test for the literal
     /// `'<|tool_call>call:'` in the template source (`chat.cpp`'s "Gemma4 format
     /// detection"), so including it routes `apply` to the same
-    /// `common_chat_params_init_gemma4` a real artifact would reach. What this
-    /// therefore proves is that the PARSER handles the delimiters; it does not
-    /// prove the shipped GGUF's own template is classified this way on a device
-    /// — see the residual note on the catalog entries.
+    /// `common_chat_params_init_gemma4` a real artifact would reach.
+    ///
+    /// # How this knows it really got the Gemma 4 parser
+    ///
+    /// Not by naming the format: `common_chat_format`'s discriminant is an
+    /// unstable C++ enum and the shim exposes no name for it, so an
+    /// `assert_eq!(format, 3)` would be a magic number and a probe that reused
+    /// the same marker would just be asserting the fixture classifies like
+    /// itself. Instead this uses a CONTROL: the identical template with the
+    /// marker REMOVED must classify differently AND must leave the `<|channel>`
+    /// block in the answer text. Two templates that differ only by chat.cpp's
+    /// documented Gemma 4 trigger, behaving differently in exactly the way the
+    /// Gemma 4 parser is specified to behave, is the claim being made.
+    ///
+    /// What it does NOT prove: that the shipped GGUF's own embedded template is
+    /// classified as Gemma 4 on a device. That needs a real load — see the
+    /// residual note on the catalog entries.
     #[test]
     fn gemma4s_channel_thinking_is_extracted_as_reasoning_not_answer_text() {
-        // Minimal, but carrying the exact literal chat.cpp keys the Gemma 4
-        // family off. The `{#- OpenAI Chat Completions:` marker suppresses the
-        // "outdated gemma4 template" compatibility path so this exercises the
+        // The body is identical in both; only the marker line differs. The
+        // `{#- OpenAI Chat Completions:` text also suppresses chat.cpp's
+        // "outdated gemma4 template" compatibility path, so this exercises the
         // current one.
-        const TEMPLATE: &str = "\
-{#- OpenAI Chat Completions: '<|tool_call>call:' -#}
+        const BODY: &str = "\
 {%- for message in messages %}<|turn>{{ message.role }}
 {{ message.content }}<turn|>
 {% endfor %}<|turn>model
 ";
-        let tmpls = ChatTemplates::for_tests(TEMPLATE).expect("the gemma4 fixture template must parse");
-        let applied = tmpls
-            .apply(&ChatTemplateInputs {
-                messages: vec![user("why is the sky blue?")],
-                // Exactly what generate.rs sends, unconditionally.
-                reasoning_format: "auto".into(),
-                ..Default::default()
-            })
-            .expect("the gemma4 fixture template must render");
-        assert_eq!(
-            applied.format,
-            gemma4_format_id(),
-            "the fixture was not classified as Gemma 4, so this test would prove nothing about \
-             the Gemma 4 parser (got chat_format {})",
+        const GEMMA4_MARKER: &str = "{#- OpenAI Chat Completions: '<|tool_call>call:' -#}\n";
+        const TURN: &str =
+            "<|channel>thought\nShort wavelengths scatter more.<channel|>Rayleigh scattering.";
+
+        let apply = |template: &str| {
+            ChatTemplates::for_tests(template)
+                .expect("the fixture template must parse")
+                .apply(&ChatTemplateInputs {
+                    messages: vec![user("why is the sky blue?")],
+                    // Exactly what generate.rs sends, unconditionally.
+                    reasoning_format: "auto".into(),
+                    ..Default::default()
+                })
+                .expect("the fixture template must render")
+        };
+
+        let applied = apply(&format!("{GEMMA4_MARKER}{BODY}"));
+        let control = apply(BODY);
+        assert_ne!(
+            applied.format, control.format,
+            "the marker did not change the chat format, so `applied` is not going through the \
+             Gemma 4 parser and this test would prove nothing (both were {})",
             applied.format,
         );
 
         let parsed = parse(
-            "<|channel>thought\nShort wavelengths scatter more.<channel|>Rayleigh scattering.",
+            TURN,
             false,
             applied.format,
             true,
@@ -739,26 +759,37 @@ mod tests {
         assert!(!message.content.contains("<|channel>"), "{:?}", message.content);
         assert!(!message.content.contains("<channel|>"), "{:?}", message.content);
         assert!(!message.reasoning_content.contains("<channel|>"), "{:?}", message.reasoning_content);
-    }
 
-    /// `COMMON_CHAT_FORMAT_PEG_GEMMA4`'s discriminant, resolved from the shim
-    /// rather than hardcoded: `common_chat_format` is an unstable C++ enum and
-    /// a renumbering upstream must not silently turn the assertion above into a
-    /// comparison of two wrong numbers. Found by rendering the same fixture and
-    /// reading back what chat.cpp assigned, then cross-checked against the
-    /// format's own name.
-    fn gemma4_format_id() -> c_int {
-        const TEMPLATE: &str = "{#- OpenAI Chat Completions: '<|tool_call>call:' -#}{{ messages[0].content }}";
-        let tmpls = ChatTemplates::for_tests(TEMPLATE).expect("the probe template must parse");
-        let applied = tmpls
-            .apply(&ChatTemplateInputs {
-                messages: vec![user("hi")],
-                reasoning_format: "auto".into(),
-                ..Default::default()
-            })
-            .expect("the probe template must render");
-        assert_ne!(applied.format, 0, "the probe was classified CONTENT_ONLY, not as Gemma 4");
-        applied.format
+        // The control: same turn, same reasoning_format, template without the
+        // Gemma 4 marker. Nothing here knows what `<|channel>thought` means, so
+        // the block stays in the answer — which is both what makes the
+        // assertions above specific to the Gemma 4 parser, and a demonstration
+        // of the LiteRT-LM-side symptom this whole question was about.
+        let control_parsed = parse(
+            TURN,
+            false,
+            control.format,
+            true,
+            &control.parser,
+            &control.generation_prompt,
+        )
+        .expect("the control turn must parse");
+        // Asserted unconditionally, not behind an `if let`: a control that
+        // quietly failed to parse would make the comparison vacuous.
+        let ParseOutcome::Parsed(control_message) = control_parsed else {
+            panic!("the control turn must parse into a message, got {control_parsed:?}");
+        };
+        assert!(
+            control_message.reasoning_content.is_empty(),
+            "a non-Gemma-4 format extracted <|channel> reasoning, so the extraction proves \
+             nothing about the Gemma 4 parser: {:?}",
+            control_message.reasoning_content,
+        );
+        assert!(
+            control_message.content.contains("<|channel>thought"),
+            "expected the untouched thinking block in the control's answer text: {:?}",
+            control_message.content,
+        );
     }
 
     /// `compute_diffs` is fed `parse`'s own output on the next token, so the

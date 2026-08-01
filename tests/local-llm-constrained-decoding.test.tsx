@@ -13,6 +13,8 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 import {
   getConstrainedDecodingMode,
   setConstrainedDecodingMode,
+  ABORT_GATE_MIGRATION_KEY,
+  CONSTRAINED_DECODING_KEY,
 } from "../src/lib/local-llm-settings";
 import { ALWAYS_ON_CONFIRM_MESSAGE, LocalModelSection } from "../src/ui/LocalModelSection";
 import { LOCAL_MODEL_CATALOG, hasLlamaCppSlot, type LocalModelEntry } from "../src/local-llm/catalog";
@@ -49,6 +51,21 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+/**
+ * Storage as it looks after a user deliberately chose "on" through the confirm
+ * gate: the mode set AND the abort-gate migration already marked done (the boot
+ * read that precedes any click writes the marker).
+ *
+ * Distinct from a bare `setItem(CONSTRAINED_DECODING_KEY, "on")`, which is what
+ * a value PREDATING the gate looks like and is what the migration resets. Tests
+ * that mean "the user chose this, respect it" must use this helper, or the
+ * migration will (correctly) undo their setup.
+ */
+function seedDeliberateOn(): void {
+  localStorage.setItem(ABORT_GATE_MIGRATION_KEY, "1");
+  setConstrainedDecodingMode("on");
+}
+
 describe("local-llm-settings persistence", () => {
   it("defaults to 'auto' — the Kotlin host's pre-existing tools-present heuristic", () => {
     expect(getConstrainedDecodingMode()).toBe("auto");
@@ -60,8 +77,98 @@ describe("local-llm-settings persistence", () => {
   });
 
   it("falls back to 'auto' rather than trusting a corrupted stored value", () => {
-    localStorage.setItem("pidroid.localLlm.constrainedDecoding", "yes-please");
+    localStorage.setItem(CONSTRAINED_DECODING_KEY, "yes-please");
     expect(getConstrainedDecodingMode()).toBe("auto");
+  });
+});
+
+/**
+ * Fix round 2 of the Task 11 review. The confirm gate added in round 1 guards
+ * the CLICK; it cannot guard a value that predates it. `App.tsx` pushes the
+ * persisted mode to the worker at every boot (two sites — initial connect and
+ * worker restart) with no UI involved, so a `"on"` saved back when every
+ * catalog entry was litert-lm — and `"on"` was harmless — would run armed and
+ * silent against a GGUF model, on the process-abort path.
+ *
+ * Storage is seeded through the RAW key here, never through
+ * `setConstrainedDecodingMode`: the distinction being tested is precisely
+ * "a value that predates this code" vs "a value chosen through the current UI".
+ */
+describe("constrained decoding — the one-time abort-gate migration", () => {
+  /** What `App.tsx:240` / `:425` would push to the worker at boot. */
+  const whatBootPushes = () => getConstrainedDecodingMode();
+
+  it("a pre-existing 'on' never reaches the worker armed", () => {
+    localStorage.setItem(CONSTRAINED_DECODING_KEY, "on");
+
+    expect(whatBootPushes()).toBe("auto");
+    // And it is REWRITTEN, not merely masked on read — otherwise any future
+    // reader that went to localStorage directly would still see "on".
+    expect(localStorage.getItem(CONSTRAINED_DECODING_KEY)).toBe("auto");
+  });
+
+  it("does not re-fire on a later boot, so it cannot fight a deliberate 'on'", () => {
+    localStorage.setItem(CONSTRAINED_DECODING_KEY, "on");
+    expect(whatBootPushes()).toBe("auto"); // first boot: migrated
+
+    // The user now re-selects "on" through the confirm gate. Every subsequent
+    // boot must leave it alone.
+    setConstrainedDecodingMode("on");
+    expect(whatBootPushes()).toBe("on");
+    expect(whatBootPushes()).toBe("on");
+    expect(localStorage.getItem(CONSTRAINED_DECODING_KEY)).toBe("on");
+  });
+
+  it("leaves a pre-existing 'on' alone when no catalog slot runs on llama.cpp", async () => {
+    // The hazard is llama.cpp-specific; for a litert-lm-only catalog "on"
+    // remains the harmless setting it always was and must keep working.
+    // Re-imported under a mocked catalog because the real one ships GGUF
+    // entries — this is the only way to exercise the other branch.
+    vi.resetModules();
+    vi.doMock("../src/local-llm/catalog", async () => {
+      const actual = await vi.importActual<typeof import("../src/local-llm/catalog")>(
+        "../src/local-llm/catalog",
+      );
+      return {
+        ...actual,
+        LOCAL_MODEL_CATALOG: actual.LOCAL_MODEL_CATALOG.filter((e) => e.runtime !== "llama-cpp"),
+      };
+    });
+    const settings = await import("../src/lib/local-llm-settings");
+    localStorage.setItem(settings.CONSTRAINED_DECODING_KEY, "on");
+
+    expect(settings.getConstrainedDecodingMode()).toBe("on");
+    expect(localStorage.getItem(settings.CONSTRAINED_DECODING_KEY)).toBe("on");
+    // The marker is deliberately NOT written, so the migration stays armed for
+    // the day llama-cpp entries do appear.
+    expect(localStorage.getItem(settings.ABORT_GATE_MIGRATION_KEY)).toBeNull();
+
+    vi.doUnmock("../src/local-llm/catalog");
+    vi.resetModules();
+  });
+
+  it("retires itself on a fresh install, where there is nothing to migrate", () => {
+    expect(whatBootPushes()).toBe("auto");
+    expect(localStorage.getItem(ABORT_GATE_MIGRATION_KEY)).not.toBeNull();
+    // A later deliberate "on" then survives, because the marker is already set.
+    setConstrainedDecodingMode("on");
+    expect(whatBootPushes()).toBe("on");
+  });
+
+  it("leaves 'off' untouched — only 'on' changed meaning", () => {
+    localStorage.setItem(CONSTRAINED_DECODING_KEY, "off");
+    expect(whatBootPushes()).toBe("off");
+    expect(localStorage.getItem(CONSTRAINED_DECODING_KEY)).toBe("off");
+  });
+
+  it("shows the Settings control as 'auto', with no armed warning, after migrating", async () => {
+    localStorage.setItem(CONSTRAINED_DECODING_KEY, "on");
+    const client = { setLocalLlmConstrainedDecoding: vi.fn().mockResolvedValue(undefined) } as any;
+    render(<LocalModelSection client={client} />);
+
+    const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
+    expect(select.value).toBe("auto");
+    expect(screen.queryByTestId("local-model-constrained-decoding-warning")).toBeNull();
   });
 });
 
@@ -87,7 +194,7 @@ describe("LocalModelSection — constrained-decoding control", () => {
   });
 
   it("renders the persisted mode on mount rather than always showing the default", async () => {
-    setConstrainedDecodingMode("on");
+    seedDeliberateOn();
     render(<LocalModelSection client={makeClient()} />);
 
     const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
@@ -129,7 +236,7 @@ describe("LocalModelSection — the constrained-decoding control tells the truth
   });
 
   it("warns that the llama.cpp failure mode is process termination, not degraded output", async () => {
-    setConstrainedDecodingMode("on");
+    seedDeliberateOn();
     render(<LocalModelSection client={makeClient()} />);
 
     const warning = await screen.findByTestId("local-model-constrained-decoding-warning");
