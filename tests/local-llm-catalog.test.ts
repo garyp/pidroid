@@ -28,6 +28,7 @@ function makePinnedFixture(overrides: Partial<LocalModelEntry> = {}): LocalModel
     id: "fixture-model",
     name: "Fixture Model",
     hfRepo: "litert-community/Fixture-Model",
+    runtime: "litert-lm",
     url: "https://huggingface.co/litert-community/Fixture-Model/resolve/main/fixture-model.litertlm",
     fileName: "fixture-model.litertlm",
     sizeBytes: 123456,
@@ -224,11 +225,11 @@ describe("isPinned", () => {
 
 describe("LocalModelVariant / isVariantPinned", () => {
   const pinned: LocalModelVariant = {
-    vendor: "google", soc: "google-tensor-g5", backends: ["npu", "gpu", "cpu"],
+    vendor: "google", soc: "google-tensor-g5", runtime: "litert-lm", backends: ["npu", "gpu", "cpu"],
     url: "https://h/f.litertlm", fileName: "f.litertlm", sizeBytes: 10, sha256: "a".repeat(64), pinned: true,
   };
   const unpinned: LocalModelVariant = {
-    vendor: "qualcomm", soc: "qualcomm-sm8750", backends: ["npu", "gpu", "cpu"],
+    vendor: "qualcomm", soc: "qualcomm-sm8750", runtime: "litert-lm", backends: ["npu", "gpu", "cpu"],
     url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
   };
   it("narrows network fields when pinned", () => {

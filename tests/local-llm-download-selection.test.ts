@@ -26,6 +26,7 @@ describe("candidateSlots", () => {
     id: "gemma-4-e2b-it",
     name: "Gemma",
     hfRepo: "litert-community/gemma",
+    runtime: "litert-lm",
     url: "https://example.com/portable.litertlm",
     fileName: "portable.litertlm",
     sizeBytes: 100,
@@ -40,6 +41,7 @@ describe("candidateSlots", () => {
       {
         vendor: "google",
         soc: "google-tensor-g5",
+        runtime: "litert-lm",
         backends: ["npu"],
         url: "https://example.com/tensor.litertlm",
         fileName: "tensor.litertlm",

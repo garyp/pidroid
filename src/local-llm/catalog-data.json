@@ -25,6 +25,7 @@
       {
         "vendor": "google",
         "soc": "google-tensor-g5",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -39,6 +40,7 @@
       {
         "vendor": "intel",
         "soc": "intel-lnl",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -53,6 +55,7 @@
       {
         "vendor": "intel",
         "soc": "intel-ptl",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -67,6 +70,7 @@
       {
         "vendor": "qualcomm",
         "soc": "qualcomm-qcs8275",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -81,6 +85,7 @@
       {
         "vendor": "qualcomm",
         "soc": "qualcomm-sm8750",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
