@@ -3,7 +3,7 @@
 **Status:** design (2026-07-31), pending approval.
 **Branch:** `claude/llama-cpp-backend-eval-tski0q`.
 **Builds on:** [`2026-07-24-local-llm-litert-design.md`](2026-07-24-local-llm-litert-design.md) (the plugin, the `pidroid-local` provider seam, the wire protocol this spec extends), [`2026-07-31-local-model-variant-coexistence-design.md`](2026-07-31-local-model-variant-coexistence-design.md) (the per-variant slot layout this spec adds a dimension to).
-**Evidence:** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md) — the build-integration spike that established feasibility and cost. Read its §2 and §6 before starting Task 1.
+**Evidence:** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md) — the build-integration spike that established feasibility and cost. Read its §2 and §6 before starting Task 5.
 
 ## Goal
 
@@ -330,7 +330,7 @@ quality/size/speed tradeoff that belongs with the other hand-authored metadata i
 **The concrete model list is deliberately NOT decided in this spec.** huggingface.co was blocked
 from every environment available while writing it, so no repo listing, file size, or quant name was
 ever confirmed first-hand. Rather than bake in guesses, the plan carries a dedicated task
-(**Task 7: Determine the model catalog**) that runs from a network-capable machine and produces the
+(**Task 1: Research and lock the model catalog**) that runs from a network-capable machine and produces the
 entries. What follows is the *selection criteria* that task must satisfy — those are verified, from
 the vendored llama.cpp sources.
 
@@ -385,7 +385,7 @@ is therefore not "is wNa8o8 a GGUF format" but:
    GGUF is a *weight-quantized* model that has lost the activation half of the recipe — which may
    still be a fine model, but it is not "wNa8o8 on llama.cpp".
 
-**So the honest answer is: it depends on the published artifact, and we have not checked.** Task 7
+**So the honest answer is: it depends on the published artifact, and we have not checked.** Task 1
 resolves it, and should consider both outcomes:
 
 - Artifact is `.litertlm` → a **`runtime: "litert-lm"` catalog entry**, potentially a very good one,
@@ -476,7 +476,7 @@ still need to know each model family's tool-call convention, which is exactly th
 autoparser derives automatically. That makes (c) worse than the shim for the same reason
 reimplementing the autoparser is: the hard part is not constraint, it is knowing the convention.
 
-Ranking, for Task 3: **shim > pin 0.1.146 > Rust-native**. But adopt `llguidance` for the constraint
+Ranking, for Task 4: **shim > pin 0.1.146 > Rust-native**. But adopt `llguidance` for the constraint
 half regardless of which path wins — it is available in both versions and is a cleaner fit than
 `json_schema_to_grammar` + GBNF.
 
@@ -499,10 +499,10 @@ entry points we need, in our own repo where we control it — while tracking cur
 
 **This is unverified in one specific way**: whether a downstream crate's `cc`-compiled shim can link
 `common_chat_*` symbols out of `llama-cpp-sys-2`'s build. That is a small, cheap experiment, and the
-plan runs it as **Task 3** before any engine code is written, precisely so we are not committed to a
+plan runs it as **Task 4** before any engine code is written, precisely so we are not committed to a
 frozen dependency by default.
 
-**Decision rule for Task 3:** if the shim links, take latest `llama-cpp-2` plus our shim — better
+**Decision rule for Task 4:** if the shim links, take latest `llama-cpp-2` plus our shim — better
 llama.cpp, ongoing upgrades, and speculative decoding becomes reachable. If it does not, fall back
 to pinning 0.1.146 and accept the dead-end with the costs enumerated above. Either way the engine
 code above is unchanged; only how we obtain the template/parse calls differs.
@@ -553,7 +553,7 @@ must be a positive match, not "the only `.gguf` present".
 
 ### No speculative decoding
 
-**This is a consequence of the version decision** (Task 3), not an independent scope choice.
+**This is a consequence of the version decision** (Task 4), not an independent scope choice.
 `llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in 0.1.153; it is
 absent from 0.1.146.
 
@@ -645,7 +645,7 @@ Two caveats carried over from the existing spec, both already documented for the
 
 - **SmolLM2 is not tool-tuned.** Its tool-call sub-checks exercise the documented capability-gap
   path, not a plumbing failure. Any *real* tool-calling verification needs a tool-tuned model — which
-  is why Task 5 Step 8's on-device check calls for one explicitly rather than relying on the emulator
+  is why Task 6 Step 8's on-device check calls for one explicitly rather than relying on the emulator
   spec.
 - **The specific repo is unconfirmed.** huggingface.co was blocked while writing this, so the exact
   GGUF repo/filename must be resolved at provisioning time — which the TOFU sidecar mechanism already
@@ -654,7 +654,7 @@ Two caveats carried over from the existing spec, both already documented for the
 **Nothing in this spec has been verified at runtime.** The spike proved the build integrates and
 packages; it did not run inference. In particular the `oaicompat` streaming parser producing usable
 tool calls from a real GGUF is an **assumption**, and it is the assumption most of the tool-calling
-value rests on. Task 4 of the plan is where it gets tested, and it should be treated as the
+value rests on. Task 6 of the plan is where it gets tested, and it should be treated as the
 riskiest task rather than a routine one.
 
 ## Rollout
