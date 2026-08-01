@@ -6,10 +6,118 @@
 
 **Architecture:** A second engine inside the existing `tauri-plugin-local-llm`, written in the plugin's own Rust core (no Kotlin, no JNI, no new Gradle module) using `llama-cpp-2`. Both engines share one lock so only one model is ever resident. The runtime is a catalog field, so it is known before download; the wire `LlmEvent` union is unchanged, so `event-adapter.ts` and `request-mapping.ts` need no edits.
 
-**Tech Stack:** Rust (`llama-cpp-2` 0.1.146, `llama-cpp-sys-2` 0.1.146, `self_cell`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
+**Tech Stack:** Rust (`llama-cpp-2` `=0.1.153`, `llama-cpp-sys-2` `=0.1.153`, `self_cell`, `cc`, plus our own `extern "C"` shim over `common_chat_*`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
+*(Corrected as an outcome of Task 4 — the original text said 0.1.146. See the version-choice decision below.)*
 
 **Spec:** [`../specs/2026-07-31-local-llm-llama-cpp-design.md`](../specs/2026-07-31-local-llm-llama-cpp-design.md)
 **Build evidence (read §2 and §6 before Task 5):** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md)
+**Version choice (read §5 and §7 before Task 6):** [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md)
+**Locked model catalog (read before Task 8):** [`../decisions/2026-08-01-llama-cpp-model-catalog.md`](../decisions/2026-08-01-llama-cpp-model-catalog.md)
+
+---
+
+## Execution status — as of 2026-08-01
+
+**Branch:** `claude/local-llm-llama-cpp` (pushed). **Tasks 1-5 complete, 6-10 remaining.**
+
+Executed with superpowers:subagent-driven-development: an implementer subagent per task, a
+spec+quality review after each, a fix loop, and a scoped re-review of every fix. The per-task
+briefs, implementer reports and progress ledger live in `.superpowers/sdd/<plan-basename>/`, which
+is **git-ignored and does not transfer between machines** — everything load-bearing has been folded
+into this document and the two decision docs linked above.
+
+| Task | State | Commit(s) |
+|---|---|---|
+| 1. Research and lock the model catalog | ✅ complete, review clean | `b81d79c`, `24250b2` |
+| 2. Runtime dimension in the catalog | ✅ complete, review clean | `a00e25a` |
+| 3. Wire protocol and engine dispatch | ✅ complete, review clean | `4c5c54f`, `f66e00d` |
+| 4. Decide the crate version | ✅ complete | `126189e`, `d176f83` |
+| 5. llama.cpp dependency, toolchain, model loading | ✅ implemented; review + APK build were in flight at handoff | `ea42472` |
+| 6. Generation — templating, tool calls, streaming | ⬜ **next, and the riskiest task in the plan** | — |
+| 7. Provider wiring | ⬜ | — |
+| 8. GGUF support in the pin script | ⬜ | — |
+| 9. Settings UI and the cross-tab journey | ⬜ | — |
+| 10. Android emulator coverage and documentation | ⬜ | — |
+
+### What Task 4 changed about this plan
+
+Task 4 was a decision gate, and it **overturned the plan's default**. The plan originally specified
+pinning `=0.1.146` — the last release with the OpenAI-compat tool-calling API — as the fallback if a
+shim spike failed. The spike **succeeded**, and further evidence made the pin actively harmful:
+
+- **No replacement API exists.** Verified against published 0.1.153, the crate repo's unreleased
+  `main`, and upstream llama.cpp (whose C API still offers only role/content
+  `llama_chat_apply_template`; `common/chat.h` is C++-only). Restoring it was proposed in **PR #1048
+  and declined** ("tool calling can be handled in rust… my instinct is not to merge this"). We own
+  this FFI in *either* version, so the pin buys nothing.
+- **The shim links and runs** on host and `aarch64-linux-android`, as both bin and cdylib, driving
+  the full `templates_init → templates_apply` *with a tool* `→ common_chat_parse` round trip.
+- **0.1.146 would have broken Task 6 Step 8's criterion (4).** Its
+  `llama_memory_recurrent::seq_rm` returns `false` for any partial truncation; 0.1.153 replaces it
+  with a bounded snapshot rollback. Qwen3.5 is a hybrid recurrent architecture, so KV-prefix reuse
+  across turns is **unsatisfiable** on 0.1.146 for both Qwen3.5 catalog entries — and it would still
+  have passed on SmolLM and Gemma, so testing on the small test model would have hidden it.
+
+**Do not re-litigate this by pinning 0.1.146 to "get the old API back".** Task 6's original code
+blocks (which called the deleted API) are preserved inside `<details>` elements marked superseded,
+for auditability only — they are not instructions.
+
+### Verified by Task 5, on real artifacts
+
+- Three real GGUFs load on the host: SmolLM2-135M, Qwen3.5-0.8B, Qwen3.5-9B. No failures.
+- `cargo check --target aarch64-linux-android` passes in ~48 s cold, including the full CMake stage.
+- 15 Rust tests green, including `chat_shim_links_and_round_trips` (the real host round trip).
+- The T5-A dangling-symbol guard reports `0` undefined / `1254` defined `common_chat_*` on a real
+  aarch64 cdylib, and is wired into `posttest:android:build` / `postbuild:apk` so it re-runs.
+- `n_rs_seq = 2`, chosen from measurement: each recurrent-state snapshot costs **19.3 MiB** on
+  Qwen3.5-0.8B and **50.3 MiB** on the 9B, so a naive `32` would cost 636 MiB / 1.6 GB before
+  decoding a single token. Non-recurrent models are clamped to 0 and pay nothing.
+
+### Open items carried forward — read before continuing
+
+1. **`npm run test:android` is RED and expected to be**, until Task 7 threads `runtime` through
+   `src/extensions-default/local-model-provider.ts` (two hand-rolled `deps.invoke` sites) and
+   `tests/android/local-llm.spec.ts` (two `mod.loadModel(...)` calls inside eval'd template strings,
+   so untypechecked). `runtime` is a required wire field as of Task 3 and no caller sends it yet.
+   **This must close before merge.**
+2. **PR CI will not catch that.** `android.yml` (emulator) and `playwright.yml` run on nightly cron
+   and manual dispatch only; PR CI is `ci.yml` (unit + build), which is green. The nightly goes red
+   once this merges unless item 1 is closed.
+3. **Host CI now builds llama.cpp**, because the dependency table covers `target_os = "linux"`.
+   `cmake` / `ninja-build` / `libclang-dev` were added to `_fast-suite.yml`'s rust job and both
+   `android-build.yml` jobs — without libclang, bindgen fails outright. That job's
+   `timeout-minutes: 20` is now closer to the wire on a cold, uncached runner.
+4. **`LocalModelVariant.runtime` is currently inert.** Both consumers read `entry.runtime`
+   (`catalog.ts` `modelRelativePath`, `orphan-sweep.ts`'s mismatch check); nothing reads the
+   variant's own field. A variant could declare `llama-cpp` under a `litert-lm` parent and nothing
+   would notice. Plan-mandated and harmless today — **decide it in Task 8**, which is where real
+   GGUF entries first land in `catalog-data.json`. If per-variant runtime should be real, wire
+   `modelRelativePath` and the orphan mismatch check to a *resolved variant's* runtime and add a
+   test; if not, derive it from the parent.
+5. **Accepted residual in the engine swap:** after a failed cross-runtime unload the Rust slot is
+   empty but the Kotlin engine may still hold weights. Retrying `load_model("litert-lm")` self-heals
+   (Kotlin unloads first); retrying `"llama-cpp"` constructs a Rust-native engine alongside the
+   orphaned Kotlin one. Documented at `engine.rs:200-204`; the user sees an attributable error
+   first. This is the accepted cost of never putting a failed-unload engine back in the slot.
+6. **Two deferred minors** from Task 3's review: `litertlm_engine.rs:22-24`'s field doc says the
+   cache is "cleared on `unload`" but it is now cleared at the start of *both* `load` and `unload`;
+   and the generate-must-return-promptly contract sits on `LocalLlm`'s struct doc rather than on
+   `LocalLlmEngine::generate`, which is the item an implementor reads.
+7. **`use_mmap` / `use_mlock` / `n_gpu_layers`** are plumbed through `ModelLoadParams` per the
+   specified interface but the engine passes `None` for all three. Delete them if no caller appears.
+
+### Environment notes for whoever picks this up
+
+- `npm install` first, then `npm run android:init` — `src-tauri/gen/` is git-ignored and must be
+  regenerated per checkout/worktree. Never symlink it to another checkout's.
+- Android builds need `source scripts/android-env.sh` **chained into the same shell command**;
+  Bash tool calls do not persist shell state.
+- **The 5 GGUF models are local-only** (~14.4 GB, cached outside the repo with a
+  `gguf-manifest.json` sidecar). The model-catalog decision doc ends with a ready-to-run download
+  table — repo, revision SHA, filename, size, sha256, and pinned `resolve` URLs. Re-fetch there.
+- **Disk is a real constraint.** llama.cpp's CMake builds grew one worktree's `target/` from 5.7 GB
+  to 17 GB and filled a 480 GB volume. Check `df -h` before starting, and prefer cleaning stale
+  `src-tauri/target` directories in *other* worktrees over anything else.
 
 ## Global Constraints
 
@@ -79,7 +187,7 @@ not copy the spec's example repo names.** Verify each one.
 - Produces: for each chosen model — `id`, `hfRepo`, `revision` (SHA), `fileName`, `sizeBytes`,
   `sha256`, `quant`, `contextWindow`, `toolCalling`, `thinking`. Tasks 2 and 8 consume these.
 
-- [ ] **Step 1: Target parity with the LiteRT-LM catalog**
+- [x] **Step 1: Target parity with the LiteRT-LM catalog**
 
 Today's entries are `qwen3-0.6b`, `qwen3-8b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`. Produce GGUF
 candidates covering the same ground:
@@ -94,7 +202,7 @@ model loads. If you pick a **3.6**, first confirm its architecture is present in
 unknown to the build simply will not load, and this is cheap to check and expensive to discover
 later. If 3.6 is absent, fall back to 3.5 and note it.
 
-- [ ] **Step 2: Verify each candidate, first-hand**
+- [x] **Step 2: Verify each candidate, first-hand**
 
 For every entry record, with a URL you actually opened:
 
@@ -110,7 +218,7 @@ own QAT GGUF.
 **Two `.gguf` files in a repo are not the weights**: `mmproj-*.gguf` (vision projector) and
 `mtp-*.gguf` (speculative-decoding drafter). Neither is a shard; neither is what we want.
 
-- [ ] **Step 3: Check for a QAT GGUF of Gemma 4**
+- [x] **Step 3: Check for a QAT GGUF of Gemma 4**
 
 Google reportedly publishes `google/gemma-4-E{2,4}B-it-qat-q4_0-gguf` — QAT training exported to
 Q4_0 GGUF. If it exists, evaluate against the unsloth/bartowski quants and prefer it if quality
@@ -120,7 +228,7 @@ Sizing check while there: Gemma 4's "E2B" is 2.3B *effective* of 5B total (Per-L
 the GGUF carries full PLE tables. Record the **real** file size and budget RAM against it, not
 against "2B".
 
-- [ ] **Step 4: Resolve the wNa8o8 question — check the CONTAINER, not the name**
+- [x] **Step 4: Resolve the wNa8o8 question — check the CONTAINER, not the name**
 
 `wNa8o8` is a **quantization recipe** (N-bit weights, 8-bit activations/outputs), not a container
 format — it may appear only in a model card or config. So "is it wNa8o8" is the wrong question. Ask:
@@ -141,13 +249,13 @@ Route the outcome:
 
 Record what you found, including the container, rather than reasoning from the name.
 
-- [ ] **Step 5: Pick the emulator test model too**
+- [x] **Step 5: Pick the emulator test model too**
 
 Task 10 needs a small GGUF for the Android suite. Confirm a **SmolLM2-135M-Instruct** GGUF
 (~140 MB at Q8_0) and record its repo/revision/filename in the same document, so Task 10 has it
 ready. It converts as the ordinary `llama` architecture, so support is not in question.
 
-- [ ] **Step 6: Write the decision document**
+- [x] **Step 6: Write the decision document**
 
 Record: what you chose, what you rejected and why, **every URL you opened**, and any spec claim your
 findings contradict — the spec's "Which models, and from where" section is explicitly marked
@@ -156,7 +264,7 @@ unverified and should be corrected from this task's results.
 End the document with a **ready-to-run download list** (repo, revision, filename, size, sha256) so
 the large artifacts can be fetched by hand immediately, in parallel with the rest of the plan.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add docs/superpowers/decisions/
@@ -185,7 +293,7 @@ Pure TypeScript data layer. No Rust, no UI. Everything downstream depends on the
   - `export function artifactFileName(runtime: LocalLlmRuntime): string` → `"model.litertlm"` | `"model.gguf"`
   - `modelRelativePath(entry: LocalModelEntry, soc: string): string` — signature unchanged, reads `entry.runtime` internally
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/local-llm-runtime-selection.test.ts`:
 
@@ -240,12 +348,12 @@ describe("artifact filename is runtime-derived", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/local-llm-runtime-selection.test.ts`
 Expected: FAIL — `artifactFileName` is not exported.
 
-- [ ] **Step 3: Implement in `src/local-llm/catalog.ts`**
+- [x] **Step 3: Implement in `src/local-llm/catalog.ts`**
 
 Add the type and helper near `LocalLlmBackend` (around line 33):
 
@@ -279,12 +387,12 @@ export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
 }
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/local-llm-runtime-selection.test.ts`
 Expected: PASS (5 tests)
 
-- [ ] **Step 5: Make the orphan sweep runtime-aware**
+- [x] **Step 5: Make the orphan sweep runtime-aware**
 
 `src/local-llm/orphan-sweep.ts`'s `parseModelSlotPath` hardcodes `parts[3] !== "model.litertlm"`
 (`:32`), so every `.gguf` download would be classified as an orphan and deleted on next mount. It must
@@ -347,13 +455,13 @@ if (!isKnownCatalogSlot(id, soc, catalog) || fileName !== expected) {
 Guard the `.find()!` — reorder so `isKnownCatalogSlot` (which already handles a missing entry) is
 evaluated first and short-circuits.
 
-- [ ] **Step 6: Run the full unit suite**
+- [x] **Step 6: Run the full unit suite**
 
 Run: `npm test`
 Expected: PASS. `npm run build` must also pass — `runtime` is a required field, so every construction
 site of these types is a compile error until updated. Fix each one.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/local-llm/catalog.ts src/local-llm/orphan-sweep.ts tests/local-llm-runtime-selection.test.ts
@@ -382,7 +490,7 @@ the LiteRT-LM path is provably untouched.
   - `StatusResponse.runtime: Option<String>`
   - guest-js `loadModel({ runtime, contextSize, ... })`
 
-- [ ] **Step 1: Add the wire fields in `models.rs`**
+- [x] **Step 1: Add the wire fields in `models.rs`**
 
 In `LoadModelRequest`:
 
@@ -407,7 +515,7 @@ In `StatusResponse`:
     pub runtime: Option<String>,
 ```
 
-- [ ] **Step 2: Add the `Runtime` enum in `models.rs`**
+- [x] **Step 2: Add the `Runtime` enum in `models.rs`**
 
 ```rust
 /// The engine selector carried by `LoadModelRequest.runtime`.
@@ -457,12 +565,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Run the Rust tests**
+- [x] **Step 3: Run the Rust tests**
 
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm`
 Expected: PASS (2 tests)
 
-- [ ] **Step 4: Extract the `LocalLlmEngine` trait**
+- [x] **Step 4: Extract the `LocalLlmEngine` trait**
 
 Create `src/engine.rs`. This is the seam both engines implement, so the dispatch below is one code
 path rather than a `match` repeated at every command:
@@ -502,7 +610,7 @@ are the `run_mobile_plugin` forwards currently inlined in `mobile.rs`. **The Kot
 change at all** — this is a pure move. `runtime()` returns `Runtime::LitertLm`;
 `supports_speculative_decoding` returns what the Kotlin `status`/`load` response already carries.
 
-- [ ] **Step 5: Route every command through the resident engine**
+- [x] **Step 5: Route every command through the resident engine**
 
 Plugin state becomes `Mutex<Option<Box<dyn LocalLlmEngine>>>`. `load_model` parses
 `payload.runtime` first (rejecting an unknown value before doing any work), then:
@@ -535,7 +643,7 @@ engine or return a "no model loaded" error.
 `get_device_soc` stays **outside** the trait — it answers a question about the device, not a loaded
 engine, and must work with nothing loaded (the download UI calls it at boot).
 
-- [ ] **Step 6: Update `guest-js/index.ts`**
+- [x] **Step 6: Update `guest-js/index.ts`**
 
 Add to `loadModel`'s parameter object and to the `status()` return type:
 
@@ -549,12 +657,12 @@ Add to `loadModel`'s parameter object and to the `status()` return type:
   contextSize?: number;
 ```
 
-- [ ] **Step 7: Verify both targets compile**
+- [x] **Step 7: Verify both targets compile**
 
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm && source ../scripts/android-env.sh && cargo check --target aarch64-linux-android`
 Expected: PASS both. A host-only check does not compile the `#[cfg(target_os = "android")]` arms.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src-tauri/plugins/tauri-plugin-local-llm/
@@ -592,7 +700,7 @@ the `Arc`-backed handle — never per request or per grammar.
 **Files:** throwaway. Work in a scratch directory or a branch you discard; commit only the findings
 doc.
 
-- [ ] **Step 1: Minimal link test**
+- [x] **Step 1: Minimal link test**
 
 In a scratch crate depending on `llama-cpp-2 = "0.1.153"` (default features, so `common` is on), add
 a `build.rs` using `cc` to compile a one-function C++ shim:
@@ -611,20 +719,20 @@ You will need the include path for `llama.cpp/common`. `llama-cpp-sys-2`'s build
 `cargo:include=` / `DEP_LLAMA_CPP_*` metadata — inspect `OUT_DIR` and the emitted `cargo:` lines to
 find it rather than hardcoding a path.
 
-- [ ] **Step 2: Build it, host target first**
+- [x] **Step 2: Build it, host target first**
 
 Run: `cargo build`
 Expected: links, or fails with `undefined reference to common_chat_templates_init`.
 
 A link failure here is the whole answer for the host. If it links, continue.
 
-- [ ] **Step 3: Repeat for Android**
+- [x] **Step 3: Repeat for Android**
 
 Run: `source scripts/android-env.sh && cargo build --target aarch64-linux-android`
 Expected: same result. This matters independently — the Android build goes through
 `cargo_mobile2` and a different C++ stdlib configuration, so a host success does not imply it.
 
-- [ ] **Step 4: If it links, size the real shim**
+- [x] **Step 4: If it links, size the real shim**
 
 Sketch (do not fully implement) the shim surface the design actually needs, and record an estimate:
 
@@ -636,7 +744,7 @@ Sketch (do not fully implement) the shim surface the design actually needs, and 
 The relevant prior art is the deleted `wrapper_oai.cpp` from `fed596a` — read it at that commit for
 the shape, since it solved exactly this problem.
 
-- [ ] **Step 5: Record the decision**
+- [x] **Step 5: Record the decision**
 
 Write `docs/superpowers/decisions/<date>-llama-cpp-version-choice.md` with the link-test output for
 both targets, the decision, and the reasoning. Then set Task 5's `Cargo.toml` accordingly:
@@ -672,7 +780,7 @@ First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 be
   - `llama::Context::new(&ModelRef, ContextParams) -> Result<ContextRef, Error>`, `ContextRef = Arc<Context>`
   - `llama::Context::with_context_and_cache_mut(...)` — used by Task 6
 
-- [ ] **Step 1: Add pinned dependencies**
+- [x] **Step 1: Add pinned dependencies**
 
 In `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml`:
 
@@ -723,7 +831,7 @@ The `build.rs` that compiles the shim needs the vendored headers, and **`llama-c
 emit an include path** — see decision §5.2 for the registry-glob sketch and §7 trap T5-B for why
 this binds the `=` pin.
 
-- [ ] **Step 2: Verify the dependency resolves and builds for Android**
+- [x] **Step 2: Verify the dependency resolves and builds for Android**
 
 Run: `cd src-tauri && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
 Expected: PASS. Budget ~2.5 min for the cold CMake stage (48–54 s measured on 24 cores). If it
@@ -733,7 +841,7 @@ panics with `Android NDK not found`, `ANDROID_NDK_ROOT` is not exported — re-s
 There is no `cargo update -p llama-cpp-sys-2 --precise …` step any more: both crates are `=`-pinned
 in `Cargo.toml` directly, which is what Task 4 concluded should have been done from the start.
 
-- [ ] **Step 3: Write the failing test for the GGUF magic assertion**
+- [x] **Step 3: Write the failing test for the GGUF magic assertion**
 
 In `src/llama/model.rs`:
 
@@ -756,12 +864,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: Run it to verify it fails**
+- [x] **Step 4: Run it to verify it fails**
 
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm has_gguf`
 Expected: FAIL — `has_gguf_magic` not found.
 
-- [ ] **Step 5: Implement `llama/mod.rs`, `llama/model.rs`, `llama/context.rs`**
+- [x] **Step 5: Implement `llama/mod.rs`, `llama/model.rs`, `llama/context.rs`**
 
 `mod.rs` — backend singleton and errors:
 
@@ -939,12 +1047,12 @@ impl Context {
 Default `n_threads` to `max(1, available_parallelism() / 2)` at the call site — using every core
 starves the UI thread on a phone.
 
-- [ ] **Step 6: Run the tests**
+- [x] **Step 6: Run the tests**
 
 Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm`
 Expected: PASS (magic tests + Task 3's Runtime tests)
 
-- [ ] **Step 7: Wire load/unload/status into dispatch**
+- [x] **Step 7: Wire load/unload/status into dispatch**
 
 In `mobile.rs` and `desktop.rs`, make the `Runtime::LlamaCpp` arm of `load_model` call
 `llama::Model::load` then `llama::Context::new`, storing both in plugin state and recording the
@@ -956,7 +1064,7 @@ CPU-bound.
 In `desktop.rs`, the `Runtime::LitertLm` arm keeps returning `UNSUPPORTED_PLATFORM`; only the
 llama.cpp arm works there.
 
-- [ ] **Step 8: Add cmake + libclang to the toolchain script**
+- [x] **Step 8: Add cmake + libclang to the toolchain script**
 
 `scripts/setup-android-env.sh` does not install them today. Add both to its apt step, with a comment:
 
@@ -966,14 +1074,14 @@ llama.cpp arm works there.
 # Neither is implied by the Android SDK/NDK install.
 ```
 
-- [ ] **Step 9: Make the CI APK job source `android-env.sh`**
+- [x] **Step 9: Make the CI APK job source `android-env.sh`**
 
 `.github/workflows/android-build.yml`'s `Build debug APK` step currently relies on
 `android-actions/setup-android` exporting `ANDROID_NDK_ROOT`. That is the same incidental dependency
 we removed in `6f53008`. Change the step to `source scripts/android-env.sh && npm run test:android:build`
 and note why in a comment.
 
-- [ ] **Step 10: Verify Android compiles and commit**
+- [x] **Step 10: Verify Android compiles and commit**
 
 Run: `source scripts/android-env.sh && cd src-tauri && cargo check --target aarch64-linux-android`
 Expected: PASS
