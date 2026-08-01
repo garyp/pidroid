@@ -766,6 +766,27 @@ describe("SettingsView — refresh models", () => {
     });
   });
 
+  it("includes the actual per-provider error message, not just the provider name", async () => {
+    // A bare "anthropic failed to refresh" gives no way to tell a host/network
+    // problem from an HTTP error status — the detail is what makes a failure
+    // like this diagnosable instead of a guessing game.
+    const client = makeMockClient({
+      refreshModelsResult: {
+        aborted: false,
+        errors: { anthropic: "Model catalog request failed for anthropic: 403" },
+      },
+    });
+    render(<SettingsView client={client} />);
+
+    await screen.findByLabelText(/provider/i);
+    fireEvent.click(screen.getByTestId("refresh-models-btn"));
+
+    await waitFor(() => {
+      const status = document.querySelector(".settings-status");
+      expect(status?.textContent).toContain("Model catalog request failed for anthropic: 403");
+    });
+  });
+
   it("handles a transport-level rejection gracefully (no crash, error surfaced in status)", async () => {
     const client = makeMockClient({ refreshModelsError: new Error("worker unreachable") });
     render(<SettingsView client={client} />);

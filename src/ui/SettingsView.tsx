@@ -239,10 +239,13 @@ export function SettingsView({ client }: Props) {
       const result = await client.sendRefreshModels();
       const catalog = await client.sendListModels();
       setModels(catalog);
-      const failedProviders = Object.keys(result.errors);
+      const failures = Object.entries(result.errors);
       setStatus(
-        failedProviders.length > 0
-          ? `Model catalog refreshed (${failedProviders.join(", ")} failed to refresh).`
+        failures.length > 0
+          // Include the actual per-provider error, not just which provider
+          // failed — "anthropic failed to refresh" alone gives no way to
+          // tell a network/host problem from e.g. an HTTP error status.
+          ? `Model catalog refreshed (${failures.map(([provider, message]) => `${provider}: ${message}`).join("; ")}).`
           : "Model catalog refreshed.",
       );
     } catch (err) {
