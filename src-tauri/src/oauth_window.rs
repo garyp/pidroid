@@ -144,7 +144,10 @@ fn build_exchange_form(req: &TokenExchangeRequest) -> Vec<(&'static str, String)
 /// Returns the full token response so the JS layer can extract id_token for
 /// identity decoding and persist tokens to Stronghold.
 #[tauri::command]
-pub async fn oauth_token_exchange(req: TokenExchangeRequest) -> Result<TokenExchangeResponse, String> {
+pub async fn oauth_token_exchange(
+    client: tauri::State<'_, Client>,
+    req: TokenExchangeRequest,
+) -> Result<TokenExchangeResponse, String> {
     if !is_allowed_token_endpoint(&req.token_url) {
         return Err(format!(
             "oauth_token_exchange: token_url '{}' is not in the allowlist. \
@@ -160,7 +163,6 @@ pub async fn oauth_token_exchange(req: TokenExchangeRequest) -> Result<TokenExch
         return Err("oauth_token_exchange: code_verifier is empty".to_string());
     }
 
-    let client = Client::new();
     let response = client
         .post(&req.token_url)
         .form(&build_exchange_form(&req))
@@ -223,7 +225,10 @@ pub struct TokenRefreshResponse {
 /// On a 4xx response the error string includes the HTTP status code so the
 /// JS layer can detect revoked tokens.
 #[tauri::command]
-pub async fn oauth_token_refresh(req: TokenRefreshRequest) -> Result<TokenRefreshResponse, String> {
+pub async fn oauth_token_refresh(
+    client: tauri::State<'_, Client>,
+    req: TokenRefreshRequest,
+) -> Result<TokenRefreshResponse, String> {
     if !is_allowed_token_endpoint(&req.token_url) {
         return Err(format!(
             "oauth_token_refresh: token_url '{}' is not in the allowlist. \
@@ -236,7 +241,6 @@ pub async fn oauth_token_refresh(req: TokenRefreshRequest) -> Result<TokenRefres
         return Err("oauth_token_refresh: refresh_token is empty".to_string());
     }
 
-    let client = Client::new();
     let response = client
         .post(&req.token_url)
         .form(&[
