@@ -17,7 +17,6 @@ mod litertlm_engine;
 #[cfg(mobile)]
 mod mobile;
 
-pub use engine::{LocalLlmEngine, LLAMA_CPP_NOT_IMPLEMENTED, NO_MODEL_LOADED};
 pub use models::*;
 
 use engine::LocalLlm;
@@ -28,12 +27,8 @@ use engine::LocalLlm;
 /// call sites in `litertlm_engine.rs` get a `?`/`Into`-friendly conversion
 /// from `tauri::plugin::mobile::PluginInvokeError` before every command below
 /// converts back to that plain-`String` convention at the outer boundary.
-///
-/// `pub` rather than `pub(crate)` only because it appears in the public
-/// `LocalLlmEngine` signatures; it is not meant as a richer error contract for
-/// callers, who still see plain strings at the command boundary.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub(crate) enum Error {
     #[error("{0}")]
     Message(String),
     #[cfg(mobile)]
@@ -47,7 +42,7 @@ impl From<Error> for String {
     }
 }
 
-pub type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 /// Accessor for the `LocalLlm` dispatcher `init()` stashes in Tauri's state
 /// container via `.manage()`. It owns the at-most-one resident engine; the
