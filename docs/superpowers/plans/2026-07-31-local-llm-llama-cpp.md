@@ -13,7 +13,9 @@
 
 ## Global Constraints
 
-- **The crate version is decided by Task 4, not assumed.** Default, if Task 4's shim spike fails: pin both crates with `=` at `0.1.146` — the *newest* release that still has the tool-calling API, deleted upstream in `fed596a` (2026-06-08); 0.1.149+ have no tool support at all. If the spike succeeds: current `llama-cpp-2` plus our own `common_chat_*` shim. Either way, **the facade does not pin the sys crate** and a skew is a hard compile error after ~3.5 min of wasted CMake, so pin both. See the spec's "Version pinning" section.
+- **Crate version — DECIDED by Task 4 (2026-08-01): pin both crates with `=` at `0.1.153` and carry our own `common_chat_*` C++ shim.** The shim was verified to compile, link **and run** against `libllama-common.a` from a downstream crate on host *and* `aarch64-linux-android`, in both a bin and a release cdylib. See [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md) — §5.1 has the copy-pasteable `Cargo.toml`, and §7 has five binding implementation traps addressed to Tasks 5 and 6, four of which surface only on a device.
+  - **`=0.1.146` was this plan's original default and is now REJECTED — do not re-litigate.** It was chosen because it is the newest release retaining the deleted tool-calling FFI (removed in `fed596a`, 2026-06-08). Two findings overturned it: (a) the shim links, so the FFI can be re-added in our own repo while tracking current llama.cpp; (b) 0.1.146 has no `n_rs_seq` recurrent-state rollback — `llama_memory_recurrent::seq_rm` returns `false` for *any* partial truncation — which makes KV-prefix reuse across turns **impossible** for both Qwen3.5 catalog entries and would make Task 6 Step 8's criterion (4) unsatisfiable. It is also a permanent dead end: the crate maintainers were asked to restore the API (PR #1048) and declined, so the pin could never be lifted by waiting.
+  - **Still true and still required:** the facade declares the sys crate with a caret, so **the facade does not pin the sys crate**, and a skew is a hard compile error after ~3.5 min of wasted CMake. Pin both. Task 4 found a second independent reason: the shim's `build.rs` locates the vendored headers by a version-literal registry path.
 - **Do not paste the spec's example HF repo names into the catalog.** They are second-hand and explicitly unverified — huggingface.co was blocked when the spec was written. **Task 1 locks the real list before anything else runs**, so that the multi-gigabyte downloads can start by hand and proceed in the background.
 - **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
 - **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
@@ -675,37 +677,61 @@ First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 be
 In `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml`:
 
 ```toml
-# llama.cpp engine. 0.1.146 is the NEWEST release that still has the
-# OpenAI-compat tool-calling API (apply_chat_template_oaicompat,
-# ChatParseStateOaicompat). Upstream deleted it in fed596a (2026-06-08,
-# "remove openai-compatible api functionality"), so 0.1.149+ — including the
-# current 0.1.153 — cannot pass tools into a chat template at all. This is a
-# deliberate dead-end pin, NOT a version to bump. Read the spec's "Version
-# pinning: 0.1.146, and why not the latest" before changing either number.
+# llama.cpp engine. Pinned at 0.1.153 (current as of 2026-08-01) — the FIRST
+# release we can use, not the last: 0.1.146 is a dead end.
 #
-# BOTH pinned with `=`: llama-cpp-2 does not pin llama-cpp-sys-2, and a skew
-# removes the `llama_rs_apply_chat_template_oaicompat` FFI symbol — 22 compile
-# errors, after ~3.5 min of wasted CMake, because the sys crate builds before
-# the facade fails. See
-# docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §6.
+# The OpenAI-compat tool-calling FFI was deleted in fed596a (2026-06-08,
+# PR #1037), so this crate cannot pass tools into a chat template or parse tool
+# calls back out. We supply that ourselves: `shim/chat_shim.cpp` compiles against
+# llama.cpp's own `common/chat.h` and links `common_chat_*` out of
+# libllama-common.a, which the `common` feature (default, both crates) still
+# builds. Verified to link and run on host AND aarch64-linux-android — see
+# docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md §2.
 #
-# Default features (`openmp`, `android-shared-stdcxx`) are correct on Android:
-# build.rs skips openmp there, and android-shared-stdcxx is what makes CMake use
-# ANDROID_STL=c++_shared and emit `cargo:rustc-link-lib=c++_shared` — which is
-# in turn what makes cargo_mobile2 auto-package libc++_shared.so into jniLibs.
-llama-cpp-2 = "=0.1.146"
-llama-cpp-sys-2 = "=0.1.146"
+# Do NOT "fix" this by pinning 0.1.146 to get the old API back. 0.1.146 lacks
+# `n_rs_seq` / recurrent-state rollback, which makes KV-prefix reuse across turns
+# IMPOSSIBLE for Qwen3.5 (llama_memory_recurrent::seq_rm returns false for any
+# partial truncation) — and two of our five catalog models are Qwen3.5. See §3.
+# Upstream declined to restore the API (PR #1048, closed unmerged), so the pin
+# could never be lifted by waiting.
+#
+# BOTH pinned with `=`: llama-cpp-2 declares llama-cpp-sys-2 with a caret, so a
+# skew resolves sys 0.1.153 against an older facade — 22 compile errors, after
+# ~3.5 min of wasted CMake, because the sys crate builds before the facade fails.
+# See docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §6.
+# The `=` pin is doubly load-bearing here: build.rs locates the vendored headers
+# by a version-literal path under $CARGO_HOME/registry/src.
+#
+# Default features (`openmp`, `android-shared-stdcxx`, `common`) are correct on
+# Android: build.rs skips openmp there, `common` is what compiles chat.cpp and the
+# PEG autoparser, and android-shared-stdcxx makes CMake use ANDROID_STL=c++_shared
+# and emit `cargo:rustc-link-lib=c++_shared` — which is in turn what makes
+# cargo_mobile2 auto-package libc++_shared.so into jniLibs.
+[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+llama-cpp-2 = "=0.1.153"
+llama-cpp-sys-2 = "=0.1.153"
 self_cell = "1"
+
+[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.build-dependencies]
+cc = "1"
 ```
 
-Scope these to `[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]` — i.e. everywhere we ship. Do not put them in the bare
+The `cfg(any(...))` scoping — i.e. everywhere we ship — is deliberate. Do not put these in the bare
 `[dependencies]` table without thought: a host `cargo check` will then trigger a host CMake build.
+
+The `build.rs` that compiles the shim needs the vendored headers, and **`llama-cpp-sys-2` does not
+emit an include path** — see decision §5.2 for the registry-glob sketch and §7 trap T5-B for why
+this binds the `=` pin.
 
 - [ ] **Step 2: Verify the dependency resolves and builds for Android**
 
-Run: `cd src-tauri && cargo update -p llama-cpp-sys-2 --precise 0.1.146 && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
-Expected: PASS. Budget ~2.5 min for the cold CMake stage. If it panics with
-`Android NDK not found`, `ANDROID_NDK_ROOT` is not exported — re-source `scripts/android-env.sh`.
+Run: `cd src-tauri && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
+Expected: PASS. Budget ~2.5 min for the cold CMake stage (48–54 s measured on 24 cores). If it
+panics with `Android NDK not found`, `ANDROID_NDK_ROOT` is not exported — re-source
+`scripts/android-env.sh`.
+
+There is no `cargo update -p llama-cpp-sys-2 --precise …` step any more: both crates are `=`-pinned
+in `Cargo.toml` directly, which is what Task 4 concluded should have been done from the start.
 
 - [ ] **Step 3: Write the failing test for the GGUF magic assertion**
 
