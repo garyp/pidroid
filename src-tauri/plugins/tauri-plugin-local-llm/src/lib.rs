@@ -1,31 +1,39 @@
+// `Runtime` is aliased because `models::Runtime` (the engine selector) is
+// re-exported from this module by the glob below — two unrelated meanings of
+// the same word, kept apart by name rather than by import precedence.
 use tauri::{
     ipc::Channel,
     plugin::{Builder, TauriPlugin},
-    AppHandle, Manager, Runtime,
+    AppHandle, Manager, Runtime as TauriRuntime,
 };
 
+mod engine;
 mod models;
 
 #[cfg(desktop)]
 mod desktop;
 #[cfg(mobile)]
+mod litertlm_engine;
+#[cfg(mobile)]
 mod mobile;
 
+pub use engine::{LocalLlmEngine, LLAMA_CPP_NOT_IMPLEMENTED, NO_MODEL_LOADED};
 pub use models::*;
 
-#[cfg(desktop)]
-use desktop::LocalLlm;
-#[cfg(mobile)]
-use mobile::LocalLlm;
+use engine::LocalLlm;
 
 /// Plugin-local error type. The rest of this codebase's Tauri commands
 /// return `Result<T, String>` directly (see `src/fs_bridge.rs`,
 /// `src/llm_request.rs`); this type exists only so the `run_mobile_plugin`
-/// call sites in `mobile.rs` get a `?`/`Into`-friendly conversion from
-/// `tauri::plugin::mobile::PluginInvokeError` before every command below
+/// call sites in `litertlm_engine.rs` get a `?`/`Into`-friendly conversion
+/// from `tauri::plugin::mobile::PluginInvokeError` before every command below
 /// converts back to that plain-`String` convention at the outer boundary.
+///
+/// `pub` rather than `pub(crate)` only because it appears in the public
+/// `LocalLlmEngine` signatures; it is not meant as a richer error contract for
+/// callers, who still see plain strings at the command boundary.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error("{0}")]
     Message(String),
     #[cfg(mobile)]
@@ -39,34 +47,44 @@ impl From<Error> for String {
     }
 }
 
-pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
-/// Accessor for the platform-specific `LocalLlm` handle `init()` stashes in
-/// Tauri's state container via `.manage()`.
-trait LocalLlmExt<R: Runtime> {
+/// Accessor for the `LocalLlm` dispatcher `init()` stashes in Tauri's state
+/// container via `.manage()`. It owns the at-most-one resident engine; the
+/// platform-specific half is the `Platform` it wraps.
+trait LocalLlmExt<R: TauriRuntime> {
     fn local_llm(&self) -> &LocalLlm<R>;
 }
 
-impl<R: Runtime, T: Manager<R>> LocalLlmExt<R> for T {
+impl<R: TauriRuntime, T: Manager<R>> LocalLlmExt<R> for T {
     fn local_llm(&self) -> &LocalLlm<R> {
         self.state::<LocalLlm<R>>().inner()
     }
 }
 
 #[tauri::command]
-async fn load_model<R: Runtime>(
+async fn load_model<R: TauriRuntime>(
     app: AppHandle<R>,
     model_path: String,
     backend: String,
     cache_dir: Option<String>,
     speculative_decoding: Option<String>,
+    runtime: String,
+    context_size: Option<u32>,
 ) -> std::result::Result<LoadModelResponse, String> {
-    let payload = LoadModelRequest { model_path, backend, cache_dir, speculative_decoding };
+    let payload = LoadModelRequest {
+        model_path,
+        backend,
+        cache_dir,
+        speculative_decoding,
+        runtime,
+        context_size,
+    };
     app.local_llm().load_model(payload).map_err(Into::into)
 }
 
 #[tauri::command]
-async fn generate<R: Runtime>(
+async fn generate<R: TauriRuntime>(
     app: AppHandle<R>,
     request_id: String,
     messages: Vec<LlmMessage>,
@@ -92,7 +110,7 @@ async fn generate<R: Runtime>(
 }
 
 #[tauri::command]
-async fn cancel_generation<R: Runtime>(
+async fn cancel_generation<R: TauriRuntime>(
     app: AppHandle<R>,
     request_id: String,
 ) -> std::result::Result<(), String> {
@@ -100,24 +118,24 @@ async fn cancel_generation<R: Runtime>(
 }
 
 #[tauri::command]
-async fn unload_model<R: Runtime>(app: AppHandle<R>) -> std::result::Result<(), String> {
+async fn unload_model<R: TauriRuntime>(app: AppHandle<R>) -> std::result::Result<(), String> {
     app.local_llm().unload_model().map_err(Into::into)
 }
 
 #[tauri::command]
-async fn status<R: Runtime>(app: AppHandle<R>) -> std::result::Result<StatusResponse, String> {
+async fn status<R: TauriRuntime>(app: AppHandle<R>) -> std::result::Result<StatusResponse, String> {
     app.local_llm().status().map_err(Into::into)
 }
 
 #[tauri::command]
-async fn get_device_soc<R: Runtime>(
+async fn get_device_soc<R: TauriRuntime>(
     app: AppHandle<R>,
 ) -> std::result::Result<DeviceSocResponse, String> {
     app.local_llm().get_device_soc().map_err(Into::into)
 }
 
 /// Initializes the local-llm plugin.
-pub fn init<R: Runtime>() -> TauriPlugin<R> {
+pub fn init<R: TauriRuntime>() -> TauriPlugin<R> {
     Builder::new("local-llm")
         .invoke_handler(tauri::generate_handler![
             load_model,
@@ -129,10 +147,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         ])
         .setup(|app, api| {
             #[cfg(mobile)]
-            let local_llm = mobile::init(app, api)?;
+            let platform = mobile::init(app, api)?;
             #[cfg(desktop)]
-            let local_llm = desktop::init(app, api)?;
-            app.manage(local_llm);
+            let platform = desktop::init(app, api)?;
+            app.manage(LocalLlm::new(platform));
             Ok(())
         })
         .build()

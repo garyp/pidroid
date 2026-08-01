@@ -78,6 +78,13 @@ export async function loadModel(opts: {
    * "off": force-disables it.
    */
   speculativeDecoding?: "auto" | "on" | "off";
+  /** Which on-device engine runs this artifact. Authored per catalog entry
+   * (src/local-llm/catalog.ts), never sniffed — it decides the artifact
+   * filename, so it is known before the file exists. */
+  runtime: "litert-lm" | "llama-cpp";
+  /** Requested KV-cache size in tokens. llama-cpp only; a LiteRT-LM artifact
+   * bakes its cache_length in at conversion time. */
+  contextSize?: number;
 }): Promise<{
   activeBackend: "npu" | "gpu" | "cpu";
   /** Whether the loaded model carries an MTP head. Absent if introspection failed. */
@@ -104,6 +111,8 @@ export const status = () =>
     activeBackend?: string;
     /** Whether the loaded model carries an MTP head. Absent if no model is loaded or introspection failed. */
     supportsSpeculativeDecoding?: boolean;
+    /** Which engine currently holds the loaded model. Absent when nothing is loaded. */
+    runtime?: "litert-lm" | "llama-cpp";
   }>("plugin:local-llm|status");
 
 export const getDeviceSoc = () =>
