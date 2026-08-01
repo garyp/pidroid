@@ -38,6 +38,37 @@ export interface ElementHandle {
   readonly id: string;
 }
 
+/**
+ * Per-request ceiling. Comfortably above WebKitWebDriver's own 30 s script
+ * timeout (so a slow `execute/async` still comes back as a WebDriver `script
+ * timeout` error naming the script, not as a client-side abort) and far below
+ * vitest's 900 s `testTimeout`.
+ *
+ * The point is that a WEDGED driver — no response at all, which no WebDriver
+ * timeout covers — surfaces in a minute instead of parking the run until
+ * vitest's own timeout. Same failure shape as the invoke-rejection hang the
+ * spec's `FatalWaitError` fixes, one layer down.
+ */
+const REQUEST_TIMEOUT_MS = 60_000;
+
+/** New-session launches the app binary and waits for it to attach, so it gets
+ * its own, larger budget. */
+const NEW_SESSION_TIMEOUT_MS = 180_000;
+
+async function driverFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error(
+        `WebDriver request to ${url} got no response within ${timeoutMs}ms — the driver ` +
+          `(tauri-driver / WebKitWebDriver) or the app is wedged.`,
+      );
+    }
+    throw err;
+  }
+}
+
 export class WebDriverSession {
   private constructor(
     readonly baseUrl: string,
@@ -54,11 +85,15 @@ export class WebDriverSession {
     baseUrl: string,
     capabilities: Record<string, unknown>,
   ): Promise<WebDriverSession> {
-    const res = await fetch(`${baseUrl}/session`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ capabilities: { alwaysMatch: capabilities } }),
-    });
+    const res = await driverFetch(
+      `${baseUrl}/session`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ capabilities: { alwaysMatch: capabilities } }),
+      },
+      NEW_SESSION_TIMEOUT_MS,
+    );
     const body: unknown = await res.json();
     if (!res.ok) throw driverError(res.status, body);
     const sessionId = (body as { value: { sessionId?: string } }).value?.sessionId;
@@ -69,11 +104,15 @@ export class WebDriverSession {
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${this.baseUrl}/session/${this.sessionId}${path}`, {
-      method,
-      headers: { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const res = await driverFetch(
+      `${this.baseUrl}/session/${this.sessionId}${path}`,
+      {
+        method,
+        headers: { "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      REQUEST_TIMEOUT_MS,
+    );
     const json: unknown = await res.json().catch(() => undefined);
     if (!res.ok) throw driverError(res.status, json);
     return (json as { value: T }).value;

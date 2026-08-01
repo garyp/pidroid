@@ -65,6 +65,13 @@ is therefore the first local-LLM engine testable without an emulator.
   catalog's own pinned sha256*, then hard-links it into the app's own
   downloads root at the path the app's own `modelRelativePath()` computes.
 
+**One app, one loaded model, four specs.** The engine holds one model at a
+time and a load costs ~2 s, so the specs share it rather than reloading four
+times. They are still individually runnable — `ensureModelLoaded()` in the
+spec is a single `status` round trip when the model is already loaded, and a
+real load when you run one spec with `-t`. A spec that unloads or swaps the
+model must call it from every spec after it.
+
 Two WebKitGTK-specific traps the harness handles, both of which cost real
 debugging time:
 

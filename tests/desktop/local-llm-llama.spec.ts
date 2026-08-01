@@ -48,6 +48,15 @@
  * handed to the engine, placed at the path the APP's own
  * `modelRelativePath()` computes under the APP's own downloads root. Nothing
  * about the file, its location or the request shape is invented here.
+ *
+ * ── Shared engine state across specs ─────────────────────────────────────
+ * All four specs share ONE app process and ONE loaded model — the engine
+ * holds one model at a time, and a load costs ~2 s, so reloading per spec
+ * would be waste, not isolation. `ensureModelLoaded()` keeps each spec
+ * runnable on its own anyway (`vitest -t "streams real"` works): it is a
+ * single `status` round trip when the model is already loaded. If you add a
+ * spec that UNLOADS or swaps the model, call `ensureModelLoaded()` from the
+ * ones after it too.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -191,6 +200,49 @@ async function pollForTerminal(): Promise<GenerateState | null> {
   return null;
 }
 
+interface LocalLlmStatus {
+  loaded: boolean;
+  runtime?: string;
+  modelPath?: string;
+  activeBackend?: string;
+}
+
+function readStatus(): Promise<LocalLlmStatus> {
+  return invokeInApp<LocalLlmStatus>(app.driver, "plugin:local-llm|status");
+}
+
+/** Loads the model, asserting the call resolves. Shared by the load spec (which
+ * then asserts the whole reported status) and by `ensureModelLoaded`. */
+async function loadModelNow(): Promise<string> {
+  const loaded = await app.driver.executeAsync<string>(
+    `const [modelPath, contextSize, done] = arguments;
+     ${GUEST_MODULE_GLOBAL}
+       .loadModel({ modelPath, backend: "auto", runtime: "llama-cpp", contextSize })
+       .then((r) => done("ok:" + JSON.stringify(r)), (e) => done("ERR:" + String(e)));`,
+    // Exactly what src/extensions-default/local-model-provider.ts sends for a
+    // llama-cpp slot: backend "auto", the slot's runtime, and the entry's own
+    // contextWindow as n_ctx.
+    [modelPath, entry.contextWindow],
+  );
+  expect(loaded, "loadModel must resolve").toMatch(/^ok:/);
+  return loaded;
+}
+
+/**
+ * Makes the generate/cancel specs runnable ON THEIR OWN.
+ *
+ * The engine holds one model at a time and the load survives across specs, so
+ * running the file top-to-bottom would work without this — but
+ * `vitest -t "streams real"` would then fail with `NO_MODEL_LOADED`, sending
+ * whoever is debugging one test chasing a ghost. This is a no-op (one `status`
+ * round trip) in a full run and a ~2 s load in a filtered one.
+ */
+async function ensureModelLoaded(): Promise<void> {
+  const status = await readStatus();
+  if (status.loaded && status.runtime === "llama-cpp" && status.modelPath === modelPath) return;
+  await loadModelNow();
+}
+
 beforeAll(async () => {
   const cached = await ensureCachedGguf();
   app = await startApp({ waitForBoot: false });
@@ -210,25 +262,10 @@ afterAll(async () => {
 
 describe("llama.cpp runtime, real engine behind real Tauri IPC", () => {
   it("loads the shipping catalog entry's own GGUF and reports it back", async () => {
-    const loaded = await app.driver.executeAsync<string>(
-      `const [modelPath, contextSize, done] = arguments;
-       ${GUEST_MODULE_GLOBAL}
-         .loadModel({ modelPath, backend: "auto", runtime: "llama-cpp", contextSize })
-         .then((r) => done("ok:" + JSON.stringify(r)), (e) => done("ERR:" + String(e)));`,
-      // Exactly what src/extensions-default/local-model-provider.ts sends for a
-      // llama-cpp slot: backend "auto", the slot's runtime, and the entry's own
-      // contextWindow as n_ctx.
-      [modelPath, entry.contextWindow],
-    );
-    expect(loaded, "loadModel must resolve").toMatch(/^ok:/);
+    const loaded = await loadModelNow();
     expect(JSON.parse(loaded.slice(3))).toEqual({ activeBackend: "cpu" });
 
-    const status = await invokeInApp<{
-      loaded: boolean;
-      runtime?: string;
-      modelPath?: string;
-      activeBackend?: string;
-    }>(app.driver, "plugin:local-llm|status");
+    const status = await readStatus();
     // The engine's own view: it is the llama.cpp engine that holds the model,
     // and the file it holds is the .gguf at the app-computed slot path. Had
     // the `runtime` field not survived the IPC hop as "llama-cpp", the load
@@ -242,6 +279,7 @@ describe("llama.cpp runtime, real engine behind real Tauri IPC", () => {
   });
 
   it("streams real generated tokens back over a real Channel", async () => {
+    await ensureModelLoaded();
     const requestId = `desktop-${Date.now()}`;
     await startGenerate({
       requestId,
@@ -282,6 +320,7 @@ describe("llama.cpp runtime, real engine behind real Tauri IPC", () => {
   });
 
   it("cancel_generation stops a running decode", async () => {
+    await ensureModelLoaded();
     const requestId = `desktop-cancel-${Date.now()}`;
     const maxTokens = 1024;
     await startGenerate({
@@ -303,13 +342,28 @@ describe("llama.cpp runtime, real engine behind real Tauri IPC", () => {
           throw new FatalWaitError(`generate() rejected before any token: ${state.invokeError}`);
         }
         const deltas = state.events.filter((e) => e.type === "text_delta").length;
+        // A terminal event before the 5th delta means the decode is OVER and
+        // the ≥5 threshold can never be met — waiting out the 300 s would then
+        // report "timed out waiting for the decode to emit its first tokens",
+        // which is the wrong diagnosis for "it finished in 3 tokens" or for a
+        // regression that stopped token emission. Turn it into an instant,
+        // legible failure that names what actually happened.
+        if (hasTerminal(state)) {
+          throw new FatalWaitError(
+            `the decode reached a terminal event after only ${deltas} text_delta(s), before ` +
+              `this test could cancel it — nothing was cancelled. Events: ` +
+              JSON.stringify(state.events),
+          );
+        }
         return deltas >= 5 ? state : null;
       },
       "the decode to emit its first tokens",
       300_000,
       250,
     );
-    expect(hasTerminal(beforeCancel)).toBe(false);
+    // No `expect(hasTerminal(...)).toBe(false)` here: the probe above already
+    // throws on a terminal event, so reaching this line means the decode is
+    // still running.
     const deltasAtCancel = beforeCancel.events.filter((e) => e.type === "text_delta").length;
 
     const cancelledAt = Date.now();

@@ -32,7 +32,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WebDriverSession, waitFor } from "./webdriver";
 
-/** Built by `npm run test:desktop:build` (vite build + `cargo build --bin pidroid`). */
+/** Built by `npm run test:desktop:build` (`cargo build --bin pidroid`; the
+ * frontend is served live by the suite's Vite dev server, not built in). */
 export const APP_BINARY = resolve(process.cwd(), "src-tauri/target/debug/pidroid");
 
 const DRIVER_PORT = Number(process.env["PIDROID_TAURI_DRIVER_PORT"] ?? 4444);
@@ -61,6 +62,30 @@ function assertPrereqs(): void {
   }
 }
 
+/**
+ * Fails loudly if anything is ALREADY answering on the driver port.
+ *
+ * The ports are fixed (`fileParallelism: false` means one app at a time), so a
+ * stale `tauri-driver` left by a killed run would answer `/status` before ours
+ * had even bound, and the suite would silently drive someone else's process —
+ * the same class of "connected to the wrong server" bug `--strictPort` guards
+ * against for Vite in global-setup.ts. Checked before the spawn, because
+ * afterwards the two are indistinguishable.
+ */
+async function assertPortFree(baseUrl: string, port: number): Promise<void> {
+  const res = await fetch(`${baseUrl}/status`, { signal: AbortSignal.timeout(1_000) }).catch(
+    () => null,
+  );
+  if (res !== null) {
+    throw new Error(
+      `something is already listening on ${baseUrl} (port ${port}) and answering WebDriver ` +
+        `/status — most likely a stale tauri-driver from a killed run. Kill it ` +
+        `(\`pkill -f tauri-driver\`) or set PIDROID_TAURI_DRIVER_PORT / ` +
+        `PIDROID_WEBKIT_DRIVER_PORT to a free pair.`,
+    );
+  }
+}
+
 /** tauri-driver has no readiness signal; poll its HTTP port instead. */
 async function waitForDriver(baseUrl: string, proc: ChildProcess): Promise<void> {
   await waitFor(
@@ -68,8 +93,11 @@ async function waitForDriver(baseUrl: string, proc: ChildProcess): Promise<void>
       if (proc.exitCode !== null) {
         throw new Error(`tauri-driver exited early with code ${proc.exitCode}`);
       }
-      // /status is the one endpoint that needs no session.
-      const res = await fetch(`${baseUrl}/status`).catch(() => null);
+      // /status is the one endpoint that needs no session. `assertPortFree`
+      // ran before the spawn, so anything answering here now is ours.
+      const res = await fetch(`${baseUrl}/status`, {
+        signal: AbortSignal.timeout(2_000),
+      }).catch(() => null);
       return res !== null;
     },
     `tauri-driver to listen on ${baseUrl}`,
@@ -122,8 +150,10 @@ async function waitForBoot(driver: WebDriverSession): Promise<void> {
 export async function startApp(opts: { waitForBoot?: boolean } = {}): Promise<DesktopApp> {
   assertPrereqs();
 
-  const home = mkdtempSync(join(tmpdir(), "pidroid-desktop-"));
   const baseUrl = `http://127.0.0.1:${DRIVER_PORT}`;
+  await assertPortFree(baseUrl, DRIVER_PORT);
+
+  const home = mkdtempSync(join(tmpdir(), "pidroid-desktop-"));
 
   const driverProc = spawn(
     "tauri-driver",
