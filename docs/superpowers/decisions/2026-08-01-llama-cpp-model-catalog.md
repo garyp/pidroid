@@ -329,6 +329,34 @@ publisher order puts unsloth first and unsloth's files are smaller: 3.11 GB vs 3
 `ggml-org/gemma-4-E{2,4}B-it-GGUF` (only Q4_0 / Q8_0 / BF16 — no K-quants at all);
 `lmstudio-community/*` (not in the publisher order).
 
+### Amendment, 2026-08-01: the swap was made — user-directed
+
+The two Gemma catalog entries (`gemma-4-e2b-it-gguf`, `gemma-4-e4b-it-gguf`) now ship the QAT repos
+(`unsloth/gemma-4-E{2,4}B-it-qat-GGUF`, `UD-Q4_K_XL`) instead of the plain `Q4_K_M` repos this section
+originally decided on. **This annotates, not retracts, the decision above** — the reasoning stood on
+its own merits and still does:
+
+- The user directed this swap explicitly. It was not triggered by a benchmark result — none has been
+  run (see the open item below, unchanged).
+- The paragraph-by-paragraph reasoning above is **preserved as still true**, in particular the load-
+  bearing sentence: **"the real reason to hold the floor is that nothing has been measured, not the
+  metadata byte."** That was true when this section held the floor at plain `Q4_K_M`, and it is
+  equally true now that the floor has been traded for the QAT alternate — this swap does not resolve
+  the open measurement question, it just changes which unmeasured option ships. Nothing here should be
+  read as "QAT was determined to be better"; it was not determined to be anything.
+- The `general.file_type = 2` (`MOSTLY_Q4_0`) discriminator-weakness argument above applies exactly as
+  written to the file now shipping — see that discussion rather than repeating it; the filename quant
+  tier (`UD-Q4_K_XL`) remains the real signal, and it is what `selectGgufSibling`'s positive quant-token
+  match now selects on for these two rows (`scripts/pin-local-models.mjs`'s `CATALOG_REPOS`).
+- One concrete, measured consequence of the swap: ~1.2 GiB less combined download and resident RAM
+  across the two entries (2.44 GiB vs 2.89 GiB for E2B; 3.93 GiB vs 4.63 GiB for E4B, per the sizes
+  earlier in this section).
+- **Open item, unchanged by this swap:** a real tool-calling benchmark on device, comparing this
+  option against the plain `Q4_K_M` floor it replaced, has still not been run. See §12.
+
+The repo/revision/filename/size/sha256 values used for the swap are §10's tier-2 rows (6 and 7),
+unchanged verbatim.
+
 ---
 
 ## 6. The `wNa8o8` question (brief Step 4) — answered by opening the container

@@ -326,6 +326,12 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   // the disambiguated display names. The Qwen pair needs neither: `qwen3.5-*`
   // does not collide with the litert-lm `qwen3-*`.
   //
+  // The Gemma pair's `hfRepo`/`quant` (and catalog-data.json's `revision`)
+  // are ALSO no longer §10 tier 1 verbatim: 2026-08-01, user-directed, they
+  // were swapped to the QAT repos recorded as §10's tier-2 rows (a "one-line,
+  // pre-verified change" per §5's original text). See the dated amendment at
+  // the end of §5 and the per-entry comments below for the rationale.
+  //
   // `backends: ["cpu"]` is not a hedge: `llama-cpp-sys-2`'s default features
   // build ggml's CPU backend only (see `ACTIVE_BACKEND` in
   // `llama_cpp_engine.rs`), so "gpu"/"npu" here would be a lie the Settings
@@ -361,8 +367,14 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   },
   {
     id: "gemma-4-e2b-it-gguf",
-    name: "Gemma 4 E2B (instruction-tuned, GGUF)",
-    hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
+    name: "Gemma 4 E2B (instruction-tuned, QAT, GGUF)",
+    // Swapped from the plain unsloth/gemma-4-E2B-it-GGUF (Q4_K_M) to the QAT
+    // repo (2026-08-01, user-directed — see decision doc §5's dated
+    // amendment): unsloth's Dynamic 2.0 mix over Google's QAT weights, ~1.2
+    // GiB smaller combined across both Gemma entries. Not a quality
+    // judgement over Q4_K_M — nothing has been measured on a tool-calling
+    // workload for either option, which is still the open question.
+    hfRepo: "unsloth/gemma-4-E2B-it-qat-GGUF",
     runtime: "llama-cpp",
     requiresHfToken: false,
     // Better than "inferred": llama.cpp carries a SPECIALIZED Gemma 4
@@ -396,12 +408,14 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     thinking: true,
     backends: ["cpu"],
     contextWindow: 32768, // native 131072
-    quant: "Q4_K_M",
+    quant: "UD-Q4_K_XL",
   },
   {
     id: "gemma-4-e4b-it-gguf",
-    name: "Gemma 4 E4B (instruction-tuned, GGUF)",
-    hfRepo: "unsloth/gemma-4-E4B-it-GGUF",
+    name: "Gemma 4 E4B (instruction-tuned, QAT, GGUF)",
+    // Same swap as the E2B entry above — see its comment for the rationale
+    // and the decision doc §5 amendment this implements.
+    hfRepo: "unsloth/gemma-4-E4B-it-qat-GGUF",
     runtime: "llama-cpp",
     requiresHfToken: false,
     toolCalling: true,
@@ -412,7 +426,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     thinking: true,
     backends: ["cpu"],
     contextWindow: 32768, // native 131072
-    quant: "Q4_K_M",
+    quant: "UD-Q4_K_XL",
   },
 ];
 

@@ -89,19 +89,23 @@ export const CATALOG_REPOS = [
   // vision projectors and `mtp-*.gguf` speculative-decoding drafters.
   { id: "qwen3.5-0.8b", hfRepo: "unsloth/Qwen3.5-0.8B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
   { id: "qwen3.5-9b", hfRepo: "unsloth/Qwen3.5-9B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
+  // Gemma 4 E2B/E4B point at the QAT repos (2026-08-01, user-directed swap
+  // from the plain Q4_K_M repos — see
+  // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §5's
+  // dated amendment and §10's tier-2 rows).
   {
     id: "gemma-4-e2b-it-gguf",
-    hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
+    hfRepo: "unsloth/gemma-4-E2B-it-qat-GGUF",
     requiresHfToken: false,
     runtime: "llama-cpp",
-    quant: "Q4_K_M",
+    quant: "UD-Q4_K_XL",
   },
   {
     id: "gemma-4-e4b-it-gguf",
-    hfRepo: "unsloth/gemma-4-E4B-it-GGUF",
+    hfRepo: "unsloth/gemma-4-E4B-it-qat-GGUF",
     requiresHfToken: false,
     runtime: "llama-cpp",
-    quant: "Q4_K_M",
+    quant: "UD-Q4_K_XL",
   },
 ];
 
