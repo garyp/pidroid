@@ -3,11 +3,11 @@ import { selectArtifact, type DeviceSoc } from "../src/local-llm/select-variant"
 import type { LocalModelEntry, LocalModelVariant } from "../src/local-llm/catalog";
 
 const variant = (vendor: LocalModelVariant["vendor"], soc: string): LocalModelVariant => ({
-  vendor, soc, backends: ["npu", "gpu", "cpu"],
+  vendor, soc, runtime: "litert-lm", backends: ["npu", "gpu", "cpu"],
   url: `https://h/${soc}.litertlm`, fileName: `${soc}.litertlm`, sizeBytes: 1, sha256: soc.padEnd(64, "0"), pinned: true,
 });
 const base = (variants: LocalModelVariant[]): LocalModelEntry => ({
-  id: "m", name: "M", hfRepo: "r", requiresHfToken: false, toolCalling: true, backends: ["gpu", "cpu"], contextWindow: 1,
+  id: "m", name: "M", hfRepo: "r", runtime: "litert-lm", requiresHfToken: false, toolCalling: true, backends: ["gpu", "cpu"], contextWindow: 1,
   pinned: true, url: "https://h/portable.litertlm", fileName: "portable.litertlm", sizeBytes: 1, sha256: "p".repeat(64), variants, thinking: false,
 });
 const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };

@@ -32,9 +32,29 @@ import catalogData from "./catalog-data.json";
 /** Acceleration backends LiteRT-LM can run a given model artifact on. */
 export type LocalLlmBackend = "npu" | "gpu" | "cpu";
 
+/** Which on-device engine executes a given catalog entry's artifact.
+ *
+ * This is a catalog property, NOT a global setting and NOT sniffed from the
+ * file: the runtime decides the artifact FILENAME, so it must be known before
+ * the download exists. It also scopes the meaning of `backends`,
+ * `contextWindow`, `thinking` and `toolCalling` — see
+ * docs/superpowers/specs/2026-07-31-local-llm-llama-cpp-design.md
+ * ("Why not a global setting"). */
+export type LocalLlmRuntime = "litert-lm" | "llama-cpp";
+
+/** Final path segment for a runtime's artifact. The engine additionally
+ * asserts the file's magic bytes match the declared runtime at load time, so a
+ * mis-authored entry fails loudly rather than confusingly downstream. */
+export function artifactFileName(runtime: LocalLlmRuntime): string {
+  return runtime === "llama-cpp" ? "model.gguf" : "model.litertlm";
+}
+
 export interface LocalModelVariant {
   vendor: "google" | "qualcomm" | "mediatek" | "intel";
   soc: string; // normalized, e.g. "google-tensor-g5", "qualcomm-sm8750"
+  /** Which on-device engine executes this variant's artifact. See
+   * `LocalLlmRuntime`. */
+  runtime: LocalLlmRuntime;
   backends: LocalLlmBackend[];
   url: string | null;
   fileName: string | null;
@@ -68,6 +88,9 @@ export interface LocalModelEntry {
    * "litert-community/Qwen3-0.6B". Used by `scripts/pin-local-models.mjs`
    * to know what to query; also useful for a "view on Hugging Face" link. */
   hfRepo: string;
+  /** Which on-device engine executes this entry's artifact. See
+   * `LocalLlmRuntime`. */
+  runtime: LocalLlmRuntime;
   /** Direct `.litertlm` download URL. `null` until pinned. */
   url: string | null;
   /** Final path segment under `downloads/models/<id>/`. `null` until pinned. */
@@ -141,6 +164,7 @@ interface AuthoredModelEntry {
   id: string;
   name: string;
   hfRepo: string;
+  runtime: LocalLlmRuntime;
   requiresHfToken: boolean;
   toolCalling: boolean;
   thinking: boolean;
@@ -170,6 +194,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // scripts/model-conversion/). Regenerate with
     // scripts/model-conversion/regenerate-model.sh.
     hfRepo: "gbpeck/Qwen3-0.6B-litertlm-jinja",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     thinking: true,
@@ -191,6 +216,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "qwen3-8b",
     name: "Qwen3 8B",
     hfRepo: "litert-community/Qwen3-8B",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     thinking: true,
@@ -201,6 +227,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "gemma-4-e2b-it",
     name: "Gemma 4 E2B (instruction-tuned)",
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     // Gemma 4 is a thinking model and reasons by DEFAULT (Google's "Thinking
@@ -223,6 +250,7 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "gemma-4-e4b-it",
     name: "Gemma 4 E4B (instruction-tuned)",
     hfRepo: "litert-community/gemma-4-E4B-it-litert-lm",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     // Same family as the E2B entry above — see its comment for the
@@ -277,6 +305,7 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "qwen3-0.6b",
     name: "Qwen3 0.6B (E2E test)",
     hfRepo: "litert-community/Qwen3-0.6B",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     thinking: true,
@@ -287,6 +316,7 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "qwen3-8b",
     name: "Qwen3 8B (E2E test, gated)",
     hfRepo: "litert-community/Qwen3-8B",
+    runtime: "litert-lm",
     requiresHfToken: true,
     toolCalling: true,
     thinking: true,
@@ -297,6 +327,7 @@ const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     id: "gemma-4-e2b-it",
     name: "Gemma 4 E2B (E2E test, unpinned)",
     hfRepo: "litert-community/gemma-4-E2B-it-litert-lm",
+    runtime: "litert-lm",
     requiresHfToken: false,
     toolCalling: true,
     // Gemma 4 is a thinking model and reasons by DEFAULT (Google's "Thinking
@@ -386,5 +417,5 @@ function sanitizeSocSegment(soc: string): string {
  * caller now resolves the artifact it means via `selectArtifact` first and
  * passes its `soc` here. */
 export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
-  return `models/${entry.id}/${sanitizeSocSegment(soc)}/model.litertlm`;
+  return `models/${entry.id}/${sanitizeSocSegment(soc)}/${artifactFileName(entry.runtime)}`;
 }

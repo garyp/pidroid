@@ -4,35 +4,40 @@
  * current `LOCAL_MODEL_CATALOG` can select. See
  * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md
  * §5. A row is orphaned when its `absolutePath` doesn't parse into
- * `models/<id>/<soc>/model.litertlm` under the downloads root at all
+ * `models/<id>/<soc>/<artifactFileName>` (`model.litertlm` or `model.gguf`,
+ * see `./catalog`'s `artifactFileName`) under the downloads root at all
  * (covers a pre-this-feature fixed-path download, which is missing the soc
  * segment entirely), OR its `id` is no longer in the catalog, OR its `soc`
  * is neither `"portable"` nor a currently-PINNED variant's soc for that
  * entry (covers a specific hardware variant being de-pinned/removed while
- * the model itself stays). Running/paused/failed rows are never flagged —
+ * the model itself stays), OR its filename no longer matches the entry's
+ * currently-declared `runtime` (covers a stale `.litertlm` left behind when
+ * an entry switches to `llama-cpp`, or vice versa — that file can never be
+ * selected again since `modelRelativePath` only ever resolves to the
+ * runtime-derived filename). Running/paused/failed rows are never flagged —
  * only a "complete" row can be a stale leftover FILE worth reclaiming.
  */
-import { isVariantPinned, type LocalModelEntry } from "./catalog";
+import { artifactFileName, isVariantPinned, type LocalModelEntry } from "./catalog";
 import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
 
 export interface OrphanedSlot {
   downloadId: number;
   /** Parsed catalog id, or null if the path didn't fit the
-   * `models/<id>/<soc>/model.litertlm` shape at all. */
+   * `models/<id>/<soc>/<artifactFileName>` shape at all. */
   id: string | null;
   /** Parsed soc segment, or null alongside a null `id`. */
   soc: string | null;
 }
 
-function parseModelSlotPath(absolutePath: string, downloadsRoot: string): { id: string; soc: string } | null {
+function parseModelSlotPath(absolutePath: string, downloadsRoot: string): { id: string; soc: string; fileName: string } | null {
   const rootPrefix = downloadsRoot.endsWith("/") ? downloadsRoot : `${downloadsRoot}/`;
   if (!absolutePath.startsWith(rootPrefix)) return null;
   const relative = absolutePath.slice(rootPrefix.length);
   const parts = relative.split("/");
-  if (parts.length !== 4 || parts[0] !== "models" || parts[3] !== "model.litertlm") return null;
-  const [, id, soc] = parts;
-  if (!id || !soc) return null;
-  return { id, soc };
+  if (parts.length !== 4 || parts[0] !== "models") return null;
+  const [, id, soc, fileName] = parts;
+  if (!id || !soc || (fileName !== "model.litertlm" && fileName !== "model.gguf")) return null;
+  return { id, soc, fileName };
 }
 
 /**
@@ -64,8 +69,20 @@ export function findOrphanedDownloads(
       orphans.push({ downloadId: row.downloadId, id: null, soc: null });
       continue;
     }
-    const { id, soc } = parsed;
+    const { id, soc, fileName } = parsed;
+    // Guard order matters: isKnownCatalogSlot already handles a missing
+    // entry, so it must run BEFORE the `.find()!` below — otherwise an id
+    // that's no longer in the catalog at all would throw here instead of
+    // being reported as an orphan.
     if (!isKnownCatalogSlot(id, soc, catalog)) {
+      orphans.push({ downloadId: row.downloadId, id, soc });
+      continue;
+    }
+    const expected = artifactFileName(catalog.find((e) => e.id === id)!.runtime);
+    if (fileName !== expected) {
+      // A stale filename left behind when an entry switched runtime (e.g.
+      // .litertlm on disk for an entry now declared llama-cpp) can never be
+      // selected again — treat it as an orphan too.
       orphans.push({ downloadId: row.downloadId, id, soc });
     }
   }
