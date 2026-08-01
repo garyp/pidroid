@@ -32,6 +32,11 @@ import {
   startApp,
   waitFor,
 } from "./helpers/emulator";
+// Reuses Task 8's tested GGUF-sibling quant-selection rule (repo-root-only,
+// mmproj-/mtp- excluded, \b-bounded quant match, throws rather than guesses
+// on a multi-part shard/no-match/ambiguous-match) instead of re-deriving it —
+// see pickGgufFilename below for exactly what it is and is not used for here.
+import { selectGgufSibling } from "../../scripts/pin-local-models.mjs";
 
 const exec = promisify(execFile);
 
@@ -168,17 +173,22 @@ const VENDOR_FILENAME_BLOCKLIST = [
   "gpu",
 ];
 
-async function readMeta(): Promise<ModelMeta | null> {
+/** Parametrized on `metaPath` (rather than closing over MODEL_META_PATH) so
+ * the same sidecar mechanism serves both the LiteRT-LM and llama.cpp/GGUF
+ * provisioning flows below without duplicating it — each flow has its own
+ * meta path (MODEL_META_PATH / MODEL_META_PATH_LLAMA) so the two never share
+ * or clobber a cache entry. */
+async function readMeta(metaPath: string): Promise<ModelMeta | null> {
   try {
-    return JSON.parse(await readFile(MODEL_META_PATH, "utf8")) as ModelMeta;
+    return JSON.parse(await readFile(metaPath, "utf8")) as ModelMeta;
   } catch {
     return null;
   }
 }
 
-async function writeMeta(meta: ModelMeta): Promise<void> {
-  await mkdir(MODEL_CACHE_DIR, { recursive: true });
-  await writeFile(MODEL_META_PATH, JSON.stringify(meta, null, 2));
+async function writeMeta(metaPath: string, meta: ModelMeta): Promise<void> {
+  await mkdir(dirname(metaPath), { recursive: true });
+  await writeFile(metaPath, JSON.stringify(meta, null, 2));
 }
 
 async function sha256File(path: string): Promise<string> {
@@ -234,7 +244,7 @@ function pickModelFilename(info: HfModelInfo): string {
  * beforeAll lets it propagate so the failure is attributed to that spec.
  */
 export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
-  const cachedMeta = await readMeta();
+  const cachedMeta = await readMeta(MODEL_META_PATH);
   if (cachedMeta) {
     const cachedPath = resolve(MODEL_CACHE_DIR, cachedMeta.filename);
     if (existsSync(cachedPath)) {
@@ -322,7 +332,231 @@ export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
     );
   }
 
-  await writeMeta({ filename, sha256: actualSha256 });
+  await writeMeta(MODEL_META_PATH, { filename, sha256: actualSha256 });
+  return { path: destPath, filename, sha256: actualSha256 };
+}
+
+// ---------------------------------------------------------------------------
+// Local LLM (tauri-plugin-local-llm) llama.cpp/GGUF model provisioning —
+// Task 10.
+//
+// Same TOFU-sidecar mechanism as ensureLocalLlmModelCached() directly above
+// (discover the exact filename from the HF API at provision time — never
+// hardcoded — verify against Hugging Face's own declared lfs.sha256 when the
+// API response carries one, else pin our own first-download hash as a
+// trust-on-first-download baseline into a local sidecar), applied to the
+// llama.cpp runtime's GGUF artifact instead of the LiteRT-LM .litertlm one.
+//
+// A SEPARATE function rather than a parameter added to
+// ensureLocalLlmModelCached(): that function's signature and behaviour are
+// exactly what local-llm.spec.ts's beforeAll already depends on, and the two
+// flows differ in enough particulars — quant-TOKEN file selection instead of
+// a vendor blocklist, `?blobs=true` on the API call (see pickGgufFilename's
+// doc comment for why that query param specifically) — that folding them
+// behind one signature would either grow a parameter the litertlm path never
+// needed or force a config object onto a function three other things already
+// call by its plain name. `readMeta`/`writeMeta`/`sha256File` above are
+// shared; only the network-shape-specific parts are separate.
+//
+// MODEL CHOICE — the SAME family as the LiteRT-LM test model above
+// (SmolLM2-135M), per the Task 10 brief: keeping one model family across both
+// engine specs makes them directly comparable and keeps the download small.
+// The default repo/quant below are the exact values Task 1 already locked —
+// with a REAL huggingface.co read, not a guess — in
+// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §7's
+// `smollm2-135m-instruct` row: `unsloth/SmolLM2-135M-Instruct-GGUF`, quant
+// `Q8_0`, ~138 MiB. That document also records the one fact this spec's
+// tool-call sub-checks depend on: the embedded chat template is 368
+// characters and contains ZERO occurrences of `tools`/`tool_call`/
+// `enable_thinking`/`<think>` — SmolLM2-135M has no tool-calling support at
+// all, so a miss there is a documented, certain capability gap, not evidence
+// of a plumbing regression. Real tool-calling verification is Task 6 Step
+// 8's job (`a_tool_tuned_model_emits_a_structured_tool_call`, cargo-test,
+// env-gated on PIDROID_GGUF_TEST_MODEL_TOOLS — a DIFFERENT env var, and a
+// DIFFERENT model, from anything below).
+//
+// This function does not re-derive the model choice — only the exact FILE
+// within the chosen repo, at run time, so a future re-upload under a
+// different filename (or an override) still resolves correctly rather than
+// silently pinning a stale filename forever.
+//
+// Overrides, mirroring the litertlm path's naming one section up:
+//   PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO      — a different HF repo entirely.
+//   PIDROID_LOCAL_LLM_LLAMA_MODEL_QUANT     — a different quant token
+//                                             (must appear, \b-bounded, in
+//                                             exactly one repo-root .gguf
+//                                             filename — see
+//                                             selectGgufSibling).
+//   PIDROID_LOCAL_LLM_LLAMA_MODEL_FILENAME  — bypasses quant selection
+//                                             entirely; forces one exact file.
+// Only consulted on the network path, exactly like the litertlm overrides —
+// a valid cache + sidecar is used as-is; delete MODEL_META_PATH_LLAMA (or
+// the whole MODEL_CACHE_DIR) first to force re-discovery under a new repo,
+// quant, or filename.
+//
+// NOT the same env vars as llama_cpp_engine.rs's own cargo tests
+// (PIDROID_GGUF_TEST_MODEL / PIDROID_GGUF_TEST_MODEL_TOOLS) — those drive a
+// plain `cargo test` run against a manually-populated cache path and know
+// nothing about this file's TOFU sidecar or Android push step; the two
+// mechanisms happen to read from the same MODEL_CACHE_DIR by convention, not
+// by any code sharing.
+const MODEL_REPO_LLAMA =
+  process.env.PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO ?? "unsloth/SmolLM2-135M-Instruct-GGUF";
+const MODEL_QUANT_LLAMA = process.env.PIDROID_LOCAL_LLM_LLAMA_MODEL_QUANT ?? "Q8_0";
+
+/** Sidecar filename derived from BOTH repo and quant (unlike MODEL_META_PATH,
+ * which only needs the repo — the litertlm path has no quant dimension): an
+ * override to either one must get its own cache identity, or switching quant
+ * on an already-cached repo would silently keep serving the old file's meta. */
+export const MODEL_META_PATH_LLAMA = resolve(
+  MODEL_CACHE_DIR,
+  `${MODEL_REPO_LLAMA.replace(/\//g, "__")}__${MODEL_QUANT_LLAMA}.meta.json`,
+);
+
+/** Slug for the on-device subdirectory — see DEVICE_MODEL_DIR_LLAMA. The
+ * "-gguf" suffix is defensive, not load-bearing for the two default repos
+ * (their names already differ), but it keeps a differently-named override
+ * repo from ever landing in the SAME device directory the litertlm path
+ * uses, the way MODEL_SLUG/DEVICE_MODEL_DIR's own comment explains for that
+ * path's escalation case. */
+const MODEL_SLUG_LLAMA = `${MODEL_REPO_LLAMA.split("/").pop()!.toLowerCase()}-gguf`;
+
+/** Where the GGUF lands on-device — same downloads-root convention as
+ * DEVICE_MODEL_DIR, in its OWN subdirectory so a run that provisions both
+ * engines' test models never has one push clobber the other. */
+const DEVICE_MODEL_DIR_LLAMA = `/storage/emulated/0/Android/data/${APP_PACKAGE}/files/downloads/models/${MODEL_SLUG_LLAMA}`;
+
+/**
+ * Picks the GGUF sibling to download: PIDROID_LOCAL_LLM_LLAMA_MODEL_FILENAME
+ * if set, else Task 8's own `selectGgufSibling(siblings, quant)` — the exact
+ * rule the pin script uses to choose a shipping catalog entry's file, reused
+ * here rather than re-implemented so this spec's model selection and the
+ * catalog's stay governed by one tested rule. `mmproj-*`/`mtp-*` siblings and
+ * anything outside the repo root are excluded before quant matching even
+ * runs; a multi-part shard, no match, or an ambiguous match all throw rather
+ * than guess (see that function's own doc comment in
+ * scripts/pin-local-models.mjs).
+ *
+ * Siblings are mapped down to `{rfilename}` before the call because this
+ * file's own `HfSibling` (below — `lfs.sha256`, from the `?blobs=true`
+ * response this function's caller fetches) and the pin script's `HfSibling`
+ * (`lfs.oid`, from the DIFFERENT tree-API shape `buildGgufPinnedRecord`
+ * consumes) are two distinct shapes for two distinct HF endpoints;
+ * `selectGgufSibling` only ever reads `.rfilename`, so the mapping loses
+ * nothing it needs and sidesteps reconciling the two `lfs` shapes for a
+ * field selection never touches.
+ */
+function pickGgufFilename(info: HfModelInfo): string {
+  const override = process.env.PIDROID_LOCAL_LLM_LLAMA_MODEL_FILENAME;
+  if (override) return override;
+  const siblings = (info.siblings ?? []).map((s) => ({ rfilename: s.rfilename }));
+  return selectGgufSibling(siblings, MODEL_QUANT_LLAMA).rfilename;
+}
+
+/**
+ * Ensures the real .gguf model (MODEL_REPO_LLAMA — SmolLM2-135M-Instruct-GGUF
+ * at Q8_0 by default) is cached at MODEL_CACHE_DIR, verified by sha256. Fast
+ * path (already cached, sidecar meta present, hash still matches) does zero
+ * network I/O, exactly like ensureLocalLlmModelCached() above.
+ *
+ * Throws with a clear, actionable message if the model cannot be
+ * provisioned. local-llm-llama.spec.ts's own beforeAll lets it propagate so
+ * the failure is attributed to that spec, not to global setup as a whole —
+ * same contract as ensureLocalLlmModelCached().
+ */
+export async function ensureLocalLlmLlamaModelCached(): Promise<LocalLlmModelInfo> {
+  const cachedMeta = await readMeta(MODEL_META_PATH_LLAMA);
+  if (cachedMeta) {
+    const cachedPath = resolve(MODEL_CACHE_DIR, cachedMeta.filename);
+    if (existsSync(cachedPath)) {
+      const actual = await sha256File(cachedPath);
+      if (actual === cachedMeta.sha256) {
+        return { path: cachedPath, filename: cachedMeta.filename, sha256: actual };
+      }
+      console.warn(
+        `[global-setup] cached GGUF ${cachedPath} failed its sha256 check ` +
+          `(expected ${cachedMeta.sha256}, got ${actual}) — re-downloading`,
+      );
+    }
+  }
+
+  let info: HfModelInfo;
+  try {
+    // `?blobs=true` is what makes HF's OWN siblings[].lfs.sha256 arrive on
+    // this one call. Without it, every GGUF repo checked while writing this
+    // (unsloth's and bartowski's SmolLM2 conversions alike — verified by
+    // hand, see task-10-report.md) omits `lfs` from `/api/models/<repo>`
+    // entirely, same as the litertlm repos above — so this is what turns "HF
+    // lfs.sha256 when present" from a hypothetical into the common case for
+    // GGUF specifically, without a second, tree-API round trip the way Task
+    // 8's pin script needs (that script also wants the revision SHA and the
+    // full tree; this function only ever needs one repo's current siblings).
+    const res = await fetch(`https://huggingface.co/api/models/${MODEL_REPO_LLAMA}?blobs=true`, {
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status === 404) {
+      throw new Error(
+        `HTTP 404 for repo "${MODEL_REPO_LLAMA}". Set PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO to a real ` +
+          `GGUF repo id — docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §7 records ` +
+          `the exact repo/quant this default was locked from a real Hugging Face read, so a 404 here ` +
+          `most likely means that repo has since moved or been renamed.`,
+      );
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    info = (await res.json()) as HfModelInfo;
+  } catch (err) {
+    throw new Error(
+      `local-llm GGUF test model is not cached at ${MODEL_CACHE_DIR} and could not be provisioned ` +
+        `from Hugging Face repo "${MODEL_REPO_LLAMA}" (${String(err)}). Either run this once with ` +
+        `network access to huggingface.co, set PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO if "${MODEL_REPO_LLAMA}" ` +
+        `is the wrong repo id, or pre-populate the cache manually: download a .gguf file from ` +
+        `https://huggingface.co/${MODEL_REPO_LLAMA} into ${MODEL_CACHE_DIR}/<filename> and write ` +
+        `${MODEL_META_PATH_LLAMA} as {"filename": "<filename>", "sha256": "<sha256 of that file>"}.`,
+    );
+  }
+
+  const filename = pickGgufFilename(info);
+  const destPath = resolve(MODEL_CACHE_DIR, filename);
+  await mkdir(MODEL_CACHE_DIR, { recursive: true });
+
+  console.log(`[global-setup] downloading ${filename} from ${MODEL_REPO_LLAMA} (this can take a while)…`);
+  await exec(
+    "curl",
+    [
+      "-L",
+      "--fail",
+      "--retry",
+      "2",
+      // Same generous bound as the litertlm download, for the same reason:
+      // fail with OUR clear, actionable error rather than vitest's generic
+      // hook-timeout message. This GGUF is far smaller (~138 MiB) than even
+      // the smallest litertlm artifact this suite has used, so 30 min is
+      // comfortable headroom, not a tight budget.
+      "--max-time",
+      "1800",
+      "-o",
+      destPath,
+      `https://huggingface.co/${MODEL_REPO_LLAMA}/resolve/main/${filename}`,
+    ],
+    { maxBuffer: 32 * 1024 * 1024 },
+  );
+
+  const actualSha256 = await sha256File(destPath);
+  const declaredSha256 = info.siblings?.find((s) => s.rfilename === filename)?.lfs?.sha256;
+  if (declaredSha256 && declaredSha256 !== actualSha256) {
+    throw new Error(
+      `downloaded ${filename}'s sha256 (${actualSha256}) does not match Hugging Face's declared ` +
+        `LFS sha256 (${declaredSha256}) — corrupted download, refusing to use it`,
+    );
+  }
+  if (!declaredSha256) {
+    console.warn(
+      `[global-setup] Hugging Face's model API did not include an lfs.sha256 for ${filename}; ` +
+        `pinning our own computed hash (${actualSha256}) as a trust-on-first-download baseline`,
+    );
+  }
+
+  await writeMeta(MODEL_META_PATH_LLAMA, { filename, sha256: actualSha256 });
   return { path: destPath, filename, sha256: actualSha256 };
 }
 
@@ -335,7 +569,22 @@ export async function ensureLocalLlmModelCached(): Promise<LocalLlmModelInfo> {
 function shouldProvisionLocalLlmModel(): boolean {
   const specArgs = process.argv.filter((a) => a.endsWith(".spec.ts"));
   if (specArgs.length === 0) return true; // no file filter → full suite
-  return specArgs.some((a) => a.includes("local-llm"));
+  // Excludes "local-llm-llama" (Task 10) so a run scoped to ONLY the
+  // llama.cpp spec doesn't also pay for the unrelated LiteRT-LM .litertlm
+  // download — see shouldProvisionLocalLlmLlamaModel below for the mirror
+  // image. A run naming BOTH spec files still warms both caches, since each
+  // gate's own substring check runs independently over the same specArgs.
+  return specArgs.some((a) => a.includes("local-llm") && !a.includes("local-llm-llama"));
+}
+
+/** Mirrors shouldProvisionLocalLlmModel for the llama.cpp/GGUF model —
+ * gates ensureLocalLlmLlamaModelCached() the same way, targeted on
+ * "local-llm-llama" specifically so a plain `local-llm.spec.ts` run (which
+ * also contains the substring "local-llm") does not also warm this cache. */
+function shouldProvisionLocalLlmLlamaModel(): boolean {
+  const specArgs = process.argv.filter((a) => a.endsWith(".spec.ts"));
+  if (specArgs.length === 0) return true; // no file filter → full suite
+  return specArgs.some((a) => a.includes("local-llm-llama"));
 }
 
 // KNOWN EDGE CASE, accepted rather than tightened: `vitest run -t "<pattern>"
@@ -348,6 +597,7 @@ function shouldProvisionLocalLlmModel(): boolean {
 // falls in is the safe one (an unrelated `-t` run pays an unnecessary
 // provisioning attempt rather than a local-llm-targeted `-t` run silently
 // skipping it), so this is left as documented behavior rather than "fixed".
+// Applies identically to shouldProvisionLocalLlmLlamaModel above.
 
 /**
  * relativePath under the app's downloads root (see DownloaderPlugin.kt's
@@ -404,6 +654,37 @@ export async function modelFixtureUrl(model: LocalLlmModelInfo): Promise<string>
   // `adb reverse tcp:1420` (IPv4 loopback) — see file-downloader.spec.ts's
   // FIXTURE_URL comment for why.
   return `http://127.0.0.1:1420/@fs${fixturePath}`;
+}
+
+/**
+ * Pushes the cached GGUF onto the device, at the path
+ * local-llm-llama.spec.ts passes to `loadModel`. Same push strategy
+ * (direct `adb push`, falling back to push-to-tmp + `run-as cp` on
+ * scoped-storage API levels) and the same "call from the spec's own
+ * beforeAll, AFTER clearAppData()" contract as pushModelToDevice above —
+ * see that function's doc comment for why. A SEPARATE device directory
+ * (DEVICE_MODEL_DIR_LLAMA) so pushing one engine's test artifact can never
+ * collide with or shadow the other's.
+ */
+export async function pushLlamaModelToDevice(hostPath: string, filename: string): Promise<string> {
+  const adb = adbBin();
+  const devicePath = `${DEVICE_MODEL_DIR_LLAMA}/${filename}`;
+
+  try {
+    await exec(adb, ["push", hostPath, devicePath], { maxBuffer: 32 * 1024 * 1024 });
+    return devicePath;
+  } catch (directErr) {
+    console.warn(
+      `[global-setup] direct adb push to ${devicePath} failed (${String(directErr)}); ` +
+        `falling back to push + run-as cp`,
+    );
+    const tmpPath = `/data/local/tmp/${filename}`;
+    await exec(adb, ["push", hostPath, tmpPath], { maxBuffer: 32 * 1024 * 1024 });
+    await exec(adb, ["shell", "run-as", APP_PACKAGE, "mkdir", "-p", DEVICE_MODEL_DIR_LLAMA]);
+    await exec(adb, ["shell", "run-as", APP_PACKAGE, "cp", tmpPath, devicePath]);
+    await exec(adb, ["shell", "rm", "-f", tmpPath]).catch(() => undefined);
+    return devicePath;
+  }
 }
 
 let viteProc: ReturnType<typeof spawn> | undefined;
@@ -518,6 +799,19 @@ export async function setup(): Promise<void> {
         console.warn(
           `[global-setup] local-llm model warm-up did not complete (${String(err)}) — ` +
             `local-llm.spec.ts will retry and fail with a clear message if it's still unavailable`,
+        );
+      })
+    : Promise.resolve();
+
+  // 0c. Same idea, for the llama.cpp/GGUF test model (Task 10) — gated by
+  //     shouldProvisionLocalLlmLlamaModel so a local-llm.spec.ts-only run
+  //     doesn't also pay for this download, and vice versa. Runs concurrently
+  //     with localLlmWarmup above; both are joined at step 5.
+  const localLlmLlamaWarmup = shouldProvisionLocalLlmLlamaModel()
+    ? ensureLocalLlmLlamaModelCached().catch((err: unknown) => {
+        console.warn(
+          `[global-setup] local-llm llama.cpp/GGUF model warm-up did not complete (${String(err)}) — ` +
+            `local-llm-llama.spec.ts will retry and fail with a clear message if it's still unavailable`,
         );
       })
     : Promise.resolve();
@@ -640,11 +934,11 @@ export async function setup(): Promise<void> {
     await forceStopApp().catch(() => undefined);
   }
 
-  // 5. Rejoin the background model warm-up kicked off in step 0b — by now it
-  //    has had the whole of steps 1-4 to overlap with, so this rarely adds
-  //    wall-clock time on a warm cache (no-op) and only blocks on step 4's
-  //    budget when a real download is still in flight.
-  await localLlmWarmup;
+  // 5. Rejoin the background model warm-ups kicked off in steps 0b/0c — by
+  //    now they've had the whole of steps 1-4 to overlap with, so this
+  //    rarely adds wall-clock time on a warm cache (no-op for both) and only
+  //    blocks on step 4's budget when a real download is still in flight.
+  await Promise.all([localLlmWarmup, localLlmLlamaWarmup]);
 }
 
 export async function teardown(): Promise<void> {

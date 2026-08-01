@@ -18,7 +18,7 @@
 
 ## Execution status — as of 2026-08-01
 
-**Branch:** `claude/local-llm-llama-cpp` (pushed). **Tasks 1-6 complete, 7-10 remaining.**
+**Branch:** `claude/local-llm-llama-cpp-2f5ksi` (pushed). **Tasks 1-10 complete.**
 
 Executed with superpowers:subagent-driven-development: an implementer subagent per task, a
 spec+quality review after each, a fix loop, and a scoped re-review of every fix. The per-task
@@ -34,11 +34,10 @@ into this document and the two decision docs linked above.
 | 4. Decide the crate version | ✅ complete | `126189e`, `d176f83` |
 | 5. llama.cpp dependency, toolchain, model loading | ✅ complete, review clean | `ea42472`..`377be95` (fixes `ef6093b`, `5f529cd`, `377be95`) |
 | 6. Generation — templating, tool calls, streaming | ✅ complete, review clean after 2 fix rounds | `ebcada5`, `8abd683`, + fix round 2 |
-| 7. Provider wiring | ⬜ **next** | — |
-| 7. Provider wiring | ⬜ | — |
-| 8. GGUF support in the pin script | ⬜ | — |
-| 9. Settings UI and the cross-tab journey | ⬜ | — |
-| 10. Android emulator coverage and documentation | ⬜ | — |
+| 7. Provider wiring | ✅ complete | `056afb8`, `15267de` |
+| 8. GGUF support in the pin script | ✅ complete | `92a51dd`, `c5ade53` |
+| 9. Settings UI and the cross-tab journey | ✅ complete | `e76a5c7`, `ec7951a` |
+| 10. Android emulator coverage and documentation | ✅ complete, unverified on a real device (no emulator in this environment — see `docs/architecture/local-llm.md`'s "What remains unverified" and `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-10-report.md`) | this commit |
 
 ### What Task 4 changed about this plan
 
