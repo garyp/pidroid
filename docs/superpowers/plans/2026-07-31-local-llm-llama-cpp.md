@@ -9,11 +9,12 @@
 **Tech Stack:** Rust (`llama-cpp-2` 0.1.146, `llama-cpp-sys-2` 0.1.146, `self_cell`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
 
 **Spec:** [`../specs/2026-07-31-local-llm-llama-cpp-design.md`](../specs/2026-07-31-local-llm-llama-cpp-design.md)
-**Build evidence (read §2 and §6 before Task 3):** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md)
+**Build evidence (read §2 and §6 before Task 4):** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md)
 
 ## Global Constraints
 
-- **Pin both crates with `=`**: `llama-cpp-2 = "=0.1.146"` AND `llama-cpp-sys-2 = "=0.1.146"`. Do **not** "upgrade to latest" — 0.1.146 is the *newest* release that still has the tool-calling API; it was deleted upstream in `fed596a` (2026-06-08) and 0.1.149+ have no tool support at all. The facade does not pin the sys crate, and a skew is a hard compile error after ~3.5 min of wasted CMake. See the spec's "Version pinning" section before touching these values.
+- **The crate version is decided by Task 3, not assumed.** Default, if Task 3's shim spike fails: pin both crates with `=` at `0.1.146` — the *newest* release that still has the tool-calling API, deleted upstream in `fed596a` (2026-06-08); 0.1.149+ have no tool support at all. If the spike succeeds: current `llama-cpp-2` plus our own `common_chat_*` shim. Either way, **the facade does not pin the sys crate** and a skew is a hard compile error after ~3.5 min of wasted CMake, so pin both. See the spec's "Version pinning" section.
+- **Do not paste the spec's example HF repo names into the catalog.** They are second-hand and explicitly unverified — huggingface.co was blocked when the spec was written. Task 7 produces the real entries.
 - **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
 - **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
 - **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding.
@@ -411,7 +412,7 @@ slot.as_mut().expect("just populated").load(&payload)
 `Runtime::LlamaCpp` succeeds. Keep the trait itself platform-neutral — the asymmetry belongs in the
 factory.
 
-For now `new_engine` returns "llama-cpp runtime not yet implemented" for `Runtime::LlamaCpp`; Task 3
+For now `new_engine` returns "llama-cpp runtime not yet implemented" for `Runtime::LlamaCpp`; Task 4
 fills it in. `generate`, `cancel_generation`, `unload_model` and `status` delegate to the resident
 engine or return a "no model loaded" error.
 
@@ -446,7 +447,84 @@ git commit -m "feat(local-llm): add runtime selector to the plugin wire protocol
 
 ---
 
-### Task 3: llama.cpp dependency, toolchain, and model loading
+### Task 3: Decide the crate version — does our own shim link?
+
+**A spike, not a feature.** Its output is a decision plus evidence, and it gates Task 4's
+`Cargo.toml`. Do it before any engine code exists, so we are not committed to a frozen dependency by
+default.
+
+The problem: `llama-cpp-2` 0.1.146 is the newest release with the tool-calling API we need; upstream
+deleted it in `fed596a`. But the C++ that does the work — `common/chat.cpp`,
+`chat-auto-parser-*.cpp`, `chat-diff-analyzer.cpp` — is **still vendored and still compiled** in the
+current 0.1.153, behind a `common` cargo feature that is on by default. Only the FFI wrapper is gone.
+
+**The question:** can a downstream crate compile its own `extern "C"` shim over `common_chat_*` and
+link it against `llama-cpp-sys-2`'s build? If yes, we take current llama.cpp plus a small shim we
+own. If no, we pin 0.1.146 and accept a dead end.
+
+**Files:** throwaway. Work in a scratch directory or a branch you discard; commit only the findings
+doc.
+
+- [ ] **Step 1: Minimal link test**
+
+In a scratch crate depending on `llama-cpp-2 = "0.1.153"` (default features, so `common` is on), add
+a `build.rs` using `cc` to compile a one-function C++ shim:
+
+```cpp
+// shim.cpp
+#include "chat.h"
+extern "C" int pidroid_chat_smoke() {
+    // Any symbol from common/chat.cpp is enough to prove linkage.
+    auto tmpls = common_chat_templates_init(nullptr, "chatml");
+    return tmpls ? 1 : 0;
+}
+```
+
+You will need the include path for `llama.cpp/common`. `llama-cpp-sys-2`'s build emits
+`cargo:include=` / `DEP_LLAMA_CPP_*` metadata — inspect `OUT_DIR` and the emitted `cargo:` lines to
+find it rather than hardcoding a path.
+
+- [ ] **Step 2: Build it, host target first**
+
+Run: `cargo build`
+Expected: links, or fails with `undefined reference to common_chat_templates_init`.
+
+A link failure here is the whole answer for the host. If it links, continue.
+
+- [ ] **Step 3: Repeat for Android**
+
+Run: `source scripts/android-env.sh && cargo build --target aarch64-linux-android`
+Expected: same result. This matters independently — the Android build goes through
+`cargo_mobile2` and a different C++ stdlib configuration, so a host success does not imply it.
+
+- [ ] **Step 4: If it links, size the real shim**
+
+Sketch (do not fully implement) the shim surface the design actually needs, and record an estimate:
+
+- `common_chat_templates_init` / `common_chat_templates_apply` — render with tools, return prompt +
+  grammar + triggers + `chat_format`
+- `common_chat_parse` (or the streaming diff equivalent) — output text to structured tool calls
+- Enough of `common_chat_msg` / `common_chat_tool` to marshal across the boundary
+
+The relevant prior art is the deleted `wrapper_oai.cpp` from `fed596a` — read it at that commit for
+the shape, since it solved exactly this problem.
+
+- [ ] **Step 5: Record the decision**
+
+Write `docs/superpowers/decisions/<date>-llama-cpp-version-choice.md` with the link-test output for
+both targets, the decision, and the reasoning. Then set Task 4's `Cargo.toml` accordingly:
+
+- **Shim links** → `llama-cpp-2 = "0.1.153"` (or current) + our shim. Update the Global Constraints
+  pin note, and the spec's "Version pinning" section, to match. Speculative decoding becomes
+  reachable later; note that but do not implement it.
+- **Shim does not link** → pin `=0.1.146` as the plan currently specifies, and record the link
+  failure so nobody re-litigates it.
+
+Either way the engine code in Tasks 4–5 is unchanged; only how it obtains template/parse differs.
+
+---
+
+### Task 4: llama.cpp dependency, toolchain, and model loading
 
 First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 before starting.
 
@@ -465,7 +543,7 @@ First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 be
   - `llama::Error` (variants `Cancelled`, `Panicked`, `InvalidInput(String)`, `NotFound{what,path}`, `Unsupported(&'static str)`, `PromptTooLong{tokens,context_size}`, `Llama{op,message}`)
   - `llama::Model::load(ModelLoadParams) -> Result<ModelRef, Error>`, `ModelRef = Arc<Model>`
   - `llama::Context::new(&ModelRef, ContextParams) -> Result<ContextRef, Error>`, `ContextRef = Arc<Context>`
-  - `llama::Context::with_context_and_cache_mut(...)` — used by Task 4
+  - `llama::Context::with_context_and_cache_mut(...)` — used by Task 5
 
 - [ ] **Step 1: Add pinned dependencies**
 
@@ -641,7 +719,7 @@ impl Model {
 }
 ```
 
-`context.rs` — the context plus the token cache Task 4 needs. `LlamaContext` borrows the model, so
+`context.rs` — the context plus the token cache Task 5 needs. `LlamaContext` borrows the model, so
 `self_cell` is what lets an owning struct hold both:
 
 ```rust
@@ -720,7 +798,7 @@ Expected: PASS (magic tests + Task 2's Runtime tests)
 In `mobile.rs` and `desktop.rs`, make the `Runtime::LlamaCpp` arm of `load_model` call
 `llama::Model::load` then `llama::Context::new`, storing both in plugin state and recording the
 runtime. `unload_model` drops them; `status` reports `runtime: Some("llama-cpp")`. `generate` still
-returns "not yet implemented" — that is Task 4. Run every call on
+returns "not yet implemented" — that is Task 5. Run every call on
 `tauri::async_runtime::spawn_blocking` wrapped in `catch_unwind`: model load is multi-second and
 CPU-bound.
 
@@ -756,7 +834,7 @@ git commit -m "feat(local-llm): load GGUF models through llama.cpp in the plugin
 
 ---
 
-### Task 4: Generation — templating, tool calls, and streaming
+### Task 5: Generation — templating, tool calls, and streaming
 
 **This is the riskiest task in the plan.** Everything else is predictable plumbing; this is where the
 assumption that llama.cpp's OpenAI-compat parser yields usable tool calls gets tested. Budget
@@ -769,7 +847,7 @@ accordingly, and do the on-device check in Step 8 before declaring it done.
 - Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/mobile.rs`, `desktop.rs`
 
 **Interfaces:**
-- Consumes: `Context::with_context_and_cache_mut`, `Error` (Task 3); `LlmEvent`, `LocalLlmRequest` (existing `models.rs`)
+- Consumes: `Context::with_context_and_cache_mut`, `Error` (Task 4); `LlmEvent`, `LocalLlmRequest` (existing `models.rs`)
 - Produces: `llama::generate(ctx: &ContextRef, request: &LocalLlmRequest, emit: impl FnMut(LlmEvent)) -> Result<(), Error>`; `llama::cancel(request_id: &str)`
 
 - [ ] **Step 1: Write failing tests for the two pure helpers**
@@ -966,7 +1044,7 @@ git commit -m "feat(local-llm): stream llama.cpp generations with tool calls and
 
 ---
 
-### Task 5: Provider wiring
+### Task 6: Provider wiring
 
 **Files:**
 - Modify: `src/extensions-default/local-model-provider.ts`
@@ -1088,7 +1166,83 @@ git commit -m "feat(local-llm): route the provider's model load through the entr
 
 ---
 
-### Task 6: GGUF support in the pin script
+### Task 7: Determine the model catalog
+
+**Requires network access to huggingface.co.** Everything about specific HF repos in the spec is
+second-hand — huggingface.co was blocked from every environment used to write it, so no repo listing,
+file size, or quant name was ever confirmed. This task replaces that guesswork with verified entries.
+Do not skip it and do not paste the spec's example repo names into the catalog unverified.
+
+**Files:**
+- Modify: `src/local-llm/catalog.ts` (`AUTHORED_MODELS`)
+- Modify: `src/local-llm/catalog-data.json` (via `npm run pin-local-models`, Task 8)
+- Create: a short findings note under `docs/superpowers/decisions/`
+
+- [ ] **Step 1: Target parity with the LiteRT-LM catalog**
+
+Today's entries are `qwen3-0.6b`, `qwen3-8b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`. Produce GGUF
+entries covering the same ground:
+
+- **One small and one larger Qwen**, at sizes comparable to 0.6B and 8B — but on **Qwen3.5 or
+  Qwen3.6**, not Qwen3. Our pinned llama.cpp has `LLM_ARCH_QWEN35`; if you choose a 3.6 model,
+  **first confirm its architecture is present** in the vendored `llama-arch.cpp` for whichever crate
+  version Task 3 selected, or it will not load.
+- **Gemma 4 E2B and E4B.**
+
+- [ ] **Step 2: Verify each candidate against the selection constraints**
+
+For every entry record, with a URL you actually opened:
+
+- exact repo, revision SHA, filename, size, sha256
+- quant (**Q4_K_M floor** — do not go below it; small models emit malformed tool calls)
+- whether it is a single file (reject multi-part for v1)
+- context window, and whether the template supports tools and thinking
+
+Prefer models with a fixture in llama.cpp's `tests/test-chat.cpp` — that makes tool-call parsing
+regression-tested upstream. Publisher order: `unsloth`, then `bartowski`, then the vendor's own QAT
+GGUF.
+
+**Beware two `.gguf` files in a repo that are not the weights**: `mmproj-*.gguf` (vision projector)
+and `mtp-*.gguf` (speculative-decoding drafter). Neither is a shard and neither is what we want.
+
+- [ ] **Step 3: Check for a QAT GGUF of Gemma 4**
+
+Google reportedly publishes `google/gemma-4-E{2,4}B-it-qat-q4_0-gguf` — QAT training exported to
+Q4_0 GGUF. If it exists, evaluate it against the unsloth/bartowski quants and prefer it if quality
+holds, since it comes with the vendor's own template.
+
+Sizing check while you are there: Gemma 4's "E2B" is 2.3B *effective* of 5B total (Per-Layer
+Embeddings), so the GGUF carries full PLE tables. Record the **real** file size and budget RAM
+against it, not against "2B".
+
+- [ ] **Step 4: Check whether unsloth publishes a wNa8o8 variant — for the OTHER engine**
+
+`wNa8o8` is a **LiteRT-LM** format; llama.cpp cannot load it (no trace in the vendored converter or
+`gguf-py/constants.py`). That is true regardless of who publishes it.
+
+So if unsloth does ship one, it is **not** a llama.cpp catalog entry — it is a candidate
+`runtime: "litert-lm"` entry, and potentially a good one, since a mobile-QAT Gemma 4 is exactly what
+that engine exists for. Check, and if it exists, propose it as a LiteRT-LM entry in your findings
+note rather than discarding it or mis-filing it here. Confirm the artifact is genuinely
+`.litertlm`-loadable before proposing it.
+
+- [ ] **Step 5: Write the entries and the findings note**
+
+Add the verified entries to `AUTHORED_MODELS` with `runtime: "llama-cpp"` and their authored `quant`.
+Record in the note: what you chose, what you rejected and why, every URL you opened, and any spec
+claim your findings contradict — the spec's model section is explicitly marked unverified and should
+be corrected from this task's results.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/local-llm/catalog.ts docs/superpowers/decisions/
+git commit -m "feat(local-llm): add verified GGUF catalog entries"
+```
+
+---
+
+### Task 8: GGUF support in the pin script
 
 **Files:**
 - Modify: `scripts/pin-local-models.mjs`
@@ -1174,7 +1328,7 @@ git commit -m "feat(local-llm): pin GGUF artifacts from Hugging Face by revision
 
 ---
 
-### Task 7: Settings UI and the cross-tab journey
+### Task 9: Settings UI and the cross-tab journey
 
 **Files:**
 - Modify: `src/ui/LocalModelSection.tsx`
@@ -1182,7 +1336,7 @@ git commit -m "feat(local-llm): pin GGUF artifacts from Hugging Face by revision
 - Test: `tests/e2e/local-model-runtime-journey.spec.ts` (create)
 
 **Interfaces:**
-- Consumes: `entry.runtime` (Task 1); provider load behaviour (Task 5)
+- Consumes: `entry.runtime` (Task 1); provider load behaviour (Task 6)
 - Produces: no new exports
 
 `AGENTS.md` requires a journey test here: a Settings-tab action changes Chat-tab behaviour. Write the
@@ -1226,7 +1380,7 @@ git commit -m "feat(local-llm): show the engine runtime in Settings"
 
 ---
 
-### Task 8: Android emulator coverage and documentation
+### Task 10: Android emulator coverage and documentation
 
 **Files:**
 - Create: `tests/android/local-llm-llama.spec.ts`
@@ -1287,12 +1441,18 @@ git commit -m "test(local-llm): cover the llama.cpp runtime on the emulator"
 
 ## Self-review notes
 
-- **Spec coverage:** catalog runtime (T1), wire protocol + one-engine invariant (T2), Rust engine +
-  toolchain (T3), templating/tool calls/prefix reuse/cancellation (T4), provider (T5), pinning (T6),
-  UI + journey (T7), emulator + docs (T8). The spec's "Version pinning" section is enforced in T3
-  Step 1; "Build and toolchain" in T3 Steps 8–9.
+- **Spec coverage:** catalog runtime (T1), wire protocol + shared engine trait + one-engine invariant
+  (T2), version decision (T3), Rust engine + toolchain (T4), templating/tool calls/prefix
+  reuse/cancellation (T5), provider (T6), model selection (T7), pinning (T8), UI + journey (T9),
+  emulator + docs (T10). The spec's "Version pinning" section is decided by T3 and applied in T4
+  Step 1; "Build and toolchain" in T4 Steps 8–9; "Which models, and from where" in T7.
 - **Deliberately deferred, per the spec's v1 scope:** `mtmd` multimodal, multi-part GGUF splits,
-  draft-model speculative decoding, and making `constrainedDecoding` per-model rather than global.
-- **Riskiest task is 4, Step 8.** The tool-calling premise is unverified at runtime. If it fails,
+  speculative decoding, and making `constrainedDecoding` per-model rather than global. Note that
+  multimodal and speculative decoding share a prerequisite — multi-artifact catalog entries (an
+  `mmproj` or `mtp` GGUF alongside the weights) — so whichever is done first pays for both.
+- **Two tasks are decision-gates, not implementation.** T3 chooses the crate version and can change
+  T4's `Cargo.toml`; T7 needs real network access to huggingface.co and replaces the spec's
+  explicitly-unverified model guesses. Neither should be rubber-stamped.
+- **Riskiest task is 5, Step 8.** The tool-calling premise is unverified at runtime. If it fails,
   that invalidates the spec's central claim rather than being a bug to patch — escalate rather than
   working around it.

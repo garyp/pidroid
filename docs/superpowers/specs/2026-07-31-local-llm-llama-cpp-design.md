@@ -78,7 +78,7 @@ already carries and which differ per runtime:
 | `backends` | `npu`/`gpu`/`cpu` | Android: `cpu` only (per the reference implementation). Desktop: Vulkan/Metal |
 | `contextWindow` | Baked into the artifact at conversion (`cache_length`; see `catalog.ts:180`) | A **load parameter** (`n_ctx`) we choose, trading RAM for context |
 | `thinking` | True only for a jinja-preserving conversion; otherwise the control is inert | Comes from the GGUF's own template; the parser reports `reasoning_content` separately |
-| `toolCalling` | Aspirational — depends on the conversion | Real, via llama.cpp's per-family grammars and parsers |
+| `toolCalling` | Aspirational — depends on the conversion | Real, via a parser llama.cpp infers from the model's own template |
 
 Platform availability differs too: LiteRT-LM is Android-only, llama.cpp runs everywhere. A single
 global toggle cannot express any of this.
@@ -327,51 +327,55 @@ quality/size/speed tradeoff that belongs with the other hand-authored metadata i
 
 ### Which models, and from where
 
-**Evidence quality warning.** Everything in this subsection about *Hugging Face repos* is
-second-hand: huggingface.co was blocked from the research environment, so no file listing was opened
-directly. Repo names are corroborated across many independent search results; **file sizes and repo
-contents are not verified**. Everything about *llama.cpp* below was read from the vendored sources
-and is verified. Confirm each repo by hand during the pin run
-(`docs/dev/local-llm-emulator-runsheet.md` "Part 0" already exists for exactly this).
+**The concrete model list is deliberately NOT decided in this spec.** huggingface.co was blocked
+from every environment available while writing it, so no repo listing, file size, or quant name was
+ever confirmed first-hand. Rather than bake in guesses, the plan carries a dedicated task
+(**Task 7: Determine the model catalog**) that runs from a network-capable machine and produces the
+entries. What follows is the *selection criteria* that task must satisfy — those are verified, from
+the vendored llama.cpp sources.
 
-**Recommended first two entries:**
+**Target shape: parity with the LiteRT-LM catalog.** Today that is `qwen3-0.6b`, `qwen3-8b`,
+`gemma-4-e2b-it`, `gemma-4-e4b-it`. The GGUF catalog should cover the same ground — one small and
+one larger Qwen, plus Gemma 4 E2B and E4B — with the Qwen entries moved to **Qwen3.5 or Qwen3.6** at
+comparable sizes rather than reproducing Qwen3. Our pinned llama.cpp already has `LLM_ARCH_QWEN35`,
+so a 3.5 model loads; a 3.6 would need its architecture confirmed present before being chosen.
 
-1. **Qwen3.5-4B** — the default. Apache 2.0, ~2.5 GB at Q4, and decisively: it has a dedicated
-   fixture in llama.cpp's own `tests/test-chat.cpp`, so its tool-call parsing is regression-tested
-   upstream rather than merely expected to work.
-2. **Gemma 4 E2B (QAT)** — the vendor-blessed alternative. It is the one family in reach with a
-   **specialized** parser in our pin (`common_chat_params_init_gemma4`, `COMMON_CHAT_FORMAT_PEG_GEMMA4`)
-   rather than an inferred one.
+**Selection constraints** (all verified against the vendored sources):
 
-**On Google's `wNa8o8` mobile-optimized Gemma 4 builds: we cannot use them, and do not need to.**
-`wNa8o8` (mixed 2/4/8-bit weights, static 8-bit activations) is a **LiteRT-LM format**, published as
-`-qat-mobile-ct` / `-qat-mobile-transformers`. It is not GGUF and llama.cpp cannot load it — there is
-no trace of it in the vendored converter or `gguf-py/constants.py`. If we want it, it belongs to the
-*LiteRT-LM* engine, where it would be a genuinely interesting catalog addition on its own merits.
+- **Q4_K_M is the quality floor.** Below it, small models emit malformed tool calls often enough to
+  matter on a tool-driven agent. Do not trade quant quality for RAM.
+- **Prefer models with a fixture in llama.cpp's own `tests/test-chat.cpp`** — that makes their
+  tool-call parsing regression-tested upstream rather than merely expected to work. Qwen3.5-4B and
+  `google-gemma-4-31B-it` both have one.
+- **Gemma 4 has a *specialized* parser** in our vendored copy (`common_chat_params_init_gemma4`,
+  `COMMON_CHAT_FORMAT_PEG_GEMMA4`) rather than an inferred one — a point in its favour.
+- **Sizing trap:** Gemma 4's "E2B" is **2.3B effective of 5B total** (Per-Layer Embeddings +
+  MatFormer; confirmed in the vendored `src/models/gemma4.cpp`, which builds `per_layer_token_embd`
+  and friends). The GGUF carries the full PLE tables, so budget RAM against **total**, not effective,
+  parameters.
+- **Publisher order:** `unsloth` first, `bartowski` second, the vendor's own QAT GGUF when we want
+  its template. unsloth's template work is credible enough that llama.cpp vendors two of their
+  corrected templates as reference fixtures (`models/templates/unsloth-*.jinja`).
+- **Pin by git revision SHA, never a branch.** Tool calling is inferred from the template embedded in
+  the GGUF (see the autoparser discussion above), publishers re-publish corrected templates in place,
+  and unsloth has shipped template changes that *broke* tool calling. A floating pin lets an upstream
+  edit break tool calls on a device with no change on our side.
 
-The good news is that the QAT benefit is available to us anyway: Google reportedly also publishes
-**`google/gemma-4-E{2,4}B-it-qat-q4_0-gguf`** — the same QAT training, exported to Q4_0 GGUF. That is
-the artifact to pin, not wNa8o8.
+### `wNa8o8` belongs to the LiteRT-LM engine, not this one
 
-One sizing trap: Gemma 4's "E2B" means **2.3B *effective* of 5B total** (Per-Layer Embeddings +
-MatFormer — confirmed in the vendored `src/models/gemma4.cpp`, which builds `per_layer_token_embd`
-and friends). The GGUF carries the full PLE tables, so E2B is reportedly ~3.1 GB at Q4_K_M, not
-2B-sized. **Budget RAM against total, not effective, parameters.**
+`wNa8o8` (mixed 2/4/8-bit weights, static 8-bit activations) is a **LiteRT-LM format**. llama.cpp
+cannot load it — there is no trace of it in the vendored converter or `gguf-py/constants.py`, which
+is a first-hand check.
 
-**Publisher preference:** `unsloth` first, `bartowski` as second source, `google/*-qat-q4_0-gguf`
-when we want the vendor's own template. unsloth's template work is credible enough that llama.cpp
-vendors two of their corrected templates as reference fixtures (`models/templates/unsloth-*.jinja`).
+This holds regardless of **who** publishes it. If unsloth ships a wNa8o8 build as well as Google, it
+is still a `.litertlm`-family artifact, so it would be a **LiteRT-LM catalog entry** — potentially a
+very good one, since a mobile-QAT Gemma 4 is exactly what that engine is for — and not a llama.cpp
+one. Task 7 is asked to check for it explicitly and, if it exists, to propose it as a `litert-lm`
+entry rather than discarding it. That is a real opportunity this evaluation surfaced, just on the
+other side of the runtime split.
 
-**Pin by git revision SHA, not by tag or branch.** This is not generic caution: unsloth actively
-re-publishes corrected chat templates, and has shipped template changes that *broke* tool calling
-before. The quant tensors are stable; the embedded Jinja template is a moving target — and per the
-autoparser discussion above, the template is precisely what tool calling is inferred from. A
-floating pin means a silent upstream edit can break tool calling on a device with no change on our
-side. `scripts/pin-local-models.mjs` should therefore record and request the revision SHA, not
-`main`.
-
-**Quality floor: Q4_K_M.** Below that, small models reportedly emit malformed tool calls often
-enough to matter. Do not trade quant quality for RAM on a tool-driven agent.
+For the llama.cpp side the QAT benefit is reachable anyway through a Q4_0 QAT **GGUF** export, if one
+exists for the chosen models — Task 7 confirms.
 
 ## Version pinning: 0.1.146, and why not the latest
 
@@ -410,23 +414,52 @@ facade 0.1.144, 22 errors, after ~3.5 min of wasted CMake).
   unaffected.)
 - **No upstream security or bug fixes** for the vendored llama.cpp without leaving this API.
 
-### The exit, when we need it
+### Is there a replacement API in the newer versions?
 
-`common/chat.cpp` — the real tool-calling engine (`common_chat_templates_apply`,
-`common_chat_parse`) — **is still vendored and compiled** in 0.1.153, behind a new `common` cargo
-feature. Only the Rust and C wrappers were deleted. So the escape hatch is to carry our own small
-C++ shim over `common_chat_*` in the plugin crate, re-exposing what `fed596a` removed, scoped to
-what we need.
+**Partially, and the missing part is the important part.** What 0.1.153 still exposes:
 
-That is deliberately **not** v1. Two reasons: it is unverified (whether a downstream crate can link
-`common_chat_*` symbols out of `llama-cpp-sys-2`'s build needs its own spike), and it is premature —
-we should first learn from a real device whether this tool-calling approach works *at all* before
-paying to own it. If Task 4 Step 8 shows tool calls don't work, we never need the shim; if they work
-well, owning the shim becomes clearly worth it and we do it as a follow-up with real evidence
-behind it.
+- `json_schema_to_grammar(schema_json) -> String` (`lib.rs:328`) — a tool's JSON schema to GBNF.
+- `LlamaSampler::grammar` / `grammar_lazy` / `grammar_lazy_patterns` — unchanged.
+- `apply_chat_template(&[LlamaChatMessage], add_ass)` — **role/content pairs only.**
 
-**Treat 0.1.146 as a deliberate dead-end pin with a known exit, not as a version we will routinely
-bump.**
+What has no replacement:
+
+- **Rendering the template *with tools*.** There is no way to pass a tool list into the template. We
+  would have to render the model's Jinja ourselves (e.g. the `minijinja` crate) from
+  `model.chat_template()`, accepting fidelity risk against the C++ minja that llama.cpp uses.
+- **Turning generated text back into structured tool calls.** No parser, and no trigger patterns to
+  drive the lazy grammar with.
+
+So constrained decoding survives; templating-with-tools and parsing do not. Reimplementing them in
+Rust would mean rewriting the differential autoparser — the cleverest part of `common/chat.cpp` —
+which is not a reasonable trade.
+
+### The shim exit — better than it first appears
+
+`common/chat.cpp`, `chat-auto-parser-*.cpp` and `chat-diff-analyzer.cpp` are **still vendored and
+still compiled** in 0.1.153, behind a `common` cargo feature that is **on by default** in both
+`llama-cpp-sys-2` and `llama-cpp-2`. The C++ engine is in the build; only the FFI wrapper exposing
+it to Rust was deleted.
+
+The removal itself reads as collateral rather than deprecation: `fed596a` removed `examples/server`,
+`examples/openai_stream.rs` and `wrapper_oai.cpp`/`.h` together (22 files, −4281 lines), with the
+commit message "remove openai-compatible api functionality" and no stated rationale or replacement.
+It looks like dropping an example OpenAI server, with the wrapper going along with it — not a
+judgement that the API was wrong.
+
+That makes carrying **our own `extern "C"` shim over `common_chat_*`** a more attractive option than
+a dead-end pin: we would be re-adding roughly what `fed596a` deleted, scoped to the three or four
+entry points we need, in our own repo where we control it — while tracking current llama.cpp.
+
+**This is unverified in one specific way**: whether a downstream crate's `cc`-compiled shim can link
+`common_chat_*` symbols out of `llama-cpp-sys-2`'s build. That is a small, cheap experiment, and the
+plan runs it as **Task 3** before any engine code is written, precisely so we are not committed to a
+frozen dependency by default.
+
+**Decision rule for Task 3:** if the shim links, take latest `llama-cpp-2` plus our shim — better
+llama.cpp, ongoing upgrades, and speculative decoding becomes reachable. If it does not, fall back
+to pinning 0.1.146 and accept the dead-end with the costs enumerated above. Either way the engine
+code above is unchanged; only how we obtain the template/parse calls differs.
 
 ## v1 scope, and why
 
@@ -474,14 +507,38 @@ must be a positive match, not "the only `.gguf` present".
 
 ### No speculative decoding
 
-**This one is not a scope choice at all — it is a consequence of the version pin.** `llama-cpp-2`
-gained speculative decoding (`src/speculative.rs`, the `llama_rs_mtp_speculative_*` symbols) in
-0.1.153, and we are pinned to 0.1.146 to keep tool calling. It is simply not reachable from the
-version we can use.
+**This is not a scope choice — it is a consequence of the version decision**, and it is coupled to
+Task 3's outcome. `llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in
+0.1.153; it is absent from 0.1.146.
 
-Framing it as "matching where LiteRT-LM started" would have been dishonest. If we later take the
-`common_chat_*` shim exit described above and move to a current `llama-cpp-2`, speculative decoding
-becomes available in the same step — the two are coupled, and should be evaluated together.
+**What it would take beyond a newer llama.cpp.** The exposed API is `MtpSpeculative` — *same-model
+MTP*, not a separate draft model:
+
+```rust
+MtpSpeculative::new(target_ctx, draft_ctx, MtpSpeculativeParams { max_draft, min_draft, min_p })
+    .begin(&prompt_tokens)   // then .process(batch) per decode
+```
+
+Four requirements, only one of which is the version:
+
+1. **A second artifact per catalog entry.** The MTP head is a separate GGUF — Gemma 4 ships
+   `mtp-gemma-4-E2B-it.gguf` alongside the weights. So an entry needs two URLs, two hashes, and two
+   download slots. **This is the same prerequisite `mmproj` vision needs**: multi-artifact catalog
+   entries are the shared blocker behind both deferred features, and doing that work once unlocks
+   both.
+2. **A second context in memory.** `MtpSpeculative` holds a target *and* a draft context. On a phone
+   that is a real budget question, not a free speedup.
+3. **Prefix-reuse becomes two-sided.** Our six-line `append_only_prefix_len` assumes one context's
+   `cached_tokens`. With a draft context the KV rollback has to keep both in sync — `speculative.rs`
+   exposes `draft_context_mut()` "for cache rollback operations" precisely because callers must.
+   This is the part that would genuinely complicate the engine.
+4. **Catalog fields** marking which entries carry an MTP head, plus its URL/hash.
+
+The sequence-0-only constraint `MtpSpeculative` documents is already satisfied — our decode loop
+uses sequence 0 throughout.
+
+So even on the latest crate, speculative decoding is a multi-artifact-catalog feature first and a
+decode-loop feature second. It stays out of v1 on its own merits, not only on the version.
 
 The LiteRT-LM engine's existing MTP support is untouched by any of this.
 
