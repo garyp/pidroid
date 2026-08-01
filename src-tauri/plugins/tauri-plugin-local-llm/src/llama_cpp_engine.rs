@@ -853,33 +853,32 @@ mod tests {
     /// # This is a characterization test. It asserts what is TRUE today, and
     /// what is true today is that reuse does not happen.
     ///
-    /// Three things are measured, in increasing order of surprise:
+    /// Two things are measured:
     ///
-    /// 1. **`n_rs_seq` is 2, not 0.** llama.cpp clamps it to 0 for
-    ///    architectures without recurrent rollback and says so only at
-    ///    `LLAMA_LOG_DEBUG`, so this rules out "the knob never took effect" as
-    ///    an explanation for anything below. (llama.cpp's own
-    ///    `llama_context: n_rs_seq = 2` line on stderr agrees, as does the
-    ///    `CPU RS buffer size = 57.80 MiB` it allocates — 3 × 19.27 MiB, exactly
-    ///    the `1 + n_rs_seq` multiplier `N_RS_SEQ`'s doc comment predicts.)
+    /// 1. **The rollback mechanism behaves exactly as `N_RS_SEQ` says**, at
+    ///    whatever `N_RS_SEQ` currently is: a truncation of exactly that many
+    ///    tokens succeeds, one token further fails. Both probes are written
+    ///    against the constant, so they hold at 0 (a 0-token truncation removes
+    ///    an empty range and trivially succeeds; a 1-token one has no snapshot
+    ///    to rewind to) and equally at any non-zero value, and none of this
+    ///    needs editing if MTP later derives the depth per request.
     ///
-    /// 2. **The rollback mechanism works, and is bounded at exactly
-    ///    `N_RS_SEQ`.** A 2-token truncation returns true; a 3-token one
-    ///    returns false. So `llama_memory_recurrent::seq_rm` is behaving
-    ///    exactly as designed.
+    ///    This was verified at `N_RS_SEQ = 2` as well, when the constant still
+    ///    was 2: 2 succeeded, 3 failed, and llama.cpp allocated
+    ///    `CPU RS buffer size = 57.80 MiB` = 3 x 19.27 MiB, confirming both the
+    ///    `1 + n_rs_seq` cost formula and that the value was genuinely
+    ///    unclamped for this architecture.
     ///
-    /// 3. **And yet `keep` is 0 on the second turn**, because the *required*
-    ///    rollback is far larger than 2. Qwen3.5's template appends
-    ///    `<think>\n\n</think>\n\n` to the **generation prompt** and does not
-    ///    reproduce it when it re-renders that same turn as history. So turn
-    ///    2's prompt diverges from the cache at the position where turn 1's
-    ///    generation prompt ended — a rollback of the empty-think block (~5
-    ///    tokens) plus every token the model generated. For any turn that
-    ///    generated more than a word, that is tens to hundreds of tokens, and
-    ///    covering it would need an `n_rs_seq` in the same range: at 19.27 MiB
-    ///    per snapshot on the 0.8B (50.3 MiB on the 9B), `n_rs_seq = 64` is
-    ///    1.2 GB on the small model. There is no setting of this knob that
-    ///    makes cross-turn reuse work for this template.
+    /// 2. **And yet `keep` is 0 on the second turn.** Qwen3.5's template
+    ///    appends `<think>\n\n</think>\n\n` to the **generation prompt** and
+    ///    does not reproduce it when it re-renders that same turn as history.
+    ///    So turn 2's prompt diverges from the cache at the position where turn
+    ///    1's generation prompt ended — a rollback of the empty-think block
+    ///    (~5 tokens) plus every token the model generated. For any turn longer
+    ///    than a word that is tens to hundreds of tokens, and covering it would
+    ///    need an `n_rs_seq` in the same range: ~69 for a 64-token turn, which
+    ///    is ~1.2 GB on the 0.8B at 19.27 MiB a snapshot. No affordable setting
+    ///    of that knob makes cross-turn reuse work for this template.
     ///
     /// `append_only_prefix_len` returning 0 here is therefore correct, not a
     /// bug: it declines a reuse that `seq_rm` would refuse anyway, and the
@@ -887,8 +886,7 @@ mod tests {
     ///
     /// **If this test starts failing, that is good news** — something changed
     /// such that Qwen3.5 can reuse a prefix, and the finding recorded in
-    /// `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-6-report.md`
-    /// (along with the open question of whether `N_RS_SEQ` should be 0) needs
+    /// `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-6-report.md` needs
     /// revisiting rather than the test being edited back to green.
     #[test]
     fn append_only_reuse_declines_a_qwen35_second_turn() {
@@ -906,22 +904,24 @@ mod tests {
             "[qwen3.5] kv-prefix reuse on turn 2: keep={keep} tokens, n_rs_seq={n_rs_seq}"
         ));
 
-        // Deliberately NOT asserted equal to `N_RS_SEQ`: whether that constant
-        // should be 0 is an open decision (see its doc comment), and this test
-        // must not have to be edited when it lands. The value is reported above
-        // so a silent clamp is still visible in the log.
+        // `n_rs_seq` is reported above but deliberately not asserted against
+        // `N_RS_SEQ`: it is a diagnostic that makes a silent clamp visible, and
+        // coupling to the constant would make this test an obstacle the next
+        // time that value changes (it has already changed once, 2 -> 0).
 
-        // (2): the mechanism itself. Each probe consumes the snapshot it uses,
+        // (1): the mechanism itself. Each probe consumes the snapshot it uses,
         // so the boundary is measured on a fresh cache each time.
         assert_eq!(
             rollback_probe(&path, crate::llama::N_RS_SEQ as usize),
             Some(true),
-            "a rollback of exactly n_rs_seq tokens must succeed",
+            "a rollback of exactly n_rs_seq ({}) tokens must succeed",
+            crate::llama::N_RS_SEQ,
         );
         assert_eq!(
             rollback_probe(&path, crate::llama::N_RS_SEQ as usize + 1),
             Some(false),
-            "a rollback longer than n_rs_seq must fail gracefully, not silently succeed",
+            "a rollback longer than n_rs_seq ({}) must fail gracefully, not silently succeed",
+            crate::llama::N_RS_SEQ,
         );
 
         drop(engine);

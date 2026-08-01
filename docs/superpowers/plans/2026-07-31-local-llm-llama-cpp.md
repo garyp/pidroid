@@ -18,7 +18,7 @@
 
 ## Execution status — as of 2026-08-01
 
-**Branch:** `claude/local-llm-llama-cpp` (pushed). **Tasks 1-5 complete, 6-10 remaining.**
+**Branch:** `claude/local-llm-llama-cpp` (pushed). **Tasks 1-6 complete, 7-10 remaining.**
 
 Executed with superpowers:subagent-driven-development: an implementer subagent per task, a
 spec+quality review after each, a fix loop, and a scoped re-review of every fix. The per-task
@@ -32,8 +32,9 @@ into this document and the two decision docs linked above.
 | 2. Runtime dimension in the catalog | ✅ complete, review clean | `a00e25a` |
 | 3. Wire protocol and engine dispatch | ✅ complete, review clean | `4c5c54f`, `f66e00d` |
 | 4. Decide the crate version | ✅ complete | `126189e`, `d176f83` |
-| 5. llama.cpp dependency, toolchain, model loading | ✅ implemented; review + APK build were in flight at handoff | `ea42472` |
-| 6. Generation — templating, tool calls, streaming | ⬜ **next, and the riskiest task in the plan** | — |
+| 5. llama.cpp dependency, toolchain, model loading | ✅ complete, review clean | `ea42472`..`377be95` (fixes `ef6093b`, `5f529cd`, `377be95`) |
+| 6. Generation — templating, tool calls, streaming | ✅ complete, review clean after 2 fix rounds | `ebcada5`, `8abd683`, + fix round 2 |
+| 7. Provider wiring | ⬜ **next** | — |
 | 7. Provider wiring | ⬜ | — |
 | 8. GGUF support in the pin script | ⬜ | — |
 | 9. Settings UI and the cross-tab journey | ⬜ | — |
@@ -52,11 +53,15 @@ shim spike failed. The spike **succeeded**, and further evidence made the pin ac
   this FFI in *either* version, so the pin buys nothing.
 - **The shim links and runs** on host and `aarch64-linux-android`, as both bin and cdylib, driving
   the full `templates_init → templates_apply` *with a tool* `→ common_chat_parse` round trip.
-- **0.1.146 would have broken Task 6 Step 8's criterion (4).** Its
-  `llama_memory_recurrent::seq_rm` returns `false` for any partial truncation; 0.1.153 replaces it
-  with a bounded snapshot rollback. Qwen3.5 is a hybrid recurrent architecture, so KV-prefix reuse
-  across turns is **unsatisfiable** on 0.1.146 for both Qwen3.5 catalog entries — and it would still
-  have passed on SmolLM and Gemma, so testing on the small test model would have hidden it.
+- **0.1.146 can never roll back a recurrent state.** Its `llama_memory_recurrent::seq_rm` returns
+  `false` for any partial truncation; 0.1.153 replaces it with a bounded snapshot rollback. Qwen3.5
+  is a hybrid recurrent architecture, so on 0.1.146 that door is permanently shut for both Qwen3.5
+  catalog entries — which forecloses any future MTP/speculative-decoding support there.
+  **Amended by Task 6:** this was originally written as "0.1.146 would have broken Step 8's
+  criterion (4)". Criterion (4) turns out not to depend on it — the reuse strategy never requests a
+  rollback, and no affordable `n_rs_seq` would cover Qwen3.5's template divergence. See §10 of the
+  version-choice decision doc. The version decision is unaffected; 0.1.146's missing tool-calling
+  FFI is on its own sufficient.
 
 **Do not re-litigate this by pinning 0.1.146 to "get the old API back".** Task 6's original code
 blocks (which called the deleted API) are preserved inside `<details>` elements marked superseded,
@@ -69,9 +74,16 @@ for auditability only — they are not instructions.
 - 15 Rust tests green, including `chat_shim_links_and_round_trips` (the real host round trip).
 - The T5-A dangling-symbol guard reports `0` undefined / `1254` defined `common_chat_*` on a real
   aarch64 cdylib, and is wired into `posttest:android:build` / `postbuild:apk` so it re-runs.
-- `n_rs_seq = 2`, chosen from measurement: each recurrent-state snapshot costs **19.3 MiB** on
-  Qwen3.5-0.8B and **50.3 MiB** on the 9B, so a naive `32` would cost 636 MiB / 1.6 GB before
+- `n_rs_seq` was set to 2 here, from measurement: each recurrent-state snapshot costs **19.3 MiB**
+  on Qwen3.5-0.8B and **50.3 MiB** on the 9B, so a naive `32` would cost 636 MiB / 1.6 GB before
   decoding a single token. Non-recurrent models are clamped to 0 and pay nothing.
+  **Superseded by Task 6: `N_RS_SEQ` is now `0`.** Task 6 measured that the append-only reuse
+  strategy never requests a rollback at all, that no affordable value would cover Qwen3.5's
+  template divergence anyway, and that the mechanism's real consumer is MTP/speculative decoding
+  (`common_params_speculative::need_n_rs_seq()`, `common/common.h:364`), which this runtime does not
+  support in v1. Measured saving on the 0.8B: `CPU RS buffer size` 57.80 MiB -> 19.27 MiB. See §10
+  of the version-choice decision doc; when MTP lands, derive the value from the load request rather
+  than restoring a constant.
 
 ### Open items carried forward — read before continuing
 
@@ -106,7 +118,36 @@ for auditability only — they are not instructions.
 7. **`use_mmap` / `use_mlock` / `n_gpu_layers`** are plumbed through `ModelLoadParams` per the
    specified interface but the engine passes `None` for all three. Delete them if no caller appears.
 
-### Task 5 review findings — fix round dispatched, NOT yet landed at handoff
+### Verified by Task 6, on real GGUFs (host — no emulator available)
+
+The Step 8 gate could not be run on device (the environment has no KVM and no display server), so
+its four criteria were driven on the host through the production engine against the two pinned test
+models. Results are tabulated in Step 8 below. In short: (1)(2)(3) pass, (4) passes on SmolLM2 and
+is a documented FAIL on Qwen3.5 for template reasons. 57 Rust tests green, `cargo check
+--target aarch64-linux-android` clean.
+
+**Two defects the review caught, both of which compiled and passed a green suite:**
+
+1. **`WORD` grammar triggers were dropped**, so `grammar_lazy_patterns` got an empty pattern list
+   and constrained decoding was a silent no-op for most tool-tuned families. The plan's own Task 6
+   snippet was the source; it is corrected in Step 5 with a warning note.
+2. **A double `sampler.accept()`** — `llama_sampler_sample` already accepts internally. Latent and
+   harmless while the sampler chain was stateless; the moment the grammar actually armed it emptied
+   the grammar stacks and llama.cpp `abort()`ed the process.
+
+**Still open after Task 6:**
+
+- **The on-device gate.** `npm run test:android` was never run for Task 6. So were not exercised:
+  the Android IPC hop carrying `LlmEvent` to JS, `scripts/check-llama-shim-symbols.sh` against the
+  four new shim entry points (a cdylib is not linked by `cargo check`), device performance/memory,
+  and whether the decode's dedicated `std::thread` survives backgrounding under `AgentService.kt`.
+- **`GGML_ASSERT(!stacks.empty())` is now on a live path.** Grammars actually engage as of the fix
+  round, and that assert calls `abort()`, which no `catch_unwind` can intercept. Constrained
+  sampling should make it unreachable and the one known route is fixed, but a process-level abort in
+  a mobile app warrants exercising tool calls across several catalog models on device — and deciding
+  whether `constrained_decoding` should default off until that has run.
+
+### Task 5 review findings — landed in `377be95`
 
 Task 5 reviewed **spec ✅ / quality approved**. A fix round was dispatched for the following and had
 not landed when this was written — **check `git log` before assuming any of it is outstanding.**
@@ -171,7 +212,7 @@ rollback leaves both caches pristine. Same-runtime reload is memory-safe.
 ## Global Constraints
 
 - **Crate version — DECIDED by Task 4 (2026-08-01): pin both crates with `=` at `0.1.153` and carry our own `common_chat_*` C++ shim.** The shim was verified to compile, link **and run** against `libllama-common.a` from a downstream crate on host *and* `aarch64-linux-android`, in both a bin and a release cdylib. See [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md) — §5.1 has the copy-pasteable `Cargo.toml`, and §7 has five binding implementation traps addressed to Tasks 5 and 6, four of which surface only on a device.
-  - **`=0.1.146` was this plan's original default and is now REJECTED — do not re-litigate.** It was chosen because it is the newest release retaining the deleted tool-calling FFI (removed in `fed596a`, 2026-06-08). Two findings overturned it: (a) the shim links, so the FFI can be re-added in our own repo while tracking current llama.cpp; (b) 0.1.146 has no `n_rs_seq` recurrent-state rollback — `llama_memory_recurrent::seq_rm` returns `false` for *any* partial truncation — which makes KV-prefix reuse across turns **impossible** for both Qwen3.5 catalog entries and would make Task 6 Step 8's criterion (4) unsatisfiable. It is also a permanent dead end: the crate maintainers were asked to restore the API (PR #1048) and declined, so the pin could never be lifted by waiting.
+  - **`=0.1.146` was this plan's original default and is now REJECTED — do not re-litigate.** It was chosen because it is the newest release retaining the deleted tool-calling FFI (removed in `fed596a`, 2026-06-08). Two findings overturned it: (a) the shim links, so the FFI can be re-added in our own repo while tracking current llama.cpp; (b) 0.1.146 has no `n_rs_seq` recurrent-state rollback — `llama_memory_recurrent::seq_rm` returns `false` for *any* partial truncation — so that version can never roll back at all, at any setting, which permanently forecloses MTP/speculative decoding on both Qwen3.5 catalog entries. (Task 6 later measured that this does **not** deliver cross-turn KV-prefix reuse on 0.1.153 either — see §10 of the version-choice decision doc — but the version decision stands on independent grounds: 0.1.146 also lacks the tool-calling FFI, and upstream declined to restore it.) It is also a permanent dead end: the crate maintainers were asked to restore the API (PR #1048) and declined, so the pin could never be lifted by waiting.
   - **Still true and still required:** the facade declares the sys crate with a caret, so **the facade does not pin the sys crate**, and a skew is a hard compile error after ~3.5 min of wasted CMake. Pin both. Task 4 found a second independent reason: the shim's `build.rs` locates the vendored headers by a version-literal registry path.
 - **Do not paste the spec's example HF repo names into the catalog.** They are second-hand and explicitly unverified — huggingface.co was blocked when the spec was written. **Task 1 locks the real list before anything else runs**, so that the multi-gigabyte downloads can start by hand and proceed in the background.
 - **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
@@ -1341,26 +1382,68 @@ underlying `llama_rs_sampler_init_grammar*` symbols are still in `wrapper_common
 result JSON rather than off an `applied` value returned by the crate, so `trigger_type` is our own
 deserialised enum mirroring `common_grammar_trigger`, not a crate type:
 
+> **CORRECTED 2026-08-01 after Task 6's review.** The snippet below originally kept only
+> `Pattern`/`PatternFull` as patterns and dropped `COMMON_GRAMMAR_TRIGGER_TYPE_WORD`. **Three of the
+> four trigger types are pattern sources, not two** — upstream pushes `regex_escape(word)` into the
+> same list (`common/sampling.cpp:212-215`). Qwen3.5-0.8B's *only* trigger is
+> `{type: WORD, value: "<tool_call>\n"}`, so the shipped code installed `grammar_lazy_patterns`
+> with **zero** patterns and zero tokens: the lazy grammar could never arm, and
+> `constrained_decoding: "on"` was a silent no-op for most tool-tuned families (`chat.cpp` shows
+> WORD is the sole trigger type for `[TOOL_CALLS]`, `<|tool_call>`, `<|tool_call_begin|>`, …).
+> Nothing failed; llama.cpp just logged `Grammar still awaiting trigger` forever.
+>
+> `PatternFull` was also passed raw where upstream anchors it `^…$` (`sampling.cpp:222-233`),
+> turning a full match into a substring match.
+>
+> **A second bug was hiding behind the first.** Arming the grammar for the first time made the
+> process `abort()` at `GGML_ASSERT(!stacks.empty())`, because the decode loop called
+> `sampler.accept(token)` after `sampler.sample(...)` — and `llama_sampler_sample` already calls
+> `llama_sampler_accept` internally (`llama-sampler.cpp`). The double accept advanced the grammar
+> twice per token. It was invisible while the chain was greedy/dist-only (stateless samplers), and
+> would have corrupted a penalties sampler just as quietly. **Do not add an explicit `accept` after
+> `sample`.**
+
 ```rust
-if let Some(grammar) = applied.grammar.as_deref() {
-    if constrained_decoding_enabled {
-        let patterns: Vec<String> = applied.grammar_triggers.iter()
-            .filter(|t| matches!(t.trigger_type, GrammarTriggerType::Pattern | GrammarTriggerType::PatternFull))
-            .map(|t| t.value.clone())
-            .collect();
-        let tokens: Vec<LlamaToken> = applied.grammar_triggers.iter()
-            .filter_map(|t| t.token).collect();
-        samplers.push(if applied.grammar_lazy {
-            // Lazy: the model writes prose freely and is constrained to valid
-            // tool-call JSON only once a trigger fires. Eager-constraining a
-            // whole turn would force a tool call on every reply.
-            LlamaSampler::grammar_lazy_patterns(model, grammar, "root", &patterns, &tokens)
-        } else {
-            LlamaSampler::grammar(model, grammar, "root")
-        }.map_err(|e| Error::InvalidInput(format!("Invalid grammar: {e}")))?);
+// Three of four trigger types are patterns. Mirrors common/sampling.cpp:212-233.
+fn grammar_triggers_to_sampler_inputs(
+    triggers: &[GrammarTrigger],
+) -> Result<(Vec<String>, Vec<LlamaToken>), Error> {
+    let mut patterns = Vec::new();
+    let mut tokens = Vec::new();
+    for trigger in triggers {
+        match GrammarTriggerType::from_raw(trigger.trigger_type) {
+            // regex_escape, per common/common.cpp:502 — a literal word containing
+            // any of .^$|()*+?[]{}\ must be escaped or the regex misbehaves.
+            Some(GrammarTriggerType::Word) => patterns.push(regex_escape(&trigger.value)),
+            Some(GrammarTriggerType::Pattern) => patterns.push(trigger.value.clone()),
+            // "^…$": the WHOLE output so far must match, which regex_search only
+            // expresses with explicit anchors.
+            Some(GrammarTriggerType::PatternFull) => patterns.push(anchor_pattern(&trigger.value)),
+            Some(GrammarTriggerType::Token) => tokens.push(LlamaToken(trigger.token)),
+            // Upstream GGML_ASSERTs here. Skipping silently is the bug above.
+            None => return Err(Error::InvalidInput(format!(
+                "unknown grammar trigger type {}", trigger.trigger_type))),
+        }
     }
+    Ok((patterns, tokens))
+}
+
+if !applied.grammar.is_empty() && constrained_decoding_enabled {
+    let (patterns, tokens) = grammar_triggers_to_sampler_inputs(&applied.grammar_triggers)?;
+    samplers.push(if applied.grammar_lazy {
+        // Lazy: the model writes prose freely and is constrained to valid
+        // tool-call JSON only once a trigger fires. Eager-constraining a
+        // whole turn would force a tool call on every reply.
+        LlamaSampler::grammar_lazy_patterns(model, &applied.grammar, "root", &patterns, &tokens)
+    } else {
+        LlamaSampler::grammar(model, &applied.grammar, "root")
+    }.map_err(|e| Error::InvalidInput(format!("Invalid grammar: {e}")))?);
 }
 ```
+
+Assert the mapping in a unit test — it is pure, needs no model, and an inert lazy grammar produces
+no error of any kind. On device, `Grammar triggered on regex: '…'` (llama-grammar.cpp:1420) is the
+only positive evidence that constrained decoding actually engaged.
 
 - [ ] **Step 6: Implement the decode loop and the parser bridge**
 
@@ -1483,18 +1566,31 @@ in the thinking block, not the answer; (3) a tool call arrives as a structured `
 **Criterion (4) must be exercised on a Qwen3.5 entry** (`qwen3.5-0.8b` is the cheap one), not only
 on the SmolLM test model — decision doc §7 trap T6-E. Prefix reuse behaves differently by
 architecture: SmolLM2 is plain `llama` and the Gemma 4 entries are not hybrid-recurrent, so all
-three would pass criterion (4) on a build where Qwen3.5 reuse is entirely broken. If you cannot run
-a Qwen3.5 entry, say so explicitly in the task report rather than reporting (4) as simply green.
+three would pass criterion (4) on a build where Qwen3.5 reuse is entirely broken.
 
-**Log `llama_n_rs_seq(ctx)` next to `keep`.** Task 5 set `N_RS_SEQ = 2`
-(`src/llama/context.rs`), sized against measured cost — 19.3 MiB per snapshot on Qwen3.5-0.8B and
-50.3 MiB on the 9B, because llama.cpp multiplies the *entire* recurrent-state buffer by
-`1 + n_rs_seq`. llama.cpp clamps the value to 0 for architectures that do not support rollback, and
-that clamp is a `LLAMA_LOG_DEBUG` and nothing else — so without this log, a clamp and a genuine
-"reuse doesn't work" are indistinguishable. Note also that a rollback longer than 2 tokens fails
-*gracefully*: `seq_rm` returns false and the caller falls back to a full reprocess, which is slower
-and never incorrect. So a low reuse rate is a tuning finding, not a bug; `keep == 0` on **every**
-turn is the bug.
+**OUTCOME (Task 6, measured on the host with real GGUFs — read this before re-running the step):**
+
+| criterion | result |
+|---|---|
+| (1) text streams | PASS (SmolLM2; >1 delta, `Usage`, exactly one terminal event) |
+| (2) reasoning in the thinking block | PASS (Qwen3.5, both directions: on -> 696 chars thinking / no `<think>` in the answer; off -> 0 thinking, answer present) |
+| (3) structured `tool_call` | PASS on both halves — structured `ToolCall` with valid `argsJson` and no leakage into the answer, **and** the lazy grammar arms and fires (`Grammar triggered on regex: '<tool_call>\n'`). The grammar half only started working after the WORD-trigger fix in Step 5; before it, the parse half passed while decoding was entirely unconstrained. |
+| (4) second turn reuses the KV prefix | **PASS on SmolLM2 (`keep=49`), FAIL on Qwen3.5 (`keep=0`)** |
+
+Criterion (4)'s Qwen3.5 result is a **template property, not a bug to fix here**. Qwen3.5's template
+appends `<think>\n\n</think>\n\n` to the *generation prompt* and omits it when re-rendering that
+turn as history, so turn 2 diverges from the cache by that block plus every generated token.
+`append_only_prefix_len` correctly declines. It is captured as a characterization test
+(`append_only_reuse_declines_a_qwen35_second_turn`) that asserts `keep == 0`; if it ever fails, that
+is good news and the finding needs revisiting rather than the test.
+
+**Log `llama_n_rs_seq(ctx)` next to `keep`** — still worth doing, and it is what produced the
+finding. llama.cpp clamps the value to 0 for architectures that do not support rollback and says so
+only at `LLAMA_LOG_DEBUG`, so without the log a clamp and a genuine "reuse doesn't work" are
+indistinguishable. It was *not* clamped here (`llama_context: n_rs_seq = 2`,
+`CPU RS buffer size = 57.80 MiB` = 3 x 19.27 MiB), which is what made the diagnosis conclusive.
+`N_RS_SEQ` is **0** as of Task 6 fix round 2 — the append-only strategy never requests a rollback,
+and the mechanism's real consumer is MTP. See §10 of the version-choice decision doc.
 
 If (3) fails, check the PEG-arena round-trip in Step 6 (landmine 2) **first** — a missing
 `common_peg_arena::load()` makes every parse return content-only with no error of any kind. Only if
@@ -1820,7 +1916,8 @@ the emulator layer, never for a missing toolchain.
 throughout. Retitle it, add a section explaining the two runtimes and how selection works, and mark
 the LiteRT-LM-specific sections (prefix-delta rule, `extraContext`/`enable_thinking`, constrained
 decoding, speculative decoding, the response-text scanner) as applying to that engine only. Add the
-llama.cpp equivalents: token-prefix reuse (including `n_rs_seq` and why Qwen3.5 needs it), the
+llama.cpp equivalents: token-prefix reuse (including `n_rs_seq`, why it is currently 0, and what
+Task 6 measured about Qwen3.5 — version-choice decision doc §10), the
 `common_chat_*` shim's template/parser path, and the `libc++_shared.so` packaging behaviour.
 
 Add to `AGENTS.md`'s "Critical gotchas": the dual crate pin at `=0.1.153` and that it is a *floor*

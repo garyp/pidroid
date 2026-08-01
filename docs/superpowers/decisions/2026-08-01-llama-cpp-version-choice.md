@@ -5,6 +5,12 @@ plan (`.superpowers/sdd/2026-07-31-local-llm-llama-cpp/`). A spike — no produc
 
 ---
 
+> **AMENDED 2026-08-01 (Task 6, fix round 2).** §3, §7 T5-C and §8 assert that `n_rs_seq` makes
+> Qwen3.5 KV-prefix reuse across turns possible, and flag that claim as unverified. It has now been
+> measured, and it does not hold. **The verdict below is unchanged and stands on independent
+> grounds** — see [§10, the amendment](#10-amendment-2026-08-01--what-task-6-measured-about-n_rs_seq),
+> which is authoritative wherever it contradicts §3/§7/§8.
+
 ## Verdict
 
 **Take the current crate (`=0.1.153` for both `llama-cpp-2` and `llama-cpp-sys-2`) and carry our own
@@ -383,6 +389,11 @@ libclang runtime was required.
 ---
 
 ## 3. The Qwen3.5 recurrent-rollback finding — verified, and it is a hard blocker on 0.1.146
+
+> **Amended — read §10 with this section.** Everything below about what 0.1.146 *cannot* do is
+> correct and unchanged. What did not survive contact with Task 6 is the implied corollary that
+> 0.1.153 therefore *delivers* cross-turn prefix reuse for Qwen3.5. It does not, for reasons that
+> have nothing to do with the crate version. This does not change the verdict.
 
 Task 1 flagged this. Verified independently here, and the conclusion is stronger than "prefix reuse
 would be worse": on 0.1.146 it is **impossible**, by an explicit `return false`.
@@ -796,6 +807,11 @@ into a build error if anyone relaxes the pin.
 
 ### T5-C — set `n_rs_seq`, or Qwen3.5 prefix reuse is inert on 0.1.153 too · **Task 5 (set it), Task 6 (log it)**
 
+> **Superseded by §10.** Task 5 did set it (to 2) and Task 6 did log it. The logging is what showed
+> the premise of this trap to be wrong: prefix reuse is inert on 0.1.153 *whatever* `n_rs_seq` is,
+> because the reuse strategy never requests a rollback. The constant is now **0**. The instruction
+> to log the value alongside `keep` remains good advice and is still implemented.
+
 **Trap.** Choosing 0.1.153 makes recurrent-state rollback *possible*, not *enabled*.
 `n_rs_seq` defaults to `0` (`llama-context.cpp:3358`), and `0` means no rollback at all — the same
 observable behaviour as 0.1.146. Worse, when the arch does not support rollback it is clamped back
@@ -841,10 +857,9 @@ Qwen3.5 entry**, or state explicitly in the task report that it was not exercise
 - **Runtime on Android.** The aarch64 artifacts were linked and symbol-inspected, not executed —
   no emulator run in this spike. `pidroid_chat_smoke` was executed on the **host** only. Task 6
   Step 8 remains the on-device gate.
-- **Whether Qwen3.5 prefix reuse actually works end to end on 0.1.153.** §3 establishes that the
-  mechanism exists and that 0.1.146 forecloses it; it does not establish that a real second turn
-  hits the rollback path within `n_rs_seq` at a usable `n`. That is Task 6's to measure, and it is
-  the one place this decision could still cost us.
+- ~~**Whether Qwen3.5 prefix reuse actually works end to end on 0.1.153.**~~ **Measured by Task 6 —
+  it does not.** See §10. The mechanism exists and is correct; nothing asks it for anything. This
+  did not cost us the decision, only the 57.8 MiB the constant was reserving.
 - **The shim itself.** §5.3 is a sketch. Only the three-entry-point smoke path was compiled.
 - APK size delta at 0.1.153 (the build spike measured 0.1.144: +3.14 MiB stripped arm64 code plus
   8.9 MiB `libc++_shared.so`). The shim adds `chat.cpp` + the jinja engine + the PEG autoparser to
@@ -863,3 +878,110 @@ Qwen3.5 entry**, or state explicitly in the task report that it was not exercise
 - `https://raw.githubusercontent.com/ggml-org/llama.cpp/master/common/chat.h`
 - `https://raw.githubusercontent.com/ggml-org/llama.cpp/master/include/llama.h`
 - `https://api.github.com/repos/ggml-org/llama.cpp/contents/common`
+
+---
+
+## 10. Amendment 2026-08-01 — what Task 6 measured about `n_rs_seq`
+
+Added after Task 6 landed and was reviewed. This section is authoritative wherever it contradicts
+§3, §7 T5-C or §8; those sections are left in place because this is a decision record, not a wiki.
+
+Evidence: `.superpowers/sdd/2026-07-31-local-llm-llama-cpp/task-6-report.md` §4.4 and its fix
+rounds. All figures are from real runs against `Qwen3.5-0.8B-Q4_K_M` (sha256-pinned per the model
+catalog decision) on the host, through the production engine.
+
+### 10.1 The measurement
+
+With `N_RS_SEQ = 2`, i.e. the value §7 T5-C asked for:
+
+| what | observed |
+|---|---|
+| `general.architecture` | `qwen35` |
+| llama.cpp's own `llama_context: n_rs_seq` line | `2` — **not clamped**, so the knob genuinely applied |
+| `llama_memory_recurrent: CPU RS buffer size` | **57.80 MiB** = 3 × 19.27 MiB, matching the `1 + n_rs_seq` formula exactly |
+| `llama_memory_seq_rm`, rollback ≤ 2 tokens | `true` |
+| `llama_memory_seq_rm`, rollback ≥ 3 tokens | `false` (graceful — the caller reprocesses) |
+| `keep` on a second conversational turn | **0**, on every attempt |
+
+So: the mechanism is present, unclamped, and behaves exactly as designed — and prefix reuse still
+never happens. Two independent reasons, either sufficient.
+
+### 10.2 Reason one — the reuse strategy never asks for a rollback
+
+`llama::stream_decode::append_only_prefix_len` is **append-only**: it returns `0` or the entire
+cached length, and nothing between. So `reuse_kv_prefix` only ever asks `llama_memory_seq_rm` to
+remove an empty range (`[len, ∞)`) or to clear everything. Neither is a rollback. `n_rs_seq` is
+unreachable **by construction**, for every model and every prompt — not just for Qwen3.5.
+
+This is not a defect in the append-only choice. It reuses whole or not at all, and "not at all" is
+a full reprocess, which is always correct. A longest-common-prefix strategy would request
+rollbacks — which brings us to the second reason it would not help.
+
+### 10.3 Reason two — the required rollback is unaffordable anyway
+
+Qwen3.5's chat template appends `<think>\n\n</think>\n\n` to the **generation prompt**, and does not
+reproduce it when it later re-renders that same turn as *history*. Rendered, turn 1 and turn 2:
+
+```
+turn 1: …<|im_start|>assistant\n<think>\n\n</think>\n\n
+turn 2: …<|im_start|>assistant\nHello!<|im_end|>\n<|im_start|>user\n…<|im_start|>assistant\n<think>\n\n</think>\n\n
+```
+
+Turn 2 diverges from the cache at the point where turn 1's generation prompt ended. The rollback
+needed is the empty-think block (~5 tokens) **plus every token the model generated**. For a 64-token
+turn that is `n_rs_seq ≈ 69`, which at 19.27 MiB a snapshot is **~1.2 GB on the 0.8B** and ~3.5 GB on
+the 9B. With thinking *on* the divergence is at least as large, because the template drops
+`reasoning_content` from history too.
+
+There is no affordable setting of this knob that makes cross-turn reuse work for this template.
+
+### 10.4 What `n_rs_seq` is actually for — and why the constant is now 0
+
+The framing in §3/§7 T5-C — that `n_rs_seq` is the prefix-reuse enabler — is wrong about the
+mechanism's purpose. Upstream has exactly one in-tree consumer, and it is **speculative decoding**:
+
+```cpp
+// common/common.h:364
+uint32_t need_n_rs_seq() const {
+    bool needs_rs_seq = std::any_of(types.begin(), types.end(), [&](auto t) {
+        return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP;
+    });
+    return needs_rs_seq ? draft.n_max : 0u;
+}
+```
+
+MTP drafts N tokens, the target model verifies, and the rejected tail is rolled back — free on an
+attention cache, snapshot-backed on a recurrent one. `draft.n_max` defaults to **3**
+(`common.h:303`).
+
+That makes the old value of `2` wrong for both purposes at once: unreachable for prefix reuse, and
+smaller than the MTP default it would have to cover. And MTP is not reachable on this runtime
+regardless — v1 scope excludes speculative decoding and `LlamaCppEngine::load` ignores
+`LoadModelRequest.speculative_decoding` accordingly.
+
+**`N_RS_SEQ` is therefore `0`** as of Task 6 fix round 2. Measured effect on the 0.8B:
+`CPU RS buffer size` **57.80 MiB → 19.27 MiB**, a 38.53 MiB saving; ~100 MiB on the 9B by the same
+ratio. Non-recurrent entries (SmolLM2, Gemma 4) were never charged for it either way.
+
+**When MTP lands on this runtime, derive the value from the load request** — the drafted-token count
+for that request, exactly as `need_n_rs_seq()` derives it from `draft.n_max`. Do not restore a
+hardcoded constant: too small silently disables MTP rollback, too large charges every Qwen3.5 load
+for a depth it never uses. `Context::new` is the place to plumb it through, next to `context_size`
+and `n_threads`. The constant's doc comment in `src/llama/context.rs` says the same thing.
+
+### 10.5 This does **not** overturn the 0.1.153-over-0.1.146 decision
+
+Stated plainly so it is not re-litigated:
+
+- §3's *factual* claim about 0.1.146 is unchanged and was never in doubt: on 0.1.146
+  `llama_memory_recurrent::seq_rm` returns `false` for **any** partial truncation, so that version
+  cannot roll back at all, at any setting, forever.
+- 0.1.146 also lacks the tool-calling FFI that Task 6 depends on — and upstream declined to restore
+  it (PR #1048), so waiting was never an option. The shim that replaces it is landed, tested, and
+  working (structured tool calls verified end to end on Qwen3.5).
+- What this amendment removes is a *benefit* that was claimed for 0.1.153, not a *cost* of it.
+  0.1.153 is still strictly better than 0.1.146 on every axis that was actually measured.
+
+The Verdict at the top of this document stands. Findings 1 and 2 of it are untouched; finding 3
+should now be read as "0.1.146 forecloses recurrent rollback permanently, which forecloses any
+future MTP support on the Qwen3.5 entries" rather than as a claim about Task 6's prefix reuse.

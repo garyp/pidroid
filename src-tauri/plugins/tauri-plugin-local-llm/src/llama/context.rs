@@ -10,31 +10,59 @@ use std::sync::{Arc, Mutex};
 use super::model::ModelRef;
 use super::{backend, lock, Error};
 
-/// Recurrent-state rollback snapshots per sequence, for KV-prefix reuse on the
-/// hybrid-recurrent architectures (Qwen3.5 / Qwen3.5-MoE — two of the five
-/// catalog models). Trap T5-C.
+/// Depth, in tokens, of the recurrent-state rollback ring — how far back
+/// `llama_memory_seq_rm` can rewind the recurrent half of a hybrid model.
 ///
-/// # What Task 6 measured: this knob is currently inert
+/// **Zero, deliberately.** Read the whole comment before changing it: the
+/// number is not a tuning knob you can raise "to be safe", and it is not the
+/// prefix-reuse setting its position in this file suggests.
 ///
-/// Read this before reasoning about the number. Two independent findings, both
-/// from real runs against `Qwen3.5-0.8B-Q4_K_M` (see the task-6 report):
+/// # What it is actually for: MTP, not prefix reuse
 ///
-/// 1. **No rollback is ever requested.** `generate.rs`'s
+/// An attention KV cache can be truncated at any position for free — the rows
+/// past the cut are simply dropped. A recurrent (Gated-Delta-Net) state cannot:
+/// it is one evolving value, and rewinding it means having kept a snapshot.
+/// `n_rs_seq` is how many such snapshots llama.cpp keeps per sequence, so it
+/// bounds the rollback distance.
+///
+/// Upstream has exactly one in-tree user, and it is **speculative decoding**:
+/// `common_params_speculative::need_n_rs_seq()` (`common/common.h:364`) returns
+/// `draft.n_max` when the speculative type is `COMMON_SPECULATIVE_TYPE_DRAFT_MTP`
+/// and `0` for every other type. That is the mechanism's purpose — MTP drafts N
+/// tokens, the target model verifies them, and the rejected tail has to be
+/// rolled back. Free on attention, snapshot-backed on hybrid-recurrent.
+///
+/// The catalog's `qwen35` / `qwen35moe` entries are the only architectures
+/// llama.cpp lets this apply to at all (`llama-context.cpp:55` clamps it to 0
+/// unless `llm_arch_supports_rs_rollback(arch)`, `llama-arch.cpp:895`). Every
+/// other entry pays nothing regardless — a SmolLM2 load logs no
+/// `RS buffer size` line at any setting.
+///
+/// # Why zero today
+///
+/// Three reasons, in order of how permanent they are:
+///
+/// 1. **This runtime cannot do MTP.** v1 scope excludes speculative decoding,
+///    and `LlamaCppEngine::load` ignores `LoadModelRequest.speculative_decoding`
+///    accordingly. Nothing can request a rollback for the reason the mechanism
+///    exists.
+/// 2. **Prefix reuse never requests one either.** `generate.rs`'s
 ///    `append_only_prefix_len` answers with only `0` or the whole cache, so
 ///    `reuse_kv_prefix` only ever asks `llama_memory_seq_rm` to remove an empty
-///    range or to clear everything. Neither is a rollback. Whatever this
-///    constant is set to, nothing exercises it under the current reuse
-///    strategy.
-/// 2. **Even a strategy that did request one could not use an affordable
-///    value.** Qwen3.5's template appends `<think>\n\n</think>\n\n` to the
-///    *generation prompt* and omits it when re-rendering that same turn as
-///    history, so a second turn diverges from the cache by that block (~5
-///    tokens) plus every token the model generated. Measured directly: a
-///    2-token rollback returns true and a 3-token one returns false, exactly as
-///    the ring size predicts. Covering a 64-token turn would need
-///    `n_rs_seq = 64`.
+///    range or to clear everything. Neither is a rollback. Measured on
+///    `Qwen3.5-0.8B-Q4_K_M`: `keep=0` on every second turn, with `n_rs_seq=2`
+///    genuinely unclamped at the time.
+/// 3. **Even if it did, no affordable value would cover it.** Qwen3.5's
+///    template appends `<think>\n\n</think>\n\n` to the *generation prompt* and
+///    omits it when re-rendering that same turn as history, so a second turn
+///    diverges by that block (~5 tokens) plus every token the model generated.
+///    Covering a 64-token turn needs `n_rs_seq ≈ 69`, which is ~1.2 GB on the
+///    0.8B by the table below.
 ///
-/// # What it costs, if it is non-zero
+/// The previous value, 2, was wrong for both purposes at once: unreachable for
+/// reuse, and smaller than `draft.n_max`'s default of 3 for MTP.
+///
+/// # What a non-zero value costs
 ///
 /// `llama_memory_recurrent` allocates its state tensors with
 /// `n_rows = mem_size * (1 + n_rs_seq)` (llama-memory-recurrent.cpp:99): the
@@ -47,34 +75,30 @@ use super::{backend, lock, Error};
 /// | Qwen3.5-0.8B-Q4_K_M| 19.3 MiB     | 57.8 MiB          |  636 MiB  |
 /// | Qwen3.5-9B-Q4_K_M  | 50.3 MiB     | 151 MiB           | 1658 MiB  |
 ///
-/// The 0.8B figure was confirmed on this branch: `CPU RS buffer size = 57.80
-/// MiB`, i.e. 3 x 19.27 MiB. Upstream's only in-tree user sizes it just as
-/// tightly: `common_params_speculative::need_n_rs_seq()` returns `draft.n_max`
-/// (common.h:364).
+/// Both halves of that were confirmed on this branch: at 2 the 0.8B logged
+/// `CPU RS buffer size = 57.80 MiB` (3 x 19.27 MiB); at 0 it logs 19.27 MiB.
+/// So this constant is ~38 MiB of phone RAM on the small entry and ~100 MiB on
+/// the large one.
 ///
-/// Non-recurrent architectures (SmolLM2, the Gemma 4 entries) pay nothing:
-/// llama.cpp clamps `n_rs_seq` to 0 for them (llama-context.cpp:55, gated on
-/// `llm_arch_supports_rs_rollback` — `qwen35`/`qwen35moe` only) and allocates no
-/// RS buffer. Verified: a SmolLM2 load logs no `RS buffer size` line.
+/// # When MTP lands: derive it, do not restore a constant
 ///
-/// # Why it is still 2
+/// The moment this runtime supports speculative decoding, `n_rs_seq` must come
+/// from the load request — the drafted-token count for that request — exactly as
+/// `need_n_rs_seq()` derives it from `draft.n_max`. Hardcoding a number here
+/// again would be wrong in both directions: too small silently disables MTP
+/// rollback (`seq_rm` returns false and the caller reprocesses), too large
+/// charges every Qwen3.5 load for a depth that request never uses. `Context::new`
+/// is the place to plumb it through, alongside `context_size` and `n_threads`.
 ///
-/// Because **whether it should be 0 is an open decision, not this file's to
-/// take.** On today's evidence 2 buys nothing and costs 57.8 MiB on the 0.8B and
-/// ~151 MiB on the 9B, so 0 is the obvious saving; the counter-argument is that
-/// a future longest-common-prefix reuse would want a non-zero value for the
-/// small-divergence cases that do exist (a re-serialised tool call, a template
-/// whose history render matches its generation prompt). That is with the plan
-/// owner. Nothing in `generate.rs` depends on the value either way — it reads it
-/// only to log it, and `reuse_kv_prefix` is correct at any setting.
-///
-/// One effect worth knowing if the value changes: any non-zero `n_rs_seq`
-/// switches `init_batch` from `split_equal` to `split_seq`
+/// One behavioural effect to re-check if it ever becomes non-zero: any non-zero
+/// `n_rs_seq` switches `init_batch` from `split_equal` to `split_seq`
 /// (`[TAG_RECURRENT_ROLLBACK_SPLITS]`). With our single sequence the two agree,
-/// so it costs nothing here — but it would matter if we ever batch.
+/// so it costs nothing — but it would matter if we ever batch.
 ///
-/// The knob is marked `[EXPERIMENTAL]` upstream. Trap T5-C.
-pub const N_RS_SEQ: u32 = 2;
+/// The knob is marked `[EXPERIMENTAL]` upstream. Trap T5-C, and the amendment
+/// dated 2026-08-01 in
+/// `docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md`.
+pub const N_RS_SEQ: u32 = 0;
 
 pub struct ContextParams {
     pub context_size: Option<u32>,
