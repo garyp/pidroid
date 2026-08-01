@@ -71,10 +71,16 @@ There is **no** `qwen36` / `qwen3.6` string anywhere in either vendoring's `llam
 
 Both vendorings also have the Gemma-4-specific tool-call parser the spec credits
 (`common_chat_params_init_gemma4` / `COMMON_CHAT_FORMAT_PEG_GEMMA4` — 6 hits in `common/chat.cpp` in
-each), and both carry `models/templates/Qwen3.5-4B.jinja` and
-`models/templates/google-gemma-4-31B-it.jinja` as `tests/test-chat.cpp` fixtures, driven through the
-PEG tool-call tester. Both of our families are upstream-regression-tested for tool calling in both
-versions.
+each).
+
+**On the `test-chat.cpp` fixtures — attribution matters here.** Neither `.crate` vendors a `tests/`
+or a `models/` directory at all; each ships only `cmake/ CMakeLists.txt common/ convert_hf_to_gguf.py
+ggml/ include/ pocs/ src/ tools/ vendor/`. The fixture claim is therefore about **upstream llama.cpp
+at each vendored submodule commit**, which is what I actually read (the two `raw.githubusercontent.com`
+URLs in §9): both `e21cdc11` and `9e3b928f` carry `models/templates/Qwen3.5-4B.jinja` and
+`models/templates/google-gemma-4-31B-it.jinja` and exercise them in `tests/test-chat.cpp`, including
+through the PEG tool-call tester. So both of our families are upstream-regression-tested for tool
+calling at both commits — but that testing lives in upstream's repo, not in the crate we compile.
 
 ### Where the two versions *do* differ, and why it still matters
 
@@ -159,18 +165,24 @@ model card:
 | tensor count | 320 | 427 |
 | `tokenizer.ggml.model` | `gpt2` | `gpt2` |
 | embedded `tokenizer.chat_template` | 7,816 chars | 7,816 chars |
-| — `tools` / `tool_call` occurrences | 7 / 22 | 7 / 22 |
+| — `tools` / `tool_call` occurrences | 6 / 22 | 6 / 22 |
 | — `enable_thinking` occurrences | 2 | 2 |
 | — `<think>` occurrences | 4 | 4 |
 | single file (no `-0000N-of-0000M`) | ✅ | ✅ |
 
-Tool calling: **yes**, `<tool_call>`-delimited JSON, template-embedded, and the family has a
-`tests/test-chat.cpp` PEG fixture upstream. Thinking: **yes**, gated on `enable_thinking`, delimited
-with `<think>`/`</think>` — which `src/agent/response-text-scanner.ts` already knows, so no scanner
-change is needed for the Qwen entries.
+All template occurrence counts in this document are **case-sensitive** substring counts against the
+GGUF-embedded `tokenizer.chat_template`.
 
-Both repos also contain `mmproj-*.gguf` (Qwen3.5 is natively multimodal). Those are **vision
-projectors, not shards** — v1 is text-only, so we take only the single `-Q4_K_M.gguf` and skip them.
+Tool calling: **yes**, `<tool_call>`-delimited JSON, template-embedded, and the family has a
+`tests/test-chat.cpp` PEG fixture in upstream llama.cpp at both candidate commits. Thinking: **yes**,
+gated on `enable_thinking`, delimited with `<think>`/`</think>` — which
+`src/agent/local-llm/response-text-scanner.ts` already knows, so no scanner change is needed for the
+Qwen entries.
+
+Both repos also contain `mmproj-*.gguf` (Qwen3.5 is natively multimodal) — at the pinned revisions,
+`mmproj-{BF16,F16,F32}.gguf`. Those are **vision projectors, not shards** — v1 is text-only, so we
+take only the single `-Q4_K_M.gguf` and skip them. Neither Qwen repo contains any `mtp-*.gguf`; the
+Gemma repos do, and that is handled in §4.
 
 ---
 
@@ -221,16 +233,50 @@ contains the tokens `<|channel>`, `<channel|>`, `<|think|>`, `<|tool_call>`, `<|
 `<|turn>`, `<turn|>` — and **zero** `<think>` tags. The GGUF-embedded template agrees (7 `channel`
 hits, 0 `<think>` hits).
 
-**Action for Task 8/9:** `response-text-scanner.ts` only knows the `<think>`/`<thinking>` families.
-Gemma 4's thinking will render as ordinary answer text until `<|channel>` / `<channel|>` are added to
-`THINKING_OPEN_MARKERS`/`THINKING_CLOSE_MARKERS`. This is not a llama.cpp-specific bug — it affects the
-existing LiteRT-LM Gemma entries identically — but the llama.cpp entries make it reproducible on a
-desktop, so it is cheap to fix now.
+**Action for Task 8/9:** `src/agent/local-llm/response-text-scanner.ts` only knows the
+`<think>`/`<thinking>` families. Gemma 4's thinking will render as ordinary answer text until
+`<|channel>` / `<channel|>` are added to `THINKING_OPEN_MARKERS`/`THINKING_CLOSE_MARKERS`. This is not
+a llama.cpp-specific bug — it affects the existing LiteRT-LM Gemma entries identically — but the
+llama.cpp entries make it reproducible on a desktop, so it is cheap to fix now.
 
 Tool calling: **yes** — and better supported than "inferred", because llama.cpp has a *specialized*
-Gemma 4 parser (`COMMON_CHAT_FORMAT_PEG_GEMMA4`) in both vendorings, exercised in `test-chat.cpp` at
-three call sites against `models/templates/google-gemma-4-31B-it.jinja` (the E-series shares the
-Gemma 4 family template).
+Gemma 4 parser (`COMMON_CHAT_FORMAT_PEG_GEMMA4`) in both vendorings, exercised against
+`models/templates/google-gemma-4-31B-it.jinja` in upstream's `tests/test-chat.cpp` (the E-series
+shares the Gemma 4 family template). Fixture coverage grew between the two commits: the
+gemma-4 template is referenced at **1** call site in `e21cdc11` (0.1.146) and **3** in `9e3b928f`
+(0.1.153); `Qwen3.5-4B.jinja` at **1** and **2** respectively. Both are covered at both commits;
+0.1.153's coverage is simply broader.
+
+### The other sibling-`.gguf` trap: `mtp-*.gguf` is a speculative-decoding drafter
+
+The brief named two files that look like weights and are not. `mmproj-*.gguf` is covered in §3; the
+**second is `mtp-*.gguf`, a Multi-Token-Prediction drafter for speculative decoding**, and unlike the
+Qwen repos, **every Gemma 4 repo in this document ships one.** Verified at the pinned revisions:
+
+| repo @ revision | drafter files present |
+|---|---|
+| `unsloth/gemma-4-E2B-it-GGUF@0314792d` | `mtp-gemma-4-E2B-it.gguf` (97,817,664 B) + `MTP/mtp-gemma-4-E2B-it-{BF16,F16,Q8_0}.gguf` |
+| `unsloth/gemma-4-E4B-it-GGUF@bfc15c38` | `mtp-gemma-4-E4B-it.gguf` (98,653,248 B) + `MTP/mtp-gemma-4-E4B-it-{BF16,F16,Q8_0}.gguf` |
+| `unsloth/gemma-4-E2B-it-qat-GGUF@66a399f6` (tier 2) | `mtp-gemma-4-E2B-it.gguf` (59,235,648 B) + `MTP/…-{BF16,F16,Q4_0,Q8_0}.gguf` |
+| `unsloth/gemma-4-E4B-it-qat-GGUF@8c5a9e4f` (tier 2) | `mtp-gemma-4-E4B-it.gguf` (59,678,016 B) + `MTP/…-{BF16,F16,Q4_0,Q8_0}.gguf` |
+
+(The repo-root `mtp-*.gguf` is byte-identical to the `MTP/` Q8_0 variant in the non-QAT repos and to
+the `MTP/` Q4_0 variant in the QAT repos — same `lfs.oid` — i.e. it is a convenience alias, not a
+fifth artifact.)
+
+**These are neither shards nor weights.** A drafter is a small companion model used only to propose
+tokens that the main model then verifies. **v1 explicitly excludes speculative decoding**, so no
+`mtp-*.gguf` is downloaded, pinned, or shipped, and none appears in §10. The Qwen3.5 and SmolLM2
+repos contain none at all.
+
+**Action for Task 8 — this is the concrete failure mode.** The pin script's sibling-selection logic
+(`selectGgufSibling` or equivalent) must **match positively on the quant tier** — i.e. select the file
+whose name contains the target quant (`Q4_K_M`, `Q8_0`) — and must not fall back to "the `.gguf` in
+this repo" or "the largest/first `.gguf`". Two independent reasons: an `mtp-*.gguf` sits in the repo
+root next to the weights in four of the seven repos here, and the `MTP/` subdirectory contains a
+`Q8_0` drafter that a naive quant-substring match on a **recursive** listing would happily select for
+the SmolLM2-shaped `Q8_0` case. Constrain the search to the repo root **and** match the quant, or
+blocklist the `mtp-`/`mmproj-` prefixes explicitly — preferably both.
 
 ---
 
@@ -258,10 +304,19 @@ holds") and the plan's hard constraint ("Q4_K_M is the quality floor") pull in d
 
 - The QAT files report `general.file_type = 2` = `MOSTLY_Q4_0`. Whatever the filename says, the
   dominant block type is Q4_0, which is *nominally* below the stated floor.
+- **But `general.file_type` is a weak discriminator, and it must not be used as one.** It is a single
+  dominant-type label, so it collapses an unsloth Dynamic mix down to one number and tells you nothing
+  about the per-tensor bit allocation that the mix exists to express. Concretely: the
+  `UD-Q4_K_XL` file and the `UD-Q2_K_XL` file rejected in §6 **report the same
+  `general.file_type = 2`**, despite differing by 434 MB on E2B and by a whole quant tier. Any rule
+  that reads `file_type` alone would either accept both or reject both. The signal that actually
+  tracks the bit allocation here is the **quant tier in the filename** (`Q4_K_XL` vs `Q2_K_XL`), which
+  is what both §5 and §6 use as the primary criterion; `file_type` is reported for completeness only.
 - The stated floor exists because "below it, small models emit malformed tool calls on a tool-driven
   agent". That is an argument about *effective* quality, and QAT-Q4_0 is specifically designed to
   match bf16 — so the QAT file plausibly clears the floor's intent while failing its letter.
-- We have not measured either on a tool-calling agent workload, and this task has no device.
+- We have not measured either on a tool-calling agent workload, and this task has no device. **The
+  real reason to hold the floor is that nothing has been measured**, not the metadata byte.
 
 So the honest resolution is: take the option that unambiguously satisfies both the floor and the
 publisher order (unsloth's plain Q4_K_M), and leave the QAT swap as a **one-line, pre-verified change**
@@ -325,16 +380,30 @@ hypothesized — but the answer to "what is N" is "2, 4 and 8, depending on the 
 - **Convertible checkpoint** → and it has in fact **already been converted**:
   `unsloth/gemma-4-E2B-it-qat-mobile-GGUF` and `unsloth/gemma-4-E4B-it-qat-mobile-GGUF` exist, with
   GGUF metadata `general.name = "Gemma-4 E2B IT (mobile wNa8o8 -> gguf)"` — an explicit,
-  first-hand confirmation of both the recipe name and the conversion. **But each repo ships exactly
-  one weight file, at `UD-Q2_K_XL`** (E2B 2,186,186,784 B; E4B 3,219,532,192 B). No Q4 variant exists.
-  That is consistent with the 2-bit embedding/`lm_head` tier above, and it is far below our Q4_K_M
-  floor.
+  first-hand confirmation of both the recipe name and the conversion. **But the only weight file in
+  either repo is a `UD-Q2_K_XL`** (E2B 2,186,186,784 B; E4B 3,219,532,192 B), which is a whole quant
+  tier below our floor.
 - The spec's reasoning that GGUF quantization is weight-only and the `a8o8` half "has nowhere to go"
   stands — nothing in either vendoring has static activation quantization.
 
-**Conclusion: the mobile-QAT route is a dead end for v1, for a concrete reason (only a Q2 conversion
-exists), not a hand-wave.** Revisit if unsloth or Google publishes a Q4-tier conversion of
-`-qat-mobile-ct`.
+**Caveat on how much this rejects — the two QAT repos share lineage.** The `-qat-mobile-GGUF`
+Q2_K_XL is **byte-identical** to the `-qat-GGUF` Q2_K_XL: same filename
+(`gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf` — note it does not say "mobile"), same size, same `lfs.oid`
+(`0a5bbc20…` for E2B, `79dde517…` for E4B), verified at both pinned revisions. So `-qat-mobile-GGUF`
+is not a separate conversion lineage sitting alongside `-qat-GGUF`; it is a subset view of the same
+artifacts. It therefore does **not** follow that the tier-2 `UD-Q4_K_XL` in `-qat-GGUF` is unrelated
+to the mobile checkpoint — it may well be the Q4-tier conversion of the same weights, in which case
+"no Q4 mobile-QAT conversion exists" is simply false and the tier-2 file *is* it. Which upstream
+checkpoint each file derives from (`-qat-mobile-ct` vs `-qat-q4_0-unquantized`) is **not established
+by anything I read**, and the GGUF metadata does not record it.
+
+**Conclusion, with the confidence it actually warrants: the mobile-QAT route is out of scope for v1
+on the strength of one fact only — the only file unambiguously labelled as the mobile conversion is a
+Q2, which is below the floor.** That is sufficient to exclude it, and it is the whole argument. The
+stronger claim that no Q4-tier conversion of the mobile checkpoint exists anywhere is **not**
+supported; it may already be sitting in `-qat-GGUF` under a name that does not say so. Anyone running
+the §5 A/B should treat that as an open question worth resolving (ask unsloth, or diff the tensors)
+rather than as settled here.
 
 ---
 
@@ -488,8 +557,12 @@ device in Task 10 and adjust *both* numbers together if it does not fit.
 - `https://huggingface.co/api/models?search=litertlm&limit=25&sort=downloads&direction=-1`
 - `https://huggingface.co/api/models?search=gemma-4-E2B-it-litert&limit=25&sort=downloads&direction=-1`
 
-**Hugging Face metadata + tree listings** (`/api/models/<repo>` for `sha`/`gated`, and
-`/api/models/<repo>/tree/main?recursive=true` for filenames, `size` and `lfs.oid`) for:
+**Hugging Face metadata + tree listings.** `/api/models/<repo>` gives the `sha` (the revision SHA of
+`main` at the time of reading) and the `gated` flag. File listings were taken with
+`/api/models/<repo>/tree/<revision>?recursive=true` — for filenames, `size` and `lfs.oid`. Initial
+discovery used `/tree/main`; every listing that any value in this document depends on was then
+**re-read at the pinned revision SHA**, and it is the revision-pinned read that the tables report.
+Repos listed:
 
 - `unsloth/Qwen3.5-0.8B-GGUF`, `unsloth/Qwen3.5-9B-GGUF`
 - `unsloth/gemma-4-E2B-it-GGUF`, `unsloth/gemma-4-E4B-it-GGUF`
@@ -541,6 +614,10 @@ carries the same value; all seven checked entries matched exactly. Verify again 
 All URLs are pinned to a **revision SHA**, never `main`. Every one returned `HTTP 302` (→ CDN) on a
 `HEAD` with a matching `x-linked-size`.
 
+**Every row below is a single-file model weight.** No `mmproj-*.gguf` (vision projector, §3) and no
+`mtp-*.gguf` (speculative-decoding drafter, §4) appears here or should be fetched — several of these
+repos contain both, sitting next to the weights. Download exactly the filenames listed.
+
 ### Tier 1 — required. Fetch these now.
 
 | # | prio | catalog id | repo | revision SHA | filename | size (bytes) | sha256 |
@@ -551,8 +628,12 @@ All URLs are pinned to a **revision SHA**, never `main`. Every one returned `HTT
 | 4 | **P2** | `gemma-4-e4b-it` | `unsloth/gemma-4-E4B-it-GGUF` | `bfc15c382204943c3a8fff0c750b94ae2364d7a3` | `gemma-4-E4B-it-Q4_K_M.gguf` | 4977171584 | `85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87` |
 | 5 | **P2** | `qwen3.5-9b` | `unsloth/Qwen3.5-9B-GGUF` | `3885219b6810b007914f3a7950a8d1b469d598a5` | `Qwen3.5-9B-Q4_K_M.gguf` | 5680522464 | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` |
 
-**Tier 1 total: 14,441,760,512 bytes = 13.45 GiB (14.44 GB).** Under the ~18 GB advisory ceiling, and
-it fits the ~25 GB free with ~11 GB headroom.
+**Tier 1 total: 14,441,760,512 bytes = 13.45 GiB (14.44 GB).**
+
+Disk budget, measured rather than assumed — `df --output=avail -B1 /home` on this machine
+(2026-08-01) reports **22,384,607,232 bytes available (20.85 GiB / 22.38 GB)**. Tier 1 leaves
+**7,942,846,720 B = 7.40 GiB (7.94 GB)** free. The **~18 GB ceiling is a controller-supplied advisory
+from the task dispatch, not a measurement**; tier 1 is under it either way.
 
 Priorities, if the budget has to be trimmed: **P0** unblocks Task 10 and gives a real tool-calling
 model at 0.5 GB — fetch these two first, they cost 0.63 GiB combined and unblock nearly all
@@ -570,9 +651,11 @@ drop-in swap for rows 3 and 4, not an addition to the catalog.
 | 6 | `gemma-4-e2b-it` | `unsloth/gemma-4-E2B-it-qat-GGUF` | `66a399f68ddd113b06dff02fca9523e55465d11d` | `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` | 2620370976 | `e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889` |
 | 7 | `gemma-4-e4b-it` | `unsloth/gemma-4-E4B-it-qat-GGUF` | `8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265` | `gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf` | 4215695776 | `df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3` |
 
-Tier 2 adds 6,836,066,752 bytes (6.37 GiB). **Tier 1 + Tier 2 = 21,277,827,264 bytes = 19.82 GiB**,
-which **exceeds the ~18 GB advisory ceiling** and leaves only ~4 GB of the 25 GB free. Fetch tier 2
-only after tier 1 has been consumed, or swap rather than add.
+Tier 2 adds 6,836,066,752 bytes (6.37 GiB). **Tier 1 + Tier 2 = 21,277,827,264 bytes = 19.82 GiB
+(21.28 GB)**, which **exceeds the ~18 GB advisory ceiling** and would leave only
+**1,106,779,968 B = 1.03 GiB (1.11 GB)** of the measured 22.38 GB free — effectively nothing. Swap
+rather than add: fetch tier 2 only in place of the corresponding tier-1 Gemma row, or after tier 1
+has been consumed.
 
 ### Pinned `resolve` URLs
 
@@ -646,8 +729,11 @@ that change them:
    general framing (a training/export property, orthogonal to the container, whose `a8o8` half cannot
    survive GGUF conversion) is correct.
 5. **The pre-converted mobile-QAT GGUF exists** — `unsloth/gemma-4-E{2,4}B-it-qat-mobile-GGUF`, GGUF
-   `general.name = "Gemma-4 E2B IT (mobile wNa8o8 -> gguf)"` — but **only at `UD-Q2_K_XL`**, below our
-   floor. The spec should record this as a checked-and-rejected option rather than an open question.
+   `general.name = "Gemma-4 E2B IT (mobile wNa8o8 -> gguf)"` — but the only file unambiguously
+   labelled as that conversion is a **`UD-Q2_K_XL`**, below our floor. The spec should record this as
+   checked-and-excluded-for-v1, while keeping open the narrower question §6 raises: the `-qat-GGUF`
+   and `-qat-mobile-GGUF` repos share a byte-identical Q2_K_XL, so a Q4-tier conversion of the same
+   mobile weights may already exist under a name that does not say "mobile".
 6. **"Qwen3.5-4B and `google-gemma-4-31B-it` both have [a `test-chat.cpp` fixture]"** — confirmed at
    both candidate submodule commits, and both are driven through the PEG tool-call tester.
 7. **New, not in the spec: Qwen3.5 is a hybrid recurrent architecture**, and the `n_rs_seq`
@@ -665,7 +751,12 @@ that change them:
   *sufficient*.
 - **QAT vs PTQ for Gemma 4 is unmeasured** (§5). Tier-2 rows exist so the comparison is a download
   away.
+- **Which upstream checkpoint each unsloth QAT GGUF derives from is not established** (§6). The
+  `-qat-GGUF` and `-qat-mobile-GGUF` repos share a byte-identical Q2_K_XL, so the tier-2 `UD-Q4_K_XL`
+  may or may not be a Q4-tier conversion of the `-qat-mobile-ct` weights. Nothing I read records the
+  provenance. Resolve it before making any claim about mobile-QAT availability.
 - **`contextWindow: 32768` is a recommendation, not a measurement** (§8). Confirm KV-cache cost on
   device before Task 8 freezes it.
-- **`<|channel>` / `<channel|>` are not in `response-text-scanner.ts`** (§4). Gemma 4 thinking will
+- **`<|channel>` / `<channel|>` are not in `src/agent/local-llm/response-text-scanner.ts`** (§4).
+  Gemma 4 thinking will
   render as answer text until they are added; this also affects the existing LiteRT-LM Gemma entries.
