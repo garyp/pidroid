@@ -20,6 +20,8 @@
     "android:build": "JAVA_HOME=${JAVA_HOME:-/usr/lib64/jvm/java-21-openjdk-21} tauri android build",
     "prebuild:apk": "npm run android:sync-sources && npm run android:fetch-npu-runtime",
     "build:apk": "JAVA_HOME=${JAVA_HOME:-/usr/lib64/jvm/java-21-openjdk-21} tauri android build --apk --debug --target aarch64 --target x86_64",
+    "postbuild:apk": "npm run check:llama-shim",
+    "check:llama-shim": "bash scripts/check-llama-shim-symbols.sh",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
@@ -28,6 +30,7 @@
     "pin-local-models": "node scripts/pin-local-models.mjs",
     "pretest:android:build": "npm run android:sync-sources && npm run android:fetch-npu-runtime",
     "test:android:build": "JAVA_HOME=${JAVA_HOME:-/usr/lib64/jvm/java-21-openjdk-21} PIDROID_MOCK_LLM=1 PIDROID_TEST_SEAM=1 VITE_GOOGLE_OAUTH_CLIENT_ID=test-google-client-id tauri android build --debug --apk --target x86_64",
+    "posttest:android:build": "npm run check:llama-shim",
     "test:android:install": "${ANDROID_HOME:-$HOME/Android/Sdk}/platform-tools/adb install -r -d src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk",
     "test:android": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts",
     "test:android:deep-link": "npm run test:android:build && npm run test:android:install && vitest run --config vitest.android.config.ts tests/android/deep-link.spec.ts"

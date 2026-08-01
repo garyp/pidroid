@@ -17,6 +17,15 @@ mod litertlm_engine;
 #[cfg(mobile)]
 mod mobile;
 
+// `llama_cpp` is emitted by build.rs for every target_os in the llama.cpp
+// dependency table (android/linux/macos/windows — everywhere we ship). One cfg
+// instead of repeating that four-way `cfg(any(…))` at each use site, and one
+// place where it can drift.
+#[cfg(llama_cpp)]
+mod llama;
+#[cfg(llama_cpp)]
+mod llama_cpp_engine;
+
 pub use models::*;
 
 use engine::LocalLlm;

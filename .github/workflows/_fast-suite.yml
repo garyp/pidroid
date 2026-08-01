@@ -61,6 +61,13 @@ jobs:
         # wry. ubuntu-latest doesn't have these system libs preinstalled, so
         # cargo check fails with "Package glib-2.0 was not found". This is
         # the standard Tauri-on-Linux dep set from their docs. ~90s install.
+        #
+        # cmake / ninja-build / libclang-dev are for llama-cpp-sys-2, which
+        # tauri-plugin-local-llm depends on for `target_os = "linux"` too (the
+        # dependency table covers everywhere we ship, and the host is where the
+        # llama.cpp engine's unit tests actually run). It compiles llama.cpp
+        # from source via CMake and generates bindings with bindgen, which
+        # dlopen()s libclang.so. Same set scripts/setup-android-env.sh installs.
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -71,7 +78,10 @@ jobs:
             libayatana-appindicator3-dev \
             build-essential \
             pkg-config \
-            libssl-dev
+            libssl-dev \
+            cmake \
+            ninja-build \
+            libclang-dev
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable

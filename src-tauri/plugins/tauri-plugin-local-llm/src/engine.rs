@@ -26,9 +26,17 @@ use crate::mobile::Platform;
 /// doc comments.
 pub const NO_MODEL_LOADED: &str = "NO_MODEL_LOADED: no on-device model is loaded";
 
-/// Placeholder returned by both platform factories until the llama.cpp engine
-/// lands. Lives here so the two factories cannot drift on the wording.
+/// Returned by `LlamaCppEngine`'s `generate`/`cancel_generation` until the
+/// decode loop lands. Loading, unloading and status are real already; only
+/// generation is outstanding.
 pub const LLAMA_CPP_NOT_IMPLEMENTED: &str = "llama-cpp runtime not yet implemented";
+
+/// Returned by the factories on a target outside the llama.cpp dependency table
+/// (in practice only iOS, which PiDroid does not ship). Distinct from
+/// `LLAMA_CPP_NOT_IMPLEMENTED`: nothing about it is coming later.
+#[cfg(not(llama_cpp))]
+pub const LLAMA_CPP_UNSUPPORTED_TARGET: &str =
+    "UNSUPPORTED_PLATFORM: the llama-cpp runtime is not built for this target";
 
 /// The contract every on-device engine satisfies.
 ///
@@ -39,6 +47,11 @@ pub const LLAMA_CPP_NOT_IMPLEMENTED: &str = "llama-cpp runtime not yet implement
 /// `Option<Box<dyn LocalLlmEngine>>` in plugin state.
 pub trait LocalLlmEngine: Send + Sync {
     fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse>;
+
+    /// MUST return promptly — spawn the decode and stream through `on_event`.
+    /// Blocking here for the length of a decode makes the user's cancel button
+    /// do nothing; see `LocalLlm`'s "Contract for engine implementors" below
+    /// for why that is a lock-ordering consequence and not a style preference.
     fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()>;
     fn cancel_generation(&self, request_id: &str) -> Result<()>;
     fn unload(&mut self) -> Result<()>;
