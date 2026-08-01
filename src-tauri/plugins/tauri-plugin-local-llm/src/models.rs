@@ -13,6 +13,41 @@ pub struct LoadModelRequest {
     /// model file lacks an MTP head — that surfaces as a normal `loadModel`
     /// rejection. "off" sets it false. See `LlmEngineHost.load`'s KDoc.
     pub speculative_decoding: Option<String>,
+    /// Which on-device engine runs this artifact: "litert-lm" | "llama-cpp".
+    /// Authored per catalog entry (see src/local-llm/catalog.ts) — never
+    /// sniffed and never a global preference, because it decides the artifact
+    /// filename and therefore has to be known before the download exists.
+    pub runtime: String,
+    /// Requested KV-cache size in tokens. Meaningful only for "llama-cpp",
+    /// where n_ctx is a load parameter; a LiteRT-LM artifact bakes its
+    /// cache_length in at conversion time and ignores this.
+    pub context_size: Option<u32>,
+}
+
+/// The engine selector carried by `LoadModelRequest.runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    LitertLm,
+    LlamaCpp,
+}
+
+impl Runtime {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "litert-lm" => Ok(Self::LitertLm),
+            "llama-cpp" => Ok(Self::LlamaCpp),
+            other => Err(format!(
+                "unknown runtime {other:?} (expected \"litert-lm\" or \"llama-cpp\")"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LitertLm => "litert-lm",
+            Self::LlamaCpp => "llama-cpp",
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -122,6 +157,10 @@ pub struct StatusResponse {
     /// model is loaded, or when the introspection failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_speculative_decoding: Option<bool>,
+    /// Which engine currently holds the loaded model, if any. Absent when
+    /// nothing is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 /// Device SoC identifiers used for per-SoC model selection. Fields are
@@ -137,4 +176,24 @@ pub struct DeviceSocResponse {
     pub soc_model: Option<String>,
     pub hardware: Option<String>,
     pub board: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+
+    #[test]
+    fn parses_known_runtimes_and_rejects_others() {
+        assert_eq!(Runtime::parse("litert-lm"), Ok(Runtime::LitertLm));
+        assert_eq!(Runtime::parse("llama-cpp"), Ok(Runtime::LlamaCpp));
+        assert!(Runtime::parse("gguf").is_err());
+        assert!(Runtime::parse("").is_err());
+    }
+
+    #[test]
+    fn as_str_round_trips_through_parse() {
+        for r in [Runtime::LitertLm, Runtime::LlamaCpp] {
+            assert_eq!(Runtime::parse(r.as_str()), Ok(r));
+        }
+    }
 }

@@ -1,0 +1,176 @@
+//! The engine seam and the one place the "one engine at a time" invariant is
+//! enforced.
+//!
+//! `LocalLlmEngine` is the contract; `LocalLlm` is the plugin state that holds
+//! at most one of them and routes every command to it. The platform modules
+//! (`mobile.rs` / `desktop.rs`) contribute only a factory and the device-SoC
+//! lookup, so the dispatch below is written once for both platforms.
+
+use std::sync::RwLock;
+
+use tauri::{ipc::Channel, Runtime as TauriRuntime};
+
+use crate::models::{
+    DeviceSocResponse, LlmEvent, LoadModelRequest, LoadModelResponse, LocalLlmRequest, Runtime,
+    StatusResponse,
+};
+use crate::{Error, Result};
+
+#[cfg(desktop)]
+use crate::desktop::Platform;
+#[cfg(mobile)]
+use crate::mobile::Platform;
+
+/// Returned by every command that needs a resident engine when none has been
+/// loaded. `status` and `unload_model` deliberately do NOT use it — see their
+/// doc comments.
+pub const NO_MODEL_LOADED: &str = "NO_MODEL_LOADED: no on-device model is loaded";
+
+/// Placeholder returned by both platform factories until the llama.cpp engine
+/// lands. Lives here so the two factories cannot drift on the wording.
+pub const LLAMA_CPP_NOT_IMPLEMENTED: &str = "llama-cpp runtime not yet implemented";
+
+/// The contract every on-device engine satisfies.
+///
+/// Implemented by `LiteRtLmEngine` (a thin forwarder to the Kotlin plugin,
+/// Android only) and `LlamaCppEngine` (Rust-native, every platform). The trait
+/// lives here rather than being implied by a match in mobile.rs so the
+/// one-engine-at-a-time invariant has exactly one enforcement point: the
+/// `Option<Box<dyn LocalLlmEngine>>` in plugin state.
+pub trait LocalLlmEngine: Send + Sync {
+    fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse>;
+    fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()>;
+    fn cancel_generation(&self, request_id: &str) -> Result<()>;
+    fn unload(&mut self) -> Result<()>;
+    fn status(&self) -> Result<StatusResponse>;
+
+    /// Which runtime this engine is, for `status()` and the swap check.
+    fn runtime(&self) -> Runtime;
+
+    /// LiteRT-LM-only introspection. Defaulted rather than mandatory: llama.cpp
+    /// at the pinned version has no MTP support to report on, and forcing every
+    /// engine to answer would push a LiteRT-LM-shaped question into an engine
+    /// with no opinion on it.
+    fn supports_speculative_decoding(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// Plugin state: the platform factory plus the at-most-one resident engine.
+///
+/// `RwLock` rather than `Mutex` so `generate`/`cancel_generation`/`status`
+/// (all `&self` on the trait) stay concurrent with each other, which is what
+/// the Kotlin side already assumes — its `status` is deliberately lock-free so
+/// callers can poll it mid-generation, and `cancel_generation` must be able to
+/// run while a generation is in flight. Only `load`/`unload` (`&mut self`) take
+/// the write lock, which is exactly the pair that must be serialized.
+///
+/// The one behaviour this does change: a `status` call that overlaps an
+/// in-flight `load` now waits for it (LiteRT-LM's `Engine.initialize()` is
+/// documented at up to ~10 s) instead of answering immediately. That is the
+/// price of a single resident-engine slot, and it is bounded by the load — no
+/// command ever waits on `status`, so there is no cycle.
+pub struct LocalLlm<R: TauriRuntime> {
+    platform: Platform<R>,
+    engine: RwLock<Option<Box<dyn LocalLlmEngine>>>,
+}
+
+impl<R: TauriRuntime> LocalLlm<R> {
+    pub(crate) fn new(platform: Platform<R>) -> Self {
+        Self { platform, engine: RwLock::new(None) }
+    }
+
+    pub fn load_model(&self, payload: LoadModelRequest) -> Result<LoadModelResponse> {
+        // Parsed before anything else so an unrecognized runtime cannot unload
+        // a perfectly good resident engine on its way to failing.
+        let requested = Runtime::parse(&payload.runtime).map_err(Error::Message)?;
+
+        // One engine at a time, across BOTH runtimes. This is a memory
+        // constraint, not tidiness: each engine holds multi-gigabyte weights
+        // and loading a second before releasing the first is an OOM kill on a
+        // phone. Dropping the resident engine BEFORE constructing the new one
+        // is the whole invariant, and it lives here and nowhere else. It is
+        // also the concrete reason llama.cpp is in THIS plugin rather than a
+        // second one — two plugins would mean two independent locks and no
+        // shared view of what is resident.
+        //
+        // `take()` runs before `new_engine`, so a factory failure leaves the
+        // slot EMPTY rather than holding a stale engine.
+        let mut slot = self.engine.write().map_err(|_| poisoned())?;
+        if slot.as_ref().map(|engine| engine.runtime()) != Some(requested) {
+            if let Some(mut old) = slot.take() {
+                // Best-effort: the old engine is going away either way (its
+                // Drop releases what unload didn't), and a failure to unload it
+                // must not block loading the requested one.
+                let _ = old.unload();
+            }
+            *slot = Some(self.platform.new_engine(requested)?);
+        }
+        // Same runtime as the resident engine: the engine's own `load` is
+        // responsible for releasing its previous model first.
+        slot.as_mut().expect("engine slot populated above").load(&payload)
+    }
+
+    pub fn generate(&self, payload: LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()> {
+        let slot = self.engine.read().map_err(|_| poisoned())?;
+        let engine = slot.as_ref().ok_or_else(no_model_loaded)?;
+        engine.generate(&payload, on_event)
+    }
+
+    pub fn cancel_generation(&self, request_id: String) -> Result<()> {
+        let slot = self.engine.read().map_err(|_| poisoned())?;
+        let engine = slot.as_ref().ok_or_else(no_model_loaded)?;
+        engine.cancel_generation(&request_id)
+    }
+
+    /// Idempotent: unloading when nothing is resident succeeds rather than
+    /// erroring, because callers use it as a "make sure nothing holds this
+    /// file" barrier before touching the model file on disk.
+    pub fn unload_model(&self) -> Result<()> {
+        let mut slot = self.engine.write().map_err(|_| poisoned())?;
+        match slot.as_mut() {
+            Some(engine) => engine.unload(),
+            None => Ok(()),
+        }
+    }
+
+    /// Never errors for "nothing loaded" — callers poll this unconditionally
+    /// (including on desktop, where no engine can ever be constructed), so an
+    /// empty slot reports a real always-unloaded response instead.
+    pub fn status(&self) -> Result<StatusResponse> {
+        let slot = self.engine.read().map_err(|_| poisoned())?;
+        let Some(engine) = slot.as_ref() else {
+            return Ok(StatusResponse {
+                loaded: false,
+                model_path: None,
+                active_backend: None,
+                supports_speculative_decoding: None,
+                runtime: None,
+            });
+        };
+        let mut response = engine.status()?;
+        // Stamped here rather than in each engine so no engine can misreport
+        // its own identity. Absent when nothing is loaded, per the field's
+        // contract — a resident engine with no model is still "nothing loaded".
+        response.runtime = response.loaded.then(|| engine.runtime().as_str().to_string());
+        Ok(response)
+    }
+
+    /// Deliberately NOT on `LocalLlmEngine`: it answers a question about the
+    /// device, not about a loaded engine, and has to work with nothing loaded
+    /// (the download UI calls it at boot to pick a variant).
+    pub fn get_device_soc(&self) -> Result<DeviceSocResponse> {
+        self.platform.get_device_soc()
+    }
+}
+
+fn no_model_loaded() -> Error {
+    Error::Message(NO_MODEL_LOADED.into())
+}
+
+/// A poisoned lock means an engine call panicked while holding it. There is no
+/// safe way to know what state the engine is in after that, so every subsequent
+/// call fails loudly rather than silently operating on a half-torn-down engine.
+fn poisoned() -> Error {
+    Error::Message("local-llm engine lock poisoned by an earlier panic".into())
+}
