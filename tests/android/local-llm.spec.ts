@@ -416,7 +416,7 @@ function makeLoadModelScript(opts: { modelPath: string }): string {
   return `
 (async () => {
   ${importAndCollect()}
-  const result = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu" });
+  const result = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu", runtime: "litert-lm" });
   return JSON.stringify({ result });
 })()
 `.trim();
@@ -699,7 +699,7 @@ function makeCancelPhase2Script(opts: {
   const unloadStart = Date.now();
   await mod.unloadModel();
   const unloadMs = Date.now() - unloadStart;
-  const loadResult = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu" });
+  const loadResult = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu", runtime: "litert-lm" });
   const statusAfterReload = await mod.status();
 
   return JSON.stringify({

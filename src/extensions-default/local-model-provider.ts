@@ -108,7 +108,7 @@ import {
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
-import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
+import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry, type LocalLlmRuntime } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
 import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
 import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
@@ -286,13 +286,29 @@ const MTP_UNSUPPORTED_MESSAGE =
  * for an already-downloaded, pinned entry (see its own doc comment), so
  * the same fallback would be actively wrong there. `loadEntryNow` has its
  * own catch block with its own fallback message instead.
+ *
+ * Takes the failing entry's `runtime`: `UNSUPPORTED_PLATFORM` is a real
+ * desktop-unsupported signal only for `litert-lm` (`desktop.rs`'s stub
+ * rejects EVERY litert-lm call outright on non-Android). llama.cpp DOES run
+ * on desktop — see `engine.rs`'s `LLAMA_CPP_UNSUPPORTED_TARGET` (only ever
+ * compiled in for a target outside the llama.cpp dependency table, in
+ * practice iOS only, which PiDroid does not ship), which happens to share
+ * the same `"UNSUPPORTED_PLATFORM: ..."` string prefix as litert-lm's
+ * desktop stub even though it means something entirely different (a
+ * build-target gate, not "this whole runtime is Android-only") — so an
+ * `UNSUPPORTED_PLATFORM`-prefixed rejection for a `llama-cpp` entry must NOT
+ * be mislabelled "On-device models require Android"; it falls through to
+ * the same DOWNLOAD_FIRST_MESSAGE fallback as any other unrecognized
+ * failure.
  */
-function describeLoadError(err: unknown): string {
+function describeLoadError(err: unknown, runtime: LocalLlmRuntime): string {
   const message = err instanceof Error ? err.message : String(err);
   if (message.includes(MTP_UNSUPPORTED_MARKER)) {
     return MTP_UNSUPPORTED_MESSAGE;
   }
-  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+  return runtime === "litert-lm" && message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)
+    ? DESKTOP_UNSUPPORTED_MESSAGE
+    : DOWNLOAD_FIRST_MESSAGE;
 }
 
 /**
@@ -300,8 +316,8 @@ function describeLoadError(err: unknown): string {
  * either the lazy `load_model` call or `generate` itself rejecting before a
  * single wire event arrived. See design decision 2 above.
  */
-function toReadableStreamError(err: unknown): string {
-  return describeLoadError(err);
+function toReadableStreamError(err: unknown, runtime: LocalLlmRuntime): string {
+  return describeLoadError(err, runtime);
 }
 
 /** Result of an explicit "Load now" attempt (`LocalModelSection.tsx`'s
@@ -459,13 +475,24 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       // Non-null: entry is pinned (guaranteed by the caller), which
       // guarantees selectArtifact's portable fallback.
       const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
-      const modelKey = `${entry.id}:${preferred.soc}`;
+      // Includes entry.runtime, not just id + soc: switching between two
+      // catalog entries that happen to share an id/soc pairing but differ in
+      // runtime (should never happen for the SAME id today, but the key must
+      // still be correct in principle) must still trigger a reload, since the
+      // native engine slot is keyed by runtime too (see engine.rs's
+      // cross-runtime swap).
+      const modelKey = `${entry.id}:${preferred.soc}:${entry.runtime}`;
       if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
       const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
       await deps.invoke("plugin:local-llm|load_model", {
         modelPath,
         backend: "auto",
+        runtime: entry.runtime,
+        // n_ctx is a llama.cpp load parameter; a .litertlm artifact bakes its
+        // cache_length in at conversion time, so sending one for litert-lm
+        // would imply a knob that does not exist.
+        contextSize: entry.runtime === "llama-cpp" ? entry.contextWindow : undefined,
         speculativeDecoding: speculativeDecodingMode,
       });
       loadedModelKey = modelKey;
@@ -489,12 +516,20 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         const deviceSoc = await resolveDeviceSoc();
         // Non-null: isPinned(entry) guarantees selectArtifact's portable fallback.
         const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
-        const modelKey = `${entry.id}:${preferred.soc}`;
+        // Same runtime-qualified key as ensureModelLoaded above — see its
+        // comment.
+        const modelKey = `${entry.id}:${preferred.soc}:${entry.runtime}`;
         const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
         const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
         const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
           "plugin:local-llm|load_model",
-          { modelPath, backend: "auto", speculativeDecoding: speculativeDecodingMode },
+          {
+            modelPath,
+            backend: "auto",
+            runtime: entry.runtime,
+            contextSize: entry.runtime === "llama-cpp" ? entry.contextWindow : undefined,
+            speculativeDecoding: speculativeDecodingMode,
+          },
         );
         loadedModelKey = modelKey;
         return { ok: true, ...result };
@@ -701,7 +736,7 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           // through `onWireEvent` also detaches the abort listener: a
           // genuine invoke REJECTION is the one case where the invoke
           // settling really does mean no stream is coming.
-          onWireEvent({ type: "error", message: toReadableStreamError(err) });
+          onWireEvent({ type: "error", message: toReadableStreamError(err, entry.runtime) });
         }
       })();
 
