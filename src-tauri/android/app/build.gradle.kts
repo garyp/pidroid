@@ -54,7 +54,9 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "app.pidroid"
-        minSdk = 24
+        // Keep in sync with ANDROID_MIN_SDK in scripts/android-versions.env
+        // (enforced by tests/android-versions-consistency.test.ts).
+        minSdk = 28
         targetSdk = 36
         versionCode = buildVersionCode
         versionName = buildVersionName

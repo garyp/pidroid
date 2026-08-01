@@ -10,13 +10,17 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        // Matches the consuming app (src-tauri/android/app/build.gradle.kts).
-        // litertlm-android's own AAR manifest declares minSdkVersion 23, so 24
-        // is compatible. Note the GPU `<uses-native-library>` entries in this
-        // module's AndroidManifest.xml are an API-28 feature — on API 24-27 the
-        // platform ignores them, which is exactly the desired degradation (the
-        // GPU backend simply fails to initialize and `load()` falls back).
-        minSdk = 24
+        // Matches the consuming app (src-tauri/android/app/build.gradle.kts)
+        // and ANDROID_MIN_SDK in scripts/android-versions.env (enforced by
+        // tests/android-versions-consistency.test.ts). litertlm-android's own
+        // AAR manifest declares minSdkVersion 23, so 28 is compatible.
+        //
+        // 28 is also the first level where the GPU `<uses-native-library>`
+        // entries in this module's AndroidManifest.xml actually bind — below
+        // 28 the platform ignores them and the GPU backend just fails to
+        // initialize, so `load()` silently fell back. Raising the floor to 28
+        // turns that from "degraded but tolerated" into "supported".
+        minSdk = 28
     }
 
     // Mirrors the compile settings every other Tauri Android plugin in this

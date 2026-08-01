@@ -10,7 +10,10 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        minSdk = 24
+        // Matches the consuming app and ANDROID_MIN_SDK in
+        // scripts/android-versions.env (enforced by
+        // tests/android-versions-consistency.test.ts).
+        minSdk = 28
     }
 
     // Mirrors the compile settings every other Tauri Android plugin in this

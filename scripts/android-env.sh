@@ -81,6 +81,18 @@ if [ -z "$_pidroid_ndk" ] || [ ! -d "$_pidroid_ndk" ]; then
 fi
 
 export NDK_HOME="$_pidroid_ndk"
+# ANDROID_NDK_ROOT is NOT redundant with NDK_HOME, and is load-bearing for any
+# crate whose build script drives CMake. cargo_mobile2 sets NDK_HOME (plus
+# TARGET_CC/TARGET_CXX/TARGET_AR) and nothing else, but a CMake sub-build has to
+# locate the NDK's own android.toolchain.cmake by path — and the crates that do
+# this read ANDROID_NDK / NDK_ROOT / ANDROID_NDK_ROOT, never NDK_HOME. The
+# 2026-07-31 llama.cpp spike hit exactly this: llama-cpp-sys-2's build.rs
+# panics with "Android NDK not found" without it, while its *bindgen* stage
+# succeeds (it has an extra ANDROID_HOME/ndk auto-detect fallback the CMake
+# stage lacks), so the failure looks unrelated to the NDK being present.
+# tests/android-versions-consistency.test.ts asserts this export so it stays a
+# contract rather than a happy accident.
+# See docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §2.
 export ANDROID_NDK_ROOT="$_pidroid_ndk"
 _pidroid_ndk_bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 

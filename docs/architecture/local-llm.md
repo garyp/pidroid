@@ -170,14 +170,14 @@ gives us two things a hosted provider's API would have resolved server-side:
   `SamplerConfig` exposes only topK/topP/temperature/seed — there is no stop-sequence knob —
   so `STOP_MARKERS` is enforced here instead.
 
-**Why app-side and not in `LlmEngineHost.kt`:** a table of per-model-family chat-template
+**Why app-side and not in `LiteRtLmEngineHost.kt`:** a table of per-model-family chat-template
 tokens is PiDroid-specific knowledge, and both plugins are deliberately model-agnostic and
 structured for extraction (see "Self-contained, future-standalone" above).
 
 On a stop marker the adapter settles the stream with a normal `done`, drops everything after
 it, and calls `PumpOptions.onEarlyStop`; `local-model-provider.ts` wires that to
 `plugin:local-llm|cancel_generation`. Cancelling is what protects the **next** turn:
-`LlmEngineHost.generate`'s `CancellationException` arm discards the conversation, so the KV
+`LiteRtLmEngineHost.generate`'s `CancellationException` arm discards the conversation, so the KV
 cache holding the dropped run-on text is thrown away and the following request replays a clean
 history. Letting the decode finish instead would leave that garbage in the engine's context for
 the rest of the session, because the prefix-delta rule below matches the engine's own turn by
@@ -200,7 +200,7 @@ A reasoning model's template decides for itself whether to emit a `<think>` bloc
 
 **`default(true)`** — so a model whose template reads this variable *thinks unless told not to*.
 LiteRT-LM carries the variable through `extraContext`, on both `ConversationConfig.extraContext`
-and the `extraContext` argument to `sendMessageAsync` (v0.14.0). `LlmEngineHost` passes it in
+and the `extraContext` argument to `sendMessageAsync` (v0.14.0). `LiteRtLmEngineHost` passes it in
 **both** places: the config's covers the preface and the `initialMessages` replay, while
 `sendMessageAsync`'s covers the message carrying the generation prompt — the one that actually
 decides whether the empty think block is pre-filled. Passing only the former would leave every
@@ -255,7 +255,7 @@ How the model's thinking reaches the UI also depends on the artifact:
 - **Stripped-template artifact** — thinking comes inline as literal `<think>…</think>` text in the
   answer stream. `response-text-scanner.ts` splits those runs out into `thinking_*` events.
 - **Jinja-preserving artifact** — LiteRT-LM routes thinking onto a separate **"thought" channel**
-  (`Message.channels["thought"]`), *not* into the answer text. The plugin host (`LlmEngineHost.kt`)
+  (`Message.channels["thought"]`), *not* into the answer text. The plugin host (`LiteRtLmEngineHost.kt`)
   reads that channel and forwards each incremental fragment as a distinct **`thinking_delta`**
   wire event; `event-adapter.ts` maps it to the same `thinking_start`/`_delta`/`_end` +
   `ThinkingContent` pipeline the scanner uses, so both artifact kinds render identically in the
@@ -322,7 +322,7 @@ produced turns spent entirely on reasoning with no answer and no tool call.
 ## Conversation-state mapping (prefix-delta rule)
 
 pi-ai sends the full message history on every request; a LiteRT-LM `Conversation` holds native
-KV-cache state. `LlmEngineHost.kt` keeps one live `Conversation` plus a record of the message
+KV-cache state. `LiteRtLmEngineHost.kt` keeps one live `Conversation` plus a record of the message
 prefix it has already ingested, so most turns can append just the delta instead of replaying the
 whole history:
 

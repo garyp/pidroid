@@ -58,13 +58,13 @@
  *    (`resultJson: '{"time":"12:00"}'`, docs/superpowers/plans/2026-07-24-local-llm-litert.md:430)
  *    shows `resultJson` holding the tool's actual result value directly —
  *    wrapping unconditionally would break that shape for the (much more
- *    common) non-error case. `LlmEngineHost.parseJsonOrRaw` (Kotlin side)
+ *    common) non-error case. `LiteRtLmEngineHost.parseJsonOrRaw` (Kotlin side)
  *    falls back to the raw string when a value isn't valid JSON, so a
  *    "Error: ..." prefixed non-JSON string round-trips fine as a raw
  *    string tool response.
  *
  * 5. `AssistantMessage` -> N wire messages, driven by
- *    `LlmEngineHost.historyMessage` (Kotlin): that function builds ONE
+ *    `LiteRtLmEngineHost.historyMessage` (Kotlin): that function builds ONE
  *    upstream `Message.model` per `HostMessage`, with at most one
  *    `ToolCall` each (`message.toolName?.let { listOf(ToolCall(...)) }`).
  *    So:

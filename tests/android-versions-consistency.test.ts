@@ -115,6 +115,31 @@ describe("android-versions.env is the single source of truth", () => {
     }
   });
 
+  it("exports ANDROID_NDK_ROOT from android-env.sh, not just NDK_HOME", () => {
+    // cargo_mobile2 hands cargo NDK_HOME + TARGET_CC/TARGET_CXX/TARGET_AR, which
+    // is enough for a pure-Rust or cc-rs crate. It is NOT enough for a crate
+    // whose build script drives CMake: those locate the NDK's own
+    // android.toolchain.cmake by reading ANDROID_NDK / NDK_ROOT /
+    // ANDROID_NDK_ROOT, and none of them fall back to NDK_HOME.
+    //
+    // This export therefore has to be deliberate. It was already present when
+    // the 2026-07-31 llama.cpp spike found it load-bearing, but only
+    // incidentally — nothing stopped a future cleanup from deleting it as
+    // "redundant with NDK_HOME", which would break any CMake-based dependency
+    // with a "Android NDK not found" panic that looks nothing like a missing
+    // export. See docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md.
+    const script = read("scripts/android-env.sh");
+    expect(script, "android-env.sh must export ANDROID_NDK_ROOT").toMatch(
+      /^\s*export ANDROID_NDK_ROOT=/m,
+    );
+    // Both must point at the same resolved NDK; two different paths would be
+    // worse than one missing export.
+    const ndkHome = /^\s*export NDK_HOME="([^"]+)"/m.exec(script)?.[1];
+    const ndkRoot = /^\s*export ANDROID_NDK_ROOT="([^"]+)"/m.exec(script)?.[1];
+    expect(ndkHome, "NDK_HOME export not found").toBeDefined();
+    expect(ndkRoot, "ANDROID_NDK_ROOT must resolve to the same NDK as NDK_HOME").toBe(ndkHome);
+  });
+
   it("matches the emulator api-level in android.yml", () => {
     const apiLevels = yamlValues(".github/workflows/android.yml", "api-level");
     expect(apiLevels.length, "expected at least one api-level in android.yml").toBeGreaterThan(0);

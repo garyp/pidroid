@@ -1,0 +1,1521 @@
+# llama.cpp Local-LLM Runtime Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Run GGUF models on-device via llama.cpp alongside the existing LiteRT-LM engine, selected per catalog entry, with real tool calling.
+
+**Architecture:** A second engine inside the existing `tauri-plugin-local-llm`, written in the plugin's own Rust core (no Kotlin, no JNI, no new Gradle module) using `llama-cpp-2`. Both engines share one lock so only one model is ever resident. The runtime is a catalog field, so it is known before download; the wire `LlmEvent` union is unchanged, so `event-adapter.ts` and `request-mapping.ts` need no edits.
+
+**Tech Stack:** Rust (`llama-cpp-2` 0.1.146, `llama-cpp-sys-2` 0.1.146, `self_cell`), Tauri 2 plugin, TypeScript/React, vitest, Playwright, Android NDK + CMake.
+
+**Spec:** [`../specs/2026-07-31-local-llm-llama-cpp-design.md`](../specs/2026-07-31-local-llm-llama-cpp-design.md)
+**Build evidence (read §2 and §6 before Task 5):** [`../decisions/2026-07-31-llama-cpp-android-build-spike.md`](../decisions/2026-07-31-llama-cpp-android-build-spike.md)
+
+## Global Constraints
+
+- **The crate version is decided by Task 4, not assumed.** Default, if Task 4's shim spike fails: pin both crates with `=` at `0.1.146` — the *newest* release that still has the tool-calling API, deleted upstream in `fed596a` (2026-06-08); 0.1.149+ have no tool support at all. If the spike succeeds: current `llama-cpp-2` plus our own `common_chat_*` shim. Either way, **the facade does not pin the sys crate** and a skew is a hard compile error after ~3.5 min of wasted CMake, so pin both. See the spec's "Version pinning" section.
+- **Do not paste the spec's example HF repo names into the catalog.** They are second-hand and explicitly unverified — huggingface.co was blocked when the spec was written. **Task 1 locks the real list before anything else runs**, so that the multi-gigabyte downloads can start by hand and proceed in the background.
+- **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
+- **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
+- **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding.
+- **Never modify** `src/agent/local-llm/event-adapter.ts` or `src/agent/local-llm/request-mapping.ts`. If you believe you need to, the wire protocol has drifted from the spec — stop and escalate.
+- **Existing catalog entries stay `runtime: "litert-lm"`.** This feature ships dormant.
+- **Every Rust change must pass** `cargo check --target aarch64-linux-android`, not just a host check — a host check skips all `#[cfg(target_os = "android")]` code.
+
+## File Structure
+
+**Created:**
+- `docs/superpowers/decisions/<date>-llama-cpp-model-catalog.md` — Task 1's locked model list
+- `src-tauri/plugins/tauri-plugin-local-llm/src/engine.rs` — the `LocalLlmEngine` trait both engines implement
+- `src-tauri/plugins/tauri-plugin-local-llm/src/litertlm_engine.rs` — trait impl forwarding to the Kotlin plugin (Android only)
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/mod.rs` — backend singleton, error enum, re-exports
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/model.rs` — GGUF load, magic assertion
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/context.rs` — context + `cached_tokens`
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/generate.rs` — template, sampler, decode loop, cancellation
+- `src-tauri/plugins/tauri-plugin-local-llm/src/llama/stream_decode.rs` — incremental UTF-8 + stop-sequence decoder
+- `tests/local-llm-runtime-selection.test.ts` — catalog/path/orphan unit tests
+- `tests/e2e/local-model-runtime-journey.spec.ts` — Settings→Chat journey
+- `tests/android/local-llm-llama.spec.ts` — emulator spec
+
+**Modified:**
+- `src/local-llm/catalog.ts` — `LocalLlmRuntime`, `runtime` field, runtime-aware `modelRelativePath`
+- `src/local-llm/orphan-sweep.ts` — accept both artifact filenames
+- `src-tauri/plugins/tauri-plugin-local-llm/src/models.rs` — `runtime`/`context_size` on load, `runtime` on status
+- `src-tauri/plugins/tauri-plugin-local-llm/src/{lib,mobile,desktop}.rs` — engine dispatch
+- `src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts` — guest types
+- `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml` — pinned deps
+- `src/extensions-default/local-model-provider.ts` — runtime in load call + `loadedModelKey`
+- `scripts/pin-local-models.mjs` — GGUF sibling selection
+- `scripts/setup-android-env.sh` — install cmake + libclang
+- `.github/workflows/android-build.yml` — source `android-env.sh` in the APK job
+- `src/ui/LocalModelSection.tsx` — runtime badge
+- `docs/architecture/local-llm.md` — two-runtime restructure
+
+---
+
+### Task 1: Research and lock the model catalog
+
+**First, deliberately.** This task needs network access to huggingface.co and produces **no code** —
+its deliverable is a decision document naming exact repos, revisions, filenames, sizes and hashes.
+It is first so the model list is locked before anything depends on it, and so the multi-gigabyte
+downloads can be started by hand and run in the background while Tasks 2–10 proceed.
+
+**Why a document and not catalog entries:** the `runtime` field these entries need does not exist
+until Task 2. Writing `AUTHORED_MODELS` here would not compile. Task 2 adds the field, Task 8 pins
+the network-derived values from this document — so the *decision* lands now and the *code* lands
+when there is somewhere to put it.
+
+Everything about specific HF repos in the spec is second-hand: huggingface.co was blocked from every
+environment used to write it, so no repo listing, file size, or quant name was ever confirmed. **Do
+not copy the spec's example repo names.** Verify each one.
+
+**Files:**
+- Create: `docs/superpowers/decisions/<date>-llama-cpp-model-catalog.md`
+
+**Interfaces:**
+- Consumes: nothing (first task)
+- Produces: for each chosen model — `id`, `hfRepo`, `revision` (SHA), `fileName`, `sizeBytes`,
+  `sha256`, `quant`, `contextWindow`, `toolCalling`, `thinking`. Tasks 2 and 8 consume these.
+
+- [ ] **Step 1: Target parity with the LiteRT-LM catalog**
+
+Today's entries are `qwen3-0.6b`, `qwen3-8b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`. Produce GGUF
+candidates covering the same ground:
+
+- **One small and one larger Qwen**, at sizes comparable to 0.6B and 8B — but on **Qwen3.5 or
+  Qwen3.6**, not Qwen3.
+- **Gemma 4 E2B and E4B.**
+
+**Architecture check before choosing.** Our vendored llama.cpp has `LLM_ARCH_QWEN35`, so a Qwen3.5
+model loads. If you pick a **3.6**, first confirm its architecture is present in the vendored
+`src/llama-arch.cpp` for whichever crate version Task 4 selects — a GGUF whose architecture is
+unknown to the build simply will not load, and this is cheap to check and expensive to discover
+later. If 3.6 is absent, fall back to 3.5 and note it.
+
+- [ ] **Step 2: Verify each candidate, first-hand**
+
+For every entry record, with a URL you actually opened:
+
+- exact repo, **revision SHA** (never a branch), filename, size in bytes, sha256
+- quant (**Q4_K_M is the floor** — below it, small models emit malformed tool calls)
+- confirmation it is a **single file** (reject multi-part `-00001-of-000N.gguf` for v1)
+- context window, and whether the template supports tools and thinking
+
+Prefer models with a fixture in llama.cpp's `tests/test-chat.cpp` — that makes their tool-call
+parsing regression-tested upstream. Publisher order: `unsloth`, then `bartowski`, then the vendor's
+own QAT GGUF.
+
+**Two `.gguf` files in a repo are not the weights**: `mmproj-*.gguf` (vision projector) and
+`mtp-*.gguf` (speculative-decoding drafter). Neither is a shard; neither is what we want.
+
+- [ ] **Step 3: Check for a QAT GGUF of Gemma 4**
+
+Google reportedly publishes `google/gemma-4-E{2,4}B-it-qat-q4_0-gguf` — QAT training exported to
+Q4_0 GGUF. If it exists, evaluate against the unsloth/bartowski quants and prefer it if quality
+holds, since it ships the vendor's own template.
+
+Sizing check while there: Gemma 4's "E2B" is 2.3B *effective* of 5B total (Per-Layer Embeddings), so
+the GGUF carries full PLE tables. Record the **real** file size and budget RAM against it, not
+against "2B".
+
+- [ ] **Step 4: Resolve the wNa8o8 question — check the CONTAINER, not the name**
+
+`wNa8o8` is a **quantization recipe** (N-bit weights, 8-bit activations/outputs), not a container
+format — it may appear only in a model card or config. So "is it wNa8o8" is the wrong question. Ask:
+
+1. **What container is it published in?** `.litertlm` vs compressed-tensors/safetensors. Google's
+   `-qat-mobile-ct` naming suggests compressed-tensors for at least one variant.
+2. **Is there a pre-converted QAT GGUF** of the same base model?
+
+Route the outcome:
+
+- **`.litertlm` container** → propose it as a **`runtime: "litert-lm"` entry** in the findings doc.
+  Not a llama.cpp entry, but a mobile-QAT Gemma 4 is exactly what that engine exists for, so this is
+  an opportunity, not a dead end. Do not discard it and do not mis-file it here.
+- **Convertible checkpoint** → note that GGUF quantization is **weight-only**; there is no static
+  activation quantization in GGUF, so the `a8o8` half cannot survive conversion. Prefer a
+  **pre-converted** QAT GGUF over rolling our own — naively converted QAT checkpoints are reported to
+  underperform plain PTQ.
+
+Record what you found, including the container, rather than reasoning from the name.
+
+- [ ] **Step 5: Pick the emulator test model too**
+
+Task 10 needs a small GGUF for the Android suite. Confirm a **SmolLM2-135M-Instruct** GGUF
+(~140 MB at Q8_0) and record its repo/revision/filename in the same document, so Task 10 has it
+ready. It converts as the ordinary `llama` architecture, so support is not in question.
+
+- [ ] **Step 6: Write the decision document**
+
+Record: what you chose, what you rejected and why, **every URL you opened**, and any spec claim your
+findings contradict — the spec's "Which models, and from where" section is explicitly marked
+unverified and should be corrected from this task's results.
+
+End the document with a **ready-to-run download list** (repo, revision, filename, size, sha256) so
+the large artifacts can be fetched by hand immediately, in parallel with the rest of the plan.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add docs/superpowers/decisions/
+git commit -m "docs(local-llm): lock the GGUF model catalog"
+```
+
+**Then start the downloads** before moving on to Task 2 — they are the long pole and nothing else in
+the plan blocks on them.
+
+---
+
+### Task 2: Runtime dimension in the catalog
+
+Pure TypeScript data layer. No Rust, no UI. Everything downstream depends on these names.
+
+**Files:**
+- Modify: `src/local-llm/catalog.ts`
+- Modify: `src/local-llm/orphan-sweep.ts`
+- Test: `tests/local-llm-runtime-selection.test.ts` (create)
+
+**Interfaces:**
+- Consumes: nothing (first task)
+- Produces:
+  - `export type LocalLlmRuntime = "litert-lm" | "llama-cpp"`
+  - `LocalModelEntry.runtime: LocalLlmRuntime` (also on `AuthoredModelEntry`, `LocalModelVariant`)
+  - `export function artifactFileName(runtime: LocalLlmRuntime): string` → `"model.litertlm"` | `"model.gguf"`
+  - `modelRelativePath(entry: LocalModelEntry, soc: string): string` — signature unchanged, reads `entry.runtime` internally
+
+- [ ] **Step 1: Write the failing test**
+
+Create `tests/local-llm-runtime-selection.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import {
+  LOCAL_MODEL_CATALOG,
+  artifactFileName,
+  modelRelativePath,
+  type LocalModelEntry,
+} from "../src/local-llm/catalog";
+
+function entry(over: Partial<LocalModelEntry> = {}): LocalModelEntry {
+  return {
+    id: "test-model", name: "Test", hfRepo: "acme/test", runtime: "litert-lm",
+    url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
+    requiresHfToken: false, toolCalling: true, thinking: false,
+    backends: ["cpu"], contextWindow: 4096, ...over,
+  };
+}
+
+describe("artifact filename is runtime-derived", () => {
+  it("maps each runtime to its artifact filename", () => {
+    expect(artifactFileName("litert-lm")).toBe("model.litertlm");
+    expect(artifactFileName("llama-cpp")).toBe("model.gguf");
+  });
+
+  it("builds a .litertlm path for a litert-lm entry", () => {
+    expect(modelRelativePath(entry({ runtime: "litert-lm" }), "portable")).toBe(
+      "models/test-model/portable/model.litertlm",
+    );
+  });
+
+  it("builds a .gguf path for a llama-cpp entry", () => {
+    expect(modelRelativePath(entry({ runtime: "llama-cpp" }), "portable")).toBe(
+      "models/test-model/portable/model.gguf",
+    );
+  });
+
+  it("keeps the soc slot segment so variants still coexist", () => {
+    expect(modelRelativePath(entry({ runtime: "llama-cpp" }), "qualcomm-sm8750")).toBe(
+      "models/test-model/qualcomm-sm8750/model.gguf",
+    );
+  });
+
+  it("ships every existing catalog entry as litert-lm", () => {
+    expect(LOCAL_MODEL_CATALOG.length).toBeGreaterThan(0);
+    for (const e of LOCAL_MODEL_CATALOG) {
+      expect(e.runtime, `${e.id} must declare a runtime`).toBe("litert-lm");
+    }
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `npx vitest run tests/local-llm-runtime-selection.test.ts`
+Expected: FAIL — `artifactFileName` is not exported.
+
+- [ ] **Step 3: Implement in `src/local-llm/catalog.ts`**
+
+Add the type and helper near `LocalLlmBackend` (around line 33):
+
+```ts
+/** Which on-device engine executes a given catalog entry's artifact.
+ *
+ * This is a catalog property, NOT a global setting and NOT sniffed from the
+ * file: the runtime decides the artifact FILENAME, so it must be known before
+ * the download exists. It also scopes the meaning of `backends`,
+ * `contextWindow`, `thinking` and `toolCalling` — see
+ * docs/superpowers/specs/2026-07-31-local-llm-llama-cpp-design.md
+ * ("Why not a global setting"). */
+export type LocalLlmRuntime = "litert-lm" | "llama-cpp";
+
+/** Final path segment for a runtime's artifact. The engine additionally
+ * asserts the file's magic bytes match the declared runtime at load time, so a
+ * mis-authored entry fails loudly rather than confusingly downstream. */
+export function artifactFileName(runtime: LocalLlmRuntime): string {
+  return runtime === "llama-cpp" ? "model.gguf" : "model.litertlm";
+}
+```
+
+Add `runtime: LocalLlmRuntime;` to `AuthoredModelEntry`, to `LocalModelVariant`, and to
+`LocalModelEntry` (with a doc comment pointing at `LocalLlmRuntime`). Add
+`runtime: "litert-lm",` to all four `AUTHORED_MODELS` entries and all three
+`E2E_TEST_AUTHORED_MODELS` entries. Then change the last line of `modelRelativePath`:
+
+```ts
+export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
+  return `models/${entry.id}/${sanitizeSocSegment(soc)}/${artifactFileName(entry.runtime)}`;
+}
+```
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `npx vitest run tests/local-llm-runtime-selection.test.ts`
+Expected: PASS (5 tests)
+
+- [ ] **Step 5: Make the orphan sweep runtime-aware**
+
+`src/local-llm/orphan-sweep.ts`'s `parseModelSlotPath` hardcodes `parts[3] !== "model.litertlm"`
+(`:32`), so every `.gguf` download would be classified as an orphan and deleted on next mount. It must
+accept either filename *and* check the filename matches the entry's declared runtime — otherwise a
+stale `.litertlm` left behind when an entry switches runtime would never be swept.
+
+Add to `tests/local-llm-runtime-selection.test.ts`:
+
+```ts
+import { findOrphanedDownloads } from "../src/local-llm/orphan-sweep";
+import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
+
+const ROOT = "/downloads";
+const row = (downloadId: number, absolutePath: string) =>
+  ({ downloadId, absolutePath, status: "complete" }) as unknown as DownloadEntry;
+
+describe("orphan sweep is runtime-aware", () => {
+  const catalog = [
+    entry({ id: "gguf-model", runtime: "llama-cpp", pinned: true }),
+    entry({ id: "litert-model", runtime: "litert-lm", pinned: true }),
+  ];
+
+  it("keeps a .gguf slot belonging to a llama-cpp entry", () => {
+    expect(
+      findOrphanedDownloads([row(1, `${ROOT}/models/gguf-model/portable/model.gguf`)], ROOT, catalog),
+    ).toEqual([]);
+  });
+
+  it("keeps a .litertlm slot belonging to a litert-lm entry", () => {
+    expect(
+      findOrphanedDownloads([row(2, `${ROOT}/models/litert-model/portable/model.litertlm`)], ROOT, catalog),
+    ).toEqual([]);
+  });
+
+  it("orphans an artifact whose filename contradicts the entry's runtime", () => {
+    // Entry switched to llama-cpp; the old .litertlm can never be selected again.
+    expect(
+      findOrphanedDownloads([row(3, `${ROOT}/models/gguf-model/portable/model.litertlm`)], ROOT, catalog),
+    ).toHaveLength(1);
+  });
+
+  it("still orphans a path whose id is not in the catalog", () => {
+    expect(
+      findOrphanedDownloads([row(4, `${ROOT}/models/removed/portable/model.gguf`)], ROOT, catalog),
+    ).toHaveLength(1);
+  });
+});
+```
+
+Implement by having `parseModelSlotPath` return `{ id, soc, fileName }`, accepting `parts[3]` when it
+is either artifact filename, and adding the runtime check to `findOrphanedDownloads`:
+
+```ts
+const expected = artifactFileName(catalog.find((e) => e.id === id)!.runtime);
+if (!isKnownCatalogSlot(id, soc, catalog) || fileName !== expected) {
+  orphans.push({ downloadId: row.downloadId, id, soc });
+}
+```
+
+Guard the `.find()!` — reorder so `isKnownCatalogSlot` (which already handles a missing entry) is
+evaluated first and short-circuits.
+
+- [ ] **Step 6: Run the full unit suite**
+
+Run: `npm test`
+Expected: PASS. `npm run build` must also pass — `runtime` is a required field, so every construction
+site of these types is a compile error until updated. Fix each one.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/local-llm/catalog.ts src/local-llm/orphan-sweep.ts tests/local-llm-runtime-selection.test.ts
+git commit -m "feat(local-llm): make the engine runtime a catalog property"
+```
+
+---
+
+### Task 3: Wire protocol and engine dispatch scaffolding
+
+Rust plumbing only. The llama.cpp arm returns a clear "not implemented" — the suite stays green and
+the LiteRT-LM path is provably untouched.
+
+**Files:**
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/models.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/lib.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/mobile.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/desktop.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/guest-js/index.ts`
+
+**Interfaces:**
+- Consumes: `LocalLlmRuntime` string values `"litert-lm"` / `"llama-cpp"` from Task 2
+- Produces:
+  - Rust `enum Runtime { LitertLm, LlamaCpp }` with `Runtime::parse(&str) -> Result<Self>`
+  - `LoadModelRequest.runtime: String`, `LoadModelRequest.context_size: Option<u32>`
+  - `StatusResponse.runtime: Option<String>`
+  - guest-js `loadModel({ runtime, contextSize, ... })`
+
+- [ ] **Step 1: Add the wire fields in `models.rs`**
+
+In `LoadModelRequest`:
+
+```rust
+    /// Which on-device engine runs this artifact: "litert-lm" | "llama-cpp".
+    /// Authored per catalog entry (see src/local-llm/catalog.ts) — never
+    /// sniffed and never a global preference, because it decides the artifact
+    /// filename and therefore has to be known before the download exists.
+    pub runtime: String,
+    /// Requested KV-cache size in tokens. Meaningful only for "llama-cpp",
+    /// where n_ctx is a load parameter; a LiteRT-LM artifact bakes its
+    /// cache_length in at conversion time and ignores this.
+    pub context_size: Option<u32>,
+```
+
+In `StatusResponse`:
+
+```rust
+    /// Which engine currently holds the loaded model, if any. Absent when
+    /// nothing is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+```
+
+- [ ] **Step 2: Add the `Runtime` enum in `models.rs`**
+
+```rust
+/// The engine selector carried by `LoadModelRequest.runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    LitertLm,
+    LlamaCpp,
+}
+
+impl Runtime {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "litert-lm" => Ok(Self::LitertLm),
+            "llama-cpp" => Ok(Self::LlamaCpp),
+            other => Err(format!(
+                "unknown runtime {other:?} (expected \"litert-lm\" or \"llama-cpp\")"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LitertLm => "litert-lm",
+            Self::LlamaCpp => "llama-cpp",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+
+    #[test]
+    fn parses_known_runtimes_and_rejects_others() {
+        assert_eq!(Runtime::parse("litert-lm"), Ok(Runtime::LitertLm));
+        assert_eq!(Runtime::parse("llama-cpp"), Ok(Runtime::LlamaCpp));
+        assert!(Runtime::parse("gguf").is_err());
+        assert!(Runtime::parse("").is_err());
+    }
+
+    #[test]
+    fn as_str_round_trips_through_parse() {
+        for r in [Runtime::LitertLm, Runtime::LlamaCpp] {
+            assert_eq!(Runtime::parse(r.as_str()), Ok(r));
+        }
+    }
+}
+```
+
+- [ ] **Step 3: Run the Rust tests**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm`
+Expected: PASS (2 tests)
+
+- [ ] **Step 4: Extract the `LocalLlmEngine` trait**
+
+Create `src/engine.rs`. This is the seam both engines implement, so the dispatch below is one code
+path rather than a `match` repeated at every command:
+
+```rust
+use tauri::ipc::Channel;
+use crate::models::{LlmEvent, LoadModelRequest, LoadModelResponse, LocalLlmRequest, Runtime, StatusResponse};
+use crate::Result;
+
+/// The contract every on-device engine satisfies.
+///
+/// Implemented by `LiteRtLmEngine` (a thin forwarder to the Kotlin plugin,
+/// Android only) and `LlamaCppEngine` (Rust-native, every platform). The trait
+/// lives here rather than being implied by a match in mobile.rs so the
+/// one-engine-at-a-time invariant has exactly one enforcement point: the
+/// `Option<Box<dyn LocalLlmEngine>>` in plugin state.
+pub trait LocalLlmEngine: Send + Sync {
+    fn load(&mut self, req: &LoadModelRequest) -> Result<LoadModelResponse>;
+    fn generate(&self, req: &LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()>;
+    fn cancel_generation(&self, request_id: &str) -> Result<()>;
+    fn unload(&mut self) -> Result<()>;
+    fn status(&self) -> Result<StatusResponse>;
+
+    /// Which runtime this engine is, for `status()` and the swap check.
+    fn runtime(&self) -> Runtime;
+
+    /// LiteRT-LM-only introspection. Defaulted rather than mandatory: llama.cpp
+    /// at the pinned version has no MTP support to report on, and forcing every
+    /// engine to answer would push a LiteRT-LM-shaped question into an engine
+    /// with no opinion on it.
+    fn supports_speculative_decoding(&self) -> Option<bool> { None }
+}
+```
+
+Create `src/litertlm_engine.rs` (`#[cfg(mobile)]`) holding a `LiteRtLmEngine` struct whose methods
+are the `run_mobile_plugin` forwards currently inlined in `mobile.rs`. **The Kotlin side does not
+change at all** — this is a pure move. `runtime()` returns `Runtime::LitertLm`;
+`supports_speculative_decoding` returns what the Kotlin `status`/`load` response already carries.
+
+- [ ] **Step 5: Route every command through the resident engine**
+
+Plugin state becomes `Mutex<Option<Box<dyn LocalLlmEngine>>>`. `load_model` parses
+`payload.runtime` first (rejecting an unknown value before doing any work), then:
+
+```rust
+// One engine at a time, across BOTH runtimes. This is a memory constraint, not
+// tidiness: each engine holds multi-gigabyte weights and loading a second
+// before releasing the first is an OOM kill on a phone. Dropping the resident
+// engine BEFORE constructing the new one is the whole invariant, and it lives
+// here and nowhere else. It is also the concrete reason llama.cpp is in THIS
+// plugin rather than a second one — two plugins would mean two independent
+// locks and no shared view of what is resident.
+let mut slot = self.engine.lock();
+if slot.as_ref().map(|e| e.runtime()) != Some(requested) {
+    if let Some(mut old) = slot.take() { let _ = old.unload(); }
+    *slot = Some(new_engine(requested)?);
+}
+slot.as_mut().expect("just populated").load(&payload)
+```
+
+`new_engine(runtime)` is the platform-dependent factory: on mobile it can build either; on desktop
+`Runtime::LitertLm` returns `UNSUPPORTED_PLATFORM` (there is no Kotlin there) while
+`Runtime::LlamaCpp` succeeds. Keep the trait itself platform-neutral — the asymmetry belongs in the
+factory.
+
+For now `new_engine` returns "llama-cpp runtime not yet implemented" for `Runtime::LlamaCpp`; Task 5
+fills it in. `generate`, `cancel_generation`, `unload_model` and `status` delegate to the resident
+engine or return a "no model loaded" error.
+
+`get_device_soc` stays **outside** the trait — it answers a question about the device, not a loaded
+engine, and must work with nothing loaded (the download UI calls it at boot).
+
+- [ ] **Step 6: Update `guest-js/index.ts`**
+
+Add to `loadModel`'s parameter object and to the `status()` return type:
+
+```ts
+  /** Which on-device engine runs this artifact. Authored per catalog entry
+   * (src/local-llm/catalog.ts), never sniffed — it decides the artifact
+   * filename, so it is known before the file exists. */
+  runtime: "litert-lm" | "llama-cpp";
+  /** Requested KV-cache size in tokens. llama-cpp only; a LiteRT-LM artifact
+   * bakes its cache_length in at conversion time. */
+  contextSize?: number;
+```
+
+- [ ] **Step 7: Verify both targets compile**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm && source ../scripts/android-env.sh && cargo check --target aarch64-linux-android`
+Expected: PASS both. A host-only check does not compile the `#[cfg(target_os = "android")]` arms.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src-tauri/plugins/tauri-plugin-local-llm/
+git commit -m "feat(local-llm): add runtime selector to the plugin wire protocol"
+```
+
+---
+
+### Task 4: Decide the crate version — does our own shim link?
+
+**A spike, not a feature.** Its output is a decision plus evidence, and it gates Task 5's
+`Cargo.toml`. Do it before any engine code exists, so we are not committed to a frozen dependency by
+default.
+
+The problem: `llama-cpp-2` 0.1.146 is the newest release with the tool-calling API we need; upstream
+deleted it in `fed596a`. But the C++ that does the work — `common/chat.cpp`,
+`chat-auto-parser-*.cpp`, `chat-diff-analyzer.cpp` — is **still vendored and still compiled** in the
+current 0.1.153, behind a `common` cargo feature that is on by default. Only the FFI wrapper is gone.
+
+**The question:** can a downstream crate compile its own `extern "C"` shim over `common_chat_*` and
+link it against `llama-cpp-sys-2`'s build? If yes, we take current llama.cpp plus a small shim we
+own. If no, we pin 0.1.146 and accept a dead end.
+
+**Option ranking, for when you write the decision:** shim > pin 0.1.146 > Rust-native. The
+Rust-native option (render with `minijinja`, constrain with `llguidance`, parse ourselves) is real
+but ranks last: constraint is the easy half, and it still leaves us needing each model family's
+tool-call convention — exactly what llama.cpp's autoparser derives for free.
+
+**Independently of the outcome, adopt `llguidance` for constrained decoding.** The
+`llguidance_sampler` module exists in *both* 0.1.146 and 0.1.153 and enforces JSON Schema directly,
+so a tool's parameter schema needs no grammar-conversion step. One caveat from its own docs: building
+the `TokEnv` walks the entire vocabulary (hundreds of ms), so build it **once per model** and reuse
+the `Arc`-backed handle — never per request or per grammar.
+
+**Files:** throwaway. Work in a scratch directory or a branch you discard; commit only the findings
+doc.
+
+- [ ] **Step 1: Minimal link test**
+
+In a scratch crate depending on `llama-cpp-2 = "0.1.153"` (default features, so `common` is on), add
+a `build.rs` using `cc` to compile a one-function C++ shim:
+
+```cpp
+// shim.cpp
+#include "chat.h"
+extern "C" int pidroid_chat_smoke() {
+    // Any symbol from common/chat.cpp is enough to prove linkage.
+    auto tmpls = common_chat_templates_init(nullptr, "chatml");
+    return tmpls ? 1 : 0;
+}
+```
+
+You will need the include path for `llama.cpp/common`. `llama-cpp-sys-2`'s build emits
+`cargo:include=` / `DEP_LLAMA_CPP_*` metadata — inspect `OUT_DIR` and the emitted `cargo:` lines to
+find it rather than hardcoding a path.
+
+- [ ] **Step 2: Build it, host target first**
+
+Run: `cargo build`
+Expected: links, or fails with `undefined reference to common_chat_templates_init`.
+
+A link failure here is the whole answer for the host. If it links, continue.
+
+- [ ] **Step 3: Repeat for Android**
+
+Run: `source scripts/android-env.sh && cargo build --target aarch64-linux-android`
+Expected: same result. This matters independently — the Android build goes through
+`cargo_mobile2` and a different C++ stdlib configuration, so a host success does not imply it.
+
+- [ ] **Step 4: If it links, size the real shim**
+
+Sketch (do not fully implement) the shim surface the design actually needs, and record an estimate:
+
+- `common_chat_templates_init` / `common_chat_templates_apply` — render with tools, return prompt +
+  grammar + triggers + `chat_format`
+- `common_chat_parse` (or the streaming diff equivalent) — output text to structured tool calls
+- Enough of `common_chat_msg` / `common_chat_tool` to marshal across the boundary
+
+The relevant prior art is the deleted `wrapper_oai.cpp` from `fed596a` — read it at that commit for
+the shape, since it solved exactly this problem.
+
+- [ ] **Step 5: Record the decision**
+
+Write `docs/superpowers/decisions/<date>-llama-cpp-version-choice.md` with the link-test output for
+both targets, the decision, and the reasoning. Then set Task 5's `Cargo.toml` accordingly:
+
+- **Shim links** → `llama-cpp-2 = "0.1.153"` (or current) + our shim. Update the Global Constraints
+  pin note, and the spec's "Version pinning" section, to match. Speculative decoding becomes
+  reachable later; note that but do not implement it.
+- **Shim does not link** → pin `=0.1.146` as the plan currently specifies, and record the link
+  failure so nobody re-litigates it.
+
+Either way the engine code in Tasks 4–5 is unchanged; only how it obtains template/parse differs.
+
+---
+
+### Task 5: llama.cpp dependency, toolchain, and model loading
+
+First task that actually compiles llama.cpp. Read the spike doc's §2 and §6 before starting.
+
+**Files:**
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml`
+- Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/mod.rs`
+- Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/model.rs`
+- Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/context.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/{lib,mobile,desktop}.rs`
+- Modify: `scripts/setup-android-env.sh`
+- Modify: `.github/workflows/android-build.yml`
+
+**Interfaces:**
+- Consumes: `Runtime` from Task 3
+- Produces:
+  - `llama::Error` (variants `Cancelled`, `Panicked`, `InvalidInput(String)`, `NotFound{what,path}`, `Unsupported(&'static str)`, `PromptTooLong{tokens,context_size}`, `Llama{op,message}`)
+  - `llama::Model::load(ModelLoadParams) -> Result<ModelRef, Error>`, `ModelRef = Arc<Model>`
+  - `llama::Context::new(&ModelRef, ContextParams) -> Result<ContextRef, Error>`, `ContextRef = Arc<Context>`
+  - `llama::Context::with_context_and_cache_mut(...)` — used by Task 6
+
+- [ ] **Step 1: Add pinned dependencies**
+
+In `src-tauri/plugins/tauri-plugin-local-llm/Cargo.toml`:
+
+```toml
+# llama.cpp engine. 0.1.146 is the NEWEST release that still has the
+# OpenAI-compat tool-calling API (apply_chat_template_oaicompat,
+# ChatParseStateOaicompat). Upstream deleted it in fed596a (2026-06-08,
+# "remove openai-compatible api functionality"), so 0.1.149+ — including the
+# current 0.1.153 — cannot pass tools into a chat template at all. This is a
+# deliberate dead-end pin, NOT a version to bump. Read the spec's "Version
+# pinning: 0.1.146, and why not the latest" before changing either number.
+#
+# BOTH pinned with `=`: llama-cpp-2 does not pin llama-cpp-sys-2, and a skew
+# removes the `llama_rs_apply_chat_template_oaicompat` FFI symbol — 22 compile
+# errors, after ~3.5 min of wasted CMake, because the sys crate builds before
+# the facade fails. See
+# docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §6.
+#
+# Default features (`openmp`, `android-shared-stdcxx`) are correct on Android:
+# build.rs skips openmp there, and android-shared-stdcxx is what makes CMake use
+# ANDROID_STL=c++_shared and emit `cargo:rustc-link-lib=c++_shared` — which is
+# in turn what makes cargo_mobile2 auto-package libc++_shared.so into jniLibs.
+llama-cpp-2 = "=0.1.146"
+llama-cpp-sys-2 = "=0.1.146"
+self_cell = "1"
+```
+
+Scope these to `[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]` — i.e. everywhere we ship. Do not put them in the bare
+`[dependencies]` table without thought: a host `cargo check` will then trigger a host CMake build.
+
+- [ ] **Step 2: Verify the dependency resolves and builds for Android**
+
+Run: `cd src-tauri && cargo update -p llama-cpp-sys-2 --precise 0.1.146 && source ../scripts/android-env.sh && time cargo check --target aarch64-linux-android`
+Expected: PASS. Budget ~2.5 min for the cold CMake stage. If it panics with
+`Android NDK not found`, `ANDROID_NDK_ROOT` is not exported — re-source `scripts/android-env.sh`.
+
+- [ ] **Step 3: Write the failing test for the GGUF magic assertion**
+
+In `src/llama/model.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::has_gguf_magic;
+
+    #[test]
+    fn accepts_a_gguf_header() {
+        assert!(has_gguf_magic(b"GGUF\x03\x00\x00\x00"));
+    }
+
+    #[test]
+    fn rejects_a_non_gguf_header() {
+        assert!(!has_gguf_magic(b"\x00asm\x01\x00\x00\x00"));
+        assert!(!has_gguf_magic(b"GGU"));
+        assert!(!has_gguf_magic(b""));
+    }
+}
+```
+
+- [ ] **Step 4: Run it to verify it fails**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm has_gguf`
+Expected: FAIL — `has_gguf_magic` not found.
+
+- [ ] **Step 5: Implement `llama/mod.rs`, `llama/model.rs`, `llama/context.rs`**
+
+`mod.rs` — backend singleton and errors:
+
+```rust
+mod context;
+mod model;
+
+pub use context::*;
+pub use model::*;
+
+use llama_cpp_2::llama_backend::LlamaBackend;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Generation cancelled")]
+    Cancelled,
+    #[error("Generation panicked")]
+    Panicked,
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error("{what} not found at {path}")]
+    NotFound { what: &'static str, path: String },
+    #[error("{0}")]
+    Unsupported(&'static str),
+    #[error("Prompt length {tokens} exceeds context size {context_size}")]
+    PromptTooLong { tokens: usize, context_size: u32 },
+    #[error("{op}: {message}")]
+    Llama { op: &'static str, message: String },
+}
+
+/// Process-global, initialised once. llama.cpp's backend is not per-model.
+static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
+
+/// Poisoning is not a correctness signal here — a panic during generation is
+/// already handled by catch_unwind, which invalidates the token cache. Taking
+/// the inner guard keeps one panicked turn from bricking the engine.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn backend() -> Result<&'static LlamaBackend, Error> {
+    match BACKEND.get_or_init(|| LlamaBackend::init().map_err(|e| e.to_string())) {
+        Ok(b) => Ok(b),
+        Err(message) => Err(Error::Llama { op: "Failed to initialize backend", message: message.clone() }),
+    }
+}
+```
+
+`model.rs` — load plus the magic assertion:
+
+```rust
+use llama_cpp_2::model::LlamaModel;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::{backend, Error};
+
+pub struct ModelLoadParams {
+    pub model_path: String,
+    pub n_gpu_layers: Option<u32>,
+    pub use_mmap: Option<bool>,
+    pub use_mlock: Option<bool>,
+}
+
+pub struct Model { model: LlamaModel }
+pub type ModelRef = Arc<Model>;
+
+/// GGUF files start with the four ASCII bytes "GGUF". Checked before handing
+/// the path to llama.cpp so a catalog entry that declares the wrong runtime
+/// fails with a clear message instead of an opaque loader error.
+pub(crate) fn has_gguf_magic(header: &[u8]) -> bool {
+    header.starts_with(b"GGUF")
+}
+
+impl Model {
+    pub fn load(params: ModelLoadParams) -> Result<ModelRef, Error> {
+        let path = Path::new(&params.model_path);
+        if !path.exists() {
+            return Err(Error::NotFound { what: "Model file", path: params.model_path.clone() });
+        }
+
+        let mut header = [0u8; 4];
+        let read = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut header))
+            .map_err(|e| Error::Llama { op: "Failed to read model header", message: e.to_string() })?;
+        if !has_gguf_magic(&header[..read]) {
+            return Err(Error::InvalidInput(format!(
+                "{} is not a GGUF file (bad magic) — check the catalog entry's runtime",
+                params.model_path
+            )));
+        }
+
+        let backend = backend()?;
+        let mut model_params = llama_cpp_2::model::params::LlamaModelParams::default();
+        if let Some(n) = params.n_gpu_layers { model_params = model_params.with_n_gpu_layers(n); }
+        if let Some(l) = params.use_mlock { model_params = model_params.with_use_mlock(l); }
+
+        let model = LlamaModel::load_from_file(backend, path, &model_params)
+            .map_err(|e| Error::Llama { op: "Failed to load model", message: e.to_string() })?;
+        Ok(Arc::new(Model { model }))
+    }
+
+    pub(crate) fn model(&self) -> &LlamaModel { &self.model }
+}
+```
+
+`context.rs` — the context plus the token cache Task 6 needs. `LlamaContext` borrows the model, so
+`self_cell` is what lets an owning struct hold both:
+
+```rust
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::token::LlamaToken;
+use self_cell::self_cell;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
+
+use super::model::ModelRef;
+use super::{backend, lock, Error};
+
+pub struct ContextParams { pub context_size: Option<u32>, pub n_threads: Option<i32> }
+
+self_cell!(
+    struct ContextCell {
+        owner: ModelRef,
+        #[covariant]
+        dependent: LlamaContext,
+    }
+);
+
+struct ContextState { cell: ContextCell, cached_tokens: Vec<LlamaToken> }
+
+pub struct Context { state: Mutex<ContextState> }
+pub type ContextRef = Arc<Context>;
+
+// LlamaContext is not auto-Send/Sync, but every access goes through the mutex
+// above and the engine is used from exactly one spawn_blocking task at a time.
+unsafe impl Send for Context {}
+unsafe impl Sync for Context {}
+
+impl Context {
+    pub fn new(model: &ModelRef, params: ContextParams) -> Result<ContextRef, Error> {
+        let mut cp = LlamaContextParams::default();
+        if let Some(size) = params.context_size {
+            let size = NonZeroU32::new(size)
+                .ok_or_else(|| Error::InvalidInput("context_size must be > 0".into()))?;
+            cp = cp.with_n_ctx(Some(size));
+        }
+        if let Some(t) = params.n_threads {
+            if t <= 0 { return Err(Error::InvalidInput("n_threads must be > 0".into())); }
+            cp = cp.with_n_threads(t).with_n_threads_batch(t);
+        }
+        let cell = ContextCell::try_new(Arc::clone(model), |m| {
+            m.model().new_context(backend()?, cp)
+                .map_err(|e| Error::Llama { op: "Failed to create context", message: e.to_string() })
+        })?;
+        Ok(Arc::new(Context { state: Mutex::new(ContextState { cell, cached_tokens: Vec::new() }) }))
+    }
+
+    pub(crate) fn with_context_and_cache_mut<R>(
+        &self,
+        f: impl for<'a, 'b> FnOnce(&'b mut LlamaContext<'a>, &'b mut Vec<LlamaToken>) -> R,
+    ) -> R {
+        let mut state = lock(&self.state);
+        let ContextState { cell, cached_tokens } = &mut *state;
+        cell.with_dependent_mut(|_owner, ctx| f(ctx, cached_tokens))
+    }
+
+    pub(crate) fn invalidate_cache(&self) { lock(&self.state).cached_tokens.clear(); }
+}
+```
+
+Default `n_threads` to `max(1, available_parallelism() / 2)` at the call site — using every core
+starves the UI thread on a phone.
+
+- [ ] **Step 6: Run the tests**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm`
+Expected: PASS (magic tests + Task 3's Runtime tests)
+
+- [ ] **Step 7: Wire load/unload/status into dispatch**
+
+In `mobile.rs` and `desktop.rs`, make the `Runtime::LlamaCpp` arm of `load_model` call
+`llama::Model::load` then `llama::Context::new`, storing both in plugin state and recording the
+runtime. `unload_model` drops them; `status` reports `runtime: Some("llama-cpp")`. `generate` still
+returns "not yet implemented" — that is Task 6. Run every call on
+`tauri::async_runtime::spawn_blocking` wrapped in `catch_unwind`: model load is multi-second and
+CPU-bound.
+
+In `desktop.rs`, the `Runtime::LitertLm` arm keeps returning `UNSUPPORTED_PLATFORM`; only the
+llama.cpp arm works there.
+
+- [ ] **Step 8: Add cmake + libclang to the toolchain script**
+
+`scripts/setup-android-env.sh` does not install them today. Add both to its apt step, with a comment:
+
+```bash
+# cmake and libclang are hard prerequisites of llama-cpp-sys-2: it compiles
+# llama.cpp from source via CMake and generates bindings with bindgen 0.72.
+# Neither is implied by the Android SDK/NDK install.
+```
+
+- [ ] **Step 9: Make the CI APK job source `android-env.sh`**
+
+`.github/workflows/android-build.yml`'s `Build debug APK` step currently relies on
+`android-actions/setup-android` exporting `ANDROID_NDK_ROOT`. That is the same incidental dependency
+we removed in `6f53008`. Change the step to `source scripts/android-env.sh && npm run test:android:build`
+and note why in a comment.
+
+- [ ] **Step 10: Verify Android compiles and commit**
+
+Run: `source scripts/android-env.sh && cd src-tauri && cargo check --target aarch64-linux-android`
+Expected: PASS
+
+```bash
+git add src-tauri/plugins/tauri-plugin-local-llm/ src-tauri/Cargo.lock scripts/setup-android-env.sh .github/workflows/android-build.yml
+git commit -m "feat(local-llm): load GGUF models through llama.cpp in the plugin's Rust core"
+```
+
+---
+
+### Task 6: Generation — templating, tool calls, and streaming
+
+**This is the riskiest task in the plan.** Everything else is predictable plumbing; this is where the
+assumption that llama.cpp's OpenAI-compat parser yields usable tool calls gets tested. Budget
+accordingly, and do the on-device check in Step 8 before declaring it done.
+
+**Files:**
+- Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/stream_decode.rs`
+- Create: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/generate.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/llama/mod.rs`
+- Modify: `src-tauri/plugins/tauri-plugin-local-llm/src/mobile.rs`, `desktop.rs`
+
+**Interfaces:**
+- Consumes: `Context::with_context_and_cache_mut`, `Error` (Task 5); `LlmEvent`, `LocalLlmRequest` (existing `models.rs`)
+- Produces: `llama::generate(ctx: &ContextRef, request: &LocalLlmRequest, emit: impl FnMut(LlmEvent)) -> Result<(), Error>`; `llama::cancel(request_id: &str)`
+
+- [ ] **Step 1: Write failing tests for the two pure helpers**
+
+In `src/llama/stream_decode.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::{append_only_prefix_len, StreamDecoder};
+    use llama_cpp_2::token::LlamaToken;
+
+    fn toks(ids: &[i32]) -> Vec<LlamaToken> { ids.iter().copied().map(LlamaToken).collect() }
+
+    #[test]
+    fn reuses_only_strict_prefix_extensions() {
+        assert_eq!(append_only_prefix_len(&[], &toks(&[1])), 0);
+        assert_eq!(append_only_prefix_len(&toks(&[1, 2]), &toks(&[1, 2])), 0, "identical is not an extension");
+        assert_eq!(append_only_prefix_len(&toks(&[1, 2, 3]), &toks(&[1, 2])), 0, "shorter prompt");
+        assert_eq!(append_only_prefix_len(&toks(&[1, 2]), &toks(&[1, 3, 4])), 0, "diverged");
+        assert_eq!(append_only_prefix_len(&toks(&[1, 2]), &toks(&[1, 2, 3])), 2, "extension reuses");
+    }
+
+    #[test]
+    fn withholds_partial_utf8_until_complete() {
+        let mut d = StreamDecoder::new(&[]);
+        assert_eq!(d.push_bytes(&[0xF0, 0x9F]).text, None);
+        assert_eq!(d.push_bytes(&[0x99, 0x82]).text.as_deref(), Some("🙂"));
+    }
+
+    #[test]
+    fn detects_a_stop_sequence_split_across_pushes() {
+        let mut d = StreamDecoder::new(&["<|end|>".to_string()]);
+        assert_eq!(d.push_bytes(b"hi <|en").text.as_deref(), Some("hi "), "partial stop withheld");
+        let step = d.push_bytes(b"d|> more");
+        assert!(step.stop, "stop must fire once the sequence completes");
+        assert_eq!(step.text, None, "nothing after the stop marker is emitted");
+    }
+}
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm stream_decode`
+Expected: FAIL — module does not exist.
+
+- [ ] **Step 3: Implement `stream_decode.rs`**
+
+`append_only_prefix_len` is exactly the six lines from the spec. `StreamDecoder` holds
+`generated_text: String`, `pending_bytes: Vec<u8>`, `stop_sequences: Vec<String>`,
+`max_stop_len: usize`, and returns `DecodeStep { text: Option<String>, stop: bool }`.
+
+Two behaviours the tests above pin down, both load-bearing:
+
+- **Partial UTF-8**: a multi-byte codepoint can straddle two tokens. Buffer invalid trailing bytes
+  and release them once complete; only lossily convert on `flush()`.
+- **Partial stop sequence**: search from `prev_len - max_stop_len` so a stop marker split across two
+  pushes is still found, and withhold any text from the match onward. This mirrors the
+  withhold-and-release contract `response-text-scanner.ts` already implements for the LiteRT-LM
+  path — no output is dropped, only delayed.
+
+- [ ] **Step 4: Run to verify the tests pass**
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm stream_decode`
+Expected: PASS (3 tests)
+
+- [ ] **Step 5: Implement `generate.rs` — prompt and grammar**
+
+Build the prompt through llama.cpp's own OpenAI-compat layer so per-family tool syntax stays
+upstream's problem:
+
+```rust
+let template_text = model.chat_template(None).ok()
+    .and_then(|t| t.to_string().ok())
+    .unwrap_or_else(|| "chatml".to_string());
+let template = LlamaChatTemplate::new(&template_text)
+    .map_err(|e| Error::InvalidInput(format!("Invalid chat template: {e}")))?;
+
+let messages_json = serde_json::to_string(&oai_messages)?;   // from request.messages
+let tools_json = request.tools.as_ref().map(serde_json::to_string).transpose()?;
+let kwargs = request.enable_thinking
+    .map(|on| format!(r#"{{"enable_thinking":{on}}}"#));
+
+let params = OpenAIChatTemplateParams {
+    messages_json: &messages_json,
+    tools_json: tools_json.as_deref(),
+    tool_choice: None,
+    json_schema: None,
+    grammar: None,
+    reasoning_format: None,
+    chat_template_kwargs: kwargs.as_deref(),
+    add_generation_prompt: true,
+    use_jinja: true,
+    parallel_tool_calls: false,
+    enable_thinking: request.enable_thinking.unwrap_or(true),
+    add_bos: false,
+    add_eos: false,
+    parse_tool_calls: true,     // <-- the whole point; the reference impl leaves this false
+};
+let applied = model.apply_chat_template_oaicompat(&template, &params)
+    .map_err(|e| Error::Llama { op: "Failed to apply chat template", message: e.to_string() })?;
+```
+
+Install the grammar the template produced. `constrained_decoding` selects between honouring it and
+ignoring it — `"auto"` (default) means "use it when the template produced one", matching the existing
+field's documented semantics:
+
+```rust
+if let Some(grammar) = applied.grammar.as_deref() {
+    if constrained_decoding_enabled {
+        let patterns: Vec<String> = applied.grammar_triggers.iter()
+            .filter(|t| matches!(t.trigger_type, GrammarTriggerType::Pattern | GrammarTriggerType::PatternFull))
+            .map(|t| t.value.clone())
+            .collect();
+        let tokens: Vec<LlamaToken> = applied.grammar_triggers.iter()
+            .filter_map(|t| t.token).collect();
+        samplers.push(if applied.grammar_lazy {
+            // Lazy: the model writes prose freely and is constrained to valid
+            // tool-call JSON only once a trigger fires. Eager-constraining a
+            // whole turn would force a tool call on every reply.
+            LlamaSampler::grammar_lazy_patterns(model, grammar, "root", &patterns, &tokens)
+        } else {
+            LlamaSampler::grammar(model, grammar, "root")
+        }.map_err(|e| Error::InvalidInput(format!("Invalid grammar: {e}")))?);
+    }
+}
+```
+
+- [ ] **Step 6: Implement the decode loop and the parser bridge**
+
+Tokenize `applied.prompt`, reuse the KV prefix via `append_only_prefix_len`, decode the remainder in
+`n_batch` chunks, then loop: sample → accept → break on `is_eog_token` → detokenize →
+`StreamDecoder::push_bytes` → feed the parser → decode the token → append to `cached_tokens`.
+
+Stop sequences are `applied.additional_stops` plus anything in the request. Check the cancel flag
+once per token. On decode error, `ctx.clear_kv_cache()` and clear `cached_tokens` — a partially
+decoded cache must never be reused.
+
+The parser bridge is where OAI deltas become `LlmEvent`s:
+
+```rust
+let mut parse_state = applied.streaming_state_oaicompat()
+    .map_err(|e| Error::Llama { op: "Failed to init chat parser", message: e.to_string() })?;
+
+// `update` returns OpenAI-format delta JSON: {"content": ...},
+// {"reasoning_content": ...}, {"tool_calls": [...]}. is_partial=true while the
+// turn is still streaming; call once more with false at the end so the parser
+// can settle a trailing partial tool call.
+for delta_json in parse_state.update(&new_text, true)? {
+    for event in oai_delta_to_events(&delta_json, request_id)? {
+        emit(event);
+    }
+}
+```
+
+`oai_delta_to_events` maps `content` → `LlmEvent::TextDelta`, `reasoning_content` →
+`LlmEvent::ThinkingDelta`, and each `tool_calls[]` entry → `LlmEvent::ToolCall`. Write it as a pure
+function over `&str` so it is unit-testable without an engine, and test it with captured delta JSON
+for all three shapes plus an empty delta.
+
+Emit `LlmEvent::Usage` then exactly one `LlmEvent::Done` — or one `LlmEvent::Error`. Every path must
+emit exactly one terminal event; `local-model-provider.ts`'s settle-on-reject depends on it
+(`local-model-provider.ts:426-435`).
+
+- [ ] **Step 7: Cancellation, then run the full Rust suite**
+
+`JobId` counter plus `HashMap<JobId, Arc<AtomicBool>>` keyed by the request id, polled once per
+token, with a `Drop` guard removing the entry. Wire `cancel_generation` to set the flag.
+
+Run: `cd src-tauri && cargo test -p tauri-plugin-local-llm && source ../scripts/android-env.sh && cargo check --target aarch64-linux-android`
+Expected: PASS both
+
+- [ ] **Step 8: Verify on a real device — do not skip**
+
+Everything above is unverified at runtime. Build and install, then check with a small GGUF
+(SmolLM2-135M-Instruct Q8_0, ~140 MB, is a good first target; a tool-tuned model such as Qwen3-0.6B
+is needed to exercise tool calls properly — SmolLM is not tool-tuned):
+
+Run: `npm run test:android:build` then install, or `npm run tauri dev` on desktop.
+
+Confirm four things and record the results in the task report: (1) text streams; (2) reasoning lands
+in the thinking block, not the answer; (3) a tool call arrives as a structured `tool_call` event;
+(4) a second turn in the same conversation reuses the KV prefix (log `keep` and check it is non-zero).
+
+If (3) fails, stop and escalate — the spec's tool-calling premise is wrong and the design needs
+revisiting, not a workaround.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add src-tauri/plugins/tauri-plugin-local-llm/
+git commit -m "feat(local-llm): stream llama.cpp generations with tool calls and reasoning"
+```
+
+---
+
+### Task 7: Provider wiring
+
+**Files:**
+- Modify: `src/extensions-default/local-model-provider.ts`
+- Test: `tests/local-model-provider.test.ts` (extend)
+
+**Interfaces:**
+- Consumes: `entry.runtime` (Task 2); `load_model`'s `runtime`/`contextSize` (Task 3)
+- Produces: no new exports; `loadedModelKey` format becomes `"<id>:<soc>:<runtime>"`
+
+- [ ] **Step 1: Write the failing tests**
+
+`tests/local-model-provider.test.ts` builds its catalog fixtures inside `vi.hoisted()` (because
+`vi.mock` factories hoist above module-scope consts) and partially mocks `src/local-llm/catalog`,
+keeping every export real except `LOCAL_MODEL_CATALOG`. Add a GGUF fixture to that same
+`vi.hoisted()` block:
+
+```ts
+  const pinnedGguf: LocalModelEntry = {
+    id: "fixture-gguf",
+    name: "Fixture GGUF Model",
+    hfRepo: "acme/Fixture-GGUF",
+    runtime: "llama-cpp",
+    url: "https://huggingface.co/acme/Fixture-GGUF/resolve/main/fixture-Q4_K_M.gguf",
+    fileName: "fixture-Q4_K_M.gguf",
+    sizeBytes: 222222,
+    sha256: "c".repeat(64),
+    pinned: true,
+    requiresHfToken: false,
+    toolCalling: true,
+    thinking: false,
+    backends: ["cpu"],
+    contextWindow: 4096,
+  };
+```
+
+Return it from the `vi.hoisted()` block, add it to the mocked `LOCAL_MODEL_CATALOG`, and add
+`runtime: "litert-lm"` to every existing fixture (required field — the file will not typecheck
+otherwise). Then the three tests, following the file's existing pattern of driving `streamSimple` and
+asserting against the injected `invoke` mock:
+
+```ts
+it("passes the entry's runtime and context size to load_model", async () => {
+  const { invoke, stream } = await runStreamSimple(PINNED_GGUF_ENTRY);
+  await drain(stream);
+  expect(invoke).toHaveBeenCalledWith(
+    "plugin:local-llm|load_model",
+    expect.objectContaining({
+      runtime: "llama-cpp",
+      contextSize: 4096,
+      modelPath: expect.stringContaining("model.gguf"),
+    }),
+  );
+});
+
+it("omits contextSize for a litert-lm entry", async () => {
+  // n_ctx is a llama.cpp load parameter; a .litertlm artifact bakes its
+  // cache_length in at conversion time, so sending one would imply a knob
+  // that does not exist.
+  const { invoke, stream } = await runStreamSimple(PINNED_ENTRY);
+  await drain(stream);
+  expect(invoke).toHaveBeenCalledWith(
+    "plugin:local-llm|load_model",
+    expect.objectContaining({ runtime: "litert-lm", contextSize: undefined }),
+  );
+});
+
+it("does not claim desktop is unsupported for a llama-cpp entry", async () => {
+  // llama.cpp DOES run on desktop, so an UNSUPPORTED_PLATFORM rejection for a
+  // GGUF entry means something else went wrong and must not be mislabelled as
+  // "On-device models require Android".
+  const { stream } = await runStreamSimple(PINNED_GGUF_ENTRY, {
+    invoke: vi.fn().mockRejectedValue(new Error("UNSUPPORTED_PLATFORM: nope")),
+  });
+  const events = await drain(stream);
+  const text = JSON.stringify(events);
+  expect(text).not.toContain(DESKTOP_UNSUPPORTED_MESSAGE);
+  expect(text).toContain(DOWNLOAD_FIRST_MESSAGE);
+});
+```
+
+`runStreamSimple` and `drain` stand in for whatever the existing file already uses to build the
+provider and collect stream events — reuse those helpers verbatim rather than adding new ones. Add a
+fourth test asserting `load_model` is called **twice** when two entries share an id and soc but
+differ in runtime, proving `loadedModelKey` includes the runtime.
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `npx vitest run tests/local-model-provider.test.ts`
+Expected: FAIL on all three.
+
+- [ ] **Step 3: Implement**
+
+In `ensureModelLoaded` (`:299-311`), change the key and the invoke:
+
+```ts
+const modelKey = `${entry.id}:${preferred.soc}:${entry.runtime}`;
+if (loadedModelKey === modelKey) return;
+// ...
+await deps.invoke("plugin:local-llm|load_model", {
+  modelPath, backend: "auto", runtime: entry.runtime,
+  contextSize: entry.runtime === "llama-cpp" ? entry.contextWindow : undefined,
+});
+```
+
+Make `toReadableStreamError` take the entry's runtime so `DESKTOP_UNSUPPORTED_MESSAGE` is only
+returned for a `litert-lm` entry.
+
+- [ ] **Step 4: Run tests**
+
+Run: `npx vitest run tests/local-model-provider.test.ts && npm test`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/extensions-default/local-model-provider.ts tests/local-model-provider.test.ts
+git commit -m "feat(local-llm): route the provider's model load through the entry's runtime"
+```
+
+---
+
+### Task 8: GGUF support in the pin script
+
+**Files:**
+- Modify: `scripts/pin-local-models.mjs`
+- Test: `tests/local-llm-catalog.test.ts` (extend) or a new `tests/pin-local-models.test.ts`
+
+**Interfaces:**
+- Consumes: `entry.runtime`, `artifactFileName` (Task 2); the verified repo/revision/filename/quant list (Task 1)
+- Produces: `export function selectGgufSibling(siblings: {rfilename: string}[], quant: string): {rfilename: string}` — throws on multi-part, on no match, and on an ambiguous match
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+import { selectGgufSibling } from "../scripts/pin-local-models.mjs";
+
+const s = (...names: string[]) => names.map((rfilename) => ({ rfilename }));
+
+it("picks the requested quant", () => {
+  expect(selectGgufSibling(s("m-Q4_K_M.gguf", "m-Q8_0.gguf"), "Q4_K_M").rfilename)
+    .toBe("m-Q4_K_M.gguf");
+});
+
+it("rejects a multi-part quant rather than pinning part 1", () => {
+  expect(() => selectGgufSibling(s("m-Q4_K_M-00001-of-00003.gguf"), "Q4_K_M"))
+    .toThrow(/multi-part/i);
+});
+
+it("throws when no sibling matches the requested quant", () => {
+  expect(() => selectGgufSibling(s("m-Q8_0.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+});
+
+it("ignores the mmproj projector and the MTP drafter", () => {
+  // Both are ordinary .gguf files sitting in the same repo. Neither is a shard
+  // and neither is the weights file -- selection must be a POSITIVE quant
+  // match, never "the only .gguf present".
+  expect(
+    selectGgufSibling(
+      s("mmproj-F16.gguf", "mtp-gemma-4-E2B-it.gguf", "m-Q4_K_M.gguf"),
+      "Q4_K_M",
+    ).rfilename,
+  ).toBe("m-Q4_K_M.gguf");
+  expect(() => selectGgufSibling(s("mmproj-F16.gguf", "mtp-x.gguf"), "Q4_K_M")).toThrow(/Q4_K_M/);
+});
+
+it("ignores non-gguf siblings", () => {
+  expect(() => selectGgufSibling(s("README.md", "config.json"), "Q4_K_M")).toThrow();
+});
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `npx vitest run tests/pin-local-models.test.ts`
+Expected: FAIL — not exported.
+
+- [ ] **Step 3: Implement**
+
+Match `*.gguf` siblings whose name contains the quant token, case-insensitively, as a **positive
+match**. Detect `-\d{5}-of-\d{5}\.gguf$` and throw a message naming the file and saying multi-part
+GGUF is out of scope for v1. Throw on more than one match rather than picking arbitrarily. Add a
+`quant` field to `AuthoredModelEntry` for `llama-cpp` entries (authored, not auto-selected — it is a
+quality/size tradeoff; **Q4_K_M is the floor**, below which small models emit malformed tool calls
+often enough to matter).
+
+- [ ] **Step 4: Pin the repo REVISION, not a branch**
+
+Resolve and record the HF revision SHA for each `llama-cpp` entry, and build the download URL against
+that SHA rather than `main`. Add a `revision` field to the catalog data alongside `url`.
+
+This is load-bearing, not hygiene. Tool calling is inferred by llama.cpp's autoparser **from the chat
+template embedded in the GGUF** (see the spec's "How llama.cpp actually parses tool calls"), and
+publishers — unsloth especially — re-publish corrected templates in place, having previously shipped
+template changes that broke tool calling. A floating pin means an upstream edit can break tool calls
+on-device with no change on our side. The sha256 check would catch the *file* changing, but only
+after a user has downloaded it; pinning the revision stops it at the source.
+
+- [ ] **Step 5: Run tests and commit**
+
+Run: `npx vitest run tests/pin-local-models.test.ts && npm test`
+
+```bash
+git add scripts/pin-local-models.mjs tests/pin-local-models.test.ts src/local-llm/catalog.ts
+git commit -m "feat(local-llm): pin GGUF artifacts from Hugging Face by revision"
+```
+
+---
+
+### Task 9: Settings UI and the cross-tab journey
+
+**Files:**
+- Modify: `src/ui/LocalModelSection.tsx`
+- Test: `tests/e2e/local-model-settings.spec.ts` (extend)
+- Test: `tests/e2e/local-model-runtime-journey.spec.ts` (create)
+
+**Interfaces:**
+- Consumes: `entry.runtime` (Task 2); provider load behaviour (Task 7)
+- Produces: no new exports
+
+`AGENTS.md` requires a journey test here: a Settings-tab action changes Chat-tab behaviour. Write the
+journey spec **before** the UI change — it is the acceptance criterion.
+
+- [ ] **Step 1: Write the journey spec first**
+
+`tests/e2e/local-model-runtime-journey.spec.ts`, following the structure of the existing
+`local-model-variant-journey.spec.ts`: seed the E2E catalog with one `litert-lm` and one `llama-cpp`
+entry, mark both downloaded, select the llama.cpp model in Settings, switch to Chat, send a message,
+and assert the mocked `load_model` received `runtime: "llama-cpp"` and a `model.gguf` path. Then
+switch back and assert `runtime: "litert-lm"` and `model.litertlm`.
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `npx playwright test tests/e2e/local-model-runtime-journey.spec.ts`
+Expected: FAIL. If it fails at worker boot rather than on the assertion, suspect the environment —
+run a spec you did not touch to confirm (`npx playwright install chromium` may be needed first, see
+AGENTS.md).
+
+- [ ] **Step 3: Add a runtime badge and fix the backend labels**
+
+Render `entry.runtime` as a badge on each row. The backend label text must be runtime-scoped: NPU/GPU/CPU
+for `litert-lm`, and CPU-only on Android for `llama-cpp` — showing "GPU" for a llama.cpp entry on
+Android would be a lie.
+
+Extend the E2E catalog override in `catalog.ts` with one `llama-cpp` entry so the Playwright suite can
+exercise both.
+
+- [ ] **Step 4: Run the specs**
+
+Run: `npx playwright test tests/e2e/local-model-runtime-journey.spec.ts tests/e2e/local-model-settings.spec.ts`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/ui/LocalModelSection.tsx src/local-llm/catalog.ts tests/e2e/
+git commit -m "feat(local-llm): show the engine runtime in Settings"
+```
+
+---
+
+### Task 10: Android emulator coverage and documentation
+
+**Files:**
+- Create: `tests/android/local-llm-llama.spec.ts`
+- Modify: `tests/android/global-setup.ts`
+- Modify: `docs/architecture/local-llm.md`
+- Modify: `AGENTS.md`
+
+**Interfaces:**
+- Consumes: everything above
+- Produces: no code exports
+
+- [ ] **Step 1: Provision a GGUF test model**
+
+Extend `ensureLocalLlmModelCached()` to fetch a small GGUF through the same TOFU-sidecar mechanism it
+already uses (HF `lfs.sha256` when present, else trust-on-first-download, cached in
+`~/.cache/pidroid-test-models/`). x86_64 emulators run llama.cpp's CPU backend, so this is genuinely
+runnable.
+
+**Stay on SmolLM2-135M.** The LiteRT-LM spec already uses `litert-community/SmolLM2-135M-Instruct`,
+and keeping the same model family for the GGUF path makes the two specs directly comparable and keeps
+the download small — Q8_0 of a 135M model is ~140 MB, comparable to the existing artifact.
+Architecture support is not in question: SmolLM2 converts to GGUF as the ordinary `llama`
+architecture. Resolve the exact repo/filename at provisioning time (the TOFU mechanism already
+discovers the filename from the HF API), and allow an env-var override exactly as the existing model
+does.
+
+Its tool-call sub-checks are expected to hit the documented capability-gap path — SmolLM2 is not
+tool-tuned. That is fine here: real tool-calling verification is Task 6 Step 8's job, on a tool-tuned
+model. Say so in a comment so a future reader does not mistake it for a plumbing failure.
+
+- [ ] **Step 2: Write the emulator spec**
+
+`tests/android/local-llm-llama.spec.ts`, mirroring `local-llm.spec.ts`: load the GGUF, generate, assert
+text arrives, assert exactly one terminal event, assert cancellation stops the decode. Note in a
+comment that SmolLM is not tool-tuned, so its tool-call sub-checks exercise the documented
+capability-gap path rather than a plumbing failure.
+
+- [ ] **Step 3: Run the emulator suite**
+
+Run: `npm run test:android -- local-llm-llama`
+Expected: PASS. If no emulator is available, see AGENTS.md — start one, and report BLOCKED only for
+the emulator layer, never for a missing toolchain.
+
+- [ ] **Step 4: Restructure the architecture doc**
+
+`docs/architecture/local-llm.md` is titled "On-Device LLM (LiteRT-LM)" and assumes one engine
+throughout. Retitle it, add a section explaining the two runtimes and how selection works, and mark
+the LiteRT-LM-specific sections (prefix-delta rule, `extraContext`/`enable_thinking`, constrained
+decoding, speculative decoding, the response-text scanner) as applying to that engine only. Add the
+llama.cpp equivalents: token-prefix reuse, the `oaicompat` template/parser path, and the
+`libc++_shared.so` packaging behaviour.
+
+Add to `AGENTS.md`'s "Critical gotchas": the dual crate pin, and that `ANDROID_NDK_ROOT` is
+load-bearing for CMake-based crates.
+
+- [ ] **Step 5: Full verification**
+
+Run: `npm test && npm run build && npm run test:e2e && source scripts/android-env.sh && cd src-tauri && cargo test && cargo check --target aarch64-linux-android`
+Expected: all PASS
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add tests/android/ docs/architecture/local-llm.md AGENTS.md
+git commit -m "test(local-llm): cover the llama.cpp runtime on the emulator"
+```
+
+---
+
+## Self-review notes
+
+- **Spec coverage:** model selection (T1), catalog runtime (T2), wire protocol + shared engine trait
+  + one-engine invariant (T3), version decision (T4), Rust engine + toolchain (T5), templating/tool
+  calls/prefix reuse/cancellation (T6), provider (T7), pinning (T8), UI + journey (T9), emulator +
+  docs (T10). The spec's "Which models, and from where" is resolved by T1; "Version pinning" is
+  decided by T4 and applied in T5 Step 1; "Build and toolchain" in T5 Steps 8–9.
+- **Deliberately deferred, per the spec's v1 scope:** `mtmd` multimodal, multi-part GGUF splits,
+  speculative decoding, and making `constrainedDecoding` per-model rather than global. Multimodal
+  needs multi-artifact catalog entries (an `mmproj` GGUF alongside the weights). Speculative decoding
+  does **not** — MTP weights are bundled in the main GGUF as `blk.%d.nextn.*` tensors and
+  `MtpSpeculative` is same-model, so it is a decode-loop feature (two contexts, two-sided KV
+  rollback), not a catalog one. It is the cheaper of the two follow-ups.
+- **Two tasks are decision-gates, not implementation.** T1 needs real network access to
+  huggingface.co and replaces the spec's explicitly-unverified model guesses; T4 chooses the crate
+  version and can change T5's `Cargo.toml`. Neither should be rubber-stamped. T1 is first so its
+  large downloads can run in the background for the rest of the plan.
+- **Riskiest task is 6, Step 8.** The tool-calling premise is unverified at runtime. If it fails,
+  that invalidates the spec's central claim rather than being a bug to patch — escalate rather than
+  working around it.
