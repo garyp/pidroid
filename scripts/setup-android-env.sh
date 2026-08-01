@@ -54,9 +54,11 @@ log() { printf '\n=== %s\n' "$*"; }
 #     build-essential supplies; the NDK's clang only covers the Android target.
 #   - bindgen dlopen()s libclang.so at runtime, so the -dev package (which ships
 #     the unversioned symlink) is the one that matters, not the clang binary.
-# ninja is optional — llama-cpp-sys-2 falls back to make — but it is small and
-# roughly halves the cold CMake stage, which is the single slowest step in an
-# Android build here.
+# ninja-build is small and, once selected, roughly halves the cold CMake
+# stage — the single slowest step in an Android build here. Installing the
+# package alone does not select it, though: cmake defaults to Unix Makefiles
+# unless CMAKE_GENERATOR is set, which scripts/android-env.sh does (source
+# that after this script, before building).
 MISSING_PKGS=()
 command -v rsync >/dev/null 2>&1 || MISSING_PKGS+=(rsync)
 command -v unzip >/dev/null 2>&1 || MISSING_PKGS+=(unzip)

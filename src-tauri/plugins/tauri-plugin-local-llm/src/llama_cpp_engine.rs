@@ -203,7 +203,26 @@ mod tests {
 
     #[test]
     fn threads_default_to_half_the_cores_and_never_zero() {
-        assert!(default_n_threads() >= 1);
+        let cores = available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let expected = i32::try_from((cores / 2).max(1)).unwrap_or(1);
+        let actual = default_n_threads();
+
+        // Exact match against the same formula the implementation uses,
+        // rather than only a `>= 1` floor — a `>= 1` assertion alone is
+        // satisfied by returning `cores` unhalved, which is exactly the "runs
+        // on every core and starves the UI thread" bug this default exists to
+        // avoid.
+        assert_eq!(
+            actual, expected,
+            "expected half of {cores} detected core(s) (min 1), got {actual}"
+        );
+        assert!(actual >= 1, "must never be zero");
+        if cores >= 2 {
+            assert!(
+                (actual as usize) < cores,
+                "did not actually halve: {actual} threads for {cores} cores"
+            );
+        }
     }
 
     #[test]
@@ -253,6 +272,31 @@ mod tests {
         assert_eq!(status.active_backend, None);
     }
 
+    /// `eprintln!` is captured by `cargo test`'s default output capture just
+    /// like `println!` — verified empirically, not folklore: a filtered
+    /// single-test run with an `eprintln!` skip message and no `--nocapture`
+    /// prints only `test ... ok`, nothing else. That is exactly how the skip
+    /// below used to go invisible in CI (a model-less run reports "ok" and
+    /// nobody can tell it did nothing).
+    ///
+    /// Opening `/dev/stderr` directly and writing to that file handle bypasses
+    /// the harness: the capture mechanism only intercepts the `io::stdout()`/
+    /// `io::stderr()` handles that the `print!`/`eprintln!` macros go through,
+    /// not an independently opened fd. Also verified empirically against a
+    /// throwaway crate. `/dev/stderr` is POSIX-only, which is fine — every
+    /// place this crate's tests run (dev machine, CI) is Linux or macOS; if
+    /// the open fails for any reason this falls back to `eprintln!` rather
+    /// than panicking, so the test itself never breaks over a cosmetic miss.
+    fn announce_skip(message: &str) {
+        use std::io::Write;
+        match std::fs::OpenOptions::new().write(true).open("/dev/stderr") {
+            Ok(mut f) => {
+                let _ = writeln!(f, "{message}");
+            }
+            Err(_) => eprintln!("{message}"),
+        }
+    }
+
     /// Loads a real GGUF end to end — the one test here that exercises
     /// llama.cpp's loader rather than our guards around it.
     ///
@@ -264,9 +308,9 @@ mod tests {
     fn loads_a_real_gguf_when_one_is_configured() {
         const ENV: &str = "PIDROID_GGUF_TEST_MODEL";
         let Some(path) = std::env::var_os(ENV) else {
-            // Not silent: `cargo test -- --nocapture` shows this, and the test
-            // name says what it would have done.
-            eprintln!("SKIP loads_a_real_gguf_when_one_is_configured: {ENV} is not set");
+            announce_skip(&format!(
+                "SKIP loads_a_real_gguf_when_one_is_configured: {ENV} is not set"
+            ));
             return;
         };
         let path = path.to_string_lossy().into_owned();
@@ -291,6 +335,35 @@ mod tests {
         let status = engine.status().expect("status never fails");
         assert!(status.loaded);
         assert_eq!(status.model_path.as_deref(), Some(path.as_str()));
+
+        // Regression guard for the release-before-load invariant
+        // (`llama_cpp_engine.rs`'s `load`): the OLD model must be released
+        // BEFORE the new load is attempted, not after — two resident models
+        // is the OOM this plugin exists to avoid on a phone.
+        //
+        // Proof: load a bogus path on top of the model we just loaded above.
+        // If release happens first (correct), the failed load leaves NOTHING
+        // resident, because `self.release()` already cleared the slot before
+        // `Model::load` ever saw the bogus path — `status().loaded` reads
+        // false. If release were moved to after the load attempt, or deleted,
+        // the still-resident first model would make this read true, and the
+        // assertion below would catch it.
+        let reload_err = engine
+            .load(&LoadModelRequest {
+                model_path: "/definitely/not/a/model.gguf".into(),
+                backend: "auto".into(),
+                cache_dir: None,
+                speculative_decoding: None,
+                runtime: Runtime::LlamaCpp.as_str().into(),
+                context_size: None,
+            })
+            .expect_err("a bogus path must not load");
+        assert!(reload_err.to_string().contains("Model file not found"), "{reload_err}");
+        assert!(
+            !engine.status().expect("status never fails").loaded,
+            "the previous model is still reported as loaded after a failed reload — \
+             release() must run BEFORE the new load is attempted, not after"
+        );
 
         engine.unload().expect("unload is infallible");
         assert!(!engine.status().expect("status never fails").loaded);

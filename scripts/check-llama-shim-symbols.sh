@@ -5,10 +5,15 @@
 #
 # With no arguments it inspects the libpidroid_lib.so copies the Android build
 # just merged for packaging — Gradle's `merged_native_libs`, one per ABI. That
-# directory and not src-tauri/target on purpose: it is rewritten by the build
-# that triggers this check, so a stale artifact from some other ABI or some
-# earlier branch cannot produce a false red. Pass a path explicitly to check
-# anything else (a bare `cargo build --lib` output, say).
+# directory and not src-tauri/target on purpose: when this runs via the npm
+# post-hooks (see "Where this runs" below), it fires immediately after the
+# build that populates that directory, so in that flow it reflects only the
+# build that just ran, not some other ABI or an earlier branch. That is a
+# property of the automated flow, not a standing guarantee of the directory
+# itself — a manual invocation with no preceding build, or a Gradle
+# merge-native-libs task that gets skipped as up-to-date, can still leave
+# older .so files there. Pass a path explicitly to check anything else (a bare
+# `cargo build --lib` output, say).
 #
 # NOT `stripped_native_libs`: `common_chat_*` are statically linked internal
 # symbols, so a stripped library reports zero of everything and the check would

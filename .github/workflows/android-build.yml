@@ -101,8 +101,11 @@ jobs:
         # its bindings with bindgen, which dlopen()s libclang.so at runtime.
         # Neither is guaranteed on the runner image, and neither is implied by
         # the Android NDK (whose clang only covers the Android target — CMake
-        # still needs a host compiler for its configure probes). ninja is
-        # optional but roughly halves the cold CMake stage.
+        # still needs a host compiler for its configure probes). ninja-build
+        # is what CMake actually uses here: "Check Android-only Rust compiles"
+        # below sources scripts/android-env.sh, which sets
+        # CMAKE_GENERATOR=Ninja — without that, cmake defaults to Unix
+        # Makefiles and this package would sit on disk unused.
         # Same package set scripts/setup-android-env.sh installs locally.
         run: |
           sudo apt-get update

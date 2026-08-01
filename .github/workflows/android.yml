@@ -25,6 +25,9 @@ jobs:
         # ubuntu-latest runners have ~14 GB. The google_apis system image
         # (~2 GB), WebView APK (143 MB), Rust target, and emulator together
         # approach the limit. Remove large pre-installed items we don't use.
+        # This step is more load-bearing than it used to be: llama.cpp's CMake
+        # build (see "Install llama.cpp build prerequisites" below) adds a
+        # large compiled-from-source target on top of everything else here.
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost \
@@ -41,6 +44,21 @@ jobs:
 
       - name: Install npm deps
         run: npm ci
+
+      - name: Install llama.cpp build prerequisites
+        # llama-cpp-sys-2 compiles llama.cpp from source via CMake and generates
+        # its bindings with bindgen, which dlopen()s libclang.so at runtime.
+        # Neither is guaranteed on the runner image, and neither is implied by
+        # the Android NDK (whose clang only covers the Android target — CMake
+        # still needs a host compiler for its configure probes). This job does
+        # not source scripts/android-env.sh, so ninja-build is installed but
+        # CMake still picks Unix Makefiles here — see android-build.yml's
+        # cargo-check-android job for the path where CMAKE_GENERATOR=Ninja
+        # actually applies. Same package set scripts/setup-android-env.sh
+        # installs locally.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
 
       - name: Set up Rust + Android 64-bit target (emulator)
         uses: dtolnay/rust-toolchain@stable
