@@ -719,6 +719,133 @@ mod tests {
         assert!(!engine.status().expect("status never fails").loaded);
     }
 
+    /// The release-before-load invariant on the path it actually exists for:
+    /// a SUCCESSFUL load over a model that is already resident.
+    ///
+    /// # Why the unconditional test above is not enough
+    ///
+    /// Fix round 1 of the Task 11 review ran three mutations against
+    /// `load_releases_the_previous_model_before_attempting_the_new_one`.
+    /// Deleting `self.release()?` and moving it below the load both went red,
+    /// but making it conditional —
+    /// `if !Path::new(&req.model_path).exists() { self.release()?; }` —
+    /// SURVIVED, because that test's load deliberately fails. So it pins "a
+    /// failed load releases first" and says nothing about the case the
+    /// invariant is named for: two multi-gigabyte models resident at once
+    /// because the second one loaded successfully on top of the first.
+    ///
+    /// # What "only one is resident" means here, exactly
+    ///
+    /// `ModelRef`/`ContextRef` are plain `Arc`s (`llama/model.rs`,
+    /// `llama/context.rs`), so a `Weak` downgraded from the FIRST model's
+    /// handle is a precise, deterministic witness — but on its own it is not
+    /// enough, and finding out why is the whole design of this test. `load`
+    /// ends with `self.model = Some(model)`, and that assignment DROPS the
+    /// previous handle. So after a load that skipped `release`, the first
+    /// model is freed anyway — just late, after the second one was already
+    /// allocated, which is exactly the double-residency being tested and is
+    /// invisible to a `Weak` checked once the call has returned.
+    ///
+    /// What makes it visible is reproducing the real scenario: a DECODE THREAD
+    /// holding its own clones of the first model's handles, the way `generate`
+    /// leaves one. Then the engine's own assignment is only a refcount
+    /// decrement, and the first model stays alive unless `release` cancelled
+    /// AND JOINED that thread — which is the half of the invariant that
+    /// actually prevents the OOM (see `Jobs`' doc comment). With release
+    /// skipped on the success path, the thread is never signalled, its clones
+    /// outlive the second load, and the `Weak` upgrades.
+    ///
+    /// Env-gated on both model vars because it needs two DIFFERENT real GGUFs;
+    /// loading the same path twice would not distinguish "released and
+    /// reloaded" from "kept". CI runs neither, which is why the unconditional
+    /// test above stays: that one holds the CI floor, this one closes the
+    /// semantic gap.
+    #[test]
+    fn loading_a_second_model_frees_the_first_rather_than_holding_both() {
+        let Some(first) = model_from_env(
+            MODEL_ENV,
+            "loading_a_second_model_frees_the_first_rather_than_holding_both",
+        ) else {
+            return;
+        };
+        let Some(second) = model_from_env(
+            TOOL_MODEL_ENV,
+            "loading_a_second_model_frees_the_first_rather_than_holding_both",
+        ) else {
+            return;
+        };
+        assert_ne!(
+            first, second,
+            "this test needs two DIFFERENT GGUFs — with one path it cannot tell a release \
+             followed by a reload from no release at all",
+        );
+
+        let mut engine = load(&first, Some(512));
+        let first_model = Arc::downgrade(engine.model.as_ref().expect("a loaded engine holds a model"));
+        let first_context =
+            Arc::downgrade(engine.context.as_ref().expect("a loaded engine holds a context"));
+        assert!(first_model.upgrade().is_some(), "sanity: the first model is resident");
+
+        // A decode in flight over the FIRST model, exactly as `generate`
+        // leaves one: registered in `jobs`, holding its own `Arc` clones of
+        // that model's handles, and letting go only when it sees the cancel
+        // flag. This is what turns the `Weak` checks below into a real test —
+        // see this test's doc comment.
+        let (job_id, cancel) = engine.jobs.begin("decode-over-the-first-model");
+        let guard = JobGuard { jobs: Arc::clone(&engine.jobs), id: job_id };
+        let held_model = Arc::clone(engine.model.as_ref().expect("a loaded engine holds a model"));
+        let held_context = Arc::clone(engine.context.as_ref().expect("a loaded engine holds a context"));
+        let observed_cancel = Arc::clone(&cancel);
+        // Bounded, so a regression is a clean failure and never a hung run.
+        let decode = std::thread::spawn(move || {
+            let _guard = guard;
+            let _model = held_model;
+            let _context = held_context;
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        // The swap the invariant is about: same runtime, so the dispatcher
+        // does NOT construct a fresh engine — this lands on `load` with the
+        // previous weights still held.
+        engine
+            .load(&LoadModelRequest {
+                model_path: second.clone(),
+                backend: "auto".into(),
+                cache_dir: None,
+                speculative_decoding: None,
+                runtime: Runtime::LlamaCpp.as_str().into(),
+                context_size: Some(512),
+            })
+            .expect("the second GGUF must load");
+
+        assert!(
+            observed_cancel.load(Ordering::Relaxed),
+            "the decode over the first model was never cancelled, so a SUCCESSFUL load did not \
+             release first — the previous weights stayed resident while the next model allocated",
+        );
+        assert!(
+            first_model.upgrade().is_none(),
+            "the FIRST model's weights are still alive after the second model loaded — both are \
+             resident, which is the OOM this plugin exists to prevent",
+        );
+        assert!(
+            first_context.upgrade().is_none(),
+            "the first model's context (and its KV cache) is still alive after the second load",
+        );
+
+        // And the second model really is the one loaded, so the assertions
+        // above cannot be satisfied by a load that quietly did nothing.
+        let status = engine.status().expect("status never fails");
+        assert!(status.loaded);
+        assert_eq!(status.model_path.as_deref(), Some(second.as_str()));
+
+        decode.join().expect("the decode thread must not panic");
+        engine.unload().expect("nothing is in flight, so the release must join immediately");
+    }
+
     // -----------------------------------------------------------------------
     // End-to-end generation against real GGUFs.
     //

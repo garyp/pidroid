@@ -71,6 +71,7 @@ import {
   modelRelativePath,
   runtimeForSlot,
   backendsForSlot,
+  hasLlamaCppSlot,
   type LocalModelEntry,
   type LocalLlmRuntime,
   type LocalLlmBackend,
@@ -221,6 +222,27 @@ function formatBackendsLabel(runtime: LocalLlmRuntime, backends: LocalLlmBackend
   if (runtime === "llama-cpp") return "CPU-only on Android";
   return backends.map((b) => b.toUpperCase()).join(" / ");
 }
+
+/**
+ * Whether the global constrained-decoding setting can reach a llama.cpp decode
+ * at all. Computed once at module scope because `LOCAL_MODEL_CATALOG` is
+ * static — it never changes at runtime (same reasoning as the other
+ * catalog-derived constants in this file).
+ */
+const LLAMA_CPP_REACHABLE = hasLlamaCppSlot(LOCAL_MODEL_CATALOG);
+
+/**
+ * Shown before "Always on" can be selected while a llama.cpp slot exists.
+ * Exported so a test can assert the user is told what actually happens
+ * (process termination) rather than something recoverable-sounding — the exact
+ * defect this replaced ("turn it off if tool calls misbehave").
+ */
+export const ALWAYS_ON_CONFIRM_MESSAGE =
+  '"Always on" arms llama.cpp\'s grammar sampler for this catalog\'s GGUF models.\n\n' +
+  "If a grammar rejects what the model wrote, llama.cpp calls abort() and Android kills the whole " +
+  "app process. Not the turn — the app. There is no error message, no crash dialog, and the reply " +
+  "in progress is lost.\n\n" +
+  "This path has never been exercised on a real device. Turn it on anyway?";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "unknown size";
@@ -454,16 +476,43 @@ function sweepStaleLocalStorageSlots(): void {
 
 export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelSectionProps = {}) {
   /**
-   * LiteRT-LM's constrained-decoding mode. Persisted on this thread and pushed
-   * to the worker, which has no localStorage of its own — see
-   * `src/lib/local-llm-settings.ts` for why it lives here and not in pi's
-   * SettingsManager.
+   * The constrained-decoding mode, global across both engines. Persisted on
+   * this thread and pushed to the worker, which has no localStorage of its own
+   * — see `src/lib/local-llm-settings.ts` for why it lives here and not in
+   * pi's SettingsManager.
    */
   const [constrainedDecoding, setConstrainedDecodingState] = useState<ConstrainedDecodingMode>(
     () => getConstrainedDecodingMode(),
   );
 
   function handleConstrainedDecodingChange(mode: ConstrainedDecodingMode) {
+    // "Always on" is the one option that can end the process. It flows
+    // `constrainedDecodingMode` -> local-model-provider.ts's
+    // `constrainedDecoding` request field -> the plugin's
+    // `constrained_decoding_enabled_for`, whose `Some("on") => true` arm is the
+    // ONLY way a llama.cpp decode arms its grammar sampler now that "auto" is
+    // gated off for that runtime. Arming it puts
+    // `GGML_ASSERT(!stacks.empty())` on the decode path, and GGML_ASSERT calls
+    // abort() — a process kill no `catch_unwind` intercepts and no error
+    // message reaches the user.
+    //
+    // Kept selectable rather than removed for two reasons: it is the correct,
+    // harmless setting for a `litert-lm` entry (a different flag entirely,
+    // handled in the Kotlin host), and it is the documented opt-in that the
+    // on-device testing which RETIRES the llama.cpp gate has to go through
+    // (docs/architecture/local-llm.md, "What retires it"). So it is gated by
+    // an explicit confirm rather than disabled — same `window.confirm` pattern
+    // SessionsView.tsx uses for session deletion — and only when the catalog
+    // can actually reach a llama.cpp decode.
+    if (mode === "on" && LLAMA_CPP_REACHABLE && !window.confirm(ALWAYS_ON_CONFIRM_MESSAGE)) {
+      // Declining leaves BOTH the React state and the persisted value alone,
+      // and nothing is pushed to the worker. The displayed option snaps back
+      // on its own: the select is CONTROLLED, and React restores a controlled
+      // input's DOM value after a change event that did not move state
+      // (`restoreControlledState`). Verified by mutation — an explicit
+      // `select.value = …` restore here was dead code, so it was removed.
+      return;
+    }
     setConstrainedDecodingState(mode);
     setConstrainedDecodingMode(mode);
     // Applied immediately rather than on a Save button: this section has no
@@ -1464,15 +1513,36 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           value={constrainedDecoding}
           onChange={(e) => handleConstrainedDecodingChange(e.target.value as ConstrainedDecodingMode)}
         >
-          <option value="auto">Auto (on when tools are available)</option>
-          <option value="on">Always on</option>
+          {/* Labels state what each engine actually does with this value. The
+              two engines genuinely differ, and the old single label
+              ("Auto (on when tools are available)") described neither
+              correctly: LiteRT-LM's tools-present heuristic lives in
+              `LiteRtLmEngineHost.kt`'s `constrainedDecodingFor` (on iff the
+              turn declares tools), while llama.cpp has NO tools condition at
+              all and, since the abort gate, resolves auto to OFF (see
+              `constrained_decoding_enabled_for` in the plugin's
+              llama/generate.rs). */}
+          <option value="auto">Auto — LiteRT-LM: when tools are used; llama.cpp: off</option>
+          <option value="on">Always on — can terminate the app on llama.cpp</option>
           <option value="off">Off</option>
         </select>
       </div>
       <span className="settings-hint">
-        Forces the on-device model's output to match the tool-call grammar. Experimental upstream;
-        turn it off if tool calls misbehave.
+        Constrains the on-device model's output to the tool-call grammar its own chat template
+        declares. On LiteRT-LM, Auto engages it only for turns that declare tools. On llama.cpp,
+        Auto leaves it off entirely and there is no tools condition at all: arming llama.cpp's
+        grammar sampler puts a <code>GGML_ASSERT</code> on the decode path, and that calls{" "}
+        <code>abort()</code>.
       </span>
+      {constrainedDecoding === "on" && LLAMA_CPP_REACHABLE && (
+        <p className="settings-hint" data-testid="local-model-constrained-decoding-warning">
+          <strong>Always on arms llama.cpp's grammar sampler for this catalog's GGUF models.</strong>{" "}
+          If a grammar rejects what the model wrote, llama.cpp calls <code>abort()</code> and the
+          whole app process is killed — not the turn. There is no error message and no crash dialog,
+          and the current reply is lost. This path has never been exercised on a real device. Leave
+          this on Auto unless you are deliberately testing it.
+        </p>
+      )}
 
       <div className="settings-row">
         <label htmlFor="local-model-speculative-decoding">Speculative decoding (MTP)</label>

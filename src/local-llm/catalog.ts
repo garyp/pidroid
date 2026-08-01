@@ -369,15 +369,30 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     // tool-call parser (COMMON_CHAT_FORMAT_PEG_GEMMA4) at the pinned
     // `llama-cpp-sys-2` vendoring (decision doc §4).
     toolCalling: true,
-    // CONFIRMED first-hand from the template, no longer a caveat (decision
-    // doc §4): Gemma 4 delimits thinking with `<|channel>`/`<channel|>` and
-    // contains ZERO `<think>` tags, so `response-text-scanner.ts` — which
-    // only knows the `<think>`/`<thinking>` families — will render this
-    // model's thinking as ordinary answer text until those markers are
-    // added. `thinking: true` is still correct: the field means "the
-    // template reads enable_thinking" (it does, 5 occurrences), not "the
-    // scanner can find the block". The two are deliberately separate
-    // concerns — see the field's own doc comment.
+    // Gemma 4 delimits thinking with `<|channel>thought`/`<channel|>` and
+    // contains ZERO `<think>` tags (decision doc §4, read from the real
+    // template). On the LITERT-LM entries above that is a problem, because
+    // their thinking reaches the UI through `response-text-scanner.ts`, which
+    // only knows the `<think>`/`<thinking>` families.
+    //
+    // It is NOT a problem here, and the difference is the runtime, not the
+    // model: on the llama-cpp path the reasoning never reaches that scanner.
+    // llama.cpp's own Gemma 4 parser (`common_chat_params_init_gemma4`) sets
+    // `thinking_start_tag = "<|channel>thought"` / `thinking_end_tag =
+    // "<channel|>"` and routes the block into `reasoning_content`, which
+    // `generate.rs` emits as `LlmEvent::ThinkingDelta` and `event-adapter.ts`
+    // handles directly — bypassing the scanner. Proven by
+    // `llama::chat_shim::tests::gemma4s_channel_thinking_is_extracted_as_reasoning_not_answer_text`,
+    // which parses a real `<|channel>thought … <channel|>` turn through the
+    // Gemma 4 parser and asserts the split.
+    //
+    // RESIDUAL (host-verified, not device-verified): that test drives a
+    // synthetic template carrying the literal chat.cpp keys Gemma 4 off
+    // (`'<|tool_call>call:'`), so it proves the PARSER handles the
+    // delimiters. It does not prove the shipped GGUF's own embedded template
+    // is classified as Gemma 4 on a device — that needs a real load, which
+    // has not happened. See docs/architecture/local-llm.md's "What remains
+    // unverified".
     thinking: true,
     backends: ["cpu"],
     contextWindow: 32768, // native 131072
@@ -390,7 +405,10 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
     runtime: "llama-cpp",
     requiresHfToken: false,
     toolCalling: true,
-    // Same family, same `<|channel>` delimiter caveat as the E2B entry.
+    // Same family as the E2B entry above — see its comment for why the
+    // `<|channel>` delimiters are handled on this runtime (llama.cpp's own
+    // Gemma 4 parser, not `response-text-scanner.ts`) and what is left
+    // unverified.
     thinking: true,
     backends: ["cpu"],
     contextWindow: 32768, // native 131072
@@ -655,6 +673,31 @@ export function runtimeForSlot(entry: LocalModelEntry, soc: string): LocalLlmRun
 export function backendsForSlot(entry: LocalModelEntry, soc: string): LocalLlmBackend[] {
   if (soc === "portable") return entry.backends;
   return entry.variants?.find((v) => v.soc === soc)?.backends ?? entry.backends;
+}
+
+/**
+ * Whether ANY slot in `catalog` — an entry's own "portable" slot or any of its
+ * variants' — runs on llama.cpp.
+ *
+ * Exists for one caller: the Settings "Constrained decoding" control, whose
+ * "Always on" option arms llama.cpp's grammar sampler and with it the
+ * `GGML_ASSERT(!stacks.empty())` / `abort()` path that terminates the app
+ * PROCESS rather than failing the turn (see `constrained_decoding_enabled_for`
+ * in the plugin's `llama/generate.rs`, and docs/architecture/local-llm.md's
+ * "llama.cpp's own constrained decoding"). That setting is global, not
+ * per-entry, so the question the UI actually needs answered is "can this
+ * setting reach a llama.cpp decode at all" — a property of the whole catalog,
+ * not of whichever model happens to be selected right now.
+ *
+ * Derived from the catalog rather than hardcoded so the warning self-retires
+ * if the llama-cpp entries are ever removed, and so a llama-cpp VARIANT hung
+ * off a litert-lm parent (a shape `runtimeForSlot` explicitly supports) still
+ * counts.
+ */
+export function hasLlamaCppSlot(catalog: readonly LocalModelEntry[]): boolean {
+  return catalog.some(
+    (entry) => entry.runtime === "llama-cpp" || (entry.variants ?? []).some((v) => v.runtime === "llama-cpp"),
+  );
 }
 
 /** Composes the on-disk path (relative to the downloader plugin's downloads

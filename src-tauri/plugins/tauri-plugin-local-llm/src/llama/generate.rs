@@ -257,14 +257,30 @@ fn constrained_decoding_enabled(request: &LocalLlmRequest) -> bool {
 /// Resolves the three-way `constrained_decoding` request field into a yes/no,
 /// keyed on the runtime that would execute the turn.
 ///
-/// `"on"` and `"off"` are explicit and mean what they say on every runtime. It
-/// is `"auto"` — which is also what an ABSENT field means, i.e. the default for
-/// every request the app sends today — that is runtime-dependent:
+/// `"on"` and `"off"` are explicit and mean what they say. It is `"auto"` —
+/// which is also what an ABSENT field means, i.e. the default for every request
+/// the app sends today — that is runtime-dependent:
 ///
 /// | runtime | `"auto"` resolves to |
 /// |---|---|
-/// | `litert-lm` | `true` — honour the grammar when the template produced one |
 /// | `llama-cpp` | **`false`** — see below |
+/// | `litert-lm` | `true` — the pre-gate rule, kept for contrast |
+///
+/// # Scope: only the `llama-cpp` row governs anything in production
+///
+/// This function is reached exclusively from this module, i.e. only ever with
+/// `Runtime::LlamaCpp` (`constrained_decoding_enabled` is its only caller and
+/// passes `THIS_RUNTIME`). **The `litert-lm` row is exercised by unit tests
+/// only.** Real LiteRT-LM never comes near here: `litertlm_engine.rs` forwards
+/// `request.constrained_decoding` straight across the JNI boundary as a string
+/// and the Kotlin host applies its own, entirely different rule to it (that
+/// flag toggles LiteRT-LM's `enableConversationConstrainedDecoding`, not a
+/// grammar sampler — see docs/architecture/local-llm.md).
+///
+/// The row is still worth having: it is what makes the gate legible and
+/// testable AS a runtime-keyed gate rather than as a bare default flip, and it
+/// records what the rule was before the gate for the runtime that kept it.
+/// Do not read it as a claim about how LiteRT-LM behaves at runtime.
 ///
 /// # Why `llama-cpp`'s auto is off
 ///
@@ -1015,7 +1031,11 @@ mod tests {
             [false, false, true, false, false],
             "llama-cpp's auto must be OFF (see constrained_decoding_enabled_for)",
         );
-        // litert-lm: auto stays ON, the documented pre-existing semantics.
+        // litert-lm: auto stays ON — the pre-gate rule. Unit-test-only (see
+        // this function's "Scope" section: production LiteRT-LM forwards the
+        // raw field over JNI and never calls this), and asserted anyway
+        // because it is what distinguishes a runtime-KEYED gate from a global
+        // default flip that happened to be applied in a llama-only file.
         assert_eq!(
             table(Runtime::LitertLm),
             [true, true, true, false, true],

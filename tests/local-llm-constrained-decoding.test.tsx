@@ -14,7 +14,8 @@ import {
   getConstrainedDecodingMode,
   setConstrainedDecodingMode,
 } from "../src/lib/local-llm-settings";
-import { LocalModelSection } from "../src/ui/LocalModelSection";
+import { ALWAYS_ON_CONFIRM_MESSAGE, LocalModelSection } from "../src/ui/LocalModelSection";
+import { LOCAL_MODEL_CATALOG, hasLlamaCppSlot, type LocalModelEntry } from "../src/local-llm/catalog";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockRejectedValue(new Error("UNSUPPORTED_PLATFORM: test")),
@@ -91,5 +92,150 @@ describe("LocalModelSection — constrained-decoding control", () => {
 
     const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
     expect(select.value).toBe("on");
+  });
+});
+
+/**
+ * The control describes a runtime-keyed rule, so its wording is part of the
+ * contract, not decoration. Fix round 1 of Task 11 review: the labels said
+ * "Auto (on when tools are available)" and the hint said "turn it off if tool
+ * calls misbehave" — wrong twice over. There is no tools condition in either
+ * engine's check, "auto" is now OFF for llama.cpp (`constrained_decoding_enabled_for`
+ * in the plugin's llama/generate.rs), and the llama.cpp failure mode is a
+ * process abort, not misbehaving output.
+ */
+describe("LocalModelSection — the constrained-decoding control tells the truth about each runtime", () => {
+  function makeClient() {
+    return { setLocalLlmConstrainedDecoding: vi.fn().mockResolvedValue(undefined) } as any;
+  }
+
+  it("labels every option with its actual per-runtime effect, and claims no tools condition", async () => {
+    render(<LocalModelSection client={makeClient()} />);
+    const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
+
+    // Exact option list, value AND label: a toEqual so a label that silently
+    // reverted to the old tools-conditional wording fails here rather than
+    // being masked by a substring check that only looks for "Auto".
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["auto", "Auto — LiteRT-LM: when tools are used; llama.cpp: off"],
+      ["on", "Always on — can terminate the app on llama.cpp"],
+      ["off", "Off"],
+    ]);
+    // The old label, "Auto (on when tools are available)", stated the
+    // tools-present heuristic as if it were the rule for BOTH engines. It is
+    // LiteRT-LM's only (`LiteRtLmEngineHost.kt`'s `constrainedDecodingFor`);
+    // llama.cpp has no tools condition and resolves auto to off.
+    expect(select.textContent).not.toMatch(/^\s*Auto \(on when tools are available\)/m);
+  });
+
+  it("warns that the llama.cpp failure mode is process termination, not degraded output", async () => {
+    setConstrainedDecodingMode("on");
+    render(<LocalModelSection client={makeClient()} />);
+
+    const warning = await screen.findByTestId("local-model-constrained-decoding-warning");
+    expect(warning.textContent).toMatch(/abort\(\)/);
+    expect(warning.textContent).toMatch(/whole app process is killed/i);
+    // The wording this replaced framed it as recoverable.
+    expect(document.body.textContent).not.toMatch(/turn it off if tool calls misbehave/i);
+  });
+
+  it("does not show the warning for a mode that cannot arm the grammar", async () => {
+    setConstrainedDecodingMode("auto");
+    render(<LocalModelSection client={makeClient()} />);
+    await screen.findByTestId("local-model-constrained-decoding");
+    expect(screen.queryByTestId("local-model-constrained-decoding-warning")).toBeNull();
+  });
+
+  it("requires an explicit confirmation naming process termination before Always on takes effect", async () => {
+    const client = makeClient();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<LocalModelSection client={client} />);
+
+    const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "on" } });
+
+    expect(confirmSpy).toHaveBeenCalledWith(ALWAYS_ON_CONFIRM_MESSAGE);
+    // The message must say what actually happens. Asserting on the constant's
+    // CONTENT, not just that some string was passed: a confirm that said
+    // "are you sure?" would satisfy the call-count check and none of the point.
+    expect(ALWAYS_ON_CONFIRM_MESSAGE).toMatch(/abort\(\)/);
+    expect(ALWAYS_ON_CONFIRM_MESSAGE).toMatch(/kills the whole app process/i);
+    await waitFor(() => expect(client.setLocalLlmConstrainedDecoding).toHaveBeenCalledWith("on"));
+    expect(getConstrainedDecodingMode()).toBe("on");
+    confirmSpy.mockRestore();
+  });
+
+  it("declining the confirmation changes nothing — not the worker, not storage, not the control", async () => {
+    const client = makeClient();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<LocalModelSection client={client} />);
+
+    const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "on" } });
+
+    expect(confirmSpy).toHaveBeenCalledOnce();
+    expect(client.setLocalLlmConstrainedDecoding).not.toHaveBeenCalled();
+    expect(getConstrainedDecodingMode()).toBe("auto");
+    // The user-visible outcome: the control must not sit on "Always on" while
+    // the app behaves as "auto". This is provided by React's controlled-input
+    // restore, not by code in this component — an explicit `select.value = …`
+    // restore was tried and proven dead by mutation, so it was removed. The
+    // assertion stays because it pins the OUTCOME: making the select
+    // uncontrolled, or moving the decline check somewhere that mutates state
+    // first, would break it.
+    expect(select.value).toBe("auto");
+    expect(screen.queryByTestId("local-model-constrained-decoding-warning")).toBeNull();
+    confirmSpy.mockRestore();
+  });
+
+  it("does not gate the harmless modes behind a confirmation", async () => {
+    const client = makeClient();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<LocalModelSection client={client} />);
+
+    const select = (await screen.findByTestId("local-model-constrained-decoding")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "off" } });
+
+    await waitFor(() => expect(client.setLocalLlmConstrainedDecoding).toHaveBeenCalledWith("off"));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+});
+
+describe("hasLlamaCppSlot — what makes the Always-on gate fire", () => {
+  function entry(over: Partial<LocalModelEntry> = {}): LocalModelEntry {
+    return {
+      id: "e", name: "E", hfRepo: "a/b", runtime: "litert-lm",
+      url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
+      requiresHfToken: false, toolCalling: true, thinking: false,
+      backends: ["cpu"], contextWindow: 4096, ...over,
+    };
+  }
+
+  it("is true for the shipping catalog, which is why the gate is live today", () => {
+    expect(hasLlamaCppSlot(LOCAL_MODEL_CATALOG)).toBe(true);
+  });
+
+  it("is false for a catalog with no llama.cpp anywhere, so the warning self-retires", () => {
+    expect(hasLlamaCppSlot([entry(), entry({ id: "f" })])).toBe(false);
+    expect(hasLlamaCppSlot([])).toBe(false);
+  });
+
+  it("counts a llama-cpp VARIANT hung off a litert-lm parent", () => {
+    // `runtimeForSlot` explicitly supports a variant whose runtime differs
+    // from its parent's, so an entry-level-only check would miss a reachable
+    // llama.cpp decode.
+    expect(
+      hasLlamaCppSlot([
+        entry({
+          variants: [
+            {
+              vendor: "qualcomm", soc: "qualcomm-sm8750", runtime: "llama-cpp", backends: ["cpu"],
+              url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
+            },
+          ],
+        }),
+      ]),
+    ).toBe(true);
   });
 });

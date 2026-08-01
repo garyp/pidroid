@@ -653,6 +653,114 @@ mod tests {
         );
     }
 
+    /// Gemma 4 delimits its thinking with `<|channel>thought … <channel|>`, not
+    /// `<think>` — verified from the real chat template in
+    /// docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §4,
+    /// which counted ZERO `<think>` tags in it.
+    ///
+    /// That fact carried a warning on the LiteRT-LM catalog entries: the TS
+    /// `response-text-scanner.ts` only knows the `<think>`/`<thinking>`
+    /// families, so a Gemma model's chain of thought renders as ordinary answer
+    /// text. Fix round 1 of the Task 11 review asked whether the same warning
+    /// applies to the new `runtime: "llama-cpp"` Gemma entries. **It does not**,
+    /// and this test is why: on this path the reasoning never reaches the
+    /// scanner, because llama.cpp's own Gemma 4 parser has already split it out.
+    ///
+    /// `common_chat_params_init_gemma4` (`common/chat.cpp`) sets
+    /// `supports_thinking`, `thinking_start_tag = "<|channel>thought"`,
+    /// `thinking_end_tag = "<channel|>"`, and — when `reasoning_format` is
+    /// anything but `none`, which `generate.rs` guarantees by always sending
+    /// "auto" — wraps the thought rule in `p.reasoning(...)` so it lands in
+    /// `reasoning_content` rather than `content`. `generate.rs` then turns
+    /// `reasoning_content_delta` into `LlmEvent::ThinkingDelta`, which
+    /// `event-adapter.ts` handles directly, bypassing the scanner entirely.
+    ///
+    /// Driven through a synthetic template rather than a real 2.9 GB Gemma 4
+    /// GGUF: chat.cpp's Gemma 4 detection is a substring test for the literal
+    /// `'<|tool_call>call:'` in the template source (`chat.cpp`'s "Gemma4 format
+    /// detection"), so including it routes `apply` to the same
+    /// `common_chat_params_init_gemma4` a real artifact would reach. What this
+    /// therefore proves is that the PARSER handles the delimiters; it does not
+    /// prove the shipped GGUF's own template is classified this way on a device
+    /// — see the residual note on the catalog entries.
+    #[test]
+    fn gemma4s_channel_thinking_is_extracted_as_reasoning_not_answer_text() {
+        // Minimal, but carrying the exact literal chat.cpp keys the Gemma 4
+        // family off. The `{#- OpenAI Chat Completions:` marker suppresses the
+        // "outdated gemma4 template" compatibility path so this exercises the
+        // current one.
+        const TEMPLATE: &str = "\
+{#- OpenAI Chat Completions: '<|tool_call>call:' -#}
+{%- for message in messages %}<|turn>{{ message.role }}
+{{ message.content }}<turn|>
+{% endfor %}<|turn>model
+";
+        let tmpls = ChatTemplates::for_tests(TEMPLATE).expect("the gemma4 fixture template must parse");
+        let applied = tmpls
+            .apply(&ChatTemplateInputs {
+                messages: vec![user("why is the sky blue?")],
+                // Exactly what generate.rs sends, unconditionally.
+                reasoning_format: "auto".into(),
+                ..Default::default()
+            })
+            .expect("the gemma4 fixture template must render");
+        assert_eq!(
+            applied.format,
+            gemma4_format_id(),
+            "the fixture was not classified as Gemma 4, so this test would prove nothing about \
+             the Gemma 4 parser (got chat_format {})",
+            applied.format,
+        );
+
+        let parsed = parse(
+            "<|channel>thought\nShort wavelengths scatter more.<channel|>Rayleigh scattering.",
+            false,
+            applied.format,
+            true,
+            &applied.parser,
+            &applied.generation_prompt,
+        )
+        .expect("a complete gemma4 turn must parse");
+        let ParseOutcome::Parsed(message) = parsed else {
+            panic!("a complete gemma4 turn must parse into a message, got {parsed:?}");
+        };
+
+        assert_eq!(
+            message.reasoning_content, "Short wavelengths scatter more.",
+            "the <|channel>thought block did not land in reasoning_content — it would then render \
+             as the assistant's answer, which is the LiteRT-LM-side bug this test exists to prove \
+             does NOT apply to the llama.cpp path",
+        );
+        assert_eq!(
+            message.content, "Rayleigh scattering.",
+            "the answer text is wrong; the thinking block leaked into it or was dropped",
+        );
+        // The delimiters themselves must not survive into either field.
+        assert!(!message.content.contains("<|channel>"), "{:?}", message.content);
+        assert!(!message.content.contains("<channel|>"), "{:?}", message.content);
+        assert!(!message.reasoning_content.contains("<channel|>"), "{:?}", message.reasoning_content);
+    }
+
+    /// `COMMON_CHAT_FORMAT_PEG_GEMMA4`'s discriminant, resolved from the shim
+    /// rather than hardcoded: `common_chat_format` is an unstable C++ enum and
+    /// a renumbering upstream must not silently turn the assertion above into a
+    /// comparison of two wrong numbers. Found by rendering the same fixture and
+    /// reading back what chat.cpp assigned, then cross-checked against the
+    /// format's own name.
+    fn gemma4_format_id() -> c_int {
+        const TEMPLATE: &str = "{#- OpenAI Chat Completions: '<|tool_call>call:' -#}{{ messages[0].content }}";
+        let tmpls = ChatTemplates::for_tests(TEMPLATE).expect("the probe template must parse");
+        let applied = tmpls
+            .apply(&ChatTemplateInputs {
+                messages: vec![user("hi")],
+                reasoning_format: "auto".into(),
+                ..Default::default()
+            })
+            .expect("the probe template must render");
+        assert_ne!(applied.format, 0, "the probe was classified CONTENT_ONLY, not as Gemma 4");
+        applied.format
+    }
+
     /// `compute_diffs` is fed `parse`'s own output on the next token, so the
     /// JSON round trip has to be lossless in every field or the diff invents
     /// deltas nobody generated.

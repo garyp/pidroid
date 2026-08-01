@@ -508,22 +508,35 @@ produced turns spent entirely on reasoning with no answer and no tool call.
 
 ### llama.cpp's own constrained decoding — and the `GGML_ASSERT` abort risk
 
-`constrained_decoding_enabled(request)` in `generate.rs` is the same three-way `"auto"/"on"/"off"`
-REQUEST FIELD as LiteRT-LM's, but its actual condition does **not** mirror LiteRT-LM's tools-present
-heuristic, and since the first `runtime: "llama-cpp"` catalog entries landed it resolves `"auto"`
-**per runtime** (`constrained_decoding_enabled_for(runtime, request)`, with
-`constrained_decoding_enabled` passing this module's own `Runtime::LlamaCpp`):
+`constrained_decoding_enabled(request)` in `generate.rs` reads the same three-way
+`"auto"/"on"/"off"` REQUEST FIELD LiteRT-LM does, and resolves it completely differently. **The two
+engines never share a resolver**: `litertlm_engine.rs` forwards the raw string across JNI and the
+Kotlin host applies its own rule; `generate.rs` applies the one below. So this is one wire field with
+two independent meanings, not one rule with an exception.
 
-| `constrained_decoding` | `litert-lm` | `llama-cpp` |
-|---|---|---|
-| absent / `"auto"` / unrecognized | enabled | **disabled** — the abort gate below |
-| `"on"` | enabled | enabled |
-| `"off"` | disabled | disabled |
+**llama.cpp** (`constrained_decoding_enabled_for`, which `constrained_decoding_enabled` calls with
+this module's own `Runtime::LlamaCpp`):
 
-The `llama-cpp` column's `"auto"` cell is the `GGML_ASSERT` gate described two subsections down: it
-is off by default and `"on"` is the deliberate opt-in that arms the grammar. Before the gate the
-condition was the runtime-independent `!matches!(request.constrained_decoding.as_deref(),
-Some("off"))`, i.e. the `litert-lm` column applied everywhere. Whether the grammar sampler is
+| `constrained_decoding` | resolves to |
+|---|---|
+| absent / `"auto"` / unrecognized | **disabled** — the abort gate below |
+| `"on"` | enabled |
+| `"off"` | disabled |
+
+That `"auto"` row is the `GGML_ASSERT` gate described two subsections down: off by default, with
+`"on"` the deliberate opt-in that arms the grammar. Before the gate the rule was the
+runtime-independent `!matches!(request.constrained_decoding.as_deref(), Some("off"))`. The function
+still takes a `Runtime` and still has a `litert-lm` arm — that is what makes it legible and testable
+as a runtime-KEYED gate rather than a bare default flip in a llama-only file — but **that arm is
+exercised by unit tests only** and is not a claim about how LiteRT-LM behaves.
+
+**LiteRT-LM**, for contrast, resolves the same field in Kotlin
+(`LiteRtLmEngineHost.kt`'s `constrainedDecodingFor`): `"on"`/`"off"` force the flag, and anything
+else — including absent and unrecognized — falls back to a **tools-present heuristic**, i.e. on iff
+the turn declares tools. It also toggles something else entirely
+(`ExperimentalFlags.enableConversationConstrainedDecoding`, not a grammar sampler).
+
+Back to llama.cpp. Whether the grammar sampler is
 actually ADDED to the chain is gated separately, at the call site
 (`!applied.grammar.is_empty() && constrained_decoding_enabled(request)`) — unchanged by the gate: a
 template that produced a grammar AND a request the table above resolves to enabled. **There is no
