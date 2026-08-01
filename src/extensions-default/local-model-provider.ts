@@ -543,9 +543,17 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         // a fine multi-hundred-MB file for no reason. This catch keeps the
         // two recognizable failure modes (MTP-unsupported, desktop) but gives
         // any other failure its own message instead.
+        //
+        // Same runtime gate as `describeLoadError` above (fix round 1,
+        // Important 2): `UNSUPPORTED_PLATFORM` only means "desktop is
+        // unsupported" for litert-lm — llama.cpp runs on desktop, so an
+        // UNSUPPORTED_PLATFORM-prefixed rejection for a llama-cpp entry must
+        // fall through to the generic "Load failed" message instead.
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes(MTP_UNSUPPORTED_MARKER)) return { ok: false, error: MTP_UNSUPPORTED_MESSAGE };
-        if (message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        if (entry.runtime === "litert-lm" && message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) {
+          return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        }
         return { ok: false, error: `Load failed: ${message}` };
       }
     }

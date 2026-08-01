@@ -879,6 +879,32 @@ describe("localModelProviderFactory", () => {
       expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
     });
 
+    it("pins the full load_model invoke payload (Task 7 fix round 1, Important 1: this invoke had zero shape coverage before)", async () => {
+      const invoke = vi.fn();
+      let capturedLoadArgs: any;
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          capturedLoadArgs = args;
+          return { activeBackend: "npu", supportsSpeculativeDecoding: true };
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
+      factory(makeFakePi() as any);
+
+      await factory.loadEntryNow("fixture-pinned");
+
+      expect(capturedLoadArgs).toEqual({
+        modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
+        backend: "auto",
+        runtime: "litert-lm",
+        contextSize: undefined,
+        speculativeDecoding: "auto",
+      });
+    });
+
     it("returns ok:false for an unpinned entry without hitting the model-load path", async () => {
       const invoke = vi.fn();
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
@@ -943,6 +969,28 @@ describe("localModelProviderFactory", () => {
       const result = await factory.loadEntryNow("fixture-pinned");
 
       expect(result).toEqual({ ok: false, error: "Load failed: native engine: file not found" });
+    });
+
+    it("does not claim desktop is unsupported for a llama-cpp entry (Task 7 fix round 1, Important 2)", async () => {
+      // llama.cpp DOES run on desktop (see local-model-provider.ts's
+      // describeLoadError doc comment) — an UNSUPPORTED_PLATFORM-prefixed
+      // rejection for a llama-cpp "Load now" click must fall through to the
+      // generic "Load failed" message, not DESKTOP_UNSUPPORTED_MESSAGE.
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          throw new Error("UNSUPPORTED_PLATFORM: nope");
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-gguf");
+
+      expect(result).toEqual({ ok: false, error: "Load failed: UNSUPPORTED_PLATFORM: nope" });
     });
 
     it("sets loadedModelKey so a subsequent streamSimple call skips reloading", async () => {
@@ -1199,7 +1247,7 @@ describe("localModelProviderFactory", () => {
       // session (same `loadedModelKey` closure). If `loadedModelKey` were
       // still keyed only on `id:soc` (pre-Task-7), the second call would
       // wrongly believe the model was already loaded and skip load_model.
-      const { invoke } = makeLoadCapturingInvoke();
+      const invoke = vi.fn();
       let loadCalls = 0;
       invoke.mockImplementation(async (cmd: string, args: any) => {
         if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
