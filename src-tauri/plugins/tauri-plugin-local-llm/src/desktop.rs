@@ -1,8 +1,13 @@
 use tauri::{plugin::PluginApi, AppHandle, Runtime as TauriRuntime};
 
-use crate::engine::{LocalLlmEngine, LLAMA_CPP_NOT_IMPLEMENTED};
+use crate::engine::LocalLlmEngine;
 use crate::models::{DeviceSocResponse, Runtime};
 use crate::{Error, Result};
+
+#[cfg(llama_cpp)]
+use crate::llama_cpp_engine::LlamaCppEngine;
+#[cfg(not(llama_cpp))]
+use crate::engine::LLAMA_CPP_UNSUPPORTED_TARGET;
 
 /// There is no Kotlin on desktop, so the LiteRT-LM engine cannot exist here and
 /// its factory arm reports this. Callers pattern-match on the prefix (see
@@ -26,11 +31,15 @@ pub fn init<R: TauriRuntime, C: serde::de::DeserializeOwned>(
 
 impl<R: TauriRuntime> Platform<R> {
     /// `LitertLm` is unconstructible here (no Kotlin); `LlamaCpp` is
-    /// Rust-native and will succeed once the engine lands.
+    /// Rust-native and works, which makes desktop the only place the llama.cpp
+    /// engine can be exercised without an emulator.
     pub fn new_engine(&self, runtime: Runtime) -> Result<Box<dyn LocalLlmEngine>> {
         match runtime {
             Runtime::LitertLm => Err(Error::Message(UNSUPPORTED_PLATFORM.into())),
-            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_NOT_IMPLEMENTED.into())),
+            #[cfg(llama_cpp)]
+            Runtime::LlamaCpp => Ok(Box::new(LlamaCppEngine::new())),
+            #[cfg(not(llama_cpp))]
+            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_UNSUPPORTED_TARGET.into())),
         }
     }
 

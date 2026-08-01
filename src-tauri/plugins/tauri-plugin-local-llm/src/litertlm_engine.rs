@@ -20,7 +20,9 @@ use crate::Result;
 pub struct LiteRtLmEngine<R: TauriRuntime> {
     handle: PluginHandle<R>,
     /// Cached from the last successful `load` so `supports_speculative_decoding`
-    /// can answer without a round trip. Cleared on `unload`.
+    /// can answer without a round trip. Cleared at the START of both `load` and
+    /// `unload` — see those methods for why invalidating first, not last, is
+    /// what keeps a rejected call from leaving a stale answer behind.
     supports_speculative_decoding: Option<bool>,
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the Android toolchain needed to build and check this project.
 #
-#   bash scripts/setup-android-env.sh          # SDK + NDK + JDK + rsync
+#   bash scripts/setup-android-env.sh          # SDK + NDK + JDK + cmake/libclang
 #   bash scripts/setup-android-env.sh --with-playwright   # …and a matching Chromium
 #
 # Then, in each shell that needs it:
@@ -47,10 +47,25 @@ log() { printf '\n=== %s\n' "$*"; }
 #   fails late and confusingly without it.
 # unzip: for the cmdline-tools archive below.
 # openjdk: Gradle. Not assumed present — the whole premise here is a bare container.
+# cmake and libclang are hard prerequisites of llama-cpp-sys-2: it compiles
+# llama.cpp from source via CMake and generates bindings with bindgen 0.72.
+# Neither is implied by the Android SDK/NDK install.
+#   - cmake also needs a *host* C++ compiler for its own configure probes, which
+#     build-essential supplies; the NDK's clang only covers the Android target.
+#   - bindgen dlopen()s libclang.so at runtime, so the -dev package (which ships
+#     the unversioned symlink) is the one that matters, not the clang binary.
+# ninja is optional — llama-cpp-sys-2 falls back to make — but it is small and
+# roughly halves the cold CMake stage, which is the single slowest step in an
+# Android build here.
 MISSING_PKGS=()
 command -v rsync >/dev/null 2>&1 || MISSING_PKGS+=(rsync)
 command -v unzip >/dev/null 2>&1 || MISSING_PKGS+=(unzip)
 command -v javac >/dev/null 2>&1 || MISSING_PKGS+=("openjdk-${JDK_VERSION}-jdk")
+command -v cmake >/dev/null 2>&1 || MISSING_PKGS+=(cmake)
+command -v ninja >/dev/null 2>&1 || MISSING_PKGS+=(ninja-build)
+command -v c++ >/dev/null 2>&1 || MISSING_PKGS+=(build-essential)
+# No command to probe for: check for the shared object bindgen loads.
+ls /usr/lib/*/libclang.so* /usr/lib/libclang.so* >/dev/null 2>&1 || MISSING_PKGS+=(libclang-dev)
 
 if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
   log "Installing: ${MISSING_PKGS[*]}"
@@ -58,7 +73,7 @@ if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq "${MISSING_PKGS[@]}"
 else
-  log "apt packages already present (rsync, unzip, javac)"
+  log "apt packages already present (rsync, unzip, javac, cmake, ninja, libclang)"
 fi
 
 # --- Android command-line tools -------------------------------------------

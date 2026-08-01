@@ -4,10 +4,15 @@ use tauri::{
     AppHandle, Runtime as TauriRuntime,
 };
 
-use crate::engine::{LocalLlmEngine, LLAMA_CPP_NOT_IMPLEMENTED};
+use crate::engine::LocalLlmEngine;
 use crate::litertlm_engine::LiteRtLmEngine;
 use crate::models::{DeviceSocResponse, Runtime};
-use crate::{Error, Result};
+use crate::Result;
+
+#[cfg(llama_cpp)]
+use crate::llama_cpp_engine::LlamaCppEngine;
+#[cfg(not(llama_cpp))]
+use crate::{engine::LLAMA_CPP_UNSUPPORTED_TARGET, Error};
 
 const PLUGIN_IDENTIFIER: &str = "app.pidroid.plugins.localllm";
 
@@ -32,7 +37,13 @@ impl<R: TauriRuntime> Platform<R> {
     pub fn new_engine(&self, runtime: Runtime) -> Result<Box<dyn LocalLlmEngine>> {
         match runtime {
             Runtime::LitertLm => Ok(Box::new(LiteRtLmEngine::new(self.handle.clone()))),
-            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_NOT_IMPLEMENTED.into())),
+            // The `mobile` cfg also covers iOS, which is outside the llama.cpp
+            // dependency table; PiDroid does not ship there, hence the arm
+            // rather than an unconditional constructor.
+            #[cfg(llama_cpp)]
+            Runtime::LlamaCpp => Ok(Box::new(LlamaCppEngine::new())),
+            #[cfg(not(llama_cpp))]
+            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_UNSUPPORTED_TARGET.into())),
         }
     }
 

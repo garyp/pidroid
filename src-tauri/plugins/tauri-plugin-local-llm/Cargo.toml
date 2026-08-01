@@ -12,3 +12,41 @@ tauri = { version = "2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
+
+# llama.cpp engine. Pinned at 0.1.153 (current as of 2026-08-01) — the FIRST
+# release we can use, not the last: 0.1.146 is a dead end.
+#
+# The OpenAI-compat tool-calling FFI was deleted in fed596a (2026-06-08,
+# PR #1037), so this crate cannot pass tools into a chat template or parse tool
+# calls back out. We supply that ourselves: `shim/chat_shim.cpp` compiles against
+# llama.cpp's own `common/chat.h` and links `common_chat_*` out of
+# libllama-common.a, which the `common` feature (default, both crates) still
+# builds. Verified to link and run on host AND aarch64-linux-android — see
+# docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md §2.
+#
+# Do NOT "fix" this by pinning 0.1.146 to get the old API back. 0.1.146 lacks
+# `n_rs_seq` / recurrent-state rollback, which makes KV-prefix reuse across turns
+# IMPOSSIBLE for Qwen3.5 (llama_memory_recurrent::seq_rm returns false for any
+# partial truncation) — and two of our five catalog models are Qwen3.5. See §3.
+# Upstream declined to restore the API (PR #1048, closed unmerged), so the pin
+# could never be lifted by waiting.
+#
+# BOTH pinned with `=`: llama-cpp-2 declares llama-cpp-sys-2 with a caret, so a
+# skew resolves sys 0.1.153 against an older facade — 22 compile errors, after
+# ~3.5 min of wasted CMake, because the sys crate builds before the facade fails.
+# See docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md §6.
+# The `=` pin is doubly load-bearing here: build.rs locates the vendored headers
+# by a version-literal path under $CARGO_HOME/registry/src.
+#
+# Default features (`openmp`, `android-shared-stdcxx`, `common`) are correct on
+# Android: build.rs skips openmp there, `common` is what compiles chat.cpp and the
+# PEG autoparser, and android-shared-stdcxx makes CMake use ANDROID_STL=c++_shared
+# and emit `cargo:rustc-link-lib=c++_shared` — which is in turn what makes
+# cargo_mobile2 auto-package libc++_shared.so into jniLibs.
+[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+llama-cpp-2 = "=0.1.153"
+llama-cpp-sys-2 = "=0.1.153"
+self_cell = "1"
+
+[target.'cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "windows"))'.build-dependencies]
+cc = "1"
