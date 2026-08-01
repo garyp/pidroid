@@ -70,6 +70,7 @@ import {
   isPinned,
   modelRelativePath,
   runtimeForSlot,
+  backendsForSlot,
   type LocalModelEntry,
   type LocalLlmRuntime,
   type LocalLlmBackend,
@@ -1545,17 +1546,28 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                     {slots.length > 1 ? ` — ${formatSlotRowLabel(slot.soc)}` : ""}
                   </label>
                   {/* Task 9: engine runtime badge + runtime-scoped backend
-                      label. Resolved per SLOT via `runtimeForSlot` (not
-                      `entry.runtime` directly) — a variant is free to declare
-                      a different runtime than its parent entry, and this is
-                      exactly the slot whose artifact will actually be
-                      downloaded/loaded. See `runtimeForSlot`'s doc comment in
-                      ../local-llm/catalog and `formatBackendsLabel` above. */}
+                      label. Resolved per SLOT via `runtimeForSlot`/
+                      `backendsForSlot` (not `entry.runtime`/`entry.backends`
+                      directly) — a variant is free to declare a different
+                      runtime AND backends list than its parent entry, and
+                      this is exactly the slot whose artifact will actually
+                      be downloaded/loaded. Fix round 1 (Task 9 review,
+                      Important 1): a reviewer's mutation test proved that
+                      swapping `runtimeForSlot(entry, slot.soc)` for the
+                      simpler-but-wrong `entry.runtime` here left every
+                      local-model E2E test green, because no fixture had a
+                      variant whose runtime diverged from its parent's — see
+                      catalog.ts's `llama-guard-7b-gguf` E2E fixture and
+                      local-model-settings.spec.ts's "a variant's own runtime
+                      overrides its parent's" test, added specifically to pin
+                      this. See `runtimeForSlot`/`backendsForSlot`'s doc
+                      comments in ../local-llm/catalog and
+                      `formatBackendsLabel` above. */}
                   <span className="settings-hint" data-testid={`local-model-runtime-${testIdSuffix}`}>
                     {runtimeForSlot(entry, slot.soc)}
                   </span>
                   <span className="settings-hint" data-testid={`local-model-backends-${testIdSuffix}`}>
-                    {formatBackendsLabel(runtimeForSlot(entry, slot.soc), entry.backends)}
+                    {formatBackendsLabel(runtimeForSlot(entry, slot.soc), backendsForSlot(entry, slot.soc))}
                   </span>
                   {(slots.length === 1 || isCurrentlyPreferred) && (
                     <span className="settings-hint" data-testid={`model-build-${entry.id}`}>

@@ -28,7 +28,14 @@ vi.mock("@tauri-apps/api/core", async () => {
 // vi.mock factories are hoisted above the file's top-level const
 // declarations, so the fixtures they close over must be created via
 // vi.hoisted() rather than plain module-scope consts.
-const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY, PINNED_GGUF_ENTRY } = vi.hoisted(() => {
+const {
+  PINNED_ENTRY,
+  PINNED_ENTRY_B,
+  PINNED_ENTRY_WITH_VARIANT,
+  UNPINNED_ENTRY,
+  PINNED_GGUF_ENTRY,
+  PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT,
+} = vi.hoisted(() => {
   const pinned: LocalModelEntry = {
     id: "fixture-pinned",
     name: "Fixture Pinned Model",
@@ -122,12 +129,41 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY,
     backends: ["cpu"],
     contextWindow: 4096,
   };
+  // Task 9 review, fix round 1, Important 2: a litert-lm PARENT entry with a
+  // llama-cpp VARIANT — the exact per-variant-runtime-differs-from-parent
+  // shape Task 8's `runtimeForSlot` exists to resolve. Deliberately NOT
+  // added to the shared `LOCAL_MODEL_CATALOG` mock array below (which would
+  // perturb the "registers ... one models[] entry per catalog item" test's
+  // exact-match array) — the tests that need it swap `LOCAL_MODEL_CATALOG`'s
+  // contents locally instead, same pattern as the "load_model fires twice
+  // when the same catalog id resolves to different runtimes" test already
+  // uses below.
+  const pinnedMixedRuntimeVariant: LocalModelEntry = {
+    ...pinned,
+    id: "fixture-mixed-runtime-variant",
+    name: "Fixture Mixed Runtime Variant",
+    runtime: "litert-lm",
+    variants: [
+      {
+        vendor: "qualcomm",
+        soc: "qualcomm-sm8750",
+        runtime: "llama-cpp",
+        backends: ["cpu"],
+        url: "https://huggingface.co/acme/Fixture-GGUF/resolve/main/fixture-mixed-sm8750-Q4_K_M.gguf",
+        fileName: "fixture-mixed-sm8750-Q4_K_M.gguf",
+        sizeBytes: 333,
+        sha256: "e".repeat(64),
+        pinned: true,
+      },
+    ],
+  };
   return {
     PINNED_ENTRY: pinned,
     PINNED_ENTRY_B: pinnedB,
     PINNED_ENTRY_WITH_VARIANT: pinnedWithVariant,
     UNPINNED_ENTRY: unpinned,
     PINNED_GGUF_ENTRY: pinnedGguf,
+    PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT: pinnedMixedRuntimeVariant,
   };
 });
 
@@ -1289,6 +1325,164 @@ describe("localModelProviderFactory", () => {
         LOCAL_MODEL_CATALOG.length = 0;
         LOCAL_MODEL_CATALOG.push(...originalEntries);
       }
+    });
+
+    // -------------------------------------------------------------------
+    // Fix round 1 (Task 9 review, Important 2): the payload's `runtime`
+    // (and the `contextSize` gate, and `loadedModelKey`) must come from the
+    // SAME per-slot resolution (`runtimeForSlot`) as `modelPath` — not from
+    // `entry.runtime`. Before this fix, a llama-cpp variant under a
+    // litert-lm parent shipped `modelPath` ending in `.gguf` together with
+    // `runtime: "litert-lm"`, which fails the engine's magic-byte assertion
+    // at load. `PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT` (litert-lm parent,
+    // llama-cpp `qualcomm-sm8750` variant) is the only fixture in this file
+    // where the two runtimes genuinely differ.
+    // -------------------------------------------------------------------
+    describe("per-slot runtime resolution (Task 9 review fix round 1, Important 2)", () => {
+      function withMixedRuntimeVariantInCatalog<T>(run: () => Promise<T>): Promise<T> {
+        const originalEntries = [...LOCAL_MODEL_CATALOG];
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT);
+        return run().finally(() => {
+          LOCAL_MODEL_CATALOG.length = 0;
+          LOCAL_MODEL_CATALOG.push(...originalEntries);
+        });
+      }
+
+      it("streamSimple: the VARIANT's own runtime (llama-cpp), not the litert-lm parent's, drives the load_model payload", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let capturedLoadArgs: any;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              capturedLoadArgs = args;
+              return { activeBackend: "cpu" };
+            }
+            if (cmd === "plugin:local-llm|generate") {
+              const channel = args.onEvent as Channel<LlmEvent>;
+              queueMicrotask(() => channel.onmessage!({ type: "done" }));
+              return undefined;
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => true })(pi as any);
+
+          await collectEvents(
+            pi.config!.streamSimple!(makeModel("fixture-mixed-runtime-variant"), emptyContext(), undefined) as any,
+          );
+
+          // Exact-match, not objectContaining: this is the wire shape a
+          // wrong `entry.runtime` read would silently corrupt (runtime +
+          // contextSize would read "litert-lm"/undefined instead of
+          // "llama-cpp"/8192 while modelPath still correctly ends in
+          // .gguf) — a loose matcher on one field at a time would not have
+          // caught that combination.
+          expect(capturedLoadArgs).toEqual({
+            modelPath: "/data/downloads/models/fixture-mixed-runtime-variant/qualcomm-sm8750/model.gguf",
+            backend: "auto",
+            runtime: "llama-cpp",
+            contextSize: 8192, // entry.contextWindow — inherited from the `pinned` base fixture
+            speculativeDecoding: "auto",
+          });
+        });
+      });
+
+      it("loadEntryNow: same per-slot resolution as streamSimple for the explicit 'Load now' path", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let capturedLoadArgs: any;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              capturedLoadArgs = args;
+              return { activeBackend: "cpu" };
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => true });
+          factory(makeFakePi() as any);
+
+          const result = await factory.loadEntryNow("fixture-mixed-runtime-variant");
+
+          expect(result).toEqual({ ok: true, activeBackend: "cpu" });
+          expect(capturedLoadArgs).toEqual({
+            modelPath: "/data/downloads/models/fixture-mixed-runtime-variant/qualcomm-sm8750/model.gguf",
+            backend: "auto",
+            runtime: "llama-cpp",
+            contextSize: 8192,
+            speculativeDecoding: "auto",
+          });
+        });
+      });
+
+      it("loadedModelKey is keyed on the SLOT's runtime: switching between the litert-lm portable slot and the llama-cpp variant of the SAME entry always reloads", async () => {
+        // Sanity-check from the review: does modelKey need to key on the
+        // per-slot runtime, or is `soc` alone always enough to force a
+        // reload? For this fixture, "portable" and "qualcomm-sm8750" are
+        // already two different `soc` values, so a stale
+        // `${id}:${soc}:${entry.runtime}` key (constant `entry.runtime`
+        // component) would ALSO reload correctly here purely because `soc`
+        // changes — this test does not distinguish the two key shapes. It
+        // exists to pin the observable behavior (always reloads on a
+        // portable<->variant switch within one entry) as a regression
+        // guard, not to prove the key fix was load-bearing by itself.
+        // `runtimeForSlot(entry, soc)` is a pure function of static catalog
+        // data, so for a fixed entry `(id, soc)` already determines the
+        // effective runtime deterministically — meaning the key fix cannot
+        // be distinguished from the old `entry.runtime` version by ANY
+        // production scenario (only the separately-covered "same id, same
+        // soc='portable', catalog mutated between calls" test above can),
+        // but it is still the semantically correct value to key on, since
+        // it is literally what the payload just sent.
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let loadCalls = 0;
+          let preferHardware = false;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              loadCalls++;
+              return { activeBackend: "cpu" };
+            }
+            if (cmd === "plugin:local-llm|generate") {
+              const channel = args.onEvent as Channel<LlmEvent>;
+              queueMicrotask(() => channel.onmessage!({ type: "done" }));
+              return undefined;
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => preferHardware })(pi as any);
+          const streamSimple = pi.config!.streamSimple!;
+          const model = makeModel("fixture-mixed-runtime-variant");
+
+          preferHardware = false; // portable slot -> litert-lm
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(1);
+
+          preferHardware = true; // qualcomm-sm8750 slot -> llama-cpp
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(2);
+
+          preferHardware = false; // back to portable -> litert-lm
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(3);
+        });
+      });
     });
   });
 });

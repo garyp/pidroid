@@ -108,7 +108,14 @@ import {
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
-import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry, type LocalLlmRuntime } from "../local-llm/catalog";
+import {
+  LOCAL_MODEL_CATALOG,
+  isPinned,
+  modelRelativePath,
+  runtimeForSlot,
+  type LocalModelEntry,
+  type LocalLlmRuntime,
+} from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
 import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
 import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
@@ -475,24 +482,41 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       // Non-null: entry is pinned (guaranteed by the caller), which
       // guarantees selectArtifact's portable fallback.
       const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
-      // Includes entry.runtime, not just id + soc: switching between two
+      // Fix round 1 (Task 9 review, Important 2): the SLOT's own runtime,
+      // not `entry.runtime` — `modelPath` below is already computed per slot
+      // via `modelRelativePath` -> `runtimeForSlot`, so a variant whose
+      // runtime differs from its parent entry's (see `runtimeForSlot`'s doc
+      // comment in ../local-llm/catalog) previously shipped a `.gguf` path
+      // together with `runtime: "litert-lm"` (or vice versa) — the engine's
+      // magic-byte assertion then fails at load. `slotRuntime` is the single
+      // source both the path and the payload's `runtime`/`contextSize` now
+      // read from, so the two can never disagree again.
+      const slotRuntime = runtimeForSlot(entry, preferred.soc);
+      // Includes the slot's runtime, not just id + soc: switching between two
       // catalog entries that happen to share an id/soc pairing but differ in
       // runtime (should never happen for the SAME id today, but the key must
       // still be correct in principle) must still trigger a reload, since the
       // native engine slot is keyed by runtime too (see engine.rs's
-      // cross-runtime swap).
-      const modelKey = `${entry.id}:${preferred.soc}:${entry.runtime}`;
+      // cross-runtime swap). Using `slotRuntime` here (rather than
+      // `entry.runtime`) is a no-op for the "portable" slot — `runtimeForSlot`
+      // returns `entry.runtime` there by definition — and only changes
+      // anything for a non-portable slot whose variant declares its own
+      // runtime, which is exactly the case this key must get right.
+      const modelKey = `${entry.id}:${preferred.soc}:${slotRuntime}`;
       if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
       const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
       await deps.invoke("plugin:local-llm|load_model", {
         modelPath,
         backend: "auto",
-        runtime: entry.runtime,
+        runtime: slotRuntime,
         // n_ctx is a llama.cpp load parameter; a .litertlm artifact bakes its
         // cache_length in at conversion time, so sending one for litert-lm
-        // would imply a knob that does not exist.
-        contextSize: entry.runtime === "llama-cpp" ? entry.contextWindow : undefined,
+        // would imply a knob that does not exist. Gated on the SLOT's
+        // runtime (see above) — `contextWindow` itself stays an entry-level
+        // field (no per-variant override exists in the catalog schema), so
+        // only the gating condition, not the value, is per-slot.
+        contextSize: slotRuntime === "llama-cpp" ? entry.contextWindow : undefined,
         speculativeDecoding: speculativeDecodingMode,
       });
       loadedModelKey = modelKey;
@@ -516,9 +540,12 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         const deviceSoc = await resolveDeviceSoc();
         // Non-null: isPinned(entry) guarantees selectArtifact's portable fallback.
         const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
+        // Fix round 1 (Task 9 review, Important 2): same per-slot resolution
+        // as ensureModelLoaded above — see its comment.
+        const slotRuntime = runtimeForSlot(entry, preferred.soc);
         // Same runtime-qualified key as ensureModelLoaded above — see its
         // comment.
-        const modelKey = `${entry.id}:${preferred.soc}:${entry.runtime}`;
+        const modelKey = `${entry.id}:${preferred.soc}:${slotRuntime}`;
         const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
         const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
         const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
@@ -526,8 +553,8 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           {
             modelPath,
             backend: "auto",
-            runtime: entry.runtime,
-            contextSize: entry.runtime === "llama-cpp" ? entry.contextWindow : undefined,
+            runtime: slotRuntime,
+            contextSize: slotRuntime === "llama-cpp" ? entry.contextWindow : undefined,
             speculativeDecoding: speculativeDecodingMode,
           },
         );

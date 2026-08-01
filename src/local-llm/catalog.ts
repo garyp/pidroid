@@ -336,6 +336,17 @@ function buildCatalog(data: CatalogData, authoredModels: readonly AuthoredModelE
  * and a `model.gguf` path. No id collision risk with the real catalog (it
  * has no llama-cpp entries to collide with), unlike the three litert-lm
  * fixtures above.
+ *
+ * `llama-guard-7b-gguf` additionally carries a `google-tensor-g5` variant
+ * in `E2E_TEST_CATALOG_DATA` (fix round 1, Task 9 review, Important 1) whose
+ * OWN `runtime` is `"litert-lm"` — deliberately the OPPOSITE of the parent
+ * entry's `"llama-cpp"`. This is the only fixture anywhere in the suite
+ * (real catalog or E2E override) where a variant's runtime differs from its
+ * parent's; without it, nothing distinguished a correct per-slot
+ * `runtimeForSlot(entry, soc)` resolution from the simpler-but-wrong
+ * `entry.runtime` in the Settings UI — a reviewer's mutation test proved
+ * exactly that by swapping the two and watching every local-model E2E test
+ * stay green.
  */
 const E2E_TEST_AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
@@ -426,6 +437,30 @@ const E2E_TEST_CATALOG_DATA: CatalogData = {
     fileName: "llama-guard-7b-gguf.gguf",
     sizeBytes: 700_000_000,
     sha256: "333333333333333333333333333333333333333333333333333333333333333c", // 64 hex chars
+    // Fix round 1 (Task 9 review, Important 1): a variant whose OWN runtime
+    // deliberately differs from its parent entry's ("litert-lm" here vs the
+    // parent's "llama-cpp") — the exact shape Task 8's `runtimeForSlot`
+    // exists to resolve correctly. Without a fixture like this anywhere in
+    // the suite, a reviewer's mutation test proved `runtimeForSlot(entry,
+    // slot.soc)` could be replaced with the wrong-but-simpler `entry.runtime`
+    // at both its Settings-UI call sites and every local-model E2E test
+    // would still stay green. See
+    // tests/e2e/local-model-settings.spec.ts's "a variant's own runtime
+    // overrides its parent's on the badge/backend label" test, which this
+    // fixture exists to drive.
+    variants: [
+      {
+        vendor: "google",
+        soc: "google-tensor-g5",
+        runtime: "litert-lm",
+        backends: ["npu", "gpu", "cpu"],
+        url: "https://e2e-test.invalid/llama-guard-7b-gguf-tensor.litertlm",
+        fileName: "llama-guard-7b-gguf-tensor.litertlm",
+        sizeBytes: 750_000_000,
+        sha256: "444444444444444444444444444444444444444444444444444444444444444d", // 64 hex chars
+        pinned: true,
+      },
+    ],
   },
 };
 
@@ -488,6 +523,24 @@ function sanitizeSocSegment(soc: string): string {
 export function runtimeForSlot(entry: LocalModelEntry, soc: string): LocalLlmRuntime {
   if (soc === "portable") return entry.runtime;
   return entry.variants?.find((v) => v.soc === soc)?.runtime ?? entry.runtime;
+}
+
+/**
+ * Which acceleration backends actually apply to a specific slot — same
+ * "portable means the parent, a per-SoC slot means that VARIANT's own
+ * field" shape as `runtimeForSlot`, added alongside it (fix round 1, Task 9
+ * review, Important 1): a variant free to declare its own `runtime` is
+ * equally free to declare its own `backends` (e.g. an NPU-capable
+ * `litert-lm` variant alongside a CPU-only `llama-cpp` portable build), and
+ * a caller that renders a per-slot backend label must not fall back to the
+ * PARENT's `backends` for a slot that has its own. Falls back to the
+ * parent's `backends` for the same reasons `runtimeForSlot` falls back to
+ * `entry.runtime` — covers `"portable"` itself and any soc with no variant
+ * record.
+ */
+export function backendsForSlot(entry: LocalModelEntry, soc: string): LocalLlmBackend[] {
+  if (soc === "portable") return entry.backends;
+  return entry.variants?.find((v) => v.soc === soc)?.backends ?? entry.backends;
 }
 
 /** Composes the on-disk path (relative to the downloader plugin's downloads
