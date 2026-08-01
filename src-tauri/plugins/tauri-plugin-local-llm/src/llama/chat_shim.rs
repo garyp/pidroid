@@ -171,6 +171,12 @@ impl Default for ChatTemplateInputs {
 }
 
 /// `common_chat_params` (chat.h:198) — what one rendered turn produced.
+///
+/// Only the fields we consume are mirrored. The shim also emits
+/// `supports_thinking`, `thinking_start_tag`, `thinking_end_tag` and
+/// `preserved_tokens` (they are part of the documented result shape in
+/// `shim/chat_shim.h`); serde ignores unknown keys, so adding one here later
+/// costs a line and nothing else.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ChatTemplateResult {
     /// The rendered prompt. Already carries BOS if the vocab asks for one
@@ -185,15 +191,7 @@ pub struct ChatTemplateResult {
     pub generation_prompt: String,
     /// `common_chat_format` as an int.
     pub format: c_int,
-    #[allow(dead_code)] // Reported by the template; we drive thinking off the request.
-    pub supports_thinking: bool,
-    #[allow(dead_code)]
-    pub thinking_start_tag: String,
-    #[allow(dead_code)]
-    pub thinking_end_tag: String,
     pub grammar_triggers: Vec<GrammarTrigger>,
-    #[allow(dead_code)] // Meaningful only to a detokenizer that hides specials.
-    pub preserved_tokens: Vec<String>,
     pub additional_stops: Vec<String>,
     /// The serialized PEG arena (`common_peg_arena::save()`).
     ///
@@ -240,28 +238,18 @@ impl GrammarTriggerType {
 /// `common_chat_msg_diff` (chat.h:126), serialized by hand on the C++ side
 /// because `common_chat_msg_diff_to_json_oaicompat` no longer exists in
 /// `common` (decision doc §7 trap T5-D landmine 1).
+///
+/// The shim serializes all four fields; only the two text deltas are mirrored
+/// here. `tool_call_index`/`tool_call_delta` are deliberately not consumed:
+/// they carry an argument *fragment*, and `LlmEvent::ToolCall` can only express
+/// a complete `argsJson`, so tool calls are emitted once from the settled
+/// message instead (see the emit site in `generate.rs`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ChatMsgDiff {
     #[serde(default)]
     pub reasoning_content_delta: String,
     #[serde(default)]
     pub content_delta: String,
-    /// `-1` for C++'s `std::string::npos`, i.e. "this diff carries no tool
-    /// call".
-    ///
-    /// `allow(dead_code)`: these two mirror `common_chat_msg_diff`'s remaining
-    /// fields and the C++ side serializes them, but nothing reads them today —
-    /// `chat_delta_to_events` deliberately ignores tool-call *fragments*
-    /// because `LlmEvent::ToolCall` can only carry a complete `argsJson` (see
-    /// the emit site in `generate.rs`). They stay on the mirror so a future
-    /// consumer can see the data is already there rather than concluding the
-    /// shim never provided it.
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub tool_call_index: i64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub tool_call_delta: ChatToolCall,
 }
 
 // ---------------------------------------------------------------------------
@@ -687,8 +675,13 @@ mod tests {
         assert!(diffs.is_empty(), "a message differs from itself after a round trip: {diffs:?}");
     }
 
+    /// Content and reasoning must arrive on separate diffs — that separation
+    /// is what `chat_delta_to_events` turns into `TextDelta` vs
+    /// `ThinkingDelta`. The tool-call fields of a diff are not mirrored (see
+    /// `ChatMsgDiff`), so tool calls are covered by
+    /// `the_peg_arena_is_what_turns_text_into_a_tool_call` instead.
     #[test]
-    fn diffs_carry_content_reasoning_and_tool_calls_separately() {
+    fn diffs_carry_content_and_reasoning_separately() {
         let prev = ChatMsg { role: "assistant".into(), ..Default::default() };
         let next = ChatMsg {
             role: "assistant".into(),
@@ -704,9 +697,13 @@ mod tests {
         let diffs = compute_diffs(&prev, &next).expect("diffing");
         assert!(diffs.iter().any(|d| d.reasoning_content_delta == "thinking"), "{diffs:?}");
         assert!(diffs.iter().any(|d| d.content_delta == "hi"), "{diffs:?}");
+        // Separate diffs, not one carrying both: a single diff would make the
+        // two channels indistinguishable downstream.
         assert!(
-            diffs.iter().any(|d| d.tool_call_index == 0 && d.tool_call_delta.name == "f"),
-            "{diffs:?}"
+            !diffs
+                .iter()
+                .any(|d| !d.reasoning_content_delta.is_empty() && !d.content_delta.is_empty()),
+            "content and reasoning arrived on one diff: {diffs:?}",
         );
     }
 

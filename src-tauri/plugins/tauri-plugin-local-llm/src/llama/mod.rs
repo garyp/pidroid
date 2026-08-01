@@ -65,4 +65,3 @@ pub(crate) fn backend() -> Result<&'static LlamaBackend> {
 
 pub(crate) use chat_shim::verify_linkage as verify_chat_shim_linkage;
 pub(crate) use chat_shim::ChatTemplates;
-

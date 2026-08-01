@@ -123,11 +123,18 @@ pub enum LlmEvent {
     TextDelta {
         text: String,
     },
-    /// A run of the model's thinking (reasoning) content from LiteRT-LM's
-    /// separate "thought" channel. Only jinja-preserving artifacts route
-    /// reasoning into a channel; artifacts that inline `<think>…</think>` as
-    /// answer text emit it as `TextDelta` instead. See the guest-js `LlmEvent`
-    /// and docs/architecture/local-llm.md.
+    /// A run of the model's thinking (reasoning) content, on a channel separate
+    /// from the answer.
+    ///
+    /// Both runtimes can produce it, by different routes. LiteRT-LM: only
+    /// jinja-preserving artifacts route reasoning into a separate "thought"
+    /// channel; artifacts that inline `<think>…</think>` as answer text emit it
+    /// as `TextDelta` instead and the split happens in
+    /// `response-text-scanner.ts`. llama.cpp: `common_chat_parse` separates
+    /// `reasoning_content` from `content` using the template's own grammar, so
+    /// the split is always structural and never needs guessing — see
+    /// `llama/generate.rs`. See also the guest-js `LlmEvent` and
+    /// docs/architecture/local-llm.md.
     ThinkingDelta {
         text: String,
     },

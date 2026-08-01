@@ -62,15 +62,28 @@ const RELEASE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// to the previous one — two multi-gigabyte models resident at once, which is
 /// precisely the OOM this plugin exists to prevent.
 ///
-/// So `release` must cancel **and join**. `running` is incremented while the
-/// engine's handles are still cloned into the thread and decremented only after
-/// that thread has dropped them, and `idle` is notified on the decrement.
+/// So `release` must cancel **and join**. A job is registered before the decode
+/// thread is spawned and deregistered only after that thread has dropped every
+/// engine handle, so "no jobs" really does mean "nothing holds the model".
+///
+/// Keyed by an internal `JobId`, not by the wire `request_id`. Keying by
+/// `request_id` looks natural and has a hole: a duplicate id would displace the
+/// earlier entry, and the displaced job then becomes invisible not only to
+/// `cancel` but to `cancel_all_and_join` — which would wait out its full
+/// timeout and report a failed release for a job it never even signalled. Ids
+/// come off the wire, so "the TS layer never reuses one" is an assumption, not
+/// an invariant.
 #[derive(Default)]
 struct JobsState {
-    cancels: HashMap<String, Arc<AtomicBool>>,
-    /// Threads that have begun and not yet dropped their handles. Distinct from
-    /// `cancels.len()`: a cancelled job stays running until it notices.
-    running: usize,
+    next_id: u64,
+    /// Every registered decode. `is_empty()` is the join condition; a cancelled
+    /// job stays here until its thread notices and lets go.
+    jobs: HashMap<u64, Job>,
+}
+
+struct Job {
+    request_id: String,
+    cancel: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -79,36 +92,62 @@ struct Jobs {
     idle: Condvar,
 }
 
+/// Deregisters a job when the decode thread's stack unwinds, however it
+/// unwinds.
+///
+/// A manual `jobs.finish()` at the end of the thread body is not enough: a
+/// panic anywhere it does not cover — in `Channel::send`, say, which runs
+/// outside the decode's own `catch_unwind` — would leave the job registered
+/// forever. Every later `release()` would then wait out `RELEASE_JOIN_TIMEOUT`
+/// and fail, and since a failed release aborts the swap in `load_into_slot`,
+/// **the engine could never load a model again**. A `Drop` guard closes that.
+///
+/// Declared *first* in the thread body so it drops *last* — after the cloned
+/// `Arc<Context>`/`Arc<ChatTemplates>`, which is what makes "no jobs" mean "no
+/// decode holds the model" rather than "no decode is executing".
+struct JobGuard {
+    jobs: Arc<Jobs>,
+    id: u64,
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.jobs.finish(self.id);
+    }
+}
+
 impl Jobs {
-    /// Registers a generation and hands back its cancel flag.
+    /// Registers a generation and hands back its id and cancel flag.
     ///
     /// Called on the caller's thread *before* the decode thread is spawned, so
     /// a `cancel_generation` issued the instant `generate` returns can never
     /// race ahead of the registration.
-    fn begin(&self, request_id: &str) -> Arc<AtomicBool> {
+    fn begin(&self, request_id: &str) -> (u64, Arc<AtomicBool>) {
         let flag = Arc::new(AtomicBool::new(false));
         let mut state = llama::lock(&self.state);
-        // Same request id twice: the newer registration wins the map slot, but
-        // both threads keep their own flag, so cancelling the id only reaches
-        // the newer one. That is the same "last writer wins" the Kotlin host
-        // has, and the TS layer never reuses a request id anyway.
-        state.cancels.insert(request_id.to_string(), Arc::clone(&flag));
-        state.running += 1;
-        flag
+        let id = state.next_id;
+        state.next_id += 1;
+        state.jobs.insert(id, Job { request_id: request_id.to_string(), cancel: Arc::clone(&flag) });
+        (id, flag)
     }
 
-    /// Called by the decode thread once it has dropped every engine handle.
-    fn finish(&self, request_id: &str) {
+    /// Called from `JobGuard::drop`, once the thread has dropped every engine
+    /// handle.
+    fn finish(&self, id: u64) {
         let mut state = llama::lock(&self.state);
-        state.cancels.remove(request_id);
-        state.running = state.running.saturating_sub(1);
+        state.jobs.remove(&id);
         drop(state);
         self.idle.notify_all();
     }
 
+    /// Cancels every job carrying this request id. Plural on purpose — see the
+    /// note on `JobsState` about duplicate ids; signalling all of them is both
+    /// cheap and the only answer that cannot strand one.
     fn cancel(&self, request_id: &str) {
-        if let Some(flag) = llama::lock(&self.state).cancels.get(request_id) {
-            flag.store(true, Ordering::Relaxed);
+        for job in llama::lock(&self.state).jobs.values() {
+            if job.request_id == request_id {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -117,11 +156,11 @@ impl Jobs {
     /// release rather than as a slow one.
     fn cancel_all_and_join(&self, timeout: Duration) -> bool {
         let mut state = llama::lock(&self.state);
-        for flag in state.cancels.values() {
-            flag.store(true, Ordering::Relaxed);
+        for job in state.jobs.values() {
+            job.cancel.store(true, Ordering::Relaxed);
         }
         let deadline = std::time::Instant::now() + timeout;
-        while state.running > 0 {
+        while !state.jobs.is_empty() {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return false;
@@ -131,7 +170,7 @@ impl Jobs {
                 .wait_timeout(state, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state = next;
-            if wait.timed_out() && state.running > 0 {
+            if wait.timed_out() && !state.jobs.is_empty() {
                 return false;
             }
         }
@@ -318,29 +357,28 @@ impl LocalLlmEngine for LlamaCppEngine {
         let templates = Arc::clone(templates);
         let jobs = Arc::clone(&self.jobs);
         let request = req.clone();
-        let request_id = req.request_id.clone();
 
         // Registered on THIS thread, before the spawn: a `cancel_generation`
         // issued the instant this function returns must find the job.
-        let cancel = jobs.begin(&request_id);
-
-        // Kept out of the closure so the spawn-failure path below can still
-        // unregister the job it just created.
-        let jobs_for_thread = Arc::clone(&jobs);
-        let id_for_thread = request_id.clone();
+        let (job_id, cancel) = jobs.begin(&req.request_id);
+        let guard = JobGuard { jobs: Arc::clone(&jobs), id: job_id };
 
         let spawned = std::thread::Builder::new()
             // Linux caps thread names at 15 bytes and silently drops longer
             // ones, so this is short enough to actually show up in a trace.
             .name("pidroid-decode".into())
             .spawn(move || {
+                // Declared first so it drops LAST, after `context`/`templates`
+                // below — `release` reads "no jobs" as "no decode holds the
+                // model", and a handle outliving the deregistration would make
+                // that a lie. Being a guard rather than a call at the end is
+                // what keeps a panic in `Channel::send` from stranding the job
+                // and bricking every future load.
+                let _guard = guard;
+                let context = context;
+                let templates = templates;
+
                 let terminal = {
-                    // Scoped so both handles are dropped BEFORE `finish` below
-                    // decrements the running count — `release` treats that
-                    // count reaching zero as "no decode still holds the model",
-                    // and a handle outliving it would make the join a lie.
-                    let context = context;
-                    let templates = templates;
                     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         llama::generate(
                             GenerationInputs {
@@ -367,9 +405,7 @@ impl LocalLlmEngine for LlamaCppEngine {
                             // The KV cache and the token cache may disagree
                             // after a panic; the next turn must not reuse it.
                             context.invalidate_cache();
-                            LlmEvent::Error {
-                                message: llama::Error::Panicked.to_string(),
-                            }
+                            LlmEvent::Error { message: llama::Error::Panicked.to_string() }
                         }
                     }
                 };
@@ -377,11 +413,12 @@ impl LocalLlmEngine for LlamaCppEngine {
                 // including a panic — `local-model-provider.ts` settles the
                 // stream on it and would otherwise hang forever.
                 let _ = on_event.send(terminal);
-                jobs_for_thread.finish(&id_for_thread);
             });
 
         if let Err(err) = spawned {
-            jobs.finish(&request_id);
+            // The guard was moved into the closure, which was never built, so
+            // it has already been dropped along with the closure's captures and
+            // the job is deregistered. Nothing to unwind by hand.
             return Err(Error::Message(format!("could not start the decode thread: {err}")));
         }
         Ok(())
@@ -808,6 +845,11 @@ mod tests {
     /// Step 8 criterion (4) on a HYBRID-RECURRENT model — decision doc §7 trap
     /// T6-E, the case the plain-`llama` test above cannot speak for.
     ///
+    /// Named for what it actually pins down: **this template plus this reuse
+    /// strategy**. It is not a statement about hybrid-recurrent architectures
+    /// in general — a hybrid model whose template re-rendered history
+    /// identically to its generation prompt would reuse fine.
+    ///
     /// # This is a characterization test. It asserts what is TRUE today, and
     /// what is true today is that reuse does not happen.
     ///
@@ -849,10 +891,10 @@ mod tests {
     /// (along with the open question of whether `N_RS_SEQ` should be 0) needs
     /// revisiting rather than the test being edited back to green.
     #[test]
-    fn a_hybrid_recurrent_model_cannot_reuse_the_kv_prefix_across_turns() {
+    fn append_only_reuse_declines_a_qwen35_second_turn() {
         let Some(path) = model_from_env(
             TOOL_MODEL_ENV,
-            "a_hybrid_recurrent_model_cannot_reuse_the_kv_prefix_across_turns",
+            "append_only_reuse_declines_a_qwen35_second_turn",
         ) else {
             return;
         };
@@ -864,11 +906,10 @@ mod tests {
             "[qwen3.5] kv-prefix reuse on turn 2: keep={keep} tokens, n_rs_seq={n_rs_seq}"
         ));
 
-        assert_eq!(
-            n_rs_seq,
-            crate::llama::N_RS_SEQ,
-            "n_rs_seq was clamped to 0 — this arch is supposed to support recurrent rollback",
-        );
+        // Deliberately NOT asserted equal to `N_RS_SEQ`: whether that constant
+        // should be 0 is an open decision (see its doc comment), and this test
+        // must not have to be edited when it lands. The value is reported above
+        // so a silent clamp is still visible in the log.
 
         // (2): the mechanism itself. Each probe consumes the snapshot it uses,
         // so the boundary is measured on a fresh cache each time.
@@ -947,13 +988,68 @@ mod tests {
         })
     }
 
+    // -----------------------------------------------------------------------
+    // llama.cpp log capture.
+    //
+    // The only externally observable proof that a *lazy* grammar actually
+    // activated is llama.cpp's own `Grammar triggered on regex: '...'`
+    // (llama-grammar.cpp:1420) — its counterpart `Grammar still awaiting
+    // trigger` (:1424) is what a never-armed grammar prints forever, and that
+    // is exactly how the dropped-WORD-trigger bug hid. Both are
+    // LLAMA_LOG_DEBUG, so they are redirected here rather than read off stderr.
+    //
+    // The callback is process-global; the buffer is append-only and the
+    // assertions are `contains`, so a concurrently-running test can only add
+    // lines it never looks at.
+    // -----------------------------------------------------------------------
+
+    static LLAMA_LOG: Mutex<String> = Mutex::new(String::new());
+
+    unsafe extern "C" fn capture_llama_log(
+        _level: llama_cpp_sys_2::ggml_log_level,
+        text: *const std::os::raw::c_char,
+        _user_data: *mut std::os::raw::c_void,
+    ) {
+        if text.is_null() {
+            return;
+        }
+        // SAFETY: llama.cpp always passes a NUL-terminated string.
+        let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
+        // Tee rather than swallow: llama.cpp's default sink is stderr, and a
+        // capture that silently removed its output would make every other
+        // model-backed test harder to debug for the benefit of one.
+        eprint!("{text}");
+        if let Ok(mut buffer) = LLAMA_LOG.lock() {
+            buffer.push_str(&text);
+        }
+    }
+
+    fn capture_llama_logs() {
+        // SAFETY: the callback is a plain `extern "C" fn` with no captured
+        // state and it outlives the process.
+        unsafe { llama_cpp_sys_2::llama_log_set(Some(capture_llama_log), std::ptr::null_mut()) };
+    }
+
+    fn llama_log_contains(needle: &str) -> bool {
+        LLAMA_LOG.lock().map(|buffer| buffer.contains(needle)).unwrap_or(false)
+    }
+
     /// Step 8 criterion (3): a tool call arrives as a structured event, not as
-    /// tool-call syntax pasted into the answer text.
+    /// tool-call syntax pasted into the answer text — **and** the lazy grammar
+    /// that was supposed to constrain it actually armed and fired.
     ///
-    /// If this fails, the PEG-arena round trip in `shim/chat_shim.cpp` is the
-    /// first thing to check — an arena that never makes it back into
-    /// `common_chat_parser_params` degrades every parse to content-only with no
-    /// error of any kind (decision doc §7 T5-D landmine 2).
+    /// The second half is a regression guard for a Critical found in review:
+    /// `WORD` grammar triggers were being dropped, and Qwen3.5's only trigger
+    /// is a `WORD`, so `grammar_lazy_patterns` was installed with an empty
+    /// pattern list and could never activate. Nothing failed — the parse still
+    /// worked — llama.cpp just printed `Grammar still awaiting trigger` for
+    /// every token of every turn. Asserting on the *positive* log line is the
+    /// only way to tell "constrained" from "unconstrained but lucky".
+    ///
+    /// If the tool-call half fails, the PEG-arena round trip in
+    /// `shim/chat_shim.cpp` is the first thing to check — an arena that never
+    /// makes it back into `common_chat_parser_params` degrades every parse to
+    /// content-only with no error of any kind (decision doc §7 T5-D landmine 2).
     #[test]
     fn a_tool_tuned_model_emits_a_structured_tool_call() {
         let Some(path) =
@@ -961,6 +1057,7 @@ mod tests {
         else {
             return;
         };
+        capture_llama_logs();
         let engine = load(&path, Some(2048));
 
         let mut req = request(
@@ -969,6 +1066,7 @@ mod tests {
         );
         req.max_tokens = Some(256);
         req.enable_thinking = Some(false);
+        req.constrained_decoding = Some("on".into());
         req.tools = Some(vec![crate::models::LlmToolDecl {
             name: "get_weather".into(),
             description: "Get the current weather in a given city".into(),
@@ -1006,6 +1104,15 @@ mod tests {
         assert!(
             !text.contains("get_weather"),
             "the tool call leaked into the answer text: {text:?}",
+        );
+
+        // And the grammar half.
+        assert!(
+            llama_log_contains("Grammar triggered on regex"),
+            "the lazy grammar never activated — its triggers were not converted into sampler \
+             patterns, so constrained decoding was inert (see \
+             `grammar_triggers_to_sampler_inputs`). llama.cpp log:\n{}",
+            LLAMA_LOG.lock().map(|b| b.clone()).unwrap_or_default(),
         );
     }
 
@@ -1156,5 +1263,4 @@ mod tests {
             "a decode thread still holds the model after unload returned — release() did not join",
         );
     }
-
 }

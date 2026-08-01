@@ -49,7 +49,7 @@ use llama_cpp_2::token::LlamaToken;
 
 use super::chat_shim::{
     self, ChatMsg, ChatMsgDiff, ChatTemplateInputs, ChatTemplateResult, ChatTemplates, ChatTool,
-    ChatToolCall, GrammarTriggerType, ParseOutcome,
+    ChatToolCall, GrammarTrigger, GrammarTriggerType, ParseOutcome,
 };
 use super::context::ContextRef;
 use super::stream_decode::{append_only_prefix_len, StreamDecoder};
@@ -64,6 +64,16 @@ const RANDOM_SEED: u32 = 0xFFFF_FFFF;
 /// Used when the request carries no `temperature`. Matches llama.cpp's own
 /// default rather than inventing one.
 const DEFAULT_TEMPERATURE: f32 = 0.8;
+
+/// Nucleus sampling cutoff, and the floor on how many candidates survive it.
+/// Both are llama.cpp's own defaults (`common_params_sampling::top_p = 0.95`,
+/// `min_keep = 0` — 1 here because the crate's signature takes a `usize` count
+/// and 0 would be a degenerate empty set). Copied rather than tuned: the wire
+/// protocol exposes only `temperature`, so there is nothing for a caller to
+/// tune these against, and diverging from upstream's defaults would silently
+/// change every model's behaviour relative to how it is evaluated elsewhere.
+const TOP_P: f32 = 0.95;
+const TOP_P_MIN_KEEP: usize = 1;
 
 /// Only one sequence is ever in flight — the context is per-loaded-model and
 /// `LocalLlm` serializes generations behind it.
@@ -237,6 +247,92 @@ fn constrained_decoding_enabled(request: &LocalLlmRequest) -> bool {
     !matches!(request.constrained_decoding.as_deref(), Some("off"))
 }
 
+/// Splits the template's grammar triggers into the two lists
+/// `LlamaSampler::grammar_lazy_patterns` takes.
+///
+/// # This is not a filter, and treating it as one is a silent no-op
+///
+/// There are four trigger types and **three of them are patterns**. An earlier
+/// version of this function kept only `Pattern`/`PatternFull` and dropped
+/// `Word`, on the assumption that a "word" was something other than a pattern.
+/// It is not: upstream's reference conversion (`common/sampling.cpp:212-215`)
+/// pushes `regex_escape(word)` into the very same pattern list.
+///
+/// Dropping `Word` is invisible and total. Qwen3.5-0.8B's *only* trigger is
+/// `{type: WORD, token: -1, value: "<tool_call>\n"}`, so the lazy grammar was
+/// being installed with zero patterns and zero tokens and could never activate
+/// — llama.cpp logged `Grammar still awaiting trigger` for every token of every
+/// turn and nothing else complained. `chat.cpp` shows `WORD` is the sole
+/// trigger type for many families (`[TOOL_CALLS]`, `<|tool_call>`,
+/// `<|tool_call_begin|>`, …), so `constrained_decoding: "on"` was a no-op for
+/// most tool-tuned models.
+///
+/// The three conversions mirror `sampling.cpp:212-233` exactly:
+///
+/// | type | becomes |
+/// |---|---|
+/// | `Word` | `regex_escape(value)`, as a pattern |
+/// | `Pattern` | `value`, verbatim |
+/// | `PatternFull` | `value` anchored `^…$` (the whole output must match) |
+/// | `Token` | a token id, in the other list |
+///
+/// An unrecognized type is an **error** rather than a skip. Upstream
+/// `GGML_ASSERT`s on it; erroring is the gentler equivalent, and silently
+/// skipping is precisely the bug documented above.
+fn grammar_triggers_to_sampler_inputs(
+    triggers: &[GrammarTrigger],
+) -> Result<(Vec<String>, Vec<LlamaToken>), Error> {
+    let mut patterns = Vec::new();
+    let mut tokens = Vec::new();
+    for trigger in triggers {
+        match GrammarTriggerType::from_raw(trigger.trigger_type) {
+            Some(GrammarTriggerType::Word) => patterns.push(regex_escape(&trigger.value)),
+            Some(GrammarTriggerType::Pattern) => patterns.push(trigger.value.clone()),
+            Some(GrammarTriggerType::PatternFull) => patterns.push(anchor_pattern(&trigger.value)),
+            Some(GrammarTriggerType::Token) => tokens.push(LlamaToken(trigger.token)),
+            None => {
+                return Err(Error::InvalidInput(format!(
+                    "the chat template produced an unknown grammar trigger type {}",
+                    trigger.trigger_type,
+                )))
+            }
+        }
+    }
+    Ok((patterns, tokens))
+}
+
+/// `common/common.cpp:502`'s `regex_escape`, character for character: the
+/// grammar sampler compiles these with `std::regex`, so a literal trigger word
+/// containing any of `.^$|()*+?[]{}\` has to be escaped or it silently matches
+/// the wrong thing (or fails to compile).
+fn regex_escape(value: &str) -> String {
+    const SPECIAL: &[char] = &[
+        '.', '^', '$', '|', '(', ')', '*', '+', '?', '[', ']', '{', '}', '\\',
+    ];
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if SPECIAL.contains(&ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// `sampling.cpp:222-233`. A `PatternFull` trigger means "the whole output so
+/// far must match", which `std::regex_search` only expresses with explicit
+/// anchors; passing the pattern raw (as this code used to) turns a full match
+/// into a substring match, which fires far too eagerly. An empty pattern
+/// anchors to `^$`, matching upstream.
+fn anchor_pattern(pattern: &str) -> String {
+    if pattern.is_empty() {
+        return "^$".to_string();
+    }
+    let prefix = if pattern.starts_with('^') { "" } else { "^" };
+    let suffix = if pattern.ends_with('$') { "" } else { "$" };
+    format!("{prefix}{pattern}{suffix}")
+}
+
 /// The sampler chain for one turn.
 ///
 /// Grammar first: it is a *constraint*, and constraining after a distribution
@@ -249,28 +345,23 @@ fn build_sampler(
     let mut samplers: Vec<LlamaSampler> = Vec::new();
 
     if !applied.grammar.is_empty() && constrained_decoding_enabled(request) {
-        let patterns: Vec<String> = applied
-            .grammar_triggers
-            .iter()
-            .filter(|t| {
-                matches!(
-                    GrammarTriggerType::from_raw(t.trigger_type),
-                    Some(GrammarTriggerType::Pattern) | Some(GrammarTriggerType::PatternFull)
-                )
-            })
-            .map(|t| t.value.clone())
-            .collect();
-        let tokens: Vec<LlamaToken> = applied
-            .grammar_triggers
-            .iter()
-            .filter(|t| GrammarTriggerType::from_raw(t.trigger_type) == Some(GrammarTriggerType::Token))
-            .map(|t| LlamaToken(t.token))
-            .collect();
+        let (patterns, tokens) = grammar_triggers_to_sampler_inputs(&applied.grammar_triggers)?;
 
         let grammar = if applied.grammar_lazy {
             // Lazy: the model writes prose freely and is constrained to valid
             // tool-call JSON only once a trigger fires. Eager-constraining a
             // whole turn would force a tool call on every single reply.
+            //
+            // A lazy grammar with no triggers at all can never fire, which
+            // makes the whole grammar inert. That is a template problem rather
+            // than ours, but it is worth saying out loud rather than leaving it
+            // to be inferred from llama.cpp's debug log.
+            if patterns.is_empty() && tokens.is_empty() {
+                eprintln!(
+                    "[pidroid][llama] the chat template produced a lazy grammar with no triggers; \
+                     constrained decoding will never activate this turn"
+                );
+            }
             LlamaSampler::grammar_lazy_patterns(model, &applied.grammar, "root", &patterns, &tokens)
         } else {
             LlamaSampler::grammar(model, &applied.grammar, "root")
@@ -287,7 +378,7 @@ fn build_sampler(
         samplers.push(LlamaSampler::greedy());
     } else {
         samplers.push(LlamaSampler::temp(temperature));
-        samplers.push(LlamaSampler::top_p(0.95, 1));
+        samplers.push(LlamaSampler::top_p(TOP_P, TOP_P_MIN_KEEP));
         samplers.push(LlamaSampler::dist(RANDOM_SEED));
     }
 
@@ -327,14 +418,27 @@ fn detokenize(model: &LlamaModel, token: LlamaToken) -> Result<Vec<u8>, Error> {
 /// Reuses as much of the KV cache as is provably safe and returns how many
 /// prompt tokens are already resident.
 ///
-/// # The `false` return is not advisory
+/// # What this actually does today
 ///
-/// `llama_memory_seq_rm` returns false when it cannot honour the truncation —
-/// on a recurrent memory that means the rollback is longer than the `n_rs_seq`
-/// snapshot ring. Decoding from `keep` anyway would produce **wrong output**,
-/// not merely stale output, because the recurrent state still reflects tokens
-/// that are no longer in the prompt. A false therefore falls all the way back
-/// to a full reprocess, which is slower and always correct.
+/// `append_only_prefix_len` answers with only two values: `0`, or the whole of
+/// `cached`. So the removal below is always one of two no-controversy cases —
+/// `[len, ∞)`, which is empty, or a full clear. **A rollback of one or more
+/// tokens is never requested**, and consequently `n_rs_seq` (see
+/// `context.rs`'s `N_RS_SEQ`) is never exercised and the `false` branch below
+/// is unreachable. That is not a defect: reuse either applies whole or not at
+/// all, and the "not at all" path is a full reprocess, which is always correct.
+///
+/// # The `false` return is not advisory — keep the check
+///
+/// It is unreachable *today*, and it is kept anyway, first in the function so
+/// it cannot be forgotten, because it is the one check a longest-common-prefix
+/// reuse strategy must not omit. `llama_memory_seq_rm` returns false when it
+/// cannot honour a truncation — on the recurrent half of a hybrid model,
+/// whenever the rollback exceeds the bounded `n_rs_seq` snapshot ring
+/// (`llama-memory-recurrent.cpp`'s `rollback <= n_rs_seq` guard). Decoding from
+/// `keep` after a false would produce **wrong output**, not merely stale
+/// output, because the recurrent state still reflects tokens that are no longer
+/// in the prompt. So: fall all the way back to a full reprocess.
 fn reuse_kv_prefix(
     ctx: &mut LlamaContext<'_>,
     cached: &mut Vec<LlamaToken>,
@@ -342,12 +446,15 @@ fn reuse_kv_prefix(
 ) -> usize {
     let mut keep = append_only_prefix_len(cached, prompt_tokens);
 
-    let removed = ctx
-        .clear_kv_cache_seq(Some(SEQ_ID as u32), Some(keep as u32), None)
-        .unwrap_or(false);
-    if !removed {
-        keep = 0;
+    if keep > 0 {
+        let removed = ctx
+            .clear_kv_cache_seq(Some(SEQ_ID as u32), Some(keep as u32), None)
+            .unwrap_or(false);
+        if !removed {
+            keep = 0;
+        }
     }
+
     if keep == 0 {
         ctx.clear_kv_cache();
         cached.clear();
@@ -409,6 +516,14 @@ fn decode_turn(
 
     let mut index = keep;
     while index < prompt_tokens.len() {
+        // Prefill is polled too, not just the token loop. A multi-thousand-token
+        // prompt on a phone can take longer than `RELEASE_JOIN_TIMEOUT` to
+        // prefill, and a decode that only checked between sampled tokens would
+        // turn an ordinary "switch models while the prompt is still loading"
+        // into a failed release.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let end = (index + n_batch).min(prompt_tokens.len());
         batch.clear();
         for (offset, token) in prompt_tokens[index..end].iter().enumerate() {
@@ -465,8 +580,21 @@ fn decode_turn(
             return Err(Error::Cancelled);
         }
 
+        // NO explicit `sampler.accept(token)` here. `llama_sampler_sample`
+        // already calls `llama_sampler_accept` on the token it selected
+        // (llama-sampler.cpp, at the end of `llama_sampler_sample`), and the
+        // crate's `LlamaSampler::sample` is a thin wrapper over it. Accepting
+        // again advances every stateful sampler in the chain twice.
+        //
+        // That was invisible for as long as the chain was greedy/dist-only —
+        // those are stateless, so a double accept is a no-op. It stops being
+        // invisible the moment a grammar is in the chain: the grammar consumes
+        // the piece twice, its stacks go empty on the second pass, and the next
+        // `apply` trips `GGML_ASSERT(!stacks.empty())` in llama-grammar.cpp,
+        // which **aborts the process**. Observed exactly that on Qwen3.5 the
+        // first time the lazy grammar was armed correctly. A penalties sampler
+        // would have been corrupted the same way, more quietly.
         let token = sampler.sample(ctx, batch.n_tokens() - 1);
-        sampler.accept(token);
         sampled += 1;
         if model.is_eog_token(token) {
             break;
@@ -654,7 +782,9 @@ fn tool_calls_to_events(msg: &ChatMsg, request_id: &str) -> Vec<LlmEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llama::chat_shim::GrammarTrigger;
     use crate::models::LlmToolDecl;
+    use std::os::raw::c_int;
 
     fn request(messages: Vec<LlmMessage>) -> LocalLlmRequest {
         LocalLlmRequest {
@@ -799,12 +929,118 @@ mod tests {
         assert!(!constrained_decoding_enabled(&req));
     }
 
+    fn trigger(kind: c_int, value: &str, token: i32) -> GrammarTrigger {
+        GrammarTrigger { trigger_type: kind, value: value.into(), token }
+    }
+
+    /// Raw values of `common_grammar_trigger_type` (common.h:131), spelled out
+    /// rather than derived from `GrammarTriggerType` so a renumbering upstream
+    /// shows up as a failing test rather than as two mirrors agreeing with each
+    /// other and disagreeing with C++.
+    const WORD: c_int = 1;
+    const PATTERN: c_int = 2;
+    const PATTERN_FULL: c_int = 3;
+    const TOKEN: c_int = 0;
+
+    /// The regression guard for the bug this function's doc comment describes:
+    /// `WORD` is a *pattern* source, and dropping it makes a lazy grammar
+    /// unarmable. Qwen3.5-0.8B's only trigger is exactly this shape.
+    #[test]
+    fn a_word_trigger_becomes_an_escaped_pattern() {
+        let (patterns, tokens) =
+            grammar_triggers_to_sampler_inputs(&[trigger(WORD, "<tool_call>\n", -1)])
+                .expect("a WORD trigger is valid");
+        assert_eq!(patterns, vec!["<tool_call>\n".to_string()]);
+        assert!(tokens.is_empty());
+    }
+
+    /// The escaping half. `std::regex` metacharacters in a literal trigger word
+    /// would otherwise match the wrong thing, or fail to compile at all.
+    #[test]
+    fn a_word_triggers_regex_metacharacters_are_escaped() {
+        let (patterns, _) =
+            grammar_triggers_to_sampler_inputs(&[trigger(WORD, "[TOOL_CALLS]", -1)])
+                .expect("valid");
+        assert_eq!(patterns, vec![r"\[TOOL_CALLS\]".to_string()]);
+
+        // Every character `common.cpp:502`'s regex_escape covers.
+        assert_eq!(regex_escape(r".^$|()*+?[]{}\"), r"\.\^\$\|\(\)\*\+\?\[\]\{\}\\");
+        // ...and nothing else. `/`, `-`, `<`, `>` and `\n` are not special.
+        assert_eq!(regex_escape("a/b-c<d>\n"), "a/b-c<d>\n");
+    }
+
+    #[test]
+    fn a_pattern_trigger_is_passed_through_verbatim() {
+        let (patterns, _) =
+            grammar_triggers_to_sampler_inputs(&[trigger(PATTERN, r"<tool_call>\s*", -1)])
+                .expect("valid");
+        assert_eq!(patterns, vec![r"<tool_call>\s*".to_string()]);
+    }
+
+    /// `PatternFull` means "the whole output so far must match"; the sampler
+    /// only expresses that with explicit anchors, so passing it raw turns a
+    /// full match into a substring match that fires far too eagerly.
+    #[test]
+    fn a_pattern_full_trigger_is_anchored() {
+        let (patterns, _) =
+            grammar_triggers_to_sampler_inputs(&[trigger(PATTERN_FULL, "abc", -1)])
+                .expect("valid");
+        assert_eq!(patterns, vec!["^abc$".to_string()]);
+
+        // Already-anchored ends are not doubled, and an empty pattern anchors
+        // to the empty string — both matching sampling.cpp:222-233.
+        assert_eq!(anchor_pattern("^abc"), "^abc$");
+        assert_eq!(anchor_pattern("abc$"), "^abc$");
+        assert_eq!(anchor_pattern("^abc$"), "^abc$");
+        assert_eq!(anchor_pattern(""), "^$");
+    }
+
+    #[test]
+    fn a_token_trigger_goes_to_the_token_list_not_the_patterns() {
+        let (patterns, tokens) =
+            grammar_triggers_to_sampler_inputs(&[trigger(TOKEN, "", 12345)]).expect("valid");
+        assert!(patterns.is_empty());
+        assert_eq!(tokens, vec![LlamaToken(12345)]);
+    }
+
+    /// All four types at once, in one trigger set — the shape a real template
+    /// can produce, and the case a "filter for the ones I recognise"
+    /// implementation silently gets wrong.
+    #[test]
+    fn every_trigger_type_reaches_the_sampler() {
+        let (patterns, tokens) = grammar_triggers_to_sampler_inputs(&[
+            trigger(WORD, "[TOOL_CALLS]", -1),
+            trigger(PATTERN, r"<tool>\s*", -1),
+            trigger(PATTERN_FULL, "only-this", -1),
+            trigger(TOKEN, "", 7),
+        ])
+        .expect("valid");
+        assert_eq!(
+            patterns,
+            vec![
+                r"\[TOOL_CALLS\]".to_string(),
+                r"<tool>\s*".to_string(),
+                "^only-this$".to_string(),
+            ],
+            "three of the four trigger types are pattern sources",
+        );
+        assert_eq!(tokens, vec![LlamaToken(7)]);
+    }
+
+    /// Skipping an unknown type is how the original bug behaved. Upstream
+    /// `GGML_ASSERT`s here; an error is the gentler equivalent and is still
+    /// loud.
+    #[test]
+    fn an_unknown_trigger_type_is_an_error_not_a_skip() {
+        let err = grammar_triggers_to_sampler_inputs(&[trigger(99, "x", -1)])
+            .expect_err("an unknown trigger type must not be silently dropped");
+        assert!(err.to_string().contains("unknown grammar trigger type 99"), "{err}");
+    }
+
     fn diff(reasoning: &str, content: &str) -> ChatMsgDiff {
         ChatMsgDiff {
             reasoning_content_delta: reasoning.into(),
             content_delta: content.into(),
-            tool_call_index: -1,
-            tool_call_delta: ChatToolCall::default(),
         }
     }
 
@@ -822,26 +1058,15 @@ mod tests {
         assert!(matches!(&events[0], LlmEvent::ThinkingDelta { text } if text == "hmm"));
     }
 
+    /// A diff with both text channels empty produces nothing. That is also
+    /// exactly what a tool-call-fragment diff looks like from here: the shim
+    /// serializes `tool_call_index`/`tool_call_delta`, this side deliberately
+    /// does not mirror them (see `ChatMsgDiff`), and `LlmEvent::ToolCall` could
+    /// not carry a partial `argsJson` anyway. Tool calls are emitted once, from
+    /// the settled message, by `tool_calls_to_events`.
     #[test]
-    fn an_empty_delta_produces_no_events() {
+    fn a_delta_with_no_text_produces_no_events() {
         assert!(chat_delta_to_events(&diff("", "")).is_empty());
-    }
-
-    /// A diff carrying only a tool-call fragment must produce nothing here —
-    /// the fragment is not a complete `argsJson` and the wire type has no way
-    /// to say "partial".
-    #[test]
-    fn a_tool_call_fragment_delta_produces_no_events() {
-        let d = ChatMsgDiff {
-            tool_call_index: 0,
-            tool_call_delta: ChatToolCall {
-                name: "f".into(),
-                arguments: r#"{"a":"#.into(),
-                id: String::new(),
-            },
-            ..diff("", "")
-        };
-        assert!(chat_delta_to_events(&d).is_empty());
     }
 
     #[test]

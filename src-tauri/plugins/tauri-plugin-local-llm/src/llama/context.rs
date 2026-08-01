@@ -14,63 +14,66 @@ use super::{backend, lock, Error};
 /// hybrid-recurrent architectures (Qwen3.5 / Qwen3.5-MoE — two of the five
 /// catalog models). Trap T5-C.
 ///
-/// # Why it must be set at all
+/// # What Task 6 measured: this knob is currently inert
 ///
-/// Choosing llama.cpp 0.1.153 over 0.1.146 makes recurrent rollback *possible*,
-/// not *enabled*. `n_rs_seq` defaults to 0, and 0 means no rollback — the same
-/// observable behaviour as the version we rejected. Without this,
-/// `llama_memory_seq_rm(mem, seq, keep, -1)` with `keep > 0` returns false for
-/// every Qwen3.5 turn and Task 6's prefix reuse reprocesses the whole prompt.
+/// Read this before reasoning about the number. Two independent findings, both
+/// from real runs against `Qwen3.5-0.8B-Q4_K_M` (see the task-6 report):
 ///
-/// # Why 2, and not "as high as possible"
+/// 1. **No rollback is ever requested.** `generate.rs`'s
+///    `append_only_prefix_len` answers with only `0` or the whole cache, so
+///    `reuse_kv_prefix` only ever asks `llama_memory_seq_rm` to remove an empty
+///    range or to clear everything. Neither is a rollback. Whatever this
+///    constant is set to, nothing exercises it under the current reuse
+///    strategy.
+/// 2. **Even a strategy that did request one could not use an affordable
+///    value.** Qwen3.5's template appends `<think>\n\n</think>\n\n` to the
+///    *generation prompt* and omits it when re-rendering that same turn as
+///    history, so a second turn diverges from the cache by that block (~5
+///    tokens) plus every token the model generated. Measured directly: a
+///    2-token rollback returns true and a 3-token one returns false, exactly as
+///    the ring size predicts. Covering a 64-token turn would need
+///    `n_rs_seq = 64`.
 ///
-/// `n` bounds the rollback **distance in tokens**, so the instinct is to size it
-/// to the longest tail we could ever discard. The memory says otherwise, and the
-/// memory wins.
+/// # What it costs, if it is non-zero
 ///
 /// `llama_memory_recurrent` allocates its state tensors with
 /// `n_rows = mem_size * (1 + n_rs_seq)` (llama-memory-recurrent.cpp:99): the
 /// ENTIRE recurrent-state buffer is multiplied by `1 + n_rs_seq`, and for a
-/// Gated-Delta-Net architecture that buffer is not small. Measured on this
-/// branch, host, `n_ctx = 4096`, from llama.cpp's own `RS buffer size` log:
+/// Gated-Delta-Net architecture that buffer is not small. Measured from
+/// llama.cpp's own `RS buffer size` log:
 ///
 /// | model              | per snapshot | at `n_rs_seq = 2` | at 32     |
 /// |--------------------|--------------|-------------------|-----------|
 /// | Qwen3.5-0.8B-Q4_K_M| 19.3 MiB     | 57.8 MiB          |  636 MiB  |
 /// | Qwen3.5-9B-Q4_K_M  | 50.3 MiB     | 151 MiB           | 1658 MiB  |
 ///
-/// So a "generous" 32 costs 1.6 GB of RAM on the 9B entry before a single token
-/// is decoded, and 512 would be off the scale. Upstream's only in-tree user
-/// sizes it just as tightly: `common_params_speculative::need_n_rs_seq()`
-/// returns `draft.n_max` (common.h:364).
-///
-/// 2 buys the case the budget can actually afford: a tail of one or two tokens,
-/// which is what a re-rendered assistant turn usually differs by (the template's
-/// turn-closing tokens). A longer tail — a tool call re-serialised into
-/// canonical form, say — degrades *gracefully*, not wrongly: `seq_rm` returns
-/// false and Task 6's caller falls back to a full reprocess, which is slower and
-/// never incorrect.
+/// The 0.8B figure was confirmed on this branch: `CPU RS buffer size = 57.80
+/// MiB`, i.e. 3 x 19.27 MiB. Upstream's only in-tree user sizes it just as
+/// tightly: `common_params_speculative::need_n_rs_seq()` returns `draft.n_max`
+/// (common.h:364).
 ///
 /// Non-recurrent architectures (SmolLM2, the Gemma 4 entries) pay nothing:
-/// llama.cpp clamps `n_rs_seq` to 0 for them, allocating no RS buffer at all.
-/// Verified — a SmolLM2 load logs no `RS buffer size` line.
+/// llama.cpp clamps `n_rs_seq` to 0 for them (llama-context.cpp:55, gated on
+/// `llm_arch_supports_rs_rollback` — `qwen35`/`qwen35moe` only) and allocates no
+/// RS buffer. Verified: a SmolLM2 load logs no `RS buffer size` line.
 ///
-/// # Two things Task 6 owns
+/// # Why it is still 2
 ///
-/// - **Log `llama_n_rs_seq(ctx)` next to `keep`.** That clamp is a
-///   `LLAMA_LOG_DEBUG` and nothing else, so a misconfiguration and a genuine
-///   "reuse doesn't work" are indistinguishable from outside.
-/// - **Revisit whether this should be per-model.** 151 MiB on the 9B for a
-///   two-token rollback window is a real cost, and the right value may be 0 for
-///   large entries. It is a constant today because there is no decode loop yet
-///   to measure the actual tail lengths against.
+/// Because **whether it should be 0 is an open decision, not this file's to
+/// take.** On today's evidence 2 buys nothing and costs 57.8 MiB on the 0.8B and
+/// ~151 MiB on the 9B, so 0 is the obvious saving; the counter-argument is that
+/// a future longest-common-prefix reuse would want a non-zero value for the
+/// small-divergence cases that do exist (a re-serialised tool call, a template
+/// whose history render matches its generation prompt). That is with the plan
+/// owner. Nothing in `generate.rs` depends on the value either way — it reads it
+/// only to log it, and `reuse_kv_prefix` is correct at any setting.
 ///
-/// A third effect worth knowing: any non-zero `n_rs_seq` switches
-/// `init_batch` from `split_equal` to `split_seq`
+/// One effect worth knowing if the value changes: any non-zero `n_rs_seq`
+/// switches `init_batch` from `split_equal` to `split_seq`
 /// (`[TAG_RECURRENT_ROLLBACK_SPLITS]`). With our single sequence the two agree,
-/// so this costs nothing here — but it would matter if we ever batch.
+/// so it costs nothing here — but it would matter if we ever batch.
 ///
-/// The knob is marked `[EXPERIMENTAL]` upstream.
+/// The knob is marked `[EXPERIMENTAL]` upstream. Trap T5-C.
 pub const N_RS_SEQ: u32 = 2;
 
 pub struct ContextParams {
@@ -103,11 +106,23 @@ pub struct Context {
 }
 
 /// `Arc` for the same reason as `ModelRef`: `generate` clones the handle into a
-/// blocking task instead of holding the engine's lock for a whole decode.
+/// decode thread instead of holding the engine's lock for a whole decode.
 pub type ContextRef = Arc<Context>;
 
-// LlamaContext is not auto-Send/Sync, but every access goes through the mutex
-// above and the engine is used from exactly one spawn_blocking task at a time.
+// SAFETY: `LlamaContext` is not auto-Send/Sync. What makes this sound is the
+// `Mutex` above and nothing else: every access to the raw context goes through
+// `with_context_and_cache_mut`, which holds it.
+//
+// It is specifically NOT sound because "only one decode runs at a time" —
+// that is not true. `LocalLlm::generate` takes only the dispatcher's RwLock
+// READ guard, so two `generate` calls can be in flight at once and both decode
+// threads will reach for this context; the second simply blocks on the mutex
+// until the first turn finishes.
+//
+// Consequence worth knowing: a decode parked on that mutex is not yet in its
+// token loop, so it is not polling its cancel flag. `release()`'s cancel-and-
+// join therefore waits for the running turn to notice plus however long the
+// queued one takes to notice afterwards. Bounded, but not one token.
 unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
 

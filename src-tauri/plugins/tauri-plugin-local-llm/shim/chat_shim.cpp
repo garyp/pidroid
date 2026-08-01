@@ -379,11 +379,16 @@ extern "C" int pidroid_chat_parse(const char * input,
                                   const char * generation_prompt,
                                   char **      out_msg_json,
                                   char **      out_err) {
-    // PIDROID_CHAT_ERR_PARSE, not _FAILED: `common_chat_peg_parse` THROWS when
+    // _FAILED is the outer default, and PIDROID_CHAT_ERR_PARSE is scoped to the
+    // one call that can legitimately fail: `common_chat_peg_parse` THROWS when
     // the input does not parse and no partial AST was captured, and mid-stream
     // that is the normal state of affairs for the first few tokens of a turn.
-    // The caller keeps its previous message and carries on.
-    return guarded_out(out_err, PIDROID_CHAT_ERR_PARSE, [&]() -> int {
+    // The Rust caller responds to _PARSE by keeping its previous message and
+    // carrying on, so a fault that is NOT a parse failure — an out-of-range
+    // chat_format, a corrupt PEG arena, an nlohmann error — must not borrow
+    // that code, or a real defect becomes an entire turn that silently emits
+    // nothing.
+    return guarded_out(out_err, PIDROID_CHAT_ERR_FAILED, [&]() -> int {
         if (input == nullptr || out_msg_json == nullptr) {
             set_err(out_err, "input and out_msg_json must not be NULL");
             return PIDROID_CHAT_ERR_FAILED;
@@ -405,7 +410,16 @@ extern "C" int pidroid_chat_parse(const char * input,
             params.parser.load(parser_data);
         }
 
-        const common_chat_msg msg = common_chat_parse(std::string(input), is_partial, params);
+        common_chat_msg msg;
+        try {
+            msg = common_chat_parse(std::string(input), is_partial, params);
+        } catch (const std::exception & e) {
+            // The narrow arm: this input does not parse (yet). Everything
+            // before and after this try block still reports _FAILED via
+            // `guarded_out`.
+            set_err(out_err, e.what());
+            return PIDROID_CHAT_ERR_PARSE;
+        }
 
         *out_msg_json = dup_str(msg_to_json(msg).dump());
         if (*out_msg_json == nullptr) {

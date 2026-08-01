@@ -118,7 +118,11 @@ int pidroid_chat_smoke(void);
 // `pidroid_chat_parse` returns PIDROID_CHAT_ERR_PARSE for "this text does not
 // parse (yet)" as opposed to PIDROID_CHAT_ERR_FAILED for a real fault, because
 // mid-stream a half-written tool call legitimately fails to parse and the
-// decode loop must keep going rather than abort the turn.
+// decode loop must keep going rather than abort the turn. _PARSE is therefore
+// scoped to the `common_chat_parse` call itself and to nothing else: an
+// out-of-range chat_format, a corrupt PEG arena or a JSON error are _FAILED,
+// because the caller reacts to _PARSE by carrying on and would otherwise turn a
+// real defect into a turn that silently emits nothing.
 // ---------------------------------------------------------------------------
 
 #define PIDROID_CHAT_OK          0
