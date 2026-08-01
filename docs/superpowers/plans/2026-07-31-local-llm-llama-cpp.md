@@ -106,6 +106,55 @@ for auditability only — they are not instructions.
 7. **`use_mmap` / `use_mlock` / `n_gpu_layers`** are plumbed through `ModelLoadParams` per the
    specified interface but the engine passes `None` for all three. Delete them if no caller appears.
 
+### Task 5 review findings — fix round dispatched, NOT yet landed at handoff
+
+Task 5 reviewed **spec ✅ / quality approved**. A fix round was dispatched for the following and had
+not landed when this was written — **check `git log` before assuming any of it is outstanding.**
+
+**Important:**
+
+- **Two workflows build cargo without the new prerequisites and will go red on merge.**
+  `.github/workflows/build-apk.yml:62` (release/tag APK job) and `.github/workflows/android.yml:45`
+  (nightly emulator job, which runs `test:android` at `:141`) install none of `cmake` /
+  `ninja-build` / `libclang-dev`. Only `_fast-suite.yml`'s rust job and both `android-build.yml`
+  jobs were patched. Same apt step needed in both. Relatedly, `android.yml`'s "Free disk space"
+  step (`:24`) is now materially more load-bearing.
+- **Nothing pins the release-before-load ordering** at `llama_cpp_engine.rs:108` — the one Critical
+  invariant this task owns. Moving that call after the load, or deleting it, leaves all 15 tests
+  green while silently reintroducing two-models-resident (an OOM kill on a phone). Coverage should
+  go in the env-gated real-GGUF test: after a successful load, load again with a bogus path and
+  assert both the error and `status().loaded == false`.
+
+**Minor:** `ninja-build` is inert as installed — nothing sets `CMAKE_GENERATOR`, so CMake uses Unix
+Makefiles and the "halves the cold CMake stage" comment is false; the env-gated test's skip uses
+`eprintln!`, which `cargo test` captures, so the skip is invisible in CI; `llama/model.rs:43-49`
+uses `Read::read`, so a short read on a valid GGUF is misreported as "bad magic" (`read_exact` plus
+a distinct truncated-file error is better); `check-llama-shim-symbols.sh:6-11`'s comment overstates
+its staleness guarantee; `threads_default_to_half_the_cores_and_never_zero` asserts only `>= 1`.
+
+**Verified good, recorded so nobody re-checks:** the T5-A guard is real — every failure path
+(nonexistent `.so`, no artifact, `PATH` stripped of `nm`/`llvm-nm`) exits 1, because "cannot find
+the input" collapses to 0 defined and trips assertions 2 and 3; the Gradle `merged_native_libs`
+path is confirmed green, not just a hand-built cdylib. A too-small `n_rs_seq` **cannot** corrupt
+output — `llama-memory-recurrent.cpp:181-190` returns false *before* any mutation and
+`llama-memory-hybrid.cpp:143-150` only touches the attention cache on success, so a rejected
+rollback leaves both caches pristine. Same-runtime reload is memory-safe.
+
+### Three landmines waiting specifically for Task 6
+
+1. **`LlamaModel.model` is `pub(crate)` with no public raw accessor**
+   (`llama-cpp-2-0.1.153/src/model.rs:30`), so `shim/chat_shim.h`'s planned
+   `pidroid_chat_templates_init(const struct llama_model *, …)` cannot be fed from the facade
+   directly. It is `#[repr(transparent)]` over `NonNull<llama_model>` and `llama_cpp_sys_2` is
+   already a direct dependency, so a transmute works. The tempting fallback — passing
+   `model = nullptr` plus a template string — **silently loses the model's bos/eos tokens** unless
+   they are passed as overrides. This degrades quietly, which is what makes it dangerous.
+2. **`n_rs_seq`'s safety depends on the caller honouring `seq_rm`'s `false` return.** Ignoring it
+   and decoding from `keep` anyway produces wrong output, not merely slow output.
+3. **Once `generate` clones the `Arc`s into a `spawn_blocking` task, `release()` becomes a refcount
+   decrement** — a load issued mid-decode could transiently keep two models resident. Task 6 must
+   cancel-and-join.
+
 ### Environment notes for whoever picks this up
 
 - `npm install` first, then `npm run android:init` — `src-tauri/gen/` is git-ignored and must be
