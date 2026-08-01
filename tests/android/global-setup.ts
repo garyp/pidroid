@@ -407,8 +407,11 @@ const MODEL_QUANT_LLAMA = process.env.PIDROID_LOCAL_LLM_LLAMA_MODEL_QUANT ?? "Q8
 /** Sidecar filename derived from BOTH repo and quant (unlike MODEL_META_PATH,
  * which only needs the repo — the litertlm path has no quant dimension): an
  * override to either one must get its own cache identity, or switching quant
- * on an already-cached repo would silently keep serving the old file's meta. */
-export const MODEL_META_PATH_LLAMA = resolve(
+ * on an already-cached repo would silently keep serving the old file's meta.
+ * Not exported — like MODEL_META_PATH above, it's internal to this file's
+ * own provisioning flow; nothing outside global-setup.ts needs the exact
+ * sidecar path. */
+const MODEL_META_PATH_LLAMA = resolve(
   MODEL_CACHE_DIR,
   `${MODEL_REPO_LLAMA.replace(/\//g, "__")}__${MODEL_QUANT_LLAMA}.meta.json`,
 );
@@ -569,35 +572,53 @@ export async function ensureLocalLlmLlamaModelCached(): Promise<LocalLlmModelInf
 function shouldProvisionLocalLlmModel(): boolean {
   const specArgs = process.argv.filter((a) => a.endsWith(".spec.ts"));
   if (specArgs.length === 0) return true; // no file filter → full suite
-  // Excludes "local-llm-llama" (Task 10) so a run scoped to ONLY the
-  // llama.cpp spec doesn't also pay for the unrelated LiteRT-LM .litertlm
-  // download — see shouldProvisionLocalLlmLlamaModel below for the mirror
-  // image. A run naming BOTH spec files still warms both caches, since each
-  // gate's own substring check runs independently over the same specArgs.
+  // Excludes "local-llm-llama" (Task 10) so a run that names a FULL
+  // "...local-llm-llama.spec.ts" path doesn't also pay for the unrelated
+  // LiteRT-LM .litertlm download — see shouldProvisionLocalLlmLlamaModel
+  // below for the mirror image. A run naming BOTH spec files still warms
+  // both caches, since each gate's own substring check runs independently
+  // over the same specArgs.
+  //
+  // DOES NOT fire for `npm run test:android -- local-llm-llama` (the form
+  // this repo's own docs use to target the spec) — that passes vitest a bare
+  // NAME FILTER, not a file path, so it never ends in ".spec.ts" and this
+  // whole function falls into the "no file filter → full suite" branch
+  // above regardless, warming BOTH models. See the KNOWN EDGE CASE comment
+  // below, which already covers this exact shape of miss.
   return specArgs.some((a) => a.includes("local-llm") && !a.includes("local-llm-llama"));
 }
 
 /** Mirrors shouldProvisionLocalLlmModel for the llama.cpp/GGUF model —
  * gates ensureLocalLlmLlamaModelCached() the same way, targeted on
  * "local-llm-llama" specifically so a plain `local-llm.spec.ts` run (which
- * also contains the substring "local-llm") does not also warm this cache. */
+ * also contains the substring "local-llm") does not also warm this cache.
+ * Same "only fires for a full .spec.ts path argument, not a bare name
+ * filter" caveat as shouldProvisionLocalLlmModel above. */
 function shouldProvisionLocalLlmLlamaModel(): boolean {
   const specArgs = process.argv.filter((a) => a.endsWith(".spec.ts"));
   if (specArgs.length === 0) return true; // no file filter → full suite
   return specArgs.some((a) => a.includes("local-llm-llama"));
 }
 
-// KNOWN EDGE CASE, accepted rather than tightened: `vitest run -t "<pattern>"
-// --config vitest.android.config.ts` with no `.spec.ts` file argument also
-// falls into the "no file filter → full suite" branch above and provisions
-// the model, even if `<pattern>` only matches tests in an unrelated spec.
-// Narrowing this precisely would require knowing which files a name pattern
-// resolves to, which needs vitest's own test-collection pass — not
-// something a cheap process.argv scan can determine. The direction this
-// falls in is the safe one (an unrelated `-t` run pays an unnecessary
-// provisioning attempt rather than a local-llm-targeted `-t` run silently
-// skipping it), so this is left as documented behavior rather than "fixed".
-// Applies identically to shouldProvisionLocalLlmLlamaModel above.
+// KNOWN EDGE CASE, accepted rather than tightened: any vitest invocation that
+// does not pass a full "*.spec.ts" file PATH as an argument falls into the
+// "no file filter → full suite" branch above and provisions BOTH models,
+// even when the caller clearly meant to target just one. This covers more
+// than `-t "<pattern>"`: it is also exactly what happens for
+// `npm run test:android -- local-llm-llama` (this repo's own documented way
+// to target one spec, and the form the task-10 brief itself uses) — vitest
+// treats a bare, unquoted-suffix positional argument like that as a NAME
+// FILTER, not a file path, so `specArgs` above is empty and BOTH
+// shouldProvisionLocalLlmModel() and shouldProvisionLocalLlmLlamaModel()
+// return true. Narrowing this precisely would require knowing which files a
+// name filter resolves to, which needs vitest's own test-collection pass —
+// not something a cheap process.argv scan can determine. The direction this
+// falls in is the safe one (an unrelated or single-spec-targeted run pays an
+// unnecessary provisioning attempt for the OTHER model too, rather than
+// silently skipping a model it needed), so this is left as documented
+// behavior rather than "fixed". Pass a full file path
+// (`tests/android/local-llm-llama.spec.ts`) instead of a bare name if you
+// need the exclusion to actually engage.
 
 /**
  * relativePath under the app's downloads root (see DownloaderPlugin.kt's

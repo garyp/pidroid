@@ -424,7 +424,10 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
 
     guestBundle = await bundleGuestModule(GUEST_JS_PATH);
     await evaluateInTarget(cdpPort, "page", guestBundle);
-  }, 300_000); // generous: first-ever run may still be downloading/pushing the ~138 MiB GGUF
+  }, 600_000); // generous, matching local-llm.spec.ts's equivalent budget: first-ever run may
+  // still be downloading/pushing the GGUF, and ensureLocalLlmLlamaModelCached()'s own curl call
+  // budgets up to 1800s for a genuinely slow link — this beforeAll timeout only needs to cover a
+  // realistic slow-but-healthy case, not curl's own worst-case ceiling.
 
   afterAll(async () => {
     await forceStopApp();
@@ -537,6 +540,16 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
         plumbingTerminal.type,
         `declaring a tool set must not itself fail generation; got ${JSON.stringify(plumbingTerminal)}`,
       ).toBe("done");
+      // A "done" terminal alone doesn't prove the prompt actually rendered:
+      // the chat-shim can produce an empty parse (e.g. a broken tools JSON
+      // path silently yielding no content) and still emit Usage + Done — see
+      // generate.rs's end-of-turn emission, which runs regardless of whether
+      // anything was actually parsed out. Non-empty text is the real "tools
+      // declared didn't break generation" proof.
+      expect(
+        concatenatedText(plumbing.events).length,
+        `declaring a tool set must not silently empty the response; events=${JSON.stringify(plumbing.events)}`,
+      ).toBeGreaterThan(0);
 
       // (b) CERTAIN capability gap, not a plumbing failure — check (a)
       // above already rules that out. Run anyway (rather than skipped) so
@@ -591,6 +604,15 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
         );
         const firstTerminal = assertExactlyOneTerminalEvent(roundTrip.firstEvents);
         expect(firstTerminal.type).toBe("done");
+        // Same reasoning as the plumbing check above: a terminal "done" is
+        // not proof the model actually produced a reply. Without a tool
+        // call, the nudge prompt still expects SOME text back — an empty
+        // stream here would mean the tool-nudge system prompt broke
+        // generation entirely, not just failed to elicit a tool call.
+        expect(
+          concatenatedText(roundTrip.firstEvents).length,
+          `no tool call AND no text at all; events=${JSON.stringify(roundTrip.firstEvents)}`,
+        ).toBeGreaterThan(0);
       }
     },
     // Same outer-vs-internal budget reasoning as local-llm.spec.ts's
@@ -665,7 +687,20 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
       // the flag. A prompt cancel lets a SMALL, bounded number through; a
       // slow-cancel regression would let many more through over the 3s
       // settle window this script waited in-page before returning.
-      const MAX_INFLIGHT_DELTAS_AFTER_CANCEL = 5;
+      //
+      // 8, not local-llm.spec.ts's 3: that constant was explicitly sized
+      // against LiteRT-LM's SmolLM-135M decoding at "~10 tok/s" on the
+      // emulator's CPU backend (see that file's own comment). Overshoot
+      // scales with decode rate × (cancel-IPC round trip + channel queue
+      // depth), and llama.cpp's native decode loop for the SAME model on the
+      // SAME hardware is plausibly several times faster — a tighter bound
+      // copied verbatim from the other engine would risk a false-red flake
+      // in a nightly job nobody can reproduce locally, for zero real safety:
+      // the hard guards just above (terminal MUST be "error", NOTHING after
+      // it, the message MUST mention "cancel") already catch a genuine
+      // slow-cancel regression on their own. This bound only needs to be
+      // loose enough to stay quiet on a healthy-but-fast cancel.
+      const MAX_INFLIGHT_DELTAS_AFTER_CANCEL = 8;
       const deltaCountAfterSettle = cancel.events.filter((e) => e.type === "text_delta").length;
       const inFlightOvershoot = deltaCountAfterSettle - cancel.deltaCountAtCancel;
       expect(

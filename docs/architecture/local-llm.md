@@ -507,8 +507,17 @@ produced turns spent entirely on reasoning with no answer and no tool call.
 ### llama.cpp's own constrained decoding — and the `GGML_ASSERT` abort risk
 
 `constrained_decoding_enabled(request)` in `generate.rs` is the same three-way `"auto"/"on"/"off"`
-heuristic as LiteRT-LM's ("auto" = on iff the request declares tools and the template produced a
-grammar), but what it toggles is completely different: whether llama.cpp's own **grammar sampler**
+REQUEST FIELD as LiteRT-LM's, but its actual condition is narrower and does **not** mirror LiteRT-LM's
+tools-present heuristic: `!matches!(request.constrained_decoding.as_deref(), Some("off"))` — i.e.
+"auto" (the default, same as an absent field) and "on" both enable it; only an explicit "off"
+disables it. Whether the grammar sampler is actually ADDED to the chain is gated separately, at the
+call site (`!applied.grammar.is_empty() && constrained_decoding_enabled(request)`): a template that
+produced a grammar AND a request that didn't explicitly turn constrained decoding off. **There is no
+"declares tools" condition anywhere in this check** — a tool-FREE request against a template that
+happens to emit a grammar (uncommon today, but not something this function rules out) arms the
+grammar exactly the same as a tool-declaring one would. This matters for the abort risk two
+subsections down: do not read "auto" as "only engages when tools are declared." What it toggles is
+completely different from LiteRT-LM's flag, too: whether llama.cpp's own **grammar sampler**
 (`LlamaSampler::grammar`/`grammar_lazy_patterns`) is added to the sampling chain at all. The grammar
 itself is not PiDroid's — `common_chat_templates_apply` derives it from the model's OWN embedded
 template (its tool-call syntax section), and, for templates that gate tool-call syntax behind a
@@ -548,16 +557,23 @@ abort() inside the foreground service's hidden WebView process take the visible 
 it, or only the background one?) is also unverified — see "What remains unverified" at the end of
 this document.
 
-**Recommendation, recorded here per the Task 10 brief:** `constrainedDecoding` should default to
-`"off"` for the llama.cpp runtime specifically, until real device testing has exercised
-tool-calling — sampled (not just greedy), across several catalog models (both Qwen3.5 sizes at
-minimum, ideally a Gemma 4 entry too, since Gemma 4 uses an entirely different parser,
-`COMMON_CHAT_FORMAT_PEG_GEMMA4`) — without triggering this abort. This is a recommendation, not a
-landed change: flipping the default is a code change to `constrained_decoding_enabled`'s `"auto"`
-heuristic or to the Settings default in `src/lib/local-llm-settings.ts`, and Task 10's scope is
-`tests/android/**` and documentation only. Whoever adds the first `runtime: "llama-cpp"` catalog
-entry should treat this as a blocking question, not a nice-to-have — see "What remains unverified"
-at the end of this document.
+**Recommendation, recorded here per the Task 10 brief.** Documenting this rather than landing a code
+change was the right call for Task 10 — a Settings-default flip today would be unobservable (no
+shipping catalog entry is `runtime: "llama-cpp"` yet) while touching files outside this task's brief.
+But precisely BECAUSE "auto" arms the grammar for any grammar-producing template regardless of
+whether the request declares tools (see the correction above), a Settings-level default is the wrong
+SHAPE of fix even when someone does act on this: a global localStorage toggle can't distinguish "this
+catalog entry's template is known to arm a grammar, gate it" from "this one never produces a grammar,
+there's nothing to gate." **The follow-up should be a RUNTIME-KEYED gate inside
+`constrained_decoding_enabled` itself** (e.g. defaulting to `false` for `runtime: "llama-cpp"`
+specifically, independent of the Settings toggle, until on-device evidence says otherwise) — landed
+in the SAME commit as the first `runtime: "llama-cpp"` catalog entry, not as a separate Settings
+change beforehand. That entry-adding commit is also the first one with a concrete model/template pair
+to actually test against: real device testing — sampled (not just greedy), across several catalog
+models (both Qwen3.5 sizes at minimum, ideally a Gemma 4 entry too, since Gemma 4 uses an entirely
+different parser, `COMMON_CHAT_FORMAT_PEG_GEMMA4`) — exercising tool-calling without triggering this
+abort is what should unblock removing the gate. Whoever adds that first entry should treat resolving
+this as blocking, not a nice-to-have — see "What remains unverified" at the end of this document.
 
 ---
 
@@ -929,13 +945,15 @@ recorded here rather than left implicit in a "should be fine" assumption:
   verification is mandatory" for why (`npm run test:android` needs a KVM-capable emulator this
   environment does not have).
 - **`scripts/check-llama-shim-symbols.sh` has never run against a real Android build of this
-  branch.** It asserts the built `libpidroid_lib.so` links the `common_chat_*` shim's four functional
-  entry points (`pidroid_chat_templates_init`, `pidroid_chat_templates_apply`, `pidroid_chat_parse`,
+  branch.** Precisely: it asserts zero UNDEFINED `common_chat_*` symbols in the built
+  `libpidroid_lib.so` (trap T5-A — the actual guard) AND at least one DEFINED `common_chat_*` symbol
+  AND at least one DEFINED `pidroid_chat_*` symbol (so the first assertion can't pass vacuously
+  against a `.so` that never linked the shim at all). That third check is a coarse presence probe
+  over the WHOLE `pidroid_chat_*` prefix, not a check that the shim's four functional entry points
+  specifically (`pidroid_chat_templates_init`, `pidroid_chat_templates_apply`, `pidroid_chat_parse`,
   `pidroid_chat_compute_diffs` — `shim/chat_shim.h` declares three more: `pidroid_chat_smoke`, a
-  standalone smoke test; `pidroid_chat_templates_free` and `pidroid_chat_string_free`, lifecycle
-  cleanup for the two allocating calls above; none of the three is a template/parse entry point in
-  its own right) with zero undefined
-  `common_chat_*` symbols (trap T5-A — see the script's own header comment). It runs automatically via
+  standalone smoke test, and `pidroid_chat_templates_free`/`pidroid_chat_string_free`, lifecycle
+  cleanup) are each individually linked. It runs automatically via
   `npm run test:android:build`'s `post*` npm hooks, but `test:android:build` itself has never
   completed in this environment (no Android SDK/NDK/JDK pre-installed here — see AGENTS.md's
   "Toolchain missing?" for how to provision them, ~20 min, and then the build itself, ~10 min more).
@@ -946,9 +964,11 @@ recorded here rather than left implicit in a "should be fine" assumption:
   has not been exercised on-device, across multiple catalog models, or under sampled (non-greedy)
   decoding.** This is the risk most likely to matter in practice: it is a hard process abort, not a
   recoverable error, and it can only be ruled out empirically, not by code review. Recorded
-  recommendation: default `constrainedDecoding` to `"off"` for `llama-cpp` until this is done — see
-  that section for the full reasoning. This is a documented recommendation, not a landed code change;
-  Task 10's scope was `tests/android/**` and documentation.
+  recommendation: gate it OFF by default for `runtime: "llama-cpp"` inside
+  `constrained_decoding_enabled` itself (not a Settings-default tweak — see that section for why the
+  fix needs to be runtime-keyed, not global), landed in the SAME commit as the first `runtime:
+  "llama-cpp"` catalog entry. This is a documented recommendation, not a landed code change; Task 10's
+  scope was `tests/android/**` and documentation.
 - **On-device performance and memory are unmeasured.** Every real-GGUF `cargo test` run in this
   environment ran on an x86-64 development host with no memory pressure and (per-test) `max_tokens:
   64` prompts — nothing here says anything about decode throughput on an actual ARM phone CPU, peak
