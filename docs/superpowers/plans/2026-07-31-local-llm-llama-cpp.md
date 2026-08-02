@@ -388,7 +388,7 @@ rollback leaves both caches pristine. Same-runtime reload is memory-safe.
 - **Do not paste the spec's example HF repo names into the catalog.** They are second-hand and explicitly unverified — huggingface.co was blocked when the spec was written. **Task 1 locks the real list before anything else runs**, so that the multi-gigabyte downloads can start by hand and proceed in the background.
 - **`ANDROID_MIN_SDK=28`** (`scripts/android-versions.env`) — already set on this branch; do not change.
 - **Android build requires `source scripts/android-env.sh` first.** Bash tool calls do not persist shell state; chain it into every command that builds for Android.
-- **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding.
+- **v1 scope, do not exceed:** text-only (no `mtmd`), single-file quants only (no multi-part GGUF), no speculative decoding. *(Follow-up plan for lifting the last two of those: [`2026-08-02-local-llm-mtp-speculative-decoding.md`](2026-08-02-local-llm-mtp-speculative-decoding.md) — not started.)*
 - **Never modify** `src/agent/local-llm/event-adapter.ts` or `src/agent/local-llm/request-mapping.ts`. If you believe you need to, the wire protocol has drifted from the spec — stop and escalate.
 - **Existing catalog entries stay `runtime: "litert-lm"`.** This feature shipped dormant through
   Task 10; Task 11 added four NEW `llama-cpp` entries beside them without touching the four
