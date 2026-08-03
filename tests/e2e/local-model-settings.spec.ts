@@ -314,6 +314,95 @@ test.describe("Settings — Local model", () => {
     await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
   });
 
+  test("metered-blocked path: paused-for-Wi-Fi shows an override that restarts over cellular", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, {
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      reason: "PAUSED_QUEUED_FOR_WIFI",
+    });
+
+    await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    const overrideBtn = page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`);
+    await expect(overrideBtn).toBeVisible();
+
+    await overrideBtn.click();
+
+    // The old download is cancelled, a new one is started with allowMetered: true.
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    const cancelCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|cancel_download" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(cancelCalls.length).toBeGreaterThan(0);
+    const startCalls = await page.evaluate(
+      () =>
+        (window.__pidroidTauriCalls as { cmd: string; args: Record<string, unknown> }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|start_download",
+        ),
+    );
+    expect(startCalls.at(-1)!.args.allowMetered).toBe(true);
+    // startEntryDownload reset the slot to a fresh pending state (no reason) — the hint only
+    // reappears once a NEW paused-for-Wi-Fi event arrives for the new download.
+    await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+  });
+
+  test("terminal blocked path: a metered restart that re-pauses for the same reason shows a terminal message", async ({
+    page,
+  }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, {
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      reason: "PAUSED_QUEUED_FOR_WIFI",
+    });
+
+    const overrideBtn = page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`);
+    await expect(overrideBtn).toBeVisible();
+    await overrideBtn.click();
+
+    // Same "metered-blocked path" reattach signal: wait for the new
+    // download's Cancel button before reading back its id.
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    const restartedDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+
+    // The device/carrier cellular data cap (getMaxBytesOverMobile()) re-pauses
+    // the metered-allowed restart with the identical reason.
+    await emitEvent(page, restartedDownloadId, {
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      reason: "PAUSED_QUEUED_FOR_WIFI",
+    });
+
+    await expect(page.getByTestId(`local-model-cellular-blocked-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+  });
+
+  test("a non-Wi-Fi pause reason does not show the cellular override", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, {
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+      reason: "PAUSED_WAITING_FOR_NETWORK",
+    });
+
+    await expect(page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+  });
+
   test("token row: gated entry disabled without token, save/mask/download-header/clear", async ({ page }) => {
     await openSettings(page);
 

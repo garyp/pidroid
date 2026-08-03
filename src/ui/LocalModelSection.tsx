@@ -129,7 +129,7 @@ type PinnedModelEntry = LocalModelEntry & {
  * failed Delete) can be shown without discarding the state it happened in. */
 type EntryRuntimeState =
   | { status: "idle"; notice?: string }
-  | { status: "downloading"; downloadId: number; bytesDownloaded: number; totalBytes: number; notice?: string }
+  | { status: "downloading"; downloadId: number; bytesDownloaded: number; totalBytes: number; reason?: string; allowMetered?: boolean; notice?: string }
   | { status: "verifying"; downloadId: number; notice?: string }
   | { status: "ready"; downloadId: number; absolutePath: string; notice?: string };
 
@@ -141,6 +141,12 @@ const IDLE_STATE: EntryRuntimeState = { status: "idle" };
  * real `downloadId`), in which case the resolved-promise handler must NOT
  * clobber that already-more-current state — see `startEntryDownload`. */
 const PENDING_DOWNLOAD_ID = -1;
+
+/** The one DownloadManager pause reason (Kotlin's `reasonToString()`) this
+ * feature acts on — Android queued the request because only a metered
+ * connection is currently available. Exported so the unit test asserts
+ * against the same literal instead of a second hand-typed copy. */
+export const PAUSED_QUEUED_FOR_WIFI = "PAUSED_QUEUED_FOR_WIFI";
 
 /** Composes the absolute path a catalog entry's file lives/will live at,
  * duplicating `joinDownloadsPath` from `src/extensions-default/local-model-provider.ts`
@@ -635,12 +641,23 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * `previousReadyState` (instead of a bare "idle") keeps the UI honest
    * about that. Undefined for a fresh download or a reattached in-flight
    * download found at boot (no known prior ready state to revert to in
-   * either case) — those keep the original idle-on-failure behavior. */
+   * either case) — those keep the original idle-on-failure behavior.
+   *
+   * `allowMetered` (whole-branch review fix): whether THIS download was
+   * itself started with `allowMetered: true` (e.g. via `handleForceCellular`)
+   * — carried through so the render can tell "paused for Wi-Fi, never tried
+   * metered" apart from "paused for Wi-Fi despite metered being allowed" (a
+   * real device/carrier data cap, `getMaxBytesOverMobile()`, can re-pause
+   * with the identical reason even with metered allowed). Defaults to
+   * `false` — the boot-time reattach path has no record of what the
+   * original request was started with, so a reattached download is
+   * conservatively treated as "haven't tried metered yet". */
   function handleDownloadEvent(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     event: DownloadEvent,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+    allowMetered: boolean = false,
   ): void {
     const key = slotKey(entry.id, preferred.soc);
     if (event.status === "running" || event.status === "paused") {
@@ -651,6 +668,8 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           downloadId: event.downloadId,
           bytesDownloaded: event.bytesDownloaded,
           totalBytes: event.totalBytes,
+          reason: event.reason,
+          allowMetered,
         },
       }));
     } else if (event.status === "complete") {
@@ -950,11 +969,12 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+    allowMetered: boolean = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
       ...prev,
-      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes },
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes, allowMetered },
     }));
     try {
       const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
@@ -963,11 +983,11 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           url: preferred.url,
           relativePath: modelRelativePath(entry, preferred.soc),
           headers,
-          allowMetered: false,
+          allowMetered,
           title: entry.name,
           description: "Downloading model…",
         },
-        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
+        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState, allowMetered),
       );
       writeActiveDownloadId(entry.id, preferred.soc, downloadId);
       setEntryStates((prev) => {
@@ -1109,6 +1129,50 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     }
     clearActiveDownloadId(entry.id, preferred.soc);
     setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
+  }
+
+  /** Cancels a download currently paused waiting for Wi-Fi and immediately
+   * restarts the same slot with `allowMetered: true`. DownloadManager has no
+   * API to change an already-enqueued request's network constraint, so
+   * cancel-then-restart is the only way to "allow metered" for a request
+   * that's already paused.
+   *
+   * Whole-branch review fix: this DOES discard any bytes already
+   * downloaded — `DownloadManager.remove()` deletes the temp file (see
+   * `DownloaderPlugin.kt`'s `removeById`), and `PAUSED_QUEUED_FOR_WIFI`
+   * fires on ANY resume attempt, not just at enqueue time, so a download
+   * that dropped from Wi-Fi to cellular mid-transfer pauses with this
+   * exact reason too. The render below warns the user before they click
+   * when `bytesDownloaded > 0`. A cancel failure keeps the row in its
+   * current "downloading" state with a notice — same failure posture as
+   * `handleCancel` — rather than silently dropping to idle or attempting
+   * the restart against a possibly-still-live download. The `reason`
+   * check below is a defensive match for the render's own gate (redundant
+   * today since the button only renders under that exact condition), so
+   * this function's contract holds even if a future caller invokes it
+   * without going through the render gate. */
+  async function handleForceCellular(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      current.reason !== PAUSED_QUEUED_FOR_WIFI ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    try {
+      await cancelDownload(current.downloadId);
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Couldn't switch to cellular: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+      return;
+    }
+    clearActiveDownloadId(entry.id, preferred.soc);
+    await startEntryDownload(entry, preferred, undefined, true);
   }
 
   async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
@@ -1316,6 +1380,26 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                       <span className="settings-hint">
                         {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
                       </span>
+                      {state.reason === PAUSED_QUEUED_FOR_WIFI && !state.allowMetered && (
+                        <>
+                          <span className="settings-hint" data-testid={`local-model-wifi-wait-${testIdSuffix}`}>
+                            Waiting for Wi-Fi
+                            {state.bytesDownloaded > 0 && " — switching to cellular restarts this download from the beginning"}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`local-model-force-cellular-${testIdSuffix}`}
+                            onClick={() => void handleForceCellular(entry, slot)}
+                          >
+                            Download over cellular data anyway
+                          </button>
+                        </>
+                      )}
+                      {state.reason === PAUSED_QUEUED_FOR_WIFI && state.allowMetered && (
+                        <span className="settings-hint" data-testid={`local-model-cellular-blocked-${testIdSuffix}`}>
+                          Your device or carrier won't allow a download this large over cellular
+                        </span>
+                      )}
                       {state.downloadId !== PENDING_DOWNLOAD_ID && (
                         <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>
                           Cancel
