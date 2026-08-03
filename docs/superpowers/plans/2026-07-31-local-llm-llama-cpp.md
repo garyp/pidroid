@@ -34,15 +34,19 @@
 >   deadline — a false "did not reach a terminal event". Production never hits this (`worker.ts` sends
 >   `maxTokens: 4096`); the direct guest-js call in the spec omitted it. Capped both round-trip turns
 >   at 256, matching the cargo generate tests.
-> - **On-device tool calling verified** (the item the "TOOL-CALLING CAVEAT" in `local-llm-llama.spec.ts`
->   and this section's "unverified" list both flagged). Same spec harness pointed at the tool-tuned
->   **Qwen3.5-0.8B** GGUF (env-gated via `PIDROID_LOCAL_LLM_LLAMA_MODEL_*`, `enableThinking:false`,
->   `temperature:0`) emitted a real structured tool_call over the WebView→Tauri-IPC hop:
->   `[{"type":"tool_call","name":"get_time","argsJson":"{}"},{"type":"usage","promptTokens":302,
->   "completionTokens":14},{"type":"done"}]` — 12.2s, no abort/assert/crash. This ran through the
->   natural PEG parse path with **constrained decoding OFF** (the llama-cpp default), so it carries
->   **zero** GGML_ASSERT risk. It is a manual/env-gated validation, not committed CI coverage (CI
->   ships the SmolLM2 default, which cannot emit tool calls).
+> - **On-device tool calling verified, with thinking both ON and OFF** (the item the "TOOL-CALLING
+>   CAVEAT" in `local-llm-llama.spec.ts` and this section's "unverified" list both flagged). A new
+>   **reusable, off-by-default spec** — `tests/android/local-llm-llama-tools.spec.ts` (`c4752e8`),
+>   gated on `PIDROID_LLAMA_TOOLS_TEST` so the default suite skips it — pointed at the tool-tuned
+>   **Qwen3.5-0.8B** GGUF emitted a real structured `get_time` tool_call over the WebView→Tauri-IPC
+>   hop in both modes:
+>   - `enableThinking:false` → `[{"type":"tool_call","name":"get_time","argsJson":"{}"},{"type":"usage",…},{"type":"done"}]`, no `thinking_delta`.
+>   - `enableThinking:true` → `[{"type":"thinking_delta",…"The user wants me to call the get_time…"},…,{"type":"tool_call","name":"get_time"},…,{"type":"done"}]`.
+>
+>   Both in ~24s total, no abort/assert/crash. This runs through the natural PEG parse path with
+>   **constrained decoding OFF** (the llama-cpp default), so it carries **zero** GGML_ASSERT risk.
+>   The spec is env-gated (needs the ~532 MB model), not default CI coverage — CI ships the SmolLM2
+>   default, which cannot emit tool calls. Run command in the spec's header.
 > - **Still NOT exercised on-device:** the constrained-decoding grammar path (`constrainedDecoding:"on"`).
 >   The `GGML_ASSERT(!stacks.empty())` abort-past-`catch_unwind` in the armed-grammar rejection path
 >   (`generate.rs:285-303`) remains unretired on a device — tool calling is proven via the natural
