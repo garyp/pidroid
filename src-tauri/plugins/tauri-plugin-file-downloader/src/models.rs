@@ -73,3 +73,14 @@ pub struct SweepOrphanedFilesArgs {
 pub struct SweepOrphanedFilesResponse {
     pub deleted: i64,
 }
+
+/// `promote_staged_file`'s result: the FINAL absolute path the staging file
+/// now lives at (the caller-supplied staging path minus
+/// [`crate::paths::STAGED_UPDATE_SUFFIX`]). Returned rather than left implicit
+/// so the caller records the path the promotion actually produced instead of
+/// re-deriving the same string transform a second time on the JS side.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteStagedFileResponse {
+    pub path: String,
+}

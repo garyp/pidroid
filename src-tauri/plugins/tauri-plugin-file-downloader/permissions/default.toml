@@ -4,6 +4,7 @@ permissions = [
   "allow-start-download", "allow-watch-download", "allow-force-resume",
   "allow-force-restart", "allow-pause-download", "allow-unpause-download",
   "allow-list-downloads", "allow-cancel-download",
-  "allow-remove-download", "allow-sha256", "allow-get-downloads-root",
+  "allow-remove-download", "allow-sha256", "allow-promote-staged-file",
+  "allow-get-downloads-root",
   "allow-sweep-orphaned-files",
 ]

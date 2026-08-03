@@ -13,8 +13,9 @@
  * docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
  * When the `preferHardwareAcceleratedModels` setting toggles, the
  * section recomputes `selectArtifact(...)` for every entry and uses
- * `needsRedownload` to decide which `ready` entries' on-disk build no
- * longer matches the newly-preferred variant.
+ * `classifyOnDiskArtifact` to decide which slots have nothing on disk yet.
+ * The SAME comparison runs on every boot, per slot, against the CATALOG's
+ * currently-pinned hash — see that function's doc comment.
  */
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
 import type { LocalModelEntry } from "../local-llm/catalog";
@@ -23,16 +24,48 @@ export interface OnDiskRecord {
   downloadedSha256: string;
 }
 
+/** How a slot's persisted on-disk record relates to what the CATALOG pins for
+ * that same slot right now. */
+export type OnDiskArtifactState =
+  /** Nothing downloaded for this slot yet — an initial download, not an update. */
+  | "absent"
+  /** The file on disk is the build the catalog currently pins. */
+  | "current"
+  /** A file IS on disk, but it was verified against a different sha256 than
+   * the catalog now pins for this slot — the entry was re-pinned (new HF
+   * revision, new quant, new repo) after this device downloaded it. */
+  | "stale";
+
 /**
- * `null` onDisk means "nothing downloaded yet" — that's an initial
- * download, not a *re*download, so this returns `false` regardless of what
- * `preferred` resolves to. A non-null `onDisk` whose `downloadedSha256`
- * differs from `preferred.sha256` means the file on disk was built for a
- * different variant (or the portable build) than the one the current
- * setting now prefers.
+ * The staleness comparison, and the ONLY place it is defined.
+ *
+ * This compares against `catalogArtifact.sha256` — the hash the catalog pins
+ * TODAY — deliberately, and that is the whole point of the function. The
+ * on-disk record's `downloadedSha256` is the hash the file was checked against
+ * the LAST time it was verified, so comparing the file to itself (which the
+ * boot path used to do, via `resolveCompletedState`'s
+ * `onDiskRecord?.downloadedSha256 ?? preferred.sha256`) can only ever say
+ * "matches" and can never notice a re-pin. `models/<id>/<soc>/model.gguf`
+ * encodes no hash, so nothing else about the path or the download row changes
+ * when an entry is re-pinned either: this comparison is the only signal there
+ * is.
+ *
+ * Case-insensitive because the two sides do not always come from the same
+ * place: a record written after a normal download carries the catalog's own
+ * casing, but the boot path can also record a hash it MEASURED (see
+ * `reverifyOnDiskFile` in `LocalModelSection.tsx`), and `sha256` returns
+ * whatever hex casing the native implementation produces.
+ *
+ * "stale" deliberately does NOT mean "unusable" and must never be treated as
+ * "not downloaded": the file is still there, still verified against the hash
+ * it was downloaded for, and still loads. It means "an update is available".
  */
-export function needsRedownload(onDisk: OnDiskRecord | null, preferred: ResolvedArtifact): boolean {
-  return onDisk !== null && onDisk.downloadedSha256 !== preferred.sha256;
+export function classifyOnDiskArtifact(
+  onDisk: OnDiskRecord | null,
+  catalogArtifact: ResolvedArtifact,
+): OnDiskArtifactState {
+  if (onDisk === null) return "absent";
+  return onDisk.downloadedSha256.toLowerCase() === catalogArtifact.sha256.toLowerCase() ? "current" : "stale";
 }
 
 /**

@@ -16,8 +16,28 @@
  * selected again since `modelRelativePath` only ever resolves to the
  * runtime-derived filename). Running/paused/failed rows are never flagged —
  * only a "complete" row can be a stale leftover FILE worth reclaiming.
+ *
+ * ONE deliberate exception, added with the stale-artifact update flow: a
+ * STAGING file (`<artifactFileName><STAGED_UPDATE_SUFFIX>`, see `./catalog`)
+ * belonging to a slot that is otherwise valid is NEVER an orphan. That file is
+ * the in-flight half of a verify-before-swap update, and reaping it would
+ * cancel a running (multi-gigabyte) update the user explicitly started — the
+ * exact "never leave the user worse off" rule the feature is built around. Its
+ * lifecycle is owned by `LocalModelSection.tsx` instead, which removes it on
+ * every terminal outcome it can observe (hash mismatch, failed/cancelled
+ * download, a boot that finds a staged row for a slot that no longer needs
+ * updating). A staging file whose slot is INVALID (unknown id/soc, or a
+ * runtime whose artifact filename no longer matches) is still an orphan — no
+ * update flow can ever adopt it.
  */
-import { artifactFileName, isVariantPinned, modelRelativePath, runtimeForSlot, type LocalModelEntry } from "./catalog";
+import {
+  artifactFileName,
+  isVariantPinned,
+  modelRelativePath,
+  runtimeForSlot,
+  STAGED_UPDATE_SUFFIX,
+  type LocalModelEntry,
+} from "./catalog";
 import { selectArtifact, type DeviceSoc } from "./select-variant";
 import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
 
@@ -30,15 +50,26 @@ export interface OrphanedSlot {
   soc: string | null;
 }
 
-function parseModelSlotPath(absolutePath: string, downloadsRoot: string): { id: string; soc: string; fileName: string } | null {
+/** `staged` is true when the final segment was
+ * `<artifactFileName><STAGED_UPDATE_SUFFIX>`; `fileName` is then the ARTIFACT
+ * name with the suffix already stripped, so every downstream check (the
+ * runtime-vs-filename comparison in particular) sees the artifact this staging
+ * file would become on promotion, not the staging name itself. */
+function parseModelSlotPath(
+  absolutePath: string,
+  downloadsRoot: string,
+): { id: string; soc: string; fileName: string; staged: boolean } | null {
   const rootPrefix = downloadsRoot.endsWith("/") ? downloadsRoot : `${downloadsRoot}/`;
   if (!absolutePath.startsWith(rootPrefix)) return null;
   const relative = absolutePath.slice(rootPrefix.length);
   const parts = relative.split("/");
   if (parts.length !== 4 || parts[0] !== "models") return null;
-  const [, id, soc, fileName] = parts;
-  if (!id || !soc || (fileName !== "model.litertlm" && fileName !== "model.gguf")) return null;
-  return { id, soc, fileName };
+  const [, id, soc, lastSegment] = parts;
+  if (!id || !soc || !lastSegment) return null;
+  const staged = lastSegment.endsWith(STAGED_UPDATE_SUFFIX);
+  const fileName = staged ? lastSegment.slice(0, -STAGED_UPDATE_SUFFIX.length) : lastSegment;
+  if (fileName !== "model.litertlm" && fileName !== "model.gguf") return null;
+  return { id, soc, fileName, staged };
 }
 
 /**
@@ -70,7 +101,7 @@ export function findOrphanedDownloads(
       orphans.push({ downloadId: row.downloadId, id: null, soc: null });
       continue;
     }
-    const { id, soc, fileName } = parsed;
+    const { id, soc, fileName, staged } = parsed;
     // Guard order matters: isKnownCatalogSlot already handles a missing
     // entry, so it must run BEFORE the `.find()!` below — otherwise an id
     // that's no longer in the catalog at all would throw here instead of
@@ -88,8 +119,17 @@ export function findOrphanedDownloads(
     if (fileName !== expected) {
       // A stale filename left behind when an entry/variant switched runtime
       // (e.g. .litertlm on disk for a slot now declared llama-cpp) can never
-      // be selected again — treat it as an orphan too.
+      // be selected again — treat it as an orphan too. Applies to a staging
+      // file just the same: no update flow can promote it onto an artifact
+      // name this slot no longer resolves to.
       orphans.push({ downloadId: row.downloadId, id, soc });
+      continue;
+    }
+    if (staged) {
+      // Valid slot + valid artifact name: this is an in-flight (or
+      // just-completed, not yet promoted) update's staging file. Never reap it
+      // here — see the module doc comment's "ONE deliberate exception".
+      continue;
     }
   }
   return orphans;

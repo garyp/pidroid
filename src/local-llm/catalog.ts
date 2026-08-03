@@ -757,3 +757,44 @@ export function hasLlamaCppSlot(catalog: readonly LocalModelEntry[]): boolean {
 export function modelRelativePath(entry: LocalModelEntry, soc: string): string {
   return `models/${entry.id}/${sanitizeSocSegment(soc)}/${artifactFileName(runtimeForSlot(entry, soc))}`;
 }
+
+/**
+ * Filename suffix marking a slot's STAGING artifact — the destination an
+ * "update available" re-download writes to while the artifact already on disk
+ * stays in place and stays loadable.
+ *
+ * Why staging exists at all: `tauri-plugin-file-downloader` already downloads
+ * every file to an internal temp path and atomically moves it onto the
+ * caller's requested destination once DownloadManager reports the transfer
+ * complete (see `DownloaderPlugin.kt`'s TEMP_SUFFIX). That protects the old
+ * file for the duration of the TRANSFER, but the move happens BEFORE anything
+ * hashes the result — so a download that completes with the wrong bytes (a
+ * proxy error page served with HTTP 200, a truncated CDN response) replaces a
+ * perfectly good model before `verifyDownloadedFile` ever runs, and that
+ * function's mismatch branch then deletes it, leaving the device with nothing.
+ * Aiming the update at a staging filename inside the SAME slot directory adds
+ * the missing step: hash first, and only promote (an atomic same-directory
+ * rename, `plugin:file-downloader|promote_staged_file`) once the bytes are
+ * known to match the catalog's pinned sha256.
+ *
+ * MIRRORED IN RUST as `STAGED_UPDATE_SUFFIX` in
+ * `src-tauri/plugins/tauri-plugin-file-downloader/src/paths.rs`, which is what
+ * derives the promotion destination by stripping it. The two must agree; they
+ * cannot share a definition across the language boundary, so each carries a
+ * pointer to the other. A mismatch fails loudly and harmlessly (`promote_staged_file`
+ * rejects any path that does not end in its own suffix, so nothing is moved).
+ *
+ * Deliberately distinctive rather than a common `.new`/`.tmp`: `orphan-sweep.ts`
+ * recognizes it by exact suffix to keep the startup sweep from reaping a
+ * staging file mid-download, and a suffix a real artifact could plausibly end
+ * in would make that recognition ambiguous.
+ */
+export const STAGED_UPDATE_SUFFIX = ".pidroid-update-staged";
+
+/** The staging destination for a slot's update download — `modelRelativePath`
+ * plus `STAGED_UPDATE_SUFFIX`, i.e. a sibling of the artifact it will replace,
+ * inside the same `models/<id>/<soc>/` directory. Same directory on purpose:
+ * promotion is a `rename(2)`, which is only atomic within one filesystem. */
+export function stagedUpdateRelativePath(entry: LocalModelEntry, soc: string): string {
+  return `${modelRelativePath(entry, soc)}${STAGED_UPDATE_SUFFIX}`;
+}

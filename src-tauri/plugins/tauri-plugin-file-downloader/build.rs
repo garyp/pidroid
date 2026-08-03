@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "start_download", "watch_download", "force_resume", "force_restart",
     "pause_download", "unpause_download",
     "list_downloads", "cancel_download", "remove_download", "sha256",
+    "promote_staged_file",
     "get_downloads_root", "sweep_orphaned_files",
 ];
 fn main() {

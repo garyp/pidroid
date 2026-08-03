@@ -1,23 +1,38 @@
 import { describe, it, expect } from "vitest";
-import { needsRedownload, candidateSlots } from "../src/ui/local-model-download-selection";
+import { classifyOnDiskArtifact, candidateSlots } from "../src/ui/local-model-download-selection";
 import type { LocalModelEntry } from "../src/local-llm/catalog";
 import type { DeviceSoc, ResolvedArtifact } from "../src/local-llm/select-variant";
 
-describe("needsRedownload", () => {
-  it("flags a redownload when preferred sha256 differs from what's on disk", () => {
+describe("classifyOnDiskArtifact", () => {
+  it("reports stale when the CATALOG's pinned sha256 differs from what's recorded on disk", () => {
+    // The re-pin case: same id, same soc, same path, same download row — the
+    // recorded hash is the ONLY thing that differs from the catalog's.
     expect(
-      needsRedownload({ downloadedSha256: "a".repeat(64) }, { sha256: "b".repeat(64) } as ResolvedArtifact),
-    ).toBe(true);
+      classifyOnDiskArtifact({ downloadedSha256: "a".repeat(64) }, { sha256: "b".repeat(64) } as ResolvedArtifact),
+    ).toBe("stale");
   });
 
-  it("does not flag a redownload when preferred sha256 matches what's on disk", () => {
+  it("reports current when the catalog still pins the build that's on disk", () => {
     expect(
-      needsRedownload({ downloadedSha256: "a".repeat(64) }, { sha256: "a".repeat(64) } as ResolvedArtifact),
-    ).toBe(false);
+      classifyOnDiskArtifact({ downloadedSha256: "a".repeat(64) }, { sha256: "a".repeat(64) } as ResolvedArtifact),
+    ).toBe("current");
   });
 
-  it("does not flag a redownload when nothing is on disk yet (initial download, not a redownload)", () => {
-    expect(needsRedownload(null, { sha256: "a".repeat(64) } as ResolvedArtifact)).toBe(false);
+  it("reports absent when nothing is on disk yet — an initial download, not an update", () => {
+    expect(classifyOnDiskArtifact(null, { sha256: "a".repeat(64) } as ResolvedArtifact)).toBe("absent");
+  });
+
+  it("compares case-insensitively — a MEASURED hash's casing is not the catalog's", () => {
+    // reverifyOnDiskFile records the hash it measured via the native sha256
+    // command, whose hex casing is not guaranteed to match the catalog's
+    // lowercase pins. A case-sensitive comparison would report every such
+    // slot as stale forever, offering an endless update that changes nothing.
+    expect(
+      classifyOnDiskArtifact({ downloadedSha256: "A".repeat(64) }, { sha256: "a".repeat(64) } as ResolvedArtifact),
+    ).toBe("current");
+    expect(
+      classifyOnDiskArtifact({ downloadedSha256: "a".repeat(64) }, { sha256: "A".repeat(64) } as ResolvedArtifact),
+    ).toBe("current");
   });
 });
 

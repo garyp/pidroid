@@ -1,0 +1,386 @@
+// @vitest-environment jsdom
+/**
+ * The stale-artifact update state machine, driven through the real
+ * `LocalModelSection` component rather than a extracted-and-mocked copy of its
+ * transitions. The transitions ARE the component: they are entangled with
+ * `localStorage` bookkeeping, the plugin calls, and what the row renders, and
+ * the interesting failures are all in that entanglement (a state that renders
+ * as usable but is not; a persisted record that disagrees with the file). A
+ * pure-function test of a lifted reducer would pass while any of those broke.
+ *
+ * The four cases the brief requires, one `describe` each:
+ *   1. stale + offline  -> still loadable (reported ready to the picker,
+ *                          Delete/Load-now still rendered, never demoted)
+ *   2. update fails     -> old file still loadable, record unchanged
+ *   3. update succeeds  -> promoted, old verified flag gone, record replaced
+ *   4. explicit delete  -> gone
+ *
+ * `toEqual` (never `toMatchObject`) on every persisted-shape assertion, per
+ * AGENTS.md's recorded persistence-cycle/re-apply bug shapes for this branch.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { LocalModelSection } from "../src/ui/LocalModelSection";
+import { LOCAL_MODEL_CATALOG, isPinned } from "../src/local-llm/catalog";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn().mockRejectedValue(new Error("UNSUPPORTED_PLATFORM: test")),
+  Channel: class {},
+}));
+
+/** The `onEvent` callback the most recent `startDownload` was given. */
+let downloadEventHandler: ((event: Record<string, unknown>) => void) | undefined;
+/** `listDownloads()`'s canned rows — reassigned per test to stand in for what
+ * DownloadManager still remembers on a fresh mount. */
+let listDownloadsRows: unknown[] = [];
+
+vi.mock("@pidroid/plugin-file-downloader", () => ({
+  getDownloadsRoot: vi.fn().mockResolvedValue({ path: "/downloads" }),
+  listDownloads: vi.fn().mockImplementation(() => Promise.resolve(listDownloadsRows)),
+  startDownload: vi.fn().mockImplementation((_opts: unknown, onEvent: (event: Record<string, unknown>) => void) => {
+    downloadEventHandler = onEvent;
+    return Promise.resolve({ downloadId: 77 });
+  }),
+  watchDownload: vi.fn().mockResolvedValue(undefined),
+  cancelDownload: vi.fn().mockResolvedValue(undefined),
+  removeDownload: vi.fn().mockResolvedValue(undefined),
+  sha256: vi.fn(),
+  promoteStagedFile: vi.fn(),
+}));
+
+vi.mock("@pidroid/plugin-local-llm", () => ({
+  status: vi.fn().mockResolvedValue({ loaded: false }),
+  unloadModel: vi.fn().mockResolvedValue(undefined),
+  getDeviceSoc: vi
+    .fn()
+    .mockResolvedValue({ socManufacturer: null, socModel: null, hardware: null, board: null }),
+}));
+
+vi.mock("../src/lib/auth", () => ({
+  getCredential: vi.fn().mockResolvedValue(null),
+  setCredential: vi.fn().mockResolvedValue(undefined),
+  removeCredential: vi.fn().mockResolvedValue(undefined),
+}));
+
+// The real (production) catalog — no PIDROID_E2E override in this test env.
+// The first pinned entry stands in for "an entry that got re-pinned"; nothing
+// here depends on WHICH one, only that its sha256 is the catalog's.
+const ENTRY = LOCAL_MODEL_CATALOG.find(isPinned)!;
+const CATALOG_SHA256 = ENTRY.sha256;
+/** The hash of the build this device downloaded BEFORE the re-pin. */
+const OLD_SHA256 = "0".repeat(63) + "1";
+const ARTIFACT_PATH = `/downloads/models/${ENTRY.id}/portable/${ENTRY.runtime === "llama-cpp" ? "model.gguf" : "model.litertlm"}`;
+const STAGED_PATH = `${ARTIFACT_PATH}.pidroid-update-staged`;
+const DOWNLOAD_ID = 42;
+
+const ON_DISK_KEY = `pidroid:localModel:onDisk:${ENTRY.id}:portable`;
+const ACTIVE_UPDATE_KEY = `pidroid:localModel:activeUpdate:${ENTRY.id}:portable`;
+const verifiedKey = (sha: string) => `pidroid:localModel:verified:${ENTRY.id}:${sha}`;
+
+/**
+ * Seeds the exact `localStorage` + `listDownloads()` state a device is left in
+ * by an app update that re-pinned this entry: the artifact is downloaded and
+ * verified, and the ONLY thing that changed is the catalog's pinned hash.
+ * Seeding the verified flag too means the boot path takes its no-rehash
+ * branch, which is the one a real device takes on every mount after the first.
+ */
+function seedStaleSlot(): void {
+  localStorage.setItem(ON_DISK_KEY, JSON.stringify({ downloadedSha256: OLD_SHA256 }));
+  localStorage.setItem(verifiedKey(OLD_SHA256), JSON.stringify({ absolutePath: ARTIFACT_PATH }));
+  listDownloadsRows = [
+    { downloadId: DOWNLOAD_ID, status: "complete", bytesDownloaded: 1, totalBytes: 1, absolutePath: ARTIFACT_PATH },
+  ];
+}
+
+beforeEach(() => {
+  cleanup();
+  localStorage.clear();
+  listDownloadsRows = [];
+  downloadEventHandler = undefined;
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+async function findUpdateButton(): Promise<HTMLElement> {
+  return screen.findByTestId(`local-model-update-${ENTRY.id}-portable`);
+}
+
+describe("stale artifact — detection and continued usability", () => {
+  it("classifies a re-pinned slot as update-available on boot, WITHOUT re-hashing or touching the file", async () => {
+    const { sha256, removeDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    await findUpdateButton();
+    // The stale file is neither re-hashed (the verified flag covers it) nor
+    // removed. A boot that hashed against the CATALOG's sha256 instead of the
+    // recorded one would have found a "mismatch" and deleted it.
+    expect(sha256).not.toHaveBeenCalled();
+    expect(removeDownload).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: OLD_SHA256 });
+  });
+
+  it("keeps a stale slot fully usable with no network at all: reported ready to the picker, deletable, loadable", async () => {
+    // "Offline" here is the total absence of any download activity — nothing
+    // in this test touches startDownload, and the assertion below proves the
+    // component did not either.
+    const { startDownload } = await import("@pidroid/plugin-file-downloader");
+    const onReadyModelIdsChange = vi.fn();
+    seedStaleSlot();
+    render(<LocalModelSection onReadyModelIdsChange={onReadyModelIdsChange} />);
+
+    await findUpdateButton();
+    // The Active Model picker's enabled/disabled state comes from this
+    // callback alone (LocalModelSection is the only place download state
+    // exists) — a stale entry missing from it is an entry the user cannot
+    // select, i.e. a working model broken by a catalog change.
+    await waitFor(() => {
+      const latest = onReadyModelIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>;
+      expect(latest.has(ENTRY.id)).toBe(true);
+    });
+    expect(screen.getByTestId(`local-model-delete-${ENTRY.id}-portable`)).toBeTruthy();
+    expect(screen.getByTestId(`local-model-load-now-${ENTRY.id}`)).toBeTruthy();
+    // Not demoted to "not downloaded" — a Download button here would mean the
+    // UI is claiming there is no file.
+    expect(screen.queryByTestId(`local-model-download-${ENTRY.id}-portable`)).toBeNull();
+    // And nothing was auto-downloaded on the user's behalf.
+    expect(startDownload).not.toHaveBeenCalled();
+  });
+
+  it("still reports a slot ready to the picker WHILE its update is downloading", async () => {
+    const onReadyModelIdsChange = vi.fn();
+    seedStaleSlot();
+    render(<LocalModelSection onReadyModelIdsChange={onReadyModelIdsChange} />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(downloadEventHandler).toBeDefined());
+    downloadEventHandler!({ downloadId: 77, status: "running", bytesDownloaded: 10, totalBytes: 100 });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-progress-${ENTRY.id}-portable`)).toBeTruthy();
+    });
+    const latest = onReadyModelIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>;
+    expect(latest.has(ENTRY.id)).toBe(true);
+  });
+});
+
+describe("stale artifact — the update is user-initiated and staged", () => {
+  it("downloads the replacement to a staging sibling, never over the artifact in use", async () => {
+    const { startDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+
+    await waitFor(() => expect(startDownload).toHaveBeenCalledTimes(1));
+    const opts = (startDownload as ReturnType<typeof vi.fn>).mock.calls[0][0] as { relativePath: string; url: string };
+    expect(opts.relativePath).toBe(
+      `models/${ENTRY.id}/portable/${ENTRY.runtime === "llama-cpp" ? "model.gguf" : "model.litertlm"}.pidroid-update-staged`,
+    );
+    // The in-flight update is persisted under its OWN key, so a restart mid-
+    // download can re-attach it without being mistaken for a slot whose file
+    // is not there yet.
+    await waitFor(() => expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBe("77"));
+  });
+});
+
+describe("stale artifact — a failed update leaves the old build in place", () => {
+  it("reverts to update-available with the failure reason, keeps the record, promotes nothing", async () => {
+    const { promoteStagedFile, removeDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(downloadEventHandler).toBeDefined());
+    downloadEventHandler!({
+      downloadId: 77,
+      status: "failed",
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      reason: "ERROR_INSUFFICIENT_SPACE",
+    });
+
+    // Still update-available (not idle, not ready), still deletable, and the
+    // notice names the real cause.
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-notice-${ENTRY.id}-portable`).textContent).toContain(
+        "ERROR_INSUFFICIENT_SPACE",
+      );
+    });
+    expect(screen.getByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeTruthy();
+    expect(screen.getByTestId(`local-model-delete-${ENTRY.id}-portable`)).toBeTruthy();
+    expect(promoteStagedFile).not.toHaveBeenCalled();
+    // The staged leftover is reclaimed; the ARTIFACT's own row (DOWNLOAD_ID)
+    // is never touched.
+    expect((removeDownload as ReturnType<typeof vi.fn>).mock.calls).toEqual([[77]]);
+    // The record still describes the file that is actually on disk.
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: OLD_SHA256 });
+    expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBeNull();
+  });
+
+  it("rejects a staged file whose hash does not match the catalog, and keeps the old build", async () => {
+    const { sha256, promoteStagedFile } = await import("@pidroid/plugin-file-downloader");
+    // The download "succeeded" but the bytes are wrong (a proxy error page, a
+    // truncated CDN response, or a SECOND re-pin landing while this one was in
+    // flight). Verifying BEFORE the swap is the only thing standing between
+    // that and a destroyed working model.
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: "f".repeat(64) });
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(downloadEventHandler).toBeDefined());
+    downloadEventHandler!({
+      downloadId: 77,
+      status: "complete",
+      bytesDownloaded: 1,
+      totalBytes: 1,
+      absolutePath: STAGED_PATH,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-notice-${ENTRY.id}-portable`).textContent).toContain(
+        "did not match the catalog's sha256",
+      );
+    });
+    expect(sha256).toHaveBeenCalledWith(STAGED_PATH);
+    expect(promoteStagedFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: OLD_SHA256 });
+  });
+});
+
+describe("stale artifact — a verified update replaces it", () => {
+  it("promotes the staged file, swaps the persisted record, drops the old verified flag, and unloads the engine", async () => {
+    const { sha256, promoteStagedFile } = await import("@pidroid/plugin-file-downloader");
+    const { unloadModel } = await import("@pidroid/plugin-local-llm");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: CATALOG_SHA256 });
+    (promoteStagedFile as ReturnType<typeof vi.fn>).mockResolvedValue({ path: ARTIFACT_PATH });
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(downloadEventHandler).toBeDefined());
+    downloadEventHandler!({
+      downloadId: 77,
+      status: "complete",
+      bytesDownloaded: 1,
+      totalBytes: 1,
+      absolutePath: STAGED_PATH,
+    });
+
+    // Back to plain "ready": no Update button left to offer.
+    await waitFor(() => {
+      expect(screen.queryByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeNull();
+    });
+    expect(screen.getByTestId(`local-model-delete-${ENTRY.id}-portable`)).toBeTruthy();
+
+    // Verified BEFORE the swap, then swapped exactly once.
+    expect(sha256).toHaveBeenCalledWith(STAGED_PATH);
+    expect((promoteStagedFile as ReturnType<typeof vi.fn>).mock.calls).toEqual([[STAGED_PATH]]);
+
+    // The persisted record now names the catalog's build — the whole point of
+    // the cycle, and the thing the NEXT boot's comparison reads.
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: CATALOG_SHA256 });
+    expect(JSON.parse(localStorage.getItem(verifiedKey(CATALOG_SHA256))!)).toEqual({ absolutePath: ARTIFACT_PATH });
+    // The OLD build's verified flag is gone — left behind, it would keep
+    // asserting that a file that no longer exists was verified.
+    expect(localStorage.getItem(verifiedKey(OLD_SHA256))).toBeNull();
+    expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBeNull();
+
+    // The engine is told to drop its handle: the worker tracks "which model is
+    // loaded" as a scalar and cannot observe a filesystem swap on its own.
+    expect(unloadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays update-available if the promotion itself fails, keeping the staged file for a later retry", async () => {
+    const { sha256, promoteStagedFile } = await import("@pidroid/plugin-file-downloader");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: CATALOG_SHA256 });
+    (promoteStagedFile as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("EXDEV: cross-device link"));
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(downloadEventHandler).toBeDefined());
+    downloadEventHandler!({
+      downloadId: 77,
+      status: "complete",
+      bytesDownloaded: 1,
+      totalBytes: 1,
+      absolutePath: STAGED_PATH,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-notice-${ENTRY.id}-portable`).textContent).toContain("EXDEV");
+    });
+    expect(screen.getByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: OLD_SHA256 });
+    // The mapping is deliberately KEPT here (unlike every other failure): the
+    // staged file is verified-good and still on disk, so the next boot retries
+    // the rename rather than re-downloading gigabytes.
+    expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBe("77");
+  });
+});
+
+describe("stale artifact — explicit delete", () => {
+  it("removes the file and all of its bookkeeping, leaving the slot not-downloaded", async () => {
+    const { removeDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    await findUpdateButton();
+    fireEvent.click(screen.getByTestId(`local-model-delete-${ENTRY.id}-portable`));
+
+    // Deleting targets the ARTIFACT's own download row, not any staged one.
+    await waitFor(() => expect((removeDownload as ReturnType<typeof vi.fn>).mock.calls).toEqual([[DOWNLOAD_ID]]));
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-download-${ENTRY.id}-portable`)).toBeTruthy();
+    });
+    expect(screen.queryByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeNull();
+    expect(localStorage.getItem(ON_DISK_KEY)).toBeNull();
+    expect(localStorage.getItem(verifiedKey(OLD_SHA256))).toBeNull();
+  });
+});
+
+describe("boot-time re-verification of a file with no verified flag", () => {
+  it("keeps (and records) a file whose hash matches no catalog pin rather than deleting it", async () => {
+    // No on-disk record at all — a download that predates this bookkeeping.
+    // "Stale" and "corrupt" are indistinguishable here, and the two mistakes
+    // are not symmetric: wrongly deleting costs a multi-gigabyte re-download
+    // the user may have no way to repeat.
+    const { sha256, removeDownload } = await import("@pidroid/plugin-file-downloader");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: OLD_SHA256 });
+    listDownloadsRows = [
+      { downloadId: DOWNLOAD_ID, status: "complete", bytesDownloaded: 1, totalBytes: 1, absolutePath: ARTIFACT_PATH },
+    ];
+    render(<LocalModelSection />);
+
+    await findUpdateButton();
+    expect(removeDownload).not.toHaveBeenCalled();
+    // The measured hash is recorded, so every later boot classifies this slot
+    // deterministically instead of repeating the guess.
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: OLD_SHA256 });
+  });
+
+  it("still treats a hash that contradicts an EXISTING record as corrupt", async () => {
+    // With a record, we know what the file should hash to and it does not —
+    // bit rot or a truncated write, provably not the artifact.
+    const { sha256, removeDownload } = await import("@pidroid/plugin-file-downloader");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: "e".repeat(64) });
+    localStorage.setItem(ON_DISK_KEY, JSON.stringify({ downloadedSha256: OLD_SHA256 }));
+    listDownloadsRows = [
+      { downloadId: DOWNLOAD_ID, status: "complete", bytesDownloaded: 1, totalBytes: 1, absolutePath: ARTIFACT_PATH },
+    ];
+    render(<LocalModelSection />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-notice-${ENTRY.id}-portable`).textContent).toContain("Corrupt download");
+    });
+    expect((removeDownload as ReturnType<typeof vi.fn>).mock.calls).toEqual([[DOWNLOAD_ID]]);
+    expect(localStorage.getItem(ON_DISK_KEY)).toBeNull();
+  });
+});

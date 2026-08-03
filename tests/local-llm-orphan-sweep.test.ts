@@ -100,6 +100,71 @@ describe("findOrphanedDownloads", () => {
     const downloads = [row({ downloadId: 1, status: "complete" })];
     expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);
   });
+
+  // ── staging files (stale-artifact update flow) ──────────────────────────
+  // A staging file is the in-flight (or downloaded-but-not-yet-promoted) half
+  // of a verify-before-swap update. Reaping one would cancel a multi-gigabyte
+  // update the user explicitly started, and — worse — could do it to a file
+  // that was about to become the artifact.
+
+  it("is not an orphan: a staging file for a slot that is still selectable", () => {
+    const catalog = [makeEntry()];
+    const downloads = [
+      row({
+        downloadId: 1,
+        absolutePath: `${ROOT}/models/gemma-4-e2b-it/portable/model.litertlm.pidroid-update-staged`,
+      }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);
+  });
+
+  it("is not an orphan: a staging file for a still-selectable SoC variant slot", () => {
+    const catalog = [makeEntry()];
+    const downloads = [
+      row({
+        downloadId: 2,
+        absolutePath: `${ROOT}/models/gemma-4-e2b-it/google-tensor-g5/model.litertlm.pidroid-update-staged`,
+      }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);
+  });
+
+  it("is an orphan: a staging file whose entry left the catalog entirely", () => {
+    // The exemption is scoped to slots an update flow could still adopt — it
+    // is not a blanket "anything named .pidroid-update-staged is untouchable".
+    const catalog = [makeEntry()];
+    const downloads = [
+      row({ downloadId: 3, absolutePath: `${ROOT}/models/removed-model/portable/model.litertlm.pidroid-update-staged` }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([
+      { downloadId: 3, id: "removed-model", soc: "portable" },
+    ]);
+  });
+
+  it("is an orphan: a staging file whose artifact name no longer matches the slot's runtime", () => {
+    // `.litertlm` staged for a slot the catalog now declares llama-cpp — it
+    // would promote onto a filename `modelRelativePath` can never resolve to.
+    const catalog = [makeEntry({ runtime: "llama-cpp", variants: undefined })];
+    const downloads = [
+      row({
+        downloadId: 4,
+        absolutePath: `${ROOT}/models/gemma-4-e2b-it/portable/model.litertlm.pidroid-update-staged`,
+      }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([
+      { downloadId: 4, id: "gemma-4-e2b-it", soc: "portable" },
+    ]);
+  });
+
+  it("does not treat an arbitrary extra suffix as staging", () => {
+    // Only the exact staging suffix is recognized; anything else is an
+    // unparseable path, i.e. a plain orphan (id/soc null), exactly as before.
+    const catalog = [makeEntry()];
+    const downloads = [
+      row({ downloadId: 5, absolutePath: `${ROOT}/models/gemma-4-e2b-it/portable/model.litertlm.bak` }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([{ downloadId: 5, id: null, soc: null }]);
+  });
 });
 
 const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };

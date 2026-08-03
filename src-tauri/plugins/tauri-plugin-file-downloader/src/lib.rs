@@ -202,6 +202,67 @@ async fn sha256<R: Runtime>(
     Ok(Sha256Response { hex })
 }
 
+/// Atomically promotes a staged download onto the artifact it stages for.
+///
+/// Implemented here in Rust for BOTH platforms rather than dispatched through
+/// the platform `FileDownloader` (the same shape `sha256` above uses, and for
+/// the same reason): a same-directory rename is plain local-filesystem work
+/// that behaves identically everywhere, and `DownloadManager` — the one thing
+/// that genuinely needs the Android JNI hop — has no part in it. The Kotlin
+/// side is not involved at all; the file it produced is already sitting at the
+/// staging path by the time this runs.
+///
+/// This is the "verified-before-swap" half of the stale-artifact update flow
+/// (`LocalModelSection.tsx`): the caller downloads an update to
+/// `<artifact><STAGED_UPDATE_SUFFIX>`, hashes THAT, and only calls this once
+/// the bytes match the catalog's pinned sha256. Until then the artifact in use
+/// is untouched, so a failed/cancelled/interrupted update leaves the device
+/// exactly as it was.
+///
+/// Three constraints, in order:
+/// 1. the staging path must be inside the downloads root (`ensure_within_root`,
+///    same containment rule and same rationale as `sha256` above — this
+///    command MOVES files, so an unconstrained path would be strictly worse
+///    than a hash oracle);
+/// 2. the destination is DERIVED by stripping the suffix, never supplied
+///    (see `paths::staged_final_path`);
+/// 3. the destination is re-checked against the root as well — belt and
+///    braces, since stripping a suffix cannot escape a directory but a future
+///    change to the derivation must not be able to either.
+///
+/// `std::fs::rename` maps to POSIX `rename(2)`, which atomically REPLACES an
+/// existing destination: there is no instant at which the artifact path is
+/// missing or half-written, and a reader that already has the old file open
+/// (llama.cpp's mmap of a loaded model) keeps reading the old inode until it
+/// closes it.
+#[tauri::command]
+async fn promote_staged_file<R: Runtime>(
+    app: AppHandle<R>,
+    absolute_path: String,
+) -> std::result::Result<PromoteStagedFileResponse, String> {
+    let root = app
+        .file_downloader()
+        .get_downloads_root()
+        .map_err(String::from)?
+        .path;
+    let staged = paths::ensure_within_root(&root, &absolute_path)?;
+    let final_path = paths::staged_final_path(&absolute_path)?;
+    paths::ensure_within_root(&root, &final_path.to_string_lossy())?;
+
+    // spawn_blocking for the same reason `sha256` uses it: this runs on a
+    // multi-gigabyte model file, and while a same-filesystem rename is cheap,
+    // it is still a blocking syscall on a thread shared with every other
+    // in-flight command.
+    let renamed_to = final_path.clone();
+    tokio::task::spawn_blocking(move || std::fs::rename(&staged, &renamed_to).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    Ok(PromoteStagedFileResponse {
+        path: final_path.to_string_lossy().into_owned(),
+    })
+}
+
 #[tauri::command]
 async fn get_downloads_root<R: Runtime>(
     app: AppHandle<R>,
@@ -234,6 +295,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             cancel_download,
             remove_download,
             sha256,
+            promote_staged_file,
             get_downloads_root,
             sweep_orphaned_files,
         ])

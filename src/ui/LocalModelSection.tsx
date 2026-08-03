@@ -60,6 +60,7 @@ import {
   pauseDownload,
   unpauseDownload,
   sha256,
+  promoteStagedFile,
   getDownloadsRoot,
   type DownloadEntry,
   type DownloadEvent,
@@ -69,6 +70,7 @@ import {
   LOCAL_MODEL_CATALOG,
   isPinned,
   modelRelativePath,
+  stagedUpdateRelativePath,
   runtimeForSlot,
   backendsForSlot,
   hasLlamaCppSlot,
@@ -77,7 +79,7 @@ import {
   type LocalLlmBackend,
 } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc, type ResolvedArtifact } from "../local-llm/select-variant";
-import { needsRedownload, candidateSlots, type OnDiskRecord } from "./local-model-download-selection";
+import { classifyOnDiskArtifact, candidateSlots, type OnDiskRecord } from "./local-model-download-selection";
 import { findOrphanedDownloads, isKnownCatalogSlot } from "../local-llm/orphan-sweep";
 import { getCredential, setCredential, removeCredential } from "../lib/auth";
 
@@ -147,13 +149,64 @@ type PinnedModelEntry = LocalModelEntry & {
  * interprets itself. */
 type DownloadingSubState = "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "paused";
 
+/**
+ * The four "update" states below (`update-available`, `updating`, `promoting`,
+ * and `ready` reached back from them) are the stale-artifact update flow. Its
+ * governing rule: THE ARTIFACT ALREADY ON DISK STAYS USABLE THROUGHOUT. A
+ * device that is offline, on metered data, or short on storage must keep
+ * loading and generating with what it already has, so an available update is
+ * never allowed to demote a slot to "not downloaded", never deletes anything,
+ * and never starts on its own.
+ *
+ * `downloadId`/`absolutePath` on all three carry the CURRENT (old, still-live)
+ * artifact — the row that owns the artifact path for Delete's sake, and the
+ * path the engine loads. The in-flight replacement is tracked separately as
+ * `updateDownloadId`, so reverting a failed update is a plain status change
+ * with no data to reconstruct.
+ */
 type EntryRuntimeState =
   | { status: "idle"; notice?: string }
   | { status: "downloading"; downloadId: number; downloadState: DownloadingSubState; bytesDownloaded: number; totalBytes: number; notice?: string }
   | { status: "verifying"; downloadId: number; notice?: string }
-  | { status: "ready"; downloadId: number; absolutePath: string; notice?: string };
+  | { status: "ready"; downloadId: number; absolutePath: string; notice?: string }
+  /** On disk and loadable, but built from a sha256 the catalog no longer pins. */
+  | { status: "update-available"; downloadId: number; absolutePath: string; notice?: string }
+  /** Replacement downloading to the staging path; the old file is still live. */
+  | {
+      status: "updating";
+      downloadId: number;
+      absolutePath: string;
+      updateDownloadId: number;
+      bytesDownloaded: number;
+      totalBytes: number;
+      notice?: string;
+    }
+  /** Replacement fully downloaded; hashing it and (on a match) swapping it in. */
+  | { status: "promoting"; downloadId: number; absolutePath: string; updateDownloadId: number; notice?: string };
 
 const IDLE_STATE: EntryRuntimeState = { status: "idle" };
+
+/** The statuses in which a verified artifact for the slot is present on disk
+ * and loadable right now. Everything user-facing that used to test
+ * `status === "ready"` — the Active Model picker's readiness signal, the
+ * "Load now" button, the active-backend badge — must test THIS instead:
+ * treating an updatable slot as unusable would break the working model the
+ * whole flow exists to protect. */
+const USABLE_STATUSES: ReadonlySet<EntryRuntimeState["status"]> = new Set([
+  "ready",
+  "update-available",
+  "updating",
+  "promoting",
+]);
+
+/** Whether a slot currently has a usable artifact on disk — see `USABLE_STATUSES`. */
+function isSlotUsable(state: EntryRuntimeState | undefined): boolean {
+  return state !== undefined && USABLE_STATUSES.has(state.status);
+}
+
+/** The subset of `EntryRuntimeState` an update can start from or revert to:
+ * a slot with a live artifact and no update in flight. */
+type UpdatableSlotState = Extract<EntryRuntimeState, { status: "ready" | "update-available" }>;
 
 /** Placeholder downloadId used for the brief instant between "Download"
  * being clicked and `startDownload`'s promise resolving with the real id. A
@@ -328,6 +381,20 @@ function clearVerifiedFlag(entryId: string, sha256Hex: string): void {
  * can't silently drift from the read/write helpers'. */
 const ONDISK_KEY_PREFIX = "pidroid:localModel:onDisk:";
 const ACTIVE_DOWNLOAD_KEY_PREFIX = "pidroid:localModel:activeDownload:";
+/**
+ * In-flight STAGED UPDATE download id for a slot — deliberately its own key
+ * space rather than a second meaning for `activeDownload:`.
+ *
+ * Two reasons. It has to coexist: a slot with an update in flight has a live
+ * artifact AND a live download at the same time, which `activeDownload:`
+ * (whose whole contract is "this slot's file is not there yet") cannot
+ * represent. And its persisted VALUE shape is identical (a bare id string), so
+ * overloading the existing key would have made an old value silently readable
+ * as a new-meaning one across an app update — the "persistence cycle gap" bug
+ * shape AGENTS.md records for this branch. A new prefix cannot be misread: an
+ * app that predates it simply has no such keys.
+ */
+const ACTIVE_UPDATE_KEY_PREFIX = "pidroid:localModel:activeUpdate:";
 
 function onDiskRecordStorageKey(entryId: string, soc: string): string {
   return `${ONDISK_KEY_PREFIX}${entryId}:${soc}`;
@@ -411,6 +478,48 @@ function clearActiveDownloadId(entryId: string, soc: string): void {
   }
 }
 
+/** Same `entry.id -> downloadId` mapping shape as `activeDownloadStorageKey`
+ * above, and for the same reason (a `listDownloads()` row only carries
+ * `absolutePath` once it is complete, so an in-flight row can only be found by
+ * id), but for the STAGED UPDATE download — see `ACTIVE_UPDATE_KEY_PREFIX`.
+ *
+ * Deliberately NOT cleared when the staged download reports "complete", unlike
+ * its `activeDownload:` counterpart: at that point the file is downloaded but
+ * not yet verified or promoted, and the mapping is the only thing that lets a
+ * boot after a kill/restart in that window pick the work back up instead of
+ * stranding a fully-downloaded update on disk. It is cleared on every genuinely
+ * terminal outcome (promoted, hash mismatch, failed, cancelled, superseded). */
+function activeUpdateStorageKey(entryId: string, soc: string): string {
+  return `${ACTIVE_UPDATE_KEY_PREFIX}${entryId}:${soc}`;
+}
+
+function readActiveUpdateId(entryId: string, soc: string): number | null {
+  try {
+    const raw = localStorage.getItem(activeUpdateStorageKey(entryId, soc));
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveUpdateId(entryId: string, soc: string, downloadId: number): void {
+  try {
+    localStorage.setItem(activeUpdateStorageKey(entryId, soc), String(downloadId));
+  } catch {
+    // Best-effort, see writeActiveDownloadId.
+  }
+}
+
+function clearActiveUpdateId(entryId: string, soc: string): void {
+  try {
+    localStorage.removeItem(activeUpdateStorageKey(entryId, soc));
+  } catch {
+    // Best-effort, see writeActiveDownloadId.
+  }
+}
+
 /** Parses an `onDisk`/`activeDownload` `localStorage` key back into its
  * `(entryId, soc)` slot, given the key's own prefix. `entryId` is a plain
  * catalog id string with no colons, so splitting on the LAST `:` (not the
@@ -431,7 +540,7 @@ function parseSlotStorageKey(key: string, prefix: string): { entryId: string; so
 /**
  * Second, independent pass of the startup sweep (design spec §5, fix round 2
  * — whole-branch review finding #7): `findOrphanedDownloads` above only
- * clears `onDisk`/`activeDownload` bookkeeping for orphans it found IN
+ * clears `onDisk`/`activeDownload`/`activeUpdate` bookkeeping for orphans it found IN
  * `listDownloads()`'s results, so a key can go stale independently of that
  * — e.g. the download row was already removed through some other path — and
  * would otherwise accumulate cruft in `localStorage` forever. This scans
@@ -460,7 +569,9 @@ function sweepStaleLocalStorageSlots(): void {
         ? ONDISK_KEY_PREFIX
         : key.startsWith(ACTIVE_DOWNLOAD_KEY_PREFIX)
           ? ACTIVE_DOWNLOAD_KEY_PREFIX
-          : null;
+          : key.startsWith(ACTIVE_UPDATE_KEY_PREFIX)
+            ? ACTIVE_UPDATE_KEY_PREFIX
+            : null;
       if (!prefix) continue;
       const parsed = parseSlotStorageKey(key, prefix);
       if (!parsed || !isKnownCatalogSlot(parsed.entryId, parsed.soc, LOCAL_MODEL_CATALOG)) {
@@ -644,30 +755,20 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * `removeDownload` and reverts to "idle" with a retry notice — never
    * leaves a corrupt file registered as ready.
    *
-   * `isRedownload` (fix round 1, Task 7 review): true only when this
-   * verify follows `redownloadEntry` replacing a PREVIOUSLY ready entry's
-   * on-disk build. The file-downloader plugin atomically swaps the temp
-   * download onto the slot's `modelRelativePath(entry, soc)` destination the
-   * moment DownloadManager reports the transfer complete (see
-   * DownloaderPlugin.kt's TEMP_SUFFIX scheme) — i.e. by the time this
-   * function ever runs for a redownload, the OLD file is already gone from
-   * disk, whether or not the hash below ends up matching. On a match, the
-   * worker's `local-model-provider.ts` may still think the OLD content is
-   * loaded (its `loadedModelId` scalar has no way to observe a plain
-   * filesystem swap), so `unloadModel()` is called here — once we KNOW the
-   * swap produced a verified-good file, not eagerly before the download
-   * even started (which would needlessly interrupt an in-progress
-   * generation using the still-perfectly-valid old model for the entire
-   * download+verify window). Never fired for a fresh (first-time) download
-   * or a boot-time re-verify of a past session's file — nothing could be
-   * loaded for an entry that was never previously "ready" in this session.
+   * Only ever runs for a FRESH (first-time) download of a slot, so deleting on
+   * a mismatch is safe here: there was nothing on disk for this slot before,
+   * and the bytes that just arrived provably are not the artifact. Replacing an
+   * artifact that already exists never comes through this function — that is
+   * `startSlotUpdate`/`verifyAndPromoteStagedUpdate`'s staged, verify-then-swap
+   * path, which cannot delete anything the user still depends on. Re-checking a
+   * file left by a PREVIOUS session is `reverifyOnDiskFile` below, which
+   * compares against a different expectation for the same reason.
    */
   async function verifyDownloadedFile(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     downloadId: number,
     absolutePath: string,
-    isRedownload = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     try {
@@ -675,16 +776,6 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       if (hex.toLowerCase() === preferred.sha256.toLowerCase()) {
         writeVerifiedFlag(entry.id, preferred.sha256, absolutePath);
         writeOnDiskRecord(entry.id, preferred.soc, { downloadedSha256: preferred.sha256 });
-        if (isRedownload) {
-          try {
-            await unloadModel();
-          } catch {
-            // Best-effort — see local-model-provider.ts's `ensureModelLoaded`
-            // doc comment for the residual staleness risk if this native
-            // call itself fails silently on the Kotlin side. The file swap
-            // already succeeded regardless, so the entry still goes ready.
-          }
-        }
         setEntryStates((prev) => ({ ...prev, [key]: { status: "ready", downloadId, absolutePath } }));
       } else {
         // No verified-flag key exists yet for `preferred.sha256` (never
@@ -713,16 +804,25 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * way (`DownloadEvent`). `preferred` is the artifact this particular
    * download was started for (see `verifyDownloadedFile`'s doc comment).
    *
-   * `previousReadyState` (fix round 1, Task 7 review): passed only by
-   * `redownloadEntry` — the "ready" state (old `downloadId`/`absolutePath`)
-   * being replaced. The file-downloader plugin never touches the fixed
+   * FRESH downloads only (a slot with nothing usable on disk). A download that
+   * REPLACES a live artifact goes through `handleUpdateDownloadEvent` instead:
+   * its failure path must revert to the still-usable old state rather than to
+   * "idle", and its completion path must verify-then-promote rather than
+   * accept a swap that already happened.
+   *
+   * That "fresh only" contract is why there is no `previousReadyState`
+   * parameter here any more. It used to exist (fix round 1, Task 7 review) so
+   * that a failed REPLACEMENT download could revert to the "ready" state (old
+   * `downloadId`/`absolutePath`) it was replacing instead of to a bare "idle" —
+   * honest, because the file-downloader plugin never touches the fixed
    * destination until DownloadManager itself reports the transfer complete
-   * (DownloaderPlugin.kt's TEMP_SUFFIX scheme), so a "failed" event here
-   * means the OLD file is STILL fully intact and usable — reverting to
-   * `previousReadyState` (instead of a bare "idle") keeps the UI honest
-   * about that. Undefined for a fresh download or a reattached in-flight
-   * download found at boot (no known prior ready state to revert to in
-   * either case) — those keep the original idle-on-failure behavior.
+   * (DownloaderPlugin.kt's TEMP_SUFFIX scheme), so a "failed" event means the
+   * OLD file is still fully intact and usable. Its only caller was
+   * `redownloadEntry`, which the staged-update flow replaces; that same
+   * revert-to-the-still-live-state obligation now lives in
+   * `handleUpdateDownloadEvent`/`startSlotUpdate`, which thread `current`
+   * through every failure path. Every caller reaching THIS function has
+   * nothing usable on disk to revert to, so idle-on-failure is correct here.
    *
    * Every non-terminal `event.status` value (`"running"`, `"queued"`,
    * `"retrying"`, `"blocked_metered"`, `"blocked_no_network"`) maps straight
@@ -733,7 +833,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     event: DownloadEvent,
-    previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+    allowMetered: boolean = false,
   ): void {
     const key = slotKey(entry.id, preferred.soc);
     const downloadState = event.status;
@@ -774,23 +874,99 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         return;
       }
       setEntryStates((prev) => ({ ...prev, [key]: { status: "verifying", downloadId: event.downloadId } }));
-      void verifyDownloadedFile(entry, preferred, event.downloadId, event.absolutePath, previousReadyState !== undefined);
+      void verifyDownloadedFile(entry, preferred, event.downloadId, event.absolutePath);
     } else if (event.status === "failed") {
       clearActiveDownloadId(entry.id, preferred.soc);
       const notice = event.reason ? `Download failed: ${event.reason}` : "Download failed";
-      setEntryStates((prev) => ({ ...prev, [key]: previousReadyState ? { ...previousReadyState, notice } : { status: "idle", notice } }));
+      setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice } }));
     }
   }
 
-  /** Resolves the ready/verifying state for a `listDownloads()` row whose
-   * status is "complete" — shared by both reconstruction paths in `boot()`
-   * below (the persisted-mapping lookup and the absolutePath-based fallback
-   * for entries with no persisted mapping). Kicks off a one-time sha256
-   * check when the row hasn't been verified in a previous session yet,
-   * against the on-disk record's hash if one exists (the variant the file
-   * was actually verified against last time), falling back to `preferred`
-   * (the CURRENTLY preferred artifact) when no record exists yet — e.g. a
-   * download that completed before this bookkeeping existed. */
+  /**
+   * Re-checks a file left on disk by a PREVIOUS session, when no verified flag
+   * covers it (first boot after the flag was invalidated, or a download that
+   * completed before this bookkeeping existed).
+   *
+   * `expectedSha256` is the hash the file is expected to HAVE — the on-disk
+   * record's, not the catalog's. That distinction is the point: for a stale
+   * (re-pinned) slot those two differ, and hashing against the catalog would
+   * make every stale file look corrupt and get deleted. Compare against what
+   * the file is supposed to be; decide staleness separately, from the record.
+   *
+   * On match: the file is intact, and `classifyOnDiskArtifact` decides whether
+   * it is `ready` or merely `update-available`.
+   *
+   * On mismatch, the response depends on whether there was a record at all,
+   * because that is exactly what makes "corrupt" distinguishable from "stale":
+   *  - record present: we know what this file should hash to and it does not.
+   *    Bit rot, a truncated write, a foreign file at the path — provably not
+   *    the artifact. Same corrupt handling as a fresh download's mismatch.
+   *  - no record (pre-bookkeeping download): "stale" and "corrupt" are
+   *    genuinely indistinguishable, and the two possible mistakes are not
+   *    symmetric — wrongly deleting costs the user a multi-gigabyte
+   *    re-download they may have no way to repeat, while wrongly keeping costs
+   *    them a load error they can act on (Update, or Delete). So the file is
+   *    kept, recorded under its MEASURED hash (which makes every later boot's
+   *    classification deterministic rather than repeating this guess), and
+   *    surfaced as `update-available` — never silently reaped.
+   */
+  async function reverifyOnDiskFile(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    expectedSha256: string | null,
+    downloadId: number,
+    absolutePath: string,
+  ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    try {
+      const { hex } = await sha256(absolutePath);
+      const measured = hex.toLowerCase();
+      if (expectedSha256 !== null && measured !== expectedSha256.toLowerCase()) {
+        clearOnDiskRecord(entry.id, preferred.soc);
+        try {
+          await removeDownload(downloadId);
+        } catch {
+          // Best-effort cleanup — still revert the UI state below either way.
+        }
+        setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice: "Corrupt download, retry" } }));
+        return;
+      }
+      // Either the file matched its record, or there was no record and we just
+      // measured one. Persist both, then classify against the CATALOG.
+      writeVerifiedFlag(entry.id, measured, absolutePath);
+      writeOnDiskRecord(entry.id, preferred.soc, { downloadedSha256: measured });
+      const stale = classifyOnDiskArtifact({ downloadedSha256: measured }, preferred) === "stale";
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { status: stale ? "update-available" : "ready", downloadId, absolutePath },
+      }));
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { status: "idle", notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+    }
+  }
+
+  /**
+   * Resolves the state for a `listDownloads()` row whose status is "complete"
+   * — shared by both reconstruction paths in `boot()` below (the
+   * persisted-mapping lookup and the absolutePath-based fallback for entries
+   * with no persisted mapping).
+   *
+   * THE staleness check lives here, because this is the only code path a
+   * catalog re-pin can be noticed on: `models/<id>/<soc>/model.gguf` encodes no
+   * hash, the download row is unchanged, and the file itself is unchanged, so
+   * nothing else about a re-pinned entry looks any different from a current
+   * one. `classifyOnDiskArtifact` compares the persisted record against
+   * `preferred.sha256` — the hash the CATALOG pins today. Before this, the
+   * comparison was `onDiskRecord?.downloadedSha256 ?? preferred.sha256`, i.e.
+   * the file against the hash it was last checked against, which can only ever
+   * say "matches" and reported every re-pinned entry as `ready` forever.
+   *
+   * A stale slot still returns a state with the artifact's path and download
+   * id: it stays fully loadable, it just also offers an update.
+   */
   function resolveCompletedState(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
@@ -801,9 +977,10 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     const verifiedAgainstSha256 = onDiskRecord?.downloadedSha256 ?? preferred.sha256;
     const verifiedPath = readVerifiedAbsolutePath(entry.id, verifiedAgainstSha256);
     if (verifiedPath === absolutePath) {
-      return { status: "ready", downloadId, absolutePath };
+      const stale = classifyOnDiskArtifact(onDiskRecord, preferred) === "stale";
+      return { status: stale ? "update-available" : "ready", downloadId, absolutePath };
     }
-    void verifyDownloadedFile(entry, preferred, downloadId, absolutePath);
+    void reverifyOnDiskFile(entry, preferred, onDiskRecord?.downloadedSha256 ?? null, downloadId, absolutePath);
     return { status: "verifying", downloadId };
   }
 
@@ -945,6 +1122,68 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           }
         }
       }
+      // Second pass — re-attach a STAGED UPDATE this device had already
+      // started. Deliberately a separate loop over the same slots rather than
+      // more branches inside the one above: an update is layered ON TOP of a
+      // slot that already has a usable artifact, so it can only be resolved
+      // once that base state exists, and the pass above is what produces it.
+      for (const entry of LOCAL_MODEL_CATALOG) {
+        if (!isPinned(entry)) continue;
+        for (const preferred of candidateSlots(entry, deviceSocValue)) {
+          const key = slotKey(entry.id, preferred.soc);
+          const updateId = readActiveUpdateId(entry.id, preferred.soc);
+          if (updateId === null) continue;
+
+          const base = nextStates[key];
+          if (base?.status !== "update-available") {
+            // Either the slot no longer has a usable artifact at all (nothing
+            // to update), or it is already `ready` — the update is moot. The
+            // latter is a real case: the catalog can be re-pinned BACK, or a
+            // previous run promoted the file and died before clearing the
+            // mapping. Reclaim the staged file's space and drop the mapping.
+            // `discardStagedUpdate` can only ever delete the STAGING path, so
+            // this cannot touch a promoted artifact — see its doc comment.
+            clearActiveUpdateId(entry.id, preferred.soc);
+            void discardStagedUpdate(updateId);
+            continue;
+          }
+
+          const row = downloads.find((d) => d.downloadId === updateId);
+          if (!row) {
+            clearActiveUpdateId(entry.id, preferred.soc);
+          } else if (row.status === "running" || row.status === "paused") {
+            nextStates[key] = {
+              status: "updating",
+              downloadId: base.downloadId,
+              absolutePath: base.absolutePath,
+              updateDownloadId: row.downloadId,
+              bytesDownloaded: row.bytesDownloaded,
+              totalBytes: row.totalBytes,
+            };
+            watchDownload(row.downloadId, (event) => {
+              if (cancelled) return;
+              handleUpdateDownloadEvent(entry, preferred, base, event);
+            }).catch(() => {
+              // Best-effort re-attach, same as the fresh-download path above.
+            });
+          } else if (row.status === "failed") {
+            clearActiveUpdateId(entry.id, preferred.soc);
+            void discardStagedUpdate(row.downloadId);
+            nextStates[key] = { ...base, notice: "Update download failed. The model you have is unchanged and still usable." };
+          } else if (row.status === "complete" && row.absolutePath) {
+            // Downloaded but never verified/promoted — the app was killed in
+            // that window. Pick it up rather than re-downloading gigabytes.
+            nextStates[key] = {
+              status: "promoting",
+              downloadId: base.downloadId,
+              absolutePath: base.absolutePath,
+              updateDownloadId: row.downloadId,
+            };
+            void verifyAndPromoteStagedUpdate(entry, preferred, base, row.downloadId, row.absolutePath);
+          }
+        }
+      }
+
       if (!cancelled && Object.keys(nextStates).length > 0) {
         setEntryStates((prev) => ({ ...prev, ...nextStates }));
       }
@@ -977,6 +1216,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           if (orphan.id && orphan.soc) {
             clearOnDiskRecord(orphan.id, orphan.soc);
             clearActiveDownloadId(orphan.id, orphan.soc);
+            clearActiveUpdateId(orphan.id, orphan.soc);
           }
         }
       }
@@ -1041,29 +1281,41 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     const ready = new Set<string>();
     for (const entry of LOCAL_MODEL_CATALOG) {
       if (!isPinned(entry)) continue;
-      const anySlotReady = candidateSlots(entry, deviceSoc).some(
-        (slot) => entryStates[slotKey(entry.id, slot.soc)]?.status === "ready",
+      // `isSlotUsable`, NOT `status === "ready"`: a slot with an update
+      // available (or one being updated right now) still has a verified,
+      // loadable artifact on disk, and reporting it as not-ready would grey it
+      // out of the Active Model picker — breaking a model that works, which is
+      // precisely what the update flow exists to avoid.
+      const anySlotReady = candidateSlots(entry, deviceSoc).some((slot) =>
+        isSlotUsable(entryStates[slotKey(entry.id, slot.soc)]),
       );
       if (anySlotReady) ready.add(entry.id);
     }
     onReadyModelIdsChange(ready);
   }, [entryStates, deviceSoc, onReadyModelIdsChange]);
 
-  /** Shared by each slot's own Download button (fresh download, called
-   * directly with that slot's own `ResolvedArtifact` — see the per-slot
-   * render map below) and `redownloadEntry` (toggle-triggered re-download):
-   * starts the download for `preferred` to the FIXED destination
-   * `modelRelativePath(entry, preferred.soc)`, wiring up the same
-   * progress/verify state machine either way.
+  /** Each slot's own Download button (and the hardware-preference toggle's
+   * "this slot has never been downloaded" branch): starts a FRESH download for
+   * `preferred` to the FIXED destination `modelRelativePath(entry,
+   * preferred.soc)`.
    *
-   * `previousReadyState` (fix round 1, Task 7 review): forwarded to
-   * `handleDownloadEvent` and used here for a synchronous `startDownload`
-   * rejection — see that function's doc comment. `undefined` for a fresh
-   * download (nothing to revert to). */
+   * Only ever used when the slot has NOTHING usable on disk. Replacing a live
+   * artifact is `startSlotUpdate` below — it targets a staging path instead, so
+   * it can verify before swapping. That is also why there is no
+   * `previousReadyState` parameter (fix round 1, Task 7 review) any more: it
+   * existed to revert a synchronous `startDownload` rejection back to the ready
+   * state being replaced, and no caller of this function has one — see
+   * `handleDownloadEvent`'s doc comment.
+   *
+   * `allowMetered` (whole-branch review fix) is forwarded both to
+   * `startDownload` itself and to `handleDownloadEvent`, so the render can
+   * distinguish "paused for Wi-Fi, never tried metered" from "paused despite
+   * metered being allowed". Defaults to `false`; `handleForceCellular` is the
+   * one caller that passes `true`. */
   async function startEntryDownload(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
-    previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+    allowMetered: boolean = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
@@ -1080,7 +1332,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           title: entry.name,
           description: "Downloading model…",
         },
-        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
+        (event) => handleDownloadEvent(entry, preferred, event, allowMetered),
       );
       writeActiveDownloadId(entry.id, preferred.soc, downloadId);
       setEntryStates((prev) => {
@@ -1092,41 +1344,265 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       });
     } catch (err) {
       const message = `Failed to start download: ${err instanceof Error ? err.message : String(err)}`;
-      setEntryStates((prev) => ({ ...prev, [key]: previousReadyState ? { ...previousReadyState, notice: message } : { status: "idle", notice: message } }));
+      setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice: message } }));
+    }
+  }
+
+  // ── Stale-artifact update flow ────────────────────────────────────────────
+  // Entered only from the user clicking "Update" on an `update-available`
+  // slot, or from `boot()` re-attaching one this device had already started.
+  // Never auto-started: initial downloads in this app are user-initiated and
+  // the reason is bandwidth and offline tolerance, so quietly pulling 5.9 GB
+  // because a catalog pin moved would betray exactly that.
+
+  /**
+   * Starts the replacement download for an `update-available` (or, from the
+   * boot reconciler, `ready`) slot.
+   *
+   * Targets `stagedUpdateRelativePath` — a sibling of the artifact, NOT the
+   * artifact itself. The plugin's own TEMP_SUFFIX scheme already protects the
+   * destination for the duration of the transfer, but it swaps as soon as
+   * DownloadManager reports success, which is BEFORE anything has hashed the
+   * result: a 200-with-wrong-bytes would replace a good model and then get
+   * deleted as corrupt, leaving the device with nothing. Staging moves the swap
+   * to after verification (`verifyAndPromoteStagedUpdate`).
+   *
+   * `current` is threaded through every failure path so a synchronous start
+   * failure, a DownloadManager "failed", a hash mismatch or a failed promotion
+   * all revert to the state the slot was actually still in — the old file is
+   * genuinely untouched in every one of those cases.
+   *
+   * Two copies exist transiently, which a device short on space (the 9B is
+   * 5.9 GB) may not be able to hold. That is not special-cased: DownloadManager
+   * reports its own ERROR_INSUFFICIENT_SPACE, which lands in the "failed"
+   * branch like any other failure and leaves the old artifact in place — a
+   * graceful failure rather than a pre-flight guess about free space we cannot
+   * make accurately anyway.
+   */
+  async function startSlotUpdate(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    current: UpdatableSlotState,
+  ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: {
+        status: "updating",
+        downloadId: current.downloadId,
+        absolutePath: current.absolutePath,
+        updateDownloadId: PENDING_DOWNLOAD_ID,
+        bytesDownloaded: 0,
+        totalBytes: preferred.sizeBytes,
+      },
+    }));
+    try {
+      const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
+      const { downloadId } = await startDownload(
+        {
+          url: preferred.url,
+          relativePath: stagedUpdateRelativePath(entry, preferred.soc),
+          headers,
+          allowMetered: false,
+          title: entry.name,
+          description: "Downloading model update…",
+        },
+        (event) => handleUpdateDownloadEvent(entry, preferred, current, event),
+      );
+      writeActiveUpdateId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "updating" && cur.updateDownloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, updateDownloadId: downloadId } };
+        }
+        return prev;
+      });
+    } catch (err) {
+      const message = `Failed to start update: ${err instanceof Error ? err.message : String(err)}`;
+      setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice: message } }));
+    }
+  }
+
+  /** `handleDownloadEvent`'s counterpart for a STAGED update download. Every
+   * terminal outcome other than "downloaded successfully" reverts to `current`
+   * — the still-live artifact — rather than to "idle". */
+  function handleUpdateDownloadEvent(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    current: UpdatableSlotState,
+    event: DownloadEvent,
+  ): void {
+    const key = slotKey(entry.id, preferred.soc);
+    if (event.status === "running" || event.status === "paused") {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: {
+          status: "updating",
+          downloadId: current.downloadId,
+          absolutePath: current.absolutePath,
+          updateDownloadId: event.downloadId,
+          bytesDownloaded: event.bytesDownloaded,
+          totalBytes: event.totalBytes,
+        },
+      }));
+    } else if (event.status === "complete") {
+      // Deliberately does NOT clear the activeUpdate mapping here — the
+      // download is done but nothing has been verified or promoted yet, and
+      // that mapping is what lets a boot after a kill in this window resume
+      // instead of stranding the staged file. See `activeUpdateStorageKey`.
+      if (!event.absolutePath) {
+        clearActiveUpdateId(entry.id, preferred.soc);
+        setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice: "Update completed without a file path" } }));
+        return;
+      }
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: {
+          status: "promoting",
+          downloadId: current.downloadId,
+          absolutePath: current.absolutePath,
+          updateDownloadId: event.downloadId,
+        },
+      }));
+      void verifyAndPromoteStagedUpdate(entry, preferred, current, event.downloadId, event.absolutePath);
+    } else if (event.status === "failed") {
+      clearActiveUpdateId(entry.id, preferred.soc);
+      void discardStagedUpdate(event.downloadId);
+      const notice = event.reason
+        ? `Update download failed: ${event.reason}. The model you have is unchanged and still usable.`
+        : "Update download failed. The model you have is unchanged and still usable.";
+      setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice } }));
     }
   }
 
   /**
-   * Toggle-triggered re-download (Task 7 Step 4; fail-closed fix round 1
-   * per review): the ENTRY's on-disk build no longer matches the
-   * newly-preferred variant.
+   * Removes a staged update's download row and, with it, the staging file.
    *
-   * Fix round 1: this used to `removeDownload(current.downloadId)` (delete
-   * the OLD file) BEFORE starting the new download, because
-   * `DownloadManager.setDestinationUri` rejects with
-   * `ERROR_FILE_ALREADY_EXISTS` if the fixed destination is already
-   * occupied — which meant a failed re-download left NO file at all,
-   * violating the plan's fail-closed constraint. Fixed at the PLUGIN level
-   * instead (human ruling): `tauri-plugin-file-downloader` now downloads
-   * every file to an internal temp path and atomically moves it onto the
-   * caller's requested destination only once DownloadManager itself
-   * reports the transfer complete (see DownloaderPlugin.kt's TEMP_SUFFIX
-   * scheme) — so the OLD file is never touched at all until a fully-
-   * downloaded replacement exists. That makes the old remove-first step
-   * both unnecessary AND actively wrong (it was the fail-open gap, not a
-   * safeguard): this function now just calls `startEntryDownload` directly,
-   * threading `current` (the still-"ready" state) through so any failure
-   * BEFORE the swap — a synchronous start failure or DownloadManager
-   * itself reporting "failed" — reverts the UI to it instead of "idle",
-   * since the file genuinely never changed. `unloadModel()` (dropping the
-   * worker's stale "already loaded" tracking) now fires from
-   * `verifyDownloadedFile` only once the swap is CONFIRMED good, not
-   * eagerly here — see that function's `isRedownload` doc comment.
+   * Safe against the artifact in use, and the reason is worth stating because
+   * it is not obvious: `DownloaderPlugin.kt`'s `removeById` deletes the row's
+   * own temp file and — only for an already-moved SUCCESSFUL row — the path
+   * that temp file was named after. For a staged update that path is the
+   * STAGING path (`…/model.gguf` + STAGED_UPDATE_SUFFIX), never the artifact
+   * path, because the staging suffix sits between the artifact name and the
+   * plugin's own TEMP_SUFFIX. So this can only ever reclaim the replacement,
+   * never the file it was going to replace.
+   *
+   * Best-effort: a failure just leaves a staging file behind, which the orphan
+   * sweep deliberately will not reap (see `orphan-sweep.ts`) and a later update
+   * attempt overwrites anyway.
    */
-  async function redownloadEntry(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
-    const current = entryStates[slotKey(entry.id, preferred.soc)];
-    if (!current || current.status !== "ready") return;
-    await startEntryDownload(entry, preferred, current);
+  async function discardStagedUpdate(updateDownloadId: number): Promise<void> {
+    if (updateDownloadId === PENDING_DOWNLOAD_ID) return;
+    try {
+      await removeDownload(updateDownloadId);
+    } catch (err) {
+      console.warn("[pidroid] failed to discard staged update download", updateDownloadId, err);
+    }
+  }
+
+  /**
+   * Hashes the staged file and, only on a match, atomically promotes it over
+   * the artifact — the verify-before-swap step the whole flow exists for.
+   *
+   * The hash is compared against `preferred.sha256`, read at THIS moment rather
+   * than captured when the update started. That is what makes a second re-pin
+   * landing mid-update safe: an app update that re-pins the entry again while a
+   * download is in flight leaves the staged bytes matching neither the file on
+   * disk nor the catalog, and this comparison rejects them instead of promoting
+   * an already-superseded build. The user is told to retry, and the artifact
+   * they have keeps working in the meantime.
+   *
+   * Ordering is load-bearing: promote first, and only then write the
+   * bookkeeping. Persisting "the new hash is what's on disk" before the rename
+   * actually succeeded would leave a device claiming a build it does not have —
+   * the re-apply-path gap this feature is otherwise fixing.
+   *
+   * On promotion failure the activeUpdate mapping is deliberately KEPT: the
+   * staged file is verified-good and still there, so the next boot retries the
+   * promotion rather than re-downloading gigabytes.
+   */
+  async function verifyAndPromoteStagedUpdate(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    current: UpdatableSlotState,
+    updateDownloadId: number,
+    stagedAbsolutePath: string,
+  ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const revertWith = (notice: string) =>
+      setEntryStates((prev) => ({ ...prev, [key]: { ...current, notice } }));
+    try {
+      const { hex } = await sha256(stagedAbsolutePath);
+      if (hex.toLowerCase() !== preferred.sha256.toLowerCase()) {
+        clearActiveUpdateId(entry.id, preferred.soc);
+        await discardStagedUpdate(updateDownloadId);
+        revertWith(
+          "Update rejected: the downloaded file did not match the catalog's sha256. " +
+            "The model you have is unchanged and still usable — try again later.",
+        );
+        return;
+      }
+
+      const { path: promotedPath } = await promoteStagedFile(stagedAbsolutePath);
+      clearActiveUpdateId(entry.id, preferred.soc);
+
+      const previousRecord = readOnDiskRecord(entry.id, preferred.soc);
+      if (previousRecord) clearVerifiedFlag(entry.id, previousRecord.downloadedSha256);
+      writeVerifiedFlag(entry.id, preferred.sha256, promotedPath);
+      writeOnDiskRecord(entry.id, preferred.soc, { downloadedSha256: preferred.sha256 });
+
+      try {
+        // The worker's `local-model-provider.ts` tracks "which model is loaded"
+        // as a scalar and has no way to observe a plain filesystem swap, so
+        // without this it would keep serving the OLD content from an already-
+        // open handle. Fired only now, once the swap is CONFIRMED good — never
+        // eagerly at the start of the update, which would interrupt generation
+        // with the perfectly valid old model for the whole download window.
+        await unloadModel();
+      } catch {
+        // Best-effort — see local-model-provider.ts's `ensureModelLoaded` doc
+        // comment for the residual staleness risk if this native call itself
+        // fails silently. The swap already succeeded, so the slot still goes
+        // ready.
+      }
+      // The staged row's file is gone (we just renamed it away), so this only
+      // drops DownloadManager's bookkeeping. The artifact path stays owned by
+      // `current.downloadId` — the row Delete must use to actually remove it.
+      await discardStagedUpdate(updateDownloadId);
+
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { status: "ready", downloadId: current.downloadId, absolutePath: promotedPath },
+      }));
+    } catch (err) {
+      revertWith(
+        `Update failed: ${err instanceof Error ? err.message : String(err)}. ` +
+          "The model you have is unchanged and still usable.",
+      );
+    }
+  }
+
+  /** Cancels an in-flight update, reverting to the artifact that never stopped
+   * being usable. A failed native cancel is surfaced rather than assumed
+   * successful — same handling, and same reasoning, as `handleCancel`. */
+  async function handleCancelUpdate(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (!current || current.status !== "updating" || current.updateDownloadId === PENDING_DOWNLOAD_ID) return;
+    try {
+      await cancelDownload(current.updateDownloadId);
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Cancel failed: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+      return;
+    }
+    clearActiveUpdateId(entry.id, preferred.soc);
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "update-available", downloadId: current.downloadId, absolutePath: current.absolutePath },
+    }));
   }
 
   /**
@@ -1134,19 +1610,26 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * for the setting itself), then recomputes `selectArtifact` for every
    * pinned entry and, for the newly-preferred slot, either starts a FRESH
    * download (never downloaded this exact slot before, but the ENTRY has
-   * some OTHER slot already downloaded — `readOnDiskRecord` is `null` for
-   * the target slot only), re-downloads it (downloaded before, but the
-   * catalog's pinned hash for this slot has since changed —
-   * `needsRedownload`), or does nothing (already downloaded+verified for
-   * this exact slot — instant switch).
+   * some OTHER slot already downloaded — `classifyOnDiskArtifact` says
+   * `"absent"` for the target slot only) or does nothing (already downloaded
+   * for this exact slot — instant switch).
    *
-   * Fix round 2 (whole-branch review, finding #1): `needsRedownload(null,
-   * preferred)` is `false` BY DESIGN (see that function's own doc comment —
-   * `null` means "nothing downloaded yet", not "stale") — so a bare
-   * `if (!needsRedownload(...)) continue;` silently did nothing when a user
-   * toggled ON to a slot that had never been downloaded at all, and the
-   * worker's `ensureModelLoaded` would then try to `load_model` a
-   * nonexistent file on the next chat turn.
+   * The `"stale"` case deliberately does NOTHING here, and that is a change:
+   * this used to auto-`redownloadEntry` a slot whose on-disk hash no longer
+   * matched the catalog's. With per-slot `(id, soc)` keying, that condition no
+   * longer means "wrong variant" (the key already separates variants) — it
+   * means "the catalog was re-pinned", i.e. exactly the staleness this
+   * feature surfaces. Auto-downloading it would be both an unrequested
+   * multi-gigabyte transfer and an UNSTAGED replacement. Such a slot is
+   * already in `update-available` from the boot classification, with an
+   * Update button; the user decides.
+   *
+   * Fix round 2 (whole-branch review, finding #1): the `"absent"` branch is
+   * load-bearing — an earlier version keyed only off the stale check, which is
+   * `false` when nothing is downloaded, so toggling ON to a slot that had never
+   * been downloaded at all silently did nothing and the worker's
+   * `ensureModelLoaded` would then try to `load_model` a nonexistent file on
+   * the next chat turn.
    *
    * `entryHasAnyOnDiskRecord` below guards a case the finding's own
    * suggested fix (and hand-trace) did NOT actually cover: this loop runs
@@ -1159,11 +1642,11 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * E2E coverage (`local-model-variant-journey.spec.ts`'s
    * "switching back..." test started seeing 3 unexpected extra
    * `start_download` calls, one per untouched pinned entry in the real
-   * catalog). The three-way branch below only auto-(re)downloads a slot
-   * when the ENTRY already has at least one OTHER slot downloaded — i.e.
-   * the user has already engaged with this specific model — matching the
-   * finding's own verification hand-trace: "entry never downloaded at all
-   * (both records null) -> toggle does nothing for it".
+   * catalog). The branch below only auto-downloads a slot when the ENTRY
+   * already has at least one OTHER slot downloaded — i.e. the user has
+   * already engaged with this specific model — matching the finding's own
+   * verification hand-trace: "entry never downloaded at all (both records
+   * null) -> toggle does nothing for it".
    */
   async function handlePreferHardwareToggle(next: boolean): Promise<void> {
     setPreferHardwareBusy(true);
@@ -1185,21 +1668,15 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         (slot) => readOnDiskRecord(entry.id, slot.soc) !== null,
       );
       if (!entryHasAnyOnDiskRecord) continue; // never downloaded ANY slot of this entry — nothing to reconcile
-      const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
-      if (onDiskRecord === null) {
-        // Never downloaded this exact slot before, but the entry's OTHER
-        // slot is already downloaded (checked above) — fresh download (not
-        // a "re"download, so startEntryDownload directly, not
-        // redownloadEntry, which only acts on an already-"ready" entry).
+      if (classifyOnDiskArtifact(readOnDiskRecord(entry.id, preferred.soc), preferred) === "absent") {
+        // Never downloaded this exact slot before, but the entry's OTHER slot
+        // is already downloaded (checked above) — fresh download.
         await startEntryDownload(entry, preferred);
-      } else if (needsRedownload(onDiskRecord, preferred)) {
-        // Downloaded before, but the catalog's pinned hash for this slot has
-        // since changed — redownload, preserving revert-to-prior-ready-state
-        // semantics on failure.
-        await redownloadEntry(entry, preferred);
       }
-      // else: already downloaded+verified for this exact slot — instant
-      // switch, no redownload needed.
+      // "current": already downloaded+verified for this exact slot — instant
+      // switch, nothing to do.
+      // "stale":  already surfaced as `update-available` with its own Update
+      //           button — never auto-downloaded here, see the doc comment.
     }
 
     setPreferHardwareBusy(false);
@@ -1419,16 +1896,24 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     }
   }
 
+  /** Explicit user deletion — the ONE path that removes a usable artifact.
+   * Accepts `update-available` as well as `ready`: an entry with an update
+   * pending is still an entry the user is allowed to reclaim the space from,
+   * and refusing would be a strange consequence of a catalog re-pin. Not
+   * offered while an update is in flight (`updating`/`promoting`) — Cancel is
+   * the control for that, and deleting the artifact out from under a promotion
+   * about to rename over it would be a race for no benefit. On failure the
+   * slot is restored to exactly the status it had, not flattened to "ready". */
   async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     const current = entryStates[key];
-    if (!current || current.status !== "ready") return;
+    if (!current || (current.status !== "ready" && current.status !== "update-available")) return;
     try {
       await removeDownload(current.downloadId);
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,
-        [key]: { status: "ready", downloadId: current.downloadId, absolutePath: current.absolutePath, notice: `Delete failed: ${err instanceof Error ? err.message : String(err)}` },
+        [key]: { ...current, notice: `Delete failed: ${err instanceof Error ? err.message : String(err)}` },
       }));
       return;
     }
@@ -1604,8 +2089,13 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
               const key = slotKey(entry.id, slot.soc);
               const state = entryStates[key] ?? IDLE_STATE;
               const expectedPath = downloadsRoot ? joinDownloadsPath(downloadsRoot, modelRelativePath(entry, slot.soc)) : null;
+              // `isSlotUsable`, not `status === "ready"`: the badge reports
+              // what the ENGINE has loaded, and the engine keeps happily
+              // serving a stale artifact (that is the point) — hiding the
+              // badge the moment an update appears would misreport a model
+              // that is very much running.
               const isActive =
-                state.status === "ready" && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
+                isSlotUsable(state) && llmStatus?.loaded === true && expectedPath !== null && llmStatus?.modelPath === expectedPath;
               const isCurrentlyPreferred = slot.soc === preferredForDisplay.soc;
               const testIdSuffix = `${entry.id}-${slot.soc}`;
 
@@ -1746,11 +2236,62 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
 
                   {state.status === "verifying" && <span className="settings-hint">Verifying…</span>}
 
-                  {state.status === "ready" && (
+                  {/* The stale-artifact update controls. Rendered ALONGSIDE
+                      the usable-slot controls below (Delete / Load now /
+                      active badge), never instead of them — an entry with an
+                      update pending is a working entry, and the row has to
+                      read that way. */}
+                  {state.status === "update-available" && (
                     <>
-                      <button type="button" data-testid={`local-model-delete-${testIdSuffix}`} onClick={() => void handleDelete(entry, slot)}>
-                        Delete
+                      <button
+                        type="button"
+                        data-testid={`local-model-update-${testIdSuffix}`}
+                        disabled={hfTokenMissing}
+                        title={hfTokenMissing ? "Hugging Face token required" : undefined}
+                        onClick={() => void startSlotUpdate(entry, slot, state)}
+                      >
+                        Update
                       </button>
+                      <span className="settings-hint" data-testid={`local-model-update-hint-${testIdSuffix}`}>
+                        A newer build is available ({formatBytes(slot.sizeBytes)}, requires Wi-Fi/unmetered network).
+                        The build you have keeps working until the new one has downloaded and verified.
+                        {hfTokenMissing ? " · Hugging Face token required" : ""}
+                      </span>
+                    </>
+                  )}
+
+                  {state.status === "updating" && (
+                    <>
+                      <progress
+                        data-testid={`local-model-progress-${testIdSuffix}`}
+                        value={state.bytesDownloaded}
+                        max={state.totalBytes || 1}
+                      />
+                      <span className="settings-hint">
+                        Updating — {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}. The build you
+                        have is still in use.
+                      </span>
+                      {state.updateDownloadId !== PENDING_DOWNLOAD_ID && (
+                        <button
+                          type="button"
+                          data-testid={`local-model-cancel-${testIdSuffix}`}
+                          onClick={() => void handleCancelUpdate(entry, slot)}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {state.status === "promoting" && <span className="settings-hint">Verifying update…</span>}
+
+                  {isSlotUsable(state) && (
+                    <>
+                      {(state.status === "ready" || state.status === "update-available") && (
+                        <button type="button" data-testid={`local-model-delete-${testIdSuffix}`} onClick={() => void handleDelete(entry, slot)}>
+                          Delete
+                        </button>
+                      )}
                       {(slots.length === 1 || isCurrentlyPreferred) && (
                         <button
                           type="button"
