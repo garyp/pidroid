@@ -349,6 +349,27 @@ landing exactly within the count is treated as the engine's own output and not r
 must never synthesize assistant messages the engine didn't produce; anything that would overflow
 the cap falls back to a replay, which is safe.
 
+**LiteRT-LM's own native append check can reject a fast path our own bookkeeping judged safe.**
+Field report: `nativeSendMessageAsync` threw `INTERNAL: The new rendered template string does not
+start with the previous rendered template string` on the append immediately following a turn
+generated with `enable_thinking=false`. Root cause is Qwen3's template itself: the empty
+`<think>\n\n</think>\n\n` it injects (see "Thinking is a setting" above) is applied only at the
+position about to be generated, not to historical turns — so it becomes part of the engine's actual
+KV-cache content for that turn, but is never reproduced by re-rendering the same turn once it is
+history (`request-mapping.ts`'s `mapAssistantMessage` never carries think tags in the wire text;
+pi-ai already split that content into a separate `ThinkingContent` block upstream). Our
+`ConversationSignature`/`IngestedEntry` bookkeeping has no visibility into this — the wire message
+list genuinely does extend the ingested prefix — so only LiteRT-LM's own internal re-render, deep
+inside `sendMessageAsync`, can catch it. `LiteRtLmEngineHost.generate()` treats this one native
+failure signature (message-substring matched, since `LiteRtLmJniException` carries no error code)
+the same way it treats its own failed prefix test: discard the conversation and replay, via one
+retry with `forceRebuild = true`, transparent to the caller. Safe to retry the whole request rather
+than resume mid-stream — "Failed to start nativeSendMessageAsync" means the check runs before any
+token is decoded, so no `HostEvent` has been emitted yet. Expect this on literally the first
+append attempt after any turn answered with `enable_thinking=false` — i.e. routinely, since
+`LOCAL_LLM_THINKING_LEVEL_MAP` limits local sessions to `["off", "medium"]` and "off" is a common
+default.
+
 ---
 
 ## Model storage path

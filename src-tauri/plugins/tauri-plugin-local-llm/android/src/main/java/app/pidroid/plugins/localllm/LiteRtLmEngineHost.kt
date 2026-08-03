@@ -628,7 +628,24 @@ class LiteRtLmEngineHost(private val appContext: Context) {
     suspend fun generate(request: HostRequest, emit: (HostEvent) -> Unit): Unit = lock.withLock {
         activeRequestId = request.requestId
         try {
-            runGeneration(request, emit)
+            try {
+                runGeneration(request, emit)
+            } catch (t: Throwable) {
+                if (t !is CancellationException && isAppendPrefixMismatch(t)) {
+                    // See isAppendPrefixMismatch's KDoc: our own signature check
+                    // said the append fast path was safe, but LiteRT-LM's native
+                    // side disagreed. Same remedy as a failed *our-side* prefix
+                    // test — discard and replay — except here the caller must
+                    // never see it: appendPlan finding this case impossible to
+                    // predict is exactly why the retry lives here instead of in
+                    // appendPlan itself.
+                    Log.w(TAG, "native append-prefix check rejected the fast path; retrying via full rebuild", t)
+                    discardConversationLocked()
+                    runGeneration(request, emit, forceRebuild = true)
+                } else {
+                    throw t
+                }
+            }
         } catch (cancelled: CancellationException) {
             // LiteRT-LM does not roll the conversation's internal state back on
             // cancel (upstream b/450903294, noted on Conversation.cancelProcess),
@@ -645,7 +662,64 @@ class LiteRtLmEngineHost(private val appContext: Context) {
         }
     }
 
-    private suspend fun runGeneration(request: HostRequest, emit: (HostEvent) -> Unit) {
+    /**
+     * Whether [t] is LiteRT-LM's own native append-safety check rejecting a
+     * `sendMessageAsync` call — `LiteRtLmJniException("... Failed to start
+     * nativeSendMessageAsync: INTERNAL: The new rendered template string does
+     * not start with the previous rendered template string. old_string: ...
+     * new_string: ...")` — rather than any other failure.
+     *
+     * **Why this happens even when [appendPlan] correctly judged the fast path
+     * safe.** Some chat templates render differently depending on whether a
+     * turn is *the* position about to be generated versus a completed,
+     * historical one — Qwen3's is exactly this: `{%- if not
+     * enable_thinking|default(true) %}{{- '<think>\n\n</think>\n\n' }}{%- endif
+     * %}` injects a literal empty think block immediately after
+     * `<|im_start|>assistant\n`, but only for the generation-prompt position
+     * (see "Thinking is a setting" in docs/architecture/local-llm.md). When a
+     * turn generated with `enable_thinking=false` is answered, that injected
+     * text becomes part of what the model continues from and is baked into the
+     * conversation's actual KV-cache content. The *next* call's message list
+     * (built from `request-mapping.ts`'s `mapAssistantMessage`, which carries
+     * only the plain answer text — no think tags: pi-ai already split the
+     * `ThinkingContent` block out) no longer reproduces that injected text once
+     * this turn is history rather than the generation position. Our own
+     * `ConversationSignature`/`IngestedEntry` bookkeeping has no way to know
+     * this — from the wire message list alone the delta genuinely does extend
+     * the ingested prefix — so this can only be caught by LiteRT-LM's own
+     * internal re-render, which happens inside `sendMessageAsync` itself, deep
+     * enough that this class cannot pre-empt it. See "The `EngineTurn` cap"
+     * paragraph of docs/architecture/local-llm.md's prefix-delta section for
+     * the sibling "our own check can be wrong" case this mirrors.
+     *
+     * A message-substring match rather than a distinct exception type because
+     * `LiteRtLmJniException` (Conversation.kt's only documented JNI throw
+     * type — see this file's header comment and [load]'s KDoc for the same
+     * caveat re: MTP failures) carries no error code, so this is the only
+     * signal available. Scoped as tightly as the observed error text allows to
+     * avoid catching an unrelated native failure and masking it as a silent
+     * rebuild-retry.
+     */
+    private fun isAppendPrefixMismatch(t: Throwable): Boolean =
+        t.message?.contains(APPEND_PREFIX_MISMATCH_MARKER) == true
+
+    /**
+     * Rebuilds and resends [request] from scratch after [generate] caught
+     * [isAppendPrefixMismatch] on the fast path. `forceRebuild = true` skips
+     * straight to [rebuildPlan], matching what would have happened had
+     * [appendPlan] itself judged the fast path unsafe — see that parameter's
+     * use in this function.
+     *
+     * Safe to retry the *whole* request rather than resuming mid-stream:
+     * "Failed to start nativeSendMessageAsync" (this exception's own wording)
+     * means the native append-safety check runs before any token is decoded,
+     * so no [HostEvent] has been emitted for this attempt yet when it throws.
+     */
+    private suspend fun runGeneration(
+        request: HostRequest,
+        emit: (HostEvent) -> Unit,
+        forceRebuild: Boolean = false,
+    ) {
         val activeEngine = engine
             ?: throw IllegalStateException("no model loaded — call loadModel first")
         require(request.messages.isNotEmpty()) { "generate called with an empty message list" }
@@ -661,8 +735,12 @@ class LiteRtLmEngineHost(private val appContext: Context) {
             enableThinking = request.enableThinking,
         )
 
-        val plan = appendPlan(request.messages, wanted)
-            ?: rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        val plan = if (forceRebuild) {
+            rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        } else {
+            appendPlan(request.messages, wanted)
+                ?: rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        }
 
         val active = conversation
             ?: throw IllegalStateException("conversation missing after planning")
@@ -1233,6 +1311,10 @@ class LiteRtLmEngineHost(private val appContext: Context) {
 
         /** Prompt-template variable name; see [LiteRtLmEngineHost.extraContext]. */
         private const val EXTRA_CONTEXT_ENABLE_THINKING = "enable_thinking"
+
+        /** See [LiteRtLmEngineHost.isAppendPrefixMismatch]. */
+        private const val APPEND_PREFIX_MISMATCH_MARKER =
+            "does not start with the previous rendered template string"
 
         /**
          * [Message.channels] key that a jinja-preserving `.litertlm` conversion

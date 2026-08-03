@@ -748,6 +748,67 @@ function makeMappedRequestScript(opts: {
 `.trim();
 }
 
+/**
+ * Regression script for the native "does not start with the previous rendered
+ * template string" field report (LiteRtLmEngineHost.isAppendPrefixMismatch).
+ *
+ * Runs two turns through the app's own mapper with `enableThinking: false`
+ * throughout: turn 1 rebuilds (no live conversation yet); turn 2's history
+ * extends turn 1's, so `appendPlan` takes the fast path — exactly the
+ * position where a template that injects an empty `<think></think>` only at
+ * the generation-prompt position (Qwen3's, on a jinja-preserving artifact)
+ * makes LiteRT-LM's own internal append-safety re-render diverge from what it
+ * cached for turn 1. Turn 2's assistant history entry is built the way a real
+ * session would hand it back — plain answer text only, no think tags, since
+ * pi-ai already splits reasoning into its own `ThinkingContent` block
+ * upstream of `request-mapping.ts`'s `mapAssistantMessage`.
+ */
+function makeAppendAfterNoThinkTurnScript(opts: {
+  requestId1: string;
+  requestId2: string;
+  prompt1: string;
+  prompt2: string;
+  deadlineMs: number;
+}): string {
+  return `
+(async () => {
+  ${importAndCollect()}
+  const mapper = ${REQUEST_MAPPING_GLOBAL};
+  const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
+
+  async function runToCompletion(context, requestId) {
+    const request = mapper.toLocalLlmRequest(context, {
+      requestId,
+      enableThinking: false,
+      constrainedDecoding: "auto",
+    });
+    const events = [];
+    await mod.generate(request, (e) => events.push(e));
+    const deadline = Date.now() + ${opts.deadlineMs};
+    while (!events.some(isTerminal) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return { request, events, timedOut: !events.some(isTerminal) };
+  }
+
+  const turn1Context = { messages: [{ role: "user", content: ${JSON.stringify(opts.prompt1)} }] };
+  const turn1 = await runToCompletion(turn1Context, ${JSON.stringify(opts.requestId1)});
+  const turn1Text = turn1.events.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+
+  const turn2Context = {
+    messages: [
+      ...turn1Context.messages,
+      { role: "assistant", content: [{ type: "text", text: turn1Text }] },
+      { role: "user", content: ${JSON.stringify(opts.prompt2)} },
+    ],
+  };
+  const turn2 = await runToCompletion(turn2Context, ${JSON.stringify(opts.requestId2)});
+
+  return JSON.stringify({ turn1, turn2, turn1Text });
+})()
+`.trim();
+}
+
 /** Raw generate with an explicit constrainedDecoding mode; PLUMBING only. */
 function makeConstrainedDecodingScript(opts: {
   requestId: string;
@@ -1779,6 +1840,46 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       ).toBe(false);
     },
     420_000,
+  );
+
+  it(
+    "PLUMBING (regression): the append fast path after an enableThinking=false turn must not " +
+      "surface LiteRT-LM's native \"does not start with the previous rendered template string\" " +
+      "error (field report on litert-community/Qwen3-0.6B)",
+    async () => {
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeAppendAfterNoThinkTurnScript({
+          requestId1: "prefix-mismatch-turn1",
+          requestId2: "prefix-mismatch-turn2",
+          prompt1: "Say hello in one short sentence.",
+          prompt2: "Now say goodbye in one short sentence.",
+          deadlineMs: 120_000,
+        }),
+      )) as string;
+      const { turn1, turn2 } = JSON.parse(raw) as {
+        turn1: { events: LlmEventLike[]; timedOut: boolean };
+        turn2: { events: LlmEventLike[]; timedOut: boolean };
+        turn1Text: string;
+      };
+
+      expect(turn1.timedOut, `turn 1 (rebuild) never reached a terminal event; events=${JSON.stringify(turn1.events)}`).toBe(false);
+      for (const e of turn1.events) assertEventShape(e);
+      expect(terminalEvent(turn1.events)?.type, `turn 1 must complete with "done"; got ${JSON.stringify(terminalEvent(turn1.events))}`).toBe("done");
+
+      expect(turn2.timedOut, `turn 2 (append fast path) never reached a terminal event; events=${JSON.stringify(turn2.events)}`).toBe(false);
+      for (const e of turn2.events) assertEventShape(e);
+      const turn2Terminal = terminalEvent(turn2.events);
+      expect(
+        turn2Terminal?.type,
+        `turn 2 (the append fast path immediately following an enableThinking=false turn) must ` +
+          `complete with "done", not "error" — an "error" here is exactly ` +
+          `LiteRtLmEngineHost.isAppendPrefixMismatch's native rejection surfacing to the caller ` +
+          `instead of being absorbed by its forced-rebuild retry; got ${JSON.stringify(turn2Terminal)}`,
+      ).toBe("done");
+    },
+    300_000,
   );
 
   it(

@@ -229,6 +229,23 @@ therefore not synthesize assistant messages the engine did not produce; a histor
 containing more assistant messages at a position than the engine emitted falls
 back to a replay, which is safe.
 
+**Native append check can reject a fast path our own bookkeeping judged safe.** LiteRT-LM's
+`sendMessageAsync` does its own internal re-render of the conversation to verify an append is a
+true prefix extension, independent of `ConversationSignature`/`IngestedEntry` above. Field report:
+this threw `INTERNAL: The new rendered template string does not start with the previous rendered
+template string` on the append immediately following a turn generated with `enable_thinking=false`
+— Qwen3's template injects an empty `<think>\n\n</think>\n\n` only at the position about to be
+generated (see docs/architecture/local-llm.md's "Thinking is a setting"), so it becomes part of
+the engine's real KV-cache content for that turn but is never reproduced once the same turn is
+replayed as history (the wire message never carries think tags — pi-ai splits those into a
+separate `ThinkingContent` block upstream of `request-mapping.ts`). Nothing in our own bookkeeping
+can see this coming, so `LiteRtLmEngineHost.generate()` treats this one message-matched native
+failure (`isAppendPrefixMismatch`) like a failed prefix test: discard and retry once via a forced
+rebuild, transparent to the caller. Safe to retry the whole request rather than resume mid-stream,
+since the check runs before any token is decoded ("Failed to start nativeSendMessageAsync"). Expect
+this routinely: it fires on the first append after any `enable_thinking=false` turn, and
+`LOCAL_LLM_THINKING_LEVEL_MAP` limits local sessions to `["off", "medium"]`.
+
 ### Tool results
 
 Order is the contract. `toolCallId` is carried on the wire and used in
