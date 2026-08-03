@@ -44,6 +44,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
@@ -377,6 +378,31 @@ class LiteRtLmEngineHost(private val appContext: Context) {
 
         var lastError: Throwable? = null
         for (candidateBackend in order) {
+            if (candidateBackend == BACKEND_NPU && !npuDispatchLibraryPresent()) {
+                // Fail fast on a definite "NPU unsupported" the same way the
+                // MTP Capabilities probe above does. LiteRT resolves the vendor
+                // dispatch library by *walking* nativeLibraryDir (see
+                // [npuDispatchLibraryPresent]); with none bundled,
+                // Engine.initialize() would spend ~10 s only to fail with an
+                // unattributed native error ("No dispatch library found").
+                val message =
+                    "NPU dispatch library not bundled: no libLiteRtDispatch*.so in " +
+                        "${appContext.applicationInfo.nativeLibraryDir}. Build with the NPU " +
+                        "runtime (scripts/fetch-npu-runtime.sh) to enable the Tensor NPU. See " +
+                        "docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md."
+                if (requested == BACKEND_NPU) {
+                    // Explicit npu request: reject with attribution rather than
+                    // surfacing a generic Engine.initialize() native failure.
+                    throw IllegalStateException(message)
+                }
+                // backend "auto": skip NPU and fall through to gpu → cpu. Record
+                // the reason so an all-backends-failed throw can still explain it,
+                // though gpu/cpu attempts below will overwrite it on their own
+                // failures.
+                Log.i(TAG, "skipping NPU backend — $message")
+                lastError = IllegalStateException(message)
+                continue
+            }
             val candidate = Engine(engineConfig(modelPath, candidateBackend, cacheDir))
             // Set-before-create, per attempt — see this function's KDoc.
             ExperimentalFlags.enableSpeculativeDecoding = specFlag
@@ -911,6 +937,28 @@ class LiteRtLmEngineHost(private val appContext: Context) {
             append(message.resultJson.orEmpty())
         }
         return "${message.role}:${body.length}:${body.hashCode()}"
+    }
+
+    /**
+     * Whether a LiteRT vendor dispatch library is present in the app's
+     * [nativeLibraryDir] — the directory [engineConfig] points `Backend.NPU` at.
+     *
+     * LiteRT does not `dlopen` the dispatch library by soname; it resolves it by
+     * a filesystem walk of that directory (`FindLiteRtDispatchSharedLibs` →
+     * `std::filesystem::directory_iterator`), `dlopen`ing whichever
+     * `libLiteRtDispatch*.so` it finds — the vendor is chosen by which file is
+     * present, not by name. So the check mirrors that: any `libLiteRtDispatch*.so`
+     * regular file in the directory means the NPU backend is at least attemptable.
+     * `scripts/fetch-npu-runtime.sh` places `libLiteRtDispatch_GoogleTensor.so`
+     * there at build time, and `useLegacyPackaging = true` is what extracts it
+     * out of the APK into this directory at install time (see the app module's
+     * `build.gradle.kts` and
+     * docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md).
+     */
+    private fun npuDispatchLibraryPresent(): Boolean {
+        val dir = File(appContext.applicationInfo.nativeLibraryDir)
+        val libs = dir.listFiles { f -> f.isFile && f.name.startsWith("libLiteRtDispatch") }
+        return libs != null && libs.isNotEmpty()
     }
 
     // -----------------------------------------------------------------------

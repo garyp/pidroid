@@ -1,6 +1,10 @@
 # Bundling the Google Tensor NPU runtime into the APK
 
-**Status:** design, unimplemented.
+**Status:** implemented, pending Pixel 10 Pro hardware confirmation. `scripts/fetch-npu-runtime.sh`,
+the `packaging { jniLibs { useLegacyPackaging = true } }` flag, the `LiteRtLmEngineHost` dispatch-library
+diagnostics, and the `android-versions.env` pins + consistency test are all in place; the only
+outstanding item is the on-device NPU load verification (no emulator can exercise it — see
+`docs/dev/local-llm-emulator-runsheet.md`).
 **Problem:** loading `gemma-4-E2B-it_Google_Tensor_G5.litertlm` on a Pixel 10 Pro crashes instead of
 running on the NPU, because the app ships no LiteRT dispatch library for Google Tensor.
 
@@ -207,18 +211,49 @@ adjacent LiteRT release tags, then bump `litertlm-android` to 0.15.0 (now on Goo
 `cargo check --target aarch64-linux-android` and `npm run test:android:build` (with the fetch
 skipped) prove the Gradle and packaging changes compile without a device.
 
-## Unverified
+## Resolved by the first real fetch
 
-Everything below rests on published source and sample code; none of it has been checked against the
-actual zip, because this session's GitHub gateway is scoped to `garyp/pidroid` and returns 403 for
-release assets on every HTTP path.
+The four items below were originally unverified, because the authoring session's GitHub gateway is
+scoped to `garyp/pidroid` and 403s release assets on every HTTP path. GitHub Actions run
+**30815031979** (`build-apk.yml`, dispatched against the implementing branch) performed the first
+real download and settled three of them:
 
-1. **The path inside the zip.** Inferred from the sibling MediaTek module's path in `litert-samples`'
-   Bazel `BUILD`. Step 4 of the script turns a wrong guess into a loud failure.
-2. **The sha256.** Filled in on the first real download (step 2).
-3. **The library's size**, and therefore the APK growth. Expected to be small — Tensor needs only the
-   dispatch shim, not a vendor SDK — but unmeasured.
-4. **16 KB ELF alignment.** Step 5 checks it at fetch time.
+1. **The path inside the zip — the guess was WRONG, and the loud-failure branch caught it.** The
+   vendor module directories sit at the **zip root**; there is no `litert_npu_runtime_libraries/`
+   wrapper. Correct member:
+   `google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so`. The original
+   guess extrapolated from `litert-samples`' Bazel `BUILD`, which names the directory the sample
+   expects *after* unzipping into its project root — not a path inside the archive. Keep step 4:
+   it converted a silent NPU-less APK into a 14-second build failure with the real listing attached.
+2. **sha256** of `litert_npu_runtime_libraries.zip` v2.1.6 (959 KB):
+   `98aabbdce8607f6dc6ab7cb92217326eef24a8c97b973b69e62bd0ce14b7495b`. Pinned in both
+   `android-versions.env` and the script literal — the latter is what actually enforces it, since the
+   script deliberately does not source the env file; a consistency test now cross-checks the two.
+3. **Library size: 314,624 bytes** (~307 KB). Comfortably negligible against the 20 MB
+   `liblitertlm_jni.so` already in the APK, which retires the only real argument for conditional
+   bundling.
+4. **16 KB ELF alignment — PASSES.** `LOAD` segments are 16384-byte aligned, confirmed by run
+   **30818351010** (the re-run against the corrected path), which reported
+   `ELF LOAD alignment OK (16384 bytes, >= 16 KB)`. This was the one remaining item that could have
+   been a hard blocker: a 4 KB-aligned library cannot be loaded on a Pixel 10 at all, and no amount
+   of bundling would have helped. It is not.
+
+That same run then built the universal debug APK end to end (aarch64 + x86_64) with
+`useLegacyPackaging` on, and the second `fetch-npu-runtime.sh` invocation — `prebuild:apk` firing
+after `android:init` had already run it — correctly no-opped, exercising the idempotence branch.
+
+**Still unproven by CI:** that `libLiteRtDispatch_GoogleTensor.so` is actually *inside* the built
+APK. AGP merging a library module's `jniLibs` into the app is standard behaviour and the build is
+green, but nothing asserts it. A one-line `unzip -l "$APK" | grep libLiteRtDispatch_GoogleTensor.so`
+guard after the "Locate APK" step in `build-apk.yml` would close that gap, and is worth adding —
+a silently-absent library is the exact failure this document exists to prevent.
+
+**Incidental finding, relevant to the deferred Qualcomm scope:** the AOT zip's 56 entries are
+`google_tensor_runtime`, `qualcomm_runtime_v{69,73,75,79,81}`, `runtime_strings`, and a
+`fetch_qualcomm_library.sh`. Each Qualcomm module ships only its own 412 KB
+`libLiteRtDispatch_Qualcomm.so` — the QNN stack proper is fetched separately by that script. No
+MediaTek or Samsung module is present in this asset at all, so the design's "each is a single
+dispatch library and would be cheap" note does not hold for this zip; they would need another source.
 
 ## Rejected
 

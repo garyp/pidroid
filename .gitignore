@@ -57,6 +57,12 @@ public/wasm/*.stamp
 # each build by scripts/sync-android-sources.sh.
 src-tauri/gen/
 
+# Google Tensor NPU dispatch library — a Google-built binary fetched at build
+# time by scripts/fetch-npu-runtime.sh. Kept out of history so the repo stays
+# binary-free and version bumps are one-line pin edits (see
+# docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md).
+src-tauri/plugins/tauri-plugin-local-llm/android/src/main/jniLibs/
+
 # Android release signing keystores — never commit these.
 *.keystore
 *.jks

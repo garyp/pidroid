@@ -463,6 +463,34 @@ in Settings instead of only on the next chat turn. Covered by
 
 ---
 
+## Tensor NPU dispatch library (bundled at build time)
+
+Running an AOT-compiled `.litertlm` on the Pixel Tensor NPU needs a vendor **dispatch library**
+(`libLiteRtDispatch_GoogleTensor.so`) that the `litertlm-android` AAR does *not* ship. LiteRT
+resolves it at `Engine.initialize()` time by **walking the directory** `Backend.NPU` is pointed at
+(`nativeLibraryDir`) and `dlopen`ing whichever `libLiteRtDispatch*.so` it finds — not by soname —
+so the file must be a real regular file in that directory or every NPU attempt fails with
+`No dispatch library found`.
+
+- **Acquisition:** `scripts/fetch-npu-runtime.sh` downloads the pinned `google-ai-edge/LiteRT`
+  release asset (version + TOFU sha256 in `scripts/android-versions.env`) and extracts the single
+  arm64 `.so` into the local-llm plugin's `src/main/jniLibs/arm64-v8a/` (gitignored). Wired into the
+  `pre-android:*` npm hooks and `android:init`; `PIDROID_SKIP_NPU_RUNTIME=1` opts out (CI cargo-check
+  jobs, and the sandbox whose GitHub gateway can't reach release assets).
+- **Packaging:** the app module sets `packaging { jniLibs { useLegacyPackaging = true } }` so native
+  libraries are *extracted* to `nativeLibraryDir` at install time; with AGP's default they stay
+  uncompressed inside the APK and LiteRT's directory walk finds nothing.
+- **Diagnostics:** `LiteRtLmEngineHost` probes for the library before the NPU attempt. With
+  `backend:"auto"` a miss logs why NPU was skipped and falls through to gpu → cpu instead of burning
+  ~10 s on a doomed `Engine.initialize()`; with an explicit `backend:"npu"` it rejects with an
+  attributed "NPU dispatch library not bundled" error.
+- **Scope:** Google Tensor only. Not Qualcomm (needs the whole QNN stack + Play split delivery), not
+  MediaTek/Samsung (no catalog variant targets them), not the JIT compiler plugin (the catalog is
+  AOT). Full design + root cause:
+  `docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md`.
+
+---
+
 ## Model catalog
 
 `src/local-llm/catalog.ts` (pure data/functions, no Tauri imports — safe for both the UI and
