@@ -253,6 +253,18 @@ function makeToolCallRoundTripScript(opts: {
     },
   ];
   const firstMessages = [{ role: "user", text: "Call the get_time tool." }];
+  // Bound the turn. SmolLM2-135M has no tool section in its template (see this
+  // file's header), so the "MUST use the tool" nudge below elicits an
+  // open-ended prose ramble with no natural EOS. Without a cap, generate.rs's
+  // budget falls back to the whole remaining context window (~4096 tokens):
+  // measured on the emulator at ~37 tok/s, that turn runs ~111s and blows past
+  // this test's 90s deadline — a false "did not reach a terminal event"
+  // failure that has nothing to do with the plumbing under test. The real
+  // worker path never hits this: it always sets maxTokens (worker.ts sends
+  // 4096). 256 restores that parity, matches the cargo generate tests'
+  // convention, and still exercises the full tool-declaration + terminal-event
+  // + non-empty-text plumbing (a bounded turn still emits Usage + Done).
+  const maxTokens = 256;
   const firstRequest = {
     requestId: opts.requestId1,
     messages: firstMessages,
@@ -261,6 +273,7 @@ function makeToolCallRoundTripScript(opts: {
       "When asked to call a tool, call it immediately using the tool-call mechanism — do not " +
       "describe the call in plain text.",
     tools,
+    maxTokens,
   };
   return `
 (async () => {
@@ -288,7 +301,7 @@ function makeToolCallRoundTripScript(opts: {
     ];
     secondEvents = [];
     await mod.generate(
-      { requestId: ${JSON.stringify(opts.requestId2)}, messages: followUpMessages },
+      { requestId: ${JSON.stringify(opts.requestId2)}, messages: followUpMessages, maxTokens: ${maxTokens} },
       (e) => secondEvents.push(e),
     );
     const deadline2 = Date.now() + ${opts.deadlineMs};
