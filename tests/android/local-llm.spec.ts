@@ -131,6 +131,22 @@ const DOWNLOADER_GUEST_JS_PATH = resolve(
 );
 const DOWNLOADER_MODULE_GLOBAL = "window.__pidroidDownloaderModule";
 
+// The APP-SIDE response scanner. Bundled alongside the mapper above so the
+// append-fast-path regression test below can reproduce, faithfully, what
+// production actually replays back to the engine on the NEXT turn: this test
+// harness calls the plugin's guest-js directly (bypassing event-adapter.ts),
+// so without running turn 1's raw text_delta stream through the real scanner,
+// a synthetic turn 2 built from the raw wire text would still contain any
+// inline <think> block the model produced — silently failing to exercise the
+// bug this test exists to catch (LiteRtLmEngineHost.kt's
+// `IngestedEntry.EngineTurn.rawText` check / `isAppendPrefixMismatch`
+// backstop, both driven by exactly this text/thinking split).
+const RESPONSE_SCANNER_PATH = resolve(
+  process.cwd(),
+  "src/agent/local-llm/response-text-scanner.ts",
+);
+const RESPONSE_SCANNER_GLOBAL = "window.__pidroidResponseScanner";
+
 // The guest-js module, esbuild-bundled into an injectable IIFE and evaluated
 // once in beforeAll. Page scripts reference window.__pidroidGuestModule
 // (GUEST_MODULE_GLOBAL) instead of `import()`-ing it — see helpers/guest-module.ts.
@@ -750,36 +766,51 @@ function makeMappedRequestScript(opts: {
 
 /**
  * Regression script for the native "does not start with the previous rendered
- * template string" field report (LiteRtLmEngineHost.isAppendPrefixMismatch).
+ * template string" field report (LiteRtLmEngineHost.kt's
+ * `IngestedEntry.EngineTurn.rawText` check, backstopped by
+ * `isAppendPrefixMismatch`).
  *
- * Runs two turns through the app's own mapper with `enableThinking: false`
- * throughout: turn 1 rebuilds (no live conversation yet); turn 2's history
- * extends turn 1's, so `appendPlan` takes the fast path — exactly the
- * position where a template that injects an empty `<think></think>` only at
- * the generation-prompt position (Qwen3's, on a jinja-preserving artifact)
- * makes LiteRT-LM's own internal append-safety re-render diverge from what it
- * cached for turn 1. Turn 2's assistant history entry is built the way a real
- * session would hand it back — plain answer text only, no think tags, since
- * pi-ai already splits reasoning into its own `ThinkingContent` block
- * upstream of `request-mapping.ts`'s `mapAssistantMessage`.
+ * Runs two turns through the app's own mapper: turn 1 rebuilds (no live
+ * conversation yet); turn 2's history extends turn 1's, so `appendPlan` takes
+ * the fast path — exactly the position where a stripped-template Qwen3
+ * conversion's inline `<think>…</think>` (real reasoning, or an empty stub the
+ * model emits on its own initiative — reproduces regardless of
+ * `enableThinking`, see docs/architecture/local-llm.md) makes LiteRT-LM's own
+ * KV-cache content for turn 1 diverge from what turn 2's history re-describes
+ * it as.
+ *
+ * Turn 1's raw text_delta stream is run through the REAL
+ * `response-text-scanner.ts` (not a hand-rolled regex) to build turn 2's
+ * assistant history entry — this test harness calls the plugin's guest-js
+ * directly, bypassing `event-adapter.ts`, so without this step a synthetic
+ * turn 2 built from the untouched wire text would still contain any inline
+ * `<think>` block and never exercise the divergence this test targets.
+ * Whatever the scanner puts on its "text" channel is exactly what
+ * `request-mapping.ts`'s `mapAssistantMessage` would have received as
+ * `AssistantMessage.content`'s `TextContent`, and thinking content the
+ * scanner instead puts on its "thinking" channel — which a real session would
+ * carry as a separate `ThinkingContent` block — is dropped, matching
+ * `mapAssistantMessage`'s own "no marker" mapping decision for it.
  */
-function makeAppendAfterNoThinkTurnScript(opts: {
+function makeAppendAfterThinkingTurnScript(opts: {
   requestId1: string;
   requestId2: string;
   prompt1: string;
   prompt2: string;
+  enableThinking: boolean;
   deadlineMs: number;
 }): string {
   return `
 (async () => {
   ${importAndCollect()}
   const mapper = ${REQUEST_MAPPING_GLOBAL};
+  const scanner = ${RESPONSE_SCANNER_GLOBAL};
   const isTerminal = (e) => e && (e.type === "done" || e.type === "error");
 
   async function runToCompletion(context, requestId) {
     const request = mapper.toLocalLlmRequest(context, {
       requestId,
-      enableThinking: false,
+      enableThinking: ${JSON.stringify(opts.enableThinking)},
       constrainedDecoding: "auto",
     });
     const events = [];
@@ -793,18 +824,37 @@ function makeAppendAfterNoThinkTurnScript(opts: {
 
   const turn1Context = { messages: [{ role: "user", content: ${JSON.stringify(opts.prompt1)} }] };
   const turn1 = await runToCompletion(turn1Context, ${JSON.stringify(opts.requestId1)});
-  const turn1Text = turn1.events.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+
+  // Replay turn 1's raw text_delta stream through the real scanner, exactly
+  // as event-adapter.ts does, to get the same split production would have
+  // produced (see this function's doc comment).
+  const scan = scanner.createResponseTextScanner();
+  let turn1AnswerText = "";
+  let turn1ThinkingText = "";
+  for (const e of turn1.events) {
+    if (e.type !== "text_delta") continue;
+    const result = scan.push(e.text);
+    for (const segment of result.segments) {
+      if (segment.channel === "thinking") turn1ThinkingText += segment.text;
+      else turn1AnswerText += segment.text;
+    }
+  }
+  const flushed = scan.flush();
+  for (const segment of flushed.segments) {
+    if (segment.channel === "thinking") turn1ThinkingText += segment.text;
+    else turn1AnswerText += segment.text;
+  }
 
   const turn2Context = {
     messages: [
       ...turn1Context.messages,
-      { role: "assistant", content: [{ type: "text", text: turn1Text }] },
+      { role: "assistant", content: [{ type: "text", text: turn1AnswerText }] },
       { role: "user", content: ${JSON.stringify(opts.prompt2)} },
     ],
   };
   const turn2 = await runToCompletion(turn2Context, ${JSON.stringify(opts.requestId2)});
 
-  return JSON.stringify({ turn1, turn2, turn1Text });
+  return JSON.stringify({ turn1, turn2, turn1AnswerText, turn1ThinkingText });
 })()
 `.trim();
 }
@@ -931,6 +981,13 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       );
     }
     devicePath = downloaded.absolutePath;
+
+    // Fourth module, distinct global (see RESPONSE_SCANNER_PATH above).
+    const responseScannerBundle = await bundleGuestModule(
+      RESPONSE_SCANNER_PATH,
+      RESPONSE_SCANNER_GLOBAL,
+    );
+    await evaluateInTarget(cdpPort, "page", responseScannerBundle);
   }, 600_000); // generous: first-ever run may still be downloading the model file (reduced
   // from an earlier 900_000 now that the default model is the much smaller SmolLM-135M-Instruct
   // rather than Qwen3-0.6B — raise this back if you escalate via PIDROID_LOCAL_LLM_MODEL_REPO)
@@ -1843,40 +1900,57 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
   );
 
   it(
-    "PLUMBING (regression): the append fast path after an enableThinking=false turn must not " +
-      "surface LiteRT-LM's native \"does not start with the previous rendered template string\" " +
-      "error (field report on litert-community/Qwen3-0.6B)",
+    "PLUMBING (regression): the append fast path after a turn whose answer opened with inline " +
+      "thinking must not surface LiteRT-LM's native \"does not start with the previous rendered " +
+      "template string\" error (field report on litert-community/Qwen3-0.6B, enableThinking=true)",
     async () => {
+      // enableThinking=true (not false): the field report reproduced with the
+      // session's thinking level set to "medium", which is what makes this
+      // NOT an enableThinking-specific bug — see this file's header comment
+      // on makeAppendAfterThinkingTurnScript and docs/architecture/local-llm.md.
       const raw = (await evaluateInTarget(
         cdpPort,
         "page",
-        makeAppendAfterNoThinkTurnScript({
+        makeAppendAfterThinkingTurnScript({
           requestId1: "prefix-mismatch-turn1",
           requestId2: "prefix-mismatch-turn2",
           prompt1: "Say hello in one short sentence.",
           prompt2: "Now say goodbye in one short sentence.",
+          enableThinking: true,
           deadlineMs: 120_000,
         }),
       )) as string;
-      const { turn1, turn2 } = JSON.parse(raw) as {
+      const { turn1, turn2, turn1ThinkingText } = JSON.parse(raw) as {
         turn1: { events: LlmEventLike[]; timedOut: boolean };
         turn2: { events: LlmEventLike[]; timedOut: boolean };
-        turn1Text: string;
+        turn1AnswerText: string;
+        turn1ThinkingText: string;
       };
 
       expect(turn1.timedOut, `turn 1 (rebuild) never reached a terminal event; events=${JSON.stringify(turn1.events)}`).toBe(false);
       for (const e of turn1.events) assertEventShape(e);
       expect(terminalEvent(turn1.events)?.type, `turn 1 must complete with "done"; got ${JSON.stringify(terminalEvent(turn1.events))}`).toBe("done");
 
+      if (turn1ThinkingText.length === 0) {
+        console.warn(
+          "[local-llm.spec.ts] CAPABILITY OBSERVATION: turn 1 produced no inline <think>/<thinking> " +
+            "text for response-text-scanner.ts to split out, so this run did not actually exercise " +
+            "the divergence this regression test targets (the configured model may not be a " +
+            "stripped-template Qwen3 conversion, or chose not to emit even an empty think stub for " +
+            "this prompt). The assertions below still hold trivially in that case — re-run with " +
+            "PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B for a meaningful check.",
+        );
+      }
+
       expect(turn2.timedOut, `turn 2 (append fast path) never reached a terminal event; events=${JSON.stringify(turn2.events)}`).toBe(false);
       for (const e of turn2.events) assertEventShape(e);
       const turn2Terminal = terminalEvent(turn2.events);
       expect(
         turn2Terminal?.type,
-        `turn 2 (the append fast path immediately following an enableThinking=false turn) must ` +
-          `complete with "done", not "error" — an "error" here is exactly ` +
-          `LiteRtLmEngineHost.isAppendPrefixMismatch's native rejection surfacing to the caller ` +
-          `instead of being absorbed by its forced-rebuild retry; got ${JSON.stringify(turn2Terminal)}`,
+        `turn 2 (the append fast path immediately following a turn with inline thinking text) must ` +
+          `complete with "done", not "error" — an "error" here would mean LiteRtLmEngineHost.kt's ` +
+          `EngineTurn.rawText check failed to force a rebuild AND its isAppendPrefixMismatch backstop ` +
+          `failed to absorb the resulting native rejection; got ${JSON.stringify(turn2Terminal)}`,
       ).toBe("done");
     },
     300_000,

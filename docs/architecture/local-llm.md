@@ -349,26 +349,39 @@ landing exactly within the count is treated as the engine's own output and not r
 must never synthesize assistant messages the engine didn't produce; anything that would overflow
 the cap falls back to a replay, which is safe.
 
-**LiteRT-LM's own native append check can reject a fast path our own bookkeeping judged safe.**
-Field report: `nativeSendMessageAsync` threw `INTERNAL: The new rendered template string does not
-start with the previous rendered template string` on the append immediately following a turn
-generated with `enable_thinking=false`. Root cause is Qwen3's template itself: the empty
-`<think>\n\n</think>\n\n` it injects (see "Thinking is a setting" above) is applied only at the
-position about to be generated, not to historical turns — so it becomes part of the engine's actual
-KV-cache content for that turn, but is never reproduced by re-rendering the same turn once it is
-history (`request-mapping.ts`'s `mapAssistantMessage` never carries think tags in the wire text;
-pi-ai already split that content into a separate `ThinkingContent` block upstream). Our
-`ConversationSignature`/`IngestedEntry` bookkeeping has no visibility into this — the wire message
-list genuinely does extend the ingested prefix — so only LiteRT-LM's own internal re-render, deep
-inside `sendMessageAsync`, can catch it. `LiteRtLmEngineHost.generate()` treats this one native
-failure signature (message-substring matched, since `LiteRtLmJniException` carries no error code)
-the same way it treats its own failed prefix test: discard the conversation and replay, via one
-retry with `forceRebuild = true`, transparent to the caller. Safe to retry the whole request rather
-than resume mid-stream — "Failed to start nativeSendMessageAsync" means the check runs before any
-token is decoded, so no `HostEvent` has been emitted yet. Expect this on literally the first
-append attempt after any turn answered with `enable_thinking=false` — i.e. routinely, since
-`LOCAL_LLM_THINKING_LEVEL_MAP` limits local sessions to `["off", "medium"]` and "off" is a common
-default.
+**Inline thinking text the caller never replays back.** Field report: `nativeSendMessageAsync`
+threw `INTERNAL: The new rendered template string does not start with the previous rendered
+template string` on the append immediately following a turn whose answer opened with a `<think>`
+block. Root cause: `litert-community`'s default (stripped-template) Qwen3 conversions have the
+model emit `<think>…</think>` as literal inline answer text — real reasoning, or on a trivial
+prompt an empty stub the model produces on its own initiative — **regardless of the
+`enable_thinking` request field**, since a stripped template never reads that variable at all (see
+"The `enable_thinking` control only binds when the artifact preserves the Jinja template" above;
+this is *not* specific to `enable_thinking=false` — it reproduces at any thinking level on this
+artifact type). `response-text-scanner.ts` splits that block into a separate `ThinkingContent`
+block, and `request-mapping.ts`'s `mapAssistantMessage` drops `ThinkingContent` entirely when
+replaying history — so the very next turn's reported text for that position is shorter than what
+LiteRT-LM's KV cache actually holds for it.
+
+Two layers guard against this, in order:
+
+1. **Proactive.** `LiteRtLmEngineHost` now records the exact `Content.Text` it streamed for each
+   engine-produced turn (`IngestedEntry.EngineTurn.rawText`, captured before any JS-side
+   post-processing) and `appendPlan` compares it against the caller's reported text for that
+   position, refusing the fast path on any mismatch — the same "role-matched positions are weaker,
+   so verify what you can" principle the `EngineTurn` cap above already uses. This is knowable the
+   moment a turn finishes streaming, without any native round trip, so it is the fix that actually
+   avoids the error rather than recovering from it.
+2. **Backstop.** `generate()` still recognizes this one native failure signature (message-substring
+   matched, since `LiteRtLmJniException` carries no error code) and retries once via a forced
+   rebuild, transparent to the caller, in case some other divergence the proactive check does not
+   anticipate reaches the native layer. Safe to retry the whole request rather than resume
+   mid-stream — "Failed to start nativeSendMessageAsync" means the check runs before any token is
+   decoded, so no `HostEvent` has been emitted yet.
+
+Expect the proactive check (not the backstop) to be what actually fires on `litert-community`
+Qwen3 conversions: essentially every turn on that artifact opens with at least an empty `<think>`
+block, so essentially every append attempt following one would need it.
 
 ---
 

@@ -229,22 +229,25 @@ therefore not synthesize assistant messages the engine did not produce; a histor
 containing more assistant messages at a position than the engine emitted falls
 back to a replay, which is safe.
 
-**Native append check can reject a fast path our own bookkeeping judged safe.** LiteRT-LM's
-`sendMessageAsync` does its own internal re-render of the conversation to verify an append is a
-true prefix extension, independent of `ConversationSignature`/`IngestedEntry` above. Field report:
-this threw `INTERNAL: The new rendered template string does not start with the previous rendered
-template string` on the append immediately following a turn generated with `enable_thinking=false`
-— Qwen3's template injects an empty `<think>\n\n</think>\n\n` only at the position about to be
-generated (see docs/architecture/local-llm.md's "Thinking is a setting"), so it becomes part of
-the engine's real KV-cache content for that turn but is never reproduced once the same turn is
-replayed as history (the wire message never carries think tags — pi-ai splits those into a
-separate `ThinkingContent` block upstream of `request-mapping.ts`). Nothing in our own bookkeeping
-can see this coming, so `LiteRtLmEngineHost.generate()` treats this one message-matched native
-failure (`isAppendPrefixMismatch`) like a failed prefix test: discard and retry once via a forced
-rebuild, transparent to the caller. Safe to retry the whole request rather than resume mid-stream,
-since the check runs before any token is decoded ("Failed to start nativeSendMessageAsync"). Expect
-this routinely: it fires on the first append after any `enable_thinking=false` turn, and
-`LOCAL_LLM_THINKING_LEVEL_MAP` limits local sessions to `["off", "medium"]`.
+**Inline thinking text the caller never replays back.** Field report: `nativeSendMessageAsync`
+threw `INTERNAL: The new rendered template string does not start with the previous rendered
+template string` on the append immediately following a turn whose answer opened with a `<think>`
+block. `litert-community`'s default (stripped-template) Qwen3 conversions have the model emit
+`<think>…</think>` as literal inline answer text — real reasoning or an empty stub the model emits
+on its own initiative — **regardless of `enable_thinking`**, since a stripped template never reads
+that variable (see docs/architecture/local-llm.md). `response-text-scanner.ts` splits it into a
+`ThinkingContent` block that `request-mapping.ts`'s `mapAssistantMessage` drops entirely on replay,
+so the next turn's reported text for that position is shorter than what the KV cache actually
+holds. Two guards, in order: (1) `LiteRtLmEngineHost` now records the exact text it streamed per
+engine turn (`IngestedEntry.EngineTurn.rawText`) and `appendPlan` refuses the fast path on any
+mismatch against what the caller reports back — proactive, and the fix that actually avoids the
+error; (2) `generate()` still recognizes this one native failure signature
+(`isAppendPrefixMismatch`, message-matched since `LiteRtLmJniException` carries no error code) and
+retries once via a forced rebuild as a backstop for whatever (1) doesn't anticipate. Both are safe
+to retry the whole request rather than resume mid-stream, since LiteRT-LM's own check runs before
+any token is decoded ("Failed to start nativeSendMessageAsync"). Expect (1), not (2), to be what
+actually fires on `litert-community` Qwen3 conversions — essentially every turn there opens with at
+least an empty `<think>` block.
 
 ### Tool results
 
