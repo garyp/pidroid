@@ -766,31 +766,41 @@ function makeMappedRequestScript(opts: {
 
 /**
  * Regression script for the native "does not start with the previous rendered
- * template string" field report (LiteRtLmEngineHost.kt's
- * `IngestedEntry.EngineTurn.rawText` check, backstopped by
- * `isAppendPrefixMismatch`).
+ * template string" field report — LiteRtLmEngineHost.kt's
+ * `IngestedEntry.EngineTurn.rawText` + `hadChannelContent` checks, backstopped
+ * by `isAppendPrefixMismatch`.
  *
  * Runs two turns through the app's own mapper: turn 1 rebuilds (no live
  * conversation yet); turn 2's history extends turn 1's, so `appendPlan` takes
- * the fast path — exactly the position where a stripped-template Qwen3
- * conversion's inline `<think>…</think>` (real reasoning, or an empty stub the
- * model emits on its own initiative — reproduces regardless of
- * `enableThinking`, see docs/architecture/local-llm.md) makes LiteRT-LM's own
- * KV-cache content for turn 1 diverge from what turn 2's history re-describes
- * it as.
+ * the fast path — exactly the position where turn 1's reasoning (however the
+ * loaded artifact packages it — see docs/architecture/local-llm.md's
+ * "Thinking surfaces two ways") makes LiteRT-LM's own KV-cache content for
+ * turn 1 diverge from what turn 2's history re-describes it as, regardless of
+ * `enableThinking`'s value.
  *
  * Turn 1's raw text_delta stream is run through the REAL
  * `response-text-scanner.ts` (not a hand-rolled regex) to build turn 2's
  * assistant history entry — this test harness calls the plugin's guest-js
  * directly, bypassing `event-adapter.ts`, so without this step a synthetic
  * turn 2 built from the untouched wire text would still contain any inline
- * `<think>` block and never exercise the divergence this test targets.
- * Whatever the scanner puts on its "text" channel is exactly what
+ * `<think>` block and never exercise the stripped-template half of this
+ * divergence. Whatever the scanner puts on its "text" channel is exactly what
  * `request-mapping.ts`'s `mapAssistantMessage` would have received as
  * `AssistantMessage.content`'s `TextContent`, and thinking content the
  * scanner instead puts on its "thinking" channel — which a real session would
  * carry as a separate `ThinkingContent` block — is dropped, matching
- * `mapAssistantMessage`'s own "no marker" mapping decision for it.
+ * `mapAssistantMessage`'s own "no marker" mapping decision for it. The
+ * jinja-preserving half needs no equivalent handling here: that reasoning
+ * arrives as `thinking_delta` events (from LiteRT-LM's separate "thought"
+ * channel), which this script already never folds into turn 2's history,
+ * since only `text_delta` events feed the scanner above.
+ *
+ * Which half a given run actually exercises depends on the configured model:
+ * the default (SmolLM) and `litert-community/Qwen3-0.6B` are stripped-template
+ * (exercises `rawText`); `gbpeck/Qwen3-0.6B-litertlm-jinja` — PiDroid's own
+ * shipped Qwen3 0.6B catalog entry (`src/local-llm/catalog.ts`) — is
+ * jinja-preserving (exercises `hadChannelContent`). Escalate via
+ * `PIDROID_LOCAL_LLM_MODEL_REPO` to whichever half needs checking.
  */
 function makeAppendAfterThinkingTurnScript(opts: {
   requestId1: string;
@@ -1900,9 +1910,10 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
   );
 
   it(
-    "PLUMBING (regression): the append fast path after a turn whose answer opened with inline " +
-      "thinking must not surface LiteRT-LM's native \"does not start with the previous rendered " +
-      "template string\" error (field report on litert-community/Qwen3-0.6B, enableThinking=true)",
+    "PLUMBING (regression): the append fast path after a turn whose answer opened with thinking " +
+      "(inline text or the separate thought channel) must not surface LiteRT-LM's native \"does " +
+      "not start with the previous rendered template string\" error (field report reproduced at " +
+      "enableThinking=true / thinking level \"medium\")",
     async () => {
       // enableThinking=true (not false): the field report reproduced with the
       // session's thinking level set to "medium", which is what makes this
@@ -1931,14 +1942,20 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       for (const e of turn1.events) assertEventShape(e);
       expect(terminalEvent(turn1.events)?.type, `turn 1 must complete with "done"; got ${JSON.stringify(terminalEvent(turn1.events))}`).toBe("done");
 
-      if (turn1ThinkingText.length === 0) {
+      // Either mechanism counts as "exercised" — see this file's header
+      // comment on makeAppendAfterThinkingTurnScript for which artifact
+      // produces which.
+      const sawThoughtChannel = turn1.events.some((e) => e.type === "thinking_delta");
+      if (turn1ThinkingText.length === 0 && !sawThoughtChannel) {
         console.warn(
           "[local-llm.spec.ts] CAPABILITY OBSERVATION: turn 1 produced no inline <think>/<thinking> " +
-            "text for response-text-scanner.ts to split out, so this run did not actually exercise " +
-            "the divergence this regression test targets (the configured model may not be a " +
-            "stripped-template Qwen3 conversion, or chose not to emit even an empty think stub for " +
+            "text AND no thinking_delta (thought-channel) events, so this run did not actually " +
+            "exercise the divergence this regression test targets (the configured model may not be " +
+            "a thinking-capable Qwen3 conversion, or chose not to emit even an empty think stub for " +
             "this prompt). The assertions below still hold trivially in that case — re-run with " +
-            "PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B for a meaningful check.",
+            "PIDROID_LOCAL_LLM_MODEL_REPO=litert-community/Qwen3-0.6B (stripped-template) or " +
+            "PIDROID_LOCAL_LLM_MODEL_REPO=gbpeck/Qwen3-0.6B-litertlm-jinja (jinja-preserving, " +
+            "PiDroid's own shipped catalog entry) for a meaningful check.",
         );
       }
 
@@ -1947,10 +1964,11 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       const turn2Terminal = terminalEvent(turn2.events);
       expect(
         turn2Terminal?.type,
-        `turn 2 (the append fast path immediately following a turn with inline thinking text) must ` +
+        `turn 2 (the append fast path immediately following a turn with thinking content) must ` +
           `complete with "done", not "error" — an "error" here would mean LiteRtLmEngineHost.kt's ` +
-          `EngineTurn.rawText check failed to force a rebuild AND its isAppendPrefixMismatch backstop ` +
-          `failed to absorb the resulting native rejection; got ${JSON.stringify(turn2Terminal)}`,
+          `EngineTurn.rawText/hadChannelContent checks failed to force a rebuild AND its ` +
+          `isAppendPrefixMismatch backstop failed to absorb the resulting native rejection; got ` +
+          `${JSON.stringify(turn2Terminal)}`,
       ).toBe("done");
     },
     300_000,
