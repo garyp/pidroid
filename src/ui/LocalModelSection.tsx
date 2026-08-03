@@ -129,7 +129,7 @@ type PinnedModelEntry = LocalModelEntry & {
  * failed Delete) can be shown without discarding the state it happened in. */
 type EntryRuntimeState =
   | { status: "idle"; notice?: string }
-  | { status: "downloading"; downloadId: number; bytesDownloaded: number; totalBytes: number; notice?: string }
+  | { status: "downloading"; downloadId: number; bytesDownloaded: number; totalBytes: number; reason?: string; notice?: string }
   | { status: "verifying"; downloadId: number; notice?: string }
   | { status: "ready"; downloadId: number; absolutePath: string; notice?: string };
 
@@ -651,6 +651,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           downloadId: event.downloadId,
           bytesDownloaded: event.bytesDownloaded,
           totalBytes: event.totalBytes,
+          reason: event.reason,
         },
       }));
     } else if (event.status === "complete") {
@@ -950,6 +951,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
+    allowMetered: boolean = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
@@ -963,7 +965,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           url: preferred.url,
           relativePath: modelRelativePath(entry, preferred.soc),
           headers,
-          allowMetered: false,
+          allowMetered,
           title: entry.name,
           description: "Downloading model…",
         },
@@ -1109,6 +1111,34 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     }
     clearActiveDownloadId(entry.id, preferred.soc);
     setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
+  }
+
+  /** Cancels a download currently paused waiting for Wi-Fi and immediately
+   * restarts the same slot with `allowMetered: true`. DownloadManager has no
+   * API to change an already-enqueued request's network constraint, so
+   * cancel-then-restart is the only way to "allow metered" for a request
+   * that's already paused — safe here specifically because the request is
+   * still paused (no completed file to lose), same reasoning
+   * `redownloadEntry`'s doc comment gives for using `startEntryDownload` as
+   * the restart primitive. A cancel failure keeps the row in its current
+   * "downloading" state with a notice — same failure posture as
+   * `handleCancel` — rather than silently dropping to idle or attempting the
+   * restart against a possibly-still-live download. */
+  async function handleForceCellular(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (!current || current.status !== "downloading" || current.downloadId === PENDING_DOWNLOAD_ID) return;
+    try {
+      await cancelDownload(current.downloadId);
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Couldn't switch to cellular: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+      return;
+    }
+    clearActiveDownloadId(entry.id, preferred.soc);
+    await startEntryDownload(entry, preferred, undefined, true);
   }
 
   async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
@@ -1316,6 +1346,20 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                       <span className="settings-hint">
                         {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
                       </span>
+                      {state.reason === "PAUSED_QUEUED_FOR_WIFI" && (
+                        <>
+                          <span className="settings-hint" data-testid={`local-model-wifi-wait-${testIdSuffix}`}>
+                            Waiting for Wi-Fi
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`local-model-force-cellular-${testIdSuffix}`}
+                            onClick={() => void handleForceCellular(entry, slot)}
+                          >
+                            Download over cellular data anyway
+                          </button>
+                        </>
+                      )}
                       {state.downloadId !== PENDING_DOWNLOAD_ID && (
                         <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>
                           Cancel
