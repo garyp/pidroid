@@ -18,6 +18,36 @@
 
 ## Execution status — as of 2026-08-01
 
+> ### UPDATE — 2026-08-03: validated on the Android emulator (first on-device run)
+>
+> The on-device gaps this section calls out below are now **closed**. On `emulator-5554` (x86_64,
+> llama.cpp CPU backend), a freshly built debug APK ran the full `npm run test:android` suite:
+> **102/102 tests, 30/30 files green** (`local-llm-llama.spec.ts` 4/4). Alongside it:
+>
+> - **`scripts/check-llama-shim-symbols.sh` passed against the real built APK** — `0` undefined
+>   `common_chat_*`, `1379` defined ("1 library links the common_chat_* shim cleanly"). The
+>   dangling-symbol trap (T5-A) is retired on a real link, not just `cargo check`.
+> - Host `npm test` green at **1913/1913** on the merged tip; `tsc --noEmit` clean.
+> - **One genuine bug found and fixed** (`6b0df09`): the tool round-trip drove an *unbounded*
+>   `generate` (no `maxTokens` → `generate.rs`'s budget falls back to the full context). SmolLM2-135M's
+>   no-EOS ramble ran ~111s (measured ~37 tok/s, 3,314 tokens and counting) past the spec's 90s
+>   deadline — a false "did not reach a terminal event". Production never hits this (`worker.ts` sends
+>   `maxTokens: 4096`); the direct guest-js call in the spec omitted it. Capped both round-trip turns
+>   at 256, matching the cargo generate tests.
+> - **On-device tool calling verified** (the item the "TOOL-CALLING CAVEAT" in `local-llm-llama.spec.ts`
+>   and this section's "unverified" list both flagged). Same spec harness pointed at the tool-tuned
+>   **Qwen3.5-0.8B** GGUF (env-gated via `PIDROID_LOCAL_LLM_LLAMA_MODEL_*`, `enableThinking:false`,
+>   `temperature:0`) emitted a real structured tool_call over the WebView→Tauri-IPC hop:
+>   `[{"type":"tool_call","name":"get_time","argsJson":"{}"},{"type":"usage","promptTokens":302,
+>   "completionTokens":14},{"type":"done"}]` — 12.2s, no abort/assert/crash. This ran through the
+>   natural PEG parse path with **constrained decoding OFF** (the llama-cpp default), so it carries
+>   **zero** GGML_ASSERT risk. It is a manual/env-gated validation, not committed CI coverage (CI
+>   ships the SmolLM2 default, which cannot emit tool calls).
+> - **Still NOT exercised on-device:** the constrained-decoding grammar path (`constrainedDecoding:"on"`).
+>   The `GGML_ASSERT(!stacks.empty())` abort-past-`catch_unwind` in the armed-grammar rejection path
+>   (`generate.rs:285-303`) remains unretired on a device — tool calling is proven via the natural
+>   parse path, not the grammar-constrained one.
+
 **Branch:** `claude/local-llm-llama-cpp-2f5ksi` (pushed). **Tasks 1-10 complete. Whole-branch
 final review returned "safe to merge."**
 
@@ -39,7 +69,7 @@ the two decision docs linked above.
 | 7. Provider wiring | ✅ complete, review clean after 1 fix round | `056afb8`, `15267de` |
 | 8. GGUF support in the pin script | ✅ complete, review clean after 1 fix round | `92a51dd`, `c5ade53` |
 | 9. Settings UI and the cross-tab journey | ✅ complete, review clean after 1 fix round | `e76a5c7`, `ec7951a` |
-| 10. Android emulator coverage and documentation | ✅ complete, review clean after 1 fix round; unverified on a real device (no emulator/KVM in this environment) — see "The feature ships dormant" below and `docs/architecture/local-llm.md`'s "What remains unverified" | `a4f747b`, `5ebfbe1` |
+| 10. Android emulator coverage and documentation | ✅ complete, review clean after 1 fix round; **validated on `emulator-5554` 2026-08-03** (suite 102/102 + shim guard + on-device tool_call — see the UPDATE at the top of this section), after one fix (`6b0df09`) | `a4f747b`, `5ebfbe1`, `6b0df09` |
 | 11. Ship the four GGUF catalog entries + close both must-precede blockers | ✅ complete | this commit |
 
 **Whole-branch final review (opus), after all ten tasks: "merge after one fix wave."** It confirmed
@@ -76,7 +106,10 @@ production build's Vite define bakes it to `""`, so the branch has zero effect o
 device downloads or runs). This is the load-bearing fact that makes the on-device gap below
 acceptable to merge: nothing a shipping build does today exercises the llama.cpp engine at all.
 
-**Nothing on this branch ran on a real device.** No task had emulator/KVM access in its
+**Nothing on this branch ran on a real device.** _(SUPERSEDED 2026-08-03 — see the UPDATE at the
+top of this section; the full `test:android` suite, the shim-symbol guard against a real APK, and an
+on-device Qwen3.5 tool_call have since run on `emulator-5554`. The text below is the 2026-08-01
+state, kept for history.)_ No task had emulator/KVM access in its
 environment. What DID run and pass, repeatedly, across the branch:
 
 - `cargo check --target aarch64-linux-android` and `cargo check --target x86_64-linux-android`
