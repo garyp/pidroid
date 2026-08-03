@@ -175,3 +175,20 @@ it only for the one reason it actually fixes avoids a misleading affordance.
 3. **Android**: not required. No Kotlin/Rust changes — the plugin already
    emits `reason` and already honors `allowMetered`; this spec only consumes
    both from existing TS-side render/state code covered by the layers above.
+
+## Amendment (post-review)
+
+The whole-branch review found the original §4 claim — "safe here specifically
+because the request is still paused (0 bytes committed...)" — was wrong:
+`PAUSED_QUEUED_FOR_WIFI` fires on any resume attempt, not just at enqueue
+time, so a download that drops from Wi-Fi to cellular mid-transfer can be
+paused with the same reason well past 0 bytes, and the cancel-then-restart
+does discard that progress. The render now warns when `bytesDownloaded > 0`
+before the user clicks the override.
+
+Also added: an `allowMetered` field on the `"downloading"` state, so a
+download that was already restarted with `allowMetered: true` and still
+gets paused for the same reason (a device/carrier data cap,
+`DownloadManager.getMaxBytesOverMobile()`) shows a terminal "won't allow
+this download over cellular" message instead of re-offering the same
+override forever.

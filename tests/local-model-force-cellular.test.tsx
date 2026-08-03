@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
-import { LocalModelSection } from "../src/ui/LocalModelSection";
+import { LocalModelSection, PAUSED_QUEUED_FOR_WIFI } from "../src/ui/LocalModelSection";
 import { LOCAL_MODEL_CATALOG, isPinned } from "../src/local-llm/catalog";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -79,7 +79,7 @@ describe("LocalModelSection — force-cellular override", () => {
       status: "paused",
       bytesDownloaded: 0,
       totalBytes: FIRST_PINNED.sizeBytes,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
+      reason: PAUSED_QUEUED_FOR_WIFI,
     });
 
     await waitFor(() => {
@@ -111,7 +111,7 @@ describe("LocalModelSection — force-cellular override", () => {
       status: "paused",
       bytesDownloaded: 0,
       totalBytes: FIRST_PINNED.sizeBytes,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
+      reason: PAUSED_QUEUED_FOR_WIFI,
     });
     await waitFor(() => expect(screen.getByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeTruthy());
 
@@ -133,7 +133,7 @@ describe("LocalModelSection — force-cellular override", () => {
       status: "paused",
       bytesDownloaded: 0,
       totalBytes: FIRST_PINNED.sizeBytes,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
+      reason: PAUSED_QUEUED_FOR_WIFI,
     });
     const overrideBtn = await screen.findByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`);
 
@@ -143,5 +143,83 @@ describe("LocalModelSection — force-cellular override", () => {
     expect(cancelDownloadMock).toHaveBeenCalledWith(1);
     const secondCallOpts = startDownloadMock.mock.calls[1][0] as { allowMetered?: boolean };
     expect(secondCallOpts.allowMetered).toBe(true);
+  });
+
+  it("warns that progress will be lost when paused-for-Wi-Fi arrives with bytes already downloaded", async () => {
+    await startDownloadAndGetHandler();
+
+    // Establish progress first — as if the download started on Wi-Fi and
+    // got partway through before losing it.
+    downloadEventHandler!({
+      downloadId: 1,
+      status: "running",
+      bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2),
+      totalBytes: FIRST_PINNED.sizeBytes,
+    });
+
+    downloadEventHandler!({
+      downloadId: 1,
+      status: "paused",
+      bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2),
+      totalBytes: FIRST_PINNED.sizeBytes,
+      reason: PAUSED_QUEUED_FOR_WIFI,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`).textContent).toContain(
+        "restarts this download from the beginning",
+      );
+    });
+  });
+
+  it("does not show the data-loss caveat when paused-for-Wi-Fi arrives at 0 bytes", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({
+      downloadId: 1,
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: FIRST_PINNED.sizeBytes,
+      reason: PAUSED_QUEUED_FOR_WIFI,
+    });
+
+    await waitFor(() => expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`).textContent).not.toContain(
+      "restarts this download from the beginning",
+    );
+  });
+
+  it("shows a terminal blocked message instead of re-offering the override once a metered restart still gets paused for the same reason", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({
+      downloadId: 1,
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: FIRST_PINNED.sizeBytes,
+      reason: PAUSED_QUEUED_FOR_WIFI,
+    });
+    const overrideBtn = await screen.findByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(overrideBtn);
+
+    await waitFor(() => expect(startDownloadMock).toHaveBeenCalledTimes(2));
+
+    // The mock always resolves to the same fixed downloadId (1), so the
+    // restarted download re-uses it — emit another paused/Wi-Fi event for
+    // it, simulating a device/carrier cellular data cap re-pausing the
+    // metered-allowed restart.
+    downloadEventHandler!({
+      downloadId: 1,
+      status: "paused",
+      bytesDownloaded: 0,
+      totalBytes: FIRST_PINNED.sizeBytes,
+      reason: PAUSED_QUEUED_FOR_WIFI,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-cellular-blocked-${TEST_ID_SUFFIX}`)).toBeTruthy();
+    });
+    expect(screen.queryByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeNull();
   });
 });
