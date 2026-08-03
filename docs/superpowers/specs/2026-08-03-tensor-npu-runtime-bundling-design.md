@@ -1,6 +1,10 @@
 # Bundling the Google Tensor NPU runtime into the APK
 
-**Status:** design, unimplemented.
+**Status:** implemented, pending Pixel 10 Pro hardware confirmation. `scripts/fetch-npu-runtime.sh`,
+the `packaging { jniLibs { useLegacyPackaging = true } }` flag, the `LiteRtLmEngineHost` dispatch-library
+diagnostics, and the `android-versions.env` pins + consistency test are all in place; the only
+outstanding item is the on-device NPU load verification (no emulator can exercise it — see
+`docs/dev/local-llm-emulator-runsheet.md`).
 **Problem:** loading `gemma-4-E2B-it_Google_Tensor_G5.litertlm` on a Pixel 10 Pro crashes instead of
 running on the NPU, because the app ships no LiteRT dispatch library for Google Tensor.
 

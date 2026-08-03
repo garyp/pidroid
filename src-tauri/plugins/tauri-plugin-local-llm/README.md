@@ -32,6 +32,18 @@ Standard Tauri v2 plugin layout:
     LiteRT-LM adapter (engine + backend fallback, one `Conversation` plus its
     ingested-prefix record, tool declarations, streaming). No Tauri types.
   - `src/main/AndroidManifest.xml` — the GPU `<uses-native-library>` entries.
+  - `src/main/jniLibs/arm64-v8a/libLiteRtDispatch_GoogleTensor.so` — the Google
+    Tensor NPU dispatch library. **Gitignored and not committed**; fetched at
+    build time by the repo-level `scripts/fetch-npu-runtime.sh` (run via the
+    `android:fetch-npu-runtime` npm script and the `pre-android:*` hooks).
+    Library-module `jniLibs` merge into the consuming app and land in
+    `nativeLibraryDir`, which is where `LiteRtLmEngineHost` points `Backend.NPU`.
+    The app module must set `packaging { jniLibs { useLegacyPackaging = true } }`
+    or the library is never extracted from the APK for LiteRT's directory walk to
+    find. Design + root cause:
+    `docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md`.
+    (This script is the one PiDroid-side piece that would travel with the plugin
+    on extraction.)
 
 ## LiteRT-LM binding
 

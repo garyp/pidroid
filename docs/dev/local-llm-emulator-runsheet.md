@@ -57,6 +57,17 @@ Not runnable in an emulator or CI:
 - **TPU/GPU backend init for the Gemma entry** — confirm the `activeBackend` badge reflects real
   NPU/GPU initialization on Pixel 10 Pro hardware (the emulator has neither and always lands on
   `"cpu"`).
+- **Tensor NPU dispatch-library bundling** (design:
+  `docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md`). On a **Pixel 10 Pro**,
+  with hardware acceleration on, load `gemma-4-E2B-it_Google_Tensor_G5.litertlm` and confirm
+  `activeBackend === "npu"` with no crash. This is the only real test of the fix — the x86_64
+  emulator is arm64-blind and NPU-less, so it can only prove the absence of a `useLegacyPackaging`
+  regression (`tests/android/local-llm.spec.ts` staying green). Pre-flight on device: the APK must
+  have been built with `scripts/fetch-npu-runtime.sh` having run (i.e. **not** with
+  `PIDROID_SKIP_NPU_RUNTIME=1`), so `libLiteRtDispatch_GoogleTensor.so` is present in the app's
+  `nativeLibraryDir`; if it is missing, `loadModel({backend:"npu"})` now rejects with an explicit
+  "NPU dispatch library not bundled" message and `backend:"auto"` logs the skip and falls to CPU,
+  rather than crashing unattributed.
 
 ## Task-5 threshold-tuning triage pointers
 

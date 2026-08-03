@@ -93,6 +93,24 @@ android {
     buildFeatures {
         buildConfig = true
     }
+
+    // Extract native libraries to nativeLibraryDir at install time instead of
+    // storing them uncompressed inside the APK. LOAD-BEARING for the NPU path,
+    // and not for the reason Google's sample gives ("// Needed for Qualcomm NPU
+    // runtimes"): LiteRT resolves the vendor dispatch library by *walking*
+    // nativeLibraryDir (std::filesystem::directory_iterator), not by dlopen-ing
+    // it by soname. With AGP's default (useLegacyPackaging = false) the library
+    // is never extracted, so that directory is empty and the walk finds nothing,
+    // and Backend.NPU init fails with "No dispatch library found". Applies to the
+    // Tensor path as much as Qualcomm's. Cost: every .so (incl. the ~20 MB
+    // liblitertlm_jni.so) is compressed-in-APK plus extracted on install — there
+    // is no per-library form of this setting. See
+    // docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {

@@ -71,9 +71,15 @@ describe("android-versions.env is the single source of truth", () => {
         "ANDROID_NDK_VERSION",
         "ANDROID_PLATFORM",
         "JDK_VERSION",
+        "LITERT_NPU_RUNTIME_VERSION",
+        "LITERT_NPU_RUNTIME_SHA256",
       ].sort(),
     );
     for (const [key, value] of Object.entries(versions)) {
+      // LITERT_NPU_RUNTIME_SHA256 is deliberately empty until the first real
+      // download of a third-party release asset (trust-on-first-download); see
+      // scripts/fetch-npu-runtime.sh and android-versions.env for why.
+      if (key === "LITERT_NPU_RUNTIME_SHA256") continue;
       expect(value, `${key} must not be empty`).not.toBe("");
     }
   });
@@ -178,6 +184,21 @@ describe("android-versions.env is the single source of truth", () => {
     for (const major of fallbacks) {
       expect(major, "package.json JAVA_HOME fallback vs JDK_VERSION").toBe(versions.JDK_VERSION);
     }
+  });
+
+  it("matches the LiteRT NPU runtime version literal in fetch-npu-runtime.sh", () => {
+    // fetch-npu-runtime.sh keeps its own version literal (rather than sourcing
+    // android-versions.env) so it stays self-contained and can travel with the
+    // local-llm plugin if that is ever extracted to its own repo. The two copies
+    // must agree while they live here, or a pin bump in one place silently ships
+    // an APK built against the wrong (or absent) NPU runtime.
+    const script = read("scripts/fetch-npu-runtime.sh");
+    // Matches `LITERT_NPU_RUNTIME_VERSION="${LITERT_NPU_RUNTIME_VERSION:-2.1.6}"`.
+    const m = /LITERT_NPU_RUNTIME_VERSION="\$\{LITERT_NPU_RUNTIME_VERSION:-([^}]+)\}"/.exec(script);
+    expect(m, "fetch-npu-runtime.sh must define a LITERT_NPU_RUNTIME_VERSION default").not.toBeNull();
+    expect(m![1], "fetch-npu-runtime.sh version literal vs android-versions.env").toBe(
+      versions.LITERT_NPU_RUNTIME_VERSION,
+    );
   });
 
   it("keeps the setup instructions out of AGENTS.md", () => {
