@@ -100,13 +100,15 @@ function makeLoadModelScript(modelPath: string): string {
 }
 
 // One tool-nudged generation, collected in the page context until a terminal
-// event or the deadline. temperature:0 makes the tool emission deterministic;
-// constrainedDecoding is left unset (→ off for llama-cpp) on purpose.
+// event or the deadline. temperature:0 makes the tool emission deterministic.
+// constrainedDecoding defaults to unset (→ off for llama-cpp); pass "on" to arm
+// the lazy grammar (the GGML_ASSERT-adjacent path — see generate.rs:285-303).
 function makeToolGenerateScript(opts: {
   requestId: string;
   enableThinking: boolean;
   maxTokens: number;
   deadlineMs: number;
+  constrainedDecoding?: "auto" | "on" | "off";
 }): string {
   const request = {
     requestId: opts.requestId,
@@ -116,6 +118,7 @@ function makeToolGenerateScript(opts: {
     maxTokens: opts.maxTokens,
     temperature: 0,
     enableThinking: opts.enableThinking,
+    ...(opts.constrainedDecoding ? { constrainedDecoding: opts.constrainedDecoding } : {}),
   };
   return `
 (async () => {
@@ -254,6 +257,38 @@ describe.skipIf(!TOOLS_TEST_ENABLED)(
         ).toBe(true);
       },
       300_000,
+    );
+
+    // The GGML_ASSERT-adjacent path (generate.rs:285-303). With
+    // constrainedDecoding:"on" the lazy grammar arms on the live decode thread;
+    // if the model emits tool-call-shaped text the grammar then rejects,
+    // llama.cpp's `GGML_ASSERT(!stacks.empty())` is a process abort() that
+    // `catch_unwind` cannot intercept — it would take down the WebView, not
+    // just the turn. Proven safe on-host by llama_cpp_engine.rs's
+    // `a_tool_tuned_model_emits_a_structured_tool_call` (same "on"); this is its
+    // on-device counterpart. A crash here surfaces as the CDP eval erroring or
+    // an empty/terminal-less event stream, NOT a clean assertion failure.
+    it(
+      "constrained decoding ON: the lazy grammar arms on-device and still yields a structured get_time tool_call",
+      async () => {
+        await evaluateInTarget(cdpPort, "page", makeLoadModelScript(devicePath));
+        const raw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeToolGenerateScript({
+            requestId: "tools-grammar",
+            enableThinking: false,
+            constrainedDecoding: "on",
+            maxTokens: 256,
+            deadlineMs: 90_000,
+          }),
+        )) as string;
+        const { events, timedOut } = JSON.parse(raw) as { events: LlmEventLike[]; timedOut: boolean };
+        // eslint-disable-next-line no-console
+        console.log("[llama-tools:grammar] events:", JSON.stringify(events));
+        assertToolCall(events, timedOut);
+      },
+      240_000,
     );
   },
 );
