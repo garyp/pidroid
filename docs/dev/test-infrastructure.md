@@ -285,7 +285,7 @@ xvfb-run -a npm run test:desktop:run
 ```
 
 Deliberately **not** part of `npm test` or `npm run test:e2e`: it needs a built
-binary, an X display, and a ~532 MB GGUF on disk.
+binary, an X display, and a ~550 MB GGUF on disk.
 
 Prerequisites on Linux: `apt install webkit2gtk-driver xvfb` and
 `cargo install tauri-driver --locked`. The model is downloaded on first run

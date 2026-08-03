@@ -184,6 +184,125 @@ Both repos also contain `mmproj-*.gguf` (Qwen3.5 is natively multimodal) — at 
 take only the single `-Q4_K_M.gguf` and skip them. Neither Qwen repo contains any `mtp-*.gguf`; the
 Gemma repos do, and that is handled in §4.
 
+### Amendment, 2026-08-03: both Qwen rows swapped to the MTP-bundled builds — user-directed
+
+The two Qwen catalog entries (`qwen3.5-0.8b`, `qwen3.5-9b`) now ship
+`unsloth/Qwen3.5-{0.8B,9B}-MTP-GGUF` instead of `unsloth/Qwen3.5-{0.8B,9B}-GGUF`. **Same weights, same
+publisher, same `Q4_K_M` quant, same single file, same `general.architecture = qwen35`.** This
+annotates rather than retracts everything above — the family/size reasoning that picked 0.8B and 9B is
+untouched, and so is every §3 conclusion about tool calling and thinking.
+
+**Why now, when MTP is not implemented.** The user directed it, and the rationale is pre-caching: the
+MTP head ships *inside* the same GGUF (Qwen3.5's converter bundles it by default — see
+`docs/superpowers/plans/2026-08-02-local-llm-mtp-speculative-decoding.md` F1/F3), so a device that
+downloads the model today already holds the artifact speculative decoding will need, and pays no
+second multi-gigabyte download when it lands. Until then the model is used exactly as before, with the
+head present and unused. **This is not a claim that MTP works** — nothing in the engine reads
+`speculative_decoding` on the llama.cpp path yet.
+
+**The pinned values** (re-resolved live against the HF API on 2026-08-03, and the 0.8B additionally
+`sha256sum`-verified on the downloaded bytes — both matched the plan's F4 table verbatim):
+
+| catalog id | repo | revision SHA | filename | size (bytes) | sha256 |
+|---|---|---|---|---|---|
+| `qwen3.5-0.8b` | `unsloth/Qwen3.5-0.8B-MTP-GGUF` | `cf8a611f6ed2c2060046219a19f12cd3d5ecd67c` | `Qwen3.5-0.8B-Q4_K_M.gguf` | 549698976 | `ac7c9d7a1b3e3695bb3bd50f8ceaa97f9c93e99ccc3d3d1a620301b6dd6d3d86` |
+| `qwen3.5-9b` | `unsloth/Qwen3.5-9B-MTP-GGUF` | `9716a636ee4bddc3fed678220b7a33dd2a4160ae` | `Qwen3.5-9B-Q4_K_M.gguf` | 5868826976 | `e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe` |
+
+**The size cost, against the rows this replaces:**
+
+| entry | was | now | delta |
+|---|---|---|---|
+| `qwen3.5-0.8b` | 532,517,120 B | 549,698,976 B | **+17,181,856 B (+16.4 MiB, +3.23%)** |
+| `qwen3.5-9b` | 5,680,522,464 B | 5,868,826,976 B | **+188,304,512 B (+179.6 MiB, +3.31%)** |
+
+**The resident cost of the unused head — measured, not inferred.** Two loads of
+`LlamaCppEngine::load` at an identical `n_ctx = 4096`, reading llama.cpp's own loader log:
+
+| | non-MTP | MTP | delta |
+|---|---|---|---|
+| tensors | 320 | 335 | +15 |
+| `n_layer` / `n_layer_all` | 24 / 24 | 24 / **25** | trunk unchanged |
+| model params | 752.39 M | 772.85 M | +20.46 M |
+| `CPU_Mapped model buffer size` | 497.39 MiB | 513.78 MiB | **+16.39 MiB** |
+| `CPU_REPACK model buffer size` | 160.88 MiB | 196.03 MiB | **+35.15 MiB** |
+| `CPU KV buffer size` | 48.00 MiB | 48.00 MiB | **0** |
+| `CPU RS buffer size` | 19.27 MiB | 19.27 MiB | **0** |
+
+So: **the MTP weights are resident, not skipped.** `llama.cpp/src/models/qwen35.cpp:123-126` runs
+`load_block_mtp` unconditionally over `[n_layer, n_layer_all)` with `flags = 0` (required) — there is
+no "only when an MTP context exists" gate on the tensor side, and the log shows
+`create_tensor: loading tensor blk.24.nextn.{eh_proj,enorm,hnorm,shared_head_norm}.weight` on a plain
+load. The mapped delta tracks the file delta; the `CPU_REPACK` delta is larger (+35.15 MiB) because
+ggml repacks the MTP block's quantized attention/FFN weights into the CPU-optimized layout like any
+other block. Call it **~52 MiB of extra resident footprint on the 0.8B**, of which ~35 MiB is real heap
+rather than reclaimable page cache.
+
+**No extra KV is allocated**, and that is by design: `llama-model.cpp:2070-2076` filters the Qwen3.5
+hybrid cache to `il < hparams.n_layer()` for both the attention and recurrent halves, so block 24 is
+excluded from a non-MTP context's memory entirely. The `il >= hparams.n_layer()` filter at `:2136-2138`
+only applies when `ctx_type == LLAMA_CONTEXT_TYPE_MTP`, which nothing constructs today. The `mtp_only`
+branch at `qwen35.cpp:40` is likewise not taken: it fires only for the *split* MTP-only GGUF (nextn
+present **and** `blk.0.attn_norm.weight` absent), and our bundled file has the trunk.
+
+**The chat template changed too, and that is the part worth reading.** The MTP repos were last
+modified 2026-05-16 where the non-MTP ones have not moved since 2026-03-02, so a newer publisher
+template rides along with the head. **This is revision skew, not an MTP effect.** Parsed out of both
+local GGUF headers:
+
+| | non-MTP | MTP |
+|---|---|---|
+| `tokenizer.chat_template` length | 7,816 chars | **7,991 chars** |
+| `<tool_call>` / `</tool_call>` | 5 / 3 | 5 / 3 |
+| `tools` / `enable_thinking` | 6 / 2 | 6 / 2 |
+| `<think>` / `</think>` | 4 / 5 | 4 / 5 |
+| `raise_exception` | 8 | **5** |
+
+Every family the tool-call and thinking machinery keys on is unchanged; what the new template drops is
+three `raise_exception` guards ("No user query found in messages.", "System message must be at the
+beginning.", "Unexpected message role."), replacing them with merge/skip behaviour for up to two
+leading `system`/`developer` messages.
+
+**Those three guards are inert for PiDroid's prompt assembly**, checked rather than assumed:
+`llama/generate.rs`'s `to_chat_messages` emits **at most one** leading `system` message (from the
+separate `system_prompt` request field, `:184-190`) and maps every wire message to exactly
+`assistant` / `tool` / `user` — an unknown role is passed through as `user`, never as a second
+`system`. We cannot produce the shapes the removed guards used to catch, so the new template renders
+identically for every prompt we can build.
+
+**`toolCalling: true` and `thinking: true` were re-verified on the new artifact, and both hold.**
+`cargo test -p tauri-plugin-local-llm` with `PIDROID_GGUF_TEST_MODEL_TOOLS` pointed at the downloaded
+0.8B MTP build: **61 passed, 0 failed, 0 skipped**, including
+`a_tool_tuned_model_emits_a_structured_tool_call` (a structured `ToolCall` event, no tool syntax leaked
+into answer text, and llama.cpp's own `Grammar triggered on regex: '<tool_call>'` proving the lazy
+grammar actually armed) and `a_thinking_model_routes_reasoning_to_thinking_deltas`
+(`thinking on: thinking=611 chars, answer=0 chars` / `thinking off: thinking=0 chars, answer=6 chars`).
+`append_only_reuse_declines_a_qwen35_second_turn` still characterizes correctly at `keep=0`,
+`n_rs_seq=0`. **No flag was changed.**
+
+**Verified on the 0.8B only.** The 9B (5.9 GiB) did not fit in the verification sandbox's ~8.3 GiB of
+free disk alongside the cargo target dir, so its flags carry by same-publisher / same-conversion
+inference — same `nextn_predict_layers = 1`, same +15 tensors, templates differing only in the 9B's
+one extra character. Stated as inference, not measurement.
+
+**§4's "v1 explicitly excludes speculative decoding, so no `mtp-*.gguf` is downloaded" is still true
+and still correctly worded.** The Qwen MTP head is *not* an `mtp-*.gguf` — these repos contain none
+(re-checked at the pinned revisions), the head is inside the weights file. `selectGgufSibling`'s
+`mtp-`/`mmproj-` blocklist is unaffected and the pin script needed **no logic change**, only the two
+`hfRepo` strings — confirmed by running it live.
+
+**One consequence the swap does NOT deliver, and it partly undercuts the pre-caching rationale.** A
+device that already downloaded the non-MTP build will **silently keep using it**. The on-disk path
+(`models/<id>/<soc>/model.gguf`) does not depend on the repo, so nothing about the slot changes;
+`LocalModelSection.tsx`'s boot path (`resolveCompletedState`) re-verifies against
+`onDiskRecord.downloadedSha256` — *the hash the file was verified against last time* — not against the
+catalog's current `sha256`, finds the persisted verified flag, and reports the entry `ready`. The one
+function that would catch the drift, `needsRedownload` in `ui/local-model-download-selection.ts`, is
+called **only** from `handlePreferHardwareToggle`, never on boot. The orphan sweep is keyed on
+`(id, soc)` slot validity and artifact *filename*, never on hash, so it does not fire either, and
+neither the plugin nor the engine hashes the file at load. Net: existing installs keep the old
+artifact until the user manually deletes and re-downloads; only fresh installs get the MTP build. Not
+changed here — flagged so it is a known gap rather than a surprise when MTP lands.
+
 ---
 
 ## 4. Gemma 4 E2B / E4B
@@ -674,6 +793,13 @@ repos contain both, sitting next to the weights. Download exactly the filenames 
 | 3 | **P1** | `gemma-4-e2b-it` | `unsloth/gemma-4-E2B-it-GGUF` | `0314792d7f1f7e229411f620751375812bb9faf2` | `gemma-4-E2B-it-Q4_K_M.gguf` | 3106738272 | `740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8` |
 | 4 | **P2** | `gemma-4-e4b-it` | `unsloth/gemma-4-E4B-it-GGUF` | `bfc15c382204943c3a8fff0c750b94ae2364d7a3` | `gemma-4-E4B-it-Q4_K_M.gguf` | 4977171584 | `85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87` |
 | 5 | **P2** | `qwen3.5-9b` | `unsloth/Qwen3.5-9B-GGUF` | `3885219b6810b007914f3a7950a8d1b469d598a5` | `Qwen3.5-9B-Q4_K_M.gguf` | 5680522464 | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` |
+
+> **Superseded for rows 2 and 5, 2026-08-03 — see §3's amendment.** The two Qwen rows now ship the
+> **MTP-bundled** builds (`unsloth/Qwen3.5-{0.8B,9B}-MTP-GGUF` @ `cf8a611f…` / `9716a636…`, 549698976
+> B / 5868826976 B, `ac7c9d7a…` / `e8dd9481…`). Rows 2 and 5 below are preserved as the historical
+> record of what was locked on 2026-08-01, exactly as rows 3 and 4 are for the Gemma QAT swap (§5's
+> amendment). Filenames and quant are unchanged; only repo, revision, size and hash moved. Rows 2/5 and
+> the tier-1 total are therefore **no longer what ships** — read them as history.
 
 **Tier 1 total: 14,441,760,512 bytes = 13.45 GiB (14.44 GB).**
 

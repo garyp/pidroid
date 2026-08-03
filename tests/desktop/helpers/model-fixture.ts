@@ -40,7 +40,7 @@ export const MODEL_CACHE_DIR = resolve(homedir(), ".cache/pidroid-test-models");
  * Which catalog entry this suite drives.
  *
  * `qwen3.5-0.8b` is the smallest `runtime: "llama-cpp"` entry that actually
- * SHIPS (532 MB Q4_K_M). Picking a shipping entry rather than a test-only
+ * SHIPS (550 MB Q4_K_M, MTP-bundled). Picking a shipping entry rather than a test-only
  * one is the whole point: `contextSize`, the artifact filename, the on-disk
  * slot and the runtime string all come from the real catalog, so a change
  * that broke any of them would break this suite.

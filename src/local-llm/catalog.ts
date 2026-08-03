@@ -340,11 +340,30 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3.5-0.8b",
     name: "Qwen3.5 0.8B",
-    hfRepo: "unsloth/Qwen3.5-0.8B-GGUF",
+    // Swapped from unsloth/Qwen3.5-0.8B-GGUF to the MTP-BUNDLED build of the
+    // same weights at the same quant (2026-08-03, user-directed — see the
+    // decision doc §5's second dated amendment). Qwen3.5's MTP head ships
+    // INSIDE the single GGUF (the converter's default; the separate
+    // `mtp-*.gguf` form is the opt-in alternative and is not what this is),
+    // so this is a one-string repo change, not a multi-artifact schema.
+    //
+    // The head is NOT used yet — speculative decoding is unimplemented on the
+    // llama-cpp engine. It is shipped early so a device that downloads the
+    // model today already holds the artifact MTP will need, and pays no
+    // second download when it lands. Cost: +17,181,856 B (+3.23%) here.
+    hfRepo: "unsloth/Qwen3.5-0.8B-MTP-GGUF",
     runtime: "llama-cpp",
     requiresHfToken: false,
     // <tool_call>-delimited JSON, embedded in the GGUF's own chat template,
     // with an upstream llama.cpp PEG fixture (decision doc §3).
+    //
+    // RE-VERIFIED 2026-08-03 against the MTP artifact itself, because the swap
+    // carries a NEWER publisher chat template along with the head (7,991 vs
+    // 7,816 chars, three `raise_exception` guards dropped — revision skew, not
+    // an MTP effect). `cargo test -p tauri-plugin-local-llm` with
+    // PIDROID_GGUF_TEST_MODEL_TOOLS pointed at this exact file still emits a
+    // structured tool call under a lazy grammar that actually arms, and still
+    // streams `<think>` reasoning as ThinkingDelta. Both flags hold.
     toolCalling: true,
     // enable_thinking, <think>/</think> — `response-text-scanner.ts` already
     // knows this delimiter family, so no scanner change is needed here.
@@ -356,7 +375,16 @@ export const AUTHORED_MODELS: readonly AuthoredModelEntry[] = [
   {
     id: "qwen3.5-9b",
     name: "Qwen3.5 9B",
-    hfRepo: "unsloth/Qwen3.5-9B-GGUF",
+    // Same MTP-bundled swap as the 0.8B entry above — see its comment.
+    // Cost here: +188,304,512 B (+3.31%).
+    //
+    // The 0.8B is the entry the re-verification actually ran on (5.9 GiB does
+    // not fit in the verification sandbox). Same publisher, same conversion
+    // pipeline, same `nextn_predict_layers = 1`, same +15 tensors, and the two
+    // repos' templates differ only in the 9B's one-character length — so the
+    // flags below carry by inference, not by measurement. Stated plainly here
+    // rather than left implicit.
+    hfRepo: "unsloth/Qwen3.5-9B-MTP-GGUF",
     runtime: "llama-cpp",
     requiresHfToken: false,
     toolCalling: true,

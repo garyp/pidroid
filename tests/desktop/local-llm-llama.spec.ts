@@ -12,7 +12,7 @@
  * Nothing that ran off-device put a REAL engine behind a REAL Tauri IPC
  * bridge. This suite does: the shipping desktop binary, its own WebView, its
  * own `__TAURI_INTERNALS__` bridge, the plugin's own guest-js bindings, a
- * real `Channel`, and a real 532 MB GGUF decoded by real llama.cpp. That is
+ * real `Channel`, and a real 550 MB GGUF decoded by real llama.cpp. That is
  * newly possible because
  * `src-tauri/plugins/tauri-plugin-local-llm/src/desktop.rs` constructs a real
  * `LlamaCppEngine` on desktop — `Runtime::LitertLm` cannot exist there (it is

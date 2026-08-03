@@ -21,7 +21,7 @@ Prerequisites (Linux):
 | `WebKitWebDriver` | the native WebDriver for WebKitGTK | `apt install webkit2gtk-driver` |
 | `tauri-driver` | proxies `tauri:options` → `webkitgtk:browserOptions` | `cargo install tauri-driver --locked` |
 | `xvfb-run` | the app opens a real GTK window | `apt install xvfb` |
-| a GGUF | the model under test | downloaded on first run into `~/.cache/pidroid-test-models` (~532 MB), or pre-place it there |
+| a GGUF | the model under test | downloaded on first run into `~/.cache/pidroid-test-models` (~550 MB), or pre-place it there |
 
 The suite is **not** part of `npm test` or `npm run test:e2e`: it needs a
 built binary, a display, and half a gigabyte of model on disk.

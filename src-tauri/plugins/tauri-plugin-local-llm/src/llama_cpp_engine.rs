@@ -862,7 +862,9 @@ mod tests {
     //                                  the cheap one (139 MB, plain `llama`
     //                                  arch, NO tool support in its template).
     //   PIDROID_GGUF_TEST_MODEL_TOOLS  a TOOL-TUNED, THINKING model. Qwen3.5-0.8B
-    //                                  -Q4_K_M (508 MB, hybrid-recurrent). This
+    //                                  -Q4_K_M (550 MB, hybrid-recurrent, and
+    //                                  MTP-bundled since 2026-08-03 — the head is
+    //                                  resident but no MTP context is built). This
     //                                  one is not interchangeable with the
     //                                  first: SmolLM2's template has no tool
     //                                  section at all, so it cannot exercise

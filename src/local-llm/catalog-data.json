@@ -109,19 +109,19 @@
   },
   "qwen3.5-0.8b": {
     "pinned": true,
-    "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf",
+    "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_K_M.gguf",
     "fileName": "Qwen3.5-0.8B-Q4_K_M.gguf",
-    "sizeBytes": 532517120,
-    "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
-    "revision": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0"
+    "sizeBytes": 549698976,
+    "sha256": "ac7c9d7a1b3e3695bb3bd50f8ceaa97f9c93e99ccc3d3d1a620301b6dd6d3d86",
+    "revision": "cf8a611f6ed2c2060046219a19f12cd3d5ecd67c"
   },
   "qwen3.5-9b": {
     "pinned": true,
-    "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+    "url": "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
     "fileName": "Qwen3.5-9B-Q4_K_M.gguf",
-    "sizeBytes": 5680522464,
-    "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
-    "revision": "3885219b6810b007914f3a7950a8d1b469d598a5"
+    "sizeBytes": 5868826976,
+    "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+    "revision": "9716a636ee4bddc3fed678220b7a33dd2a4160ae"
   },
   "gemma-4-e2b-it-gguf": {
     "pinned": true,

@@ -87,8 +87,14 @@ export const CATALOG_REPOS = [
   // throws without it) and is the POSITIVE match `selectGgufSibling` uses to
   // pick the weights out of a repo root that also holds `mmproj-*.gguf`
   // vision projectors and `mtp-*.gguf` speculative-decoding drafters.
-  { id: "qwen3.5-0.8b", hfRepo: "unsloth/Qwen3.5-0.8B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
-  { id: "qwen3.5-9b", hfRepo: "unsloth/Qwen3.5-9B-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
+  // The two Qwen rows point at the MTP-BUNDLED repos (2026-08-03,
+  // user-directed swap from the plain -GGUF repos — see
+  // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §5's
+  // second dated amendment). These repos contain NO `mtp-*.gguf`: Qwen3.5's
+  // MTP head is inside the Q4_K_M weights themselves, so the blocklist below
+  // has nothing to skip here and the selection rule is unchanged.
+  { id: "qwen3.5-0.8b", hfRepo: "unsloth/Qwen3.5-0.8B-MTP-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
+  { id: "qwen3.5-9b", hfRepo: "unsloth/Qwen3.5-9B-MTP-GGUF", requiresHfToken: false, runtime: "llama-cpp", quant: "Q4_K_M" },
   // Gemma 4 E2B/E4B point at the QAT repos (2026-08-01, user-directed swap
   // from the plain Q4_K_M repos — see
   // docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §5's

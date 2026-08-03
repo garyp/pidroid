@@ -36,7 +36,53 @@ vitest, Playwright, `npm run test:desktop`, Android NDK + CMake.
 
 ## Status
 
-**Not started.** This document is a plan, not a record. Nothing below has been implemented.
+**Task 2 is done; every other task is not started.** This document is otherwise still a plan rather
+than a record.
+
+**Update 2026-08-03 — Task 2 landed early, out of order, user-directed.** The two Qwen catalog rows now
+ship `unsloth/Qwen3.5-{0.8B,9B}-MTP-GGUF`. It was taken **before Task 1's feasibility spike**, which
+Task 2's "Interfaces" line names as its input — deliberately, because the swap's value is
+*pre-caching*: a device that downloads the model now already holds the artifact MTP will need, so no
+re-download is required when the engine work lands. The model is used exactly as before in the
+meantime, with the head present and unused. **Task 1 is still owed** — nothing about MTP itself has
+been proven by this, and the GO/NO-GO it exists to produce has not been produced.
+
+What landed (Task 2's Steps 1, 2, 3, 5, 6, 7):
+
+- Both `hfRepo` strings changed, in `src/local-llm/catalog.ts` and `scripts/pin-local-models.mjs`'s
+  `CATALOG_REPOS`. **The pin script needed no logic change** — confirmed by running it, as Step 1
+  predicted.
+- `NODE_USE_ENV_PROXY=1 npm run pin-local-models` re-pinned exactly the two Qwen rows, byte-identical
+  to F4's table, and is idempotent on re-run. No non-Qwen row moved.
+- F4's values were **re-resolved live** against the HF API before writing, and the 0.8B's
+  `sha256sum` was checked on the downloaded bytes. All matched.
+- **F5's risk was retired, not deferred.** `toolCalling: true` / `thinking: true` re-verified against
+  the real MTP artifact via `cargo test -p tauri-plugin-local-llm` with
+  `PIDROID_GGUF_TEST_MODEL_TOOLS` — 61 passed, 0 skipped, no flag changed. The template's three
+  dropped `raise_exception` guards were traced to `llama/generate.rs`'s `to_chat_messages` and shown
+  to be **unreachable** for our prompt assembly (at most one leading `system`, closed role set).
+- Stale "532 MB" figures fixed in `tests/desktop/helpers/model-fixture.ts`,
+  `tests/desktop/local-llm-llama.spec.ts`, `tests/desktop/README.md`, `docs/dev/test-infrastructure.md`
+  and `AGENTS.md` (Step 4 — the plan listed only the first two).
+- Catalog decision doc amended (§3 amendment + a superseded-rows note on §10 tier 1).
+
+What Step 3 asked for and did **not** happen: the `npm run test:desktop` round trip. The Rust
+model-backed tests exercise the same decode loop, shim and artifact on the host and were run instead;
+the desktop suite additionally covers the Tauri-IPC hop, which remains unexercised against this
+artifact.
+
+Two things this swap does **not** deliver, recorded so they are not rediscovered as surprises:
+
+1. **Only the 0.8B was verified.** The 9B (5.9 GiB) did not fit in the verification sandbox alongside
+   the cargo target dir. Its flags carry by same-publisher/same-conversion inference.
+2. **Existing installs keep the stale non-MTP file, silently** — which partly undercuts the
+   pre-caching rationale. The on-disk path does not encode the repo, and the boot path re-verifies
+   against the hash the file was verified against *last time*, not the catalog's current one.
+   `needsRedownload` (the function that would catch it) runs only from the hardware-preference toggle,
+   never on boot; the orphan sweep is path/filename-keyed, not hash-keyed; nothing hashes the file at
+   load. Full trace in the decision doc's §3 amendment. **Un-fixed.** If pre-caching is to actually pay
+   off for existing users, a boot-time "on-disk hash ≠ catalog hash → re-download" reconciliation is
+   the missing piece, and it is not in this plan's task list.
 
 **Revised 2026-08-02, second pass.** The first draft of this plan was built on the premise that MTP
 requires a **separate drafter companion GGUF**, and therefore that a multi-artifact catalog schema was
@@ -641,6 +687,11 @@ git commit -m "docs(local-llm): MTP feasibility spike result"
 
 ### Task 2: Swap the two Qwen catalog rows to the MTP-bundled repos
 
+> **DONE 2026-08-03**, ahead of Task 1 and independently of it — see the Status section for what
+> landed, what was substituted for Step 3's desktop round trip, and the two gaps it left. Steps 1, 2,
+> 3, 5, 6, 7 complete; Step 4 complete and widened beyond the two files listed. The step text below is
+> the original proposal, kept as written.
+
 Pure data + test-expectation churn. **No schema change, no selector change, no downloader change.**
 This is the same shape as the 2026-08-01 Gemma QAT swap (catalog decision doc §5's amendment): change
 `hfRepo`, re-pin, update the tests that assert the pinned values.
@@ -657,7 +708,7 @@ This is the same shape as the 2026-08-01 Gemma QAT swap (catalog decision doc §
 - Consumes: Task 1's GO; F4's pinned values
 - Produces: `catalog-data.json`'s two Qwen rows pointing at the `-MTP-GGUF` repos, with the F4 sizes and hashes
 
-- [ ] **Step 1: Change the two repo strings**
+- [x] **Step 1: Change the two repo strings**
 
 `unsloth/Qwen3.5-0.8B-GGUF` → `unsloth/Qwen3.5-0.8B-MTP-GGUF` and
 `unsloth/Qwen3.5-9B-GGUF` → `unsloth/Qwen3.5-9B-MTP-GGUF`, in **both** `catalog.ts` and
@@ -666,7 +717,7 @@ two lists stay in sync, so changing one alone goes red — that is the guard wor
 
 `quant` stays `"Q4_K_M"`. `requiresHfToken` stays `false` (both repos are public — F4 `HEAD`-checked).
 
-- [ ] **Step 2: Re-pin and diff**
+- [x] **Step 2: Re-pin and diff**
 
 ```bash
 NODE_USE_ENV_PROXY=1 node scripts/pin-local-models.mjs   # see F4's proxy note
@@ -686,7 +737,7 @@ selector picked the wrong file. Do not "accept the rebase".
 
 Any change to a **non-Qwen** row is a bug, not an acceptable side effect.
 
-- [ ] **Step 3: Re-verify tool calling and thinking against the new artifact (F5)**
+- [x] **Step 3: Re-verify tool calling and thinking against the new artifact (F5)**
 
 The `toolCalling: true` / `thinking: true` flags were established against the non-MTP artifact and the
 template is **not** the same file (F5). This step is the reason this task is not a one-line diff.
@@ -704,13 +755,13 @@ template is **not** the same file (F5). This step is the reason this task is not
 - If either flag turns out to be wrong on the new artifact, **change the flag and say so in the
   amendment** (Step 5). Do not leave a flag asserting something unverified.
 
-- [ ] **Step 4: Fix the stale desktop-suite figures**
+- [x] **Step 4: Fix the stale desktop-suite figures**
 
 `tests/desktop/helpers/model-fixture.ts:43` and `tests/desktop/local-llm-llama.spec.ts:15` both say
 "532 MB". The fixture derives its URL from the catalog entry, so it now fetches 549,698,976 B
 (0.51 GiB). Update both comments and `tests/desktop/README.md`'s "~532 MB GGUF" line.
 
-- [ ] **Step 5: Amend the catalog decision doc**
+- [x] **Step 5: Amend the catalog decision doc**
 
 Add a dated amendment to `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md`, in the
 style of §5's QAT amendment (annotate, do not retract). It must record: that the swap is to the
@@ -719,13 +770,13 @@ the chat template also changed and what Step 3 found; and that §4's "**v1 expli
 speculative decoding**, so no `mtp-*.gguf` is downloaded" sentence is still true — the Qwen MTP head
 is not an `mtp-*.gguf`, and the pin script's `mtp-` blocklist is unaffected.
 
-- [ ] **Step 6: Verify**
+- [x] **Step 6: Verify**
 
 Run: `npm test && npm run build`
 Expected: PASS. The catalog and pin-script tests will have needed their expectations updated in Step
 1-2; nothing else should move.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/local-llm/ scripts/pin-local-models.mjs tests/ docs/superpowers/decisions/
