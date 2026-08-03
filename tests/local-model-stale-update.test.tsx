@@ -322,6 +322,94 @@ describe("stale artifact — a verified update replaces it", () => {
     expect(unloadModel).toHaveBeenCalledTimes(1);
   });
 
+  it("moves the record to the new hash BEFORE dropping the old build's verified flag", async () => {
+    // Fix round 2, review. These are three separate localStorage writes and
+    // the process can die between any two of them, with the NEW file already
+    // on disk. Under the original order (clear old flag first, write record
+    // last) a kill in between left record = OLD with no flag covering it, so
+    // the next boot re-hashed, measured NEW, and took the corrupt branch —
+    // deleting a perfectly good current artifact.
+    //
+    // Asserting the ORDER is what pins it: if the record reaches the new hash
+    // before the old flag disappears, every possible kill point is
+    // non-destructive (see the ordering comment in verifyAndPromoteStagedUpdate
+    // for the case-by-case walk).
+    const { sha256, promoteStagedFile } = await import("@pidroid/plugin-file-downloader");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: CATALOG_SHA256 });
+    (promoteStagedFile as ReturnType<typeof vi.fn>).mockResolvedValue({ path: ARTIFACT_PATH });
+    seedStaleSlot();
+
+    // Record the ORDER of the writes, still performing them for real so the
+    // rest of the flow behaves normally.
+    const ops: string[] = [];
+    const originalSet = Storage.prototype.setItem;
+    const originalRemove = Storage.prototype.removeItem;
+    const setSpy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, k: string, v: string) {
+        ops.push(`set ${k}`);
+        originalSet.call(this, k, v);
+      });
+    const removeSpy = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, k: string) {
+        ops.push(`remove ${k}`);
+        originalRemove.call(this, k);
+      });
+
+    try {
+      render(<LocalModelSection />);
+      fireEvent.click(await findUpdateButton());
+      await waitFor(() => expect(downloadEventHandler).toBeDefined());
+      downloadEventHandler!({
+        downloadId: 77,
+        status: "complete",
+        bytesDownloaded: 1,
+        totalBytes: 1,
+        absolutePath: STAGED_PATH,
+      });
+      await waitFor(() => expect(promoteStagedFile).toHaveBeenCalled());
+      await waitFor(() => expect(ops).toContain(`remove ${verifiedKey(OLD_SHA256)}`));
+    } finally {
+      setSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+
+    const recordWrite = ops.indexOf(`set ${ON_DISK_KEY}`);
+    const oldFlagDrop = ops.indexOf(`remove ${verifiedKey(OLD_SHA256)}`);
+    expect(recordWrite).toBeGreaterThanOrEqual(0);
+    expect(oldFlagDrop).toBeGreaterThanOrEqual(0);
+    expect(recordWrite).toBeLessThan(oldFlagDrop);
+    // ...and the record that was written is the NEW hash, not a re-write of
+    // the old one — ordering alone would be satisfied by writing OLD first.
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: CATALOG_SHA256 });
+  });
+
+  it("recovers a current artifact left behind by a promotion killed before its record write", async () => {
+    // The interrupted state itself, seeded directly: the rename landed (the
+    // file on disk IS the catalog's build) but the record still names the OLD
+    // one and no verified flag covers it. Reachable on any device that took
+    // the pre-fix ordering; the ordering fix stops PRODUCING it, this stops it
+    // being fatal if it exists anyway — belt and braces, and the general rule
+    // is sound on its own: a hash mismatch against the record proves the file
+    // is not what the record says, never that it is worthless.
+    const { sha256, removeDownload } = await import("@pidroid/plugin-file-downloader");
+    (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: CATALOG_SHA256 });
+    localStorage.setItem(ON_DISK_KEY, JSON.stringify({ downloadedSha256: OLD_SHA256 }));
+    listDownloadsRows = [
+      { downloadId: DOWNLOAD_ID, status: "complete", bytesDownloaded: 1, totalBytes: 1, absolutePath: ARTIFACT_PATH },
+    ];
+    render(<LocalModelSection />);
+
+    // Survives, and lands in plain `ready` — it really is the current build.
+    await waitFor(() => expect(screen.getByTestId(`local-model-delete-${ENTRY.id}-portable`)).toBeTruthy());
+    expect(removeDownload).not.toHaveBeenCalled();
+    expect(screen.queryByTestId(`local-model-update-${ENTRY.id}-portable`)).toBeNull();
+    expect(screen.queryByTestId(`local-model-notice-${ENTRY.id}-portable`)).toBeNull();
+    // The stale record is repaired rather than left to re-trigger this path.
+    expect(JSON.parse(localStorage.getItem(ON_DISK_KEY)!)).toEqual({ downloadedSha256: CATALOG_SHA256 });
+  });
+
   it("stays update-available if the promotion itself fails, keeping the staged file for a later retry", async () => {
     const { sha256, promoteStagedFile } = await import("@pidroid/plugin-file-downloader");
     (sha256 as ReturnType<typeof vi.fn>).mockResolvedValue({ hex: CATALOG_SHA256 });

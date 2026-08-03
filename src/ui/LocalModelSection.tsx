@@ -898,9 +898,15 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    *
    * On mismatch, the response depends on whether there was a record at all,
    * because that is exactly what makes "corrupt" distinguishable from "stale":
-   *  - record present: we know what this file should hash to and it does not.
-   *    Bit rot, a truncated write, a foreign file at the path — provably not
-   *    the artifact. Same corrupt handling as a fresh download's mismatch.
+   *  - record present AND the measured hash is not the catalog's either: we
+   *    know what this file should hash to, it does not, and it is not the
+   *    current build under a stale record. Bit rot, a truncated write, a
+   *    foreign file at the path — provably not an artifact worth keeping. Same
+   *    corrupt handling as a fresh download's mismatch.
+   *  - record present but the measured hash IS the catalog's: not corrupt at
+   *    all — the file is the current build and the record is behind. Kept and
+   *    the record repaired. See the `matchesCatalog` comment below for the
+   *    reachable case that motivates it (fix round 2).
    *  - no record (pre-bookkeeping download): "stale" and "corrupt" are
    *    genuinely indistinguishable, and the two possible mistakes are not
    *    symmetric — wrongly deleting costs the user a multi-gigabyte
@@ -944,7 +950,16 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     try {
       const { hex } = await sha256(absolutePath);
       const measured = hex.toLowerCase();
-      if (expectedSha256 !== null && measured !== expectedSha256.toLowerCase()) {
+      // Fix round 2, review: a mismatch against the record proves the file is
+      // not what the RECORD says — not that it is worthless. If it is the build
+      // the catalog pins right now, it is the most valuable file this slot
+      // could possibly hold and the record is simply behind. That state is
+      // reachable (a kill mid-promotion, before the record write; a record
+      // restored from a backup; a hand-edited localStorage), and condemning it
+      // would delete a current artifact on the strength of stale bookkeeping.
+      // The measured hash is written over the record below, which repairs it.
+      const matchesCatalog = measured === preferred.sha256.toLowerCase();
+      if (expectedSha256 !== null && measured !== expectedSha256.toLowerCase() && !matchesCatalog) {
         clearOnDiskRecord(entry.id, preferred.soc);
         let removed = true;
         try {
@@ -1595,10 +1610,51 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       const { path: promotedPath } = await promoteStagedFile(stagedAbsolutePath);
       clearActiveUpdateId(entry.id, preferred.soc);
 
+      // ORDER IS CRASH-SAFETY, NOT STYLE (fix round 2, review). These are three
+      // separate `localStorage` writes with the process free to die between any
+      // two of them, and the file on disk is ALREADY the new build by this
+      // point. The rule that makes every intermediate state non-destructive:
+      // the record moves to the new hash FIRST, and the old build's verified
+      // flag is dropped LAST.
+      //
+      // What the original order (clear old flag → write new flag → write
+      // record) did: a kill after the clear left record = OLD with no flag
+      // covering it, so the next boot's `reverifyOnDiskFile` hashed the file,
+      // measured the NEW hash, found it ≠ the record's OLD one, and took the
+      // corrupt branch — deleting a perfectly good, current artifact. Note the
+      // literal one-line swap of the two flag calls does NOT fix that: the
+      // dangerous window is "record still OLD, old flag already gone", which
+      // survives any reordering that leaves `writeOnDiskRecord` last.
+      //
+      // Each window under this order:
+      //  - killed before the record write: record OLD, old flag still present
+      //    and still pointing at the artifact path, so boot takes
+      //    `resolveCompletedState`'s no-rehash branch and reports
+      //    `update-available`. Wrong but harmless — the file is intact and the
+      //    offered update is merely redundant. This window cannot be closed by
+      //    ordering at all (it spans a filesystem op and a localStorage write);
+      //    it is the reason the corrupt branch also carries the
+      //    matches-the-catalog escape hatch in `reverifyOnDiskFile`.
+      //  - killed between record and new flag: record NEW, no flag. Boot
+      //    re-hashes once, matches, writes the flag, reports `ready`. Correct,
+      //    costs one hash of a multi-GB file.
+      //  - killed between new flag and clearing the old: a stale `verified:<old>`
+      //    key survives. Harmless by construction — nothing ever looks it up
+      //    again, and `sweepStaleLocalStorageSlots`'s doc comment already says
+      //    exactly that about `verified:*` keys.
+      //
+      // So this is genuinely crash-safe against data loss, not merely tidier.
+      // A single write COULD carry both facts — see the note in
+      // `verifiedStorageKey`/`OnDiskRecord` territory: folding the verified
+      // path into the on-disk record (`{downloadedSha256, verifiedAbsolutePath}`)
+      // makes it one `setItem`, which is atomic per key, and deletes this
+      // ordering hazard rather than sequencing around it. That is a persisted
+      // shape change needing a migration for records already on devices, so it
+      // is deliberately not bundled into a fix round.
       const previousRecord = readOnDiskRecord(entry.id, preferred.soc);
-      if (previousRecord) clearVerifiedFlag(entry.id, previousRecord.downloadedSha256);
-      writeVerifiedFlag(entry.id, preferred.sha256, promotedPath);
       writeOnDiskRecord(entry.id, preferred.soc, { downloadedSha256: preferred.sha256 });
+      writeVerifiedFlag(entry.id, preferred.sha256, promotedPath);
+      if (previousRecord) clearVerifiedFlag(entry.id, previousRecord.downloadedSha256);
 
       try {
         // The worker's `local-model-provider.ts` tracks "which model is loaded"
