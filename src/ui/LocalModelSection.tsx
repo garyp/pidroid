@@ -909,6 +909,29 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    *    kept, recorded under its MEASURED hash (which makes every later boot's
    *    classification deterministic rather than repeating this guess), and
    *    surfaced as `update-available` — never silently reaped.
+   *
+   * If `sha256` itself THROWS (a native/IPC failure, which is evidence about
+   * the command, not about the file), the slot lands in `update-available`
+   * too, NOT `idle` — fix round 1, review Important 1. `idle` renders the
+   * Download button, and that button is the one remaining route to the
+   * unstaged replace: `startEntryDownload` -> `modelRelativePath` ->
+   * `DownloaderPlugin.kt`'s move-onto-the-destination-then-hash order, which
+   * is exactly the clobber-a-good-model-then-delete-it outcome this whole
+   * feature exists to prevent. A file we could not hash is a file that may
+   * still be perfectly good, so offering that button over it is the one thing
+   * this state must not do.
+   *
+   * `update-available` is the truer state anyway, in both directions: a file
+   * IS on disk (the `listDownloads()` row that got us here says so), and its
+   * relationship to the catalog is unknown, which is precisely what
+   * "an update is available" means here. Everything it changes relative to
+   * `idle` is a strict improvement — Update instead of Download (staged, so it
+   * cannot destroy anything), Delete offered instead of withheld, and the slot
+   * reported usable rather than missing. The last of those is the only
+   * arguable one: the file may in fact be broken, in which case the engine
+   * fails loudly at load time and the user has both controls to hand — versus
+   * `idle`, which hides a possibly-working model silently. The "Verification
+   * failed: …" notice still tells them what happened.
    */
   async function reverifyOnDiskFile(
     entry: PinnedModelEntry,
@@ -923,12 +946,30 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       const measured = hex.toLowerCase();
       if (expectedSha256 !== null && measured !== expectedSha256.toLowerCase()) {
         clearOnDiskRecord(entry.id, preferred.soc);
+        let removed = true;
         try {
           await removeDownload(downloadId);
         } catch {
-          // Best-effort cleanup — still revert the UI state below either way.
+          // Fix round 1, review Important 1 (second site): a swallowed failure
+          // here used to be indistinguishable from a successful delete, so the
+          // row read "Corrupt download, retry" while the corrupt file was in
+          // fact still occupying the destination. `idle` remains the RIGHT
+          // state — unlike the `catch` below, this branch has positive proof
+          // the file is not the artifact (we know what it should hash to and
+          // it does not), so the Download button's unstaged replace has
+          // nothing of value to destroy, and re-downloading over it is exactly
+          // what the user wants. Only the notice was lying; say so instead.
+          removed = false;
         }
-        setEntryStates((prev) => ({ ...prev, [key]: { status: "idle", notice: "Corrupt download, retry" } }));
+        setEntryStates((prev) => ({
+          ...prev,
+          [key]: {
+            status: "idle",
+            notice: removed
+              ? "Corrupt download, retry"
+              : "Corrupt download — the old file could not be removed, but downloading again replaces it",
+          },
+        }));
         return;
       }
       // Either the file matched its record, or there was no record and we just
@@ -941,9 +982,17 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         [key]: { status: stale ? "update-available" : "ready", downloadId, absolutePath },
       }));
     } catch (err) {
+      // NOT `idle` — see the "If `sha256` itself THROWS" paragraph in this
+      // function's doc comment. The file is still on disk and may be fine;
+      // `idle` would offer the one button that can overwrite it unstaged.
       setEntryStates((prev) => ({
         ...prev,
-        [key]: { status: "idle", notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}` },
+        [key]: {
+          status: "update-available",
+          downloadId,
+          absolutePath,
+          notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}`,
+        },
       }));
     }
   }

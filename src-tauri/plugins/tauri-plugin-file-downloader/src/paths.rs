@@ -58,16 +58,30 @@ pub const STAGED_UPDATE_SUFFIX: &str = ".pidroid-update-staged";
 /// and a same-directory rename cannot cross one).
 ///
 /// Rejects a path that does not end in the suffix (nothing to promote), and a
-/// path that IS nothing but the suffix (would derive an empty destination).
+/// path whose stripped form names no file: empty, a trailing separator, or a
+/// final component of `.`/`..`.
+///
+/// The `.`/`..` cases are reachable — `/downloads/..pidroid-update-staged`
+/// strips to `/downloads/.`, and a triple-dot variant to `/downloads/..` —
+/// because `..` is a legal prefix of a real filename and `validate_relative_path`
+/// only rejects a `..` COMPONENT, not a name that starts with one. Neither is a
+/// hazard on its own (`rename(2)` onto a directory fails `EISDIR`, and onto `.`
+/// fails `EBUSY`), so this is about failing at the right layer with the right
+/// message rather than surfacing an errno from a promotion that was never
+/// coherent. Fix round 1, review Minor.
 pub fn staged_final_path(staged_path: &str) -> Result<PathBuf, String> {
     let Some(final_path) = staged_path.strip_suffix(STAGED_UPDATE_SUFFIX) else {
         return Err(format!(
             "invalid staged path {staged_path:?}: must end with {STAGED_UPDATE_SUFFIX:?}"
         ));
     };
-    // A bare suffix, or one whose stripped form is an empty final component
-    // ("/a/b/" + suffix), has no file to promote onto.
-    if final_path.is_empty() || final_path.ends_with('/') {
+    // On the RAW final segment, not `Path::components()`: `Components`
+    // normalizes an interior "." away entirely, so `Path::new("/downloads/.")`
+    // ends in `Normal("downloads")` and a component-based check silently
+    // misses the very case this guard exists for.
+    let last_segment = final_path.rsplit('/').next().unwrap_or("");
+    let names_a_file = !last_segment.is_empty() && last_segment != "." && last_segment != "..";
+    if !names_a_file {
         return Err(format!(
             "invalid staged path {staged_path:?}: nothing left after removing {STAGED_UPDATE_SUFFIX:?}"
         ));
@@ -347,6 +361,12 @@ mod tests {
         for path in [
             ".pidroid-update-staged",
             "/downloads/models/a/portable/.pidroid-update-staged",
+            // Stripping leaves a "." or ".." final component — a directory, not
+            // a file to promote onto. Reachable because ".." is a legal prefix
+            // of a real filename, so nothing upstream rejects these.
+            "/downloads/..pidroid-update-staged",
+            "/downloads/...pidroid-update-staged",
+            "..pidroid-update-staged",
         ] {
             let err = staged_final_path(path).expect_err(path);
             assert!(
@@ -354,5 +374,15 @@ mod tests {
                 "unexpected error for {path:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn still_accepts_a_filename_that_merely_starts_with_dots() {
+        // The guard above is about the STRIPPED form being "."/"..", not about
+        // leading dots — a real (if odd) filename must still promote.
+        assert_eq!(
+            staged_final_path("/downloads/..hidden.gguf.pidroid-update-staged").unwrap(),
+            PathBuf::from("/downloads/..hidden.gguf")
+        );
     }
 }
