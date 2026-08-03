@@ -35,21 +35,30 @@ set -euo pipefail
 # extracted to its own repository. An env var of the same name still overrides,
 # for CI/manual pinning.
 LITERT_NPU_RUNTIME_VERSION="${LITERT_NPU_RUNTIME_VERSION:-2.1.6}"
-# Trust-on-first-download baseline. Empty => compute, print, and continue.
-# Non-empty => a mismatch is a hard error. Mirrors the test-model provisioning
-# TOFU in tests/android/global-setup.ts.
-LITERT_NPU_RUNTIME_SHA256="${LITERT_NPU_RUNTIME_SHA256:-}"
+# Trust-on-first-download baseline, now pinned. Empty => compute, print, and
+# continue. Non-empty => a mismatch is a hard error. Mirrors the test-model
+# provisioning TOFU in tests/android/global-setup.ts.
+#
+# Established by the first real download: GitHub Actions run 30815031979
+# (build-apk.yml on the branch that introduced this script), which reported
+# 959 KB for litert_npu_runtime_libraries.zip v2.1.6. This literal is what
+# actually enforces the pin — the script does NOT source android-versions.env,
+# so a value set only there would be decorative. The two are cross-checked by
+# tests/android-versions-consistency.test.ts.
+LITERT_NPU_RUNTIME_SHA256="${LITERT_NPU_RUNTIME_SHA256:-98aabbdce8607f6dc6ab7cb92217326eef24a8c97b973b69e62bd0ce14b7495b}"
 
 # --- Paths ------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# The member we extract from the zip. Inferred from the sibling MediaTek module's
-# path in google-ai-edge/litert-samples' Bazel BUILD; UNVERIFIED against the real
-# Google Tensor zip (this repo's GitHub gateway 403s release assets). Step "extract"
-# below fails loudly with the zip's real listing if this member is absent, so a
-# layout mismatch aborts rather than producing an APK with no dispatch library.
-ZIP_MEMBER="litert_npu_runtime_libraries/google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so"
+# The member we extract from the zip. VERIFIED against the real v2.1.6 asset by
+# GitHub Actions run 30815031979 — the vendor module directories sit at the zip
+# ROOT, with no `litert_npu_runtime_libraries/` wrapper. (This originally guessed
+# such a wrapper, extrapolating from the path in google-ai-edge/litert-samples'
+# Bazel BUILD, which names the directory the sample expects *after* unzipping into
+# its project root. The guess was wrong; the loud-failure branch below caught it
+# on the first real run.) Keep that branch: a future release could reorganize.
+ZIP_MEMBER="google_tensor_runtime/src/main/jni/arm64-v8a/libLiteRtDispatch_GoogleTensor.so"
 DISPATCH_LIB_NAME="libLiteRtDispatch_GoogleTensor.so"
 DEST_DIR="$REPO_ROOT/src-tauri/plugins/tauri-plugin-local-llm/android/src/main/jniLibs/arm64-v8a"
 DEST_FILE="$DEST_DIR/$DISPATCH_LIB_NAME"
@@ -155,14 +164,31 @@ elif command -v readelf >/dev/null 2>&1; then
   readelf_bin="readelf"
 fi
 if [[ -n "$readelf_bin" ]]; then
-  # The alignment is the last field on each LOAD program-header line. 16 KB is
-  # 0x4000; anything smaller (typically 0x1000 = 4 KB) will not load on Pixel 10.
-  min_align="$("$readelf_bin" -l "$DEST_FILE" 2>/dev/null \
-    | awk '/LOAD/ { a = strtonum($NF); if (min == 0 || a < min) min = a } END { print min+0 }')"
-  if [[ "${min_align:-0}" -gt 0 && "$min_align" -lt 16384 ]]; then
+  # The alignment is the last field on each LOAD program-header line, printed as
+  # hex ("0x4000" = 16 KB; "0x1000" = 4 KB will not load on Pixel 10). `-W` keeps
+  # each header on one line so $NF really is the alignment.
+  #
+  # Hex is converted in bash, NOT with awk's strtonum(): that is a gawk extension,
+  # and on mawk (Debian/Ubuntu's default awk, including GitHub's ubuntu-latest
+  # runners) it aborts with "function strtonum never defined" — which under
+  # `set -euo pipefail` killed this whole script with exit 2 *after* a successful
+  # extraction, making a check documented as "advisory, never fatal" fatal. The
+  # `|| true` keeps any future failure here advisory for real.
+  min_align=""
+  while read -r align; do
+    [[ "$align" =~ ^0x[0-9a-fA-F]+$ ]] || continue
+    value=$((align))
+    if [[ -z "$min_align" || "$value" -lt "$min_align" ]]; then
+      min_align="$value"
+    fi
+  done < <("$readelf_bin" -lW "$DEST_FILE" 2>/dev/null | awk '/LOAD/ { print $NF }' || true)
+  if [[ -n "$min_align" && "$min_align" -lt 16384 ]]; then
     warn "$DISPATCH_LIB_NAME LOAD segments are ${min_align}-byte aligned (< 16384). Pixel 10 uses 16 KB pages and will fail to load a 4 KB-aligned library."
+  elif [[ -n "$min_align" ]]; then
+    log "ELF LOAD alignment OK (${min_align} bytes, >= 16 KB)."
   else
-    log "ELF LOAD alignment OK (>= 16 KB)."
+    # No LOAD line parsed — don't claim a pass we didn't observe.
+    log "Could not read LOAD alignment from $DISPATCH_LIB_NAME — skipping the 16 KB check (advisory)."
   fi
 else
   log "No readelf on PATH — skipping 16 KB alignment check (advisory)."

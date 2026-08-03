@@ -76,10 +76,6 @@ describe("android-versions.env is the single source of truth", () => {
       ].sort(),
     );
     for (const [key, value] of Object.entries(versions)) {
-      // LITERT_NPU_RUNTIME_SHA256 is deliberately empty until the first real
-      // download of a third-party release asset (trust-on-first-download); see
-      // scripts/fetch-npu-runtime.sh and android-versions.env for why.
-      if (key === "LITERT_NPU_RUNTIME_SHA256") continue;
       expect(value, `${key} must not be empty`).not.toBe("");
     }
   });
@@ -198,6 +194,20 @@ describe("android-versions.env is the single source of truth", () => {
     expect(m, "fetch-npu-runtime.sh must define a LITERT_NPU_RUNTIME_VERSION default").not.toBeNull();
     expect(m![1], "fetch-npu-runtime.sh version literal vs android-versions.env").toBe(
       versions.LITERT_NPU_RUNTIME_VERSION,
+    );
+  });
+
+  it("matches the LiteRT NPU runtime sha256 literal in fetch-npu-runtime.sh", () => {
+    // The script does NOT source android-versions.env — its own literal is what
+    // actually enforces the pin at fetch time, so a hash set only in the env file
+    // would be decorative. This test is what keeps the env file honest as the
+    // documented source of truth.
+    const script = read("scripts/fetch-npu-runtime.sh");
+    // Matches `LITERT_NPU_RUNTIME_SHA256="${LITERT_NPU_RUNTIME_SHA256:-<hex>}"`.
+    const m = /LITERT_NPU_RUNTIME_SHA256="\$\{LITERT_NPU_RUNTIME_SHA256:-([^}]*)\}"/.exec(script);
+    expect(m, "fetch-npu-runtime.sh must define a LITERT_NPU_RUNTIME_SHA256 default").not.toBeNull();
+    expect(m![1], "fetch-npu-runtime.sh sha256 literal vs android-versions.env").toBe(
+      versions.LITERT_NPU_RUNTIME_SHA256,
     );
   });
 
