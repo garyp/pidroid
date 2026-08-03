@@ -47,10 +47,14 @@
 >   **constrained decoding OFF** (the llama-cpp default), so it carries **zero** GGML_ASSERT risk.
 >   The spec is env-gated (needs the ~532 MB model), not default CI coverage — CI ships the SmolLM2
 >   default, which cannot emit tool calls. Run command in the spec's header.
-> - **Still NOT exercised on-device:** the constrained-decoding grammar path (`constrainedDecoding:"on"`).
->   The `GGML_ASSERT(!stacks.empty())` abort-past-`catch_unwind` in the armed-grammar rejection path
->   (`generate.rs:285-303`) remains unretired on a device — tool calling is proven via the natural
->   parse path, not the grammar-constrained one.
+> - **Constrained-decoding grammar path now ALSO verified on-device** (`c4752e8`'s third test, `0f95950`).
+>   With `constrainedDecoding:"on"` the lazy grammar arms on the live decode thread — the
+>   `GGML_ASSERT(!stacks.empty())` abort-past-`catch_unwind` path (`generate.rs:285-303`) that is the
+>   whole reason the llama-cpp default is `"off"`. On `emulator-5554` against Qwen3.5-0.8B it armed and
+>   triggered (logcat `Grammar triggered on regex: '<tool_call>`), produced a clean structured
+>   `get_time` tool_call, and did **not** abort (no `GGML_ASSERT`/`SIGABRT`). The abort risk did not
+>   materialize on-device; that gap is closed. (Still bounded to Qwen3.5-0.8B + this prompt — a Gemma-4
+>   grammar or a rejection-forcing prompt remains untried, but the process-abort hazard itself is retired.)
 
 **Branch:** `claude/local-llm-llama-cpp-2f5ksi` (pushed). **Tasks 1-10 complete. Whole-branch
 final review returned "safe to merge."**
