@@ -232,8 +232,21 @@ real download and settled three of them:
 3. **Library size: 314,624 bytes** (~307 KB). Comfortably negligible against the 20 MB
    `liblitertlm_jni.so` already in the APK, which retires the only real argument for conditional
    bundling.
-4. **16 KB ELF alignment — still unchecked.** The run aborted at step 4, before extraction, so
-   step 5 never executed. It runs on the next successful fetch.
+4. **16 KB ELF alignment — PASSES.** `LOAD` segments are 16384-byte aligned, confirmed by run
+   **30818351010** (the re-run against the corrected path), which reported
+   `ELF LOAD alignment OK (16384 bytes, >= 16 KB)`. This was the one remaining item that could have
+   been a hard blocker: a 4 KB-aligned library cannot be loaded on a Pixel 10 at all, and no amount
+   of bundling would have helped. It is not.
+
+That same run then built the universal debug APK end to end (aarch64 + x86_64) with
+`useLegacyPackaging` on, and the second `fetch-npu-runtime.sh` invocation — `prebuild:apk` firing
+after `android:init` had already run it — correctly no-opped, exercising the idempotence branch.
+
+**Still unproven by CI:** that `libLiteRtDispatch_GoogleTensor.so` is actually *inside* the built
+APK. AGP merging a library module's `jniLibs` into the app is standard behaviour and the build is
+green, but nothing asserts it. A one-line `unzip -l "$APK" | grep libLiteRtDispatch_GoogleTensor.so`
+guard after the "Locate APK" step in `build-apk.yml` would close that gap, and is worth adding —
+a silently-absent library is the exact failure this document exists to prevent.
 
 **Incidental finding, relevant to the deferred Qualcomm scope:** the AOT zip's 56 entries are
 `google_tensor_runtime`, `qualcomm_runtime_v{69,73,75,79,81}`, `runtime_strings`, and a
