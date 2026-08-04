@@ -33,13 +33,15 @@
 // sandbox — huggingface.co is unreachable from here — and how the pinning
 // degrades gracefully to trust-on-first-download instead).
 //
-// PUSH TIMING: the model is pushed to the device from THIS spec's own
-// beforeAll, after clearAppData() — not from global-setup.ts. `pm clear`
-// wipes the app's external app-specific directory
-// (/storage/emulated/0/Android/data/<pkg>/...) the same way it wipes
-// app_data_dir, so a push done once in global setup would be silently undone
-// before any test ran. See pushModelToDevice()'s doc comment in
-// global-setup.ts.
+// PROVISIONING TIMING: the model is downloaded onto the device from THIS
+// spec's own beforeAll, after clearAppData() and after the app is running —
+// not from global-setup.ts. `pm clear` wipes the app's external
+// app-specific directory (/storage/emulated/0/Android/data/<pkg>/...) the
+// same way it wipes app_data_dir, so provisioning done once in global setup
+// would be silently undone before any test ran; the download also needs the
+// app's own Tauri IPC, which only exists once it's started. See
+// modelFixtureUrl()'s doc comment in global-setup.ts for why this is a real
+// download through tauri-plugin-file-downloader rather than an adb push.
 //
 // TIMEOUTS: generous throughout, but reduced from this spec's first draft
 // (which was sized for Qwen3-0.6B) now that the default is the much smaller
@@ -91,7 +93,7 @@ import {
   waitFor,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
-import { ensureLocalLlmModelCached, pushModelToDevice } from "./global-setup";
+import { ensureLocalLlmModelCached, modelFixtureUrl, modelRelativePath } from "./global-setup";
 import { LOCAL_MODEL_CATALOG } from "../../src/local-llm/catalog";
 import { STOP_MARKERS } from "../../src/agent/local-llm/response-text-scanner";
 import { selectArtifact, type DeviceSoc } from "../../src/local-llm/select-variant";
@@ -114,6 +116,20 @@ const REQUEST_MAPPING_PATH = resolve(
   "src/agent/local-llm/request-mapping.ts",
 );
 const REQUEST_MAPPING_GLOBAL = "window.__pidroidRequestMapping";
+
+// tauri-plugin-file-downloader's guest-js, injected alongside the local-llm
+// plugin's own guest-js (a third bundle in the same page, on its own global —
+// see bundleGuestModule's globalName param) so beforeAll can provision the
+// model via a REAL download instead of an adb push. See modelFixtureUrl's doc
+// comment in global-setup.ts for why: adb push (and its run-as-cp fallback)
+// into the app's own Android/data/<pkg>/ directory turned out to be
+// unreliable on the nightly CI emulator, while this is the exact mechanism
+// file-downloader.spec.ts already exercises successfully every night.
+const DOWNLOADER_GUEST_JS_PATH = resolve(
+  process.cwd(),
+  "src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts",
+);
+const DOWNLOADER_MODULE_GLOBAL = "window.__pidroidDownloaderModule";
 
 // The guest-js module, esbuild-bundled into an injectable IIFE and evaluated
 // once in beforeAll. Page scripts reference window.__pidroidGuestModule
@@ -339,6 +355,45 @@ function importAndCollect(): string {
   // it's inlined rather than `import()`-ed). Interpolated at the top of every
   // script below.
   return `const mod = ${GUEST_MODULE_GLOBAL};`;
+}
+
+/**
+ * Downloads the model via the REAL tauri-plugin-file-downloader plugin (see
+ * DOWNLOADER_MODULE_GLOBAL's doc comment for why) and returns its on-device
+ * absolutePath plus an on-device sha256, so beforeAll can verify it against
+ * the host-side hash from ensureLocalLlmModelCached — belt-and-suspenders in
+ * place of the old run-as-stat check, using the plugin's own `sha256` command
+ * (the same one file-downloader.spec.ts already trusts) rather than an
+ * ad hoc adb one.
+ */
+function makeDownloadModelScript(opts: { url: string; relativePath: string; timeoutMs: number }): string {
+  return `
+(async () => {
+  const mod = ${DOWNLOADER_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    { url: ${JSON.stringify(opts.url)}, relativePath: ${JSON.stringify(opts.relativePath)} },
+    (e) => events.push(e),
+  );
+  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
+  const deadline = Date.now() + ${opts.timeoutMs};
+  let finalEvent = events.find(isTerminal);
+  while (!finalEvent && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    finalEvent = events.find(isTerminal);
+  }
+  if (!finalEvent) {
+    throw new Error(
+      "model download did not reach a terminal status within ${opts.timeoutMs}ms. events=" + JSON.stringify(events),
+    );
+  }
+  if (finalEvent.status !== "complete") {
+    throw new Error("model download failed: " + JSON.stringify(finalEvent));
+  }
+  const hashResult = await mod.sha256(finalEvent.absolutePath);
+  return JSON.stringify({ absolutePath: finalEvent.absolutePath, sha256: hashResult.hex });
+})()
+`.trim();
 }
 
 function makeLoadModelScript(opts: { modelPath: string }): string {
@@ -756,14 +811,11 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
     // unprovisionable model should fail THIS spec clearly, not the whole
     // global setup.
     const model = await ensureLocalLlmModelCached();
+    const fixtureUrl = await modelFixtureUrl(model);
 
     await forceStopApp();
     await clearAppData();
     await clearLogcat();
-
-    // Push AFTER clearAppData — see this file's header comment and
-    // pushModelToDevice's doc comment in global-setup.ts for why.
-    devicePath = await pushModelToDevice(model.path, model.filename);
 
     await startApp();
     cdpPort = await waitFor(
@@ -789,7 +841,36 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
       REQUEST_MAPPING_GLOBAL,
     );
     await evaluateInTarget(cdpPort, "page", requestMappingBundle);
-  }, 600_000); // generous: first-ever run may still be downloading/pushing the model file (reduced
+
+    // Third module, distinct global (see DOWNLOADER_MODULE_GLOBAL above) —
+    // provisions the model via a real download AFTER clearAppData() (which
+    // wipes the app's external app-specific directory, same as any push
+    // would have been wiped by) and AFTER the app is running (the download
+    // goes through the app's own Tauri IPC, not adb).
+    const downloaderBundle = await bundleGuestModule(
+      DOWNLOADER_GUEST_JS_PATH,
+      DOWNLOADER_MODULE_GLOBAL,
+    );
+    await evaluateInTarget(cdpPort, "page", downloaderBundle);
+    const raw = (await evaluateInTarget(
+      cdpPort,
+      "page",
+      makeDownloadModelScript({
+        url: fixtureUrl,
+        relativePath: modelRelativePath(model.filename),
+        timeoutMs: 300_000,
+      }),
+    )) as string;
+    const downloaded = JSON.parse(raw) as { absolutePath: string; sha256: string };
+    if (downloaded.sha256 !== model.sha256) {
+      throw new Error(
+        `model downloaded to ${downloaded.absolutePath} but its on-device sha256 ` +
+          `(${downloaded.sha256}) does not match the cached host file's sha256 ` +
+          `(${model.sha256}) — corrupted download or a stale fixture symlink`,
+      );
+    }
+    devicePath = downloaded.absolutePath;
+  }, 600_000); // generous: first-ever run may still be downloading the model file (reduced
   // from an earlier 900_000 now that the default model is the much smaller SmolLM-135M-Instruct
   // rather than Qwen3-0.6B — raise this back if you escalate via PIDROID_LOCAL_LLM_MODEL_REPO)
 
