@@ -628,7 +628,24 @@ class LiteRtLmEngineHost(private val appContext: Context) {
     suspend fun generate(request: HostRequest, emit: (HostEvent) -> Unit): Unit = lock.withLock {
         activeRequestId = request.requestId
         try {
-            runGeneration(request, emit)
+            try {
+                runGeneration(request, emit)
+            } catch (t: Throwable) {
+                if (t !is CancellationException && isAppendPrefixMismatch(t)) {
+                    // See isAppendPrefixMismatch's KDoc: our own signature check
+                    // said the append fast path was safe, but LiteRT-LM's native
+                    // side disagreed. Same remedy as a failed *our-side* prefix
+                    // test — discard and replay — except here the caller must
+                    // never see it: appendPlan finding this case impossible to
+                    // predict is exactly why the retry lives here instead of in
+                    // appendPlan itself.
+                    Log.w(TAG, "native append-prefix check rejected the fast path; retrying via full rebuild", t)
+                    discardConversationLocked()
+                    runGeneration(request, emit, forceRebuild = true)
+                } else {
+                    throw t
+                }
+            }
         } catch (cancelled: CancellationException) {
             // LiteRT-LM does not roll the conversation's internal state back on
             // cancel (upstream b/450903294, noted on Conversation.cancelProcess),
@@ -645,7 +662,62 @@ class LiteRtLmEngineHost(private val appContext: Context) {
         }
     }
 
-    private suspend fun runGeneration(request: HostRequest, emit: (HostEvent) -> Unit) {
+    /**
+     * Whether [t] is LiteRT-LM's own native append-safety check rejecting a
+     * `sendMessageAsync` call — `LiteRtLmJniException("... Failed to start
+     * nativeSendMessageAsync: INTERNAL: The new rendered template string does
+     * not start with the previous rendered template string. old_string: ...
+     * new_string: ...")` — rather than any other failure.
+     *
+     * **This is now a backstop, not the primary defense.** [IngestedEntry.EngineTurn]'s
+     * `rawText` and `hadChannelContent` fields proactively refuse the fast path
+     * whenever this host's own record of a turn's generated content (text
+     * form, or channel presence) does not match what the caller reports back
+     * — which covers both known triggers for this native rejection: a
+     * stripped-template Qwen3 conversion inlining `<think>…</think>` as
+     * literal answer text, and a jinja-preserving conversion (PiDroid's own
+     * shipped `gbpeck/Qwen3-0.6B-litertlm-jinja` catalog entry among them)
+     * routing the same kind of reasoning onto a separate "thought" channel
+     * instead — either way `response-text-scanner.ts` / `event-adapter.ts`
+     * never lets the caller replay it. Those checks are scoped to what this
+     * host can see from its own message-key bookkeeping, though, so they
+     * cannot be a complete substitute for the native layer's own re-render —
+     * this catch exists for whatever divergence neither anticipates (a
+     * different template quirk, a future upstream change, or simply a gap in
+     * the reasoning above). Two independent layers for the same class of
+     * native rejection is deliberate defense in depth: the first should make
+     * this catch dead code for the cases reasoned through above, and the
+     * second means a gap in the first still self-heals instead of failing the
+     * turn visibly.
+     *
+     * A message-substring match rather than a distinct exception type because
+     * `LiteRtLmJniException` (Conversation.kt's only documented JNI throw
+     * type — see this file's header comment and [load]'s KDoc for the same
+     * caveat re: MTP failures) carries no error code, so this is the only
+     * signal available. Scoped as tightly as the observed error text allows to
+     * avoid catching an unrelated native failure and masking it as a silent
+     * rebuild-retry.
+     */
+    private fun isAppendPrefixMismatch(t: Throwable): Boolean =
+        t.message?.contains(APPEND_PREFIX_MISMATCH_MARKER) == true
+
+    /**
+     * Rebuilds and resends [request] from scratch after [generate] caught
+     * [isAppendPrefixMismatch] on the fast path. `forceRebuild = true` skips
+     * straight to [rebuildPlan], matching what would have happened had
+     * [appendPlan] itself judged the fast path unsafe — see that parameter's
+     * use in this function.
+     *
+     * Safe to retry the *whole* request rather than resuming mid-stream:
+     * "Failed to start nativeSendMessageAsync" (this exception's own wording)
+     * means the native append-safety check runs before any token is decoded,
+     * so no [HostEvent] has been emitted for this attempt yet when it throws.
+     */
+    private suspend fun runGeneration(
+        request: HostRequest,
+        emit: (HostEvent) -> Unit,
+        forceRebuild: Boolean = false,
+    ) {
         val activeEngine = engine
             ?: throw IllegalStateException("no model loaded — call loadModel first")
         require(request.messages.isNotEmpty()) { "generate called with an empty message list" }
@@ -661,8 +733,12 @@ class LiteRtLmEngineHost(private val appContext: Context) {
             enableThinking = request.enableThinking,
         )
 
-        val plan = appendPlan(request.messages, wanted)
-            ?: rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        val plan = if (forceRebuild) {
+            rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        } else {
+            appendPlan(request.messages, wanted)
+                ?: rebuildPlan(activeEngine, request, toolDescriptions, wanted)
+        }
 
         val active = conversation
             ?: throw IllegalStateException("conversation missing after planning")
@@ -685,7 +761,30 @@ class LiteRtLmEngineHost(private val appContext: Context) {
         //     (`val unused = trySend(message)`, Conversation.kt), into a buffer of
         //     the default 64. A decode that outruns this collector therefore drops
         //     deltas *silently* — no exception, just missing text.
+        // Accumulates every Content.Text chunk this turn, verbatim, BEFORE any
+        // app-side (JS) post-processing — see [IngestedEntry.EngineTurn.rawText]'s
+        // KDoc for why the raw form (not what request-mapping.ts will later report
+        // back) is what [appendPlan] needs to compare against.
+        val rawTextBuilder = StringBuilder()
+        // Whether ANY wire chunk this turn carried non-empty channel data (the
+        // known case: THOUGHT_CHANNEL on a jinja-preserving artifact). See
+        // [IngestedEntry.EngineTurn.hadChannelContent]'s KDoc for why this is a
+        // second, independent trigger from the rawText check above rather than
+        // something foldable into it: channel content is invisible to
+        // rawTextBuilder entirely (it never touches Content.Text), so a turn
+        // that used only the answer channel could still pass the rawText
+        // comparison while carrying content this host cannot describe well
+        // enough to compare. Checked against `.values` rather than just
+        // [THOUGHT_CHANNEL] for the same "Content is a sealed hierarchy that
+        // may grow" defensiveness as the Content.Text filter below — any
+        // channel this host does not specifically know how to compare is
+        // grounds to distrust the fast path past this turn, not just the one
+        // channel key it happens to forward today.
+        var hadChannelContent = false
         active.sendMessageAsync(plan.outgoing, extraContext(request)).collect { chunk ->
+            if (chunk.channels.values.any { it.isNotEmpty() }) {
+                hadChannelContent = true
+            }
             // Thinking (jinja-preserving artifacts) rides on the "thought"
             // channel, NOT in contents — forward its delta first so it precedes
             // this chunk's answer text, matching the order the model produced
@@ -694,7 +793,9 @@ class LiteRtLmEngineHost(private val appContext: Context) {
             // streaming as `contents` text below (confirmed against a real
             // LiteRT-LM stream), so it is forwarded as-is with no accumulation.
             // Stripped-template artifacts leave this null and inline `<think>`
-            // in the text instead.
+            // in the text instead — which is exactly the content rawTextBuilder
+            // below must capture, since that inline form is what makes the
+            // caller's later replay diverge from the engine's real output.
             chunk.channels[THOUGHT_CHANNEL]?.takeIf { it.isNotEmpty() }?.let {
                 emit(HostEvent.ThinkingDelta(it))
             }
@@ -703,6 +804,7 @@ class LiteRtLmEngineHost(private val appContext: Context) {
             // because Content is a sealed hierarchy that may grow.
             for (content in chunk.contents.contents) {
                 if (content is Content.Text && content.text.isNotEmpty()) {
+                    rawTextBuilder.append(content.text)
                     emit(HostEvent.TextDelta(content.text))
                 }
             }
@@ -732,7 +834,8 @@ class LiteRtLmEngineHost(private val appContext: Context) {
         // legitimately become: one per tool call, or one for a text-only turn.
         // Over-counting here would reintroduce the unbounded-skip bug the bound
         // exists to prevent, so this must never be padded "just in case".
-        ingested = plan.ingestedAfterSend + IngestedEntry.EngineTurn(maxOf(1, toolCallSeq))
+        ingested = plan.ingestedAfterSend +
+            IngestedEntry.EngineTurn(maxOf(1, toolCallSeq), rawTextBuilder.toString(), hadChannelContent)
         emitUsage(active, tokensBefore, emit)
         emit(HostEvent.Done)
     }
@@ -751,32 +854,111 @@ class LiteRtLmEngineHost(private val appContext: Context) {
      * One position in the history that [conversation] has ingested.
      *
      * Caller-supplied messages are matched by content ([Exact]). The engine's
-     * *own* replies cannot be: after a generation the model's answer is in the
-     * KV cache, but the caller re-serializes it into the next request's history
-     * and we have no guarantee of a byte-identical round-trip (whitespace, or
-     * how many wire messages one multi-tool-call turn becomes). Matching those
-     * positions by role only ([EngineTurn]) keeps the fast path working for the
-     * normal agentic loop; anything that does not line up simply fails the
-     * prefix test and falls back to a full replay, which is correct.
+     * *own* replies cannot be matched the same way up front — the caller
+     * re-serializes them into the next request's history and there is no
+     * static guarantee of a byte-identical round-trip (whitespace, how many
+     * wire messages one multi-tool-call turn becomes, or app-side
+     * post-processing that strips reasoning content out of what gets replayed
+     * — see [EngineTurn.rawText] and [EngineTurn.hadChannelContent]). So those
+     * positions are matched by role first ([EngineTurn]), then verified by
+     * content once this host's own record of what it actually generated is
+     * available. Anything that does not line up simply fails the prefix test
+     * and falls back to a full replay, which is correct.
      */
     private sealed class IngestedEntry {
         data class Exact(val key: String) : IngestedEntry()
 
         /**
          * A turn the engine produced, spanning at most [maxAssistantMessages]
-         * consecutive assistant messages on the wire.
+         * consecutive assistant messages on the wire, whose first message's
+         * text the engine actually generated verbatim as [rawText] — unless
+         * [hadChannelContent], in which case the fast path is refused past
+         * this turn unconditionally, [rawText] match or not.
          *
-         * The bound is load-bearing, not an optimization. Role-only matching with
-         * no cap would let *any* run of assistant messages at this position be
-         * skipped — including one the caller inserted that the engine never saw
-         * (`[U1, A_engine, A_injected, U2]` would send only `U2` and the model
-         * would never be shown `A_injected`). That is precisely the silently-wrong
-         * context that content hashing exists to prevent, so consumption is capped
-         * at what the engine actually emitted: one message per tool call, or one
-         * for a text-only turn. Anything beyond the cap stays in the delta, which
+         * **[maxAssistantMessages] bound.** Load-bearing, not an optimization.
+         * Role-only matching with no cap would let *any* run of assistant
+         * messages at this position be skipped — including one the caller
+         * inserted that the engine never saw (`[U1, A_engine, A_injected,
+         * U2]` would send only `U2` and the model would never be shown
+         * `A_injected`). That is precisely the silently-wrong context that
+         * content hashing exists to prevent, so consumption is capped at what
+         * the engine actually emitted: one message per tool call, or one for
+         * a text-only turn. Anything beyond the cap stays in the delta, which
          * then fails to be expressible as a single send and forces a replay.
+         *
+         * **Why two separate signals, not one.** A real field report —
+         * `nativeSendMessageAsync` throwing `INTERNAL: The new rendered
+         * template string does not start with the previous rendered template
+         * string` on the append immediately following a turn whose answer
+         * opened with thinking — turned out to have two independent causes
+         * depending on how the loaded `.litertlm` artifact packages
+         * reasoning (see "Thinking surfaces two ways" in
+         * docs/architecture/local-llm.md), and PiDroid ships **both** kinds in
+         * its catalog:
+         *  - A **stripped-template** conversion (`litert-community`'s
+         *    defaults) has the model emit `<think>…</think>` as literal
+         *    inline `Content.Text` — real reasoning, or on a trivial prompt an
+         *    empty stub the model produces on its own initiative, regardless
+         *    of the `enable_thinking` request field (a stripped template never
+         *    reads that variable at all). [rawText] below catches this: it is
+         *    literally present in, and then absent from, the same text field
+         *    being compared.
+         *  - A **jinja-preserving** conversion — including
+         *    `gbpeck/Qwen3-0.6B-litertlm-jinja`, PiDroid's own actually-shipped
+         *    Qwen3 0.6B catalog entry (`src/local-llm/catalog.ts`), built
+         *    specifically so `enable_thinking` and tool-calling work — routes
+         *    the same kind of reasoning onto LiteRT-LM's separate "thought"
+         *    channel (`Message.channels["thought"]`) instead of `Content.Text`.
+         *    [rawText] alone is blind to this: the content never touches
+         *    `Content.Text`, so a channel-only turn would pass a [rawText]
+         *    comparison even though LiteRT-LM's real KV-cache render for the
+         *    turn still contains it. [hadChannelContent] is the independent
+         *    trigger for this case — see its own KDoc.
+         *
+         * **[rawText] check.** [runGeneration] records every `Content.Text`
+         * chunk it streamed for this turn, concatenated, BEFORE any app-side
+         * (JS) post-processing runs on it. [appendPlan] compares this against
+         * the caller's own reported text for the position's first message
+         * (where `request-mapping.ts`'s `mapAssistantMessage` attaches any
+         * text) and refuses the fast path past this turn on a mismatch —
+         * `response-text-scanner.ts` splits inline thinking out of that field
+         * before `mapAssistantMessage` ever sees it (mapping decision 5: a
+         * `ThinkingContent` block is dropped, no marker), so the very next
+         * turn's reported text for this position is shorter than what the
+         * engine's own KV cache actually holds for it.
+         *
+         * Either signal firing is knowable the moment [runGeneration] finishes
+         * streaming the turn, so refusing the fast path here, proactively, is
+         * strictly better than discovering it only when LiteRT-LM's own native
+         * append-safety re-render rejects the send (see
+         * [isAppendPrefixMismatch], which remains as a backstop for whatever
+         * neither signal anticipates — e.g. a future channel this host does
+         * not yet forward, or an artifact family neither of the two above) —
+         * it costs the same one extra rebuild, without first paying for a
+         * doomed native call and a caught exception.
          */
-        data class EngineTurn(val maxAssistantMessages: Int) : IngestedEntry()
+        data class EngineTurn(
+            val maxAssistantMessages: Int,
+            val rawText: String,
+            /**
+             * Whether ANY wire chunk of this turn carried non-empty
+             * [com.google.ai.edge.litertlm.Message.channels] data — checked
+             * against every channel key present, not just [THOUGHT_CHANNEL],
+             * the same "Content is a sealed hierarchy that may grow"
+             * defensiveness [runGeneration]'s `Content.Text` filter already
+             * uses. See this class's "Why two separate signals" section: this
+             * is the trigger for a jinja-preserving artifact's reasoning,
+             * which [rawText] cannot see at all because it never touches
+             * `Content.Text`. True unconditionally forces a rebuild for the
+             * very next append attempting to extend past this position — there
+             * is no text to compare here, only presence, since this host does
+             * not know (and per the model-agnostic design in
+             * docs/architecture/local-llm.md's "Why app-side and not in
+             * LiteRtLmEngineHost.kt", should not need to know) the exact
+             * template wrapper LiteRT-LM's own render would apply around it.
+             */
+            val hadChannelContent: Boolean,
+        ) : IngestedEntry()
     }
 
     private data class ConversationSignature(
@@ -805,12 +987,18 @@ class LiteRtLmEngineHost(private val appContext: Context) {
      * them one-for-one would push every parallel-tool-call turn onto the slow path
      * for no reason. Consumption is capped at
      * [IngestedEntry.EngineTurn.maxAssistantMessages]; see that KDoc for why the
-     * cap is a correctness requirement rather than a tuning knob.
+     * cap is a correctness requirement rather than a tuning knob. Each
+     * [IngestedEntry.EngineTurn] range is additionally verified against
+     * [IngestedEntry.EngineTurn.hadChannelContent] (unconditional) and
+     * [IngestedEntry.EngineTurn.rawText] (content match) — see those fields'
+     * KDocs for why a caller-reported turn can extend the prefix by role while
+     * still not being safe to append past.
      *
      * Returns null — meaning "rebuild" — if there is no live conversation, if it
      * was built from a different config, if [messages] is not an extension of the
-     * ingested prefix, if it adds nothing new, or if the delta is not expressible
-     * as a single send.
+     * ingested prefix, if it adds nothing new, if an engine turn carried channel
+     * content or its reported text does not match what was actually generated,
+     * or if the delta is not expressible as a single send.
      */
     private fun appendPlan(messages: List<HostMessage>, wanted: ConversationSignature): SendPlan? {
         if (conversation?.isAlive != true) return null
@@ -827,6 +1015,7 @@ class LiteRtLmEngineHost(private val appContext: Context) {
                 }
                 is IngestedEntry.EngineTurn -> {
                     if (messages[cursor].role != ROLE_ASSISTANT) return null
+                    val rangeStart = cursor
                     var consumed = 0
                     while (
                         consumed < entry.maxAssistantMessages &&
@@ -836,6 +1025,17 @@ class LiteRtLmEngineHost(private val appContext: Context) {
                         cursor++
                         consumed++
                     }
+                    // See EngineTurn.hadChannelContent's KDoc: a jinja-preserving
+                    // artifact's reasoning rides a channel rawText never saw, so
+                    // this gate is unconditional — no text to compare, only
+                    // presence.
+                    if (entry.hadChannelContent) return null
+                    // See EngineTurn.rawText's KDoc: the caller's own report of
+                    // what this turn said must match what the engine actually
+                    // generated for it, or the KV cache holds content (typically
+                    // stripped inline thinking) the caller can no longer
+                    // describe — trust nothing past this position.
+                    if (messages[rangeStart].text.orEmpty() != entry.rawText) return null
                 }
             }
         }
@@ -1233,6 +1433,10 @@ class LiteRtLmEngineHost(private val appContext: Context) {
 
         /** Prompt-template variable name; see [LiteRtLmEngineHost.extraContext]. */
         private const val EXTRA_CONTEXT_ENABLE_THINKING = "enable_thinking"
+
+        /** See [LiteRtLmEngineHost.isAppendPrefixMismatch]. */
+        private const val APPEND_PREFIX_MISMATCH_MARKER =
+            "does not start with the previous rendered template string"
 
         /**
          * [Message.channels] key that a jinja-preserving `.litertlm` conversion

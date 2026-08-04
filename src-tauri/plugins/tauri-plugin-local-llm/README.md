@@ -229,6 +229,34 @@ therefore not synthesize assistant messages the engine did not produce; a histor
 containing more assistant messages at a position than the engine emitted falls
 back to a replay, which is safe.
 
+**Reasoning content the caller never replays back.** Field report: `nativeSendMessageAsync` threw
+`INTERNAL: The new rendered template string does not start with the previous rendered template
+string` on the append immediately following a turn whose answer opened with thinking — reproducing
+via two different mechanisms depending on the loaded artifact, and PiDroid ships both kinds:
+
+- **Stripped-template** (`litert-community`'s defaults): the model emits `<think>…</think>` as
+  literal inline answer text — real reasoning or an empty stub, **regardless of
+  `enable_thinking`**, since a stripped template never reads that variable. `response-text-scanner.ts`
+  splits it into a `ThinkingContent` block that `request-mapping.ts`'s `mapAssistantMessage` drops
+  entirely on replay.
+- **Jinja-preserving** — including `gbpeck/Qwen3-0.6B-litertlm-jinja`, the entry PiDroid's own
+  catalog actually ships for Qwen3 0.6B (`src/local-llm/catalog.ts`): the same reasoning instead
+  rides LiteRT-LM's separate "thought" channel, never touching `Content.Text`, but is dropped from
+  replay the same way once `event-adapter.ts` turns it into `ThinkingContent`.
+
+Either way the next turn's reported content for that position is missing something the KV cache
+actually holds. Two guards, in order: (1) `LiteRtLmEngineHost` records both the exact text it
+streamed per engine turn (`IngestedEntry.EngineTurn.rawText`) and whether any wire chunk carried
+non-empty channel data (`EngineTurn.hadChannelContent`); `appendPlan` refuses the fast path
+unconditionally on the latter (no text to compare a channel against) or on a `rawText` mismatch —
+proactive, and the fix that actually avoids the error; (2) `generate()` still recognizes this one
+native failure signature (`isAppendPrefixMismatch`, message-matched since `LiteRtLmJniException`
+carries no error code) and retries once via a forced rebuild as a backstop for whatever (1) doesn't
+anticipate. Both are safe to retry the whole request rather than resume mid-stream, since
+LiteRT-LM's own check runs before any token is decoded ("Failed to start nativeSendMessageAsync").
+Expect (1), not (2), to be what actually fires — essentially every turn on a thinking-capable
+Qwen3 catalog entry, stripped or jinja-preserving, opens with at least an empty thinking block.
+
 ### Tool results
 
 Order is the contract. `toolCallId` is carried on the wire and used in

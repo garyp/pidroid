@@ -349,6 +349,52 @@ landing exactly within the count is treated as the engine's own output and not r
 must never synthesize assistant messages the engine didn't produce; anything that would overflow
 the cap falls back to a replay, which is safe.
 
+**Reasoning content the caller never replays back.** Field report: `nativeSendMessageAsync` threw
+`INTERNAL: The new rendered template string does not start with the previous rendered template
+string` on the append immediately following a turn whose answer opened with thinking. Root cause is
+the same underlying fact surfacing through two different mechanisms, depending on how the loaded
+`.litertlm` artifact packages reasoning (see "Thinking surfaces two ways" above) — and PiDroid's
+catalog ships **both** kinds:
+
+- **Stripped-template** (`litert-community`'s defaults, e.g. `litert-community/Qwen3-0.6B`): the
+  model emits `<think>…</think>` as literal inline `Content.Text` — real reasoning, or on a trivial
+  prompt an empty stub the model produces on its own initiative — **regardless of the
+  `enable_thinking` request field**, since a stripped template never reads that variable at all
+  (see "The `enable_thinking` control only binds when the artifact preserves the Jinja template"
+  above). `response-text-scanner.ts` splits that block out before `request-mapping.ts`'s
+  `mapAssistantMessage` ever sees it (mapping decision 5: `ThinkingContent` dropped, no marker).
+- **Jinja-preserving** — including `gbpeck/Qwen3-0.6B-litertlm-jinja`, **the entry PiDroid's own
+  catalog actually ships for Qwen3 0.6B** (`src/local-llm/catalog.ts`; built specifically so
+  `enable_thinking` and tool-calling work, unlike the stripped default): the same kind of reasoning
+  instead rides LiteRT-LM's separate "thought" channel (`Message.channels["thought"]`), never
+  touching `Content.Text` at all. `event-adapter.ts` maps the resulting `thinking_delta` wire events
+  to the same dropped-on-replay `ThinkingContent` path.
+
+Either way, the very next turn's reported text for that position is shorter (or entirely missing
+channel content) than what LiteRT-LM's own KV cache actually holds for it.
+
+Two layers guard against this, in order:
+
+1. **Proactive.** `LiteRtLmEngineHost` records, per engine-produced turn, both the exact
+   `Content.Text` it streamed (`IngestedEntry.EngineTurn.rawText`) and whether any wire chunk
+   carried non-empty channel data (`EngineTurn.hadChannelContent`) — both captured before any
+   JS-side post-processing. `appendPlan` refuses the fast path past a turn whenever
+   `hadChannelContent` is true (unconditional — there is no text to compare a channel against) or
+   `rawText` does not match what the caller reports back. This is the same "role-matched positions
+   are weaker, so verify what you can" principle the `EngineTurn` cap above already uses, and it's
+   knowable the moment a turn finishes streaming, without any native round trip — the fix that
+   actually avoids the error rather than recovering from it.
+2. **Backstop.** `generate()` still recognizes this one native failure signature (message-substring
+   matched, since `LiteRtLmJniException` carries no error code) and retries once via a forced
+   rebuild, transparent to the caller, in case some other divergence neither proactive check
+   anticipates reaches the native layer. Safe to retry the whole request rather than resume
+   mid-stream — "Failed to start nativeSendMessageAsync" means the check runs before any token is
+   decoded, so no `HostEvent` has been emitted yet.
+
+Expect the proactive checks (not the backstop) to be what actually fires: essentially every turn on
+a thinking-capable Qwen3 catalog entry — stripped or jinja-preserving — opens with at least an
+empty thinking block, so essentially every append attempt following one would need one of the two.
+
 ---
 
 ## Model storage path
