@@ -22,7 +22,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   adbBin,
@@ -127,20 +127,11 @@ export const MODEL_CACHE_DIR = resolve(process.env.HOME ?? "/root", ".cache/pidr
  * mistaken for — a cache entry pinned under a different repo. */
 const MODEL_META_PATH = resolve(MODEL_CACHE_DIR, `${MODEL_REPO.replace(/\//g, "__")}.meta.json`);
 
-/** Android package under test — matches PACKAGE in helpers/emulator.ts (not exported there). */
-const APP_PACKAGE = "app.pidroid";
-
-/** Slug used for the on-device subdirectory — see DEVICE_MODEL_DIR. */
+/** Slug used for the on-device downloads subdirectory (see modelRelativePath) —
+ * derived from MODEL_REPO for the same reason as MODEL_META_PATH: an
+ * escalation to a different repo lands in its own subdirectory instead of
+ * overwriting the previous model's files. */
 const MODEL_SLUG = MODEL_REPO.split("/").pop()!.toLowerCase();
-
-/** Where the model lands on-device, under the app's own external-files downloads root
- * (matches tauri-plugin-file-downloader's `getExternalFilesDir(null)/downloads` convention —
- * see DownloaderPlugin.kt — so a pushed model looks exactly like one the
- * file-downloader plugin would have fetched for real). Derived from MODEL_REPO
- * (via MODEL_SLUG) for the same reason as MODEL_META_PATH: an escalation to a
- * different repo lands in its own subdirectory instead of overwriting the
- * previous model's files. */
-const DEVICE_MODEL_DIR = `/storage/emulated/0/Android/data/${APP_PACKAGE}/files/downloads/models/${MODEL_SLUG}`;
 
 interface ModelMeta {
   filename: string;
@@ -359,103 +350,60 @@ function shouldProvisionLocalLlmModel(): boolean {
 // skipping it), so this is left as documented behavior rather than "fixed".
 
 /**
- * Pushes the cached model onto the device, at the path local-llm.spec.ts
- * passes to `loadModel`.
- *
- * Deliberately NOT called from setup() below. `pm clear` (clearAppData())
- * wipes the app's external app-specific directory
- * (`/storage/emulated/0/Android/data/<pkg>/...`, where this lands) the same
- * way it wipes app_data_dir on modern scoped-storage Android — see
- * extension-pin.spec.ts's `restartApp()` comment for the internal-storage
- * analogue of the same fact. Every spec in this suite, including
- * local-llm.spec.ts, calls clearAppData() in its own beforeAll, so a push
- * done once here in global setup would be silently undone before the first
- * test ever ran. Call this from local-llm.spec.ts's beforeAll, AFTER its
- * clearAppData().
- *
- * Tries a direct `adb push` first, then ALWAYS verifies the result via
- * `adb shell run-as <pkg> stat` — i.e. asks the app's own UID whether it can
- * see a file of the right size at devicePath, rather than trusting adb push's
- * exit code alone. This distinction is load-bearing: on the nightly CI
- * emulator (google_apis x86_64, API 36), a direct push into
- * Android/data/<pkg>/ reports success (exit 0, no exception) while writing
- * through a view the app's own per-process scoped-storage FUSE mount never
- * observes, so the app's later `loadModel` call fails with a native "Model
- * file not found" error — this was the root cause of every nightly run
- * failing from 2026-07-27 onward (see docs/dev/local-llm-emulator-runsheet.md
- * for the manual sessions that didn't hit this, and the run history for the
- * red streak). Falling back to push-to-/data/local/tmp +
- * `adb shell run-as <pkg> cp` whenever verification fails — not only when the
- * direct push throws — fixes this: the run-as cp fallback writes the file AS
- * the app's own UID, so it always lands in the view the app itself will read
- * from. If even that fallback doesn't verify, this throws a clearly
- * attributed error instead of returning a path whose failure would otherwise
- * only surface many minutes later as a confusing native error deep in the
- * first test that tries to load it.
+ * relativePath under the app's downloads root (see DownloaderPlugin.kt's
+ * `getExternalFilesDir(null)/downloads` convention) that local-llm.spec.ts
+ * should pass as `startDownload({relativePath})`. Namespaced under MODEL_SLUG
+ * for the same reason as MODEL_META_PATH: an escalation to a different repo
+ * lands in its own subdirectory instead of overwriting the previous model's
+ * files.
  */
-export async function pushModelToDevice(hostPath: string, filename: string): Promise<string> {
-  const adb = adbBin();
-  const devicePath = `${DEVICE_MODEL_DIR}/${filename}`;
-  const { size: expectedSize } = await stat(hostPath);
+export function modelRelativePath(filename: string): string {
+  return `models/${MODEL_SLUG}/${filename}`;
+}
 
-  // Checks visibility AS the app (run-as), not as the adb shell user — the
-  // two can disagree on scoped-storage API levels (see doc comment above).
-  const verifyVisible = async (): Promise<boolean> => {
-    try {
-      const { stdout } = await exec(adb, [
-        "shell",
-        "run-as",
-        APP_PACKAGE,
-        "stat",
-        "-c%s",
-        devicePath,
-      ]);
-      return Number(stdout.trim()) === expectedSize;
-    } catch {
-      return false;
-    }
-  };
-
-  try {
-    await exec(adb, ["push", hostPath, devicePath], { maxBuffer: 32 * 1024 * 1024 });
-  } catch (directErr) {
-    console.warn(
-      `[global-setup] direct adb push to ${devicePath} failed (${String(directErr)}); ` +
-        `falling back to push + run-as cp`,
-    );
+/**
+ * Symlinks the cached model (see ensureLocalLlmModelCached) into
+ * tests/android/fixtures/ and returns the URL local-llm.spec.ts should pass
+ * as `startDownload({url})` — the exact `/@fs/<path>` raw-file-serving
+ * mechanism file-downloader.spec.ts already uses for its own fixture (see
+ * DOWNLOAD_FIXTURE_PATH above).
+ *
+ * Getting the model onto the device used to be a bespoke `adb push` (with a
+ * `run-as cp` fallback) straight into the app's Android/data/<pkg>/
+ * directory. Both halves of that turned out to be unreliable on the nightly
+ * CI emulator (google_apis x86_64, API 36): a direct push reports success
+ * while writing through a scoped-storage view the app's own per-process FUSE
+ * mount never observes (root cause of the "Model file not found" streak
+ * starting 2026-07-27), and `adb shell run-as <pkg>` can't even traverse into
+ * `/storage/emulated` on this image (`mkdir: '/storage/emulated': Permission
+ * denied`) — it doesn't get the app's real mount namespace, only its UID. So
+ * neither half of the old approach can reliably place a file the app can
+ * read. Downloading through the real `tauri-plugin-file-downloader` plugin
+ * instead sidesteps all of that: it's the app's OWN process writing the
+ * file, through its OWN mount namespace, via a path (Android `DownloadManager`)
+ * that file-downloader.spec.ts already proves reliable every night.
+ *
+ * A symlink, not a copy: the model is 100+ MB and MODEL_CACHE_DIR
+ * deliberately lives outside the repo (see that constant's own reasoning),
+ * while Vite's dev server only serves `/@fs/` paths under the project root by
+ * default (`server.fs.allow`) — the symlink is the cheap way to put a
+ * servable path in front of the same bytes without duplicating them.
+ */
+export async function modelFixtureUrl(model: LocalLlmModelInfo): Promise<string> {
+  const fixturePath = resolve(process.cwd(), "tests/android/fixtures", model.filename);
+  await mkdir(dirname(fixturePath), { recursive: true });
+  const isLinkedToModel =
+    existsSync(fixturePath) &&
+    (await lstat(fixturePath)).isSymbolicLink() &&
+    (await readlink(fixturePath)) === model.path;
+  if (!isLinkedToModel) {
+    await rm(fixturePath, { force: true });
+    await symlink(model.path, fixturePath);
   }
-
-  if (await verifyVisible()) {
-    console.log(
-      `[global-setup] model visible to ${APP_PACKAGE} at ${devicePath} via direct adb push ` +
-        `(${expectedSize} bytes)`,
-    );
-    return devicePath;
-  }
-
-  console.warn(
-    `[global-setup] direct adb push to ${devicePath} did not produce a file ${APP_PACKAGE} can see ` +
-      `(via run-as stat) — falling back to push + run-as cp`,
-  );
-  const tmpPath = `/data/local/tmp/${filename}`;
-  await exec(adb, ["push", hostPath, tmpPath], { maxBuffer: 32 * 1024 * 1024 });
-  await exec(adb, ["shell", "run-as", APP_PACKAGE, "mkdir", "-p", DEVICE_MODEL_DIR]);
-  await exec(adb, ["shell", "run-as", APP_PACKAGE, "cp", tmpPath, devicePath]);
-  await exec(adb, ["shell", "rm", "-f", tmpPath]).catch(() => undefined);
-
-  if (!(await verifyVisible())) {
-    throw new Error(
-      `[global-setup] pushed ${filename} to ${devicePath} via the run-as cp fallback, but ` +
-        `${APP_PACKAGE} still cannot see a file of the expected size (${expectedSize} bytes) there ` +
-        `via run-as stat. loadModel would fail downstream with an opaque native "Model file not ` +
-        `found" error — failing here instead with the actual cause.`,
-    );
-  }
-  console.log(
-    `[global-setup] model visible to ${APP_PACKAGE} at ${devicePath} via push + run-as cp fallback ` +
-      `(${expectedSize} bytes)`,
-  );
-  return devicePath;
+  // 127.0.0.1, not localhost: the device reaches the host's Vite through
+  // `adb reverse tcp:1420` (IPv4 loopback) — see file-downloader.spec.ts's
+  // FIXTURE_URL comment for why.
+  return `http://127.0.0.1:1420/@fs${fixturePath}`;
 }
 
 let viteProc: ReturnType<typeof spawn> | undefined;
