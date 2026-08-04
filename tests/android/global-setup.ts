@@ -22,7 +22,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   adbBin,
@@ -373,30 +373,89 @@ function shouldProvisionLocalLlmModel(): boolean {
  * test ever ran. Call this from local-llm.spec.ts's beforeAll, AFTER its
  * clearAppData().
  *
- * Tries a direct `adb push` first; on scoped-storage API levels that deny
- * shell writes under Android/data/<pkg>/ (the default is that they're
- * denied unless adbd is rooted), falls back to push-to-/data/local/tmp +
- * `adb shell run-as <pkg> cp`, which debug builds allow (per the brief).
+ * Tries a direct `adb push` first, then ALWAYS verifies the result via
+ * `adb shell run-as <pkg> stat` — i.e. asks the app's own UID whether it can
+ * see a file of the right size at devicePath, rather than trusting adb push's
+ * exit code alone. This distinction is load-bearing: on the nightly CI
+ * emulator (google_apis x86_64, API 36), a direct push into
+ * Android/data/<pkg>/ reports success (exit 0, no exception) while writing
+ * through a view the app's own per-process scoped-storage FUSE mount never
+ * observes, so the app's later `loadModel` call fails with a native "Model
+ * file not found" error — this was the root cause of every nightly run
+ * failing from 2026-07-27 onward (see docs/dev/local-llm-emulator-runsheet.md
+ * for the manual sessions that didn't hit this, and the run history for the
+ * red streak). Falling back to push-to-/data/local/tmp +
+ * `adb shell run-as <pkg> cp` whenever verification fails — not only when the
+ * direct push throws — fixes this: the run-as cp fallback writes the file AS
+ * the app's own UID, so it always lands in the view the app itself will read
+ * from. If even that fallback doesn't verify, this throws a clearly
+ * attributed error instead of returning a path whose failure would otherwise
+ * only surface many minutes later as a confusing native error deep in the
+ * first test that tries to load it.
  */
 export async function pushModelToDevice(hostPath: string, filename: string): Promise<string> {
   const adb = adbBin();
   const devicePath = `${DEVICE_MODEL_DIR}/${filename}`;
+  const { size: expectedSize } = await stat(hostPath);
+
+  // Checks visibility AS the app (run-as), not as the adb shell user — the
+  // two can disagree on scoped-storage API levels (see doc comment above).
+  const verifyVisible = async (): Promise<boolean> => {
+    try {
+      const { stdout } = await exec(adb, [
+        "shell",
+        "run-as",
+        APP_PACKAGE,
+        "stat",
+        "-c%s",
+        devicePath,
+      ]);
+      return Number(stdout.trim()) === expectedSize;
+    } catch {
+      return false;
+    }
+  };
 
   try {
     await exec(adb, ["push", hostPath, devicePath], { maxBuffer: 32 * 1024 * 1024 });
-    return devicePath;
   } catch (directErr) {
     console.warn(
       `[global-setup] direct adb push to ${devicePath} failed (${String(directErr)}); ` +
         `falling back to push + run-as cp`,
     );
-    const tmpPath = `/data/local/tmp/${filename}`;
-    await exec(adb, ["push", hostPath, tmpPath], { maxBuffer: 32 * 1024 * 1024 });
-    await exec(adb, ["shell", "run-as", APP_PACKAGE, "mkdir", "-p", DEVICE_MODEL_DIR]);
-    await exec(adb, ["shell", "run-as", APP_PACKAGE, "cp", tmpPath, devicePath]);
-    await exec(adb, ["shell", "rm", "-f", tmpPath]).catch(() => undefined);
+  }
+
+  if (await verifyVisible()) {
+    console.log(
+      `[global-setup] model visible to ${APP_PACKAGE} at ${devicePath} via direct adb push ` +
+        `(${expectedSize} bytes)`,
+    );
     return devicePath;
   }
+
+  console.warn(
+    `[global-setup] direct adb push to ${devicePath} did not produce a file ${APP_PACKAGE} can see ` +
+      `(via run-as stat) — falling back to push + run-as cp`,
+  );
+  const tmpPath = `/data/local/tmp/${filename}`;
+  await exec(adb, ["push", hostPath, tmpPath], { maxBuffer: 32 * 1024 * 1024 });
+  await exec(adb, ["shell", "run-as", APP_PACKAGE, "mkdir", "-p", DEVICE_MODEL_DIR]);
+  await exec(adb, ["shell", "run-as", APP_PACKAGE, "cp", tmpPath, devicePath]);
+  await exec(adb, ["shell", "rm", "-f", tmpPath]).catch(() => undefined);
+
+  if (!(await verifyVisible())) {
+    throw new Error(
+      `[global-setup] pushed ${filename} to ${devicePath} via the run-as cp fallback, but ` +
+        `${APP_PACKAGE} still cannot see a file of the expected size (${expectedSize} bytes) there ` +
+        `via run-as stat. loadModel would fail downstream with an opaque native "Model file not ` +
+        `found" error — failing here instead with the actual cause.`,
+    );
+  }
+  console.log(
+    `[global-setup] model visible to ${APP_PACKAGE} at ${devicePath} via push + run-as cp fallback ` +
+      `(${expectedSize} bytes)`,
+  );
+  return devicePath;
 }
 
 let viteProc: ReturnType<typeof spawn> | undefined;
