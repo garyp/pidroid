@@ -837,9 +837,20 @@ once on the host, caching, and pushing to the emulator so repeat runs don't re-d
   catalog's pin script uses, so this spec's model selection and a future shipping catalog entry's
   selection are governed by ONE tested rule, not two independently-maintained ones.
 - **Separate cache identity, separate on-device directory.** The sidecar meta path is derived from
-  BOTH repo and quant (`MODEL_META_PATH_LLAMA`), and the push lands in its own device subdirectory
-  (`pushLlamaModelToDevice`/`DEVICE_MODEL_DIR_LLAMA`) — running both specs never has one engine's
-  test artifact collide with or shadow the other's.
+  BOTH repo and quant (`MODEL_META_PATH_LLAMA`), and the artifact lands in its own device
+  subdirectory (`modelRelativePathLlama`, namespaced under `MODEL_SLUG_LLAMA`) — running both specs
+  never has one engine's test artifact collide with or shadow the other's.
+- **Provisioned by a real download, never `adb push`.** Both engines' Android specs put the model on
+  the device by fetching it through the app's own `tauri-plugin-file-downloader`
+  (`tests/android/helpers/model-download.ts`, shared by `local-llm.spec.ts`,
+  `local-llm-llama.spec.ts` and `local-llm-llama-tools.spec.ts`), from the host's Vite dev server
+  over `adb reverse`, with the on-device sha256 verified against the cached host file's. PR #103
+  moved the LiteRT-LM path across; the llama.cpp path followed. `adb push` reports success while
+  writing through a scoped-storage view the app's own FUSE mount never observes on the nightly CI
+  image, and the `run-as <pkg> cp` fallback cannot traverse `/storage/emulated` there — a
+  green-locally / red-on-nightly failure shape. The download must run AFTER `clearAppData()` (which
+  wipes the app's external app-specific directory) and AFTER `startApp()` (it goes through the app's
+  own Tauri IPC).
 - **Not the same env vars as `llama_cpp_engine.rs`'s own cargo tests.** `PIDROID_GGUF_TEST_MODEL` /
   `PIDROID_GGUF_TEST_MODEL_TOOLS` drive a plain `cargo test -p tauri-plugin-local-llm` run directly
   against a manually- or TOFU-populated `~/.cache/pidroid-test-models/` path — no Android involved at

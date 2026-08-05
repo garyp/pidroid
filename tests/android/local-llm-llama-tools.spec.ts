@@ -33,12 +33,22 @@
 //       tests/android/local-llm-llama-tools.spec.ts
 //
 // PIDROID_LLAMA_TOOLS_TEST is the on/off gate; without it the whole describe is
-// skipped and nothing is downloaded or pushed. The model vars must point at a
+// skipped and nothing is downloaded at all. The model vars must point at a
 // TOOL-TUNED model — the SmolLM2-135M default cannot emit tool calls and would
 // fail these assertions. If the GGUF is already in $HOME/.cache/pidroid-test-
 // models with a matching sidecar (see ensureLocalLlmLlamaModelCached), the
-// provisioning takes the zero-network fast path.
+// HOST-side provisioning takes the zero-network fast path.
+//
+// ON-DEVICE PROVISIONING: like local-llm-llama.spec.ts (and local-llm.spec.ts
+// before it), the GGUF is DOWNLOADED into the app's own downloads root through
+// tauri-plugin-file-downloader, from this spec's beforeAll, after
+// clearAppData() and after startApp(). It is not `adb push`ed — see
+// helpers/model-download.ts's header for the CI failure modes that make a push
+// unreliable. This spec's ~532 MB tool-tuned model is the LARGEST artifact the
+// Android suite can be pointed at, so the download budget below is derived from
+// the file's actual size rather than hardcoded.
 
+import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -52,7 +62,12 @@ import {
   waitFor,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
-import { ensureLocalLlmLlamaModelCached, pushLlamaModelToDevice } from "./global-setup";
+import { provisionModelByDownload } from "./helpers/model-download";
+import {
+  ensureLocalLlmLlamaModelCached,
+  modelFixtureUrl,
+  modelRelativePathLlama,
+} from "./global-setup";
 
 const GUEST_JS_PATH = resolve(
   process.cwd(),
@@ -172,13 +187,19 @@ describe.skipIf(!TOOLS_TEST_ENABLED)(
       // Provisioning reads PIDROID_LOCAL_LLM_LLAMA_MODEL_* (see global-setup.ts).
       // Fails THIS spec clearly if the configured model is unprovisionable.
       const model = await ensureLocalLlmLlamaModelCached();
+      const fixtureUrl = await modelFixtureUrl(model);
+      // Derived, not hardcoded: this spec's tool-tuned model is ~532 MB, ~4x
+      // the default suite's SmolLM2. 1 s per MiB is a pessimistic loopback
+      // floor over `adb reverse`; the 300 s minimum matches the other specs.
+      const modelSizeBytes = (await stat(model.path)).size;
+      const downloadTimeoutMs = Math.max(
+        300_000,
+        Math.ceil(modelSizeBytes / (1024 * 1024)) * 1_000,
+      );
 
       await forceStopApp();
       await clearAppData();
       await clearLogcat();
-      // Push AFTER clearAppData — pm clear wipes the external app dir the GGUF
-      // lands in (same reasoning as local-llm-llama.spec.ts).
-      devicePath = await pushLlamaModelToDevice(model.path, model.filename);
 
       await startApp();
       cdpPort = await waitFor(
@@ -195,7 +216,21 @@ describe.skipIf(!TOOLS_TEST_ENABLED)(
 
       guestBundle = await bundleGuestModule(GUEST_JS_PATH);
       await evaluateInTarget(cdpPort, "page", guestBundle);
-    }, 600_000);
+
+      // Download AFTER clearAppData() (pm clear wipes the external app dir the
+      // GGUF lands in) and AFTER startApp() (the download goes through the
+      // app's own Tauri IPC). The helper verifies the on-device sha256 against
+      // the cached host file's hash before returning.
+      devicePath = await provisionModelByDownload(cdpPort, {
+        url: fixtureUrl,
+        relativePath: modelRelativePathLlama(model.filename),
+        expectedSha256: model.sha256,
+        timeoutMs: downloadTimeoutMs,
+      });
+      // 900_000, up from the adb-push version's 600_000: downloadTimeoutMs alone is ~532 s for this
+      // spec's tool-tuned model, on top of app boot, the CDP wait, esbuild bundling and a host-side
+      // sha256 over the same half-gigabyte file.
+    }, 900_000);
 
     afterAll(async () => {
       await forceStopApp();

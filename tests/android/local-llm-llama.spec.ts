@@ -32,6 +32,22 @@
 // from a REAL Hugging Face read (not a guess, unlike local-llm.spec.ts's
 // litert-community default, which predates that verification pass).
 //
+// PROVISIONING TIMING AND MECHANISM: the GGUF is DOWNLOADED onto the device,
+// from THIS spec's own beforeAll, after clearAppData() and after the app is
+// running — it is not `adb push`ed, and it is not provisioned from
+// global-setup.ts. This spec originally pushed; PR #103 had already moved the
+// LiteRT-LM spec off `adb push` because both halves of that strategy (a direct
+// push, and the `run-as <pkg> cp` fallback) are unreliable on the nightly CI
+// emulator image — a push reports success while writing through a
+// scoped-storage view the app's own FUSE mount never observes, and `run-as`
+// gets the app's UID but not its mount namespace. See
+// helpers/model-download.ts's header for the full evidence. Note the shape of
+// that bug: it is green locally and red on nightly CI, so a passing local run
+// of the old push path was never evidence it worked. `pm clear` also wipes the
+// app's external app-specific directory, so provisioning must happen after
+// clearAppData(), and the download needs the app's own Tauri IPC, so it must
+// happen after startApp().
+//
 // TOOL-CALLING CAVEAT — stronger than local-llm.spec.ts's. That spec's
 // default model MIGHT comply with a tool nudge (SmolLM's litert conversion
 // carries a template with no tool section either, but that fact was
@@ -60,6 +76,7 @@
 // model's grammar, which this spec does not load. That is precisely why it
 // is documented as unverified on-device rather than closed out here.
 
+import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -74,7 +91,15 @@ import {
   waitFor,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
-import { ensureLocalLlmLlamaModelCached, pushLlamaModelToDevice } from "./global-setup";
+// The downloader guest-js bundle + the page-context download script + the
+// on-device sha256 verification, SHARED with local-llm.spec.ts (see
+// helpers/model-download.ts's header for why shared rather than duplicated).
+import { provisionModelByDownload } from "./helpers/model-download";
+import {
+  ensureLocalLlmLlamaModelCached,
+  modelFixtureUrl,
+  modelRelativePathLlama,
+} from "./global-setup";
 
 const GUEST_JS_PATH = resolve(
   process.cwd(),
@@ -411,16 +436,28 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
     // unprovisionable model should fail THIS spec clearly, not the whole
     // global setup.
     const model = await ensureLocalLlmLlamaModelCached();
+    // Symlinks the cached GGUF into tests/android/fixtures/ and returns the
+    // `/@fs/<path>` URL Vite serves it from, reachable inside the emulator via
+    // global-setup.ts's `adb reverse tcp:1420`. modelFixtureUrl is keyed on
+    // model.filename, so this spec's `.gguf` and local-llm.spec.ts's
+    // `.litertlm` coexist in that directory rather than clobbering each other.
+    const fixtureUrl = await modelFixtureUrl(model);
+
+    // Size the in-page download deadline from the artifact itself rather than
+    // hardcoding one number: the CI default is SmolLM2-135M-Instruct-GGUF at
+    // Q8_0 (~138 MiB), but PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO/_QUANT can point
+    // this suite at a materially larger model (the tool-calling escalation
+    // target, Qwen3.5-0.8B, is ~550 MiB), and that path has to provision
+    // exactly the same way rather than quietly timing out. 1 s per MiB is a
+    // deliberately pessimistic loopback floor (real `adb reverse` throughput is
+    // far higher); the 300 s minimum keeps the small default's budget where
+    // local-llm.spec.ts already has it.
+    const modelSizeBytes = (await stat(model.path)).size;
+    const downloadTimeoutMs = Math.max(300_000, Math.ceil(modelSizeBytes / (1024 * 1024)) * 1_000);
 
     await forceStopApp();
     await clearAppData();
     await clearLogcat();
-
-    // Push AFTER clearAppData — same reasoning as local-llm.spec.ts (`pm
-    // clear` wipes the app's external app-specific directory, which is where
-    // this lands) — see pushLlamaModelToDevice's doc comment in
-    // global-setup.ts.
-    devicePath = await pushLlamaModelToDevice(model.path, model.filename);
 
     await startApp();
     cdpPort = await waitFor(
@@ -437,10 +474,29 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
 
     guestBundle = await bundleGuestModule(GUEST_JS_PATH);
     await evaluateInTarget(cdpPort, "page", guestBundle);
-  }, 600_000); // generous, matching local-llm.spec.ts's equivalent budget: first-ever run may
-  // still be downloading/pushing the GGUF, and ensureLocalLlmLlamaModelCached()'s own curl call
-  // budgets up to 1800s for a genuinely slow link — this beforeAll timeout only needs to cover a
-  // realistic slow-but-healthy case, not curl's own worst-case ceiling.
+
+    // Second module, distinct global (bundled + injected inside
+    // provisionModelByDownload, so it cannot clobber the local-llm guest-js
+    // just injected above). Runs HERE — after clearAppData() and after the app
+    // is up — for the ordering reasons in this file's header comment. The
+    // helper verifies the on-device sha256 against the cached host file's hash
+    // before returning, the same belt-and-suspenders check local-llm.spec.ts
+    // gets, so a truncated or mis-served download fails here with a clear
+    // message instead of as a baffling llama_model_load error later.
+    devicePath = await provisionModelByDownload(cdpPort, {
+      url: fixtureUrl,
+      relativePath: modelRelativePathLlama(model.filename),
+      expectedSha256: model.sha256,
+      timeoutMs: downloadTimeoutMs,
+    });
+  }, 900_000); // Covers the whole of the above at the LARGEST model this suite can be pointed at.
+  // downloadTimeoutMs alone is up to ~550s for the ~550 MiB Qwen3.5-0.8B escalation target (see its
+  // derivation above), on top of app boot, the CDP-socket wait, esbuild bundling and a host-side
+  // sha256 of the same file; the ~138 MiB CI default uses a small fraction of this. Raised from the
+  // 600_000 the adb-push version used, which never had to cover a download at all.
+  // ensureLocalLlmLlamaModelCached()'s own curl budgets up to 1800s for a genuinely slow link on a
+  // first-ever cold run — this timeout deliberately does NOT try to cover curl's worst case, only a
+  // realistic slow-but-healthy one, exactly as before.
 
   afterAll(async () => {
     await forceStopApp();
