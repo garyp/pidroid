@@ -807,6 +807,15 @@ export const tauriMockInitScript = `
         mockDownloadChannels.set(args.downloadId, args.onEvent);
         return null;
       }
+      case "plugin:file-downloader|force_resume": {
+        // Mirrors the real plugin: cancel-and-recreate, always a NEW
+        // downloadId (see DownloaderPlugin.kt's forceResume doc comment —
+        // there is no way to resume the old row in place).
+        mockDownloadChannels.delete(args.downloadId);
+        const newId = nextMockDownloadId++;
+        mockDownloadChannels.set(newId, args.onEvent);
+        return { downloadId: newId };
+      }
       case "plugin:file-downloader|list_downloads":
         return mockListDownloadsRows;
       case "plugin:file-downloader|cancel_download": {

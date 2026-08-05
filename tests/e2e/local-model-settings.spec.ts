@@ -314,16 +314,11 @@ test.describe("Settings — Local model", () => {
     await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
   });
 
-  test("metered-blocked path: paused-for-Wi-Fi shows an override that restarts over cellular", async ({ page }) => {
+  test("blocked_metered path: shows an override that force-resumes via the plugin", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
 
-    await emitEvent(page, downloadId, {
-      status: "paused",
-      bytesDownloaded: 0,
-      totalBytes: QWEN_0_6B_SIZE_BYTES,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
-    });
+    await emitEvent(page, downloadId, { status: "blocked_metered", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
 
     await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toBeVisible();
     const overrideBtn = page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`);
@@ -331,76 +326,86 @@ test.describe("Settings — Local model", () => {
 
     await overrideBtn.click();
 
-    // The old download is cancelled, a new one is started with allowMetered: true.
+    // The plugin's mock force_resume assigns a NEW downloadId — the UI
+    // should be watching that one now (Cancel button reappears once its
+    // PENDING_DOWNLOAD_ID placeholder resolves).
     await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
-    const cancelCalls = await page.evaluate(
+    const forceResumeCalls = await page.evaluate(
       (id) =>
         (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
-          (c) => c.cmd === "plugin:file-downloader|cancel_download" && c.args.downloadId === id,
+          (c) => c.cmd === "plugin:file-downloader|force_resume" && c.args.downloadId === id,
         ),
       downloadId,
     );
-    expect(cancelCalls.length).toBeGreaterThan(0);
-    const startCalls = await page.evaluate(
-      () =>
-        (window.__pidroidTauriCalls as { cmd: string; args: Record<string, unknown> }[]).filter(
-          (c) => c.cmd === "plugin:file-downloader|start_download",
-        ),
+    expect(forceResumeCalls.length).toBe(1);
+    // No cancel_download/start_download calls for this — force_resume owns
+    // the whole restart internally now.
+    const cancelCalls = await page.evaluate(
+      () => (window.__pidroidTauriCalls as { cmd: string }[]).filter((c) => c.cmd === "plugin:file-downloader|cancel_download").length,
     );
-    expect(startCalls.at(-1)!.args.allowMetered).toBe(true);
-    // startEntryDownload reset the slot to a fresh pending state (no reason) — the hint only
-    // reappears once a NEW paused-for-Wi-Fi event arrives for the new download.
+    expect(cancelCalls).toBe(0);
+    // handleForceResume does not optimistically reset downloadState on a
+    // successful resolve (see LocalModelSection.tsx) — the wifi-wait hint
+    // only clears once a status event arrives for the NEW downloadId, same
+    // as every other state transition driven by handleDownloadEvent.
+    const newDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+    await emitEvent(page, newDownloadId, { status: "running", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
     await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
-  test("terminal blocked path: a metered restart that re-pauses for the same reason shows a terminal message", async ({
-    page,
-  }) => {
+  test("retrying path: shows a restart-now button that also force-resumes", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
 
-    await emitEvent(page, downloadId, {
-      status: "paused",
-      bytesDownloaded: 0,
-      totalBytes: QWEN_0_6B_SIZE_BYTES,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
-    });
+    await emitEvent(page, downloadId, { status: "retrying", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
 
-    const overrideBtn = page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`);
-    await expect(overrideBtn).toBeVisible();
-    await overrideBtn.click();
+    await expect(page.getByTestId(`local-model-retrying-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    const retryBtn = page.getByTestId(`local-model-retry-now-${QWEN_0_6B_ID}-portable`);
+    await expect(retryBtn).toBeVisible();
 
-    // Same "metered-blocked path" reattach signal: wait for the new
-    // download's Cancel button before reading back its id.
+    await retryBtn.click();
+
     await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
-    const restartedDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+    const forceResumeCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|force_resume" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(forceResumeCalls.length).toBe(1);
+  });
 
-    // The device/carrier cellular data cap (getMaxBytesOverMobile()) re-pauses
-    // the metered-allowed restart with the identical reason.
-    await emitEvent(page, restartedDownloadId, {
-      status: "paused",
-      bytesDownloaded: 0,
-      totalBytes: QWEN_0_6B_SIZE_BYTES,
-      reason: "PAUSED_QUEUED_FOR_WIFI",
-    });
+  test("blocked_no_network path: shows a message with no override", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, { status: "blocked_no_network", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+
+    await expect(page.getByTestId(`local-model-no-network-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-retry-now-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+  });
+
+  test("blocked_size_cap path: shows a terminal message with no override", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, { status: "blocked_size_cap", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
 
     await expect(page.getByTestId(`local-model-cellular-blocked-${QWEN_0_6B_ID}-portable`)).toBeVisible();
     await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
-  test("a non-Wi-Fi pause reason does not show the cellular override", async ({ page }) => {
+  test("a plain queued status shows no override", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
 
-    await emitEvent(page, downloadId, {
-      status: "paused",
-      bytesDownloaded: 0,
-      totalBytes: QWEN_0_6B_SIZE_BYTES,
-      reason: "PAUSED_WAITING_FOR_NETWORK",
-    });
+    await emitEvent(page, downloadId, { status: "queued", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
 
     await expect(page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`)).toBeVisible();
     await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+    await expect(page.getByTestId(`local-model-retry-now-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
   test("token row: gated entry disabled without token, save/mask/download-header/clear", async ({ page }) => {
