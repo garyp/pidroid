@@ -11,12 +11,30 @@
 // external-files-dir "downloads" subdirectory — DownloadManager cannot write
 // into internal app data, which is why getDownloadsRoot() below resolves to
 // getExternalFilesDir(null)/downloads rather than the internal filesDir.
+//
+// Redesign (docs/superpowers/specs/2026-08-05-download-plugin-network-state-redesign-design.md):
+// DownloadManager's own STATUS_PENDING/STATUS_PAUSED + COLUMN_REASON do NOT
+// reliably distinguish "blocked because this request disallows metered data
+// and only cellular is available" from any other non-running state on
+// modern (JobScheduler-backed) Android — PAUSED_QUEUED_FOR_WIFI is
+// documented (AOSP DownloadManager.java Javadoc) as firing specifically when
+// a download EXCEEDS A SIZE LIMIT over mobile, a distinct, legacy mechanism.
+// This plugin now classifies every pending/paused row itself, combining
+// DownloadManager's own genuine PAUSED_QUEUED_FOR_WIFI (size cap) and
+// PAUSED_WAITING_TO_RETRY (transient backoff) reasons with a live
+// ConnectivityManager check for everything else, and exposes the result as
+// one of a small set of app-facing status strings (see classifyStatus's doc
+// comment) — callers never see a raw DownloadManager reason for a
+// pending/paused row.
 package app.pidroid.plugins.downloader
 
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.Cursor
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
@@ -36,6 +54,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @InvokeArg
 class StartDownloadArgs {
@@ -65,6 +84,12 @@ class DownloadIdArgs {
     var downloadId: Long = 0
 }
 
+@InvokeArg
+class ForceResumeArgs {
+    var downloadId: Long = 0
+    lateinit var onEvent: Channel
+}
+
 /**
  * Wire shape for a single `onEvent` message and for `watchDownload`'s
  * re-attached stream. Field names must stay camelCase exactly as written —
@@ -72,6 +97,13 @@ class DownloadIdArgs {
  * ObjectMapper uses no naming-strategy override) and deserialized on the
  * Rust side into `DownloadEvent` (src/models.rs), which expects
  * `downloadId`/`bytesDownloaded`/`totalBytes`/`reason`/`absolutePath`.
+ *
+ * Redesign: `status` is now one of "running" | "queued" | "retrying" |
+ * "blocked_metered" | "blocked_no_network" | "blocked_size_cap" |
+ * "complete" | "failed" (see classifyStatus). `reason` is only ever
+ * populated when `status == "failed"` — every other pause/block distinction
+ * that used to be a DownloadManager reason string is now a first-class
+ * status value instead.
  */
 private data class DownloadEventPayload(
     val downloadId: Long,
@@ -90,6 +122,120 @@ private data class DownloadEntryPayload(
     val totalBytes: Long,
     val absolutePath: String? = null,
 )
+
+/**
+ * Everything the plugin needs to remember about one download in order to
+ * (a) classify a pending/paused row correctly (`allowMetered`) and (b)
+ * recreate the request in `forceResume` (everything else). Persisted via
+ * `DownloadRequestStore` so both keep working across an app restart or
+ * device reboot — the same durability `DownloadManager`'s own rows already
+ * have.
+ */
+private data class DownloadRequestMetadata(
+    val url: String,
+    val relativePath: String,
+    val headers: Map<String, String>?,
+    val allowMetered: Boolean,
+    val title: String?,
+    val description: String?,
+)
+
+/**
+ * Persists per-download request metadata to a private SharedPreferences
+ * file, with an in-memory cache so classification (run every 200ms poll
+ * tick, for every pending/paused download) never hits disk. One JSON blob
+ * under a single key — the data volume (a handful of in-flight downloads at
+ * most, each a few hundred bytes) makes whole-blob rewrite simpler and
+ * safer than incremental JSON editing, and `SharedPreferences.Editor.apply()`
+ * is async/non-blocking on the calling thread.
+ *
+ * Plain Android app-private storage — survives process death AND device
+ * reboot, same durability `DownloadManager`'s own rows already have. Lost
+ * only if the app is uninstalled or its data is cleared, matching
+ * `DownloadManager`'s own rows' fate in that case too.
+ */
+private class DownloadRequestStore(ctx: Context) {
+    private val prefs: SharedPreferences =
+        ctx.getSharedPreferences("pidroid_downloader_state", Context.MODE_PRIVATE)
+    private val cache = ConcurrentHashMap<Long, DownloadRequestMetadata>()
+
+    init {
+        val raw = prefs.getString(KEY, null)
+        if (raw != null) {
+            try {
+                val obj = JSONObject(raw)
+                for (key in obj.keys()) {
+                    cache[key.toLong()] = fromJson(obj.getJSONObject(key))
+                }
+            } catch (e: Exception) {
+                // Corrupt/unreadable persisted state — start empty rather
+                // than crash the plugin. DownloadManager's own rows are
+                // unaffected; only our own classification/forceResume
+                // metadata is lost, degrading gracefully to "assume
+                // allowMetered: false" (classifyStatus's own default) and
+                // forceResume rejecting until a fresh download re-seeds it.
+            }
+        }
+    }
+
+    fun put(downloadId: Long, metadata: DownloadRequestMetadata) {
+        cache[downloadId] = metadata
+        persist()
+    }
+
+    fun get(downloadId: Long): DownloadRequestMetadata? = cache[downloadId]
+
+    fun remove(downloadId: Long) {
+        if (cache.remove(downloadId) != null) persist()
+    }
+
+    /** Drops any persisted entry whose downloadId no longer has a matching
+     * DownloadManager row at all — defensive cleanup for an entry that
+     * somehow survived past its row's own removal (e.g. a crash between the
+     * two), mirroring the app-level `findOrphanedDownloads` pattern
+     * (`src/local-llm/orphan-sweep.ts`) at this plugin's own layer. Called
+     * once at plugin construction. */
+    fun sweepOrphans(liveDownloadIds: Set<Long>) {
+        val stale = cache.keys.filter { it !in liveDownloadIds }
+        if (stale.isEmpty()) return
+        stale.forEach { cache.remove(it) }
+        persist()
+    }
+
+    private fun persist() {
+        val obj = JSONObject()
+        for ((id, metadata) in cache) {
+            obj.put(id.toString(), toJson(metadata))
+        }
+        prefs.edit().putString(KEY, obj.toString()).apply()
+    }
+
+    private fun toJson(m: DownloadRequestMetadata): JSONObject = JSONObject().apply {
+        put("url", m.url)
+        put("relativePath", m.relativePath)
+        put("headers", m.headers?.let { headers -> JSONObject().apply { headers.forEach { (k, v) -> put(k, v) } } } ?: JSONObject.NULL)
+        put("allowMetered", m.allowMetered)
+        put("title", m.title ?: JSONObject.NULL)
+        put("description", m.description ?: JSONObject.NULL)
+    }
+
+    private fun fromJson(obj: JSONObject): DownloadRequestMetadata {
+        val headersObj = obj.optJSONObject("headers")
+        val headers = headersObj?.let { h -> h.keys().asSequence().associateWith { h.getString(it) } }
+        return DownloadRequestMetadata(
+            url = obj.getString("url"),
+            relativePath = obj.getString("relativePath"),
+            headers = headers,
+            allowMetered = obj.getBoolean("allowMetered"),
+            title = if (obj.isNull("title")) null else obj.getString("title"),
+            description = if (obj.isNull("description")) null else obj.getString("description"),
+        )
+    }
+
+    companion object {
+        private const val KEY = "requests"
+    }
+}
 
 @TauriPlugin
 class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
@@ -126,7 +272,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
          * replaced by a single atomic rename once the new content is fully
          * on disk and DownloadManager has confirmed success. A failed/
          * cancelled re-download leaves the temp file orphaned (cleaned up by
-         * `removeById`) and the old final file exactly as it was.
+         * `cancelInternal`) and the old final file exactly as it was.
          *
          * A deliberately distinctive suffix (not `.part`/`.tmp`, which real
          * caller-supplied filenames could plausibly end in) so
@@ -142,6 +288,19 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // round-trip, which is blocking I/O.
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val watchers = ConcurrentHashMap<Long, Job>()
+    private val requestStore = DownloadRequestStore(ctx)
+
+    init {
+        // Defensive sweep: drop any persisted request metadata whose
+        // downloadId no longer has a matching DownloadManager row — see
+        // DownloadRequestStore.sweepOrphans's doc comment.
+        val liveIds = mutableSetOf<Long>()
+        downloadManager.query(DownloadManager.Query()).use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+            while (cursor.moveToNext()) liveIds.add(cursor.getLong(idIdx))
+        }
+        requestStore.sweepOrphans(liveIds)
+    }
 
     @Command
     fun startDownload(invoke: Invoke) {
@@ -188,6 +347,85 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
+        val metadata = DownloadRequestMetadata(
+            url = args.url,
+            relativePath = args.relativePath,
+            headers = args.headers,
+            allowMetered = args.allowMetered ?: false,
+            title = args.title,
+            description = args.description,
+        )
+        val id = enqueueDownload(dest, tempDest, metadata)
+        requestStore.put(id, metadata)
+        startWatching(id, args.onEvent)
+        invoke.resolve(JSObject().put("downloadId", id))
+    }
+
+    /**
+     * Redesign: replaces the paused-for-Wi-Fi cancel-then-restart the UI
+     * used to orchestrate itself (PR #100). One plugin-owned action for
+     * BOTH actionable states — `blocked_metered` (needs `allowMetered`
+     * flipped) and `retrying` (just needs to skip DownloadManager's own
+     * backoff wait) — the caller doesn't need to know or care which.
+     * DownloadManager has no API to change an already-enqueued request's
+     * network constraint or to force an immediate retry, so cancel-and-
+     * recreate (reusing the persisted original request) is the only
+     * available mechanism for either. This DOES discard any bytes already
+     * downloaded — confirmed: `DownloadManager.Request.setDestinationUri`
+     * rejects with `ERROR_FILE_ALREADY_EXISTS` if the destination already
+     * has a file (see TEMP_SUFFIX's own doc comment on why this plugin
+     * always downloads to a temp path in the first place), so a NEW request
+     * can never resume an old, still-present partial file — resumability in
+     * DownloadManager is scoped to a row that was never removed, not to a
+     * file path. `cancelInternal` deletes the old temp file as part of
+     * cancelling, so there genuinely is no partial file left to continue
+     * even if there were a way to point a new request at it. PiDroid's UI
+     * warns the user about this before calling `forceResume` when bytes are
+     * already downloaded — this command itself has no opinion on that, it
+     * just does what's asked.
+     */
+    @Command
+    fun forceResume(invoke: Invoke) {
+        val args = invoke.parseArgs(ForceResumeArgs::class.java)
+        val original = requestStore.get(args.downloadId)
+        if (original == null) {
+            invoke.reject(
+                "no persisted request metadata for downloadId ${args.downloadId} — cannot force-resume " +
+                    "(app data may have been cleared, or this download predates this feature)",
+            )
+            return
+        }
+
+        // Re-derive the CURRENT classification rather than trusting a value
+        // the caller might have cached — keeps this correct even if state
+        // changed between the button rendering and the click landing.
+        // Only flips allowMetered when the download was actually blocked on
+        // it; for "retrying" (or any other reachable state), allowMetered is
+        // carried over unchanged — a retry-backoff skip isn't a statement
+        // about network permission.
+        val currentStatus = queryEvent(args.downloadId)?.status
+        val forceAllowMetered = currentStatus == "blocked_metered"
+        val updated = original.copy(allowMetered = original.allowMetered || forceAllowMetered)
+
+        cancelInternal(args.downloadId) // also drops args.downloadId's persisted metadata — see cancelInternal's doc comment
+
+        val dest = File(root, updated.relativePath)
+        val tempDest = File(dest.path + TEMP_SUFFIX)
+        val newId = enqueueDownload(dest, tempDest, updated)
+        requestStore.put(newId, updated)
+        startWatching(newId, args.onEvent)
+        invoke.resolve(JSObject().put("downloadId", newId))
+    }
+
+    /** Builds and enqueues a DownloadManager request for `metadata` at the
+     * already-validated `dest`/`tempDest` paths, returning the new
+     * downloadId. Assumes the caller has already run the containment check
+     * — `startDownload` does so against fresh caller-supplied input;
+     * `forceResume`'s `relativePath` is never re-validated because it's
+     * always a value a PRIOR `startDownload` call already validated and
+     * persisted (see `DownloadRequestMetadata`). Shared so the two commands
+     * can't drift on how a request actually gets built. */
+    private fun enqueueDownload(dest: File, tempDest: File, metadata: DownloadRequestMetadata): Long {
         dest.parentFile?.mkdirs()
         // A stale temp file from a previous killed/failed attempt at the
         // SAME relativePath would otherwise make setDestinationUri below
@@ -195,17 +433,15 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // state (never the durable final file), so clearing it is safe.
         if (tempDest.exists()) tempDest.delete()
 
-        val request = DownloadManager.Request(Uri.parse(args.url))
+        val request = DownloadManager.Request(Uri.parse(metadata.url))
             .setDestinationUri(Uri.fromFile(tempDest))
-            .setAllowedOverMetered(args.allowMetered ?: false)
+            .setAllowedOverMetered(metadata.allowMetered)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-        args.title?.let { request.setTitle(it) }
-        args.description?.let { request.setDescription(it) }
-        args.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
+        metadata.title?.let { request.setTitle(it) }
+        metadata.description?.let { request.setDescription(it) }
+        metadata.headers?.forEach { (key, value) -> request.addRequestHeader(key, value) }
 
-        val id = downloadManager.enqueue(request)
-        startWatching(id, args.onEvent)
-        invoke.resolve(JSObject().put("downloadId", id))
+        return downloadManager.enqueue(request)
     }
 
     @Command
@@ -235,64 +471,72 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // forget this finished one), and the guest-js/Rust surface is a
     // 1:1 mirror of that; keeping both names means neither caller has to know
     // they collapse to one Android primitive.
-    // Block bodies, not `= removeById(invoke)`: Tauri's PluginManager
-    // discovers commands reflectively by name/signature, so an unambiguous
-    // `void (Invoke)` shape is worth the two extra lines.
     @Command
     fun cancelDownload(invoke: Invoke) {
-        removeById(invoke)
+        val args = invoke.parseArgs(DownloadIdArgs::class.java)
+        cancelInternal(args.downloadId)
+        invoke.resolve()
     }
 
     @Command
     fun removeDownload(invoke: Invoke) {
-        removeById(invoke)
+        val args = invoke.parseArgs(DownloadIdArgs::class.java)
+        cancelInternal(args.downloadId)
+        invoke.resolve()
     }
 
-    private fun removeById(invoke: Invoke) {
-        val args = invoke.parseArgs(DownloadIdArgs::class.java)
-        stopWatching(args.downloadId)
-        // Fix round 1: `downloadManager.remove()` only ever deletes the file
-        // at whatever URI IT was given as the destination — the TEMP path
-        // (see TEMP_SUFFIX). For a download that already completed and got
-        // atomically moved onto the final path (`resolveCompletedPath`), the
-        // temp file is already gone and the row's own local_uri no longer
-        // corresponds to any real file — `downloadManager.remove()` would
-        // silently do nothing to the actual (final) file. Explicitly delete
-        // it here so `removeDownload` reliably deletes whatever is really on
-        // disk for a completed row.
-        //
-        // Fix round 2 (CONFIRMED data-loss finding): the derived FINAL path
-        // must ONLY be deleted when the row's status is STATUS_SUCCESSFUL
-        // (i.e. the atomic move has already happened, so the final path
-        // really is this row's own file). For a running/paused/failed row,
-        // `local_uri` still ends in TEMP_SUFFIX but the atomic move has NOT
-        // happened yet — the final path (if one exists) belongs to a
-        // DIFFERENT, PREVIOUS download that is still the entry's valid,
-        // in-use file (exactly the redownloadEntry scenario: old model
-        // ready, new temp download in flight). Deleting the derived final
-        // path unconditionally here (the round-1 bug) meant cancelling an
-        // in-flight re-download deleted the still-valid OLD model too — a
-        // plain Cancel must never touch a file this row never produced.
-        //
-        // Fix round 3 (residual data-loss finding): `STATUS_SUCCESSFUL`
-        // alone is NOT proof the move already happened — the temp→final
-        // rename is LAZY, only ever performed inside `resolveCompletedPath`
-        // (called from `cursorToEntry`, itself only reached via the polling
-        // watcher's next 200ms tick or a `listDownloads()` call). DownloadManager
-        // can flip a row to `STATUS_SUCCESSFUL` before that next tick ever
-        // runs — and `stopWatching(args.downloadId)` above can cancel the
-        // watcher coroutine mid-`delay(200)` before it ever observes this
-        // row as complete, narrowing but not closing the window. In that
-        // window this row's temp file is STILL the fully-downloaded new
-        // content (not yet moved) and the string-derived final path is
-        // STILL the previous download's file — deleting it would be the
-        // exact same data loss as the round-2 bug, just gated on a status
-        // flip instead of a `TEMP_SUFFIX` check. The only reliable signal
-        // that the move actually ran is the temp file's own absence
-        // (mirrors `resolveCompletedPath`'s own race-safety logic): only
-        // delete the derived final path when the row is
-        // `STATUS_SUCCESSFUL` AND its temp file no longer exists.
-        downloadManager.query(DownloadManager.Query().setFilterById(args.downloadId)).use { cursor ->
+    /** Shared body for cancelDownload/removeDownload/forceResume's internal
+     * cancel-before-recreate step (renamed from the original `removeById` —
+     * same body, extracted so it no longer owns `invoke.resolve()` itself,
+     * since `forceResume` needs to do more work after cancelling before it
+     * resolves).
+     *
+     * Fix round 1: `downloadManager.remove()` only ever deletes the file
+     * at whatever URI IT was given as the destination — the TEMP path
+     * (see TEMP_SUFFIX). For a download that already completed and got
+     * atomically moved onto the final path (`resolveCompletedPath`), the
+     * temp file is already gone and the row's own local_uri no longer
+     * corresponds to any real file — `downloadManager.remove()` would
+     * silently do nothing to the actual (final) file. Explicitly delete
+     * it here so cancelling/removing reliably deletes whatever is really on
+     * disk for a completed row.
+     *
+     * Fix round 2 (CONFIRMED data-loss finding): the derived FINAL path
+     * must ONLY be deleted when the row's status is STATUS_SUCCESSFUL
+     * (i.e. the atomic move has already happened, so the final path
+     * really is this row's own file). For a running/paused/failed row,
+     * `local_uri` still ends in TEMP_SUFFIX but the atomic move has NOT
+     * happened yet — the final path (if one exists) belongs to a
+     * DIFFERENT, PREVIOUS download that is still the entry's valid,
+     * in-use file (exactly the redownloadEntry scenario: old model
+     * ready, new temp download in flight). Deleting the derived final
+     * path unconditionally here (the round-1 bug) meant cancelling an
+     * in-flight re-download deleted the still-valid OLD model too — a
+     * plain Cancel must never touch a file this row never produced.
+     *
+     * Fix round 3 (residual data-loss finding): `STATUS_SUCCESSFUL`
+     * alone is NOT proof the move already happened — the temp→final
+     * rename is LAZY, only ever performed inside `resolveCompletedPath`
+     * (called from `cursorToEntry`, itself only reached via the polling
+     * watcher's next 200ms tick or a `listDownloads()` call). DownloadManager
+     * can flip a row to `STATUS_SUCCESSFUL` before that next tick ever
+     * runs — and `stopWatching()` above can cancel the watcher coroutine
+     * mid-`delay(200)` before it ever observes this row as complete,
+     * narrowing but not closing the window. In that window this row's temp
+     * file is STILL the fully-downloaded new content (not yet moved) and
+     * the string-derived final path is STILL the previous download's file
+     * — deleting it would be the exact same data loss as the round-2 bug,
+     * just gated on a status flip instead of a `TEMP_SUFFIX` check. The
+     * only reliable signal that the move actually ran is the temp file's
+     * own absence (mirrors `resolveCompletedPath`'s own race-safety logic):
+     * only delete the derived final path when the row is
+     * `STATUS_SUCCESSFUL` AND its temp file no longer exists.
+     *
+     * Redesign: also drops this downloadId's persisted request metadata —
+     * a cancelled/removed row never needs force-resuming again. */
+    private fun cancelInternal(downloadId: Long) {
+        stopWatching(downloadId)
+        downloadManager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
             if (cursor.moveToFirst()) {
                 val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                 val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
@@ -310,8 +554,8 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
         }
-        downloadManager.remove(args.downloadId)
-        invoke.resolve()
+        downloadManager.remove(downloadId)
+        requestStore.remove(downloadId)
     }
 
     @Command
@@ -354,6 +598,10 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * extra wakeups are a `ContentProvider` query, not real I/O, so the
      * tighter interval costs negligible battery for a foreground/short-lived
      * download.
+     *
+     * Redesign: also drops this downloadId's persisted request metadata
+     * once a terminal status is observed — a completed or genuinely-failed
+     * download never needs `forceResume` again.
      */
     private fun startWatching(downloadId: Long, channel: Channel) {
         stopWatching(downloadId)
@@ -361,7 +609,10 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             while (isActive) {
                 val event = queryEvent(downloadId) ?: break
                 channel.sendObject(event)
-                if (event.status == "complete" || event.status == "failed") break
+                if (event.status == "complete" || event.status == "failed") {
+                    requestStore.remove(downloadId)
+                    break
+                }
                 delay(200)
             }
             watchers.remove(downloadId)
@@ -372,15 +623,16 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         watchers.remove(downloadId)?.cancel()
     }
 
+    /** Redesign: `reason` is now only populated for a genuinely `"failed"`
+     * row — every pause/block distinction that used to be conveyed via a
+     * DownloadManager reason string on a "paused" event is now a
+     * first-class value of `status` itself (see `classifyStatus`), computed
+     * by `cursorToEntry` and passed through unchanged here. */
     private fun queryEvent(downloadId: Long): DownloadEventPayload? {
         downloadManager.query(DownloadManager.Query().setFilterById(downloadId)).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val entry = cursorToEntry(cursor)
-            // COLUMN_REASON is populated by DownloadManager for both terminal
-            // failures (ERROR_*) and non-terminal pauses (PAUSED_*, e.g.
-            // "waiting for wifi") — reasonToString() maps both families, so
-            // both statuses need to read the column.
-            val reason = if (entry.status == "failed" || entry.status == "paused") {
+            val reason = if (entry.status == "failed") {
                 val idx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
                 if (idx >= 0) reasonToString(cursor.getInt(idx)) else null
             } else {
@@ -397,13 +649,23 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** Redesign: status is now `classifyStatus`'s result, not the old
+     * 4-value `statusToString` — shared by BOTH `listDownloads()` (via this
+     * function) and the polling watcher (via `queryEvent`, which also calls
+     * this function), so a boot-time `listDownloads()` row is classified
+     * exactly as precisely as a live polled event. Closes a gap the
+     * original PR #100 review flagged (finding #7): `DownloadEntry` never
+     * carried a reason before, so a reattached download had to wait for the
+     * first poll tick to show the right UI — now `DownloadEntry` and
+     * `DownloadEvent` are symmetric, both always carrying the fully
+     * classified status. */
     private fun cursorToEntry(cursor: Cursor): DownloadEntryPayload {
         val id = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
         val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
         val bytesDownloaded =
             cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
         val totalBytes = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-        val status = statusToString(statusCode)
+        val status = classifyStatus(id, statusCode, cursor)
 
         val absolutePath = if (status == "complete") {
             val idx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
@@ -509,14 +771,84 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         return if (finalFile.exists()) finalPath else null
     }
 
-    private fun statusToString(status: Int): String = when (status) {
-        DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PENDING -> "running"
-        DownloadManager.STATUS_PAUSED -> "paused"
+    /**
+     * Resolves DownloadManager's own coarse status/reason into the
+     * app-facing status enum: "running" | "queued" | "retrying" |
+     * "blocked_metered" | "blocked_no_network" | "blocked_size_cap" |
+     * "complete" | "failed". See
+     * docs/superpowers/specs/2026-08-05-download-plugin-network-state-redesign-design.md
+     * §1-2 for the full rationale.
+     *
+     * `PAUSED_QUEUED_FOR_WIFI`/`PAUSED_WAITING_TO_RETRY` are checked FIRST
+     * because they're DownloadManager's own authoritative signal for a
+     * specific, real, documented mechanism (a size-over-mobile cap, and a
+     * transient-error backoff respectively) — no need or ability to
+     * second-guess those with our own network check. The network-derived
+     * branches only apply to the remaining, otherwise-unexplained
+     * pending/paused cases — exactly the gap the original PR #100 got
+     * wrong (treating PAUSED_QUEUED_FOR_WIFI as if it covered the general
+     * "this request disallows metered" case too, which it never did).
+     */
+    private fun classifyStatus(downloadId: Long, statusCode: Int, cursor: Cursor): String = when (statusCode) {
+        DownloadManager.STATUS_RUNNING -> "running"
         DownloadManager.STATUS_SUCCESSFUL -> "complete"
         DownloadManager.STATUS_FAILED -> "failed"
+        DownloadManager.STATUS_PENDING, DownloadManager.STATUS_PAUSED -> {
+            val nativeReason = if (statusCode == DownloadManager.STATUS_PAUSED) {
+                val idx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                if (idx >= 0) cursor.getInt(idx) else null
+            } else {
+                null
+            }
+            when {
+                nativeReason == DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "blocked_size_cap"
+                nativeReason == DownloadManager.PAUSED_WAITING_TO_RETRY -> "retrying"
+                else -> {
+                    // requestStore default false: matches startDownload's
+                    // own real default (args.allowMetered ?: false) — the
+                    // safe assumption when persisted metadata is somehow
+                    // missing, rather than silently hiding a real block.
+                    val requestAllowsMetered = requestStore.get(downloadId)?.allowMetered ?: false
+                    when (currentMeteredAvailability()) {
+                        MeteredAvailability.NO_NETWORK -> "blocked_no_network"
+                        MeteredAvailability.METERED_ONLY -> if (requestAllowsMetered) "queued" else "blocked_metered"
+                        MeteredAvailability.UNMETERED_AVAILABLE -> "queued"
+                    }
+                }
+            }
+        }
         else -> "failed"
     }
 
+    private enum class MeteredAvailability { UNMETERED_AVAILABLE, METERED_ONLY, NO_NETWORK }
+
+    /** A plain synchronous read inside the existing 200ms poll loop (called
+     * from `classifyStatus`, itself called from `cursorToEntry`) — not a
+     * registered `NetworkCallback`. The poll loop already exists at this
+     * cadence for DownloadManager itself; a callback would add a second
+     * lifecycle to manage (register/unregister, thread-safety between the
+     * callback and the polling coroutine) for a case where at most one or
+     * two downloads are ever being watched at once. */
+    private fun currentMeteredAvailability(): MeteredAvailability {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return MeteredAvailability.NO_NETWORK
+        val caps = cm.getNetworkCapabilities(network) ?: return MeteredAvailability.NO_NETWORK
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return MeteredAvailability.NO_NETWORK
+        }
+        return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+            MeteredAvailability.UNMETERED_AVAILABLE
+        } else {
+            MeteredAvailability.METERED_ONLY
+        }
+    }
+
+    /** Redesign: only ever called for a genuinely `"failed"` row now (see
+     * `queryEvent`) — trimmed to the ERROR_* mappings only. The PAUSED_*
+     * constants this used to also map are now read as raw ints directly in
+     * `classifyStatus`, compared against `DownloadManager.PAUSED_QUEUED_FOR_WIFI`/
+     * `PAUSED_WAITING_TO_RETRY`, and turned into one of the new app-facing
+     * status values instead of a passthrough reason string. */
     private fun reasonToString(reason: Int): String = when (reason) {
         DownloadManager.ERROR_CANNOT_RESUME -> "ERROR_CANNOT_RESUME"
         DownloadManager.ERROR_DEVICE_NOT_FOUND -> "ERROR_DEVICE_NOT_FOUND"
@@ -527,10 +859,6 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "ERROR_TOO_MANY_REDIRECTS"
         DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "ERROR_UNHANDLED_HTTP_CODE"
         DownloadManager.ERROR_UNKNOWN -> "ERROR_UNKNOWN"
-        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "PAUSED_QUEUED_FOR_WIFI"
-        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "PAUSED_WAITING_FOR_NETWORK"
-        DownloadManager.PAUSED_WAITING_TO_RETRY -> "PAUSED_WAITING_TO_RETRY"
-        DownloadManager.PAUSED_UNKNOWN -> "PAUSED_UNKNOWN"
         else -> "UNKNOWN"
     }
 }
