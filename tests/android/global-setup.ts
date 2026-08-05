@@ -138,6 +138,18 @@ const MODEL_META_PATH = resolve(MODEL_CACHE_DIR, `${MODEL_REPO.replace(/\//g, "_
  * overwriting the previous model's files. */
 const MODEL_SLUG = MODEL_REPO.split("/").pop()!.toLowerCase();
 
+/** The app's Android package id, used to build the `Android/data/<pkg>/…`
+ * device path and the `run-as <pkg>` fallback in `pushLlamaModelToDevice`.
+ *
+ * This used to be shared with the litert-lm provisioning path. That path no
+ * longer pushes at all — #103 moved it to a REAL download served off the host
+ * (`modelFixtureUrl`), which deleted this constant along with
+ * `pushModelToDevice`/`DEVICE_MODEL_DIR`. The llama.cpp path still pushes, so
+ * the constant is kept here for that one remaining consumer. If the llama path
+ * is ever converted to the same download-based provisioning, this and
+ * `DEVICE_MODEL_DIR_LLAMA` go with it. */
+const APP_PACKAGE = "app.pidroid";
+
 interface ModelMeta {
   filename: string;
   sha256: string;
@@ -420,13 +432,14 @@ const MODEL_META_PATH_LLAMA = resolve(
  * "-gguf" suffix is defensive, not load-bearing for the two default repos
  * (their names already differ), but it keeps a differently-named override
  * repo from ever landing in the SAME device directory the litertlm path
- * uses, the way MODEL_SLUG/DEVICE_MODEL_DIR's own comment explains for that
- * path's escalation case. */
+ * uses, the way MODEL_SLUG's own comment explains for that path's escalation
+ * case. */
 const MODEL_SLUG_LLAMA = `${MODEL_REPO_LLAMA.split("/").pop()!.toLowerCase()}-gguf`;
 
-/** Where the GGUF lands on-device — same downloads-root convention as
- * DEVICE_MODEL_DIR, in its OWN subdirectory so a run that provisions both
- * engines' test models never has one push clobber the other. */
+/** Where the GGUF lands on-device — the same downloads-root convention the
+ * litert-lm path used before #103 moved it off adb push, in its OWN
+ * subdirectory so a run that provisions both engines' test models never has
+ * one clobber the other. */
 const DEVICE_MODEL_DIR_LLAMA = `/storage/emulated/0/Android/data/${APP_PACKAGE}/files/downloads/models/${MODEL_SLUG_LLAMA}`;
 
 /**
@@ -681,11 +694,18 @@ export async function modelFixtureUrl(model: LocalLlmModelInfo): Promise<string>
  * Pushes the cached GGUF onto the device, at the path
  * local-llm-llama.spec.ts passes to `loadModel`. Same push strategy
  * (direct `adb push`, falling back to push-to-tmp + `run-as cp` on
- * scoped-storage API levels) and the same "call from the spec's own
- * beforeAll, AFTER clearAppData()" contract as pushModelToDevice above —
- * see that function's doc comment for why. A SEPARATE device directory
- * (DEVICE_MODEL_DIR_LLAMA) so pushing one engine's test artifact can never
- * collide with or shadow the other's.
+ * scoped-storage API levels) the litert-lm path used before #103, and the
+ * same "call from the spec's own beforeAll, AFTER clearAppData()" contract
+ * that `modelFixtureUrl`'s callers still observe — the app must not wipe the
+ * provisioned file out from under the spec. A SEPARATE device directory
+ * (DEVICE_MODEL_DIR_LLAMA) so provisioning one engine's test artifact can
+ * never collide with or shadow the other's.
+ *
+ * NOTE: #103 converted the litert-lm path from adb push to a real download
+ * (`modelFixtureUrl`) because scoped storage makes the push unreliable on
+ * newer API levels. This llama.cpp path was written against the push strategy
+ * and has NOT been converted; if it starts failing on a newer emulator image,
+ * that conversion is the fix rather than more push fallbacks.
  */
 export async function pushLlamaModelToDevice(hostPath: string, filename: string): Promise<string> {
   const adb = adbBin();
