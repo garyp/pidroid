@@ -35,6 +35,10 @@ impl<R: Runtime> FileDownloader<R> {
         Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
     }
 
+    pub fn force_resume(&self, _download_id: i64, _on_event: Channel<DownloadEvent>) -> Result<StartDownloadResponse> {
+        Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
+    }
+
     pub fn list_downloads(&self) -> Result<Vec<DownloadEntry>> {
         Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
     }
