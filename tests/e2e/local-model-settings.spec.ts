@@ -509,6 +509,31 @@ test.describe("Settings — Local model", () => {
     expect(watchCalls.some((c) => c.args.downloadId === persistedDownloadId)).toBe(true);
   });
 
+  test("restart re-attach: a persisted blocked_metered download shows the override immediately, with no event", async ({
+    page,
+  }) => {
+    const persistedDownloadId = 556;
+
+    await page.addInitScript(
+      ({ id, sizeBytes, entryId }) => {
+        window.__pidroidLocalModelMock.seedListDownloads([
+          { downloadId: id, status: "blocked_metered", bytesDownloaded: 0, totalBytes: sizeBytes },
+        ]);
+        localStorage.setItem(`pidroid:localModel:activeDownload:${entryId}:portable`, String(id));
+      },
+      { id: persistedDownloadId, sizeBytes: QWEN_0_6B_SIZE_BYTES, entryId: QWEN_0_6B_ID },
+    );
+
+    await openSettings(page);
+
+    // No emitDownloadEvent call anywhere in this test — the classification
+    // must come straight from the seeded listDownloads() row, proving
+    // DownloadEntry/DownloadEvent are symmetric (the whole point of moving
+    // classification into cursorToEntry, shared by both entry points).
+    await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+  });
+
   test("unpinned entry renders as not-downloadable", async ({ page }) => {
     await openSettings(page);
 

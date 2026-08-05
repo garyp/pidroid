@@ -152,6 +152,26 @@ describe("LocalModelSection — force-resume", () => {
     expect(startDownloadMock).toHaveBeenCalledTimes(1); // only the original start — no restart-via-startDownload anymore
   });
 
+  it("optimistically clears the override on click and updates to the new downloadId once forceResume resolves", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    const overrideBtn = await screen.findByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(overrideBtn);
+
+    // Immediately after the click (before forceResume's promise settles),
+    // the override must already be gone — proves the optimistic update
+    // fired synchronously, not just eventually once the mock resolves.
+    expect(screen.queryByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeNull();
+
+    await waitFor(() => expect(forceResumeMock).toHaveBeenCalledTimes(1));
+    // A second click while still settling must be a no-op — the guard's
+    // downloadState check no longer matches blocked_metered/retrying.
+    fireEvent.click(overrideBtn);
+    await waitFor(() => expect(forceResumeMock).toHaveBeenCalledTimes(1));
+  });
+
   it("clicking restart-now for retrying also calls forceResume", async () => {
     await startDownloadAndGetHandler();
 

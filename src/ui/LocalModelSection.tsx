@@ -1151,9 +1151,30 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     ) {
       return;
     }
+    // Optimistically clear the blocked/retrying state right away — mirrors
+    // startEntryDownload's PENDING_DOWNLOAD_ID placeholder for its own
+    // async gap. Without this, entryStates keeps showing the OLD downloadId
+    // and downloadState (button still visible, still clickable) until the
+    // first event from the NEW download's channel arrives: a Cancel click
+    // in that window targets a downloadId the plugin already removed
+    // (no-op) and then wipes the mapping to the real live download, and a
+    // rapid second click re-fires forceResume against the same stale
+    // (already-dropped) downloadId, which the plugin correctly rejects but
+    // surfaces as a confusing error even though the first call succeeded.
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: current.bytesDownloaded, totalBytes: current.totalBytes },
+    }));
     try {
       const { downloadId } = await forceResume(current.downloadId, (event) => handleDownloadEvent(entry, preferred, event));
       writeActiveDownloadId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, downloadId } };
+        }
+        return prev;
+      });
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,

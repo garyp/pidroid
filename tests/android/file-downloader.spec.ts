@@ -626,9 +626,9 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
   it(
     "a download requiring unmetered data is classified blocked_metered when only metered is available, and forceResume restarts it allowing metered",
     async () => {
-      await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
-      await setWifiEnabled(false);
       try {
+        await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
+        await setWifiEnabled(false);
         const raw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -686,7 +686,8 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
         expect(result.finalEvent?.status).toBe("complete");
         expect(result.finalEvent?.bytesDownloaded).toBeGreaterThan(0);
       } finally {
-        await setWifiEnabled(true);
+        await setWifiEnabled(true).catch(() => {});
+        await setAirplaneMode(false).catch(() => {});
       }
     },
     60_000,
@@ -695,8 +696,8 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
   it(
     "no network at all is classified blocked_no_network",
     async () => {
-      await setAirplaneMode(true);
       try {
+        await setAirplaneMode(true);
         const raw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -724,7 +725,7 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
           `download never reached blocked_no_network within 15s in airplane mode; events=${JSON.stringify(result.events)}`,
         ).toBe(true);
       } finally {
-        await setAirplaneMode(false);
+        await setAirplaneMode(false).catch(() => {});
       }
     },
     30_000,
@@ -738,9 +739,9 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
   it(
     "persisted request metadata survives an app process kill — forceResume still works after relaunch",
     async () => {
-      await setAirplaneMode(false);
-      await setWifiEnabled(false);
       try {
+        await setAirplaneMode(false);
+        await setWifiEnabled(false);
         const startRaw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -782,6 +783,28 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
         );
         await evaluateInTarget(newCdpPort, "page", guestBundle);
 
+        // Redesign's headline claim: listDownloads() itself (not just a
+        // live polled event) must report the correct classification after
+        // a process kill — proves cursorToEntry's classification is shared
+        // by both entry points, not just the poller.
+        const listRaw = (await evaluateInTarget(
+          newCdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const entries = await mod.listDownloads();
+  return JSON.stringify({ entries });
+})()
+`.trim(),
+        )) as string;
+        const { entries } = JSON.parse(listRaw) as { entries: DownloadEventLike[] };
+        const reattachedEntry = entries.find((e) => e.downloadId === started.downloadId);
+        expect(
+          reattachedEntry?.status,
+          `listDownloads() must report blocked_metered for downloadId ${started.downloadId} after relaunch; entries=${JSON.stringify(entries)}`,
+        ).toBe("blocked_metered");
+
         const resumeRaw = (await evaluateInTarget(
           newCdpPort,
           "page",
@@ -802,7 +825,8 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
 
         cdpPort = newCdpPort; // subsequent tests in this file use the new port
       } finally {
-        await setWifiEnabled(true);
+        await setWifiEnabled(true).catch(() => {});
+        await setAirplaneMode(false).catch(() => {});
       }
     },
     90_000,

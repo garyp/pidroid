@@ -153,6 +153,15 @@ private data class DownloadRequestMetadata(
  * reboot, same durability `DownloadManager`'s own rows already have. Lost
  * only if the app is uninstalled or its data is cleared, matching
  * `DownloadManager`'s own rows' fate in that case too.
+ *
+ * `headers` can include a gated-download bearer token (e.g. the Hugging
+ * Face `Authorization` header PiDroid's UI attaches for `requiresHfToken`
+ * catalog entries) — this is not a NEW plaintext exposure: `DownloadManager`
+ * itself already persists request headers, including this one, in its own
+ * provider database for the row's entire lifetime, and this app disables
+ * Auto Backup/D2D transfer (`AndroidManifest.xml`'s `allowBackup="false"`),
+ * so the residual risk (root/physical extraction) is identical to the
+ * pre-existing DownloadManager-side copy, not something this store adds.
  */
 private class DownloadRequestStore(ctx: Context) {
     private val prefs: SharedPreferences =
@@ -293,13 +302,25 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     init {
         // Defensive sweep: drop any persisted request metadata whose
         // downloadId no longer has a matching DownloadManager row — see
-        // DownloadRequestStore.sweepOrphans's doc comment.
-        val liveIds = mutableSetOf<Long>()
-        downloadManager.query(DownloadManager.Query()).use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
-            while (cursor.moveToNext()) liveIds.add(cursor.getLong(idIdx))
+        // DownloadRequestStore.sweepOrphans's doc comment. Wrapped in
+        // try/catch (whole-branch review fix): a DownloadManager query
+        // failure or null Cursor here must not crash PLUGIN CONSTRUCTION
+        // (during Activity create) and take every download command down
+        // with it — degrade gracefully instead, same posture as
+        // DownloadRequestStore's own init block just above.
+        try {
+            val liveIds = mutableSetOf<Long>()
+            downloadManager.query(DownloadManager.Query()).use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                while (cursor.moveToNext()) liveIds.add(cursor.getLong(idIdx))
+            }
+            requestStore.sweepOrphans(liveIds)
+        } catch (e: Exception) {
+            // Best-effort cleanup only — nothing waits on this succeeding.
+            // A failed sweep just means some stale metadata entries linger
+            // until the next successful sweep, or their own natural
+            // cleanup via cancelInternal/terminal-status removal.
         }
-        requestStore.sweepOrphans(liveIds)
     }
 
     @Command

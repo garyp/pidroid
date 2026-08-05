@@ -84,17 +84,7 @@ export async function setWifiEnabled(enabled: boolean): Promise<void> {
  * the one network state that's reliably scriptable across any AVD
  * configuration without depending on simulated cellular radio specifics. */
 export async function setAirplaneMode(enabled: boolean): Promise<void> {
-  await adb("shell", "settings", "put", "global", "airplane_mode_on", enabled ? "1" : "0");
-  await adb(
-    "shell",
-    "am",
-    "broadcast",
-    "-a",
-    "android.intent.action.AIRPLANE_MODE_CHANGED",
-    "--ez",
-    "state",
-    enabled ? "true" : "false",
-  );
+  await adb("shell", "cmd", "connectivity", "airplane-mode", enabled ? "enable" : "disable");
 }
 
 export async function clearLogcat(): Promise<void> {
