@@ -62,7 +62,7 @@ import {
   waitFor,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
-import { provisionModelByDownload } from "./helpers/model-download";
+import { downloadTimeoutForModel, provisionModelByDownload } from "./helpers/model-download";
 import {
   ensureLocalLlmLlamaModelCached,
   modelFixtureUrl,
@@ -78,6 +78,19 @@ const GUEST_JS_PATH = resolve(
 // provisioned. Set to any non-empty value to enable (paired with a tool-tuned
 // model via PIDROID_LOCAL_LLM_LLAMA_MODEL_*).
 const TOOLS_TEST_ENABLED = !!process.env.PIDROID_LLAMA_TOOLS_TEST;
+
+/**
+ * beforeAll's budget. Same constant is passed to `downloadTimeoutForModel`,
+ * which refuses to return a download deadline that would not fit inside it — so
+ * the derived download budget and this cap can never cross silently. It matters
+ * MORE here than in local-llm-llama.spec.ts: this spec is enabled by pointing
+ * PIDROID_LOCAL_LLM_LLAMA_MODEL_* at an ARBITRARY tool-tuned repo and quant, so
+ * the documented ~532 MB Qwen3.5-0.8B-Q4_K_M is an example, not a bound — a 1B
+ * at Q8 or a 3B at Q4 is an entirely plausible escalation. Anything past about
+ * 990 MiB now fails loudly at setup, naming the number and the fix, rather than
+ * hitting a generic hook timeout partway through a transfer.
+ */
+const BEFORE_ALL_TIMEOUT_MS = 2_400_000;
 
 interface LlmEventLike {
   type: string;
@@ -188,14 +201,16 @@ describe.skipIf(!TOOLS_TEST_ENABLED)(
       // Fails THIS spec clearly if the configured model is unprovisionable.
       const model = await ensureLocalLlmLlamaModelCached();
       const fixtureUrl = await modelFixtureUrl(model);
-      // Derived, not hardcoded: this spec's tool-tuned model is ~532 MB, ~4x
-      // the default suite's SmolLM2. 1 s per MiB is a pessimistic loopback
-      // floor over `adb reverse`; the 300 s minimum matches the other specs.
+      // Derived, not hardcoded: the documented tool-tuned model is ~532 MB, ~4x
+      // the default suite's SmolLM2, and the env vars admit larger. The rate,
+      // the fixed cushion and the fit-inside-beforeAll check all live in the
+      // shared helper — see downloadTimeoutForModel.
       const modelSizeBytes = (await stat(model.path)).size;
-      const downloadTimeoutMs = Math.max(
-        300_000,
-        Math.ceil(modelSizeBytes / (1024 * 1024)) * 1_000,
-      );
+      const downloadTimeoutMs = downloadTimeoutForModel({
+        sizeBytes: modelSizeBytes,
+        hookTimeoutMs: BEFORE_ALL_TIMEOUT_MS,
+        label: model.filename,
+      });
 
       await forceStopApp();
       await clearAppData();
@@ -227,10 +242,11 @@ describe.skipIf(!TOOLS_TEST_ENABLED)(
         expectedSha256: model.sha256,
         timeoutMs: downloadTimeoutMs,
       });
-      // 900_000, up from the adb-push version's 600_000: downloadTimeoutMs alone is ~532 s for this
-      // spec's tool-tuned model, on top of app boot, the CDP wait, esbuild bundling and a host-side
-      // sha256 over the same half-gigabyte file.
-    }, 900_000);
+      // The hook cap is BEFORE_ALL_TIMEOUT_MS, the same constant
+      // downloadTimeoutForModel checked the derived budget against above — see
+      // its doc comment. Up from the adb-push version's 600_000, which never
+      // had to cover a download at all.
+    }, BEFORE_ALL_TIMEOUT_MS);
 
     afterAll(async () => {
       await forceStopApp();

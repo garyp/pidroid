@@ -105,6 +105,100 @@ export function makeDownloadModelScript(opts: {
 `.trim();
 }
 
+// ---------------------------------------------------------------------------
+// Download budget.
+//
+// Every caller sizes its in-page download deadline from the artifact's ACTUAL
+// byte size, because the model is env-overridable
+// (PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO/_QUANT/_FILENAME accept an ARBITRARY repo
+// and quant) and a hardcoded number silently stops fitting the moment someone
+// escalates. The constants live here, once, so the two llama specs cannot
+// drift apart on them.
+// ---------------------------------------------------------------------------
+
+/**
+ * Per-MiB transfer budget, i.e. the SLOWEST link this is willing to tolerate.
+ *
+ * WHAT THE EVIDENCE ACTUALLY SUPPORTS — this is a bound, not a measurement, and
+ * nobody has timed the transfer. The one datum available is that the LiteRT-LM
+ * spec's ~138 MiB model completes inside its 300 s in-page deadline on nightly
+ * CI. That establishes only a LOWER bound of ~0.47 MiB/s on the observed rate;
+ * it says nothing about the true rate, which is very likely far higher (this is
+ * a loopback transfer over `adb reverse` from a dev server on the same host).
+ *
+ * 2_000 ms/MiB budgets for ~0.5 MiB/s — marginally above the only rate the
+ * evidence pins down, and DOUBLE the 1_000 that shipped in the first version of
+ * this conversion. That earlier value was described as "a pessimistic loopback
+ * floor," which it was not: 1 MiB/s is roughly twice the only bound anyone can
+ * defend, so the scaled branch had no cushion at all while the small model's
+ * cushion came entirely from the 300 s floor it never scaled past. If someone
+ * gets a real measured throughput number off a nightly run, replace this
+ * comment with the number rather than restating the assumption.
+ */
+export const DOWNLOAD_MS_PER_MIB = 2_000;
+
+/**
+ * Fixed cushion added at EVERY size, so the scaled branch has headroom rather
+ * than only the small default having it. It covers real, size-independent-ish
+ * work that sits inside this same deadline but is not transfer time:
+ * DownloadManager's own queueing/retry latency, and — the big one — the
+ * `mod.sha256(absolutePath)` pass at the end of the script, which rehashes the
+ * WHOLE file on the emulator's CPU after the bytes have landed.
+ */
+export const DOWNLOAD_FIXED_CUSHION_MS = 180_000;
+
+/**
+ * Everything else inside the caller's `beforeAll` but outside the download:
+ * the host-side sha256 re-verification in `ensureLocalLlm*ModelCached`, the
+ * fixture symlink, `forceStopApp`/`clearAppData`/`clearLogcat`, `startApp` plus
+ * the CDP-socket wait (budgeted at 30 s on its own), and two esbuild bundles.
+ * Generous on purpose — it is the slack term in the fit check below, and being
+ * wrong here in the tight direction is what produces the exact failure this
+ * whole mechanism exists to prevent.
+ */
+export const SETUP_OVERHEAD_SLACK_MS = 240_000;
+
+/**
+ * The in-page download deadline for a model of `sizeBytes`, CHECKED AGAINST the
+ * caller's own `beforeAll` hook timeout.
+ *
+ * The check is the point. A derived download budget paired with a hardcoded
+ * hook cap is a trap: past the size where they cross, vitest's generic "hook
+ * timed out" fires FIRST and destroys the clear, actionable diagnostic
+ * `makeDownloadModelScript` exists to produce (it prints the whole event
+ * stream), while the DownloadManager transfer carries on in the background.
+ * Callers therefore pass the same constant they hand to `beforeAll`, and an
+ * over-large model fails LOUDLY here, during setup, naming both numbers and the
+ * fix — instead of mysteriously at the hook cap many minutes later.
+ */
+export function downloadTimeoutForModel(opts: {
+  sizeBytes: number;
+  hookTimeoutMs: number;
+  /** Model filename, for the failure message. */
+  label: string;
+}): number {
+  const sizeMib = Math.ceil(opts.sizeBytes / (1024 * 1024));
+  const downloadTimeoutMs = sizeMib * DOWNLOAD_MS_PER_MIB + DOWNLOAD_FIXED_CUSHION_MS;
+  const required = downloadTimeoutMs + SETUP_OVERHEAD_SLACK_MS;
+  if (required > opts.hookTimeoutMs) {
+    const maxMib = Math.floor(
+      (opts.hookTimeoutMs - SETUP_OVERHEAD_SLACK_MS - DOWNLOAD_FIXED_CUSHION_MS) /
+        DOWNLOAD_MS_PER_MIB,
+    );
+    throw new Error(
+      `model "${opts.label}" is ${sizeMib} MiB, which needs a ${downloadTimeoutMs} ms download ` +
+        `budget plus ${SETUP_OVERHEAD_SLACK_MS} ms of setup slack (${required} ms total) — more ` +
+        `than this spec's beforeAll timeout of ${opts.hookTimeoutMs} ms. Left alone, the hook ` +
+        `would time out with vitest's generic message while the download was still running, and ` +
+        `the download script's own diagnostic would never be printed. Largest model this hook ` +
+        `timeout accommodates: ${maxMib} MiB. Raise the beforeAll timeout constant in this spec ` +
+        `(it is passed to both beforeAll and this function, so they cannot drift), or point ` +
+        `PIDROID_LOCAL_LLM_LLAMA_MODEL_* at a smaller artifact.`,
+    );
+  }
+  return downloadTimeoutMs;
+}
+
 /**
  * Bundles + injects the downloader guest-js, downloads the model into the
  * app's downloads root at `relativePath`, verifies the on-device sha256

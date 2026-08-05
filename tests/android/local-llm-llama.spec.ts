@@ -94,7 +94,7 @@ import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 // The downloader guest-js bundle + the page-context download script + the
 // on-device sha256 verification, SHARED with local-llm.spec.ts (see
 // helpers/model-download.ts's header for why shared rather than duplicated).
-import { provisionModelByDownload } from "./helpers/model-download";
+import { downloadTimeoutForModel, provisionModelByDownload } from "./helpers/model-download";
 import {
   ensureLocalLlmLlamaModelCached,
   modelFixtureUrl,
@@ -424,6 +424,25 @@ function makeReloadAfterCancelScript(opts: { modelPath: string; requestId: strin
 let cdpPort = 0;
 let devicePath = "";
 
+/**
+ * beforeAll's budget — a named constant precisely because it is passed BOTH to
+ * `beforeAll` and to `downloadTimeoutForModel`, which refuses to hand back a
+ * download deadline that would not fit inside it. A derived download budget
+ * under a hardcoded hook cap crosses over at some model size and then fails
+ * with vitest's generic "hook timed out" instead of the download script's own
+ * diagnostic; routing both through one constant makes that impossible to
+ * introduce silently.
+ *
+ * 40 minutes is a CEILING, not a cost: the CI default (~138 MiB) uses well
+ * under a tenth of it in practice, and the in-page deadline — which is far
+ * smaller for that model — is what actually fires on a stuck download, so a
+ * hung default-model run does not burn 40 minutes. See
+ * downloadTimeoutForModel's doc comment for the arithmetic this admits: about
+ * 990 MiB, comfortably past this suite's largest env-gated escalation target
+ * (~532 MiB) and past a 0.8B model at Q8.
+ */
+const BEFORE_ALL_TIMEOUT_MS = 2_400_000;
+
 describe("local-llm plugin (llama.cpp on-device engine)", () => {
   beforeAll(async () => {
     const devices = await listDevices();
@@ -445,15 +464,19 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
 
     // Size the in-page download deadline from the artifact itself rather than
     // hardcoding one number: the CI default is SmolLM2-135M-Instruct-GGUF at
-    // Q8_0 (~138 MiB), but PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO/_QUANT can point
-    // this suite at a materially larger model (the tool-calling escalation
-    // target, Qwen3.5-0.8B, is ~550 MiB), and that path has to provision
-    // exactly the same way rather than quietly timing out. 1 s per MiB is a
-    // deliberately pessimistic loopback floor (real `adb reverse` throughput is
-    // far higher); the 300 s minimum keeps the small default's budget where
-    // local-llm.spec.ts already has it.
+    // Q8_0 (~138 MiB), but PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO/_QUANT accept an
+    // arbitrary repo and quant, and that path has to provision exactly the same
+    // way rather than quietly timing out. The rate, the fixed cushion, and the
+    // "does this even fit in beforeAll" check all live in the shared helper —
+    // see downloadTimeoutForModel for what the budget is and what evidence the
+    // rate rests on. Throws here, at setup, if the configured model is too big
+    // for BEFORE_ALL_TIMEOUT_MS.
     const modelSizeBytes = (await stat(model.path)).size;
-    const downloadTimeoutMs = Math.max(300_000, Math.ceil(modelSizeBytes / (1024 * 1024)) * 1_000);
+    const downloadTimeoutMs = downloadTimeoutForModel({
+      sizeBytes: modelSizeBytes,
+      hookTimeoutMs: BEFORE_ALL_TIMEOUT_MS,
+      label: model.filename,
+    });
 
     await forceStopApp();
     await clearAppData();
@@ -489,14 +512,11 @@ describe("local-llm plugin (llama.cpp on-device engine)", () => {
       expectedSha256: model.sha256,
       timeoutMs: downloadTimeoutMs,
     });
-  }, 900_000); // Covers the whole of the above at the LARGEST model this suite can be pointed at.
-  // downloadTimeoutMs alone is up to ~550s for the ~550 MiB Qwen3.5-0.8B escalation target (see its
-  // derivation above), on top of app boot, the CDP-socket wait, esbuild bundling and a host-side
-  // sha256 of the same file; the ~138 MiB CI default uses a small fraction of this. Raised from the
-  // 600_000 the adb-push version used, which never had to cover a download at all.
-  // ensureLocalLlmLlamaModelCached()'s own curl budgets up to 1800s for a genuinely slow link on a
-  // first-ever cold run — this timeout deliberately does NOT try to cover curl's worst case, only a
-  // realistic slow-but-healthy one, exactly as before.
+  }, BEFORE_ALL_TIMEOUT_MS); // NOT a literal: the same constant is fed to downloadTimeoutForModel
+  // above, which refuses to return a deadline that would not fit inside it. See that constant's
+  // doc comment. ensureLocalLlmLlamaModelCached()'s own curl budgets up to 1800s for a genuinely
+  // slow link on a first-ever cold run — this timeout deliberately does NOT try to cover curl's
+  // worst case, only a realistic slow-but-healthy one, exactly as before.
 
   afterAll(async () => {
     await forceStopApp();
