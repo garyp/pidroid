@@ -72,6 +72,31 @@ export async function forceStopApp(): Promise<void> {
   await adb("shell", "am", "force-stop", PACKAGE);
 }
 
+/** Toggles the emulator/device's Wi-Fi radio via `svc wifi` — used to force
+ * a "metered-only" network state (mobile data left on, Wi-Fi off) for the
+ * blocked_metered classification test. Requires the device to actually
+ * have simulated cellular data available (the default AVD config does). */
+export async function setWifiEnabled(enabled: boolean): Promise<void> {
+  await adb("shell", "svc", "wifi", enabled ? "enable" : "disable");
+}
+
+/** Airplane mode toggle, for the blocked_no_network classification test —
+ * the one network state that's reliably scriptable across any AVD
+ * configuration without depending on simulated cellular radio specifics. */
+export async function setAirplaneMode(enabled: boolean): Promise<void> {
+  await adb("shell", "settings", "put", "global", "airplane_mode_on", enabled ? "1" : "0");
+  await adb(
+    "shell",
+    "am",
+    "broadcast",
+    "-a",
+    "android.intent.action.AIRPLANE_MODE_CHANGED",
+    "--ez",
+    "state",
+    enabled ? "true" : "false",
+  );
+}
+
 export async function clearLogcat(): Promise<void> {
   await adb("logcat", "-c");
 }

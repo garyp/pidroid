@@ -35,6 +35,8 @@ import {
   forwardWebViewCdp,
   evaluateInTarget,
   listDevices,
+  setAirplaneMode,
+  setWifiEnabled,
   startApp,
   waitFor,
 } from "./helpers/emulator";
@@ -84,7 +86,7 @@ let guestBundle = "";
 
 interface DownloadEventLike {
   downloadId: number;
-  status: "running" | "paused" | "complete" | "failed";
+  status: "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "blocked_size_cap" | "complete" | "failed";
   bytesDownloaded: number;
   totalBytes: number;
   reason?: string;
@@ -614,5 +616,195 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
       }
     },
     30_000,
+  );
+
+  // Redesign verification: this is the entire reason PR #100 shipped
+  // broken — the classification logic depends on real DownloadManager +
+  // ConnectivityManager behavior that no mock can reproduce. Always
+  // restores Wi-Fi/airplane-mode state in a finally block so a failure here
+  // doesn't leave the device in a bad network state for later tests.
+  it(
+    "a download requiring unmetered data is classified blocked_metered when only metered is available, and forceResume restarts it allowing metered",
+    async () => {
+      await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
+      await setWifiEnabled(false);
+      try {
+        const raw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    { url: ${JSON.stringify(FIXTURE_URL)}, relativePath: "test/blocked-metered.bin", allowMetered: false },
+    (e) => events.push(e),
+  );
+  const downloadId = start.downloadId;
+
+  const deadline = Date.now() + 15000;
+  let blocked = events.find((e) => e.status === "blocked_metered");
+  while (!blocked && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    blocked = events.find((e) => e.status === "blocked_metered");
+  }
+  if (!blocked) {
+    return JSON.stringify({ reachedBlocked: false, events });
+  }
+
+  const resumeEvents = [];
+  const resumed = await mod.forceResume(downloadId, (e) => resumeEvents.push(e));
+  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
+  const resumeDeadline = Date.now() + 30000;
+  let finalEvent = resumeEvents.find(isTerminal);
+  while (!finalEvent && Date.now() < resumeDeadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    finalEvent = resumeEvents.find(isTerminal);
+  }
+  return JSON.stringify({
+    reachedBlocked: true,
+    originalDownloadId: downloadId,
+    resumedDownloadId: resumed.downloadId,
+    finalEvent,
+  });
+})()
+`.trim(),
+        )) as string;
+        const result = JSON.parse(raw) as {
+          reachedBlocked: boolean;
+          events?: DownloadEventLike[];
+          originalDownloadId?: number;
+          resumedDownloadId?: number;
+          finalEvent?: DownloadEventLike;
+        };
+
+        expect(
+          result.reachedBlocked,
+          `download never reached blocked_metered within 15s with Wi-Fi off; events=${JSON.stringify(result.events)}`,
+        ).toBe(true);
+        expect(result.resumedDownloadId).not.toBe(result.originalDownloadId);
+        expect(result.finalEvent?.status).toBe("complete");
+        expect(result.finalEvent?.bytesDownloaded).toBeGreaterThan(0);
+      } finally {
+        await setWifiEnabled(true);
+      }
+    },
+    60_000,
+  );
+
+  it(
+    "no network at all is classified blocked_no_network",
+    async () => {
+      await setAirplaneMode(true);
+      try {
+        const raw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  await mod.startDownload(
+    { url: ${JSON.stringify(FIXTURE_URL)}, relativePath: "test/blocked-no-network.bin" },
+    (e) => events.push(e),
+  );
+  const deadline = Date.now() + 15000;
+  let blocked = events.find((e) => e.status === "blocked_no_network");
+  while (!blocked && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    blocked = events.find((e) => e.status === "blocked_no_network");
+  }
+  return JSON.stringify({ reachedBlocked: !!blocked, events });
+})()
+`.trim(),
+        )) as string;
+        const result = JSON.parse(raw) as { reachedBlocked: boolean; events: DownloadEventLike[] };
+        expect(
+          result.reachedBlocked,
+          `download never reached blocked_no_network within 15s in airplane mode; events=${JSON.stringify(result.events)}`,
+        ).toBe(true);
+      } finally {
+        await setAirplaneMode(false);
+      }
+    },
+    30_000,
+  );
+
+  // Confirms DownloadRequestStore's persistence: a force-stop (simulating an
+  // app/process kill, not a device reboot — this environment cannot reboot
+  // the emulator itself, but SharedPreferences durability is identical
+  // either way, both being "survives process death") does not lose the
+  // metadata forceResume needs.
+  it(
+    "persisted request metadata survives an app process kill — forceResume still works after relaunch",
+    async () => {
+      await setAirplaneMode(false);
+      await setWifiEnabled(false);
+      try {
+        const startRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    { url: ${JSON.stringify(FIXTURE_URL)}, relativePath: "test/persist-restart.bin", allowMetered: false },
+    (e) => events.push(e),
+  );
+  const deadline = Date.now() + 15000;
+  let blocked = events.find((e) => e.status === "blocked_metered");
+  while (!blocked && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    blocked = events.find((e) => e.status === "blocked_metered");
+  }
+  return JSON.stringify({ downloadId: start.downloadId, reachedBlocked: !!blocked });
+})()
+`.trim(),
+        )) as string;
+        const started = JSON.parse(startRaw) as { downloadId: number; reachedBlocked: boolean };
+        expect(started.reachedBlocked, "setup: must reach blocked_metered before killing the process").toBe(true);
+
+        // Force-stop and relaunch WITHOUT clearing app data — the persisted
+        // SharedPreferences metadata must survive this.
+        await forceStopApp();
+        await startApp();
+        const newCdpPort = await waitFor(
+          0,
+          async () => {
+            try {
+              return await forwardWebViewCdp();
+            } catch {
+              return undefined;
+            }
+          },
+          { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket after relaunch" },
+        );
+        await evaluateInTarget(newCdpPort, "page", guestBundle);
+
+        const resumeRaw = (await evaluateInTarget(
+          newCdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const resumed = await mod.forceResume(${started.downloadId}, (e) => events.push(e));
+  return JSON.stringify({ resumedDownloadId: resumed.downloadId });
+})()
+`.trim(),
+        )) as string;
+        const resumed = JSON.parse(resumeRaw) as { resumedDownloadId: number };
+        expect(
+          resumed.resumedDownloadId,
+          "forceResume must succeed against a downloadId from BEFORE the process kill — proves DownloadRequestStore's persisted metadata survived",
+        ).not.toBe(started.downloadId);
+
+        cdpPort = newCdpPort; // subsequent tests in this file use the new port
+      } finally {
+        await setWifiEnabled(true);
+      }
+    },
+    90_000,
   );
 });
