@@ -13,14 +13,11 @@ android {
         // Matches the consuming app (src-tauri/android/app/build.gradle.kts)
         // and ANDROID_MIN_SDK in scripts/android-versions.env (enforced by
         // tests/android-versions-consistency.test.ts). litertlm-android's own
-        // AAR manifest declares minSdkVersion 23, so 28 is compatible.
+        // AAR manifest declares minSdkVersion 23, so 34 is compatible.
         //
-        // 28 is also the first level where the GPU `<uses-native-library>`
-        // entries in this module's AndroidManifest.xml actually bind — below
-        // 28 the platform ignores them and the GPU backend just fails to
-        // initialize, so `load()` silently fell back. Raising the floor to 28
-        // turns that from "degraded but tolerated" into "supported".
-        minSdk = 28
+        // 34 required for UIDT (User-Initiated Data Transfer) support, which
+        // the app uses to prioritize critical downloads while backgrounded.
+        minSdk = 34
     }
 
     // Mirrors the compile settings every other Tauri Android plugin in this

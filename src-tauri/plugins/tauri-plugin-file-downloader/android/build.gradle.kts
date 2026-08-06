@@ -10,10 +10,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        // Matches the consuming app and ANDROID_MIN_SDK in
+        // UIDT (JobInfo.setUserInitiated) requires API 34+. Bumped from 28 —
+        // PiDroid targets Pixel 10 Pro (API 36) only, well above this floor.
+        // Must equal minSdk in the app module and ANDROID_MIN_SDK in
         // scripts/android-versions.env (enforced by
         // tests/android-versions-consistency.test.ts).
-        minSdk = 28
+        minSdk = 34
     }
 
     // Mirrors the compile settings every other Tauri Android plugin in this

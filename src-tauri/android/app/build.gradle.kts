@@ -56,7 +56,7 @@ android {
         applicationId = "app.pidroid"
         // Keep in sync with ANDROID_MIN_SDK in scripts/android-versions.env
         // (enforced by tests/android-versions-consistency.test.ts).
-        minSdk = 28
+        minSdk = 34
         targetSdk = 36
         versionCode = buildVersionCode
         versionName = buildVersionName
