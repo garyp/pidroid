@@ -1,0 +1,144 @@
+package app.pidroid.plugins.downloader
+
+import android.content.Context
+import android.content.SharedPreferences
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
+
+/**
+ * Everything the engine needs to remember about one download in order to
+ * (a) classify it correctly (`allowMetered`), (b) recreate the request for
+ * `forceRestart` (everything else), and (c) resume it for `forceResume`
+ * (`bytesDownloaded` + `validator`, added for the UIDT engine — see the
+ * design spec's Transfer Engine section). Persisted via
+ * `DownloadRequestStore` so all of this keeps working across an app
+ * restart, device reboot, or the `:downloader` process being force-stopped
+ * independently of the main process.
+ */
+data class DownloadRequestMetadata(
+    val url: String,
+    val relativePath: String,
+    val headers: Map<String, String>?,
+    val allowMetered: Boolean,
+    val title: String?,
+    val description: String?,
+    /** Bytes of the temp file already on disk for this download, as of
+     * the last throttled persist (see DownloadEngine's progress-persist
+     * throttle) — NOT necessarily exactly what's on disk right this
+     * instant. A process kill loses at most a few seconds/MB of resume
+     * precision, never correctness: `forceResume` just re-requests from a
+     * slightly earlier offset than the true one, and the server's
+     * response (206 vs 200) is still the authority on whether that offset
+     * is valid at all. */
+    val bytesDownloaded: Long = 0,
+    /** The `ETag` or `Last-Modified` value from the response that produced
+     * the bytes already on disk, used as `If-Range` on the next resume
+     * attempt. Null if the server sent neither (resume is still attempted
+     * without a validator — see RangeResume.kt's `buildResumeHeaders`). */
+    val validator: String? = null,
+)
+
+/**
+ * Persists per-download request metadata to a private SharedPreferences
+ * file, with an in-memory cache. One JSON blob under a single key.
+ *
+ * Owned by the `:downloader` process (relocated from the main process in
+ * this task) — see the design spec's rationale: cross-process
+ * SharedPreferences access has real hazards on modern Android
+ * (MODE_MULTI_PROCESS has been unreliable/deprecated since N), so a
+ * single-owner-process model is safer than shared access. The main
+ * process never touches this file directly; it only ever sees this data
+ * via the Messenger IPC (DownloadIpcProtocol).
+ *
+ * Plain Android app-private storage — survives process death AND device
+ * reboot. Lost only if the app is uninstalled or its data is cleared.
+ */
+class DownloadRequestStore(ctx: Context) {
+    private val prefs: SharedPreferences =
+        ctx.getSharedPreferences("pidroid_downloader_state", Context.MODE_PRIVATE)
+    private val cache = ConcurrentHashMap<Long, DownloadRequestMetadata>()
+
+    init {
+        val raw = prefs.getString(KEY, null)
+        if (raw != null) {
+            try {
+                val obj = JSONObject(raw)
+                for (key in obj.keys()) {
+                    cache[key.toLong()] = fromJson(obj.getJSONObject(key))
+                }
+            } catch (e: Exception) {
+                // Corrupt/unreadable persisted state — start empty rather
+                // than crash the engine.
+            }
+        }
+    }
+
+    fun put(downloadId: Long, metadata: DownloadRequestMetadata) {
+        cache[downloadId] = metadata
+        persist()
+    }
+
+    fun get(downloadId: Long): DownloadRequestMetadata? = cache[downloadId]
+
+    fun remove(downloadId: Long) {
+        if (cache.remove(downloadId) != null) persist()
+    }
+
+    /** Updates only the resume-state fields for an in-progress download,
+     * called on DownloadEngine's throttled persist cadence (not on every
+     * chunk — see the design spec's progress-persistence rationale). */
+    fun updateProgress(downloadId: Long, bytesDownloaded: Long, validator: String?) {
+        val current = cache[downloadId] ?: return
+        cache[downloadId] = current.copy(bytesDownloaded = bytesDownloaded, validator = validator)
+        persist()
+    }
+
+    /** Drops any persisted entry whose downloadId isn't in `liveDownloadIds`
+     * — defensive cleanup for an entry that somehow survived past its
+     * download's own removal (e.g. a crash between the two). Called once
+     * at DownloadEngine construction. */
+    fun sweepOrphans(liveDownloadIds: Set<Long>) {
+        val stale = cache.keys.filter { it !in liveDownloadIds }
+        if (stale.isEmpty()) return
+        stale.forEach { cache.remove(it) }
+        persist()
+    }
+
+    private fun persist() {
+        val obj = JSONObject()
+        for ((id, metadata) in cache) {
+            obj.put(id.toString(), toJson(metadata))
+        }
+        prefs.edit().putString(KEY, obj.toString()).apply()
+    }
+
+    private fun toJson(m: DownloadRequestMetadata): JSONObject = JSONObject().apply {
+        put("url", m.url)
+        put("relativePath", m.relativePath)
+        put("headers", m.headers?.let { headers -> JSONObject().apply { headers.forEach { (k, v) -> put(k, v) } } } ?: JSONObject.NULL)
+        put("allowMetered", m.allowMetered)
+        put("title", m.title ?: JSONObject.NULL)
+        put("description", m.description ?: JSONObject.NULL)
+        put("bytesDownloaded", m.bytesDownloaded)
+        put("validator", m.validator ?: JSONObject.NULL)
+    }
+
+    private fun fromJson(obj: JSONObject): DownloadRequestMetadata {
+        val headersObj = obj.optJSONObject("headers")
+        val headers = headersObj?.let { h -> h.keys().asSequence().associateWith { h.getString(it) } }
+        return DownloadRequestMetadata(
+            url = obj.getString("url"),
+            relativePath = obj.getString("relativePath"),
+            headers = headers,
+            allowMetered = obj.getBoolean("allowMetered"),
+            title = if (obj.isNull("title")) null else obj.getString("title"),
+            description = if (obj.isNull("description")) null else obj.getString("description"),
+            bytesDownloaded = obj.optLong("bytesDownloaded", 0),
+            validator = if (obj.isNull("validator") || !obj.has("validator")) null else obj.getString("validator"),
+        )
+    }
+
+    companion object {
+        private const val KEY = "requests"
+    }
+}
