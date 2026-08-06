@@ -173,6 +173,32 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // forced to match pendingReplies' push order exactly, even across
     // threads — which is what makes global FIFO order a safe correlation
     // key here, not just an assumption.
+    //
+    // Fix round 3 (whole-branch review): a single global queue is still
+    // only correct under one more invariant it silently assumed: every
+    // ACCEPTED command replies EXACTLY ONCE, success or failure — never
+    // zero times, never more than once. That was actually false for
+    // CMD_CANCEL_DOWNLOAD/CMD_REMOVE_DOWNLOAD before this fix round: read
+    // DownloadEngineBindService.handleCommand — those two branches called
+    // NEITHER replyResult NOR replyError on success, only replyError in
+    // their catch block on failure. A successful cancel/remove's
+    // sendFireAndForget placeholder
+    // closure therefore sat at the head of pendingReplies forever, and the
+    // NEXT unrelated reply (for any other command) got popped into it and
+    // silently swallowed — the real caller's Promise hung, or
+    // listDownloads() stalled to its 2s timeout and returned an empty/
+    // wrong result. This fired on essentially every successful cancel/
+    // remove, not a rare race, since it required no concurrency at all —
+    // just one MORE command being sent afterward. Fixed by making
+    // DownloadEngineBindService.CMD_CANCEL_DOWNLOAD/CMD_REMOVE_DOWNLOAD
+    // also call replyResult(replyTo, downloadId) on success — the same
+    // EVT_COMMAND_RESULT/KEY_DOWNLOAD_ID shape every other command's
+    // success reply already used, so no protocol change was needed, only
+    // restoring the "always exactly one reply" invariant this whole design
+    // depends on. sendFireAndForget's placeholder closure needed no
+    // change: it already ignores `msg` entirely regardless of type (see
+    // its own doc comment), so it now correctly consumes the newly-
+    // restored success reply too.
     private val pendingReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
     private val sendLock = Any()
 
@@ -364,17 +390,29 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     /** Cancel/remove don't wait for a reply before resolving `invoke` — but
      * per `pendingReplies`' doc comment (fix round 2), they still MUST hold
      * their place in the global reply queue via `sendAwaitingReply`, or a
-     * later EVT_COMMAND_ERROR for one of these (CMD_CANCEL_DOWNLOAD/
-     * CMD_REMOVE_DOWNLOAD are also wrapped in try/catch server-side) would
-     * be misrouted to whatever unrelated call is next in line. */
+     * later reply for one of these commands would be misrouted to whatever
+     * unrelated call is next in line.
+     *
+     * The closure below deliberately ignores `msg` entirely rather than
+     * branching on `msg.what` — it must consume WHICHEVER reply arrives,
+     * silently, since this command's caller already resolved without
+     * waiting for one. This includes the success case (EVT_COMMAND_RESULT,
+     * carrying the same downloadId back — see DownloadEngineBindService's
+     * fix round 3, which made CMD_CANCEL_DOWNLOAD/CMD_REMOVE_DOWNLOAD reply
+     * on success too, not just failure) as well as the failure case
+     * (EVT_COMMAND_ERROR — e.g. a cancel/remove for a download the engine
+     * process already lost, which has nothing left to cancel anyway). A
+     * closure here that only handled EVT_COMMAND_ERROR and silently did
+     * nothing for any OTHER type would have been just as broken as not
+     * pushing a closure at all: `pendingReplies.poll()?.invoke(msg)` in
+     * `incomingHandler` still consumes the queue entry regardless of what
+     * the closure's body does with it, so "ignore unconditionally" and
+     * "explicitly ignore every known type" are equivalent here — the
+     * important thing is only that it's ONE closure per send, always
+     * popped by exactly the one reply that command generates. */
     private fun sendFireAndForget(what: Int, data: Bundle) {
         awaitBind()
-        sendAwaitingReply(what, data) { msg ->
-            // Best-effort — a cancel/remove for a download the engine
-            // process already lost (e.g. it was force-stopped) has
-            // nothing left to cancel anyway, so any EVT_COMMAND_ERROR here
-            // is expected and ignored.
-        }
+        sendAwaitingReply(what, data) { _ -> }
     }
 
     private fun sendCommandAwaitingResult(what: Int, data: Bundle, invoke: Invoke, onResult: (Long) -> Unit) {

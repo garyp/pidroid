@@ -101,15 +101,33 @@ class DownloadEngineBindService : Service() {
                 }
             }
             DownloadIpcProtocol.CMD_CANCEL_DOWNLOAD -> {
+                val id = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
                 try {
-                    DownloadEngine.cancelDownload(data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID))
+                    DownloadEngine.cancelDownload(id)
+                    // Whole-branch review fix round 3: this command family
+                    // used to reply only on failure (via the catch block
+                    // below), never on success — the only two commands in
+                    // this whole handler with that asymmetry. DownloaderPlugin
+                    // client's reply-correlation model (a single FIFO queue,
+                    // one entry pushed per outgoing message expecting any
+                    // reply) requires every accepted command to reply exactly
+                    // once, success or failure, or the next unrelated reply
+                    // gets silently consumed by this command's still-pending
+                    // queue entry. Reuses the same EVT_COMMAND_RESULT/
+                    // KEY_DOWNLOAD_ID shape every other command's success
+                    // reply already uses — no new protocol constants needed.
+                    replyResult(replyTo, id)
                 } catch (e: Exception) {
                     replyError(replyTo, e.message ?: "cancelDownload failed")
                 }
             }
             DownloadIpcProtocol.CMD_REMOVE_DOWNLOAD -> {
+                val id = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
                 try {
-                    DownloadEngine.removeDownload(data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID))
+                    DownloadEngine.removeDownload(id)
+                    // See CMD_CANCEL_DOWNLOAD's fix round 3 comment above —
+                    // same reasoning applies here.
+                    replyResult(replyTo, id)
                 } catch (e: Exception) {
                     replyError(replyTo, e.message ?: "removeDownload failed")
                 }
