@@ -72,6 +72,26 @@ export async function forceStopApp(): Promise<void> {
   await adb("shell", "am", "force-stop", PACKAGE);
 }
 
+/** Force-stops only the isolated `:downloader` process (Task-Manager-style
+ * kill), leaving the main app process running — used to verify process
+ * isolation actually works (a stuck download's process being killed must
+ * NOT take down the main app). `am force-stop` kills the whole app/UID by
+ * package name with no per-process granularity, and `am kill` (which DOES
+ * target a specific process by its full process name, but only if it's
+ * killable — i.e. not foreground) is unreliable for a bound service
+ * process. The reliable mechanism: find the `:downloader` process's PID via
+ * `ps` filtered on the process name, then `kill` it directly — this is what
+ * actually reproduces a Task-Manager "Stop" tap. See
+ * `docs/superpowers/specs/2026-08-06-uidt-download-engine-design.md`'s "Why
+ * a separate process" for what this is meant to prove. */
+export async function killDownloaderProcess(): Promise<void> {
+  const psOutput = await adb("shell", "ps", "-A");
+  const line = psOutput.split("\n").find((l) => l.includes(`${PACKAGE}:downloader`));
+  if (!line) return; // not running — nothing to kill, treat as already-stopped
+  const pid = line.trim().split(/\s+/)[1];
+  await adb("shell", "kill", "-9", pid);
+}
+
 /** Toggles the emulator/device's Wi-Fi radio via `svc wifi` — used to force
  * a "metered-only" network state (mobile data left on, Wi-Fi off) for the
  * blocked_metered classification test. Requires the device to actually

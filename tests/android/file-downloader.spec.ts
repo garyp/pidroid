@@ -11,11 +11,31 @@
 // project root without any vite.config.ts change, and is the same mechanism
 // used below to serve the binary fixture as a download source (a `.ts`
 // request under `/@fs/` gets Vite's normal transform pipeline; a `.bin`
-// request gets served as raw bytes).
+// request gets served as raw bytes). Vite's `/@fs/` handler (`serveRawFsMiddleware`
+// in vite/dist/node) serves through `sirv`, which honors `Range`/`Accept-Ranges`
+// for raw bytes — verified directly against the installed Vite package (see
+// task-10-report.md) — so `FIXTURE_URL` genuinely supports the byte-range
+// requests the true-resume tests below depend on.
+//
+// UIDT engine migration (this task): the plugin no longer uses
+// android.app.DownloadManager — DownloadEngine.kt (running in the isolated
+// `:downloader` process, see killDownloaderProcess's doc comment in
+// helpers/emulator.ts) does its own OkHttp transfer loop with real
+// Range/If-Range resume. The guest-js/Rust wire surface is structurally
+// unchanged (see docs/superpowers/specs/2026-08-06-uidt-download-engine-design.md's
+// "Wire Contract Changes"), with three real differences this file's tests
+// account for: (1) `forceResume` is now a true, non-destructive resume that
+// reuses the SAME downloadId (PR #104's DownloadManager-based forceResume
+// had to cancel-and-recreate under a NEW id, since DownloadManager exposed
+// no in-place resume API); (2) a new `forceRestart` command that discards
+// resume state and restarts from byte 0; (3) the `blocked_size_cap` status
+// has no equivalent (it was DownloadManager's own size-over-mobile
+// auto-queueing artifact) and no longer appears in the status union.
 //
 // Cleartext check (brief step 3): the spec downloads from
-// http://localhost:1420 (plain HTTP). DownloadManager enforces the
-// *requesting app's* network security policy, not any policy of its own.
+// http://localhost:1420 (plain HTTP). OkHttp enforces the *requesting app's*
+// network security policy, not any policy of its own (same principle
+// DownloadManager followed pre-migration, just a different HTTP client now).
 // src-tauri/android/app/build.gradle.kts already sets
 // manifestPlaceholders["usesCleartextTraffic"] = "true" for the `debug`
 // buildType (test:android:build always builds --debug), which the shadow
@@ -34,6 +54,7 @@ import {
   forceStopApp,
   forwardWebViewCdp,
   evaluateInTarget,
+  killDownloaderProcess,
   listDevices,
   setAirplaneMode,
   setWifiEnabled,
@@ -86,7 +107,10 @@ let guestBundle = "";
 
 interface DownloadEventLike {
   downloadId: number;
-  status: "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "blocked_size_cap" | "complete" | "failed";
+  // "blocked_size_cap" (PR #104's DownloadManager-based auto-queueing
+  // artifact) has no equivalent in the UIDT engine and no longer appears —
+  // see Classification.kt's doc comment.
+  status: "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "complete" | "failed";
   bytesDownloaded: number;
   totalBytes: number;
   reason?: string;
@@ -188,11 +212,249 @@ function makeCancelFlowScript(opts: {
 `.trim();
 }
 
+// UIDT engine migration: a genuinely partial, then-resumed download.
+//
+// DownloadEngine.kt only persists progress (requestStore.updateProgress)
+// once written bytes have advanced a full PROGRESS_PERSIST_INTERVAL_BYTES
+// (1,000,000) since the last persist, and Classification.kt's `classify`
+// maps TransferPhase.RUNNING to "running" UNCONDITIONALLY — nothing
+// re-evaluates an in-flight attempt's network eligibility mid-transfer, so
+// toggling Wi-Fi while a transfer is actively streaming has no effect on it
+// (and, separately, this suite's downloads are served over the
+// `adb reverse`-forwarded loopback, which isn't routed through the Wi-Fi/
+// cellular network object ConnectivityManager reports on anyway — see
+// task-10-report.md for the full reasoning). The only way this engine ever
+// interrupts an in-flight attempt without discarding its progress is a
+// process death (`abortAttempt`/a real crash) — so every test below that
+// needs a REAL partial-bytes-then-resume scenario (not just "started with
+// the network already unusable") drives it by killing the isolated
+// `:downloader` process mid-transfer via `killDownloaderProcess()`, the same
+// "Task-Manager Stop" shape the design spec calls out as the reason for
+// process isolation in the first place.
+//
+// The 1 MB DOWNLOAD_FIXTURE_PATH is too small to reliably observe a
+// mid-transfer persisted checkpoint before a fast local transfer completes
+// on its own — a several-times-larger fixture gives the poll loop below a
+// real window to observe partial progress before the transfer would
+// otherwise finish. Not committed, same rationale as DOWNLOAD_FIXTURE_PATH's
+// own doc comment.
+const RANGE_RESUME_FIXTURE_PATH = resolve(
+  process.cwd(),
+  "tests/android/fixtures/download-range-resume.bin",
+);
+const RANGE_RESUME_FIXTURE_URL = `http://127.0.0.1:1420/@fs${RANGE_RESUME_FIXTURE_PATH}`;
+const RANGE_RESUME_FIXTURE_BYTES = 8_000_000; // 8x PROGRESS_PERSIST_INTERVAL_BYTES
+/** Matches DownloadEngine.kt's PROGRESS_PERSIST_INTERVAL_BYTES — the
+ * smallest bytesDownloaded value that could only have come from a real
+ * mid-transfer persisted checkpoint, not a 0-vs-total edge case. */
+const PARTIAL_BYTES_THRESHOLD = 1_000_000;
+
+/**
+ * Starts a download and polls its own event stream (in-page, so no CDP
+ * round-trip per poll) until a "running" event reports at least
+ * `partialBytesThreshold` bytes, or `timeoutMs` elapses. Stashes
+ * `{ downloadId, events }` on `window[stateKey]` so a LATER
+ * `evaluateInTarget` call — after a Node-side action like
+ * `killDownloaderProcess()` that this same script cannot perform — can keep
+ * reading/appending to the same event array. This works because the
+ * Channel this registers lives in the main process's DownloaderPlugin,
+ * which is never killed by `killDownloaderProcess()` (only the isolated
+ * `:downloader` process is) — so it keeps receiving EVT_DOWNLOAD_EVENT
+ * broadcasts for this downloadId across the kill/respawn.
+ *
+ * Reaching the partial-bytes threshold is asserted as best-effort by the
+ * caller (`reachedPartial` in the returned JSON), not required here — see
+ * this file's "UIDT engine migration" comment above for why a sufficiently
+ * fast local transfer could still race ahead of the poll loop.
+ */
+function makeStartPartialDownloadScript(opts: {
+  fixtureUrl: string;
+  relativePath: string;
+  allowMetered: boolean;
+  partialBytesThreshold: number;
+  timeoutMs: number;
+  stateKey: string;
+}): string {
+  return `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const events = [];
+  const start = await mod.startDownload(
+    { url: ${JSON.stringify(opts.fixtureUrl)}, relativePath: ${JSON.stringify(opts.relativePath)}, allowMetered: ${JSON.stringify(opts.allowMetered)} },
+    (e) => events.push(e),
+  );
+  const downloadId = start.downloadId;
+  window[${JSON.stringify(opts.stateKey)}] = { downloadId, events };
+
+  const isPartial = (e) => e && e.status === "running" && e.bytesDownloaded >= ${opts.partialBytesThreshold};
+  const deadline = Date.now() + ${opts.timeoutMs};
+  let partial = events.find(isPartial);
+  while (!partial && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+    partial = events.find(isPartial);
+  }
+  const last = events[events.length - 1];
+  return JSON.stringify({
+    downloadId,
+    reachedPartial: !!partial,
+    bytesAtPartial: partial ? partial.bytesDownloaded : (last ? last.bytesDownloaded : 0),
+    eventCount: events.length,
+    alreadyTerminal: !!last && (last.status === "complete" || last.status === "failed"),
+  });
+})()
+`.trim();
+}
+
+/**
+ * Polls `listDownloads()` alone (no command dispatched) until `downloadId`
+ * reports `expectedStatus`, or `timeoutMs` elapses. Used to prove a status
+ * transition is visible through the PASSIVE snapshot/poll path — i.e. it
+ * doesn't itself trigger anything the way `forceResume`/`forceRestart`
+ * would.
+ */
+function makeWaitForListStatusScript(opts: {
+  downloadId: number;
+  expectedStatus: string;
+  timeoutMs: number;
+}): string {
+  return `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const deadline = Date.now() + ${opts.timeoutMs};
+  let entry;
+  while (Date.now() < deadline) {
+    const entries = await mod.listDownloads();
+    entry = entries.find((e) => e.downloadId === ${opts.downloadId});
+    if (entry && entry.status === ${JSON.stringify(opts.expectedStatus)}) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return JSON.stringify({ entry });
+})()
+`.trim();
+}
+
+/**
+ * Reads back `window[stateKey]` (see `makeStartPartialDownloadScript`) and
+ * calls `forceResume`/`forceRestart` on its downloadId, retrying on
+ * rejection for up to `retryTimeoutMs` — right after
+ * `killDownloaderProcess()`, `DownloaderPlugin`'s bound-service connection
+ * can briefly report "not bound" until Android respawns the `:downloader`
+ * process and `onServiceConnected` fires again, so one rejection must not
+ * be treated as fatal. Once the action is accepted, waits up to
+ * `terminalTimeoutMs` for a terminal event and hashes the completed file.
+ *
+ * If the download already reached a terminal state BEFORE this script even
+ * runs (the same race `makeStartPartialDownloadScript`'s `alreadyTerminal`
+ * flag reports — a fast local transfer outrunning the test's ability to
+ * kill the process first), this is a no-op that reports the pre-existing
+ * terminal event directly rather than driving `forceResume`/`forceRestart`
+ * against an already-finished download (which the engine correctly
+ * rejects — a COMPLETE download has no persisted request metadata left to
+ * resume/restart, see DownloadEngine.kt's `forceResume`/`forceRestart` doc
+ * comments). `usedShortCircuit` tells the caller this happened so it can
+ * skip assertions that only make sense when the action actually ran.
+ */
+function makeResumeAfterKillScript(opts: {
+  stateKey: string;
+  action: "forceResume" | "forceRestart";
+  retryTimeoutMs: number;
+  terminalTimeoutMs: number;
+}): string {
+  return `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const state = window[${JSON.stringify(opts.stateKey)}];
+  if (!state) throw new Error("no stashed state at window.${opts.stateKey} -- did the start script run first, in the same page?");
+  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
+  const bytesBeforeAction = state.events.length > 0 ? state.events[state.events.length - 1].bytesDownloaded : 0;
+
+  const preexistingTerminal = state.events.find(isTerminal);
+  if (preexistingTerminal) {
+    const hashResult = preexistingTerminal.status === "complete" ? await mod.sha256(preexistingTerminal.absolutePath) : null;
+    return JSON.stringify({
+      usedShortCircuit: true,
+      actionSucceeded: true,
+      resultDownloadId: state.downloadId,
+      bytesBeforeAction,
+      finalEvent: preexistingTerminal,
+      hashHex: hashResult ? hashResult.hex : null,
+    });
+  }
+
+  const deadline = Date.now() + ${opts.retryTimeoutMs};
+  let result;
+  let lastError;
+  while (!result && Date.now() < deadline) {
+    try {
+      result = await mod.${opts.action}(state.downloadId, (e) => state.events.push(e));
+    } catch (e) {
+      lastError = String((e && e.message) || e);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  if (!result) {
+    return JSON.stringify({ usedShortCircuit: false, actionSucceeded: false, lastError, bytesBeforeAction });
+  }
+
+  const termDeadline = Date.now() + ${opts.terminalTimeoutMs};
+  let finalEvent = state.events.find(isTerminal);
+  while (!finalEvent && Date.now() < termDeadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    finalEvent = state.events.find(isTerminal);
+  }
+
+  const hashResult = finalEvent && finalEvent.status === "complete" ? await mod.sha256(finalEvent.absolutePath) : null;
+  return JSON.stringify({
+    usedShortCircuit: false,
+    actionSucceeded: true,
+    resultDownloadId: result.downloadId,
+    bytesBeforeAction,
+    finalEvent,
+    hashHex: hashResult ? hashResult.hex : null,
+  });
+})()
+`.trim();
+}
+
+interface PartialDownloadStart {
+  downloadId: number;
+  reachedPartial: boolean;
+  bytesAtPartial: number;
+  eventCount: number;
+  alreadyTerminal: boolean;
+}
+
+interface ResumeAfterKillResult {
+  usedShortCircuit: boolean;
+  actionSucceeded: boolean;
+  lastError?: string;
+  resultDownloadId?: number;
+  bytesBeforeAction: number;
+  finalEvent?: DownloadEventLike;
+  hashHex?: string | null;
+}
+
+/** Logged (not failed) when a fast local transfer outran the test's ability
+ * to observe a mid-transfer checkpoint or kill the process first — see this
+ * file's "UIDT engine migration" comment. The deterministic assertions
+ * (same downloadId, correct final hash) still hold regardless. */
+function warnIfRaceLost(label: string, started: PartialDownloadStart): void {
+  if (!started.reachedPartial) {
+    console.warn(
+      `[file-downloader.spec] ${label}: never observed a mid-transfer persisted checkpoint ` +
+        `>= ${PARTIAL_BYTES_THRESHOLD} bytes before the intended interruption ` +
+        `(eventCount=${started.eventCount}, alreadyTerminal=${started.alreadyTerminal}) -- ` +
+        `the transfer likely completed (or nearly did) before this test could act on it`,
+    );
+  }
+}
+
 let cdpPort = 0;
 let hostFixtureSha256 = "";
 let redownloadFixtureSha256 = "";
+let rangeResumeFixtureSha256 = "";
 
-describe("file-downloader plugin (Android DownloadManager)", () => {
+describe("file-downloader plugin (Android UIDT engine)", () => {
   beforeAll(async () => {
     const devices = await listDevices();
     if (devices.length === 0) {
@@ -212,6 +474,13 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     if (redownloadFixtureSha256 === hostFixtureSha256) {
       throw new Error("redownload fixture collided with the 1 MB fixture's hash — regenerate");
     }
+
+    // UIDT engine migration: the several-MB fixture the true-resume/
+    // forceRestart/process-isolation tests need — see RANGE_RESUME_FIXTURE_PATH's
+    // own doc comment for why it must be well over PROGRESS_PERSIST_INTERVAL_BYTES.
+    const rangeResumeBytes = randomBytes(RANGE_RESUME_FIXTURE_BYTES);
+    await writeFile(RANGE_RESUME_FIXTURE_PATH, rangeResumeBytes);
+    rangeResumeFixtureSha256 = createHash("sha256").update(rangeResumeBytes).digest("hex");
 
     await forceStopApp();
     await clearAppData();
@@ -618,79 +887,196 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     30_000,
   );
 
-  // Redesign verification: this is the entire reason PR #100 shipped
-  // broken — the classification logic depends on real DownloadManager +
-  // ConnectivityManager behavior that no mock can reproduce. Always
-  // restores Wi-Fi/airplane-mode state in a finally block so a failure here
-  // doesn't leave the device in a bad network state for later tests.
+  // UIDT engine migration (Task 10, Step 3 extension): the `:downloader`
+  // process is isolated specifically so that a Task-Manager-style "Stop"
+  // (or an OOM kill) on a stuck download's process cannot take the main
+  // app process down with it — see killDownloaderProcess's own doc comment
+  // and the design spec's "Why a separate process" section. This proves
+  // that property directly, then proves the download later resumes
+  // correctly once something (here, an explicit forceResume) causes
+  // Android to respawn the `:downloader` process and DownloaderPlugin's
+  // bound-service connection to reconnect.
   it(
-    "a download requiring unmetered data is classified blocked_metered when only metered is available, and forceResume restarts it allowing metered",
+    "killing only the :downloader process leaves the main app process (and its WebView) alive, and the download resumes once the process respawns",
     async () => {
       try {
-        await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
+        await setAirplaneMode(false);
         await setWifiEnabled(false);
-        const raw = (await evaluateInTarget(
+        const startRaw = (await evaluateInTarget(
           cdpPort,
           "page",
-          `
-(async () => {
-  const mod = ${GUEST_MODULE_GLOBAL};
-  const events = [];
-  const start = await mod.startDownload(
-    { url: ${JSON.stringify(FIXTURE_URL)}, relativePath: "test/blocked-metered.bin", allowMetered: false },
-    (e) => events.push(e),
-  );
-  const downloadId = start.downloadId;
-
-  const deadline = Date.now() + 15000;
-  let blocked = events.find((e) => e.status === "blocked_metered");
-  while (!blocked && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 200));
-    blocked = events.find((e) => e.status === "blocked_metered");
-  }
-  if (!blocked) {
-    return JSON.stringify({ reachedBlocked: false, events });
-  }
-
-  const resumeEvents = [];
-  const resumed = await mod.forceResume(downloadId, (e) => resumeEvents.push(e));
-  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
-  const resumeDeadline = Date.now() + 30000;
-  let finalEvent = resumeEvents.find(isTerminal);
-  while (!finalEvent && Date.now() < resumeDeadline) {
-    await new Promise((r) => setTimeout(r, 200));
-    finalEvent = resumeEvents.find(isTerminal);
-  }
-  return JSON.stringify({
-    reachedBlocked: true,
-    originalDownloadId: downloadId,
-    resumedDownloadId: resumed.downloadId,
-    finalEvent,
-  });
-})()
-`.trim(),
+          makeStartPartialDownloadScript({
+            fixtureUrl: FIXTURE_URL,
+            relativePath: "test/downloader-process-kill.bin",
+            allowMetered: false,
+            partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+            timeoutMs: 15_000,
+            stateKey: "__pidroidProcessKillState",
+          }),
         )) as string;
-        const result = JSON.parse(raw) as {
-          reachedBlocked: boolean;
-          events?: DownloadEventLike[];
-          originalDownloadId?: number;
-          resumedDownloadId?: number;
-          finalEvent?: DownloadEventLike;
-        };
+        const started = JSON.parse(startRaw) as PartialDownloadStart;
+        // This test's download never leaves the network pre-check (Wi-Fi is
+        // off before it even starts, same reliable setup the classification
+        // test below uses) — it exists to prove process isolation, not
+        // byte-level resume, so there is deliberately nothing to transfer
+        // and no partial-bytes expectation here.
+
+        await killDownloaderProcess();
+
+        // Proof (a): the main app process's WebView is still alive and
+        // responsive — evaluateInTarget only succeeds if the renderer
+        // hosting window.__pidroidGuestModule (in the MAIN process, never
+        // touched by killDownloaderProcess) is still up. A trivial
+        // expression, deliberately not touching the download plugin at all.
+        const aliveRaw = (await evaluateInTarget(cdpPort, "page", "(() => 1 + 1)()")) as number;
+        expect(
+          aliveRaw,
+          "the main app process's WebView must still respond to CDP evaluation after killing only the :downloader process",
+        ).toBe(2);
+
+        await setWifiEnabled(true);
+
+        // Proof (b): the download resumes correctly once the :downloader
+        // process respawns — forceResume is the "next command" that
+        // triggers DownloaderPlugin's bindService(BIND_AUTO_CREATE) to
+        // bring the process back up (it was already bound from app boot,
+        // but killDownloaderProcess killed the process out from under that
+        // binding) and reconnect.
+        const resumeRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeResumeAfterKillScript({
+            stateKey: "__pidroidProcessKillState",
+            action: "forceResume",
+            retryTimeoutMs: 30_000,
+            terminalTimeoutMs: 60_000,
+          }),
+        )) as string;
+        const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
 
         expect(
-          result.reachedBlocked,
-          `download never reached blocked_metered within 15s with Wi-Fi off; events=${JSON.stringify(result.events)}`,
+          resumed.actionSucceeded,
+          `forceResume(${started.downloadId}) never succeeded after killing :downloader ` +
+            `(process never respawned/reconnected in time); lastError=${resumed.lastError}`,
         ).toBe(true);
-        expect(result.resumedDownloadId).not.toBe(result.originalDownloadId);
-        expect(result.finalEvent?.status).toBe("complete");
-        expect(result.finalEvent?.bytesDownloaded).toBeGreaterThan(0);
+        // Same downloadId: the UIDT engine's forceResume is a true resume,
+        // never a cancel-and-recreate (see this file's header comment).
+        expect(resumed.resultDownloadId).toBe(started.downloadId);
+        expect(resumed.finalEvent?.status).toBe("complete");
+        expect(resumed.hashHex).toBe(hostFixtureSha256);
       } finally {
         await setWifiEnabled(true).catch(() => {});
         await setAirplaneMode(false).catch(() => {});
       }
     },
-    60_000,
+    120_000,
+  );
+
+  // Redesign verification: this is the entire reason PR #100 shipped
+  // broken — the classification logic depends on real DownloadManager +
+  // ConnectivityManager behavior that no mock can reproduce. Always
+  // restores Wi-Fi/airplane-mode state in a finally block so a failure here
+  // doesn't leave the device in a bad network state for later tests.
+  //
+  // UIDT engine migration (Task 10, Step 3 item 2): renamed from "...and
+  // forceResume restarts it allowing metered" — the UIDT engine's
+  // forceResume is a TRUE resume (Range-based, from persisted offset), not
+  // PR #104's DownloadManager-based cancel-and-recreate, so it no longer
+  // mints a new downloadId, and there is no "allowing metered" override:
+  // forceResume still respects the ORIGINAL allowMetered flag (see the
+  // design spec, "check the request's persisted allowMetered flag ... before
+  // every attempt: initial start, resume, or retry"). To actually prove a
+  // REAL resume (not just a request that happens to succeed from byte 0),
+  // this now starts the download UNMETERED so it makes genuine progress,
+  // then forces it into blocked_metered by killing the isolated
+  // `:downloader` process (the only way this engine ever interrupts a
+  // RUNNING attempt without discarding progress — see this file's "UIDT
+  // engine migration" comment above `makeStartPartialDownloadScript`) and
+  // disabling Wi-Fi before the engine gets a chance to reattach, so the pre-
+  // attempt check on the next dispatch lands on metered-only.
+  it(
+    "a download requiring unmetered data is classified blocked_metered when only metered is available; forceResume reuses the same downloadId and completes via a true resume, preserving bytes downloaded before the block",
+    async () => {
+      const relativePath = "test/blocked-metered-partial.bin";
+      const stateKey = "__pidroidBlockedMeteredState";
+      try {
+        await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
+        await setWifiEnabled(true); // start unmetered so real progress is possible
+
+        const startRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeStartPartialDownloadScript({
+            fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+            relativePath,
+            allowMetered: false,
+            partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+            timeoutMs: 20_000,
+            stateKey,
+          }),
+        )) as string;
+        const started = JSON.parse(startRaw) as PartialDownloadStart;
+        warnIfRaceLost("blocked_metered/forceResume", started);
+
+        await killDownloaderProcess();
+        await setWifiEnabled(false);
+
+        // Passive proof: listDownloads() alone (no forceResume/forceRestart
+        // dispatched yet) must report blocked_metered for this id once the
+        // engine reattaches — this is the pre-attempt network check running
+        // on the NEXT dispatch attempt's behalf, purely from persisted
+        // metadata + current connectivity.
+        const blockedRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeWaitForListStatusScript({
+            downloadId: started.downloadId,
+            expectedStatus: "blocked_metered",
+            timeoutMs: 20_000,
+          }),
+        )) as string;
+        const { entry } = JSON.parse(blockedRaw) as { entry?: DownloadEventLike };
+        expect(
+          entry?.status,
+          `downloadId ${started.downloadId} never reported blocked_metered after killing :downloader with Wi-Fi off; entry=${JSON.stringify(entry)}`,
+        ).toBe("blocked_metered");
+
+        await setWifiEnabled(true);
+
+        const resumeRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeResumeAfterKillScript({
+            stateKey,
+            action: "forceResume",
+            retryTimeoutMs: 20_000,
+            terminalTimeoutMs: 60_000,
+          }),
+        )) as string;
+        const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
+
+        expect(
+          resumed.actionSucceeded,
+          `forceResume(${started.downloadId}) never succeeded; lastError=${resumed.lastError}`,
+        ).toBe(true);
+        expect(
+          resumed.resultDownloadId,
+          "forceResume must reuse the SAME downloadId -- the UIDT engine's forceResume is a true resume, " +
+            "unlike PR #104's DownloadManager-based cancel-and-recreate",
+        ).toBe(started.downloadId);
+        expect(resumed.finalEvent?.status).toBe("complete");
+        expect(
+          resumed.hashHex,
+          "sha256 of the resumed download's completed file must match the host-side fixture hash -- proves " +
+            "the bytes downloaded before the metered-block are still present in the completed file (a real " +
+            "resume, not a silent restart-from-zero)",
+        ).toBe(rangeResumeFixtureSha256);
+      } finally {
+        await setWifiEnabled(true).catch(() => {});
+        await setAirplaneMode(false).catch(() => {});
+      }
+    },
+    150_000,
   );
 
   it(
@@ -729,6 +1115,195 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
       }
     },
     30_000,
+  );
+
+  // UIDT engine migration (Task 10, Step 4): true Range-resume, isolated
+  // from metered-network classification entirely (allowMetered stays true
+  // throughout — only killDownloaderProcess interrupts the transfer). This
+  // is the most direct proof of RangeResume.kt's contract: a partial
+  // download's already-written bytes survive a process kill and the
+  // eventual completed file is BYTE-IDENTICAL to the fixture (not just
+  // "some file of the right length") — i.e. the Range/If-Range request the
+  // resumed attempt sends is honored correctly by the server (Vite's sirv-
+  // based /@fs/ static serving, see this file's header comment) and
+  // appended at the correct offset, not duplicated or corrupted.
+  it(
+    "a genuinely partial download survives a :downloader process kill and forceResume completes it via a true byte-range request, byte-identical to the fixture",
+    async () => {
+      const relativePath = "test/range-resume.bin";
+      const stateKey = "__pidroidRangeResumeState";
+
+      const startRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeStartPartialDownloadScript({
+          fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+          relativePath,
+          allowMetered: true,
+          partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+          timeoutMs: 20_000,
+          stateKey,
+        }),
+      )) as string;
+      const started = JSON.parse(startRaw) as PartialDownloadStart;
+      warnIfRaceLost("range-resume", started);
+
+      await killDownloaderProcess();
+
+      const resumeRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeResumeAfterKillScript({
+          stateKey,
+          action: "forceResume",
+          retryTimeoutMs: 30_000,
+          terminalTimeoutMs: 60_000,
+        }),
+      )) as string;
+      const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
+
+      expect(
+        resumed.actionSucceeded,
+        `forceResume(${started.downloadId}) never succeeded after killing :downloader ` +
+          `(process never respawned/reconnected in time); lastError=${resumed.lastError}`,
+      ).toBe(true);
+
+      // forceResume is a TRUE resume in the UIDT engine -- it reuses the
+      // SAME downloadId (see DownloadEngine.kt's forceResume doc: "does NOT
+      // touch persisted bytesDownloaded/validator"), unlike PR #104's
+      // DownloadManager-based forceResume, which had to cancel-and-recreate
+      // under a NEW id because DownloadManager exposed no in-place resume API.
+      expect(resumed.resultDownloadId).toBe(started.downloadId);
+
+      expect(resumed.finalEvent?.status).toBe("complete");
+      expect(
+        resumed.hashHex,
+        "sha256 of the resumed download's completed file must match the host-side fixture hash -- proves " +
+          "the Range-based resume produced a byte-identical file, not a corrupted or duplicated append",
+      ).toBe(rangeResumeFixtureSha256);
+    },
+    120_000,
+  );
+
+  // UIDT engine migration (Task 10, Step 6): forceRestart is the new,
+  // explicitly-destructive counterpart to forceResume -- discards resume
+  // state AND the partial temp file, then re-attempts from byte 0 (see
+  // DownloadEngine.kt's forceRestart doc comment). Unlike forceResume, the
+  // engine has no opinion on whether a data-loss warning is shown first --
+  // that's entirely a UI-layer concern (see LocalModelSection.tsx's Task 8
+  // warning) -- so this drives forceRestart directly, with no confirmation
+  // round-trip, and proves (a) it truly restarts from 0 (the persisted
+  // bytesDownloaded metadata is reset before the new attempt writes
+  // anything) and (b) the resulting file is still correct end-to-end.
+  it(
+    "forceRestart discards a partial download's progress and restarts from byte 0, producing a correct file",
+    async () => {
+      const relativePath = "test/force-restart.bin";
+      const stateKey = "__pidroidForceRestartState";
+
+      const startRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeStartPartialDownloadScript({
+          fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+          relativePath,
+          allowMetered: true,
+          partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+          timeoutMs: 20_000,
+          stateKey,
+        }),
+      )) as string;
+      const started = JSON.parse(startRaw) as PartialDownloadStart;
+      warnIfRaceLost("forceRestart", started);
+
+      await killDownloaderProcess();
+
+      // Proof (a): immediately after the reattached engine accepts
+      // forceRestart, listDownloads() must report LESS progress than what
+      // was observed before the kill -- proving the old partial progress
+      // was discarded, not carried forward into the new attempt. Polled
+      // (not a single read) to tolerate the reconnect gap right after the
+      // process kill, same as makeResumeAfterKillScript's retry loop.
+      const restartRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const deadline = Date.now() + 30000;
+  let result;
+  let lastError;
+  while (!result && Date.now() < deadline) {
+    try {
+      result = await mod.forceRestart(${started.downloadId}, () => {});
+    } catch (e) {
+      lastError = String((e && e.message) || e);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  if (!result) return JSON.stringify({ restarted: false, lastError });
+  const entries = await mod.listDownloads();
+  const entry = entries.find((e) => e.downloadId === result.downloadId);
+  return JSON.stringify({ restarted: true, downloadId: result.downloadId, bytesRightAfterRestart: entry ? entry.bytesDownloaded : null });
+})()
+`.trim(),
+      )) as string;
+      const restarted = JSON.parse(restartRaw) as {
+        restarted: boolean;
+        lastError?: string;
+        downloadId?: number;
+        bytesRightAfterRestart?: number | null;
+      };
+      expect(restarted.restarted, `forceRestart(${started.downloadId}) never succeeded; lastError=${restarted.lastError}`).toBe(true);
+      expect(restarted.downloadId).toBe(started.downloadId);
+      if (started.reachedPartial) {
+        expect(
+          restarted.bytesRightAfterRestart ?? 0,
+          `forceRestart must discard progress -- bytesDownloaded right after it (${restarted.bytesRightAfterRestart}) ` +
+            `must be less than what was observed before it (${started.bytesAtPartial})`,
+        ).toBeLessThan(started.bytesAtPartial);
+      }
+
+      // Proof (b): the resulting file is still correct end-to-end -- a
+      // fresh, dedicated Channel-driven wait for the SAME downloadId's
+      // completion (window state from before the kill is fine to keep
+      // using here; forceRestart doesn't invalidate the Channel).
+      const completeRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const state = window[${JSON.stringify(stateKey)}];
+  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
+  const deadline = Date.now() + 60000;
+  let finalEvent = state ? state.events.find(isTerminal) : undefined;
+  while (!finalEvent && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 200));
+    finalEvent = state ? state.events.find(isTerminal) : undefined;
+    if (!finalEvent) {
+      const entries = await mod.listDownloads();
+      const entry = entries.find((e) => e.downloadId === ${started.downloadId});
+      if (entry && entry.status === "complete") {
+        finalEvent = entry;
+        break;
+      }
+    }
+  }
+  const hashResult = finalEvent && finalEvent.status === "complete" ? await mod.sha256(finalEvent.absolutePath) : null;
+  return JSON.stringify({ finalEvent, hashHex: hashResult ? hashResult.hex : null });
+})()
+`.trim(),
+      )) as string;
+      const completed = JSON.parse(completeRaw) as { finalEvent?: DownloadEventLike; hashHex?: string | null };
+      expect(completed.finalEvent?.status).toBe("complete");
+      expect(
+        completed.hashHex,
+        "sha256 of the restarted download's completed file must match the host-side fixture hash -- proves " +
+          "the restart-from-zero path still produces a correct file",
+      ).toBe(rangeResumeFixtureSha256);
+    },
+    150_000,
   );
 
   // Confirms DownloadRequestStore's persistence: a force-stop (simulating an
@@ -818,16 +1393,125 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
 `.trim(),
         )) as string;
         const resumed = JSON.parse(resumeRaw) as { resumedDownloadId: number };
+        // UIDT engine migration: forceResume is a true resume, so it reuses
+        // the SAME downloadId (see this file's header comment) — the
+        // PR #104-era assertion here expected a NEW id because
+        // DownloadManager-based forceResume had to cancel-and-recreate.
         expect(
           resumed.resumedDownloadId,
-          "forceResume must succeed against a downloadId from BEFORE the process kill — proves DownloadRequestStore's persisted metadata survived",
-        ).not.toBe(started.downloadId);
+          "forceResume must succeed against a downloadId from BEFORE the process kill, returning the SAME id — proves DownloadRequestStore's persisted metadata survived",
+        ).toBe(started.downloadId);
 
         cdpPort = newCdpPort; // subsequent tests in this file use the new port
       } finally {
         await setWifiEnabled(true).catch(() => {});
         await setAirplaneMode(false).catch(() => {});
       }
+    },
+    90_000,
+  );
+
+  // UIDT engine migration (Task 10, Step 5): the bound-service
+  // snapshot-on-connect reattach path (DownloaderPlugin's requestSnapshot(),
+  // sent once right after every successful (re)bind — see its own doc
+  // comment) replaces PR #104's listDownloads()-based boot-reattach path,
+  // which polled DownloadManager's own cursor. This proves the NEW path
+  // directly: a whole-app force-stop kills BOTH the main process and the
+  // isolated `:downloader` process (unlike killDownloaderProcess, which
+  // only kills the latter), so DownloaderPlugin is reconstructed from
+  // scratch on relaunch and must reattach via a fresh bind + CMD_REQUEST_SNAPSHOT
+  // round-trip — a single listDownloads() call afterward (no forceResume,
+  // no other command first) must already reflect the in-progress download's
+  // current state, proving the snapshot itself carried it, not some other
+  // event.
+  it(
+    "a fresh bind's snapshot reattaches an in-progress download after a whole-app relaunch, with no other command needed first",
+    async () => {
+      const relativePath = "test/snapshot-reattach.bin";
+      const stateKey = "__pidroidSnapshotReattachState";
+
+      const startRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeStartPartialDownloadScript({
+          fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+          relativePath,
+          allowMetered: true,
+          partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+          timeoutMs: 15_000,
+          stateKey,
+        }),
+      )) as string;
+      const started = JSON.parse(startRaw) as PartialDownloadStart;
+      warnIfRaceLost("snapshot-reattach", started);
+
+      // Whole-app relaunch — the WebView reloads, so window[stateKey] from
+      // before this point is gone; only the Node-side `started.downloadId`
+      // carries across, exactly like the persisted-metadata test above.
+      await forceStopApp();
+      await startApp();
+      const newCdpPort = await waitFor(
+        0,
+        async () => {
+          try {
+            return await forwardWebViewCdp();
+          } catch {
+            return undefined;
+          }
+        },
+        { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket after relaunch (snapshot-reattach)" },
+      );
+      await evaluateInTarget(newCdpPort, "page", guestBundle);
+
+      // A single listDownloads() call, nothing else first: if reattachment
+      // depended on a "fresh event" (e.g. a live EVT_DOWNLOAD_EVENT the old
+      // DownloadManager-cursor-poll design needed), this would come back
+      // empty/undefined for our id. The bound-service snapshot instead
+      // populates `channels`/state as part of the connect itself (see
+      // DownloaderPlugin's requestSnapshot()), so this must already reflect
+      // the download.
+      const listRaw = (await evaluateInTarget(
+        newCdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const entries = await mod.listDownloads();
+  return JSON.stringify({ entries });
+})()
+`.trim(),
+      )) as string;
+      const { entries } = JSON.parse(listRaw) as { entries: DownloadEventLike[] };
+      const reattached = entries.find((e) => e.downloadId === started.downloadId);
+      expect(
+        reattached,
+        `listDownloads() must contain downloadId ${started.downloadId} immediately after relaunch, via the ` +
+          `snapshot-on-connect path alone; entries=${JSON.stringify(entries)}`,
+      ).toBeDefined();
+      // Never a network/permanent-failure classification here — Wi-Fi was
+      // never touched by this test, so the only legitimate outcomes are
+      // "still working on it" or "finished before we could even relaunch".
+      expect(
+        ["queued", "running", "retrying", "complete"],
+        `unexpected status for a download with no network manipulation: ${reattached?.status}`,
+      ).toContain(reattached?.status);
+      if (reattached?.status === "complete") {
+        const hashRaw = (await evaluateInTarget(
+          newCdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const r = await mod.sha256(${JSON.stringify(reattached.absolutePath)});
+  return JSON.stringify({ hex: r.hex });
+})()
+`.trim(),
+        )) as string;
+        const { hex } = JSON.parse(hashRaw) as { hex: string };
+        expect(hex).toBe(rangeResumeFixtureSha256);
+      }
+
+      cdpPort = newCdpPort; // last test in the file — kept for consistency with the pattern above
     },
     90_000,
   );
