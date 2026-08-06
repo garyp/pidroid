@@ -387,3 +387,41 @@ describe("WASM call-failure dispatch", () => {
     }
   }, 60000);
 });
+
+// The `cause` enrichment is best-effort. This is the only test here that builds
+// its own error rather than capturing a real one, and deliberately so: it is not
+// simulating a WASM failure (the abort it is paired with is real), it is
+// simulating a *future dependency* whose error objects are frozen. Assigning
+// `cause` on one of those throws a TypeError in strict mode, and that TypeError
+// would escape from inside exec()'s `finally` and replace the error that should
+// have propagated — the exact invariant this dispatcher exists to hold.
+describe("WASM call-failure dispatch: cause enrichment is best-effort", () => {
+  it("still propagates the original error when its `cause` cannot be assigned", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const engine = new QuickJsEngine();
+      const realAbort = await captureRealAbort(engine);
+      const frozen = Object.freeze(new Error("frozen by some future dependency"));
+      // Sanity: this really is the hostile shape, not a no-op.
+      expect(() => {
+        (frozen as { cause?: unknown }).cause = realAbort;
+      }).toThrow(TypeError);
+
+      let thrown: unknown;
+      try {
+        internals(engine).settleWasmCallFailures([
+          { site: "host-call teardown", error: frozen },
+          { site: "context dispose", error: realAbort },
+        ]);
+      } catch (e) {
+        thrown = e;
+      }
+      // Same object out, untouched, and the recycle still happened.
+      expect(thrown).toBe(frozen);
+      expect((frozen as Error).cause).toBeUndefined();
+      expect(internals(engine).modulePromise).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60000);
+});

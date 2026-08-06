@@ -384,7 +384,7 @@ function formatGuestError(dumped: unknown): string {
  * Gates exactly one decision — whether a teardown failure is allowed to be
  * swallowed so the run's already-computed result survives. It deliberately does
  * NOT gate the module recycle, which is unconditional; see
- * settleTeardownFailures.
+ * settleWasmCallFailures.
  *
  * Both halves are load-bearing. `abort()` (see the `Aborted(` string in every
  * `@jitl/quickjs-wasmfile-release-sync` glue build) is the only thing on this
@@ -633,7 +633,21 @@ export class QuickJsEngine implements JsEngine {
     // informative than ours and the canary above logged both objects anyway.
     const companion = failures.find((failure) => failure !== propagating);
     if (companion && propagating.error instanceof Error && propagating.error.cause === undefined) {
-      propagating.error.cause = companion.error;
+      try {
+        propagating.error.cause = companion.error;
+      } catch {
+        // Best-effort, and it MUST stay that way: assigning `cause` on a frozen
+        // or sealed Error, or one whose `cause` is accessor-backed, throws a
+        // TypeError in strict mode. Neither shape this path produces today
+        // (emscripten's RuntimeError, quickjs-emscripten-core's
+        // QuickJSUseAfterFree) is either of those, so this is unreachable until
+        // a dependency changes — but if it ever did throw, it would throw from
+        // inside exec()'s `finally` and replace the propagating error with an
+        // unrelated TypeError, breaking the one invariant this whole path
+        // exists to hold: the same object always propagates. Enriching the
+        // error is a convenience; propagating the right error is not.
+        // The canary already logged both objects, so nothing is lost here.
+      }
     }
     throw propagating.error;
   }
