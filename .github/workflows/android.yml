@@ -288,6 +288,18 @@ jobs:
 
       # Attempt 1 is continue-on-error, so it never fails the job on its own;
       # this step is the single place the job's pass/fail is decided.
+      #
+      # a1 can also be "skipped" (or, if the step context was never
+      # evaluated, an empty string) rather than "success"/"failure" — that
+      # happens when an earlier step (most likely "Build debug APK (outside
+      # the emulator's timed phase)") fails and GitHub's default success()
+      # gate skips both emulator-attempt steps outright. Neither attempt ran
+      # in that case, the retry gate has no verdict file to read and falls
+      # back to "infra", and without a dedicated check that would silently
+      # fall through to the generic "failed on both attempts" message below —
+      # which is wrong and points triage at the emulator instead of the build
+      # step's own log. Check for that first so it can't be shadowed by the
+      # other branches.
       - name: Report suite outcome
         if: always()
         run: |
@@ -295,6 +307,10 @@ jobs:
           a2="${{ steps.android_attempt2.outcome }}"
           verdict="${{ steps.retry_decision.outputs.verdict }}"
           echo "attempt1=$a1  attempt2=${a2:-skipped}  verdict=$verdict"
+          if [ "$a1" != "success" ] && [ "$a1" != "failure" ]; then
+            echo "::error::Android suite never ran — an earlier step failed before the emulator attempts, most likely 'Build debug APK (outside the emulator's timed phase)'. This is NOT an emulator failure; check that step's log."
+            exit 1
+          fi
           if [ "$a1" = "success" ]; then
             echo "Suite passed on attempt 1."
             exit 0
