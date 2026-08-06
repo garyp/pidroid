@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,14 +62,14 @@ data class DownloadEntrySnapshot(
  *   the opposite: stop the socket but preserve progress for a later resume,
  *   so the stopped attempt DOES persist `written` before returning.
  */
-private enum class StopReason { CANCEL, ABORT }
+internal enum class StopReason { CANCEL, ABORT }
 
 /** What a stopped (or otherwise no-longer-authoritative) attempt must do
  * with the bytes it has written so far. [DISCARD] means "write nothing at
  * all" — not the progress, not the phase, not an event; [PRESERVE] means
  * "persist `written` so a later attempt can resume from it, but still touch
  * nothing else." */
-private enum class StopAction { DISCARD, PRESERVE }
+internal enum class StopAction { DISCARD, PRESERVE }
 
 /**
  * One transfer attempt for one download. Created by
@@ -79,7 +80,7 @@ private enum class StopAction { DISCARD, PRESERVE }
  * case and can never flip back to "current" the way a nullable
  * `activeCalls[downloadId]` lookup could.
  */
-private class Attempt(val seq: Long) {
+internal class Attempt(val seq: Long) {
     /** Published by [DownloadState.publishCall] once the request is built,
      * so a stop that lands BEFORE the call exists is still honored (the
      * attempt is never enqueued) and a stop that lands after it can reach
@@ -90,7 +91,7 @@ private class Attempt(val seq: Long) {
 
 /** A finished download's resting place, kept after its `requestStore` entry
  * is removed so `listDownloads()` can still report it. */
-private data class CompletedRecord(val absolutePath: String, val bytes: Long)
+internal data class CompletedRecord(val absolutePath: String, val bytes: Long)
 
 /**
  * ALL mutable state for one download, in one place.
@@ -117,7 +118,12 @@ private data class CompletedRecord(val absolutePath: String, val bytes: Long)
  *    `forceRestart` — the latter two set the phase to NOT_ATTEMPTED and
  *    schedule a job, walking straight past a phase-based duplicate guard)
  *    now funnels through this one atomic slot acquisition instead of
- *    through a phase check that can be raced.
+ *    through a phase check that can be raced. Note the scope: this is
+ *    exclusivity per downloadId. Two DIFFERENT downloadIds aimed at the
+ *    same `relativePath` would each hold a valid slot of their own and
+ *    still collide on the file, so per-FILE exclusivity is enforced
+ *    separately, at the only place a new downloadId is minted — see
+ *    `DownloadEngine.registerDownload`.
  * 2. **Monotone attempt identity.** Every attempt carries a strictly
  *    increasing [Attempt.seq]; [isCurrent] compares it against [latestSeq].
  *    Once superseded, always superseded — the signal cannot transiently
@@ -130,8 +136,17 @@ private data class CompletedRecord(val absolutePath: String, val bytes: Long)
  * lock across network or file I/O: `Call.cancel()` is a non-blocking flag
  * flip plus a socket close, and the completion path does its rename BEFORE
  * taking the lock (see [markComplete]).
+ *
+ * `internal` rather than private (as are [Attempt], [StopReason],
+ * [StopAction] and [CompletedRecord]) purely so `DownloadStateTest` can
+ * exercise this state machine directly: it is a pure JVM state machine with
+ * no Android dependency (the only framework type in sight is a nullable
+ * `okhttp3.Call` it calls `.cancel()` on), and AGP compiles the unit-test
+ * source set as a friend module, so `internal` is visible from `src/test`.
+ * Nothing outside this file and its test is meant to touch it — it is not
+ * part of the engine's API.
  */
-private class DownloadState {
+internal class DownloadState {
     private val seqCounter = AtomicLong(0)
 
     @Volatile private var phaseValue: TransferPhase = TransferPhase.NOT_ATTEMPTED
@@ -355,6 +370,9 @@ object DownloadEngine {
     private val states = ConcurrentHashMap<Long, DownloadState>()
 
     private val nextId = AtomicLong(1)
+    /** Guards the check-and-register in [registerDownload] -- see its doc.
+     * A dedicated lock rather than `this`, which [init] already uses. */
+    private val startLock = Any()
     @Volatile private var initialized = false
 
     private const val TAG = "DownloadEngine"
@@ -424,6 +442,19 @@ object DownloadEngine {
     private fun stateFor(downloadId: Long): DownloadState =
         states.computeIfAbsent(downloadId) { DownloadState() }
 
+    /**
+     * Starts (or re-joins) a download of `url` into `relativePath`.
+     *
+     * If a still-live download already targets that same file, this does NOT
+     * start a second one — see [registerDownload] for why that would corrupt
+     * the file, and for the same-URL/different-URL split. A double-tap that
+     * fires this twice for the same model therefore gets the SAME downloadId
+     * back both times, and the caller's event stream is unaffected.
+     *
+     * @throws IllegalArgumentException if `relativePath` escapes the
+     *   downloads root, or if a live download already owns that path for a
+     *   DIFFERENT url.
+     */
     fun startDownload(
         url: String,
         relativePath: String,
@@ -436,13 +467,100 @@ object DownloadEngine {
         require(isRelativePathContained(relativePath)) {
             "invalid relativePath: resolves outside the downloads root"
         }
-        val id = nextId.getAndIncrement()
         val metadata = DownloadRequestMetadata(url, relativePath, headers, allowMetered, title, description)
-        requestStore.put(id, metadata)
-        stateFor(id).setPhase(TransferPhase.NOT_ATTEMPTED)
-        UidtScheduler.scheduleJob(appContext, id)
+        val (id, isNew) = registerDownload(metadata)
+        if (isNew) {
+            UidtScheduler.scheduleJob(appContext, id)
+        } else {
+            Log.i(TAG, "startDownload: '$relativePath' is already being downloaded as $id; returning it instead of starting a duplicate")
+        }
+        // Emitted outside registerDownload's lock: listeners are foreign
+        // code (a Messenger relay to the main process, in Task 5) and must
+        // never run while this engine holds a lock.
         emitCurrentState(id)
         return id
+    }
+
+    /**
+     * Allocates an id and persists the request for a genuinely new download,
+     * or identifies the live one that already owns the same final file.
+     * Returns `(downloadId, isNew)`.
+     *
+     * The attempt slot in [DownloadState] guarantees only that two attempts
+     * of the SAME downloadId can't run at once. Two DIFFERENT downloadIds
+     * pointed at the same `relativePath` each hold their own perfectly valid
+     * slot, and would append to the same temp file and race the same final
+     * `renameTo(dest)` -- straightforward corruption, and reachable from a
+     * plain double-tap that fires two startDownload calls for one model. So
+     * per-FILE exclusivity is enforced here, at the only point a new
+     * downloadId is ever created.
+     *
+     * "Live" means "has a persisted `requestStore` entry and has not been
+     * terminated" -- i.e. queued, running, retrying, or blocked. A COMPLETED
+     * download is deliberately NOT live: its entry is removed on completion,
+     * so re-downloading over an already-finished file (the model-update case
+     * `LocalModelSection.tsx` describes) keeps working exactly as before.
+     *
+     * Same url -> hand back the existing id: a double-tap is idempotent, and
+     * the caller gets the live download's events. Different url -> throw,
+     * rather than silently ignoring the new url (which would leave the caller
+     * believing it had queued a download of something it hadn't) or
+     * clobbering the in-flight one. The caller must cancel first, which it
+     * can do without guessing, since the exception names the owning id.
+     *
+     * Whole check-and-register under one lock so two concurrent calls (a
+     * double-tap arriving on two IPC threads) cannot both pass the check.
+     */
+    private fun registerDownload(metadata: DownloadRequestMetadata): Pair<Long, Boolean> =
+        synchronized(startLock) {
+            val existing = liveDownloadForPath(metadata.relativePath)
+            if (existing != null) {
+                val (existingId, existingMetadata) = existing
+                if (existingMetadata.url != metadata.url) {
+                    throw IllegalArgumentException(
+                        "relativePath '${metadata.relativePath}' is already owned by live download " +
+                            "$existingId, which is fetching a different url; cancel or remove that " +
+                            "download before starting this one",
+                    )
+                }
+                return@synchronized existingId to false
+            }
+            val id = nextId.getAndIncrement()
+            requestStore.put(id, metadata)
+            stateFor(id).setPhase(TransferPhase.NOT_ATTEMPTED)
+            id to true
+        }
+
+    /** The live download already targeting the same final file as
+     * `relativePath`, if any -- see [registerDownload]. Compared by CANONICAL
+     * final path, matching the orphan sweep's precedent, so two different but
+     * equally valid spellings of one path (`models/x.gguf` vs
+     * `./models/x.gguf`) are recognized as the same file. */
+    private fun liveDownloadForPath(relativePath: String): Pair<Long, DownloadRequestMetadata>? {
+        val targetCanonical = canonicalFinalPathOrNull(relativePath)
+        for (id in requestStore.allIds()) {
+            val metadata = requestStore.get(id) ?: continue
+            if (states[id]?.terminated == true) continue
+            val existingCanonical = canonicalFinalPathOrNull(metadata.relativePath)
+            val sameFile = if (targetCanonical != null && existingCanonical != null) {
+                targetCanonical == existingCanonical
+            } else {
+                // Canonicalization failed for one of the two (an I/O error
+                // under the app-private downloads root). Fall back to the
+                // raw relativePath, which still catches the case this guard
+                // exists for: the same caller asking for the same path twice.
+                Log.w(TAG, "Could not canonicalize a path while checking download $id as a duplicate of '$relativePath'; falling back to a raw relativePath comparison")
+                metadata.relativePath == relativePath
+            }
+            if (sameFile) return id to metadata
+        }
+        return null
+    }
+
+    private fun canonicalFinalPathOrNull(relativePath: String): String? = try {
+        finalFile(relativePath).canonicalPath
+    } catch (e: IOException) {
+        null
     }
 
     /** True resume: does NOT touch persisted bytesDownloaded/validator —
@@ -602,9 +720,21 @@ object DownloadEngine {
      * because another attempt is still unwinding) -- false for success,
      * deliberate cancellation, and permanent (4xx) failures. */
     fun runJob(downloadId: Long, onDone: (needsReschedule: Boolean) -> Unit) {
+        // `jobFinished` must be called exactly once per dispatch, and the
+        // error paths below can otherwise reach onDone twice (an exception
+        // thrown by a path that had already reported). Collapse that to a
+        // single call here rather than reasoning about it at every site.
+        val reported = AtomicBoolean(false)
+        val reportDone: (Boolean) -> Unit = { needsReschedule ->
+            if (reported.compareAndSet(false, true)) {
+                onDone(needsReschedule)
+            } else {
+                Log.w(TAG, "runJob($downloadId): onDone called more than once for one dispatch; ignoring the extra call")
+            }
+        }
         val metadata = requestStore.get(downloadId)
         if (metadata == null) {
-            onDone(false)
+            reportDone(false)
             return
         }
         val state = stateFor(downloadId)
@@ -617,7 +747,7 @@ object DownloadEngine {
         if (attempt == null) {
             if (state.terminated) {
                 Log.w(TAG, "runJob($downloadId) for a cancelled download; ignoring")
-                onDone(false)
+                reportDone(false)
                 return
             }
             // An attempt is in flight. Two quite different cases:
@@ -632,25 +762,58 @@ object DownloadEngine {
             //    download. Ask for a reschedule or it stalls.
             val healthyTransferInFlight = state.phase == TransferPhase.RUNNING
             Log.w(TAG, "runJob($downloadId) called while an attempt is already in flight (phase ${state.phase}); reschedule=${!healthyTransferInFlight}")
-            onDone(!healthyTransferInFlight)
+            reportDone(!healthyTransferInFlight)
             return
         }
-        // From here on this dispatch OWNS the attempt slot; every exit path
-        // below must release it via state.finishAttempt(attempt).
-        val availability = currentMeteredAvailability()
-        if (availability == MeteredAvailability.NO_NETWORK ||
-            (availability == MeteredAvailability.METERED_ONLY && !metadata.allowMetered)
-        ) {
-            // Pre-attempt check (design spec): don't waste a request:
-            state.finishAttempt(attempt)
-            state.setPhase(TransferPhase.NOT_ATTEMPTED)
+        // From here on this dispatch OWNS the attempt slot, and every exit
+        // path MUST release it via state.finishAttempt(attempt) -- including
+        // an exceptional one. A slot left held is not a transient failure:
+        // nothing else ever releases it, so every future dispatch for this
+        // download would decline with "attempt already in flight" and the
+        // download would be wedged for the life of the :downloader process.
+        // The work below is not obviously throwing, but it is not
+        // exception-free either: currentMeteredAvailability()'s
+        // `getSystemService(...) as ConnectivityManager` is an unchecked
+        // cast, and runAttempt's prologue touches the filesystem
+        // (mkdirs/exists/length), where a SecurityException is not covered
+        // by the IOException-only guard around the truncate.
+        try {
+            val availability = currentMeteredAvailability()
+            if (availability == MeteredAvailability.NO_NETWORK ||
+                (availability == MeteredAvailability.METERED_ONLY && !metadata.allowMetered)
+            ) {
+                // Pre-attempt check (design spec): don't waste a request.
+                // Phase write BEFORE the slot release, matching every other
+                // exit path: releasing first would let a dispatch that grabs
+                // the just-freed slot reach setPhase(RUNNING) in the gap,
+                // only for this thread's delayed NOT_ATTEMPTED write to
+                // clobber it and misreport a running transfer as queued.
+                state.setPhase(TransferPhase.NOT_ATTEMPTED)
+                state.finishAttempt(attempt)
+                emitCurrentState(downloadId)
+                reportDone(true)
+                return
+            }
+            state.setPhase(TransferPhase.RUNNING)
             emitCurrentState(downloadId)
-            onDone(true)
-            return
+            runAttempt(downloadId, metadata, state, attempt, reportDone)
+        } catch (e: Exception) {
+            Log.e(TAG, "Download $downloadId: attempt ${attempt.seq} failed to start", e)
+            state.setPhase(TransferPhase.FAILED_ATTEMPT)
+            state.finishAttempt(attempt)
+            // Best-effort: emitting is itself one of the things that can
+            // throw here, and the slot release above is what actually
+            // matters.
+            try {
+                emitCurrentState(downloadId)
+            } catch (emitError: Exception) {
+                Log.e(TAG, "Download $downloadId: could not emit state after a failed attempt start", emitError)
+            }
+            // Retryable: this is an environment/transient failure, not a
+            // property of the request, so let the scheduler try again
+            // rather than leaving the download stuck.
+            reportDone(true)
         }
-        state.setPhase(TransferPhase.RUNNING)
-        emitCurrentState(downloadId)
-        runAttempt(downloadId, metadata, state, attempt, onDone)
     }
 
     private fun runAttempt(
@@ -720,7 +883,19 @@ object DownloadEngine {
         // a stop during it is recorded on THIS attempt and observed here.
         if (!state.publishCall(attempt, call)) {
             Log.i(TAG, "Download $downloadId: attempt ${attempt.seq} was stopped before it reached the network")
+            // A stop landing in the beginAttempt() -> setPhase(RUNNING)
+            // window fails abortAttempt's CAS (the phase was still
+            // NOT_ATTEMPTED at that instant) and runJob then writes RUNNING
+            // *after* it, leaving the phase stuck at RUNNING with nothing in
+            // flight -- self-healing on the next dispatch, but visibly wrong
+            // until then. Undo it here, where we know for certain this
+            // attempt never reached the network. A CAS rather than a plain
+            // write so this can only ever undo OUR OWN RUNNING write (we
+            // still hold the slot, so no later attempt can exist yet, but
+            // the CAS makes that independent of that reasoning).
+            val corrected = state.compareAndSetPhase(TransferPhase.RUNNING, TransferPhase.NOT_ATTEMPTED)
             state.finishAttempt(attempt)
+            if (corrected) emitCurrentState(downloadId)
             onDone(false)
             return
         }
@@ -874,11 +1049,20 @@ object DownloadEngine {
                         val stopAction = state.stopActionFor(attempt)
                         if (stopAction != null) {
                             if (stopAction == StopAction.PRESERVE) {
-                                // The sink's `use` block flushes buffered-
-                                // but-not-yet-disk bytes to the temp file as
-                                // part of unwinding this non-local return,
-                                // so `written` is durable on disk by the
-                                // time this call runs.
+                                // Ordering note: this persist runs BEFORE
+                                // the sink flushes -- the `use` block's
+                                // close-and-flush happens as the non-local
+                                // return below unwinds, just after. So up to
+                                // one buffer's worth of `written` may not be
+                                // on disk yet at this instant. Harmless, and
+                                // deliberately not reordered: the resume path
+                                // clamps with min(persisted, temp.length())
+                                // and truncates to it, so a persisted value
+                                // that briefly runs ahead of the file costs
+                                // at most a re-fetch of that buffer, never
+                                // correctness. (Contrast the exception path
+                                // below, where the sink has ALREADY flushed
+                                // by the time the catch runs.)
                                 requestStore.updateProgress(downloadId, written, validator)
                             }
                             return false
