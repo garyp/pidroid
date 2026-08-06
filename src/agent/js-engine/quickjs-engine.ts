@@ -378,6 +378,25 @@ function formatGuestError(dumped: unknown): string {
   return String(dumped);
 }
 
+/**
+ * True only for the shape emscripten's own `abort()` throws.
+ *
+ * Both halves are load-bearing. `abort()` (see the `Aborted(` string in every
+ * `@jitl/quickjs-wasmfile-release-sync` glue build) is the only thing on this
+ * path that constructs a `WebAssembly.RuntimeError`, and it is also what writes
+ * the `Aborted(` prefix — so the pair identifies a WASM-level abort and not, say,
+ * a trap raised by guest code. Everything else must stay unclassified and keep
+ * propagating loudly: quickjs-emscripten-core's own use-after-free
+ * ("Lifetime not alive") is a plain `Error` and fails both halves, and a
+ * RuntimeError from any other source fails the message half.
+ *
+ * Exported for tests, which pin it against an abort object captured from a real
+ * WASM abort rather than a hand-built lookalike.
+ */
+export function isEmscriptenAbort(error: unknown): error is WebAssembly.RuntimeError {
+  return error instanceof WebAssembly.RuntimeError && error.message.startsWith("Aborted(");
+}
+
 function serializeCompletionValue(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {
@@ -512,8 +531,69 @@ export class QuickJsEngine implements JsEngine {
       // while ctx is still alive, and latches the flag that neuters their late
       // settlements. Between drain and dispose, never after dispose.
       hostCalls.tearDown();
-      ctx.dispose();
+      try {
+        ctx.dispose();
+      } catch (error) {
+        // Not a catch-all: anything that isn't a WASM-level abort is rethrown
+        // and keeps today's loud behaviour. See isEmscriptenAbort.
+        if (!isEmscriptenAbort(error)) throw error;
+        this.recycleAfterTeardownAbort(error);
+        // DELIBERATE, not an accident of control flow: swallowing here is what
+        // makes exec() return the value the `try` block already computed.
+        //
+        // The guest program has usually finished correctly by the time teardown
+        // runs — the residual trigger is an OOM in a promise job that lands
+        // *after* the run's own result settled. Letting the abort escape this
+        // `finally` replaced that correct result with the raw
+        // "Aborted(Assertion failed: list_empty(&rt->gc_obj_list) ...)" text,
+        // which JsEngineWorkerEntry's .catch() then forwarded to the model as
+        // the tool's error with stdout/stderr blanked (Android nightly #142).
+        // Converting a good run into an error because *cleanup* failed is the
+        // wrong trade, and showing the model an internal WASM assertion string
+        // is worse than not mentioning it. The failure is not hidden: the
+        // recycle above is both the remedy and a console.error canary.
+      }
     }
+  }
+
+  /**
+   * React to an emscripten abort thrown by ctx.dispose(): drop the memoised
+   * module and shout about it.
+   *
+   * Why dropping the memo matters — and it is NOT because the module is
+   * "poisoned". That was the original theory and it is measurably false: the
+   * glue sets its ABORT flag, but no exported _QTS_* function consults it in any
+   * of the three emscripten builds this package ships, and an engine whose
+   * module has aborted runs the next program correctly (5000 consecutive aborts
+   * on one module changed nothing). The real damage is memory. JS_FreeRuntime
+   * asserts *before* it frees anything, so the aborted runtime's entire
+   * allocation is orphaned inside the WASM heap, and a WebAssembly.Memory never
+   * shrinks — measured on the OOM-in-a-promise-job trigger, the heap went 16MB →
+   * 1.28GB across one abort and was still 1.28GB five clean runs later. On a
+   * mobile WebView that is fatal on its own, and unreclaimable while the memo
+   * holds the module alive. `modulePromise` is the only handle, so clearing it
+   * makes the whole Memory garbage; the next loadModule() starts from 16MB
+   * again, for the price of a few tens of ms on a rare path.
+   *
+   * There is deliberately no "engine is recycling" fence against concurrent
+   * exec()s. A concurrent run holds its own `mod` local and is not doomed —
+   * nothing about the old module stopped working — so failing it would invent a
+   * failure rather than prevent one. It also cannot arise in production:
+   * JsEngineWorkerEntry.handleRun rejects an overlapping run outright
+   * ("engine worker busy with another run") and JsEngineManager enforces the
+   * same one-in-flight rule. Such a run simply finishes on the old module, which
+   * is then collected with it.
+   */
+  private recycleAfterTeardownAbort(error: WebAssembly.RuntimeError): void {
+    this.modulePromise = undefined;
+    // Same register as the "[pidroid] OPFS handle-not-primed miss" canary: this
+    // path must never be silent, because it means a QuickJS runtime leaked a
+    // heap we could not free any other way.
+    console.error(
+      "[pidroid] QuickJS WASM module recycled after an emscripten abort at teardown;" +
+        " the aborted runtime's heap is unreclaimable and was dropped with the module:",
+      error.message,
+    );
   }
 
   /**
