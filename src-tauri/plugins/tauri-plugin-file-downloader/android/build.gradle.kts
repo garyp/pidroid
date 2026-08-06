@@ -56,5 +56,6 @@ dependencies {
     // consuming app's generated root settings.gradle (see this plugin's own
     // android/settings.gradle for the standalone-build equivalent).
     implementation(project(":tauri-android"))
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }

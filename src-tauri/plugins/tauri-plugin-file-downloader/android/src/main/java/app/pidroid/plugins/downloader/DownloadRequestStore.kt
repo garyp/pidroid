@@ -104,6 +104,8 @@ class DownloadRequestStore(ctx: Context) {
         persist()
     }
 
+    fun allIds(): Set<Long> = cache.keys.toSet()
+
     private fun persist() {
         val obj = JSONObject()
         for ((id, metadata) in cache) {
