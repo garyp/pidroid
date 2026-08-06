@@ -217,17 +217,40 @@ function makeCancelFlowScript(opts: {
 // DownloadEngine.kt only persists progress (requestStore.updateProgress)
 // once written bytes have advanced a full PROGRESS_PERSIST_INTERVAL_BYTES
 // (1,000,000) since the last persist, and Classification.kt's `classify`
-// maps TransferPhase.RUNNING to "running" UNCONDITIONALLY — nothing
-// re-evaluates an in-flight attempt's network eligibility mid-transfer, so
-// toggling Wi-Fi while a transfer is actively streaming has no effect on it
-// (and, separately, this suite's downloads are served over the
+// maps TransferPhase.RUNNING to "running" UNCONDITIONALLY — nothing IN THE
+// ENGINE ITSELF re-evaluates an in-flight attempt's network eligibility
+// mid-transfer. Whole-branch review finding I7 (see UidtScheduler.scheduleJob
+// in DownloadUidtJobService.kt) means this is no longer the whole story,
+// though: for an `allowMetered: false` download, the UIDT job itself is
+// scheduled with a `NET_CAPABILITY_NOT_METERED` requirement, so it is
+// JobScheduler — not the engine — that notices a live constraint violation
+// and calls `DownloadUidtJobService.onStopJob`, which cancels the in-flight
+// attempt (preserving progress) via `DownloadEngine.abortAttempt`. So:
+//  * `allowMetered: false` — losing the unmetered network (e.g. Wi-Fi off,
+//    cellular still up) DOES now interrupt an actively-streaming transfer,
+//    and restoring it later DOES automatically re-dispatch the job (a fresh
+//    `onStartJob`), with no app-level code and no explicit command needed
+//    on either end. See "a download requiring unmetered data pauses and
+//    automatically resumes on its own from a live Wi-Fi toggle alone, with
+//    no process kill and no forceResume" below for the direct proof.
+//  * `allowMetered: true` — unaffected by this fix: the job's network
+//    requirement is unconstrained ("any network at all"), so losing Wi-Fi
+//    while cellular remains has nothing to violate, and toggling Wi-Fi
+//    still has no effect on an in-flight transfer.
+// In both cases, what's still true: the OS does not tear down the actual
+// open socket at the network layer just because a network object came or
+// went (and, separately, this suite's bytes are served over the
 // `adb reverse`-forwarded loopback, which isn't routed through the Wi-Fi/
 // cellular network object ConnectivityManager reports on anyway — see
-// task-10-report.md for the full reasoning). The only way this engine ever
-// interrupts an in-flight attempt without discarding its progress is a
-// process death (`abortAttempt`/a real crash) — so every test below that
-// needs a REAL partial-bytes-then-resume scenario (not just "started with
-// the network already unusable") drives it by killing the isolated
+// task-10-report.md for the full reasoning). It's OUR OWN CODE, reacting to
+// JobScheduler's `onStopJob` callback (itself driven by ConnectivityManager's
+// reported capabilities, independent of which literal interface the loopback
+// traffic flows over), that does the cancelling for `allowMetered: false`.
+// For `allowMetered: true` downloads, and for every test below that needs a
+// REAL partial-bytes-then-resume scenario without relying on that
+// metered-constraint mechanism, the only way this engine interrupts an
+// in-flight attempt without discarding its progress remains a process death
+// (`abortAttempt`/a real crash) — driven here by killing the isolated
 // `:downloader` process mid-transfer via `killDownloaderProcess()`, the same
 // "Task-Manager Stop" shape the design spec calls out as the reason for
 // process isolation in the first place.
@@ -1043,10 +1066,8 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         //
         // Second, independent race (review finding): killDownloaderProcess()
         // and setWifiEnabled(false) above are two sequential `adb` round-
-        // trips, and per this test's own "UIDT engine migration" reasoning,
-        // Wi-Fi toggling has ZERO effect on an already-streaming transfer —
-        // so if the remaining fixture bytes finish transferring in the gap
-        // before those two round-trips land, the download reaches
+        // trips, so if the remaining fixture bytes finish transferring in
+        // the gap before those two round-trips land, the download reaches
         // "complete" on its own instead of ever seeing blocked_metered.
         // This is a genuinely possible outcome on a fast CI runner, not a
         // bug, so it gets the same best-effort-degrade treatment as
@@ -1055,6 +1076,16 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         // still hold either way, since makeResumeAfterKillScript's own
         // already-terminal short-circuit handles a COMPLETE download
         // gracefully.
+        //
+        // Note this test deliberately does NOT rely on live Wi-Fi-alone
+        // interruption (finding I7 — see this file's header comment): it
+        // pairs killDownloaderProcess() with setWifiEnabled(false) and later
+        // drives an explicit forceResume, which is a different scenario —
+        // proving the persisted-override path (fix C3) works, not the
+        // automatic JobScheduler pause/resume cycle. "a download requiring
+        // unmetered data pauses and automatically resumes on its own from a
+        // live Wi-Fi toggle alone, with no process kill and no forceResume"
+        // below is what proves live Wi-Fi-alone interruption.
         const blockedRaw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -1142,6 +1173,168 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       }
     },
     150_000,
+  );
+
+  // Whole-branch review finding I7's direct proof: DownloadUidtJobService.kt
+  // now builds the UIDT job's NetworkRequest with NET_CAPABILITY_NOT_METERED
+  // when the download's allowMetered flag is false (UidtScheduler.scheduleJob),
+  // so JobScheduler's OWN constraint monitoring — not this test, not
+  // killDownloaderProcess(), not forceResume — pauses and later resumes a
+  // running transfer purely from a live network change. Deliberately the
+  // mirror image of the blocked_metered/forceResume test above: that test
+  // pairs killDownloaderProcess() with an explicit forceResume to prove the
+  // persisted-override path; this test touches neither, to isolate and
+  // prove the automatic JobScheduler onStopJob/onStartJob cycle alone (see
+  // this file's "UIDT engine migration" header comment for the full
+  // mechanism).
+  it(
+    "a download requiring unmetered data pauses and automatically resumes on its own from a live Wi-Fi toggle alone, with no process kill and no forceResume",
+    async () => {
+      const relativePath = "test/live-metered-pause-resume.bin";
+      const stateKey = "__pidroidLiveMeteredPauseResumeState";
+      try {
+        await setAirplaneMode(false); // ensure not airplane-moded from a prior failed run
+        await setWifiEnabled(true); // start unmetered so real progress is possible
+
+        const startRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeStartPartialDownloadScript({
+            fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+            relativePath,
+            allowMetered: false,
+            partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+            timeoutMs: 20_000,
+            stateKey,
+          }),
+        )) as string;
+        const started = JSON.parse(startRaw) as PartialDownloadStart;
+        warnIfRaceLost("live-metered-pause-resume", started);
+
+        // Wi-Fi off ALONE — no killDownloaderProcess() anywhere in this
+        // test, on either side of the toggle. That omission IS the test:
+        // proving the pause comes from JobScheduler's own constraint
+        // monitoring (finding I7), with the isolated `:downloader` process
+        // never touched.
+        await setWifiEnabled(false);
+
+        // Same best-effort race-degrade idiom as the blocked_metered test
+        // above: a sufficiently fast local transfer could complete before
+        // the Wi-Fi toggle lands, in which case this never observes
+        // blocked_metered at all. That's a genuinely possible timing
+        // outcome, not a bug, so it's logged and the metered-specific
+        // assertions are skipped rather than hard-failed — the
+        // deterministic checks below (same downloadId, correct hash) still
+        // run regardless of which branch this hits.
+        const blockedRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeWaitForListStatusScript({
+            downloadId: started.downloadId,
+            expectedStatus: "blocked_metered",
+            timeoutMs: 20_000,
+          }),
+        )) as string;
+        const { entry: blockedEntry } = JSON.parse(blockedRaw) as { entry?: DownloadEventLike };
+
+        if (blockedEntry?.status === "complete") {
+          console.warn(
+            `[file-downloader.spec] live-metered-pause-resume: downloadId ${started.downloadId} finished ` +
+              `transferring before setWifiEnabled(false) could land -- never observed blocked_metered, skipping ` +
+              `the bytes-preserved assertion; the deterministic checks below (same downloadId, correct hash) ` +
+              `still run against the already-complete download`,
+          );
+        } else {
+          expect(
+            blockedEntry?.status,
+            `downloadId ${started.downloadId} never reported blocked_metered after disabling Wi-Fi alone (no ` +
+              `process kill), and it did not race to "complete" either; entry=${JSON.stringify(blockedEntry)}`,
+          ).toBe("blocked_metered");
+
+          // Real progress was preserved, not discarded: onStopJob's
+          // abortAttempt cancels the in-flight socket but PRESERVES resume
+          // progress (see DownloadUidtJobService.kt's onStopJob doc
+          // comment) — this is the on-device proof that the pause is a
+          // real cancel-and-checkpoint, not something indistinguishable
+          // from a restart-from-zero.
+          expect(
+            blockedEntry?.bytesDownloaded ?? 0,
+            `blocked_metered entry must report real progress made before the block, not 0; entry=${JSON.stringify(blockedEntry)}`,
+          ).toBeGreaterThan(0);
+          // Allowing for the 1MB PROGRESS_PERSIST_INTERVAL_BYTES persist
+          // throttle documented above (bytesDownloaded only advances in
+          // ~1,000,000-byte persisted checkpoints): if the start script
+          // already observed a running event at/above that same threshold
+          // before Wi-Fi was disabled, the persisted value at the
+          // blocked_metered point must be at least as large — bytes only
+          // move forward, never backward.
+          if (started.reachedPartial) {
+            expect(
+              blockedEntry?.bytesDownloaded ?? 0,
+              `blocked_metered bytesDownloaded (${blockedEntry?.bytesDownloaded}) should be at least as large as ` +
+                `the pre-block checkpoint already observed (${PARTIAL_BYTES_THRESHOLD}) -- progress must not have ` +
+                `gone backward`,
+            ).toBeGreaterThanOrEqual(PARTIAL_BYTES_THRESHOLD);
+          }
+        }
+
+        // Restore Wi-Fi -- and issue NO command at all: no forceResume, no
+        // forceRestart. If JobScheduler's own constraint monitoring is what
+        // re-dispatches the job (finding I7), the download must reach
+        // "complete" purely from that, exactly like it paused purely from
+        // the earlier toggle.
+        await setWifiEnabled(true);
+
+        // A materially longer timeout than the forceResume-driven tests:
+        // this phase is proving the SYSTEM's own re-dispatch latency
+        // (JobScheduler noticing the constraint is satisfied again and
+        // calling onStartJob on its own), not a latency this test's own
+        // code controls by issuing a command.
+        const completeRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          makeWaitForListStatusScript({
+            downloadId: started.downloadId,
+            expectedStatus: "complete",
+            timeoutMs: 90_000,
+          }),
+        )) as string;
+        const { entry: completeEntry } = JSON.parse(completeRaw) as { entry?: DownloadEventLike };
+        expect(
+          completeEntry?.status,
+          `downloadId ${started.downloadId} never reached "complete" after restoring Wi-Fi, with NO forceResume/` +
+            `forceRestart issued -- JobScheduler's own automatic re-dispatch (finding I7) should have resumed ` +
+            `it on its own; entry=${JSON.stringify(completeEntry)}`,
+        ).toBe("complete");
+        expect(completeEntry?.absolutePath).toBeTruthy();
+
+        // Proves the automatic resume genuinely continued (or, if the race
+        // above was lost, correctly completed some other way) — the
+        // deterministic hash check holds regardless of which timing race
+        // was hit, same posture as every other test in this file.
+        const hashRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const r = await mod.sha256(${JSON.stringify(completeEntry?.absolutePath)});
+  return JSON.stringify({ hex: r.hex });
+})()
+`.trim(),
+        )) as string;
+        const { hex } = JSON.parse(hashRaw) as { hex: string };
+        expect(
+          hex,
+          "sha256 of the completed file must match the fixture -- proves the automatic resume genuinely " +
+            "continued the real content, not some other data",
+        ).toBe(rangeResumeFixtureSha256);
+      } finally {
+        await setWifiEnabled(true).catch(() => {});
+        await setAirplaneMode(false).catch(() => {});
+      }
+    },
+    200_000,
   );
 
   it(
