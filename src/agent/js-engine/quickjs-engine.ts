@@ -218,6 +218,16 @@ interface HostCallOutcome {
  * The VM-side state one in-flight host call owns. Both fields are live QuickJS
  * objects on the runtime's gc_obj_list while set, so both have to be freed
  * before ctx.dispose() — see HostCallTracker.
+ *
+ * `deferred` is the field that actually leaks in the bug this tracker exists to
+ * fix. `response` is defence in depth: measured over an instrumented boundary
+ * sweep it was never still set at tearDown() time, because the fulfil handler
+ * that assigns it, the library's deferred.resolve, and the `pumped` callback
+ * that disposes it are one continuous microtask drain, while tearDown() is only
+ * reachable from the grace *timer* (a macrotask) or from allSettled — which
+ * presupposes `pumped` already ran. Freed there anyway: the cost of that
+ * reasoning being wrong on some future ordering is a runtime abort, and the
+ * cost of the guard is one `.alive` check per torn-down call.
  */
 interface InFlightHostCall {
   /** The bridge promise handed to the guest. Set immediately after creation. */
@@ -666,10 +676,15 @@ export class QuickJsEngine implements JsEngine {
       // reject). When the grace loses that race, tearDown() frees this call's
       // handles first and the isTornDown guards below stand the settlement down.
       const pumped = deferred.settled.then(() => {
-        // Reachable after teardown even though tearDown() disposes this
-        // deferred's resolvers: a call that settles just before the grace
-        // expires can have this continuation scheduled but not yet run when
-        // ctx.dispose() happens. tearDown() has already freed call.response.
+        // Defence in depth, unlike the two guards on the result promise above,
+        // which do fire in practice. This callback is a microtask continuous
+        // with the fulfil handler (settled resolves from inside the library's
+        // deferred.resolve), so it cannot interleave with a tearDown() that
+        // only ever runs from the grace timer — a macrotask — or from
+        // allSettled, which requires this callback to have already run.
+        // Instrumenting all three guards across a grace-boundary sweep never
+        // caught this one. Kept because that argument is about ordering we
+        // don't own, and being wrong here costs a runtime abort.
         if (hostCalls.isTornDown) return;
         const jobs = ctx.runtime.executePendingJobs();
         jobs.error?.dispose(); // a throwing job's error handle — see the boot pump
