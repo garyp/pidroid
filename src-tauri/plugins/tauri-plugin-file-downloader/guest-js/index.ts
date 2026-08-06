@@ -2,7 +2,7 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 
 export interface DownloadEvent {
   downloadId: number;
-  status: "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "blocked_size_cap" | "complete" | "failed";
+  status: "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "complete" | "failed";
   bytesDownloaded: number;
   totalBytes: number;
   /** Only ever populated when `status === "failed"` — every pause/block
@@ -45,6 +45,15 @@ export async function forceResume(
   const channel = new Channel<DownloadEvent>();
   channel.onmessage = onEvent;
   return invoke("plugin:file-downloader|force_resume", { downloadId, onEvent: channel });
+}
+
+export async function forceRestart(
+  downloadId: number,
+  onEvent: (e: DownloadEvent) => void,
+): Promise<{ downloadId: number }> {
+  const channel = new Channel<DownloadEvent>();
+  channel.onmessage = onEvent;
+  return invoke("plugin:file-downloader|force_restart", { downloadId, onEvent: channel });
 }
 
 export const listDownloads = () => invoke<DownloadEntry[]>("plugin:file-downloader|list_downloads");

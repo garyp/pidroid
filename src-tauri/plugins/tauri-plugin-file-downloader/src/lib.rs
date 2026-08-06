@@ -102,6 +102,17 @@ async fn force_resume<R: Runtime>(
 }
 
 #[tauri::command]
+async fn force_restart<R: Runtime>(
+    app: AppHandle<R>,
+    download_id: i64,
+    on_event: Channel<DownloadEvent>,
+) -> std::result::Result<StartDownloadResponse, String> {
+    app.file_downloader()
+        .force_restart(download_id, on_event)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 async fn list_downloads<R: Runtime>(
     app: AppHandle<R>,
 ) -> std::result::Result<Vec<DownloadEntry>, String> {
@@ -184,6 +195,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             start_download,
             watch_download,
             force_resume,
+            force_restart,
             list_downloads,
             cancel_download,
             remove_download,

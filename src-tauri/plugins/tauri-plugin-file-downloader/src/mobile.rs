@@ -62,6 +62,13 @@ struct ForceResumeArgs {
     on_event: Channel<DownloadEvent>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForceRestartArgs {
+    download_id: i64,
+    on_event: Channel<DownloadEvent>,
+}
+
 impl<R: Runtime> FileDownloader<R> {
     pub fn start_download(
         &self,
@@ -86,6 +93,12 @@ impl<R: Runtime> FileDownloader<R> {
     pub fn force_resume(&self, download_id: i64, on_event: Channel<DownloadEvent>) -> Result<StartDownloadResponse> {
         self.0
             .run_mobile_plugin("forceResume", ForceResumeArgs { download_id, on_event })
+            .map_err(Into::into)
+    }
+
+    pub fn force_restart(&self, download_id: i64, on_event: Channel<DownloadEvent>) -> Result<StartDownloadResponse> {
+        self.0
+            .run_mobile_plugin("forceRestart", ForceRestartArgs { download_id, on_event })
             .map_err(Into::into)
     }
 

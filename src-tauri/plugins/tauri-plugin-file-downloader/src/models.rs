@@ -19,7 +19,7 @@ pub struct StartDownloadRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadEvent {
     pub download_id: i64,
-    pub status: String, // "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "blocked_size_cap" | "complete" | "failed"
+    pub status: String, // "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "complete" | "failed"
     pub bytes_downloaded: i64,
     pub total_bytes: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
