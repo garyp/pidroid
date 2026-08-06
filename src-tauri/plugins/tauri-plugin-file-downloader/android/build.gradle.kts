@@ -56,4 +56,5 @@ dependencies {
     // consuming app's generated root settings.gradle (see this plugin's own
     // android/settings.gradle for the standalone-build equivalent).
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }
