@@ -326,8 +326,9 @@ test.describe("Settings — Local model", () => {
 
     await overrideBtn.click();
 
-    // The plugin's mock force_resume assigns a NEW downloadId — the UI
-    // should be watching that one now (Cancel button reappears once its
+    // force_resume is a TRUE resume: it resolves with the SAME downloadId
+    // (mock and real engine alike — see DownloadEngine.kt's forceResume),
+    // and the UI re-watches that id (Cancel button reappears once its
     // PENDING_DOWNLOAD_ID placeholder resolves).
     await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
     const forceResumeCalls = await page.evaluate(
@@ -346,8 +347,9 @@ test.describe("Settings — Local model", () => {
     expect(cancelCalls).toBe(0);
     // handleForceResume does not optimistically reset downloadState on a
     // successful resolve (see LocalModelSection.tsx) — the wifi-wait hint
-    // only clears once a status event arrives for the NEW downloadId, same
-    // as every other state transition driven by handleDownloadEvent.
+    // only clears once a status event arrives for the (same) downloadId the
+    // resume resolved with, like every other state transition driven by
+    // handleDownloadEvent.
     const newDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
     await emitEvent(page, newDownloadId, { status: "running", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
     await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
@@ -414,10 +416,11 @@ test.describe("Settings — Local model", () => {
     );
     expect(forceResumeCallsForOriginal.length).toBe(0);
 
-    // Progress resets to 0 once the mocked force_restart response fires an
-    // event for the NEW downloadId — handleForceRestart optimistically
-    // zeroes bytesDownloaded client-side, and the new download's own
-    // "running" event should keep it at 0 for a fresh restart.
+    // Progress resets to 0 once an event fires for the downloadId
+    // force_restart resolved with (the SAME id — the UIDT engine restarts
+    // the existing download in place). handleForceRestart optimistically
+    // zeroes bytesDownloaded client-side, and the restarted download's own
+    // "running" event should keep it at 0.
     const newDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
     await emitEvent(page, newDownloadId, { status: "running", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
     const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`);

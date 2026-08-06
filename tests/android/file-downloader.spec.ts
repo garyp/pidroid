@@ -982,20 +982,34 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
   // forceResume restarts it allowing metered" — the UIDT engine's
   // forceResume is a TRUE resume (Range-based, from persisted offset), not
   // PR #104's DownloadManager-based cancel-and-recreate, so it no longer
-  // mints a new downloadId, and there is no "allowing metered" override:
-  // forceResume still respects the ORIGINAL allowMetered flag (see the
-  // design spec, "check the request's persisted allowMetered flag ... before
-  // every attempt: initial start, resume, or retry"). To actually prove a
-  // REAL resume (not just a request that happens to succeed from byte 0),
-  // this now starts the download UNMETERED so it makes genuine progress,
-  // then forces it into blocked_metered by killing the isolated
-  // `:downloader` process (the only way this engine ever interrupts a
-  // RUNNING attempt without discarding progress — see this file's "UIDT
-  // engine migration" comment above `makeStartPartialDownloadScript`) and
-  // disabling Wi-Fi before the engine gets a chance to reattach, so the pre-
-  // attempt check on the next dispatch lands on metered-only.
+  // mints a new downloadId. To actually prove a REAL resume (not just a
+  // request that happens to succeed from byte 0), this starts the download
+  // UNMETERED so it makes genuine progress, then forces it into
+  // blocked_metered by killing the isolated `:downloader` process (the only
+  // way this engine ever interrupts a RUNNING attempt without discarding
+  // progress — see this file's "UIDT engine migration" comment above
+  // `makeStartPartialDownloadScript`) and disabling Wi-Fi before the engine
+  // gets a chance to reattach, so the pre-attempt check on the next dispatch
+  // lands on metered-only.
+  //
+  // Whole-branch review fix C3: this test used to re-enable Wi-Fi BEFORE
+  // calling forceResume, which dodged the actual feature under test — the
+  // "Download over cellular data anyway" override. `forceResume` deliberately
+  // did not touch the persisted `allowMetered` flag, and `runJob` re-reads it
+  // fresh before every attempt, so on cellular the rescheduled job just
+  // re-reported blocked_metered forever and the button was a no-op. The
+  // engine now flips the persisted flag when (and only when) the download is
+  // currently classified blocked_metered, and this test stays on
+  // metered-only across the whole forceResume + completion window to prove
+  // the download actually proceeds while cellular is the only connectivity
+  // ConnectivityManager reports. (The bytes themselves still travel over the
+  // `adb reverse` loopback, as everywhere in this suite — see the comment
+  // above RANGE_RESUME_FIXTURE_PATH. What is under test is the engine's
+  // pre-attempt eligibility decision, which is exactly where the bug was:
+  // with Wi-Fi off and the old code, this download never left
+  // blocked_metered no matter how many times forceResume was called.)
   it(
-    "a download requiring unmetered data is classified blocked_metered when only metered is available; forceResume reuses the same downloadId and completes via a true resume, preserving bytes downloaded before the block",
+    "a download requiring unmetered data is classified blocked_metered when only metered is available; forceResume then overrides the metered block, reuses the same downloadId, and completes with only metered connectivity available, preserving bytes downloaded before the block",
     async () => {
       const relativePath = "test/blocked-metered-partial.bin";
       const stateKey = "__pidroidBlockedMeteredState";
@@ -1066,8 +1080,10 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
           ).toBe("blocked_metered");
         }
 
-        await setWifiEnabled(true);
-
+        // Wi-Fi deliberately stays OFF here (fix C3): the whole point of
+        // this override is that the user is choosing to spend cellular
+        // data, so the resume below must complete on the metered connection
+        // alone. Wi-Fi is only restored in the finally block.
         const resumeRaw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -1089,13 +1105,37 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
           "forceResume must reuse the SAME downloadId -- the UIDT engine's forceResume is a true resume, " +
             "unlike PR #104's DownloadManager-based cancel-and-recreate",
         ).toBe(started.downloadId);
-        expect(resumed.finalEvent?.status).toBe("complete");
+        expect(
+          resumed.finalEvent?.status,
+          "the forced resume must complete WITHOUT Wi-Fi -- proves the metered override actually reached the " +
+            "engine's persisted allowMetered flag (fix C3); a download still reporting blocked_metered here " +
+            "means forceResume rescheduled a job that re-hit the same pre-attempt check",
+        ).toBe("complete");
         expect(
           resumed.hashHex,
           "sha256 of the resumed download's completed file must match the host-side fixture hash -- proves " +
             "the bytes downloaded before the metered-block are still present in the completed file (a real " +
             "resume, not a silent restart-from-zero)",
         ).toBe(rangeResumeFixtureSha256);
+        // The override is persisted, not per-call: listDownloads() must no
+        // longer classify this download as blocked_metered even though the
+        // device is still on cellular only.
+        const afterRaw = (await evaluateInTarget(
+          cdpPort,
+          "page",
+          `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const entries = await mod.listDownloads();
+  return JSON.stringify({ entry: entries.find((e) => e.downloadId === ${started.downloadId}) });
+})()
+`.trim(),
+        )) as string;
+        const { entry: afterEntry } = JSON.parse(afterRaw) as { entry?: DownloadEventLike };
+        expect(
+          afterEntry?.status,
+          `after the cellular override the download must not read as blocked_metered again; entry=${JSON.stringify(afterEntry)}`,
+        ).not.toBe("blocked_metered");
       } finally {
         await setWifiEnabled(true).catch(() => {});
         await setAirplaneMode(false).catch(() => {});
@@ -1323,9 +1363,18 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       }
 
       // Proof (b): the resulting file is still correct end-to-end -- a
-      // fresh, dedicated Channel-driven wait for the SAME downloadId's
-      // completion (window state from before the kill is fine to keep
-      // using here; forceRestart doesn't invalidate the Channel).
+      // fresh wait for the SAME downloadId's completion.
+      //
+      // NOTE on how that wait actually resolves (corrected, whole-branch
+      // review): the original window[stateKey] Channel is NOT what reports
+      // completion here. `DownloaderPlugin.forceRestart` reassigns
+      // `channels[downloadId]` to the channel passed to THAT call -- above,
+      // the throwaway `() => {}` -- so the pre-kill Channel is orphaned and
+      // stops receiving events for this id. The loop below therefore
+      // completes via its `listDownloads()` fallback, not via
+      // `state.events`. Keeping the state read is harmless (it just never
+      // fires), and listDownloads() is the stronger check anyway since it
+      // goes through the engine's own snapshot path.
       const completeRaw = (await evaluateInTarget(
         cdpPort,
         "page",

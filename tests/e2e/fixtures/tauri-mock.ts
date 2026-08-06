@@ -808,28 +808,29 @@ export const tauriMockInitScript = `
         return null;
       }
       case "plugin:file-downloader|force_resume": {
-        // Mirrors the real plugin: cancel-and-recreate, always a NEW
-        // downloadId (see DownloaderPlugin.kt's forceResume doc comment —
-        // there is no way to resume the old row in place).
-        mockDownloadChannels.delete(args.downloadId);
-        const newId = nextMockDownloadId++;
-        mockDownloadChannels.set(newId, args.onEvent);
-        return { downloadId: newId };
+        // Mirrors the real UIDT engine: a TRUE resume that reuses the SAME
+        // downloadId (see DownloadEngine.kt's forceResume — it does not
+        // touch persisted bytesDownloaded/validator, it just re-schedules a
+        // job for the existing request). It also re-registers the caller's
+        // new Channel for that id, exactly as DownloaderPlugin.forceResume
+        // does with its own channels[downloadId] = args.onEvent assignment.
+        //
+        // This used to mint a NEW downloadId, describing PR #104's
+        // pre-migration DownloadManager-based cancel-and-recreate — factually
+        // wrong since the UIDT migration (whole-branch review finding I8).
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
       }
       case "plugin:file-downloader|force_restart": {
-        // Mirrors the real plugin: same cancel-and-recreate shape as
-        // force_resume (always a NEW downloadId — see DownloaderPlugin.kt's
-        // forceRestart doc comment), but this is the byte-0 "discard partial
-        // progress" escape hatch rather than a Range-based resume. The mock
-        // doesn't need to model "discards bytes" itself — LocalModelSection's
-        // handleForceRestart already optimistically resets bytesDownloaded to
-        // 0 client-side before this call resolves (see its doc comment) —
-        // this case only needs to hand back a fresh downloadId/channel like
-        // force_resume does.
-        mockDownloadChannels.delete(args.downloadId);
-        const newId = nextMockDownloadId++;
-        mockDownloadChannels.set(newId, args.onEvent);
-        return { downloadId: newId };
+        // Same same-id semantics as force_resume above (DownloadEngine.kt's
+        // forceRestart re-schedules a job for the EXISTING downloadId), but
+        // this is the byte-0 "discard partial progress" escape hatch rather
+        // than a Range-based resume. The mock doesn't need to model
+        // "discards bytes" itself — LocalModelSection's handleForceRestart
+        // already optimistically resets bytesDownloaded to 0 client-side
+        // before this call resolves (see its doc comment).
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
       }
       case "plugin:file-downloader|list_downloads":
         return mockListDownloadsRows;
