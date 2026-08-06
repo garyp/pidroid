@@ -57,6 +57,20 @@ data class DownloadEntrySnapshot(
  * (in-flight OkHttp `Call`s, listeners) without their own IPC layer
  * between them (they're in the same process — no IPC needed there at
  * all).
+ *
+ * Notes for Task 5:
+ * - `DownloadUidtJobService.onStartJob` should call `DownloadEngine.runJob(downloadId)
+ *   { needsReschedule -> params.jobFinished(this, needsReschedule) }`.
+ * - `DownloadUidtJobService.onStopJob` should call `DownloadEngine.abortAttempt(downloadId)`
+ *   (not `cancelDownload`) so a lost UIDT constraint doesn't discard the user's resume
+ *   progress — see `abortAttempt`'s own doc comment for what it does and does not discard.
+ * - IMPORTANT: `abortAttempt` does not itself request a reschedule (there is no `onDone`
+ *   callback in play for it — it's called from `onStopJob`, not from inside a `runJob`
+ *   attempt) and does not call `UidtScheduler.scheduleJob` either. Resumption after a UIDT
+ *   constraint loss depends ENTIRELY on `onStopJob`'s own return value: Task 5's
+ *   `onStopJob` MUST return `true` (request a reschedule) for any job it stops via
+ *   `abortAttempt`, or the download silently never resumes — the system will consider the
+ *   job done and never call `onStartJob` for it again.
  */
 object DownloadEngine {
     private lateinit var appContext: Context
@@ -91,11 +105,18 @@ object DownloadEngine {
      * resurrect stale bytesDownloaded after a forceRestart's reset).
      * `ABORT` covers abortAttempt, whose entire point is the opposite —
      * preserve progress for a later resume — so the streaming loop DOES
-     * persist `written` before stopping for that reason. Entries are
-     * removed as soon as they're observed (by attempt() starting a fresh
-     * try, or by the callback/streaming loop that consumes the flag), so
-     * this stays bounded by in-flight stops, not by every downloadId
-     * ever stopped. */
+     * persist `written` before stopping for that reason.
+     *
+     * This flag is keyed by downloadId, NOT by attempt — so a stale
+     * callback belonging to a SUPERSEDED attempt (attempt#1, after an
+     * abort+redispatch already started attempt#2) can race attempt#2's
+     * own startup cleanup for the SAME key. `activeCalls`' identity
+     * (compared via `===` against the `Call` each callback closes over)
+     * is the authoritative, per-attempt signal used alongside this flag
+     * everywhere it matters — see `attempt()`'s callback and
+     * `handleResponseInner`'s streaming loop. Entries here are removed as
+     * soon as they're observed, so this stays bounded by in-flight stops,
+     * not by every downloadId ever stopped. */
     private enum class StopReason { CANCEL, ABORT }
     private val stoppedDownloads = ConcurrentHashMap<Long, StopReason>()
 
@@ -103,14 +124,15 @@ object DownloadEngine {
      * `requestStore.remove()` runs on completion so `listDownloads()` can
      * still report it as complete (see the class doc on the bind/snapshot
      * reattachment path) until the caller explicitly removes it.
-     * Persisted to `completedPrefs` (loaded back in `init()`) specifically
-     * because it must survive a `:downloader` process restart: the design
-     * spec names "app not running when a download completes, reconciles
-     * via snapshot-on-bind on next launch" as the NORMAL case, not an
-     * edge case, and the UI consumer (LocalModelSection.tsx's `boot()`)
-     * has no on-disk fallback of its own — an entry missing from
-     * `listDownloads()` reads as "not downloaded" and triggers a
-     * needless re-download of a file that's already complete on disk. */
+     * Persisted to `completedPrefs` (loaded back in `init()`, and pruned
+     * there against what's still actually on disk — see `loadCompletedInfo`)
+     * specifically because it must survive a `:downloader` process restart:
+     * the design spec names "app not running when a download completes,
+     * reconciles via snapshot-on-bind on next launch" as the NORMAL case,
+     * not an edge case, and the UI consumer (LocalModelSection.tsx's
+     * `boot()`) has no on-disk fallback of its own — an entry missing from
+     * `listDownloads()` reads as "not downloaded" and triggers a needless
+     * re-download of a file that's already complete on disk. */
     private val completedInfo = ConcurrentHashMap<Long, Pair<String, Long>>()
 
     private val nextId = AtomicLong(1)
@@ -155,9 +177,12 @@ object DownloadEngine {
                 // crash engine init (which would leave `initialized`
                 // false and make the engine permanently unusable, since
                 // every future init() call would re-hit the same
-                // failure) -- degrade gracefully instead. A failed
-                // reconcile just means some stale entries or orphaned
-                // temp files linger until the next successful boot.
+                // failure) -- degrade gracefully instead. Logged (not
+                // silently swallowed) so a repeatedly-failing reconcile is
+                // diagnosable from logcat/a bugreport; a failed reconcile
+                // just means some stale entries or orphaned temp files
+                // linger until the next successful boot.
+                Log.e(TAG, "reconcileOnBoot failed; continuing with best-effort startup state", e)
             }
             initialized = true
         }
@@ -229,7 +254,20 @@ object DownloadEngine {
         requestStore.remove(downloadId)
         phases.remove(downloadId)
         totalBytesById.remove(downloadId)
-        if (completedInfo.remove(downloadId) != null) persistCompletedInfo()
+        // A COMPLETED download has no requestStore entry (removed on
+        // completion) -- its file lives at the path recorded in
+        // completedInfo instead. Without this, removeDownload on a
+        // finished download left the file on disk while dropping the
+        // record entirely (a real regression vs. the old DownloadManager-
+        // based code, which explicitly deleted the final file for a
+        // STATUS_SUCCESSFUL row).
+        completedInfo.remove(downloadId)?.let { (path, _) ->
+            val file = File(path)
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "Download $downloadId: failed to delete completed file at $path during removeDownload")
+            }
+            persistCompletedInfo()
+        }
         UidtScheduler.cancelJob(appContext, downloadId)
     }
 
@@ -244,27 +282,22 @@ object DownloadEngine {
      * revokes the UIDT job (e.g. a lost network constraint), the engine
      * must release the socket promptly but expects a LATER `runJob` for
      * the same downloadId to resume exactly where this attempt left off.
+     * See the class doc's "Notes for Task 5" for the `onStopJob` return
+     * value this depends on.
      */
     fun abortAttempt(downloadId: Long) {
-        val phase = phases[downloadId]
-        // A download that's already COMPLETE (or a terminal
-        // PERMANENT_FAILURE) must never be reset back to NOT_ATTEMPTED —
-        // there's a narrow window between the transfer handler setting
-        // COMPLETE and removing the Call from activeCalls where this
-        // function's old Call-presence-only guard could still pass and
-        // clobber a just-finished download's phase (and, since completion
-        // already removed the requestStore entry, make it vanish from
-        // listDownloads() entirely). This check narrows that window; it
-        // is not a full fix for the underlying check-then-act race
-        // (phases/activeCalls are plain concurrent maps, not guarded by a
-        // single lock across the whole state transition) but the
-        // remaining window is the two-map-read gap immediately below, not
-        // the whole attempt.
-        if (phase == TransferPhase.COMPLETE || phase == TransferPhase.PERMANENT_FAILURE) return
-        if (activeCalls[downloadId] == null && phase != TransferPhase.RUNNING) return
+        // Atomic compare-and-swap: only transitions RUNNING -> NOT_ATTEMPTED,
+        // and only if the phase is STILL exactly RUNNING at the moment of
+        // the swap. This fully closes (not just narrows) the race with a
+        // just-finished download: if COMPLETE/PERMANENT_FAILURE/
+        // FAILED_ATTEMPT has already landed by the time this runs, the CAS
+        // simply fails and abortAttempt is a no-op, rather than the old
+        // check-then-set sequence (read phase, read activeCalls, THEN
+        // write) which could still act on a stale read taken before the
+        // real transition landed.
+        if (!phases.replace(downloadId, TransferPhase.RUNNING, TransferPhase.NOT_ATTEMPTED)) return
         stoppedDownloads[downloadId] = StopReason.ABORT
         activeCalls.remove(downloadId)?.cancel()
-        phases[downloadId] = TransferPhase.NOT_ATTEMPTED
         emitCurrentState(downloadId)
     }
 
@@ -393,13 +426,26 @@ object DownloadEngine {
         activeCalls[downloadId] = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                // Identity-aware removal: only remove OUR OWN Call from
-                // activeCalls. If a newer attempt has already replaced
-                // this entry (e.g. an abort+redispatch raced this
-                // callback), a plain remove(downloadId) would delete the
-                // NEWER attempt's tracking out from under it, breaking
-                // later cancelDownload/abortAttempt calls for that newer
-                // attempt.
+                // Identity-aware guard: activeCalls[downloadId] is the
+                // authoritative "who is the current attempt" signal,
+                // independent of the (downloadId-keyed, so racy across
+                // attempts) stoppedDownloads flag below. If a NEWER
+                // attempt has already taken over this downloadId's slot
+                // (abort+redispatch can legitimately do this before this
+                // stale callback fires), this callback must recognize
+                // it's stale and no-op entirely -- NOT touch phases,
+                // which by now belongs to the newer attempt. Relying on
+                // stoppedDownloads alone here is not enough: the newer
+                // attempt's own startup (see the top of this function)
+                // clears that SAME downloadId-keyed flag, so a late,
+                // stale callback can lose the race to observe it.
+                val currentCall = activeCalls[downloadId]
+                if (currentCall != null && currentCall !== call) {
+                    Log.w(TAG, "Download $downloadId: ignoring onFailure from a superseded attempt")
+                    onDone(false)
+                    return
+                }
+                // Identity-aware removal: only remove OUR OWN Call.
                 activeCalls.remove(downloadId, call)
                 if (stoppedDownloads.remove(downloadId) != null) {
                     // cancelDownload/forceRestart/abortAttempt caused this
@@ -415,13 +461,25 @@ object DownloadEngine {
             }
 
             override fun onResponse(call: Call, response: Response) {
+                // Same identity guard as onFailure -- see its comment.
+                val currentCall = activeCalls[downloadId]
+                if (currentCall != null && currentCall !== call) {
+                    Log.w(TAG, "Download $downloadId: ignoring onResponse from a superseded attempt")
+                    try {
+                        response.close()
+                    } catch (closeError: Exception) {
+                        // Already closed or unclosable -- nothing more we can do.
+                    }
+                    onDone(false)
+                    return
+                }
                 // Kept in activeCalls until the body is fully consumed
                 // (removed in `finally`, not here) so cancelDownload/
                 // abortAttempt can actually interrupt an in-flight
                 // transfer, not just one still queued/connecting.
                 var needsReschedule = false
                 try {
-                    needsReschedule = handleResponse(downloadId, metadata, response, requestedResume, temp, dest)
+                    needsReschedule = handleResponse(downloadId, metadata, response, requestedResume, temp, dest, call)
                 } finally {
                     // Identity-aware removal -- see onFailure's comment.
                     activeCalls.remove(downloadId, call)
@@ -436,7 +494,11 @@ object DownloadEngine {
      * unchecked exception, etc.) should be able to crash the whole
      * `:downloader` process — see the class doc. Delegates the real work
      * to `handleResponseInner`. Returns whether the caller should treat
-     * this as a retryable failure needing a reschedule. */
+     * this as a retryable failure needing a reschedule. `call` is this
+     * attempt's own Call, threaded through so the streaming loop can tell
+     * a genuine stop-and-preserve-progress case (abort, or superseded by
+     * a newer attempt) apart from a real transfer failure — see
+     * `handleResponseInner`'s streaming loop. */
     private fun handleResponse(
         downloadId: Long,
         metadata: DownloadRequestMetadata,
@@ -444,8 +506,9 @@ object DownloadEngine {
         requestedResume: Boolean,
         temp: File,
         dest: File,
+        call: Call,
     ): Boolean = try {
-        handleResponseInner(downloadId, metadata, response, requestedResume, temp, dest)
+        handleResponseInner(downloadId, metadata, response, requestedResume, temp, dest, call)
     } catch (e: Exception) {
         Log.e(TAG, "Unexpected error handling response for download $downloadId", e)
         try {
@@ -465,6 +528,7 @@ object DownloadEngine {
         requestedResume: Boolean,
         temp: File,
         dest: File,
+        call: Call,
     ): Boolean {
         if (!response.isSuccessful) {
             response.close()
@@ -494,23 +558,30 @@ object DownloadEngine {
                     val buffer = okio.Buffer()
                     var read: Long
                     while (source.read(buffer, 65536).also { read = it } != -1L) {
-                        val stopReason = stoppedDownloads[downloadId]
-                        if (stopReason != null) {
-                            // cancelDownload/forceRestart/abortAttempt fired
-                            // mid-transfer -- stop writing. For ABORT
-                            // (abortAttempt), the whole point is to
-                            // preserve resume state, so persist what we
-                            // actually wrote THIS attempt (the sink's
-                            // `use` block below flushes it to disk as part
-                            // of unwinding this non-local return) before
-                            // returning. For CANCEL (cancelDownload/
-                            // forceRestart), the caller is about to
-                            // discard/overwrite requestStore's entry
-                            // itself, so persisting here would race that
-                            // discard -- leave state exactly as the
-                            // caller already set it.
-                            stoppedDownloads.remove(downloadId)
-                            if (stopReason == StopReason.ABORT) {
+                        // Two independent stop signals, checked every chunk:
+                        // (1) stoppedDownloads -- the cooperative flag set by
+                        // cancelDownload/forceRestart/abortAttempt for THIS
+                        // downloadId. Racy across attempts on its own (a
+                        // newer attempt's own startup can clear this SAME
+                        // downloadId-keyed flag before this attempt observes
+                        // it -- see attempt()'s onFailure comment), so:
+                        // (2) supersededByNewerAttempt -- activeCalls no
+                        // longer pointing at OUR call is the per-ATTEMPT,
+                        // non-racy signal. The only way a genuinely newer
+                        // attempt can exist for this downloadId while this
+                        // one is still streaming is abort+redispatch (the
+                        // duplicate-attempt guard in runJob blocks any other
+                        // path), so being superseded is treated the same as
+                        // an explicit ABORT for progress-persistence purposes.
+                        val stopReason = stoppedDownloads.remove(downloadId)
+                        val supersededByNewerAttempt = activeCalls[downloadId]?.let { it !== call } ?: false
+                        if (stopReason != null || supersededByNewerAttempt) {
+                            if (stopReason == StopReason.ABORT || supersededByNewerAttempt) {
+                                // Preserve progress -- the sink's `use` block
+                                // flushes buffered-but-not-yet-disk bytes to
+                                // the temp file as part of unwinding this
+                                // non-local return, so `written` is durable
+                                // on disk by the time this call runs.
                                 requestStore.updateProgress(downloadId, written, validator)
                             }
                             return false
@@ -527,8 +598,9 @@ object DownloadEngine {
             }
         } catch (e: Exception) {
             val stopReason = stoppedDownloads.remove(downloadId)
-            if (stopReason != null) {
-                if (stopReason == StopReason.ABORT) {
+            val supersededByNewerAttempt = activeCalls[downloadId]?.let { it !== call } ?: false
+            if (stopReason != null || supersededByNewerAttempt) {
+                if (stopReason == StopReason.ABORT || supersededByNewerAttempt) {
                     requestStore.updateProgress(downloadId, written, validator)
                 }
                 return false
@@ -564,7 +636,11 @@ object DownloadEngine {
         phases[downloadId] = TransferPhase.COMPLETE
         totalBytesById[downloadId] = written
         completedInfo[downloadId] = dest.absolutePath to written
-        persistCompletedInfo()
+        // Synchronous (commit(), not apply()): this is the write Finding 6
+        // is about -- durability across a process kill -- so it must be on
+        // disk before this function returns, not queued for an async
+        // write-behind that a kill immediately after could still lose.
+        persistCompletedInfo(synchronous = true)
         emitCurrentState(downloadId, bytesOverride = written, totalOverride = written, absolutePathOverride = dest.absolutePath)
         requestStore.remove(downloadId)
         return false
@@ -627,17 +703,23 @@ object DownloadEngine {
      * 1. A rename can have succeeded right before a crash that happened
      *    before `requestStore.remove()` ran -- the final file is already
      *    correct on disk, but requestStore still thinks the download is
-     *    live. Promote those to COMPLETE and drop the stale entry --
-     *    BUT only when there's no temp file sitting alongside it, since a
-     *    temp file's presence means a (possibly newer) attempt is/was
-     *    actively writing into this same relativePath -- e.g. the user
-     *    re-downloading a model over an older copy at the same path,
-     *    which is a real, named scenario in LocalModelSection.tsx. Ignoring
-     *    that in-progress temp file and promoting on `dest.exists()`
-     *    alone would silently discard the in-progress transfer's resume
-     *    state (it gets swept as an "orphan" below, since its
-     *    requestStore entry was just removed) and misreport the OLD file
-     *    as the completed result.
+     *    live. Promote those to COMPLETE and drop the stale entry -- but
+     *    ONLY when ALL of: `dest.exists()`, `!temp.exists()`, AND
+     *    `metadata.bytesDownloaded > 0 && metadata.bytesDownloaded ==
+     *    dest.length()` hold. `!temp.exists()` alone is not enough: it
+     *    only signals "not currently streaming" once `temp.sink(...)` has
+     *    actually opened (i.e. after the first response byte arrives) --
+     *    a download that's QUEUED but hasn't started its first attempt
+     *    yet (blocked on `allowMetered=false`, or the process restarted
+     *    before the job ever dispatched) has no temp file EITHER, so
+     *    `dest.exists() && !temp.exists()` alone would still wrongly
+     *    promote a queued re-download over an older file at the same
+     *    relativePath and silently drop the queued download. The extra
+     *    `bytesDownloaded == dest.length()` check is true exactly in the
+     *    genuine crash-after-rename-before-remove case this is meant to
+     *    catch (handleResponseInner persists the exact final `written`
+     *    count right before the rename it's paired with) and false for a
+     *    freshly-queued download (bytesDownloaded is still its 0 default).
      * 2. Leftover `.pidroid-download-tmp` files with no requestStore
      *    entry behind them at all (e.g. a cancelDownload whose temp.delete()
      *    failed, or a leftover from before this reconciliation existed) --
@@ -646,7 +728,12 @@ object DownloadEngine {
      *    two different (but both in-root, both valid) relativePath
      *    spellings of the same file (e.g. `models/foo.gguf` and
      *    `./models/foo.gguf`) must not cause a live download's temp file
-     *    to look orphaned and get deleted.
+     *    to look orphaned and get deleted. If ANY live entry's path can't
+     *    be canonicalized, the WHOLE sweep is skipped for this boot
+     *    (fails closed) rather than silently excluding just that one
+     *    entry from the protected set -- excluding it would let its own
+     *    temp file look orphaned and get deleted, the exact outcome this
+     *    canonicalization exists to prevent.
      *
      * `DownloadRequestStore.sweepOrphans` is exercised here too, using the
      * requestStore's own id set as the live set: by this point every id
@@ -665,8 +752,10 @@ object DownloadEngine {
             val metadata = requestStore.get(id) ?: continue
             val dest = finalFile(metadata.relativePath)
             val temp = tempFile(metadata.relativePath)
-            if (dest.exists() && !temp.exists()) {
-                Log.i(TAG, "Download $id: final file already present on disk at boot (no in-progress temp file), promoting to COMPLETE")
+            val looksGenuinelyComplete = dest.exists() && !temp.exists() &&
+                metadata.bytesDownloaded > 0 && metadata.bytesDownloaded == dest.length()
+            if (looksGenuinelyComplete) {
+                Log.i(TAG, "Download $id: final file already present on disk at boot and matches persisted byte count, promoting to COMPLETE")
                 phases[id] = TransferPhase.COMPLETE
                 completedInfo[id] = dest.absolutePath to dest.length()
                 totalBytesById[id] = dest.length()
@@ -677,15 +766,19 @@ object DownloadEngine {
         if (promotedAny) persistCompletedInfo()
         requestStore.sweepOrphans(requestStore.allIds())
 
-        val liveFinalFilesCanonical = requestStore.allIds().mapNotNull { id ->
-            requestStore.get(id)?.relativePath?.let { relativePath ->
-                try {
-                    finalFile(relativePath).canonicalPath
-                } catch (e: IOException) {
-                    null
-                }
+        val liveFinalFilesCanonical = mutableSetOf<String>()
+        var liveCanonicalizationFailed = false
+        for (id in requestStore.allIds()) {
+            val relativePath = requestStore.get(id)?.relativePath ?: continue
+            try {
+                liveFinalFilesCanonical.add(finalFile(relativePath).canonicalPath)
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not canonicalize live download $id's path during orphan sweep; skipping the whole temp-file sweep this boot to avoid deleting a live download's partial file", e)
+                liveCanonicalizationFailed = true
             }
-        }.toSet()
+        }
+        if (liveCanonicalizationFailed) return
+
         val root = getDownloadsRoot()
         if (!root.exists()) return
         root.walkTopDown()
@@ -707,9 +800,14 @@ object DownloadEngine {
             }
     }
 
+    /** Loads `completedInfo` from `completedPrefs`, validating each entry
+     * against disk: an entry whose file no longer exists (user cleared
+     * it, an external delete, a `removeDownload` bug) must not resurrect
+     * on every boot forever, since nothing else ever prunes it. Any
+     * dropped entries are re-persisted immediately so the prune sticks. */
     private fun loadCompletedInfo(): Map<Long, Pair<String, Long>> {
         val raw = completedPrefs.getString(COMPLETED_KEY, null) ?: return emptyMap()
-        return try {
+        val parsed = try {
             val obj = JSONObject(raw)
             val map = mutableMapOf<Long, Pair<String, Long>>()
             for (key in obj.keys()) {
@@ -722,13 +820,35 @@ object DownloadEngine {
             // than crash the engine (same posture as DownloadRequestStore's
             // own init block).
             Log.w(TAG, "Failed to parse persisted completed-download info; starting empty", e)
-            emptyMap()
+            return emptyMap()
         }
+        val valid = parsed.filterValues { (path, _) -> File(path).exists() }
+        if (valid.size != parsed.size) {
+            val staleIds = parsed.keys - valid.keys
+            Log.w(TAG, "Dropping persisted completed-download entries whose file no longer exists on disk: $staleIds")
+            writeCompletedInfo(valid, synchronous = false)
+        }
+        return valid
     }
 
-    private fun persistCompletedInfo() {
+    /** Persists the live in-memory `completedInfo` map. `synchronous =
+     * true` uses `SharedPreferences.Editor.commit()` instead of
+     * `apply()` -- used ONLY by the completion write in
+     * `handleResponseInner` (Finding 6's whole point is durability
+     * across a process kill, and `apply()`'s async write-behind could
+     * lose exactly that write to exactly the kind of process kill this
+     * exists to survive). Every other caller (boot-time reconcile
+     * promotions, cancel/remove pruning) stays on the default async
+     * `apply()` -- consistent with the rest of this codebase's posture
+     * (`DownloadRequestStore` also uses `apply()`); forcing every write
+     * path synchronous isn't warranted for those. */
+    private fun persistCompletedInfo(synchronous: Boolean = false) {
+        writeCompletedInfo(completedInfo, synchronous)
+    }
+
+    private fun writeCompletedInfo(map: Map<Long, Pair<String, Long>>, synchronous: Boolean) {
         val obj = JSONObject()
-        for ((id, info) in completedInfo) {
+        for ((id, info) in map) {
             obj.put(
                 id.toString(),
                 JSONObject().apply {
@@ -737,7 +857,8 @@ object DownloadEngine {
                 },
             )
         }
-        completedPrefs.edit().putString(COMPLETED_KEY, obj.toString()).apply()
+        val editor = completedPrefs.edit().putString(COMPLETED_KEY, obj.toString())
+        if (synchronous) editor.commit() else editor.apply()
     }
 
     /**
