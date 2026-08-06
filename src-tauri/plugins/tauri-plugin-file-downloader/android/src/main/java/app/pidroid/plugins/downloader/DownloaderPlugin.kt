@@ -116,46 +116,77 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // rest of the :downloader process's life, with broadcastEvent()
     // iterating the whole (ever-growing) set on every future
     // EVT_DOWNLOAD_EVENT. Fixed by reusing this ONE persistent
-    // incomingMessenger as replyTo for every command (matching what
-    // sendFireAndForget/requestSnapshot already did) and correlating each
-    // async reply back to the right waiting caller locally, via the
-    // pendingCommandReplies/pendingSnapshotReplies FIFO queues below —
-    // safe because DownloadIpcProtocol's replies carry no caller-supplied
-    // correlation id (there is no KEY_REQUEST_ID), so replies can only be
-    // matched to callers by send order, which Messenger/Binder preserves
-    // end-to-end for messages sent from the same thread to the same
-    // target: every @Command here runs on Tauri's single JS-bridge
-    // dispatch thread (PluginManager.runCommand, called synchronously via
-    // JNI — see the deferred Important #3 finding), and
-    // DownloadEngineBindService.handleCommand handles each incoming
-    // message and sends its reply synchronously before processing the
-    // next one, so reply order always mirrors send order.
-    private val pendingCommandReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
-    // Same FIFO-correlation idea, kept in a separate queue from
-    // pendingCommandReplies because EVT_SNAPSHOT is a disjoint msg.what
-    // from EVT_COMMAND_RESULT/EVT_COMMAND_ERROR. Both listDownloads() and
-    // requestSnapshot() (the latter for reconnect-time `channels`
-    // reconciliation, not for returning anything to a caller) push a
-    // callback here. Note requestSnapshot() runs on the ServiceConnection
-    // callback thread (Android's default: the main UI thread) rather than
-    // Tauri's JS-bridge dispatch thread that every @Command runs on, so its
-    // send isn't covered by the same same-thread ordering guarantee
-    // pendingCommandReplies' doc comment relies on — a mismatched pop here
-    // (e.g. listDownloads()'s callback consuming a reconnect snapshot, or
-    // vice versa) is possible but harmless, since both are always a
-    // legitimate current engine snapshot; see requestSnapshot()'s own
-    // reconciliation closure for how it stays safe even when reordered.
-    private val pendingSnapshotReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
+    // incomingMessenger as replyTo for every command, and correlating each
+    // async reply back to the right waiting caller locally via
+    // pendingReplies, a single FIFO queue of "what to do with whatever
+    // reply arrives next" closures.
+    //
+    // Fix round 2 (whole-branch review): the first attempt at this used
+    // TWO queues, split by expected reply type (one for
+    // EVT_COMMAND_RESULT/EVT_COMMAND_ERROR, one for EVT_SNAPSHOT). That
+    // broke because DownloadIpcProtocol reuses EVT_COMMAND_ERROR across
+    // EVERY command family, including CMD_REQUEST_SNAPSHOT's own
+    // server-side failure path (see DownloadEngineBindService's
+    // CMD_REQUEST_SNAPSHOT branch — sendSnapshot() throwing, e.g. a real
+    // TransactionTooLargeException from a large download history exceeding
+    // Binder's ~1MB transaction ceiling, replies with EVT_COMMAND_ERROR,
+    // not a snapshot-specific error type). An EVT_COMMAND_ERROR reply to a
+    // snapshot request would have been routed to the WRONG queue,
+    // misrouting into an unrelated in-flight command AND leaving the real
+    // snapshot caller's queue entry stuck forever. Separately,
+    // cancelDownload/removeDownload (sendFireAndForget) never pushed a
+    // closure into either queue at all, despite being able to receive an
+    // EVT_COMMAND_ERROR reply too (CMD_CANCEL_DOWNLOAD/CMD_REMOVE_DOWNLOAD
+    // are also wrapped in try/catch server-side) — that reply would always
+    // steal whatever unrelated command happened to be at the head of
+    // pendingCommandReplies.
+    //
+    // A single global queue fixes this because it reflects the one thing
+    // actually guaranteed to be ordered: the sequence in which THIS client
+    // sent messages on THIS Messenger, regardless of which reply TYPE the
+    // server ultimately chooses for each one. EVERY call that sends a
+    // message expecting any kind of reply — including sendFireAndForget's
+    // callers, which mostly just want to hold their place in line and
+    // ignore whatever comes back — pushes into this one queue via
+    // sendAwaitingReply, and each pushed closure is written to handle
+    // whichever reply type actually shows up for it.
+    //
+    // Ordering correctness: DownloadIpcProtocol's replies carry no
+    // caller-supplied correlation id (there is no KEY_REQUEST_ID), so
+    // replies can only be matched to callers by send order. Messenger/
+    // Binder preserves order end-to-end for messages sent from the SAME
+    // thread to the same target, and every @Command here runs on Tauri's
+    // single JS-bridge dispatch thread (PluginManager.runCommand, called
+    // synchronously via JNI — see the deferred Important #3 finding), with
+    // DownloadEngineBindService.handleCommand replying synchronously
+    // before processing the next message — so among @Command-originated
+    // sends alone, reply order already mirrors send order. The one sender
+    // NOT on that thread is requestSnapshot(), called from the
+    // ServiceConnection callback (Android's default: the main UI thread).
+    // sendAwaitingReply closes that gap explicitly: it wraps "push the
+    // closure" and "actually send the message" in one `synchronized(
+    // sendLock)` block for EVERY caller, on EVERY thread — so no two sends
+    // (regardless of origin thread) can ever interleave their push/send
+    // steps relative to each other. Since the underlying transact() ioctl
+    // for each send only ever runs while sendLock is held, the OS-level
+    // submission order to the binder driver's per-target work queue is
+    // forced to match pendingReplies' push order exactly, even across
+    // threads — which is what makes global FIFO order a safe correlation
+    // key here, not just an assumption.
+    private val pendingReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
+    private val sendLock = Any()
 
     private var outgoingMessenger: Messenger? = null
     private val bindLatch = CountDownLatch(1)
 
     private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
-        when (msg.what) {
-            DownloadIpcProtocol.EVT_DOWNLOAD_EVENT -> handleEvent(msg)
-            DownloadIpcProtocol.EVT_COMMAND_RESULT, DownloadIpcProtocol.EVT_COMMAND_ERROR ->
-                pendingCommandReplies.poll()?.invoke(msg)
-            DownloadIpcProtocol.EVT_SNAPSHOT -> pendingSnapshotReplies.poll()?.invoke(msg)
+        // EVT_DOWNLOAD_EVENT is a broadcast from DownloadEngine to every
+        // registered replyTarget, not a reply to any specific outgoing
+        // message — it must never consume from pendingReplies.
+        if (msg.what == DownloadIpcProtocol.EVT_DOWNLOAD_EVENT) {
+            handleEvent(msg)
+        } else {
+            pendingReplies.poll()?.invoke(msg)
         }
         true
     }
@@ -236,27 +267,28 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // request fresh and wait briefly rather than caching, so a caller
         // always sees current state.
         awaitBind()
-        val messenger = outgoingMessenger ?: run { invoke.resolveObject(emptyList<DownloadEntryPayload>()); return }
         val latch = CountDownLatch(1)
         var result: List<DownloadEntryPayload> = emptyList()
-        pendingSnapshotReplies.add { msg ->
-            val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
-            result = entries.map { b ->
-                DownloadEntryPayload(
-                    downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
-                    status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
-                    bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
-                    totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
-                    absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
-                )
+        val sent = sendAwaitingReply(DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT, null) { msg ->
+            // EVT_COMMAND_ERROR (sendSnapshot() threw server-side, e.g. a
+            // TransactionTooLargeException on a large history) falls
+            // through with `result` left empty — same degrade-gracefully
+            // behavior as the "not sent" branch below.
+            if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
+                val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
+                result = entries.map { b ->
+                    DownloadEntryPayload(
+                        downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
+                        status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
+                        bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
+                        totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
+                        absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
+                    )
+                }
             }
             latch.countDown()
         }
-        val msg = Message.obtain(null, DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT).apply { replyTo = incomingMessenger }
-        try {
-            messenger.send(msg)
-        } catch (e: RemoteException) {
-            pendingSnapshotReplies.poll() // the entry we just added — it will never be answered now
+        if (!sent) {
             invoke.resolveObject(emptyList<DownloadEntryPayload>())
             return
         }
@@ -298,35 +330,30 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * The reconciliation only removes ids that were ALREADY in `channels`
      * at the moment this request was sent (`staleCandidates`, captured
      * synchronously below) and are absent from the reply — never anything
-     * added afterward. This matters because this function runs on the
-     * `ServiceConnection` callback thread (Android's default: the main UI
-     * thread), not the JS-bridge dispatch thread every @Command runs on, so
-     * this call's send is NOT covered by the same same-thread
-     * send-order-is-reply-order guarantee `pendingCommandReplies` relies
-     * on: without the `staleCandidates` intersection, a `startDownload()`
-     * racing this reconnect could have its brand-new `channels` entry
-     * pruned by a stale pre-reconnect snapshot reply that simply hadn't
-     * arrived yet — silently dropping a live, actively-downloading
-     * Channel's future events. Restricting removal to entries that
-     * predate the request closes that specific race regardless of reply
-     * ordering.
+     * added afterward. `sendAwaitingReply`'s `sendLock` already makes this
+     * call's send globally ordered relative to every other sender
+     * (including @Command dispatch on a different thread — see
+     * `pendingReplies`' doc comment), so this specific race can no longer
+     * happen by construction; `staleCandidates` is kept anyway as cheap
+     * defense-in-depth against ever silently dropping a live,
+     * actively-downloading Channel's future events, in case that ordering
+     * assumption is ever violated (e.g. a future refactor of
+     * `sendAwaitingReply`).
+     *
+     * On an EVT_COMMAND_ERROR reply (sendSnapshot() threw server-side —
+     * see `pendingReplies`' doc comment for why this command family can
+     * receive that reply type too), reconciliation is skipped entirely for
+     * this round rather than pruning based on incomplete data — a later
+     * reconnect or `listDownloads()` call gets another chance.
      */
     private fun requestSnapshot() {
-        val messenger = outgoingMessenger ?: return
         val staleCandidates = channels.keys.toSet()
-        pendingSnapshotReplies.add { msg ->
-            val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
-            val liveIds = entries.mapTo(mutableSetOf()) { it.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID) }
-            channels.keys.removeAll(staleCandidates - liveIds)
-        }
-        val msg = Message.obtain(null, DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT).apply { replyTo = incomingMessenger }
-        try {
-            messenger.send(msg)
-        } catch (e: RemoteException) {
-            pendingSnapshotReplies.poll() // the entry we just added — it will never be answered now
-            // Service not ready yet — the caller's own listDownloads()/
-            // watchDownload() calls are the real reattachment path; this
-            // is best-effort only.
+        sendAwaitingReply(DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT, null) { msg ->
+            if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
+                val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
+                val liveIds = entries.mapTo(mutableSetOf()) { it.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID) }
+                channels.keys.removeAll(staleCandidates - liveIds)
+            }
         }
     }
 
@@ -334,39 +361,68 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         bindLatch.await(2, TimeUnit.SECONDS)
     }
 
+    /** Cancel/remove don't wait for a reply before resolving `invoke` — but
+     * per `pendingReplies`' doc comment (fix round 2), they still MUST hold
+     * their place in the global reply queue via `sendAwaitingReply`, or a
+     * later EVT_COMMAND_ERROR for one of these (CMD_CANCEL_DOWNLOAD/
+     * CMD_REMOVE_DOWNLOAD are also wrapped in try/catch server-side) would
+     * be misrouted to whatever unrelated call is next in line. */
     private fun sendFireAndForget(what: Int, data: Bundle) {
         awaitBind()
-        val messenger = outgoingMessenger ?: return
-        val msg = Message.obtain(null, what).apply { this.data = data; replyTo = incomingMessenger }
-        try {
-            messenger.send(msg)
-        } catch (e: RemoteException) {
+        sendAwaitingReply(what, data) { msg ->
             // Best-effort — a cancel/remove for a download the engine
             // process already lost (e.g. it was force-stopped) has
-            // nothing left to cancel anyway.
+            // nothing left to cancel anyway, so any EVT_COMMAND_ERROR here
+            // is expected and ignored.
         }
     }
 
     private fun sendCommandAwaitingResult(what: Int, data: Bundle, invoke: Invoke, onResult: (Long) -> Unit) {
         awaitBind()
-        val messenger = outgoingMessenger
-        if (messenger == null) {
-            invoke.reject("download engine service is not bound")
-            return
-        }
-        pendingCommandReplies.add { msg ->
+        val sent = sendAwaitingReply(what, data) { msg ->
             when (msg.what) {
                 DownloadIpcProtocol.EVT_COMMAND_RESULT -> onResult(msg.data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID))
                 DownloadIpcProtocol.EVT_COMMAND_ERROR -> invoke.reject(msg.data.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE) ?: "unknown error")
             }
         }
-        val msg = Message.obtain(null, what).apply { this.data = data; replyTo = incomingMessenger }
-        try {
-            messenger.send(msg)
-        } catch (e: RemoteException) {
-            pendingCommandReplies.poll() // the entry we just added — it will never be answered now
-            invoke.reject("download engine service is not bound: ${e.message}")
+        if (!sent) invoke.reject("download engine service is not bound")
+    }
+
+    /**
+     * The single send path for every message that expects any reply.
+     * Pushes [onReply] into `pendingReplies` and sends [what]/[data] (with
+     * `replyTo = incomingMessenger`) as one atomic unit under `sendLock` —
+     * see `pendingReplies`' doc comment for why that atomicity, across
+     * every caller and every thread, is what keeps the queue's FIFO order
+     * a valid stand-in for a real correlation id. [data] may be null for a
+     * bodyless command (CMD_REQUEST_SNAPSHOT).
+     *
+     * [onReply] must be able to handle whichever reply type actually shows
+     * up — EVT_COMMAND_RESULT, EVT_COMMAND_ERROR, or EVT_SNAPSHOT, since
+     * DownloadIpcProtocol does not scope EVT_COMMAND_ERROR to any one
+     * command family (see `pendingReplies`' doc comment).
+     *
+     * Returns false, without ever invoking [onReply] or leaving an entry
+     * in `pendingReplies`, if not currently bound or if the send itself
+     * throws `RemoteException`; callers own their own not-bound/failure
+     * handling in that case.
+     */
+    private fun sendAwaitingReply(what: Int, data: Bundle?, onReply: (Message) -> Unit): Boolean {
+        val messenger = outgoingMessenger ?: return false
+        synchronized(sendLock) {
+            pendingReplies.add(onReply)
+            val msg = Message.obtain(null, what).apply {
+                if (data != null) this.data = data
+                replyTo = incomingMessenger
+            }
+            try {
+                messenger.send(msg)
+            } catch (e: RemoteException) {
+                pendingReplies.remove(onReply) // never sent — it will never be answered now
+                return false
+            }
         }
+        return true
     }
 
     private fun handleEvent(msg: Message) {
