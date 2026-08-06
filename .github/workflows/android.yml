@@ -9,12 +9,16 @@ jobs:
   android-emulator:
     name: full suite on Android emulator
     runs-on: ubuntu-latest
-    # One-time setup (SDK + Rust + WASM) is ~5 min. The suite is ~5 min locally
-    # but each spec force-stops and reboots the app several times, much slower on
-    # the software-rendered CI emulator. Each attempt's suite is capped at 40 min
-    # (see "Write emulator script"); the job runs up to two attempts on fresh
-    # emulators, so 120 min fits setup + 2 × (boot + capped suite) with headroom.
-    timeout-minutes: 120
+    # One-time setup (SDK + Rust + WASM) is ~5 min. The debug APK is now built
+    # once here, outside the emulator's timed phase (see "Build debug APK
+    # (outside the emulator's timed phase)") — llama-cpp-sys-2's from-source
+    # CMake compile made that build too slow to share a cap with the test
+    # suite (see that step and the "Write emulator script" comment for the
+    # history). Each attempt's suite is capped at 50 min (adb install + vitest
+    # only now); the job runs up to two attempts on fresh emulators. Arithmetic:
+    # setup ~5 + APK build ~25 + 2 × (boot ~2 + WebView install ~2 + dexopt ~4 +
+    # capped suite 50) ≈ 146 min, inside 180.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v6
         with:
@@ -113,6 +117,25 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
         run: npm run android:init
 
+      # Build the debug APK here, once, before the emulator ever starts —
+      # NOT inside the emulator's timed phase (see "Write emulator script").
+      # llama-cpp-sys-2 compiles llama.cpp from source via CMake on every
+      # build, which used to run inside the 40-minute cap alongside the test
+      # suite; a slow-but-otherwise-healthy build could trip the cap on its
+      # own, get misclassified "infra", and trigger a full fresh-emulator
+      # retry that then rebuilt the APK from scratch before running a single
+      # test. Building once here removes the build from the cap entirely and
+      # means both emulator attempts reuse the same APK. Not continue-on-error:
+      # a real build failure should fail the job immediately, not burn two
+      # emulator boots first. Invoke by name (not inlined) so the
+      # pretest:android:build (sync-sources + fetch-npu-runtime) and
+      # posttest:android:build (check:llama-shim, the undefined-common_chat_*
+      # -symbol guard — see AGENTS.md) npm hooks still fire.
+      - name: Build debug APK (outside the emulator's timed phase)
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
+        run: npm run test:android:build
+
       # Write the emulator test script BEFORE the emulator starts.
       # android-emulator-runner executes each `script:` line as a separate
       # `sh -c` invocation, so shell functions defined inline cause syntax errors.
@@ -129,7 +152,7 @@ jobs:
           #                   failed; a fresh VM would fail identically, so the
           #                   workflow SKIPS the retry (saves a ~25 min re-run).
           #   infra         - transient/degraded-VM failure worth retrying:
-          #                   WebView-install/boot failure, the 40 min cap
+          #                   WebView-install/boot failure, the 50 min cap
           #                   tripping, or a mass spec failure (sick emulator).
           # Default to "infra" so any early/unexpected exit before the suite even
           # runs is treated as transient and retried.
@@ -146,17 +169,22 @@ jobs:
           adb shell pm bg-dexopt-job || true
 
           # Cap the suite so a degraded emulator (where every spec times out on
-          # boot/CDP/worker-ready) aborts this attempt in ~40 min instead of
+          # boot/CDP/worker-ready) aborts this attempt in ~50 min instead of
           # grinding to the job wall, leaving time for the fresh-emulator retry.
-          # A healthy suite finishes well under 20 min; a slow-but-working VM in
-          # ~30 min. -k force-kills 30 s after SIGTERM if vitest ignores it.
-          # Run WITHOUT `set -e` so we can read the exit code and classify the
-          # failure instead of aborting. `tee` keeps output live in the CI log
-          # while capturing it for classification; the brace group + `echo $?`
-          # captures timeout's exit code without the bash-only PIPESTATUS.
+          # The APK is now built once in the earlier "Build debug APK" step, so
+          # this phase is adb install + vitest only, not a from-scratch build —
+          # that's also why the cap could move from 40 to 50 min instead of
+          # needing to shrink: it covers less work per attempt even though the
+          # number went up. A healthy suite finishes in ~25 min; a
+          # slow-but-working VM in ~35-40 min. -k force-kills 30 s after
+          # SIGTERM if vitest ignores it. Run WITHOUT `set -e` so we can read
+          # the exit code and classify the failure instead of aborting. `tee`
+          # keeps output live in the CI log while capturing it for
+          # classification; the brace group + `echo $?` captures timeout's
+          # exit code without the bash-only PIPESTATUS.
           LOG=/tmp/pidroid-suite.log
           set +e
-          { timeout -k 30s 40m npm run test:android; echo $? > /tmp/pidroid-code; } | tee "$LOG"
+          { timeout -k 30s 50m npm run test:android:run; echo $? > /tmp/pidroid-code; } | tee "$LOG"
           code="$(cat /tmp/pidroid-code)"
 
           if [ "$code" -eq 0 ]; then
@@ -164,7 +192,7 @@ jobs:
             exit 0
           fi
           if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
-            # 124 = SIGTERM at the 40 min deadline, 137 = SIGKILL after the -k
+            # 124 = SIGTERM at the 50 min deadline, 137 = SIGKILL after the -k
             # grace: the suite was cut short by a degraded/wedged emulator.
             echo "infra" > "$VERDICT_FILE"
             exit "$code"
@@ -200,7 +228,7 @@ jobs:
       # NOT retried, because a fresh VM would fail identically and the ~25 min
       # re-run is pure waste (this is exactly what a real test regression looks
       # like, and it made the nightly take ~50 min to report a red it already
-      # knew at ~8 min). Only "infra" verdicts (boot/install failure, the 40 min
+      # knew at ~8 min). Only "infra" verdicts (boot/install failure, the 50 min
       # cap tripping, or a mass spec failure) get the fresh-VM retry. The job is
       # green if either attempt passes and red otherwise (see "Report suite
       # outcome" — required because attempt 1 is continue-on-error).
