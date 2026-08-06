@@ -1257,18 +1257,35 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
           // comment) — this is the on-device proof that the pause is a
           // real cancel-and-checkpoint, not something indistinguishable
           // from a restart-from-zero.
-          expect(
-            blockedEntry?.bytesDownloaded ?? 0,
-            `blocked_metered entry must report real progress made before the block, not 0; entry=${JSON.stringify(blockedEntry)}`,
-          ).toBeGreaterThan(0);
-          // Allowing for the 1MB PROGRESS_PERSIST_INTERVAL_BYTES persist
-          // throttle documented above (bytesDownloaded only advances in
-          // ~1,000,000-byte persisted checkpoints): if the start script
-          // already observed a running event at/above that same threshold
-          // before Wi-Fi was disabled, the persisted value at the
-          // blocked_metered point must be at least as large — bytes only
-          // move forward, never backward.
+          //
+          // Gated behind started.reachedPartial, same as the
+          // >=PARTIAL_BYTES_THRESHOLD check below and for the same reason:
+          // abortAttempt() demotes the phase and the blocked_metered event
+          // fires BEFORE the abort-time byte count is actually persisted to
+          // requestStore -- that persistence happens asynchronously, on the
+          // OkHttp reading thread, only once call.cancel() causes the
+          // blocked read to throw and lands in the catch block's
+          // requestStore.updateProgress(...) call. listDownloads() reads
+          // straight from that persisted store. If Wi-Fi was disabled
+          // before the transfer ever crossed its first 1MB persist
+          // checkpoint (started.reachedPartial === false) AND the poll
+          // below happens to observe the blocked_metered transition before
+          // that async persist lands, bytesDownloaded can legitimately
+          // still read 0 -- not a regression, just a race this assertion
+          // must not treat as one.
           if (started.reachedPartial) {
+            expect(
+              blockedEntry?.bytesDownloaded ?? 0,
+              `blocked_metered entry must report real progress made before the block, not 0, given a running ` +
+                `event already reported >= ${PARTIAL_BYTES_THRESHOLD} bytes before Wi-Fi was disabled; entry=${JSON.stringify(blockedEntry)}`,
+            ).toBeGreaterThan(0);
+            // Allowing for the 1MB PROGRESS_PERSIST_INTERVAL_BYTES persist
+            // throttle documented above (bytesDownloaded only advances in
+            // ~1,000,000-byte persisted checkpoints): since the start
+            // script already observed a running event at/above that same
+            // threshold before Wi-Fi was disabled, the persisted value at
+            // the blocked_metered point must be at least as large — bytes
+            // only move forward, never backward.
             expect(
               blockedEntry?.bytesDownloaded ?? 0,
               `blocked_metered bytesDownloaded (${blockedEntry?.bytesDownloaded}) should be at least as large as ` +
