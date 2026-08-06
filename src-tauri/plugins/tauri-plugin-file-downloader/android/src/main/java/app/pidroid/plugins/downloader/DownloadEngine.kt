@@ -339,6 +339,17 @@ internal class DownloadState {
  *   for that downloadId is still in flight (e.g. a job dispatched moments after a
  *   `forceRestart`, before the cancelled attempt's callback has unwound). Task 5 must honor
  *   that reschedule or such a download stalls until something else re-dispatches it.
+ * - HEADS-UP: `PERMANENT_FAILURE` does NOT survive a `:downloader` process restart. The
+ *   phase lives only in the in-memory [DownloadState]; `init()` re-seeds every persisted
+ *   `requestStore` entry with a fresh state, i.e. `NOT_ATTEMPTED` (only COMPLETE is
+ *   restored, from `completedPrefs`). So after a restart a permanently-failed download
+ *   reads as "queued" with no job actually scheduled behind it — and because it then looks
+ *   live again, a same-url retry through `startDownload` silently no-ops (it returns the
+ *   existing id and schedules nothing; see `registerDownload`). Whoever builds Task 5/6
+ *   needs to pick one: route retry-after-failure through `forceResume`, which DOES schedule
+ *   a job and works in both cases, or persist the phase so the terminal state survives.
+ *   Not fixed here: persisting the phase is a `DownloadRequestStore` schema change, which
+ *   is Task 3's file and outside this task's scope.
  *
  * Note for Task 6 (the `DownloaderPlugin` command surface): `startDownload` throws
  * `IllegalArgumentException` for TWO distinct reasons, and they deserve different
