@@ -339,6 +339,18 @@ internal class DownloadState {
  *   for that downloadId is still in flight (e.g. a job dispatched moments after a
  *   `forceRestart`, before the cancelled attempt's callback has unwound). Task 5 must honor
  *   that reschedule or such a download stalls until something else re-dispatches it.
+ *
+ * Note for Task 6 (the `DownloaderPlugin` command surface): `startDownload` throws
+ * `IllegalArgumentException` for TWO distinct reasons, and they deserve different
+ * handling at the command boundary:
+ *  - the `relativePath` escapes the downloads root — a programming/security error, and
+ *    the same rejection `DownloaderPlugin` already performs itself;
+ *  - a still-live download already owns that `relativePath` for a DIFFERENT url — a
+ *    recoverable conflict. The message names the owning downloadId; the caller can
+ *    `cancelDownload` it and retry. Surfacing this as a generic failure would leave the
+ *    UI unable to explain why the download it just requested never appeared.
+ * `startDownload` does NOT throw for a duplicate of the same url — that returns the
+ * existing downloadId (see its doc).
  */
 object DownloadEngine {
     private lateinit var appContext: Context
@@ -451,6 +463,15 @@ object DownloadEngine {
      * fires this twice for the same model therefore gets the SAME downloadId
      * back both times, and the caller's event stream is unaffected.
      *
+     * KNOWN GAP for Task 6: on that idempotent same-url path the rest of the
+     * arguments are IGNORED — the live download keeps the `allowMetered`,
+     * `headers`, `title` and `description` it was created with. So "retry,
+     * this time allowing metered" implemented as a second `startDownload`
+     * call would silently do nothing. There is no update-a-live-request verb
+     * in this engine's interface to route that through; if Task 6 needs one,
+     * it should be added deliberately (cancel-and-restart is the only thing
+     * that works today, and it discards resume progress).
+     *
      * @throws IllegalArgumentException if `relativePath` escapes the
      *   downloads root, or if a live download already owns that path for a
      *   DIFFERENT url.
@@ -495,11 +516,37 @@ object DownloadEngine {
      * per-FILE exclusivity is enforced here, at the only point a new
      * downloadId is ever created.
      *
-     * "Live" means "has a persisted `requestStore` entry and has not been
-     * terminated" -- i.e. queued, running, retrying, or blocked. A COMPLETED
-     * download is deliberately NOT live: its entry is removed on completion,
-     * so re-downloading over an already-finished file (the model-update case
-     * `LocalModelSection.tsx` describes) keeps working exactly as before.
+     * "Live" means a download that could still write to that file: queued,
+     * running, retrying, or blocked. Two kinds of owner are deliberately NOT
+     * live, because both are terminal and neither will ever touch the file
+     * again without an explicit new request:
+     *  * COMPLETE -- its `requestStore` entry is removed on completion, so it
+     *    never even reaches this scan. Re-downloading over an already-finished
+     *    file (the model-update case `LocalModelSection.tsx` describes) works
+     *    exactly as before.
+     *  * PERMANENT_FAILURE -- a 4xx or an invalid URL/header. Unlike COMPLETE
+     *    this one KEEPS its `requestStore` entry, so without an explicit
+     *    exclusion it would look live forever: retrying the same url would
+     *    silently no-op (this returns the existing id, and `startDownload`
+     *    then skips scheduling a job because it believes one is pending), and
+     *    retrying a corrected url would throw -- exactly the model-update case
+     *    above, denied for no reason.
+     *
+     * An owner with an attempt still in flight counts as live regardless of
+     * phase: a terminal phase is written before the callback finishes
+     * unwinding, and taking over the file in that window is not worth the
+     * reasoning.
+     *
+     * Superseding a permanently-failed owner PRUNES it (entry, in-memory
+     * state, and stale temp file) rather than leaving it beside the new
+     * download. It is terminal and the user has just re-issued it, so keeping
+     * it would show two entries for one file in `listDownloads()`, and -- the
+     * real hazard -- it would still be `forceResume`-able, which would put two
+     * live downloads on one path and reintroduce exactly the corruption this
+     * whole guard exists to prevent. The prune is silent (no event): the
+     * pruned id simply stops appearing in `listDownloads()`, the same way a
+     * cancelled download does, and the new download's own event describes
+     * what is now happening to that file.
      *
      * Same url -> hand back the existing id: a double-tap is idempotent, and
      * the caller gets the live download's events. Different url -> throw,
@@ -513,9 +560,10 @@ object DownloadEngine {
      */
     private fun registerDownload(metadata: DownloadRequestMetadata): Pair<Long, Boolean> =
         synchronized(startLock) {
-            val existing = liveDownloadForPath(metadata.relativePath)
-            if (existing != null) {
-                val (existingId, existingMetadata) = existing
+            val owners = downloadsTargeting(metadata.relativePath)
+            val live = owners.firstOrNull { (id, _) -> !isTerminalOwner(id) }
+            if (live != null) {
+                val (existingId, existingMetadata) = live
                 if (existingMetadata.url != metadata.url) {
                     throw IllegalArgumentException(
                         "relativePath '${metadata.relativePath}' is already owned by live download " +
@@ -525,22 +573,46 @@ object DownloadEngine {
                 }
                 return@synchronized existingId to false
             }
+            // Nothing live owns this file. Anything still listed here is a
+            // permanently-failed owner being superseded -- drop it.
+            for ((staleId, staleMetadata) in owners) {
+                Log.i(TAG, "startDownload: superseding permanently-failed download $staleId, which owned '${metadata.relativePath}'")
+                requestStore.remove(staleId)
+                states.remove(staleId)
+                val staleTemp = tempFile(staleMetadata.relativePath)
+                if (staleTemp.exists() && !staleTemp.delete()) {
+                    Log.w(TAG, "startDownload: could not delete superseded download $staleId's temp file")
+                }
+            }
             val id = nextId.getAndIncrement()
             requestStore.put(id, metadata)
             stateFor(id).setPhase(TransferPhase.NOT_ATTEMPTED)
             id to true
         }
 
-    /** The live download already targeting the same final file as
-     * `relativePath`, if any -- see [registerDownload]. Compared by CANONICAL
-     * final path, matching the orphan sweep's precedent, so two different but
+    /** Whether `downloadId` has reached a terminal phase and has no attempt
+     * still unwinding -- i.e. it can no longer write to its file on its own,
+     * so it does not block a new download of that path. See [registerDownload].
+     * (COMPLETE is included for completeness; a completed download has no
+     * `requestStore` entry, so it never reaches this check in practice.) */
+    private fun isTerminalOwner(downloadId: Long): Boolean {
+        val state = states[downloadId] ?: return false
+        if (state.hasAttemptInFlight) return false
+        return state.terminated ||
+            state.phase == TransferPhase.COMPLETE ||
+            state.phase == TransferPhase.PERMANENT_FAILURE
+    }
+
+    /** Every persisted download targeting the same final file as
+     * `relativePath` -- see [registerDownload]. Compared by CANONICAL final
+     * path, matching the orphan sweep's precedent, so two different but
      * equally valid spellings of one path (`models/x.gguf` vs
      * `./models/x.gguf`) are recognized as the same file. */
-    private fun liveDownloadForPath(relativePath: String): Pair<Long, DownloadRequestMetadata>? {
+    private fun downloadsTargeting(relativePath: String): List<Pair<Long, DownloadRequestMetadata>> {
         val targetCanonical = canonicalFinalPathOrNull(relativePath)
+        val matches = mutableListOf<Pair<Long, DownloadRequestMetadata>>()
         for (id in requestStore.allIds()) {
             val metadata = requestStore.get(id) ?: continue
-            if (states[id]?.terminated == true) continue
             val existingCanonical = canonicalFinalPathOrNull(metadata.relativePath)
             val sameFile = if (targetCanonical != null && existingCanonical != null) {
                 targetCanonical == existingCanonical
@@ -552,9 +624,9 @@ object DownloadEngine {
                 Log.w(TAG, "Could not canonicalize a path while checking download $id as a duplicate of '$relativePath'; falling back to a raw relativePath comparison")
                 metadata.relativePath == relativePath
             }
-            if (sameFile) return id to metadata
+            if (sameFile) matches.add(id to metadata)
         }
-        return null
+        return matches
     }
 
     private fun canonicalFinalPathOrNull(relativePath: String): String? = try {
