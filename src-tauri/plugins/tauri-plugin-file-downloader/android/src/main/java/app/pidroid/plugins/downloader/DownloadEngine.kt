@@ -462,6 +462,45 @@ object DownloadEngine {
 
     fun getDownloadsRoot(): File = File(appContext.getExternalFilesDir(null), "downloads")
 
+    private const val NOTIFICATION_CHANNEL_ID = "pidroid_downloads"
+    private var channelCreated = false
+
+    fun ensureNotificationChannel() {
+        if (channelCreated) return
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val channel = android.app.NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "Downloads",
+            android.app.NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
+        channelCreated = true
+    }
+
+    /** Plain notification (default tap-to-open-app behavior) — deep-linking
+     * into a specific screen is explicitly deferred, see the design
+     * spec's Non-Goals. */
+    fun postNotification(downloadId: Long, title: String?) {
+        ensureNotificationChannel()
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val notification = android.app.Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
+            .setContentTitle(title ?: "Downloading")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .build()
+        manager.notify(downloadId.toInt(), notification)
+    }
+
+    fun cancelNotification(downloadId: Long) {
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        manager.cancel(downloadId.toInt())
+    }
+
+    /** The title to show on the UIDT-required notification posted at job
+     * start — read from the persisted request metadata, if any is still
+     * live for `downloadId`. */
+    fun titleFor(downloadId: Long): String? = requestStore.get(downloadId)?.title
+
     private fun stateFor(downloadId: Long): DownloadState =
         states.computeIfAbsent(downloadId) { DownloadState() }
 
@@ -955,6 +994,7 @@ object DownloadEngine {
             Log.e(TAG, "Download $downloadId has an invalid URL or headers", e)
             state.setPhase(TransferPhase.PERMANENT_FAILURE)
             state.finishAttempt(attempt)
+            cancelNotification(downloadId)
             emitCurrentState(downloadId, reason = "INVALID_REQUEST")
             onDone(false)
             return
@@ -1086,6 +1126,7 @@ object DownloadEngine {
             val terminal = response.code in 400..499
             Log.w(TAG, "Download $downloadId got HTTP ${response.code}")
             state.setPhase(if (terminal) TransferPhase.PERMANENT_FAILURE else TransferPhase.FAILED_ATTEMPT)
+            if (terminal) cancelNotification(downloadId)
             emitCurrentState(downloadId, reason = if (terminal) "HTTP_${response.code}" else null)
             return !terminal
         }
@@ -1221,6 +1262,7 @@ object DownloadEngine {
             dest.delete()
             return false
         }
+        cancelNotification(downloadId)
         // Synchronous (commit(), not apply()): this is the write Finding 6
         // is about -- durability across a process kill -- so it must be on
         // disk before this function returns, not queued for an async
