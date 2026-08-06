@@ -453,7 +453,61 @@ object DownloadEngine {
                 // linger until the next successful boot.
                 Log.e(TAG, "reconcileOnBoot failed; continuing with best-effort startup state", e)
             }
+            try {
+                rescheduleLiveDownloads()
+            } catch (e: Exception) {
+                // Same best-effort posture as reconcileOnBoot above: a
+                // failure here must not leave `initialized` false and make
+                // the engine permanently unusable.
+                Log.e(TAG, "rescheduleLiveDownloads failed; some downloads may not resume until retried", e)
+            }
             initialized = true
+        }
+    }
+
+    /**
+     * Re-schedules a UIDT job for every persisted download that is still
+     * live (whole-branch review finding I1).
+     *
+     * JobScheduler jobs are NOT persisted across a device reboot (this
+     * engine deliberately does not use `JobInfo.Builder.setPersisted(true)`,
+     * which would also require RECEIVE_BOOT_COMPLETED), and a
+     * `:downloader`-process kill can likewise leave a persisted request with
+     * no job behind it. Without this, such a download sits in `queued`
+     * forever: it reads as live, so `startDownload` for the same file
+     * returns its id and schedules nothing, and only an explicit
+     * user-driven `forceResume` could ever revive it.
+     *
+     * `init()` is the right place because it runs whenever something binds
+     * to or starts the `:downloader` process — in practice when the user
+     * opens the app, which is exactly the "visible window" UIDT scheduling
+     * requires. If a schedule is refused anyway, that download simply stays
+     * queued and gets another chance on the next boot (or on an explicit
+     * forceResume); nothing is rolled back here — unlike `startDownload`'s
+     * failure path, these entries describe downloads the user already asked
+     * for and must not be deleted just because they can't be dispatched
+     * right now.
+     *
+     * COMPLETE and PERMANENT_FAILURE are skipped. (COMPLETE has no
+     * requestStore entry at all by then; the check is kept for the same
+     * defensive reason `listDownloads` keeps its own.)
+     *
+     * A download that ALREADY has a job (pending or executing) is skipped
+     * too — see [UidtScheduler.isJobPending]. That is not just an
+     * optimization: `init()` is called by `DownloadUidtJobService.onStartJob`
+     * itself, and re-scheduling an id whose job is running would stop that
+     * very job.
+     */
+    private fun rescheduleLiveDownloads() {
+        for (id in requestStore.allIds()) {
+            val metadata = requestStore.get(id) ?: continue
+            val phase = states[id]?.phase ?: TransferPhase.NOT_ATTEMPTED
+            if (phase == TransferPhase.COMPLETE || phase == TransferPhase.PERMANENT_FAILURE) continue
+            if (UidtScheduler.isJobPending(appContext, id)) continue
+            Log.i(TAG, "Boot: download $id is live but has no job behind it; re-scheduling")
+            if (!UidtScheduler.scheduleJob(appContext, id, metadata.allowMetered)) {
+                Log.w(TAG, "Boot: could not re-schedule a job for live download $id; it stays queued until the next boot or an explicit resume")
+            }
         }
     }
 
@@ -477,20 +531,45 @@ object DownloadEngine {
         channelCreated = true
     }
 
-    /** Plain notification (default tap-to-open-app behavior) — deep-linking
-     * into a specific screen is explicitly deferred, see the design
-     * spec's Non-Goals. */
-    fun postNotification(downloadId: Long, title: String?) {
+    /**
+     * Builds the UIDT-required notification for one download. Plain
+     * notification (default tap-to-open-app behavior) — deep-linking into a
+     * specific screen is explicitly deferred, see the design spec's
+     * Non-Goals.
+     *
+     * Whole-branch review finding C2: this used to be `postNotification`,
+     * which posted via `NotificationManager.notify()`. That is NOT what a
+     * user-initiated data transfer job requires — UIDT requires
+     * `JobService.setNotification()` to be called on the JobService object
+     * itself while the job executes, or the app gets an explicit ANR within
+     * seconds on targetSdk 34+ and the job is stopped. So this now only
+     * BUILDS the notification; `DownloadUidtJobService.onStartJob` hands it
+     * to `setNotification()` (see there). Nothing in this engine posts
+     * notifications directly anymore.
+     */
+    fun buildNotification(title: String?): android.app.Notification {
         ensureNotificationChannel()
-        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        val notification = android.app.Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
+        return android.app.Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
             .setContentTitle(title ?: "Downloading")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
             .build()
-        manager.notify(downloadId.toInt(), notification)
     }
 
+    /**
+     * Backstop dismissal for a notification whose job may never "end" on
+     * its own.
+     *
+     * With `JOB_END_NOTIFICATION_POLICY_REMOVE` (see
+     * `DownloadUidtJobService.onStartJob`) the system removes the
+     * notification when the JOB ends, which covers the normal
+     * completion/permanent-failure/cancel-while-running paths. It does NOT
+     * cover a download cancelled while its job is merely SCHEDULED (no job
+     * ever started, so no job ends — `JobScheduler.cancel` just drops it),
+     * nor a notification left over from a previous `:downloader` process
+     * whose job was killed mid-flight. Cheap and idempotent, so every
+     * terminal path calls it regardless of which case it is in.
+     */
     fun cancelNotification(downloadId: Long) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         manager.cancel(downloadId.toInt())
@@ -513,14 +592,15 @@ object DownloadEngine {
      * fires this twice for the same model therefore gets the SAME downloadId
      * back both times, and the caller's event stream is unaffected.
      *
-     * KNOWN GAP for Task 6: on that idempotent same-url path the rest of the
-     * arguments are IGNORED — the live download keeps the `allowMetered`,
-     * `headers`, `title` and `description` it was created with. So "retry,
-     * this time allowing metered" implemented as a second `startDownload`
-     * call would silently do nothing. There is no update-a-live-request verb
-     * in this engine's interface to route that through; if Task 6 needs one,
-     * it should be added deliberately (cancel-and-restart is the only thing
-     * that works today, and it discards resume progress).
+     * KNOWN GAP: on that idempotent same-url path the rest of the arguments
+     * are IGNORED — the live download keeps the `allowMetered`, `headers`,
+     * `title` and `description` it was created with. So "retry, this time
+     * allowing metered" implemented as a second `startDownload` call still
+     * does nothing. Route that through [forceResume] instead, which is the
+     * one update-a-live-request verb this engine has: it flips the persisted
+     * `allowMetered` for a download that is currently blocked on metered
+     * data, and resumes rather than discarding progress. There is
+     * deliberately no general "update this live request" verb beyond that.
      *
      * @throws IllegalArgumentException if `relativePath` escapes the
      *   downloads root, or if a live download already owns that path for a
@@ -541,7 +621,26 @@ object DownloadEngine {
         val metadata = DownloadRequestMetadata(url, relativePath, headers, allowMetered, title, description)
         val (id, isNew) = registerDownload(metadata)
         if (isNew) {
-            UidtScheduler.scheduleJob(appContext, id)
+            // Whole-branch review finding I2: JobScheduler can REFUSE a UIDT
+            // job (it returns RESULT_FAILURE rather than throwing — e.g.
+            // scheduled outside the app's visible/foreground window).
+            // Discarding that result used to leave a persisted requestStore
+            // entry with no job behind it: `registerDownload` then reads that
+            // entry as a LIVE owner of the path forever, so every later
+            // startDownload for the same file silently returns this dead id
+            // and schedules nothing. Roll the registration back instead, and
+            // fail loudly — DownloadEngineBindService turns the exception
+            // into an EVT_COMMAND_ERROR reply, which surfaces as a rejected
+            // invoke in the UI.
+            if (!UidtScheduler.scheduleJob(appContext, id, allowMetered)) {
+                synchronized(startLock) {
+                    requestStore.remove(id)
+                    states.remove(id)
+                }
+                throw IllegalStateException(
+                    "the system refused to schedule a download job right now; try again from the foreground",
+                )
+            }
         } else {
             Log.i(TAG, "startDownload: '$relativePath' is already being downloaded as $id; returning it instead of starting a duplicate")
         }
@@ -689,6 +788,25 @@ object DownloadEngine {
      * the next attempt reads them as-is from requestStore and sends
      * Range/If-Range per RangeResume.kt.
      *
+     * THE ONE EXCEPTION, and the reason this whole feature exists
+     * (whole-branch review finding C3): if the download is CURRENTLY
+     * classified `blocked_metered`, this flips its persisted `allowMetered`
+     * to true before scheduling. `forceResume` is reached from exactly one
+     * place in the UI for a blocked_metered row — the "Download over
+     * cellular data anyway" button — and `runJob` re-reads
+     * `metadata.allowMetered` fresh before EVERY attempt, so without this
+     * the rescheduled job re-hits the identical pre-attempt check, re-reports
+     * `blocked_metered`, and the button is a no-op. (This restores what
+     * PR #104's DownloadManager-based forceResume did by cancelling and
+     * re-creating the request with allowMetered=true; the UIDT engine can
+     * simply update the persisted flag in place.)
+     *
+     * The flip is deliberately NARROW — it happens only when the block
+     * reason is specifically metered. For any other classification
+     * (`retrying`, `blocked_no_network`, `queued`, ...) forceResume is a
+     * plain resume and the persisted flag is left exactly as the user set it
+     * when they started the download.
+     *
      * If an attempt is ALREADY in flight for this download, this is a
      * deliberate no-op (beyond re-emitting current state): the download is
      * by definition already resuming, and scheduling another job for it
@@ -696,23 +814,53 @@ object DownloadEngine {
      * this way — rather than resetting the phase and scheduling
      * unconditionally, as this function used to — also removes `forceResume`
      * from the set of paths that could ever put two attempts on the same
-     * temp file. */
+     * temp file. (Note that an in-flight attempt classifies as `running`, so
+     * the metered flip above can never race one: it only fires for a
+     * download that is not transferring.)
+     *
+     * @throws IllegalStateException if JobScheduler refuses the job (see
+     *   [UidtScheduler.scheduleJob]) — reported to the caller rather than
+     *   silently returning a success this function did not achieve.
+     */
     fun forceResume(downloadId: Long): Long? {
-        if (requestStore.get(downloadId) == null) return null
+        val metadata = requestStore.get(downloadId) ?: return null
         val state = stateFor(downloadId)
+        var allowMetered = metadata.allowMetered
+        if (!allowMetered &&
+            classify(state.phase, false, currentMeteredAvailability()) == "blocked_metered"
+        ) {
+            Log.i(TAG, "forceResume($downloadId): download is blocked on metered data; enabling metered for it")
+            requestStore.updateAllowMetered(downloadId, true)
+            allowMetered = true
+        }
         if (!state.requeueIfIdle()) {
             Log.i(TAG, "forceResume($downloadId): an attempt is already in flight; nothing to do")
             emitCurrentState(downloadId)
             return downloadId
         }
-        UidtScheduler.scheduleJob(appContext, downloadId)
+        if (!UidtScheduler.scheduleJob(appContext, downloadId, allowMetered)) {
+            emitCurrentState(downloadId)
+            throw IllegalStateException(
+                "the system refused to schedule a download job right now; try again from the foreground",
+            )
+        }
         emitCurrentState(downloadId)
         return downloadId
     }
 
     /** Discards resume state and the partial temp file, then re-attempts
      * from byte 0 — the data-loss-warning path (see LocalModelSection.tsx
-     * Task 8 for the UI-side warning). */
+     * Task 8 for the UI-side warning).
+     *
+     * Unlike [forceResume] this does NOT touch `allowMetered`: "restart from
+     * scratch" carries no statement about which networks the user is willing
+     * to spend, so the flag stays exactly as they set it.
+     *
+     * @throws IllegalStateException if JobScheduler refuses the job. Note
+     *   that by then the partial file and resume state are already gone
+     *   (that is what the caller asked for) — the download stays live and
+     *   restartable, it just isn't running yet.
+     */
     fun forceRestart(downloadId: Long): Long? {
         val original = requestStore.get(downloadId) ?: return null
         val state = stateFor(downloadId)
@@ -730,7 +878,12 @@ object DownloadEngine {
         tempFile(original.relativePath).delete()
         requestStore.put(downloadId, original.copy(bytesDownloaded = 0, validator = null))
         state.setPhase(TransferPhase.NOT_ATTEMPTED)
-        UidtScheduler.scheduleJob(appContext, downloadId)
+        if (!UidtScheduler.scheduleJob(appContext, downloadId, original.allowMetered)) {
+            emitCurrentState(downloadId)
+            throw IllegalStateException(
+                "the system refused to schedule a download job right now; try again from the foreground",
+            )
+        }
         emitCurrentState(downloadId)
         return downloadId
     }
@@ -764,6 +917,15 @@ object DownloadEngine {
             persistCompletedInfo()
         }
         UidtScheduler.cancelJob(appContext, downloadId)
+        // Whole-branch review finding I4. Cancelling the JOB is what makes a
+        // RUNNING download's JOB_END_NOTIFICATION_POLICY_REMOVE notification
+        // disappear — but a download cancelled while its job was only
+        // SCHEDULED never started a job at all, so no job ever "ends" and
+        // nothing would remove its notification if one were somehow up.
+        // Belt-and-braces (and idempotent) for both cases, plus any
+        // notification stranded by a previous :downloader process whose job
+        // was killed rather than ended.
+        cancelNotification(downloadId)
     }
 
     fun removeDownload(downloadId: Long) = cancelDownload(downloadId)
@@ -856,6 +1018,14 @@ object DownloadEngine {
         }
         val metadata = requestStore.get(downloadId)
         if (metadata == null) {
+            // Nothing left to download (cancelled/removed/completed between
+            // the job being scheduled and dispatched). onStartJob has already
+            // attached a notification to this job, and this dispatch is about
+            // to end the job without ever transferring anything — the
+            // JOB_END_NOTIFICATION_POLICY_REMOVE policy covers that, and this
+            // is the same idempotent backstop cancelDownload uses (finding
+            // I4).
+            cancelNotification(downloadId)
             reportDone(false)
             return
         }
@@ -1139,7 +1309,17 @@ object DownloadEngine {
             return true
         }
         val validator = response.header("ETag") ?: response.header("Last-Modified")
-        val totalBytes = (if (outcome == ResumeOutcome.RESUMED) temp.length() else 0) + body.contentLength()
+        val base = if (outcome == ResumeOutcome.RESUMED) temp.length() else 0
+        // `contentLength()` is -1 for a chunked / Content-Length-less
+        // response, which made this `base - 1` — a garbage total that got
+        // emitted straight to the UI's progress bar (whole-branch review
+        // minor finding). The size-mismatch backstop below already guards on
+        // `contentLength() >= 0`; give the reported total the same guard, and
+        // report 0 = "unknown total" (the same convention `listDownloads`
+        // and `emitCurrentState` already use for a download whose size isn't
+        // known yet).
+        val declaredLength = body.contentLength()
+        val totalBytes = if (declaredLength >= 0) base + declaredLength else 0L
         state.totalBytes = totalBytes
         var written = if (outcome == ResumeOutcome.RESUMED) temp.length() else 0
         var lastPersistedAt = written
@@ -1237,7 +1417,7 @@ object DownloadEngine {
         // match, don't rename over dest -- treat it as a failed (retryable)
         // attempt instead of silently reporting a truncated/corrupt file
         // as "complete".
-        if (body.contentLength() >= 0 && written != totalBytes) {
+        if (declaredLength >= 0 && written != totalBytes) {
             Log.w(TAG, "Download $downloadId size mismatch: wrote $written, expected $totalBytes")
             requestStore.updateProgress(downloadId, written, validator)
             state.setPhase(TransferPhase.FAILED_ATTEMPT)

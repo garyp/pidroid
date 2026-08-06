@@ -6,32 +6,78 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
 
 /**
  * Schedules/cancels the UIDT job for one download. `setUserInitiated(true)`
- * requires `setRequiredNetwork` to be set — an unconstrained
- * `NetworkRequest.Builder().build()` (any network at all) is deliberate:
- * DownloadEngine's own pre-attempt check (see `runJob`) decides
- * metered-eligibility itself, so the JobScheduler-level constraint only
- * needs to guarantee SOME connectivity exists before the job starts at
- * all, not which kind.
+ * requires `setRequiredNetwork` to be set.
+ *
+ * The required network mirrors the download's own `allowMetered` flag
+ * (whole-branch review finding I7):
+ *  * `allowMetered == false` -> require `NET_CAPABILITY_NOT_METERED`, so
+ *    JobScheduler itself wakes the job the MOMENT an unmetered network
+ *    becomes available. With the previously-unconstrained request, a
+ *    metered-blocked download only ever got re-dispatched on JobScheduler's
+ *    exponential backoff (up to ~5 hours) — plugging in to Wi-Fi did
+ *    nothing until that backoff happened to elapse.
+ *  * `allowMetered == true` -> unconstrained (any network at all), as
+ *    before.
+ * DownloadEngine's own pre-attempt check (see `runJob`) still re-derives
+ * metered-eligibility from the CURRENTLY persisted flag before every
+ * attempt, so this constraint is an optimization for when the job is
+ * dispatched, never the authority on whether it may transfer.
  *
  * `schedule()` must be called promptly in direct response to a user
  * action (the button click that reaches `DownloaderPlugin.startDownload`/
  * `forceResume`/`forceRestart` in the main process, relayed here over
  * Messenger) — UIDT eligibility is tied to the app's recent-user-interaction
- * state at schedule time, not to which process makes the call.
+ * state at schedule time, not to which process makes the call. When that
+ * window has passed, `schedule()` returns `RESULT_FAILURE` instead of
+ * throwing, so [scheduleJob] RETURNS whether the job was actually accepted
+ * (whole-branch review finding I2) — a discarded return value used to leave
+ * a persisted-but-jobless download behind that reads as "live" forever and
+ * can therefore never be restarted through `startDownload`.
  */
 object UidtScheduler {
-    fun scheduleJob(context: Context, downloadId: Long) {
+    private const val TAG = "UidtScheduler"
+
+    /** @return true iff JobScheduler ACCEPTED the job. Callers must handle
+     * false — see this object's doc comment. */
+    fun scheduleJob(context: Context, downloadId: Long, allowMetered: Boolean): Boolean {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         val component = ComponentName(context, DownloadUidtJobService::class.java)
+        val network = NetworkRequest.Builder()
+            .apply { if (!allowMetered) addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
+            .build()
         val jobInfo = JobInfo.Builder(downloadId.toInt(), component)
             .setUserInitiated(true)
-            .setRequiredNetwork(NetworkRequest.Builder().build())
+            .setRequiredNetwork(network)
             .build()
-        scheduler.schedule(jobInfo)
+        val result = scheduler.schedule(jobInfo)
+        if (result != JobScheduler.RESULT_SUCCESS) {
+            Log.w(TAG, "JobScheduler refused the UIDT job for download $downloadId (allowMetered=$allowMetered)")
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Whether JobScheduler already knows about a job for this download —
+     * either waiting for its constraints or currently executing.
+     *
+     * Used by `DownloadEngine`'s boot-time re-schedule sweep (finding I1) to
+     * avoid re-scheduling a job that already exists. That matters for more
+     * than tidiness: `schedule()` with an id that is CURRENTLY RUNNING stops
+     * the running job (the system delivers `onStopJob`) and replaces it —
+     * and the boot sweep runs from `DownloadEngine.init()`, which
+     * `DownloadUidtJobService.onStartJob` itself calls, so an unguarded
+     * sweep would stop the very job that just started this process.
+     */
+    fun isJobPending(context: Context, downloadId: Long): Boolean {
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+        return scheduler.getPendingJob(downloadId.toInt()) != null
     }
 
     fun cancelJob(context: Context, downloadId: Long) {
@@ -53,11 +99,31 @@ class DownloadUidtJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         DownloadEngine.init(applicationContext)
         val downloadId = params.jobId.toLong()
-        // UIDT requires a notification to be posted promptly once the job
-        // starts. Posted before runJob so it's up even while the attempt is
-        // still resolving DNS/connecting — DownloadEngine's own completion/
-        // permanent-failure paths cancel it (see DownloadEngine.kt).
-        DownloadEngine.postNotification(downloadId, DownloadEngine.titleFor(downloadId))
+        // UIDT requires the notification to be attached to the JOB, via
+        // JobService.setNotification() on this JobService object, promptly
+        // after onStartJob — NOT merely posted with
+        // NotificationManager.notify() (what this used to do, whole-branch
+        // review finding C2). Without it the app gets an explicit ANR within
+        // seconds on targetSdk 34+ and the system stops the job, so every
+        // download died a few seconds in.
+        //
+        // Called BEFORE runJob so the notification is up even while the
+        // attempt is still resolving DNS/connecting, and so it is
+        // unconditionally set before any early-return path inside runJob can
+        // call jobFinished().
+        //
+        // JOB_END_NOTIFICATION_POLICY_REMOVE: the notification is the JOB's,
+        // so it disappears when the job ends (completion, permanent failure,
+        // a cancel that stops the running job) instead of lingering as a
+        // non-dismissible "Downloading" row. DownloadEngine.cancelNotification
+        // remains as the backstop for the cases where no job ever runs — see
+        // its doc comment.
+        setNotification(
+            params,
+            downloadId.toInt(),
+            DownloadEngine.buildNotification(DownloadEngine.titleFor(downloadId)),
+            JobService.JOB_END_NOTIFICATION_POLICY_REMOVE,
+        )
         // DownloadEngine.runJob's callback reports whether this dispatch
         // should be retried later (network hiccup, 5xx, timeout, or a
         // dispatch declined because another attempt for this downloadId is

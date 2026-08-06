@@ -12,6 +12,18 @@
     requirements (developer.android.com/develop/background-work/background-tasks/uidt)
     — no foreground-service declaration needed for either.
 
+    POST_NOTIFICATIONS: a UIDT job must attach a notification to itself via
+    JobService.setNotification() (see DownloadUidtJobService.onStartJob).
+    On API 33+ that notification is only actually shown to the user if this
+    permission has been GRANTED at runtime; declaring it here is necessary
+    but not sufficient. This plugin deliberately does not build a
+    permission-request UI: PiDroid has no runtime-permission-request
+    infrastructure at all today (nothing in src-tauri/android/**/*.kt calls
+    requestPermissions/checkSelfPermission), and adding a whole consent flow
+    is out of scope for the review-fix wave that added this line — see the
+    FOLLOW-UP note in the final-review fix report. Without the grant the job
+    still runs; the user just doesn't see the download notification.
+
     INTERNET / cleartext: unchanged from before this migration — see the
     original (now-empty) version of this file for that rationale; still
     true here since networking now happens via OkHttp instead of
@@ -19,6 +31,7 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
         <service

@@ -52,6 +52,20 @@ data class DownloadRequestMetadata(
  *
  * Plain Android app-private storage — survives process death AND device
  * reboot. Lost only if the app is uninstalled or its data is cleared.
+ *
+ * `headers` can include a gated-download bearer token (e.g. the Hugging
+ * Face `Authorization` header PiDroid's UI attaches for `requiresHfToken`
+ * catalog entries), so this file is the ONLY at-rest copy of that token
+ * outside Stronghold. (The pre-UIDT version of this comment justified the
+ * exposure by pointing at DownloadManager, which persisted the same headers
+ * in its own provider database for the row's whole lifetime — that
+ * component is gone, so there is no longer a second copy to compare
+ * against.) The absolute risk is unchanged by the migration: app-private
+ * storage, with Auto Backup / D2D transfer disabled app-wide
+ * (`AndroidManifest.xml`'s `allowBackup="false"`), leaves root/physical
+ * extraction as the residual exposure. Entries are removed on completion
+ * (`DownloadEngine.handleResponseInner`) and on cancel/remove, so the token
+ * is not retained beyond the download that needs it.
  */
 class DownloadRequestStore(ctx: Context) {
     private val prefs: SharedPreferences =
@@ -90,6 +104,24 @@ class DownloadRequestStore(ctx: Context) {
     fun updateProgress(downloadId: Long, bytesDownloaded: Long, validator: String?) {
         val current = cache[downloadId] ?: return
         cache[downloadId] = current.copy(bytesDownloaded = bytesDownloaded, validator = validator)
+        persist()
+    }
+
+    /** Updates only the `allowMetered` flag of an existing entry, leaving
+     * every other field (including the resume state `updateProgress`
+     * maintains) exactly as it is.
+     *
+     * This is the persisted half of "Download over cellular data anyway"
+     * (whole-branch review finding C3): `DownloadEngine.runJob` re-reads
+     * `allowMetered` from here before EVERY attempt, so the override has to
+     * be durable, not a per-call argument. A targeted field update rather
+     * than a read-modify-`put` at the call site, for the same reason
+     * `updateProgress` is: a `put` of a metadata object read earlier could
+     * roll back a concurrent progress persist. */
+    fun updateAllowMetered(downloadId: Long, allowMetered: Boolean) {
+        val current = cache[downloadId] ?: return
+        if (current.allowMetered == allowMetered) return
+        cache[downloadId] = current.copy(allowMetered = allowMetered)
         persist()
     }
 
