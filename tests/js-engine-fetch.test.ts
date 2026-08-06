@@ -318,6 +318,55 @@ describe("guest fetch redirect mode", () => {
     expect(spy.reads).toBe(0);
   });
 
+  // Regression for the QuickJS teardown race that made Android nightly #142 fail
+  // on tests/android/javascript-fetch.spec.ts's redirect case with
+  // "Aborted(Assertion failed: list_empty(&rt->gc_obj_list) ... JS_FreeRuntime)".
+  // The opaque-redirect path fires a fire-and-forget fetchAbort (guest/fetch.ts)
+  // and returns in the same synchronous continuation, so nothing awaits it. When
+  // that call takes longer than HOST_CALL_DRAIN_GRACE_MS to settle — on-device it
+  // crosses six thread/process boundaries each way — exec()'s drain gives up and
+  // ctx.dispose() used to run while the bridge's deferred promise still held live
+  // resolve/reject JSObjects, tripping QuickJS's own gc_obj_list assertion and
+  // destroying an otherwise-correct result. The delay here stands in for that
+  // loaded-emulator latency; everything else matches the device test's program.
+  it("survives an opaque-redirect fetchAbort that settles after the drain grace expires", async () => {
+    const spy: HostSpy = { aborts: [], reads: 0, bodies: [] };
+    const host = streamingHost((req) => {
+      if (req.redirect === "manual") {
+        return { chunks: [], meta: { status: 0, statusText: "", url: "", responseType: "opaqueredirect" } };
+      }
+      return textOpen("target body", { url: "https://x.test/target", redirected: true });
+    }, spy);
+    const inner = host.fetchAbort.bind(host);
+    host.fetchAbort = async (streamId) => {
+      // Deliberately longer than HOST_CALL_DRAIN_GRACE_MS (250ms) so the drain
+      // loses the race and teardown runs with this call still in flight.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await inner(streamId);
+    };
+    const r = await new QuickJsEngine().exec(
+      `
+      const rf = await fetch("https://x.test/redir", { redirect: "follow" });
+      const bodyf = await rf.text();
+      const rm = await fetch("https://x.test/redir", { redirect: "manual" });
+      return {
+        followStatus: rf.status,
+        followBody: bodyf,
+        manualStatus: rm.status,
+        manualType: rm.type,
+      };
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(JSON.parse(r.returnValue!)).toEqual({
+      followStatus: 200,
+      followBody: "target body",
+      manualStatus: 0,
+      manualType: "opaqueredirect",
+    });
+  });
+
   it("response.type, redirected and url reflect the host's fetchOpen meta", async () => {
     const host = streamingHost(() =>
       textOpen("ok", { url: "https://final.test/x", redirected: true, responseType: "basic" }),
