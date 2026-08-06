@@ -816,6 +816,21 @@ export const tauriMockInitScript = `
         mockDownloadChannels.set(newId, args.onEvent);
         return { downloadId: newId };
       }
+      case "plugin:file-downloader|force_restart": {
+        // Mirrors the real plugin: same cancel-and-recreate shape as
+        // force_resume (always a NEW downloadId — see DownloaderPlugin.kt's
+        // forceRestart doc comment), but this is the byte-0 "discard partial
+        // progress" escape hatch rather than a Range-based resume. The mock
+        // doesn't need to model "discards bytes" itself — LocalModelSection's
+        // handleForceRestart already optimistically resets bytesDownloaded to
+        // 0 client-side before this call resolves (see its doc comment) —
+        // this case only needs to hand back a fresh downloadId/channel like
+        // force_resume does.
+        mockDownloadChannels.delete(args.downloadId);
+        const newId = nextMockDownloadId++;
+        mockDownloadChannels.set(newId, args.onEvent);
+        return { downloadId: newId };
+      }
       case "plugin:file-downloader|list_downloads":
         return mockListDownloadsRows;
       case "plugin:file-downloader|cancel_download": {

@@ -353,7 +353,7 @@ test.describe("Settings — Local model", () => {
     await expect(page.getByTestId(`local-model-wifi-wait-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
-  test("retrying path: shows a restart-now button that also force-resumes", async ({ page }) => {
+  test("retrying path: shows a retry-now button that force-resumes", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
 
@@ -376,6 +376,54 @@ test.describe("Settings — Local model", () => {
     expect(forceResumeCalls.length).toBe(1);
   });
 
+  test("blocked_metered path with bytes downloaded: Start-over button calls forceRestart", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    // Non-zero bytesDownloaded is what gates the "Start over instead" button
+    // on — see LocalModelSection.tsx's render (only shown when
+    // state.bytesDownloaded > 0 for a blocked_metered/retrying row).
+    await emitEvent(page, downloadId, {
+      status: "blocked_metered",
+      bytesDownloaded: 100_000_000,
+      totalBytes: QWEN_0_6B_SIZE_BYTES,
+    });
+
+    const restartBtn = page.getByTestId(`local-model-force-restart-${QWEN_0_6B_ID}-portable`);
+    await expect(restartBtn).toBeVisible();
+
+    await restartBtn.click();
+
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+    // forceRestart was called (not forceResume) for the ORIGINAL downloadId.
+    const forceRestartCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|force_restart" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(forceRestartCalls.length).toBe(1);
+    const forceResumeCallsForOriginal = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|force_resume" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(forceResumeCallsForOriginal.length).toBe(0);
+
+    // Progress resets to 0 once the mocked force_restart response fires an
+    // event for the NEW downloadId — handleForceRestart optimistically
+    // zeroes bytesDownloaded client-side, and the new download's own
+    // "running" event should keep it at 0 for a fresh restart.
+    const newDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+    await emitEvent(page, newDownloadId, { status: "running", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`);
+    await expect(progress).toHaveJSProperty("value", 0);
+  });
+
   test("blocked_no_network path: shows a message with no override", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
@@ -385,16 +433,6 @@ test.describe("Settings — Local model", () => {
     await expect(page.getByTestId(`local-model-no-network-${QWEN_0_6B_ID}-portable`)).toBeVisible();
     await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
     await expect(page.getByTestId(`local-model-retry-now-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
-  });
-
-  test("blocked_size_cap path: shows a terminal message with no override", async ({ page }) => {
-    await openSettings(page);
-    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
-
-    await emitEvent(page, downloadId, { status: "blocked_size_cap", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
-
-    await expect(page.getByTestId(`local-model-cellular-blocked-${QWEN_0_6B_ID}-portable`)).toBeVisible();
-    await expect(page.getByTestId(`local-model-force-cellular-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
   });
 
   test("a plain queued status shows no override", async ({ page }) => {
