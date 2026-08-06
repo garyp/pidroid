@@ -202,8 +202,25 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private val pendingReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
     private val sendLock = Any()
 
-    private var outgoingMessenger: Messenger? = null
-    private val bindLatch = CountDownLatch(1)
+    @Volatile private var outgoingMessenger: Messenger? = null
+
+    /**
+     * Re-armable bind gate (whole-branch review finding I6).
+     *
+     * This used to be a `val` one-shot `CountDownLatch(1)`. After
+     * `onServiceDisconnected` the latch stayed at 0 forever, so `awaitBind()`
+     * returned INSTANTLY while `outgoingMessenger` was null — every command
+     * issued in the window between the `:downloader` process dying and
+     * `BIND_AUTO_CREATE` respawning it failed immediately with "not bound"
+     * instead of waiting the ~hundreds of ms the automatic rebind takes.
+     * Replaced on disconnect with a fresh latch, so the gate closes again
+     * and `awaitBind()` genuinely waits for the reconnect.
+     *
+     * `@Volatile` because it is swapped on the main thread (the
+     * ServiceConnection callback) and read from Tauri's JS-bridge dispatch
+     * thread.
+     */
+    @Volatile private var bindLatch = CountDownLatch(1)
 
     private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
         // EVT_DOWNLOAD_EVENT is a broadcast from DownloadEngine to every
@@ -225,8 +242,60 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             requestSnapshot()
         }
 
+        /**
+         * The `:downloader` process died (a crash, a Task-Manager
+         * force-stop of just that process, or the system reclaiming it).
+         * `BIND_AUTO_CREATE` will respawn and reconnect it automatically, so
+         * this is a transient gap, not a teardown — but two pieces of state
+         * MUST be reset for the reconnect to start clean:
+         *
+         * 1. `pendingReplies` (whole-branch review finding I3). Any command
+         *    whose `messenger.send()` had already succeeded but whose reply
+         *    never came back is now unanswerable — its closure would sit at
+         *    the HEAD of the queue forever and swallow the next unrelated
+         *    reply after the rebind, permanently desyncing the correlation
+         *    (the exact bug class fix round 3 eliminated for a different
+         *    trigger; see `pendingReplies`' doc comment). Drain them and
+         *    hand each a synthetic EVT_COMMAND_ERROR, so every waiting
+         *    `Invoke`/latch gets a definitive answer instead of hanging to
+         *    its own timeout.
+         * 2. `bindLatch` — see its doc comment.
+         *
+         * The drain happens under `sendLock`, which is what serialises
+         * "push a closure + send" in `sendAwaitingReply`: without it a send
+         * racing this could push a closure AFTER the drain that will never
+         * be answered either. The drained closures are then INVOKED outside
+         * the lock — they call `invoke.reject(...)` (foreign code, into
+         * Tauri's IPC layer) and must not run while this client holds a lock
+         * that every sender needs.
+         */
         override fun onServiceDisconnected(name: ComponentName?) {
-            outgoingMessenger = null
+            val orphaned = mutableListOf<(Message) -> Unit>()
+            synchronized(sendLock) {
+                outgoingMessenger = null
+                bindLatch = CountDownLatch(1)
+                while (true) {
+                    val pending = pendingReplies.poll() ?: break
+                    orphaned.add(pending)
+                }
+            }
+            if (orphaned.isEmpty()) return
+            for (onReply in orphaned) {
+                val synthetic = Message.obtain(null, DownloadIpcProtocol.EVT_COMMAND_ERROR).apply {
+                    data = Bundle().apply {
+                        putString(
+                            DownloadIpcProtocol.KEY_ERROR_MESSAGE,
+                            "the download engine process stopped before it replied; retry once it reconnects",
+                        )
+                    }
+                }
+                try {
+                    onReply(synthetic)
+                } catch (e: Exception) {
+                    // One caller's rejection handler throwing must not strand
+                    // the rest of the drained queue.
+                }
+            }
         }
     }
 
@@ -287,6 +356,21 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Whole-branch review finding I5: every failure path here used to
+     * `resolveObject(emptyList())`, which is indistinguishable from an
+     * authoritative "this device has no downloads". `LocalModelSection.tsx`'s
+     * `boot()` treats the resolved list as authoritative and calls
+     * `clearActiveDownloadId(...)` for any slot whose persisted downloadId
+     * isn't in it — so a merely TRANSIENT not-bound/timeout window (the
+     * `:downloader` process respawning, a slow first bind) permanently
+     * destroyed the reattachment mapping for a download that was in fact
+     * still running. Every "we don't actually know" outcome now rejects
+     * instead, which the TS caller already handles non-destructively (it
+     * catches, marks the section unsupported with the error text, and
+     * touches no persisted mapping). Only a real EVT_SNAPSHOT reply
+     * resolves.
+     */
     @Command
     fun listDownloads(invoke: Invoke) {
         // Uses the same snapshot path init()/onServiceConnected uses —
@@ -294,12 +378,14 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // always sees current state.
         awaitBind()
         val latch = CountDownLatch(1)
-        var result: List<DownloadEntryPayload> = emptyList()
+        var result: List<DownloadEntryPayload>? = null
+        var errorMessage: String? = null
         val sent = sendAwaitingReply(DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT, null) { msg ->
             // EVT_COMMAND_ERROR (sendSnapshot() threw server-side, e.g. a
-            // TransactionTooLargeException on a large history) falls
-            // through with `result` left empty — same degrade-gracefully
-            // behavior as the "not sent" branch below.
+            // TransactionTooLargeException on a large history, or the
+            // synthetic error onServiceDisconnected drains with) leaves
+            // `result` null and rejects below — it says nothing about which
+            // downloads exist.
             if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
                 val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
                 result = entries.map { b ->
@@ -311,15 +397,26 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
                         absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
                     )
                 }
+            } else {
+                errorMessage = msg.data?.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE)
+                    ?: "the download engine could not produce a snapshot"
             }
             latch.countDown()
         }
         if (!sent) {
-            invoke.resolveObject(emptyList<DownloadEntryPayload>())
+            invoke.reject("download engine service is not bound")
             return
         }
-        latch.await(2, TimeUnit.SECONDS)
-        invoke.resolveObject(result)
+        if (!latch.await(2, TimeUnit.SECONDS)) {
+            invoke.reject("timed out waiting for the download engine to list downloads")
+            return
+        }
+        val entries = result
+        if (entries == null) {
+            invoke.reject(errorMessage ?: "the download engine could not produce a snapshot")
+            return
+        }
+        invoke.resolveObject(entries)
     }
 
     @Command
