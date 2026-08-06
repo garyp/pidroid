@@ -381,6 +381,11 @@ function formatGuestError(dumped: unknown): string {
 /**
  * True only for the shape emscripten's own `abort()` throws.
  *
+ * Gates exactly one decision — whether a teardown failure is allowed to be
+ * swallowed so the run's already-computed result survives. It deliberately does
+ * NOT gate the module recycle, which is unconditional; see
+ * settleTeardownFailures.
+ *
  * Both halves are load-bearing. `abort()` (see the `Aborted(` string in every
  * `@jitl/quickjs-wasmfile-release-sync` glue build) is the only thing on this
  * path that constructs a `WebAssembly.RuntimeError`, and it is also what writes
@@ -409,6 +414,14 @@ function serializeCompletionValue(value: unknown): string | undefined {
   }
 }
 
+/** Which WASM call failed, for the recycle canary. */
+type TeardownStage = "context creation" | "host-call teardown" | "context dispose";
+
+interface TeardownFailure {
+  stage: TeardownStage;
+  error: unknown;
+}
+
 export class QuickJsEngine implements JsEngine {
   private modulePromise: Promise<QuickJSWASMModule> | undefined;
 
@@ -429,7 +442,18 @@ export class QuickJsEngine implements JsEngine {
       return { stdout: "", stderr: "", error: "execution aborted" };
     }
     const mod = await this.loadModule();
-    const ctx = mod.newContext();
+    // newContext() is this run's first call into WASM and can fail there like
+    // any other (see the teardown guards below). Nothing has been computed yet,
+    // so there is no result worth preserving and this always rethrows — but the
+    // memo still has to go, or a half-built runtime's allocation stays orphaned
+    // inside a module we would keep handing to every later run.
+    let ctx: QuickJSContext;
+    try {
+      ctx = mod.newContext();
+    } catch (error) {
+      this.recycleWasmModule("context creation", error);
+      throw error;
+    }
     const capture = new ConsoleCapture(opts.onOutput);
     // Host calls the guest fires without awaiting their completion (see
     // HOST_CALL_DRAIN_GRACE_MS) — drained with a bounded grace period, then
@@ -530,35 +554,68 @@ export class QuickJsEngine implements JsEngine {
       // outcome survivable: it frees whatever the still-unsettled calls hold
       // while ctx is still alive, and latches the flag that neuters their late
       // settlements. Between drain and dispose, never after dispose.
-      hostCalls.tearDown();
+      // BOTH remaining steps call into WASM, so both can abort there, and they
+      // are guarded separately and in this order for one reason: an abort in
+      // tearDown() must not skip ctx.dispose(). tearDown() frees the handles
+      // a still-unsettled host call holds (QTS_FreeValuePointer, itself a WASM
+      // call); losing the whole context on top of that would leak strictly more
+      // than the original failure did. The list_empty assertion in
+      // JS_FreeRuntime is much the likelier of the two, but "unlikely" is not a
+      // reason to let the rarer one take the context with it.
+      const failures: TeardownFailure[] = [];
+      try {
+        hostCalls.tearDown();
+      } catch (error) {
+        failures.push({ stage: "host-call teardown", error });
+      }
       try {
         ctx.dispose();
       } catch (error) {
-        // Not a catch-all: anything that isn't a WASM-level abort is rethrown
-        // and keeps today's loud behaviour. See isEmscriptenAbort.
-        if (!isEmscriptenAbort(error)) throw error;
-        this.recycleAfterTeardownAbort(error);
-        // DELIBERATE, not an accident of control flow: swallowing here is what
-        // makes exec() return the value the `try` block already computed.
-        //
-        // The guest program has usually finished correctly by the time teardown
-        // runs — the residual trigger is an OOM in a promise job that lands
-        // *after* the run's own result settled. Letting the abort escape this
-        // `finally` replaced that correct result with the raw
-        // "Aborted(Assertion failed: list_empty(&rt->gc_obj_list) ...)" text,
-        // which JsEngineWorkerEntry's .catch() then forwarded to the model as
-        // the tool's error with stdout/stderr blanked (Android nightly #142).
-        // Converting a good run into an error because *cleanup* failed is the
-        // wrong trade, and showing the model an internal WASM assertion string
-        // is worse than not mentioning it. The failure is not hidden: the
-        // recycle above is both the remedy and a console.error canary.
+        failures.push({ stage: "context dispose", error });
       }
+      if (failures.length > 0) this.settleTeardownFailures(failures);
     }
   }
 
   /**
-   * React to an emscripten abort thrown by ctx.dispose(): drop the memoised
-   * module and shout about it.
+   * Recycle the module for every teardown failure, then decide whether the run
+   * survives it.
+   *
+   * Recycling is UNCONDITIONAL and deliberately not gated on isEmscriptenAbort:
+   * *any* throw out of a WASM call during teardown leaves the runtime unfreed
+   * and its allocation orphaned in the module's heap, whatever shape the throw
+   * has. The memo is the only thing keeping that heap alive, and rebuilding
+   * costs one module load, so guessing wrong in this direction is nearly free
+   * while guessing wrong in the other direction is the unbounded leak. Gating
+   * the recycle would have meant a plain WASM trap in JS_FreeRuntime (a
+   * RuntimeError with no "Aborted(" prefix) destroying the result *and* keeping
+   * the leaked heap memoised — the worst of both.
+   *
+   * Only the *swallow* is gated. An emscripten abort is a recognised, understood
+   * teardown failure and the run's already-computed value stands; anything else
+   * is rethrown and keeps its original loud behaviour.
+   *
+   * Returning the value is DELIBERATE, not an accident of control flow. The
+   * guest program has usually finished correctly by the time teardown runs — the
+   * residual trigger is an OOM in a promise job that lands *after* the run's own
+   * result settled. Letting the abort escape exec()'s `finally` replaced that
+   * correct result with the raw "Aborted(Assertion failed:
+   * list_empty(&rt->gc_obj_list) ...)" text, which JsEngineWorkerEntry's
+   * .catch() then forwarded to the model as the tool's error with stdout/stderr
+   * blanked (Android nightly #142). Converting a good run into an error because
+   * *cleanup* failed is the wrong trade, and showing the model an internal WASM
+   * assertion string is worse than not mentioning it. Nothing is hidden: every
+   * recycle logs a canary.
+   */
+  private settleTeardownFailures(failures: TeardownFailure[]): void {
+    for (const { stage, error } of failures) this.recycleWasmModule(stage, error);
+    const unclassified = failures.find(({ error }) => !isEmscriptenAbort(error));
+    if (unclassified) throw unclassified.error;
+  }
+
+  /**
+   * Drop the memoised module so the failed runtime's heap can be collected, and
+   * say so out loud.
    *
    * Why dropping the memo matters — and it is NOT because the module is
    * "poisoned". That was the original theory and it is measurably false: the
@@ -566,14 +623,22 @@ export class QuickJsEngine implements JsEngine {
    * of the three emscripten builds this package ships, and an engine whose
    * module has aborted runs the next program correctly (5000 consecutive aborts
    * on one module changed nothing). The real damage is memory. JS_FreeRuntime
-   * asserts *before* it frees anything, so the aborted runtime's entire
+   * asserts *before* it frees anything, so the failed runtime's entire
    * allocation is orphaned inside the WASM heap, and a WebAssembly.Memory never
-   * shrinks — measured on the OOM-in-a-promise-job trigger, the heap went 16MB →
-   * 1.28GB across one abort and was still 1.28GB five clean runs later. On a
-   * mobile WebView that is fatal on its own, and unreclaimable while the memo
-   * holds the module alive. `modulePromise` is the only handle, so clearing it
-   * makes the whole Memory garbage; the next loadModule() starts from 16MB
-   * again, for the price of a few tens of ms on a rare path.
+   * shrinks. On a mobile WebView that is fatal on its own, and unreclaimable
+   * while the memo holds the module alive. `modulePromise` is the only handle,
+   * so clearing it makes the whole Memory garbage and the next loadModule()
+   * starts from the initial heap again.
+   *
+   * Magnitudes, all measured in Node under vitest and quoted as Node numbers —
+   * none of them is claimed for the WebView, where this has not been run: on the
+   * OOM-in-a-promise-job trigger the heap went 16MB → 1.28GB across one abort
+   * and was still 1.28GB five clean runs later, and a build with this recycle
+   * removed dies at 8.1GB. The reload it costs is also a Node number (tens of
+   * ms, module already in memory); on the browser/Android path loadModule()
+   * goes through newVariant(..., { wasmLocation }) and the glue re-fetches and
+   * recompiles the ~500KB .wasm from its asset URL, so expect meaningfully more
+   * there. Still cheap against an unbounded leak, and still a rare path.
    *
    * There is deliberately no "engine is recycling" fence against concurrent
    * exec()s. A concurrent run holds its own `mod` local and is not doomed —
@@ -584,15 +649,15 @@ export class QuickJsEngine implements JsEngine {
    * same one-in-flight rule. Such a run simply finishes on the old module, which
    * is then collected with it.
    */
-  private recycleAfterTeardownAbort(error: WebAssembly.RuntimeError): void {
+  private recycleWasmModule(stage: TeardownStage, error: unknown): void {
     this.modulePromise = undefined;
     // Same register as the "[pidroid] OPFS handle-not-primed miss" canary: this
     // path must never be silent, because it means a QuickJS runtime leaked a
     // heap we could not free any other way.
     console.error(
-      "[pidroid] QuickJS WASM module recycled after an emscripten abort at teardown;" +
-        " the aborted runtime's heap is unreclaimable and was dropped with the module:",
-      error.message,
+      `[pidroid] QuickJS WASM module recycled after a failed ${stage};` +
+        " the failed runtime's heap is unreclaimable and was dropped with the module:",
+      error instanceof Error ? error.message : String(error),
     );
   }
 

@@ -96,17 +96,26 @@ describe("QuickJsEngine teardown abort", () => {
 
   // Part 2's regression guard. An aborted JS_FreeRuntime returns *nothing* to
   // the allocator — it asserts before it frees — and a WebAssembly.Memory never
-  // shrinks, so the aborted runtime's heap is unreclaimable for the life of the
-  // module. Measured on this exact program: 16MB before, 1.28GB after one
-  // abort, still 1.28GB five clean runs later. Dropping the memo makes the
-  // whole Memory garbage; the replacement starts at the 16MB baseline again.
-  it("replaces the memoised WASM module so the aborted runtime's heap is reclaimed", async () => {
+  // shrinks, so the failed runtime's heap is unreclaimable for the life of the
+  // module. Measured in Node on this exact program: 16MB before, 1.28GB after
+  // one abort, still 1.28GB five clean runs later; with the recycle removed the
+  // file dies at 8.1GB with "Ineffective mark-compacts near heap limit".
+  //
+  // Module *identity* is the whole assertion, deliberately. A byte-count
+  // assertion cannot be made non-vacuous here: the replacement is a fresh
+  // module, so its heap is always exactly INITIAL_MEMORY, and any baseline taken
+  // from a used module is >= that by construction — the comparison would pass
+  // whether or not anything was reclaimed. Identity cannot go vacuous the same
+  // way: a retained memo hands back the same object every time, so this fails
+  // the moment the recycle stops happening. The reclamation itself follows from
+  // identity plus GC reachability (`modulePromise` is the only handle), which is
+  // a property of the code, not of a number this test can read.
+  it("replaces the memoised WASM module so the failed runtime's heap becomes collectable", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const engine = new QuickJsEngine();
       await engine.exec(`return 1;`, { host: bareHost(), timeout: 5000, signal: signal() });
       const before = await internals(engine).loadModule();
-      const baselineHeap = before.module.HEAPU8.length;
 
       await engine.exec(GOOD_RESULT_THEN_ABORTING_TEARDOWN, {
         host: bareHost(),
@@ -115,26 +124,24 @@ describe("QuickJsEngine teardown abort", () => {
       });
 
       const after = await internals(engine).loadModule();
-      // Identity is the assertion that cannot be vacuous: a retained memo hands
-      // back the same object every time.
       expect(after).not.toBe(before);
-      // And the replacement is back at (or under) the pre-abort baseline rather
-      // than carrying the grown heap forward. Asserted against the baseline, not
-      // against the post-abort size, so it stays meaningful without depending on
-      // how far a given environment let the heap grow before the OOM landed.
-      expect(after.module.HEAPU8.length).toBeLessThanOrEqual(baselineHeap);
     } finally {
       spy.mockRestore();
     }
   }, 60000);
 
-  // Non-regression, NOT a red-before-green test: it passed before the fix too.
-  // It is here because the design that produced the fix originally assumed the
+  // This test IS red before the fix — but not for the reason it exists. Pre-fix
+  // it fails on the *first* exec, whose rejection escapes before the second one
+  // is ever reached; the thing it actually pins (that the second exec succeeds)
+  // held pre-fix too, once that rejection was caught.
+  //
+  // It is here because the design that produced this fix originally assumed the
   // opposite — that an emscripten abort is terminal for the module instance, so
   // every later run in the worker is doomed. That was measured false (the ABORT
   // flag is set but no exported _QTS_* call consults it, in any of the three
-  // emscripten glue builds this package ships). This pins the real behaviour so
-  // the false version cannot be reintroduced as an assumption.
+  // emscripten glue builds this package ships; a pre-fix engine whose exec #1
+  // aborted ran exec #2 correctly). This pins the real behaviour so the false
+  // version cannot be reintroduced as an assumption.
   it("still executes on the same engine after a teardown abort", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
