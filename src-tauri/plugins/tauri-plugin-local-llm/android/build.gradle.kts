@@ -10,13 +10,23 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        // Matches the consuming app (src-tauri/android/app/build.gradle.kts)
-        // and ANDROID_MIN_SDK in scripts/android-versions.env (enforced by
-        // tests/android-versions-consistency.test.ts). litertlm-android's own
-        // AAR manifest declares minSdkVersion 23, so 34 is compatible.
+        // Must equal minSdk in the app module and ANDROID_MIN_SDK in
+        // scripts/android-versions.env (enforced by
+        // tests/android-versions-consistency.test.ts).
         //
-        // 34 required for UIDT (User-Initiated Data Transfer) support, which
-        // the app uses to prioritize critical downloads while backgrounded.
+        // Now 34 because the app requires UIDT (User-Initiated Data Transfer)
+        // support to prioritize critical downloads while backgrounded. That
+        // sets the app-wide floor (see app/build.gradle.kts). This module's
+        // litertlm-android AAR declares a lower minSdkVersion (23) so there is
+        // no conflict — the app module's value is what matters.
+        //
+        // Historically, this module targeted 28 because that was the first API
+        // level where the GPU `<uses-native-library>` entries in this module's
+        // AndroidManifest.xml actually bind and activate. Below 28 the platform
+        // ignores those entries and the GPU backend fails to initialize,
+        // silently falling back to CPU. That rationale is now superseded by the
+        // app-wide UIDT floor (34 > 28), so the GPU-binding constraint no
+        // longer controls the floor.
         minSdk = 34
     }
 
