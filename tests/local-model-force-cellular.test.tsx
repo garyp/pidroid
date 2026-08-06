@@ -27,6 +27,10 @@ const forceResumeMock = vi.fn().mockImplementation((_downloadId: number, onEvent
   downloadEventHandler = onEvent;
   return Promise.resolve({ downloadId: 2 });
 });
+const forceRestartMock = vi.fn().mockImplementation((_downloadId: number, onEvent: (event: Record<string, unknown>) => void) => {
+  downloadEventHandler = onEvent;
+  return Promise.resolve({ downloadId: 3 });
+});
 
 vi.mock("@pidroid/plugin-file-downloader", () => ({
   getDownloadsRoot: vi.fn().mockResolvedValue({ path: "/downloads" }),
@@ -36,6 +40,7 @@ vi.mock("@pidroid/plugin-file-downloader", () => ({
   cancelDownload: vi.fn().mockResolvedValue(undefined),
   removeDownload: vi.fn().mockResolvedValue(undefined),
   forceResume: (...args: unknown[]) => forceResumeMock(...args),
+  forceRestart: (...args: unknown[]) => forceRestartMock(...args),
   sha256: vi.fn(),
 }));
 
@@ -58,6 +63,7 @@ beforeEach(() => {
   localStorage.clear();
   startDownloadMock.mockClear();
   forceResumeMock.mockClear();
+  forceRestartMock.mockClear();
 });
 
 afterEach(() => {
@@ -107,15 +113,6 @@ describe("LocalModelSection — force-resume", () => {
     await waitFor(() => expect(screen.getByTestId(`local-model-no-network-${TEST_ID_SUFFIX}`)).toBeTruthy());
     expect(screen.queryByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeNull();
     expect(screen.queryByTestId(`local-model-retry-now-${TEST_ID_SUFFIX}`)).toBeNull();
-  });
-
-  it("shows a size-cap message with no button for blocked_size_cap", async () => {
-    await startDownloadAndGetHandler();
-
-    downloadEventHandler!({ downloadId: 1, status: "blocked_size_cap", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
-
-    await waitFor(() => expect(screen.getByTestId(`local-model-cellular-blocked-${TEST_ID_SUFFIX}`)).toBeTruthy());
-    expect(screen.queryByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeNull();
   });
 
   it("does not show any override for plain queued/running", async () => {
@@ -184,24 +181,24 @@ describe("LocalModelSection — force-resume", () => {
     expect(forceResumeMock.mock.calls[0][0]).toBe(1);
   });
 
-  it("warns that progress will be lost when blocked_metered arrives with bytes already downloaded", async () => {
+  it("shows a Start-over button when blocked_metered arrives with bytes already downloaded", async () => {
     await startDownloadAndGetHandler();
 
     downloadEventHandler!({ downloadId: 1, status: "running", bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2), totalBytes: FIRST_PINNED.sizeBytes });
     downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2), totalBytes: FIRST_PINNED.sizeBytes });
 
     await waitFor(() => {
-      expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`).textContent).toContain("begins the download again from the start");
+      expect(screen.getByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`)).toBeTruthy();
     });
   });
 
-  it("does not show the data-loss caveat when blocked_metered arrives at 0 bytes", async () => {
+  it("does not show a Start-over button when blocked_metered arrives at 0 bytes", async () => {
     await startDownloadAndGetHandler();
 
     downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
 
     await waitFor(() => expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`)).toBeTruthy());
-    expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`).textContent).not.toContain("begins the download again from the start");
+    expect(screen.queryByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`)).toBeNull();
   });
 
   it("a forceResume rejection shows a notice and leaves the row in place", async () => {
@@ -217,5 +214,55 @@ describe("LocalModelSection — force-resume", () => {
     expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("Couldn't restart");
     // Still showing the override — the row reverted to its prior state, not idle.
     expect(screen.getByTestId(`local-model-force-cellular-${TEST_ID_SUFFIX}`)).toBeTruthy();
+  });
+
+  it("clicking Start-over calls forceRestart, not forceResume/cancelDownload/startDownload", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2), totalBytes: FIRST_PINNED.sizeBytes });
+    const restartBtn = await screen.findByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(restartBtn);
+
+    await waitFor(() => expect(forceRestartMock).toHaveBeenCalledTimes(1));
+    expect(forceRestartMock.mock.calls[0][0]).toBe(1);
+    expect(forceResumeMock).not.toHaveBeenCalled();
+    expect(startDownloadMock).toHaveBeenCalledTimes(1); // only the original start
+  });
+
+  it("optimistically resets bytesDownloaded to 0 on Start-over click and updates to the new downloadId once forceRestart resolves", async () => {
+    await startDownloadAndGetHandler();
+
+    const halfway = Math.floor(FIRST_PINNED.sizeBytes / 2);
+    downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: halfway, totalBytes: FIRST_PINNED.sizeBytes });
+    const restartBtn = await screen.findByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(restartBtn);
+
+    // Immediately after the click (before forceRestart's promise settles),
+    // progress must already show 0 bytes — proves the optimistic reset fired
+    // synchronously, unlike handleForceResume, which preserves bytesDownloaded.
+    expect((screen.getByTestId(`local-model-progress-${TEST_ID_SUFFIX}`) as HTMLProgressElement).value).toBe(0);
+
+    await waitFor(() => expect(forceRestartMock).toHaveBeenCalledTimes(1));
+    // A second click while still settling must be a no-op — the guard's
+    // downloadId check no longer matches PENDING_DOWNLOAD_ID.
+    fireEvent.click(restartBtn);
+    await waitFor(() => expect(forceRestartMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("a forceRestart rejection shows a notice and leaves the row in place", async () => {
+    await startDownloadAndGetHandler();
+    forceRestartMock.mockRejectedValueOnce(new Error("no persisted request metadata"));
+
+    downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: Math.floor(FIRST_PINNED.sizeBytes / 2), totalBytes: FIRST_PINNED.sizeBytes });
+    const restartBtn = await screen.findByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(restartBtn);
+
+    await waitFor(() => expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("Couldn't restart");
+    // Still showing the Start-over button — the row reverted to its prior state, not idle.
+    expect(screen.getByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`)).toBeTruthy();
   });
 });
