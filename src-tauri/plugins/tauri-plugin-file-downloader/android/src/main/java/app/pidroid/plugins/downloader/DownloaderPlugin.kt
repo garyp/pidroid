@@ -35,6 +35,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -97,14 +98,65 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // downloadId -> Channel, for relaying DownloadEngine events to the
     // right caller-supplied Channel. watchDownload/forceResume/forceRestart
     // all (re)register here; a single EVT_DOWNLOAD_EVENT fan-out handles
-    // every registered id.
+    // every registered id. Also pruned at reconnect time (see
+    // requestSnapshot's reconciliation closure) so a downloadId the
+    // :downloader process's DownloadEngine no longer knows about after a
+    // restart — e.g. one that didn't survive it, per Task 4's
+    // PERMANENT_FAILURE-doesn't-survive-restart caveat — doesn't sit here
+    // forever with no future EVT_DOWNLOAD_EVENT ever coming to clear it.
     private val channels = ConcurrentHashMap<Long, Channel>()
+
+    // Fix round 1 (whole-branch review): every command used to hand the
+    // engine service a BRAND-NEW one-shot Messenger as its replyTo.
+    // DownloadEngineBindService.handleCommand unconditionally adds every
+    // replyTo it sees into its replyTargets set and only ever removes an
+    // entry on RemoteException (process death) — never after an ordinary
+    // successful one-shot reply — so every startDownload/forceResume/
+    // forceRestart/listDownloads call permanently grew that set for the
+    // rest of the :downloader process's life, with broadcastEvent()
+    // iterating the whole (ever-growing) set on every future
+    // EVT_DOWNLOAD_EVENT. Fixed by reusing this ONE persistent
+    // incomingMessenger as replyTo for every command (matching what
+    // sendFireAndForget/requestSnapshot already did) and correlating each
+    // async reply back to the right waiting caller locally, via the
+    // pendingCommandReplies/pendingSnapshotReplies FIFO queues below —
+    // safe because DownloadIpcProtocol's replies carry no caller-supplied
+    // correlation id (there is no KEY_REQUEST_ID), so replies can only be
+    // matched to callers by send order, which Messenger/Binder preserves
+    // end-to-end for messages sent from the same thread to the same
+    // target: every @Command here runs on Tauri's single JS-bridge
+    // dispatch thread (PluginManager.runCommand, called synchronously via
+    // JNI — see the deferred Important #3 finding), and
+    // DownloadEngineBindService.handleCommand handles each incoming
+    // message and sends its reply synchronously before processing the
+    // next one, so reply order always mirrors send order.
+    private val pendingCommandReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
+    // Same FIFO-correlation idea, kept in a separate queue from
+    // pendingCommandReplies because EVT_SNAPSHOT is a disjoint msg.what
+    // from EVT_COMMAND_RESULT/EVT_COMMAND_ERROR. Both listDownloads() and
+    // requestSnapshot() (the latter for reconnect-time `channels`
+    // reconciliation, not for returning anything to a caller) push a
+    // callback here. Note requestSnapshot() runs on the ServiceConnection
+    // callback thread (Android's default: the main UI thread) rather than
+    // Tauri's JS-bridge dispatch thread that every @Command runs on, so its
+    // send isn't covered by the same same-thread ordering guarantee
+    // pendingCommandReplies' doc comment relies on — a mismatched pop here
+    // (e.g. listDownloads()'s callback consuming a reconnect snapshot, or
+    // vice versa) is possible but harmless, since both are always a
+    // legitimate current engine snapshot; see requestSnapshot()'s own
+    // reconciliation closure for how it stays safe even when reordered.
+    private val pendingSnapshotReplies = ConcurrentLinkedQueue<(Message) -> Unit>()
 
     private var outgoingMessenger: Messenger? = null
     private val bindLatch = CountDownLatch(1)
 
     private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
-        handleEvent(msg)
+        when (msg.what) {
+            DownloadIpcProtocol.EVT_DOWNLOAD_EVENT -> handleEvent(msg)
+            DownloadIpcProtocol.EVT_COMMAND_RESULT, DownloadIpcProtocol.EVT_COMMAND_ERROR ->
+                pendingCommandReplies.poll()?.invoke(msg)
+            DownloadIpcProtocol.EVT_SNAPSHOT -> pendingSnapshotReplies.poll()?.invoke(msg)
+        }
         true
     }
     private val incomingMessenger = Messenger(incomingHandler)
@@ -187,28 +239,24 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         val messenger = outgoingMessenger ?: run { invoke.resolveObject(emptyList<DownloadEntryPayload>()); return }
         val latch = CountDownLatch(1)
         var result: List<DownloadEntryPayload> = emptyList()
-        val replyHandler = object : Handler(Looper.getMainLooper()) {
-            override fun handleMessage(msg: Message) {
-                if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
-                    val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
-                    result = entries.map { b ->
-                        DownloadEntryPayload(
-                            downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
-                            status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
-                            bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
-                            totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
-                            absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
-                        )
-                    }
-                    latch.countDown()
-                }
+        pendingSnapshotReplies.add { msg ->
+            val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
+            result = entries.map { b ->
+                DownloadEntryPayload(
+                    downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
+                    status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
+                    bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
+                    totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
+                    absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
+                )
             }
+            latch.countDown()
         }
-        val replyTo = Messenger(replyHandler)
-        val msg = Message.obtain(null, DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT).apply { this.replyTo = replyTo }
+        val msg = Message.obtain(null, DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT).apply { replyTo = incomingMessenger }
         try {
             messenger.send(msg)
         } catch (e: RemoteException) {
+            pendingSnapshotReplies.poll() // the entry we just added — it will never be answered now
             invoke.resolveObject(emptyList<DownloadEntryPayload>())
             return
         }
@@ -237,12 +285,45 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("path", File(ctx.getExternalFilesDir(null), "downloads").absolutePath))
     }
 
+    /**
+     * Called once right after every successful (re)bind. Two purposes: (1)
+     * re-registers `incomingMessenger` into the (possibly freshly
+     * respawned) service's `replyTargets`, so future EVT_DOWNLOAD_EVENT
+     * broadcasts keep reaching this client — the real reattachment path
+     * (unchanged from before this fix round); (2) reconciles `channels`
+     * against the fresh snapshot once it arrives, pruning any downloadId
+     * the (possibly restarted) engine no longer knows about — see
+     * `channels`'s own doc comment for why that pruning matters.
+     *
+     * The reconciliation only removes ids that were ALREADY in `channels`
+     * at the moment this request was sent (`staleCandidates`, captured
+     * synchronously below) and are absent from the reply — never anything
+     * added afterward. This matters because this function runs on the
+     * `ServiceConnection` callback thread (Android's default: the main UI
+     * thread), not the JS-bridge dispatch thread every @Command runs on, so
+     * this call's send is NOT covered by the same same-thread
+     * send-order-is-reply-order guarantee `pendingCommandReplies` relies
+     * on: without the `staleCandidates` intersection, a `startDownload()`
+     * racing this reconnect could have its brand-new `channels` entry
+     * pruned by a stale pre-reconnect snapshot reply that simply hadn't
+     * arrived yet — silently dropping a live, actively-downloading
+     * Channel's future events. Restricting removal to entries that
+     * predate the request closes that specific race regardless of reply
+     * ordering.
+     */
     private fun requestSnapshot() {
         val messenger = outgoingMessenger ?: return
+        val staleCandidates = channels.keys.toSet()
+        pendingSnapshotReplies.add { msg ->
+            val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
+            val liveIds = entries.mapTo(mutableSetOf()) { it.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID) }
+            channels.keys.removeAll(staleCandidates - liveIds)
+        }
         val msg = Message.obtain(null, DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT).apply { replyTo = incomingMessenger }
         try {
             messenger.send(msg)
         } catch (e: RemoteException) {
+            pendingSnapshotReplies.poll() // the entry we just added — it will never be answered now
             // Service not ready yet — the caller's own listDownloads()/
             // watchDownload() calls are the real reattachment path; this
             // is best-effort only.
@@ -273,24 +354,22 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("download engine service is not bound")
             return
         }
-        val replyHandler = object : Handler(Looper.getMainLooper()) {
-            override fun handleMessage(msg: Message) {
-                when (msg.what) {
-                    DownloadIpcProtocol.EVT_COMMAND_RESULT -> onResult(msg.data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID))
-                    DownloadIpcProtocol.EVT_COMMAND_ERROR -> invoke.reject(msg.data.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE) ?: "unknown error")
-                }
+        pendingCommandReplies.add { msg ->
+            when (msg.what) {
+                DownloadIpcProtocol.EVT_COMMAND_RESULT -> onResult(msg.data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID))
+                DownloadIpcProtocol.EVT_COMMAND_ERROR -> invoke.reject(msg.data.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE) ?: "unknown error")
             }
         }
-        val msg = Message.obtain(null, what).apply { this.data = data; replyTo = Messenger(replyHandler) }
+        val msg = Message.obtain(null, what).apply { this.data = data; replyTo = incomingMessenger }
         try {
             messenger.send(msg)
         } catch (e: RemoteException) {
+            pendingCommandReplies.poll() // the entry we just added — it will never be answered now
             invoke.reject("download engine service is not bound: ${e.message}")
         }
     }
 
     private fun handleEvent(msg: Message) {
-        if (msg.what != DownloadIpcProtocol.EVT_DOWNLOAD_EVENT) return
         val data = msg.data
         val downloadId = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
         val channel = channels[downloadId] ?: return
