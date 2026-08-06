@@ -52,12 +52,61 @@ const GOOD_RESULT_THEN_ABORTING_TEARDOWN = `
   return { answer: 42 };
 `;
 
-/** Reach the private memo so a test can watch the module instance get replaced. */
+/**
+ * Reach the private memo and the failure dispatcher. The dispatcher is driven
+ * directly because the branch that matters most — a *non-abort* failure, which
+ * must recycle and then rethrow — has no route through a guest program: nothing
+ * a script can do makes ctx.dispose() raise a use-after-free. Driving it with
+ * genuine error objects (captured from a real abort and a real double-dispose,
+ * never fabricated) tests the dispatch logic without faking the failure.
+ */
+interface DisposableCtx {
+  newPromise(p: Promise<unknown>): unknown;
+  dispose(): void;
+}
 interface EngineInternals {
-  loadModule(): Promise<{ module: { HEAPU8: Uint8Array } }>;
+  loadModule(): Promise<{ module: { HEAPU8: Uint8Array }; newContext(): DisposableCtx }>;
+  modulePromise: unknown;
+  settleWasmCallFailures(failures: Array<{ site: string; error: unknown }>): void;
+  recycleWasmModule(failures: Array<{ site: string; error: unknown }>): void;
 }
 const internals = (engine: QuickJsEngine): EngineInternals =>
   engine as unknown as EngineInternals;
+
+/**
+ * A real emscripten abort: a deferred promise that never settles keeps its
+ * resolve/reject JSObjects on the runtime's gc_obj_list, which is exactly what
+ * JS_FreeRuntime asserts against.
+ */
+async function captureRealAbort(engine: QuickJsEngine): Promise<unknown> {
+  const mod = await internals(engine).loadModule();
+  const ctx = mod.newContext();
+  ctx.newPromise(new Promise(() => {}));
+  try {
+    ctx.dispose();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the leaked deferred to abort ctx.dispose()");
+}
+
+/**
+ * A real QuickJSUseAfterFree ("Lifetime not alive") from an actual double
+ * dispose — quickjs-emscripten-core's own error, not a lookalike. It extends
+ * Error and is NOT a WebAssembly.RuntimeError, so it is a genuine negative for
+ * isEmscriptenAbort rather than a constructed one.
+ */
+async function captureRealUseAfterFree(engine: QuickJsEngine): Promise<unknown> {
+  const mod = await internals(engine).loadModule();
+  const ctx = mod.newContext();
+  ctx.dispose();
+  try {
+    ctx.dispose();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a double dispose to throw QuickJSUseAfterFree");
+}
 
 describe("QuickJsEngine teardown abort", () => {
   it("keeps the guest's successful result when ctx.dispose() aborts the WASM module", async () => {
@@ -171,32 +220,170 @@ describe("isEmscriptenAbort", () => {
   it("accepts the RuntimeError a real emscripten abort throws, and nothing else", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     let captured: unknown;
+    let useAfterFree: unknown;
     try {
       const engine = new QuickJsEngine();
-      const mod = await internals(engine).loadModule();
-      const ctx = (mod as unknown as { newContext(): { newPromise(p: Promise<unknown>): unknown; dispose(): void } }).newContext();
-      // A deferred promise that never settles keeps its resolve/reject
-      // JSObjects on the runtime's gc_obj_list, which is exactly what
-      // JS_FreeRuntime asserts against.
-      ctx.newPromise(new Promise(() => {}));
-      try {
-        ctx.dispose();
-      } catch (e) {
-        captured = e;
-      }
+      captured = await captureRealAbort(engine);
+      useAfterFree = await captureRealUseAfterFree(engine);
     } finally {
       spy.mockRestore();
     }
     expect(captured).toBeInstanceOf(WebAssembly.RuntimeError);
     expect(isEmscriptenAbort(captured)).toBe(true);
 
-    // Ordinary failures must NOT be classified as aborts — they have to keep
-    // propagating loudly. quickjs-emscripten-core's own use-after-free is a
-    // plain Error, and a non-abort RuntimeError has no "Aborted(" prefix.
+    // The most important negative, and a real object rather than a constructed
+    // one: quickjs-emscripten-core's own QuickJSUseAfterFree from an actual
+    // double dispose. It extends Error and is not a WebAssembly.RuntimeError,
+    // so it must stay unclassified and keep propagating loudly.
+    expect(useAfterFree).toBeInstanceOf(Error);
+    expect(useAfterFree).not.toBeInstanceOf(WebAssembly.RuntimeError);
+    expect((useAfterFree as Error).message).toContain("Lifetime not alive");
+    expect(isEmscriptenAbort(useAfterFree)).toBe(false);
+
+    // A non-abort RuntimeError has no "Aborted(" prefix; the rest are shapes
+    // that must never be mistaken for one.
     expect(isEmscriptenAbort(new Error("Lifetime not alive"))).toBe(false);
     expect(isEmscriptenAbort(new TypeError("nope"))).toBe(false);
     expect(isEmscriptenAbort(new WebAssembly.RuntimeError("unreachable"))).toBe(false);
     expect(isEmscriptenAbort(undefined)).toBe(false);
     expect(isEmscriptenAbort("Aborted(something)")).toBe(false);
+  }, 60000);
+});
+
+// The failure dispatcher, driven directly with GENUINE error objects — a real
+// emscripten abort and a real QuickJSUseAfterFree, both captured from actual
+// WASM/library failures above. Nothing here is mocked: the prohibition this
+// file works under is on faking the *abort reproducer*, not on handing the
+// dispatcher errors that really happened.
+//
+// This is the only coverage of the non-abort branch, which no guest program can
+// reach: after the recycle was made unconditional, `isEmscriptenAbort` gates
+// exactly one thing inside exec() — whether the failure is swallowed — and
+// getting that backwards would either destroy good runs or silently eat real
+// errors.
+describe("WASM call-failure dispatch", () => {
+  const drive = async (
+    sites: Array<"abort" | "useAfterFree">,
+  ): Promise<{
+    engine: QuickJsEngine;
+    thrown: unknown;
+    threw: boolean;
+    memoCleared: boolean;
+    canaries: string[];
+    failures: Array<{ site: string; error: unknown }>;
+  }> => {
+    const canaries: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      canaries.push(args.map((a) => String(a)).join(" "));
+    });
+    const engine = new QuickJsEngine();
+    let thrown: unknown;
+    let threw = false;
+    try {
+      const errors: unknown[] = [];
+      for (const kind of sites) {
+        errors.push(
+          kind === "abort" ? await captureRealAbort(engine) : await captureRealUseAfterFree(engine),
+        );
+      }
+      // Names mirror exec()'s two guarded teardown calls, in order.
+      const names = ["host-call teardown", "context dispose"];
+      const failures = errors.map((error, i) => ({ site: names[i] ?? names[0], error }));
+      canaries.length = 0; // drop anything emscripten logged while capturing
+      try {
+        internals(engine).settleWasmCallFailures(failures);
+      } catch (e) {
+        thrown = e;
+        threw = true;
+      }
+      return {
+        engine,
+        thrown,
+        threw,
+        memoCleared: internals(engine).modulePromise === undefined,
+        canaries,
+        failures,
+      };
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it("swallows a lone abort, and recycles", async () => {
+    const r = await drive(["abort"]);
+    expect(r.threw).toBe(false);
+    expect(r.memoCleared).toBe(true);
+  }, 60000);
+
+  it("rethrows a lone non-abort failure, and still recycles", async () => {
+    const r = await drive(["useAfterFree"]);
+    expect(r.threw).toBe(true);
+    expect((r.thrown as Error).message).toContain("Lifetime not alive");
+    // The point of Finding 1: recycling is NOT gated on the classification.
+    // A non-abort failure leaves the same orphaned runtime heap behind, so
+    // keeping the memo here would be the unbounded-leak path.
+    expect(r.memoCleared).toBe(true);
+  }, 60000);
+
+  it("swallows two aborts, recycling once and logging one canary line naming both", async () => {
+    const r = await drive(["abort", "abort"]);
+    expect(r.threw).toBe(false);
+    expect(r.memoCleared).toBe(true);
+    // One module drop must read as one recycle in a device log, not two.
+    expect(r.canaries.filter((c) => c.includes("[pidroid] QuickJS WASM module recycled")).length).toBe(1);
+    expect(r.canaries[0]).toContain("host-call teardown and context dispose");
+  }, 60000);
+
+  it("rethrows the non-abort and attaches the abort as its cause", async () => {
+    const r = await drive(["abort", "useAfterFree"]);
+    expect(r.threw).toBe(true);
+    // Which error propagates is unchanged: the first unclassified one.
+    expect((r.thrown as Error).message).toContain("Lifetime not alive");
+    // ...and the abort — the more diagnostic of the pair — is reachable as a
+    // real error object rather than surviving only as console text.
+    expect((r.thrown as Error).cause).toBe(r.failures[0].error);
+    expect(String((r.thrown as Error).cause)).toContain("list_empty(&rt->gc_obj_list)");
+    expect(r.memoCleared).toBe(true);
+  }, 60000);
+
+  it("rethrows the non-abort when it comes first, attaching the later abort", async () => {
+    const r = await drive(["useAfterFree", "abort"]);
+    expect(r.threw).toBe(true);
+    expect((r.thrown as Error).message).toContain("Lifetime not alive");
+    expect((r.thrown as Error).cause).toBe(r.failures[1].error);
+    expect(r.memoCleared).toBe(true);
+  }, 60000);
+
+  it("rethrows the first non-abort when both are non-aborts", async () => {
+    const r = await drive(["useAfterFree", "useAfterFree"]);
+    expect(r.threw).toBe(true);
+    expect(r.thrown).toBe(r.failures[0].error);
+    expect((r.thrown as Error).cause).toBe(r.failures[1].error);
+    expect(r.memoCleared).toBe(true);
+  }, 60000);
+
+  // The context-creation guard's own wiring (mod.newContext() throwing) is NOT
+  // covered: forcing that needs a fabricated module object, which is the one
+  // thing this file will not do. What is covered is what that guard calls —
+  // recycleWasmModule with the "context creation" site — so a canary from that
+  // path is proven to name itself correctly and to drop the memo.
+  it("recycles and names the site when context creation is what failed", async () => {
+    const canaries: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      canaries.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      const engine = new QuickJsEngine();
+      const error = await captureRealAbort(engine);
+      canaries.length = 0;
+      internals(engine).recycleWasmModule([{ site: "context creation", error }]);
+      expect(internals(engine).modulePromise).toBeUndefined();
+      expect(canaries.length).toBe(1);
+      expect(canaries[0]).toContain("[pidroid] QuickJS WASM module recycled after a failed context creation");
+      // The error object is logged, not just its message, so it arrives with a stack.
+      expect(canaries[0]).toContain("list_empty(&rt->gc_obj_list)");
+    } finally {
+      spy.mockRestore();
+    }
   }, 60000);
 });

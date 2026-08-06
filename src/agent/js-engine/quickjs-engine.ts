@@ -414,11 +414,15 @@ function serializeCompletionValue(value: unknown): string | undefined {
   }
 }
 
-/** Which WASM call failed, for the recycle canary. */
-type TeardownStage = "context creation" | "host-call teardown" | "context dispose";
+/**
+ * Which call into WASM failed, for the recycle canary. Spans a run's whole WASM
+ * lifecycle, not just its teardown: context creation can fail the same way and
+ * leaves the same orphaned allocation behind.
+ */
+type WasmCallSite = "context creation" | "host-call teardown" | "context dispose";
 
-interface TeardownFailure {
-  stage: TeardownStage;
+interface WasmCallFailure {
+  site: WasmCallSite;
   error: unknown;
 }
 
@@ -451,7 +455,7 @@ export class QuickJsEngine implements JsEngine {
     try {
       ctx = mod.newContext();
     } catch (error) {
-      this.recycleWasmModule("context creation", error);
+      this.recycleWasmModule([{ site: "context creation", error }]);
       throw error;
     }
     const capture = new ConsoleCapture(opts.onOutput);
@@ -562,18 +566,18 @@ export class QuickJsEngine implements JsEngine {
       // than the original failure did. The list_empty assertion in
       // JS_FreeRuntime is much the likelier of the two, but "unlikely" is not a
       // reason to let the rarer one take the context with it.
-      const failures: TeardownFailure[] = [];
+      const failures: WasmCallFailure[] = [];
       try {
         hostCalls.tearDown();
       } catch (error) {
-        failures.push({ stage: "host-call teardown", error });
+        failures.push({ site: "host-call teardown", error });
       }
       try {
         ctx.dispose();
       } catch (error) {
-        failures.push({ stage: "context dispose", error });
+        failures.push({ site: "context dispose", error });
       }
-      if (failures.length > 0) this.settleTeardownFailures(failures);
+      if (failures.length > 0) this.settleWasmCallFailures(failures);
     }
   }
 
@@ -607,10 +611,31 @@ export class QuickJsEngine implements JsEngine {
    * assertion string is worse than not mentioning it. Nothing is hidden: every
    * recycle logs a canary.
    */
-  private settleTeardownFailures(failures: TeardownFailure[]): void {
-    for (const { stage, error } of failures) this.recycleWasmModule(stage, error);
-    const unclassified = failures.find(({ error }) => !isEmscriptenAbort(error));
-    if (unclassified) throw unclassified.error;
+  private settleWasmCallFailures(failures: WasmCallFailure[]): void {
+    // One recycle and one canary line per module drop, however many calls
+    // failed: two lines read as two recycles in a device log and would inflate
+    // the apparent frequency of the rarest path in this engine.
+    this.recycleWasmModule(failures);
+    const propagating = failures.find(({ error }) => !isEmscriptenAbort(error));
+    if (!propagating) return;
+    // WHICH error propagates is unchanged — the first unclassified one — because
+    // that is the one exec()'s caller must not lose. But at most two guarded
+    // calls can fail in a single teardown, and the one left behind is often the
+    // more diagnostic of the pair: a tearDown() abort carrying the
+    // list_empty(&rt->gc_obj_list) assertion, next to a dispose()
+    // "Lifetime not alive" that is merely its consequence. Attaching it as
+    // `cause` keeps the real error object — stack and all — reachable from the
+    // thrown one instead of surviving only as console text.
+    //
+    // Only when `cause` is free, which it is for every shape this path produces
+    // (emscripten's RuntimeError, quickjs-emscripten-core's QuickJSUseAfterFree);
+    // if some future error arrives with its own cause, that one is more
+    // informative than ours and the canary above logged both objects anyway.
+    const companion = failures.find((failure) => failure !== propagating);
+    if (companion && propagating.error instanceof Error && propagating.error.cause === undefined) {
+      propagating.error.cause = companion.error;
+    }
+    throw propagating.error;
   }
 
   /**
@@ -649,15 +674,19 @@ export class QuickJsEngine implements JsEngine {
    * same one-in-flight rule. Such a run simply finishes on the old module, which
    * is then collected with it.
    */
-  private recycleWasmModule(stage: TeardownStage, error: unknown): void {
+  private recycleWasmModule(failures: WasmCallFailure[]): void {
     this.modulePromise = undefined;
     // Same register as the "[pidroid] OPFS handle-not-primed miss" canary: this
     // path must never be silent, because it means a QuickJS runtime leaked a
-    // heap we could not free any other way.
+    // heap we could not free any other way. One line per module drop, naming
+    // every call that failed — and logging the error *objects*, not their
+    // messages, so whichever one does not propagate still arrives with a stack.
     console.error(
-      `[pidroid] QuickJS WASM module recycled after a failed ${stage};` +
+      `[pidroid] QuickJS WASM module recycled after a failed ${failures
+        .map((failure) => failure.site)
+        .join(" and ")};` +
         " the failed runtime's heap is unreclaimable and was dropped with the module:",
-      error instanceof Error ? error.message : String(error),
+      ...failures.map((failure) => failure.error),
     );
   }
 
