@@ -20,11 +20,12 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import java.util.concurrent.Executor
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -162,7 +163,8 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // before processing the next message — so among @Command-originated
     // sends alone, reply order already mirrors send order. The one sender
     // NOT on that thread is requestSnapshot(), called from the
-    // ServiceConnection callback (Android's default: the main UI thread).
+    // ServiceConnection callback (which this plugin runs on [ipcThread], not
+    // the main thread — see [ipcThread]).
     // sendAwaitingReply closes that gap explicitly: it wraps "push the
     // closure" and "actually send the message" in one `synchronized(
     // sendLock)` block for EVERY caller, on EVERY thread — so no two sends
@@ -216,13 +218,37 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * Replaced on disconnect with a fresh latch, so the gate closes again
      * and `awaitBind()` genuinely waits for the reconnect.
      *
-     * `@Volatile` because it is swapped on the main thread (the
-     * ServiceConnection callback) and read from Tauri's JS-bridge dispatch
-     * thread.
+     * `@Volatile` because it is swapped on [ipcThread] (the ServiceConnection
+     * callback) and read from Tauri's JS-bridge dispatch thread (the main
+     * thread) inside `awaitBind()`.
      */
     @Volatile private var bindLatch = CountDownLatch(1)
 
-    private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
+    /**
+     * A dedicated thread for ALL inbound IPC — both `Messenger` replies/
+     * events (via `incomingHandler`) and the `ServiceConnection` callbacks
+     * (via `ipcExecutor`, passed to `bindService`).
+     *
+     * It MUST be a thread OTHER than the one `@Command` methods run on. On
+     * this Tauri/wry build those run on the main (UI) thread, and both
+     * `listDownloads()` (blocking on the snapshot reply latch) and
+     * `awaitBind()` (blocking on `bindLatch`) park that thread waiting for a
+     * callback. Android's defaults would deliver BOTH the Messenger reply (a
+     * main-looper `Handler`) and the bind callback (`bindService` with no
+     * executor) on the main thread too — so the blocked `@Command` would
+     * prevent the very callback that unblocks it from ever running: a
+     * guaranteed self-deadlock that made `listDownloads()` time out on every
+     * call and post-restart commands fail "not bound" during the rebind
+     * window. Delivering both here, off the main thread, lets an independent
+     * thread wake the parked `@Command`. All state these callbacks touch is
+     * already concurrency-safe (`channels`/`pendingReplies` are concurrent
+     * collections; `outgoingMessenger`/`bindLatch` are `@Volatile`), and
+     * `sendLock` still serialises every send regardless of origin thread, so
+     * the FIFO correlation argument above is unaffected.
+     */
+    private val ipcThread = HandlerThread("pidroid-downloader-ipc").apply { start() }
+
+    private val incomingHandler = Handler(ipcThread.looper) { msg ->
         // EVT_DOWNLOAD_EVENT is a broadcast from DownloadEngine to every
         // registered replyTarget, not a reply to any specific outgoing
         // message — it must never consume from pendingReplies.
@@ -233,6 +259,11 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         }
         true
     }
+
+    /** Runs `ServiceConnection` callbacks on [ipcThread] instead of the main
+     * thread — see [ipcThread]. */
+    private val ipcExecutor = Executor { command -> incomingHandler.post(command) }
+
     private val incomingMessenger = Messenger(incomingHandler)
 
     private val connection = object : ServiceConnection {
@@ -301,7 +332,10 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
     init {
         val intent = Intent("app.pidroid.plugins.downloader.BIND_ENGINE").apply { setPackage(ctx.packageName) }
-        ctx.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        // The Executor overload (API 29+) delivers onServiceConnected/
+        // onServiceDisconnected on [ipcThread] instead of the main thread —
+        // see [ipcThread] for why that is required, not just nice to have.
+        ctx.bindService(intent, Context.BIND_AUTO_CREATE, ipcExecutor, connection)
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
@@ -310,6 +344,9 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: IllegalArgumentException) {
             // Already unbound — fine.
         }
+        // Stop the inbound-IPC thread (see [ipcThread]); quitSafely lets any
+        // already-queued reply/event drain first.
+        ipcThread.quitSafely()
     }
 
     @Command
