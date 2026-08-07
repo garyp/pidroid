@@ -824,10 +824,22 @@ object DownloadEngine {
      */
     fun forceResume(downloadId: Long): Long? {
         val metadata = requestStore.get(downloadId) ?: return null
+        // A download that happens to be paused when this is called (an
+        // independent entry point Task 1 didn't originally coordinate with
+        // `pauseDownload`/`unpauseDownload`) must have `paused` cleared here
+        // too -- otherwise `reschedule` below would go on to actually
+        // schedule a job while `paused` stayed durably true, an inconsistent
+        // state `classify()` would keep reporting as "paused" even though a
+        // job is genuinely running.
+        if (metadata.paused) requestStore.updatePaused(downloadId, false)
         val state = stateFor(downloadId)
         var allowMetered = metadata.allowMetered
+        // `paused` is hardcoded false here (not `metadata.paused`): by this
+        // point it has just been cleared above if it was ever true, so
+        // `metadata`'s now-stale captured value must not be reused for this
+        // classification check.
         if (!allowMetered &&
-            classify(state.phase, false, currentMeteredAvailability(), metadata.paused) == "blocked_metered"
+            classify(state.phase, false, currentMeteredAvailability(), false) == "blocked_metered"
         ) {
             Log.i(TAG, "forceResume($downloadId): download is blocked on metered data; enabling metered for it")
             requestStore.updateAllowMetered(downloadId, true)
@@ -902,7 +914,13 @@ object DownloadEngine {
         // attempt cannot re-interpret it as progress-preserving.
         state.stopCurrentAttempt(StopReason.CANCEL)
         tempFile(original.relativePath).delete()
-        requestStore.put(downloadId, original.copy(bytesDownloaded = 0, validator = null))
+        // paused = false: this is an independent entry point that Task 1
+        // didn't originally coordinate with pauseDownload/unpauseDownload --
+        // without clearing it here too, a restart of a paused download would
+        // go on to actually schedule a job below while `paused` stayed
+        // durably true, an inconsistent state classify() would keep
+        // reporting as "paused" even though a job is genuinely running.
+        requestStore.put(downloadId, original.copy(bytesDownloaded = 0, validator = null, paused = false))
         state.setPhase(TransferPhase.NOT_ATTEMPTED)
         if (!UidtScheduler.scheduleJob(appContext, downloadId, original.allowMetered)) {
             emitCurrentState(downloadId)
@@ -1018,6 +1036,17 @@ object DownloadEngine {
         val state = states[downloadId] ?: return
         state.stopCurrentAttempt(StopReason.ABORT)
         state.compareAndSetPhase(TransferPhase.RUNNING, TransferPhase.NOT_ATTEMPTED)
+        if (state.phase == TransferPhase.COMPLETE || state.phase == TransferPhase.PERMANENT_FAILURE) {
+            // Raced to a terminal state before this call landed (the attempt
+            // finished or permanently failed concurrently) -- pausing a
+            // finished/permanently-failed download is meaningless, and MUST
+            // NOT persist `paused`: PERMANENT_FAILURE does not survive a
+            // :downloader process restart (it re-seeds as NOT_ATTEMPTED per
+            // this file's own "HEADS-UP" doc comment), but a durable
+            // `paused=true` WOULD -- silently reclassifying the re-seeded
+            // download as "paused" instead of the correct "queued".
+            return
+        }
         UidtScheduler.cancelJob(appContext, downloadId)
         requestStore.updatePaused(downloadId, true)
         emitCurrentState(downloadId)
