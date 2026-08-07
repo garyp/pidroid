@@ -116,6 +116,64 @@ export async function setAirplaneMode(enabled: boolean): Promise<void> {
   await adb("shell", "cmd", "connectivity", "airplane-mode", enabled ? "enable" : "disable");
 }
 
+/** Grants or revokes POST_NOTIFICATIONS directly via `pm` — bypasses the
+ * real runtime dialog (unlike SYSTEM_ALERT_WINDOW's `appops`, this is an
+ * ordinary "dangerous" permission `pm grant`/`pm revoke` can set directly),
+ * standing in for "the user tapped Allow/Deny" without having to drive the
+ * system dialog's UI. */
+export async function setNotificationPermission(granted: boolean): Promise<void> {
+  await adb("shell", "pm", granted ? "grant" : "revoke", PACKAGE, "android.permission.POST_NOTIFICATIONS");
+}
+
+/** Reads the CURRENT grant state straight from `dumpsys package`'s runtime
+ * permissions section — the same source of truth
+ * `ContextCompat.checkSelfPermission` reads from inside the app. */
+export async function isNotificationPermissionGranted(): Promise<boolean> {
+  const out = await adb("shell", "dumpsys", "package", PACKAGE);
+  const match = out.match(/android\.permission\.POST_NOTIFICATIONS:\s*granted=(true|false)/);
+  return match?.[1] === "true";
+}
+
+/** True once the manifest's `<uses-permission>` for POST_NOTIFICATIONS has
+ * actually reached the INSTALLED APK — proves the declaration survived the
+ * Gradle manifest merge and the `sync-android-sources.sh` shadow-dir copy,
+ * independent of whatever the current grant state happens to be. `dumpsys
+ * package` lists every declared permission under "requested permissions:"
+ * regardless of whether it was ever granted. */
+export async function declaresNotificationPermission(): Promise<boolean> {
+  const out = await adb("shell", "dumpsys", "package", PACKAGE);
+  return out.includes("android.permission.POST_NOTIFICATIONS");
+}
+
+/** True if a currently-active status-bar notification's dump contains
+ * [matchText] — used to prove a notification the app posted is actually
+ * VISIBLE to the user, not just that the underlying job/service ran. This
+ * is the one thing `dumpsys package`'s permission-grant state can't tell
+ * you: a granted permission plus a running job/service is necessary but
+ * not sufficient proof the notification itself displayed. `--noredact`
+ * keeps notification text un-redacted in the dump; without it, title/text
+ * content can come back as "***" on some Android versions. */
+export async function hasVisibleNotification(matchText: string): Promise<boolean> {
+  const out = await adb("shell", "dumpsys", "notification", "--noredact");
+  return out.includes(matchText);
+}
+
+/**
+ * Best-effort probe for whether the system's own permission-request dialog
+ * (PermissionController's GrantPermissionsActivity) is CURRENTLY foreground
+ * — proves a runtime `requestPermissions` call genuinely fired, not just
+ * that the permission ended up granted some other way (e.g. a stale `pm
+ * grant` from an earlier test). `dumpsys window`'s exact format is not part
+ * of any stable public API and can vary across Android/OEM builds, so
+ * callers must treat a `false` here as inconclusive, not as proof the
+ * dialog didn't appear — see this file's `hasVisibleNotification` for the
+ * assertions that don't carry that caveat.
+ */
+export async function isPermissionDialogForeground(): Promise<boolean> {
+  const out = await adb("shell", "dumpsys", "window");
+  return /mCurrentFocus.*PermissionController/i.test(out) || /mCurrentFocus.*GrantPermissionsActivity/i.test(out);
+}
+
 export async function clearLogcat(): Promise<void> {
   await adb("logcat", "-c");
 }

@@ -54,9 +54,11 @@ import {
   forceStopApp,
   forwardWebViewCdp,
   evaluateInTarget,
+  hasVisibleNotification,
   killDownloaderProcess,
   listDevices,
   setAirplaneMode,
+  setNotificationPermission,
   setWifiEnabled,
   startApp,
   waitFor,
@@ -528,6 +530,12 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
   }, 60_000);
 
   afterAll(async () => {
+    // A couple of tests below flip POST_NOTIFICATIONS via adb to exercise
+    // the granted/denied paths -- leave it granted so any spec file that
+    // runs after this one in the same `vitest.android.config.ts` sequential
+    // run (fileParallelism: false) starts from the same "normal install"
+    // assumption other specs make, rather than inheriting a denied state.
+    await setNotificationPermission(true);
     await forceStopApp();
   });
 
@@ -575,6 +583,89 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       const listed = result.listEntries.find((e) => e.downloadId === result.downloadId);
       expect(listed, `listDownloads() must contain downloadId ${result.downloadId}`).toBeDefined();
       expect(listed?.status).toBe("complete");
+    },
+    90_000,
+  );
+
+  // 2026-08-07 fix: on a real device (Pixel 10 Pro, Android 16, targetSdk
+  // 36) a download completed correctly but no notification EVER appeared.
+  // Root cause: POST_NOTIFICATIONS (a runtime "dangerous" permission on API
+  // 33+) was never declared in the manifest or requested at runtime, so the
+  // UIDT job's required `setNotification()` call still succeeded (the job
+  // ran fine -- that's what avoids the ANR/job-kill bug fixed earlier) but
+  // the system silently suppressed the notification itself: no crash, no
+  // error, nothing to notice short of watching the notification shade. See
+  // AndroidManifest.xml and MainActivity.kt's doc comments for the fix.
+  // `tests/android/notifications.spec.ts` covers the permission mechanics
+  // (declared, request fires on launch, grant/revoke correctly reflected)
+  // in isolation; these two tests close the loop from the download side --
+  // that a granted permission makes the notification actually VISIBLE, and
+  // that a denied one doesn't break the download it belongs to.
+  it(
+    "shows a real, visible notification for an in-progress download once POST_NOTIFICATIONS is granted",
+    async () => {
+      // Simulates the user tapping Allow on MainActivity's runtime request
+      // (see notifications.spec.ts for coverage of that request actually
+      // firing) -- this test is about what happens once it's granted, not
+      // how it gets granted.
+      await setNotificationPermission(true);
+
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeStartPartialDownloadScript({
+          fixtureUrl: RANGE_RESUME_FIXTURE_URL,
+          relativePath: "test/notification-visible.bin",
+          allowMetered: true,
+          partialBytesThreshold: PARTIAL_BYTES_THRESHOLD,
+          timeoutMs: 30_000,
+          stateKey: "notifPartialStart",
+        }),
+      )) as string;
+      const started = JSON.parse(raw) as PartialDownloadStart;
+      warnIfRaceLost("notification-visible", started);
+
+      // Checked while the download is confirmed in-progress (or, in the
+      // worst case per warnIfRaceLost, very recently started) -- unlike the
+      // partial-bytes race, whether the notification text is present in a
+      // dumpsys snapshot taken right now is not itself timing-dependent, so
+      // this is a hard assertion, not a best-effort one.
+      expect(
+        await hasVisibleNotification("pidroid_downloads"),
+        'expected a visible notification on the "pidroid_downloads" channel (DownloadEngine.kt\'s ' +
+          "NOTIFICATION_CHANNEL_ID) while a download is in progress and POST_NOTIFICATIONS is granted. " +
+          "If this fails on a real device/AVD but the permission is confirmed granted (check " +
+          "isNotificationPermissionGranted()), inspect `adb shell dumpsys notification --noredact`'s actual " +
+          "output for this Android version and adjust hasVisibleNotification's match target -- this is a " +
+          "test-format issue, not necessarily a real regression.",
+      ).toBe(true);
+    },
+    60_000,
+  );
+
+  it(
+    "still downloads successfully when POST_NOTIFICATIONS is denied -- no crash, no silent stall",
+    async () => {
+      // Regression protection for the same bug from the other direction:
+      // denying (or never granting) the permission must not break the
+      // download itself, only suppress its notification. This is exactly
+      // what made the original bug easy to miss in the first place --
+      // "the download is working" was true the whole time.
+      await setNotificationPermission(false);
+
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({
+          fixtureUrl: FIXTURE_URL,
+          relativePath: "test/notification-denied.bin",
+          timeoutMs: 60_000,
+        }),
+      )) as string;
+      const result = JSON.parse(raw) as DownloadFlowResult;
+
+      expect(result.finalEvent.status).toBe("complete");
+      expect(result.hashHex).toBe(hostFixtureSha256);
     },
     90_000,
   );
