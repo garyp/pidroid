@@ -666,6 +666,13 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
 
       expect(result.finalEvent.status).toBe("complete");
       expect(result.hashHex).toBe(hostFixtureSha256);
+
+      // Re-grant immediately rather than leaving it denied for every test
+      // that follows in this file (the shared `afterAll` above only
+      // re-grants once the whole file is done) -- nothing later currently
+      // touches notifications, but a future test added after this one
+      // shouldn't silently inherit a denied state.
+      await setNotificationPermission(true);
     },
     90_000,
   );

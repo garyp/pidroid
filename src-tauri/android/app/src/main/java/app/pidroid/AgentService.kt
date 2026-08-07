@@ -117,6 +117,8 @@ class AgentService : Service() {
         private const val TAG = "AgentService"
         const val CHANNEL_ID = "pidroid_agent_channel"
         const val NOTIFICATION_ID = 1
+        private const val DEFAULT_NOTIFICATION_TITLE = "Pi agent"
+        private const val DEFAULT_NOTIFICATION_TEXT = "Running in background"
         const val ACTION_START = "app.pidroid.action.START_AGENT"
         const val ACTION_STOP = "app.pidroid.action.STOP_AGENT"
 
@@ -175,6 +177,29 @@ class AgentService : Service() {
         fun updateNotification(title: String, text: String) {
             val service = MainWebViewHolder.getAgentServiceInstance() ?: return
             service.refreshNotification(title, text)
+        }
+
+        /**
+         * Re-posts the current foreground notification if the service is
+         * running — a no-op otherwise.
+         *
+         * Called from `MainActivity`'s `POST_NOTIFICATIONS` grant callback
+         * (2026-08-07 notification-permission fix). `onCreate` starts this
+         * service essentially immediately after `MainActivity` fires the
+         * (fire-and-forget) permission request, so on a genuinely fresh
+         * install/`pm clear`, `onStartCommand`'s initial `startForeground()`
+         * call races the still-open permission dialog and can lose: the
+         * FIRST notification then silently never displays, even though the
+         * fix has "landed" — it would otherwise only self-heal on the next
+         * `updateNotification` call (a session-name change) or the next app
+         * restart (once the grant is already decided). Calling this the
+         * moment the grant is confirmed closes that gap without waiting for
+         * either.
+         */
+        @JvmStatic
+        fun repostCurrentNotification() {
+            val service = MainWebViewHolder.getAgentServiceInstance() ?: return
+            service.refreshNotification(service.lastNotificationTitle, service.lastNotificationText)
         }
     }
 
@@ -775,6 +800,17 @@ class AgentService : Service() {
     }
 
     /**
+     * Tracks whatever `buildNotification`/`refreshNotification` last posted
+     * with, so `repostCurrentNotification` (called from the
+     * `POST_NOTIFICATIONS` grant callback) can re-post the SAME content
+     * rather than reverting to the generic defaults. Starts at those same
+     * defaults since a fresh instance's first `startForeground` call (in
+     * `onStartCommand`) uses them too.
+     */
+    private var lastNotificationTitle: String = DEFAULT_NOTIFICATION_TITLE
+    private var lastNotificationText: String = DEFAULT_NOTIFICATION_TEXT
+
+    /**
      * Update the persistent foreground notification in-place.
      *
      * Called by the companion `updateNotification` JVM static (reached from Rust
@@ -785,6 +821,8 @@ class AgentService : Service() {
      * to the main thread via Handler to stay off a Rust JNI thread.
      */
     private fun refreshNotification(title: String, text: String) {
+        lastNotificationTitle = title
+        lastNotificationText = text
         val notification = buildNotification(title, text)
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, notification)
@@ -792,8 +830,8 @@ class AgentService : Service() {
     }
 
     private fun buildNotification(
-        title: String = "Pi agent",
-        text: String = "Running in background",
+        title: String = DEFAULT_NOTIFICATION_TITLE,
+        text: String = DEFAULT_NOTIFICATION_TEXT,
     ): Notification {
         // Tap the notification → bring MainActivity to the foreground
         val tapIntent = Intent(this, MainActivity::class.java).apply {

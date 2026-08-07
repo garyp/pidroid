@@ -19,6 +19,7 @@ import {
   forceStopApp,
   forwardWebViewCdp,
   listDevices,
+  setNotificationPermission,
   startApp,
   waitFor,
 } from "./helpers/emulator";
@@ -44,6 +45,15 @@ describe("android touchscreen input", () => {
     await execAsync(adbBin(), [
       "shell", "appops", "set", "app.pidroid", "SYSTEM_ALERT_WINDOW", "deny",
     ]).catch(() => undefined);
+    // Grant POST_NOTIFICATIONS ahead of the cold start too (2026-08-07 fix):
+    // the freshly-cleared app data means the permission is undecided, and
+    // MainActivity now fires a real system permission-request dialog on
+    // launch. That dialog would take screen focus and could swallow this
+    // spec's real `adb shell input tap` before it ever reaches the page --
+    // exactly the class of system-level interference this file's real-touch
+    // approach exists to catch, just from an unrelated source. Pre-granting
+    // means the dialog never appears in the first place.
+    await setNotificationPermission(true);
     await startApp();
     cdpPort = await waitFor(
       0,

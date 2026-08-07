@@ -171,15 +171,27 @@ class MainActivity : TauriActivity() {
      * before the Activity reaches STARTED, and a field initializer runs during
      * construction, well before `onCreate`.
      *
-     * Nothing else needs to react to the result: the system already updates
-     * the permission's granted state (readable via `ContextCompat.checkSelfPermission`
-     * wherever it matters, e.g. before posting a notification), and a denial
-     * is not an error — every notification-posting path already degrades
-     * gracefully with the permission simply suppressing display, not failing.
+     * A denial is not an error — every notification-posting path already
+     * degrades gracefully with the permission simply suppressing display,
+     * not failing.
+     *
+     * On a GRANT, explicitly re-posts AgentService's foreground notification
+     * if it's already running. This call is fire-and-forget relative to
+     * `MainWebViewHolder.startAgentService()`, called synchronously right
+     * after it in `onCreate` below — on a genuinely fresh install/`pm
+     * clear`, AgentService's own `startForeground()` call (required within
+     * 5s of `startForegroundService`) races this still-open dialog and can
+     * lose, so its FIRST notification would otherwise silently never
+     * display until some later event (a session-name change, or the next
+     * app restart once the grant is already decided) happened to refresh
+     * it. See `AgentService.repostCurrentNotification`'s doc comment.
      */
     private val requestNotificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             Log.d("PiDroid", "POST_NOTIFICATIONS permission ${if (granted) "granted" else "denied"}")
+            if (granted) {
+                AgentService.repostCurrentNotification()
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
