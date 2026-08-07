@@ -28,10 +28,19 @@
     original (now-empty) version of this file for that rationale; still
     true here since networking now happens via OkHttp instead of
     DownloadManager, under the same app-level manifest policy either way.
+
+    ACCESS_NETWORK_STATE: required by JobScheduler.schedule() whenever a job
+    carries a connectivity constraint. DownloadUidtJobService schedules its
+    UIDT job with JobInfo.Builder.setRequiredNetwork(...) (see
+    DownloadUidtJobService.onStartJob), so without this permission the
+    schedule() call throws at runtime ("android.permission.ACCESS_NETWORK_STATE
+    required for jobs with a connectivity constraint"). Normal (non-signature)
+    permission — granted at install time, no runtime request needed.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application>
         <service
