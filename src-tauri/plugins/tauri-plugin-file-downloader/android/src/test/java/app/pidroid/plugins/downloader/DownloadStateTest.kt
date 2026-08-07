@@ -327,4 +327,87 @@ class DownloadStateTest {
         assertFalse(cancelled.markComplete(record))
         assertNull(cancelled.completed)
     }
+
+    // --- Speed sampling (notification progress/ETA, Task 2) -----------------
+
+    @Test
+    fun `resetSpeedSample zeroes the rate and sets a fresh baseline`() {
+        val state = DownloadState()
+        // Simulate a rate already having been established by a prior
+        // attempt, so resetSpeedSample's job -- discarding it rather than
+        // computing a new sample against it -- is actually exercised.
+        state.recordSpeedSample(1_000_000L, 1_000L)
+        state.recordSpeedSample(2_000_000L, 2_000L)
+        assertTrue("a rate should be established before the reset", state.bytesPerSecond > 0.0)
+
+        state.resetSpeedSample(bytesAlreadyWritten = 500_000L, nowMs = 50_000L)
+        assertEquals(0.0, state.bytesPerSecond, 0.0)
+
+        // The very next sample must be computed against the RESET baseline
+        // (500_000 bytes at 50_000 ms), not the old one -- this is the
+        // actual bug resetSpeedSample exists to prevent: a resume after an
+        // arbitrarily long idle gap must not compute its first rate across
+        // that whole gap.
+        state.recordSpeedSample(writtenBytes = 600_000L, nowMs = 51_000L)
+        // 100_000 bytes over 1 second == 100_000 B/s; bootstrap sample (no
+        // prior smoothing target) so the instant rate applies directly.
+        assertEquals(100_000.0, state.bytesPerSecond, 0.01)
+    }
+
+    @Test
+    fun `recordSpeedSample computes the instant rate as its first (bootstrap) sample`() {
+        val state = DownloadState()
+        state.resetSpeedSample(bytesAlreadyWritten = 0L, nowMs = 0L)
+
+        state.recordSpeedSample(writtenBytes = 2_000_000L, nowMs = 1_000L)
+
+        // First sample after a reset has no prior rate to smooth against
+        // (bytesPerSecond starts at 0.0), so it must be exactly the instant
+        // rate: 2_000_000 bytes / 1 second.
+        assertEquals(2_000_000.0, state.bytesPerSecond, 0.01)
+    }
+
+    @Test
+    fun `recordSpeedSample smooths subsequent samples 30 percent new, 70 percent previous`() {
+        val state = DownloadState()
+        state.resetSpeedSample(bytesAlreadyWritten = 0L, nowMs = 0L)
+        state.recordSpeedSample(writtenBytes = 1_000_000L, nowMs = 1_000L) // bootstrap: rate = 1_000_000
+
+        // Second sample: a much faster 4_000_000 B/s instant rate. The
+        // smoothed result must land between the previous rate and the new
+        // instant rate, specifically at 0.3 * instant + 0.7 * previous --
+        // never simply overwritten by the new instant rate.
+        state.recordSpeedSample(writtenBytes = 5_000_000L, nowMs = 2_000L) // instant = 4_000_000
+        val expected = 0.3 * 4_000_000.0 + 0.7 * 1_000_000.0 // == 1_900_000.0
+        assertEquals(expected, state.bytesPerSecond, 0.01)
+    }
+
+    @Test
+    fun `recordSpeedSample with zero or negative elapsed time is a rate no-op but still advances the baseline`() {
+        val state = DownloadState()
+        state.resetSpeedSample(bytesAlreadyWritten = 0L, nowMs = 1_000L)
+        state.recordSpeedSample(writtenBytes = 1_000_000L, nowMs = 2_000L) // establishes a real rate
+        val rateBeforeClockOddity = state.bytesPerSecond
+        assertTrue(rateBeforeClockOddity > 0.0)
+
+        // A sample with a timestamp that doesn't advance (or goes
+        // backwards) relative to the last one must not corrupt the rate
+        // with a divide-by-zero-adjacent computation -- it's a no-op for
+        // bytesPerSecond, but the baseline still advances so a LATER,
+        // properly-ordered sample isn't computed against a stale timestamp.
+        state.recordSpeedSample(writtenBytes = 1_500_000L, nowMs = 2_000L) // same nowMs -- elapsed == 0
+        assertEquals(
+            "a same-timestamp sample must not change the established rate",
+            rateBeforeClockOddity,
+            state.bytesPerSecond,
+            0.01,
+        )
+
+        // Confirm the baseline actually advanced: a subsequent sample one
+        // real second later computes its rate against the just-recorded
+        // 1_500_000-byte baseline, not the earlier 1_000_000-byte one.
+        state.recordSpeedSample(writtenBytes = 1_600_000L, nowMs = 3_000L) // instant = 100_000 over 1s
+        val expected = 0.3 * 100_000.0 + 0.7 * rateBeforeClockOddity
+        assertEquals(expected, state.bytesPerSecond, 0.01)
+    }
 }

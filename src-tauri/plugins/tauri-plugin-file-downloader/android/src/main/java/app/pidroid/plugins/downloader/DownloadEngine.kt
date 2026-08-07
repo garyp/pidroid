@@ -627,12 +627,22 @@ object DownloadEngine {
      * [emitCurrentState]'s doc for why that is safe regardless of which of
      * the two established the notification first).
      *
-     * `actions` is deliberately a parameter (default empty) rather than
-     * built internally here: a follow-up task adds Cancel/Pause/Resume
-     * `Notification.Action`s, built from `PendingIntent`s targeting a new
-     * `BroadcastReceiver` this function does not know about — an empty
-     * list today, populated by whichever caller knows how to build them
-     * once that receiver exists.
+     * Actions (Cancel/Pause/Resume) are computed internally, via
+     * [actionsFor] — NOT accepted as a parameter. This function already
+     * reads every other piece of the notification's content itself
+     * specifically so no caller can pass something stale (see above); a
+     * caller-supplied `actions` list would have been the one exception to
+     * that, and with TWO callers (`DownloadUidtJobService.onStartJob` and
+     * [emitCurrentState]'s refresh hook) a caller-supplied list is exactly
+     * the kind of thing one of the two call sites could forget to update
+     * in lockstep with the other — e.g. the very first notification
+     * showing Pause/Cancel buttons that then silently vanish on the next
+     * refresh. Computing internally makes that drift structurally
+     * impossible: there is only one place either caller's action list can
+     * come from. [actionsFor] is currently a stub returning `emptyList()`
+     * — a follow-up task fills it in once the `BroadcastReceiver` +
+     * `PendingIntent`s it needs exist; nothing else about this function
+     * needs to change when that happens.
      *
      * Whole-branch review finding C2: this used to be `postNotification`,
      * which posted via `NotificationManager.notify()` unconditionally.
@@ -646,7 +656,7 @@ object DownloadEngine {
      * calls `setNotification()` as the first thing it does for every job
      * dispatch, so that UIDT requirement is unaffected by anything here.
      */
-    fun buildNotification(downloadId: Long, actions: List<android.app.Notification.Action> = emptyList()): android.app.Notification {
+    fun buildNotification(downloadId: Long): android.app.Notification {
         ensureNotificationChannel()
         val metadata = requestStore.get(downloadId)
         val state = states[downloadId]
@@ -663,9 +673,12 @@ object DownloadEngine {
         if (paused) {
             // Nothing is actively transferring -- deliberately no
             // setProgress() call at all (leaving one off is how you get
-            // NO progress bar, determinate or otherwise) and no
-            // speed/ETA text, just what's on disk so far.
-            builder.setContentTitle("$baseTitle — Paused")
+            // NO progress bar, determinate or otherwise) and no speed/ETA
+            // text, just what's on disk so far. Title stays plain (not
+            // "$baseTitle — Paused") since the content text already says
+            // "Paused" -- saying it in both would be redundant in the same
+            // collapsed notification.
+            builder.setContentTitle(baseTitle)
             builder.setContentText(pausedContentText(bytesDownloaded, totalBytes))
         } else {
             builder.setContentTitle(baseTitle)
@@ -678,9 +691,18 @@ object DownloadEngine {
             builder.setContentText(runningContentText(bytesDownloaded, totalBytes, state?.bytesPerSecond ?: 0.0))
         }
         pct?.let { builder.setSubText("$it%") }
-        actions.forEach { builder.addAction(it) }
+        actionsFor(downloadId, paused).forEach { builder.addAction(it) }
         return builder.build()
     }
+
+    /**
+     * Stub — returns `emptyList()` until a follow-up task builds the
+     * `BroadcastReceiver` + `PendingIntent`s this needs. See
+     * [buildNotification]'s doc comment for why actions are computed here
+     * (internally, single source) rather than accepted as a parameter by
+     * either of `buildNotification`'s two callers.
+     */
+    private fun actionsFor(downloadId: Long, paused: Boolean): List<android.app.Notification.Action> = emptyList()
 
     /** Content text for a live (non-paused) download: bytes-downloaded/
      * total, plus speed and/or a remaining-time estimate once those are
@@ -1822,7 +1844,24 @@ object DownloadEngine {
         // job-association requirement (see `cancelNotification`'s and
         // `buildNotification`'s own doc comments, whole-branch review
         // finding C2) is unaffected either way.
-        if (status != "complete" && status != "failed") {
+        // The `status != terminal` check above is a snapshot, not a lock --
+        // it reflects `state.phase` at the moment THIS call computed
+        // `status`, which is not synchronized against a concurrently-running
+        // cancelDownload() on another thread. cancelDownload() calls
+        // state.terminate() as its very first step, well before its own
+        // cancelNotification() call further down, so re-checking
+        // `state.terminated` here (as close to the notify() call as
+        // possible) closes almost all of that window: a cancel that lands
+        // between the status check above and this line now aborts the
+        // refresh instead of racing cancelNotification()'s manager.cancel()
+        // and potentially resurrecting a notification for a download that
+        // no longer exists in either `states` or `requestStore`. This does
+        // not fully eliminate the TOCTOU (no lock is taken), but collapses
+        // the window to the handful of instructions between this check and
+        // the notify() syscall, from what was previously the entire
+        // listener-dispatch fan-out above (which can include a cross-process
+        // Messenger relay).
+        if (status != "complete" && status != "failed" && !state.terminated) {
             try {
                 val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                 manager.notify(downloadId.toInt(), buildNotification(downloadId))
@@ -1918,19 +1957,19 @@ object DownloadEngine {
                 state.completed = CompletedRecord(dest.absolutePath, dest.length())
                 state.totalBytes = dest.length()
                 requestStore.remove(id)
-                // This id's requestStore entry surviving to this exact boot
-                // check means the crash that interrupted its previous
-                // completion landed no earlier than handleResponseInner's
-                // OWN cancelNotification() call for that completion (see
-                // the persist ordering there: cancelNotification() runs
-                // before the requestStore.remove() whose absence is what
-                // makes this branch reachable at all) -- so in the by-far
-                // common case this is a no-op. The one crash window it's
-                // NOT a no-op for is a crash landing in the single-line gap
-                // between markComplete() succeeding and cancelNotification()
-                // running; belt-and-braces for that gap, and cheap /
-                // idempotent either way. See this file's terminal-point
-                // cancelNotification() audit for the full reasoning.
+                // Reaching this branch at all only requires the rename to
+                // `dest` to have succeeded and `requestStore.remove()` to
+                // have never run (that's `looksGenuinelyComplete`'s actual
+                // precondition, above) -- a crash ANYWHERE in that window
+                // reaches here, not just the narrow gap after
+                // handleResponseInner's own cancelNotification() call for
+                // that same completion. So this is NOT a no-op only for a
+                // "single-line gap" -- it's a real, if uncommon, cleanup
+                // path for the whole crash-during-completion window.
+                // Cheap and idempotent either way (a no-op if the
+                // notification is already gone). See this file's
+                // terminal-point cancelNotification() audit for the full
+                // reasoning.
                 cancelNotification(id)
                 promotedAny = true
             }

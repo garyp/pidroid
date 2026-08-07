@@ -67,5 +67,8 @@ fun formatByteSize(bytes: Long): String {
         value /= 1024.0
         unitIndex++
     }
-    return String.format("%.1f %s", value, units[unitIndex])
+    // Locale.ROOT: this is a notification content string, not user-locale
+    // number formatting -- a comma-decimal locale must not turn "1.5 KB"
+    // into "1,5 KB".
+    return String.format(java.util.Locale.ROOT, "%.1f %s", value, units[unitIndex])
 }
