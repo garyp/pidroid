@@ -57,7 +57,11 @@ Not runnable in an emulator or CI:
 - **TPU/GPU backend init for the Gemma entry** — confirm the `activeBackend` badge reflects real
   NPU/GPU initialization on Pixel 10 Pro hardware (the emulator has neither and always lands on
   `"cpu"`).
-- **Tensor NPU dispatch-library bundling** (design:
+- **Tensor NPU dispatch-library bundling — ✅ VERIFIED 2026-08-07 on a Pixel 10 Pro.** The Tensor
+  variant loads and runs on the NPU. Getting there needed one thing the design missed: a
+  `<uses-native-library android:name="libedgetpu_litert.so">` entry, without which the bundled
+  dispatch library loads but its own `dlopen` of the Tensor vendor driver is blocked by namespace
+  isolation, and the process aborts. Original item below, kept for the procedure. (design:
   `docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md`). On a **Pixel 10 Pro**,
   with hardware acceleration on, load `gemma-4-E2B-it_Google_Tensor_G5.litertlm` and confirm
   `activeBackend === "npu"` with no crash. This is the only real test of the fix — the x86_64

@@ -62,9 +62,15 @@ Deliberately **not** bundled:
   `.litertlm` artifacts (`gemma-4-E2B-it_Google_Tensor_G5.litertlm`), so there is nothing to compile
   on device. Evidence: `deploy_and_run_on_android.sh` in `google-ai-edge/litert-samples` pushes the
   compiler plugin only under `if [[ "$USE_JIT" == "true" ]]`.
-- The Tensor NPU driver itself. On Pixel it is a **system library** (`platforms::darwinn`), like
-  MediaTek's NeuroPilot and Samsung's Eden. The same deploy script pushes a vendor driver stack only
-  for Qualcomm; the Google Tensor branch pushes the dispatch library and nothing else.
+- The Tensor NPU driver itself. On Pixel it is a **system library** at
+  `/vendor/lib64/libedgetpu_litert.so` (LiteRT hardcodes that path in
+  `litert/vendors/google_tensor/adapter_odc.cc`), like MediaTek's NeuroPilot and Samsung's Eden. The
+  same deploy script pushes a vendor driver stack only for Qualcomm; the Google Tensor branch pushes
+  the dispatch library and nothing else.
+
+  **But not bundling it is not the same as not declaring it** — see "Build wiring" below. This
+  section originally stopped at "it's a system library", and that omission is what cost a full
+  Pixel 10 Pro debugging session.
 - **Qualcomm**, despite the catalog carrying `qcs8275`/`sm8750` variants. Qualcomm needs the whole
   QNN stack (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpPrepare.so`, plus a stub/skel pair per HTP
   version across v69–v81) — tens of MB, and it realistically wants the Play device-group split
@@ -167,8 +173,44 @@ accordingly. Accepted — there is no per-library form of this setting.
   gap is unreachable in practice; raising the floor would drop devices for no gain.
 - No ABI filter. The library is arm64-only and simply absent from x86_64 outputs, which is correct —
   the emulator has no NPU regardless.
-- No `<uses-native-library>` entry. The NPU backend is pointed at a directory, not resolved through
-  the platform's native-library namespace, as the plugin's `AndroidManifest.xml` already documents.
+**Changed after on-device testing — this section originally said the opposite:**
+
+- **A `<uses-native-library android:name="libedgetpu_litert.so" android:required="false"/>` entry
+  IS required**, in the plugin's `AndroidManifest.xml` alongside the existing GPU entries. The
+  original text here read "No `<uses-native-library>` entry. The NPU backend is pointed at a
+  directory, not resolved through the platform's native-library namespace" — inferred from the
+  sample deploy script pushing no vendor driver on the Google Tensor branch, and from the plugin
+  manifest's own pre-existing comment. It is wrong, and it is the single reason the first
+  correctly-bundled build still crashed.
+
+  Both halves are needed, and they cover different libraries:
+
+  | Library | Who supplies it | How LiteRT finds it |
+  |---|---|---|
+  | `libLiteRtDispatch_GoogleTensor.so` | us, via `fetch-npu-runtime.sh` → jniLibs | directory walk of `nativeLibraryDir`, passed via `Backend.NPU(...)` |
+  | `libedgetpu_litert.so` | the device, `/vendor/lib64/` | `dlopen` **from inside the dispatch library**, subject to namespace isolation |
+
+  With the dispatch library correctly bundled and loaded, `Engine.initialize()` still aborted.
+  Verbose native logging (see "Diagnostics") showed why:
+
+  ```
+  litert : Loading shared library: .../lib/arm64/libLiteRtDispatch_GoogleTensor.so
+         : Failed to dlopen 'libedgetpu_litert.so': dlopen failed:
+           library "libedgetpu_litert.so" not found
+         : Failed to load SouthBound symbols
+  litert : [dispatch_api.cc:83] Failed to initialize SB
+  tflite : Replacing 1 out of 1 node(s) with delegate (DispatchDelegate) node
+  ```
+
+  LiteRT installs the dispatch delegate **anyway** after SouthBound init fails, and the process then
+  dies on a native `abort()` inside `nativeCreateEngine`. The bare-name "not found" is the signature
+  of Android's native-library namespace isolation (API 28+) — the same barrier `libOpenCL.so` hits
+  on the GPU path, lifted by the same declaration. `required="false"` keeps devices without the
+  driver installable.
+
+  **Verified on a Pixel 10 Pro:** with the entry added, the Tensor variant loads and runs on the NPU.
+
+- No ABI filter change and no `minSdk` change were needed for any of this.
 
 ## Diagnostics
 

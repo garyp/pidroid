@@ -509,10 +509,29 @@ in Settings instead of only on the next chat turn. Covered by
 
 ---
 
-## Tensor NPU dispatch library (bundled at build time)
+## Tensor NPU: two libraries, two mechanisms
 
-Running an AOT-compiled `.litertlm` on the Pixel Tensor NPU needs a vendor **dispatch library**
-(`libLiteRtDispatch_GoogleTensor.so`) that the `litertlm-android` AAR does *not* ship. LiteRT
+Running an AOT-compiled `.litertlm` on the Pixel Tensor NPU needs **two** native libraries, found
+two different ways. Supplying one without the other does not degrade to a fallback — it aborts the
+process inside `Engine.initialize()`, and a native `abort()` is uncatchable, so
+`LiteRtLmEngineHost`'s `npu → gpu → cpu` fallback cannot rescue it.
+
+| Library | Supplied by | Found via |
+|---|---|---|
+| `libLiteRtDispatch_GoogleTensor.so` | us, fetched at build time into jniLibs | directory walk of `nativeLibraryDir` |
+| `libedgetpu_litert.so` (Tensor vendor driver, "SouthBound") | the device, `/vendor/lib64/` | `dlopen` from inside the dispatch library — needs `<uses-native-library>` |
+
+The second one is easy to miss precisely because we don't ship it: it is a **system** library, so it
+looks like nothing is required of us. But Android's native-library namespace isolation (API 28+)
+blocks an app from `dlopen`ing a vendor library it has not declared, exactly as it does for
+`libOpenCL.so` on the GPU path. Without the declaration the dispatch library loads fine and then
+fails with `Failed to dlopen 'libedgetpu_litert.so'` → `Failed to load SouthBound symbols` →
+`[dispatch_api.cc:83] Failed to initialize SB`, after which LiteRT installs the dispatch delegate
+anyway and the process dies. Both entries live in the plugin's `AndroidManifest.xml`.
+
+### The dispatch library we bundle
+
+The `litertlm-android` AAR does *not* ship `libLiteRtDispatch_GoogleTensor.so`. LiteRT
 resolves it at `Engine.initialize()` time by **walking the directory** `Backend.NPU` is pointed at
 (`nativeLibraryDir`) and `dlopen`ing whichever `libLiteRtDispatch*.so` it finds — not by soname —
 so the file must be a real regular file in that directory or every NPU attempt fails with
@@ -529,7 +548,17 @@ so the file must be a real regular file in that directory or every NPU attempt f
 - **Diagnostics:** `LiteRtLmEngineHost` probes for the library before the NPU attempt. With
   `backend:"auto"` a miss logs why NPU was skipped and falls through to gpu → cpu instead of burning
   ~10 s on a doomed `Engine.initialize()`; with an explicit `backend:"npu"` it rejects with an
-  attributed "NPU dispatch library not bundled" error.
+  attributed "NPU dispatch library not bundled" error. Separately, on **debuggable builds only**,
+  `Engine.setNativeMinLogSeverity(VERBOSE)` is called once per process — LiteRT's native layer has
+  its own severity filter that `setprop log.tag.litert VERBOSE` cannot reach, and without it an NPU
+  failure is a bare `SIGABRT` with no attribution. That switch is what turned the SouthBound failure
+  above from an opaque abort into one readable line.
+- **Status:** verified working on a Pixel 10 Pro (Tensor G5) — the Tensor variant loads and runs on
+  the NPU.
+- **Residual risk:** `selectArtifact` deliberately picks a vendor's sole pinned variant *without* an
+  SoC-token check, so an older Tensor device (G3/G4) is offered the G5-compiled artifact. The runtime
+  module's own manifest targets device groups G3–G6, but nothing has confirmed a G5 AOT artifact runs
+  on a G3, and a mismatch here aborts rather than falling back. Untested.
 - **Scope:** Google Tensor only. Not Qualcomm (needs the whole QNN stack + Play split delivery), not
   MediaTek/Samsung (no catalog variant targets them), not the JIT compiler plugin (the catalog is
   AOT). Full design + root cause:

@@ -31,7 +31,12 @@ Standard Tauri v2 plugin layout:
   - `src/main/java/app/pidroid/plugins/localllm/LiteRtLmEngineHost.kt` — the
     LiteRT-LM adapter (engine + backend fallback, one `Conversation` plus its
     ingested-prefix record, tool declarations, streaming). No Tauri types.
-  - `src/main/AndroidManifest.xml` — the GPU `<uses-native-library>` entries.
+  - `src/main/AndroidManifest.xml` — the GPU **and NPU** `<uses-native-library>`
+    entries. `libedgetpu_litert.so` is as load-bearing for NPU as `libOpenCL.so`
+    is for GPU: the dispatch library we bundle `dlopen`s the Tensor vendor driver
+    itself, and Android's namespace isolation blocks that without the
+    declaration. Omitting it does not degrade to a fallback — it aborts the
+    process inside `Engine.initialize()`. See that file's comment.
   - `src/main/jniLibs/arm64-v8a/libLiteRtDispatch_GoogleTensor.so` — the Google
     Tensor NPU dispatch library. **Gitignored and not committed**; fetched at
     build time by the repo-level `scripts/fetch-npu-runtime.sh` (run via the
