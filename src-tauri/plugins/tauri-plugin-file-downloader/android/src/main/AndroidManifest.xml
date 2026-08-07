@@ -16,13 +16,13 @@
     JobService.setNotification() (see DownloadUidtJobService.onStartJob).
     On API 33+ that notification is only actually shown to the user if this
     permission has been GRANTED at runtime; declaring it here is necessary
-    but not sufficient. This plugin deliberately does not build a
-    permission-request UI: PiDroid has no runtime-permission-request
-    infrastructure at all today (nothing in src-tauri/android/**/*.kt calls
-    requestPermissions/checkSelfPermission), and adding a whole consent flow
-    is out of scope for the review-fix wave that added this line — see the
-    FOLLOW-UP note in the final-review fix report. Without the grant the job
-    still runs; the user just doesn't see the download notification.
+    but not sufficient. This plugin itself still does not build a
+    permission-request UI — MainActivity.kt now does (it calls
+    requestPermissions/checkSelfPermission for POST_NOTIFICATIONS on launch,
+    covering both AgentService's and this plugin's notifications), so the
+    grant is requested at the app level, just not from plugin code. Without
+    the grant the job still runs; the user just doesn't see the download
+    notification.
 
     INTERNET / cleartext: unchanged from before this migration — see the
     original (now-empty) version of this file for that rationale; still
@@ -57,5 +57,20 @@
                 <action android:name="app.pidroid.plugins.downloader.BIND_ENGINE" />
             </intent-filter>
         </service>
+
+        <!--
+            Target of the notification's Pause/Resume/Cancel actions (see
+            DownloadActionReceiver.kt). Same :downloader process as the two
+            services above, so onReceive can call DownloadEngine directly.
+            exported="false" plus no intent-filter here: every PendingIntent
+            this app mints targets it via an explicit, component-addressed
+            Intent (Intent(context, DownloadActionReceiver::class.java)), so
+            nothing outside this app can ever trigger it and there is no
+            implicit-intent resolution to reason about.
+        -->
+        <receiver
+            android:name="app.pidroid.plugins.downloader.DownloadActionReceiver"
+            android:process=":downloader"
+            android:exported="false" />
     </application>
 </manifest>

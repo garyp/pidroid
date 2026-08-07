@@ -639,10 +639,10 @@ object DownloadEngine {
      * showing Pause/Cancel buttons that then silently vanish on the next
      * refresh. Computing internally makes that drift structurally
      * impossible: there is only one place either caller's action list can
-     * come from. [actionsFor] is currently a stub returning `emptyList()`
-     * — a follow-up task fills it in once the `BroadcastReceiver` +
-     * `PendingIntent`s it needs exist; nothing else about this function
-     * needs to change when that happens.
+     * come from. [actionsFor] builds its `PendingIntent`s against
+     * [DownloadActionReceiver] — see that class's doc comment for the
+     * collision-avoidance scheme and why the receiver lives in this same
+     * `:downloader` process.
      *
      * Whole-branch review finding C2: this used to be `postNotification`,
      * which posted via `NotificationManager.notify()` unconditionally.
@@ -696,13 +696,65 @@ object DownloadEngine {
     }
 
     /**
-     * Stub — returns `emptyList()` until a follow-up task builds the
-     * `BroadcastReceiver` + `PendingIntent`s this needs. See
-     * [buildNotification]'s doc comment for why actions are computed here
-     * (internally, single source) rather than accepted as a parameter by
-     * either of `buildNotification`'s two callers.
+     * Cancel is always present. Pause/Resume are mutually exclusive: Resume
+     * when `paused`, Pause otherwise.
+     *
+     * Notably NOT special-cased per-phase (`blocked_metered`/
+     * `blocked_no_network`/`retrying`/`queued` all still get a Pause
+     * button, same as `running`): `pauseDownload` already handles all of
+     * those safely — it cancels a scheduled-but-not-yet-running UIDT job
+     * and marks the download paused regardless of whether an attempt is
+     * actually mid-transfer (see its own doc comment) — and "stop trying,
+     * I'll resume manually" is a reasonable thing for a Pause tap to mean
+     * on a blocked/queued download. It also would not be reachable in
+     * practice anyway: [buildNotification] (and therefore this function)
+     * is only ever called for a non-terminal download — the UIDT-required
+     * first notification in `DownloadUidtJobService.onStartJob`, or
+     * `emitCurrentState`'s refresh hook, which is gated on `status` not
+     * being `"complete"`/`"failed"` — so there is no COMPLETE/
+     * PERMANENT_FAILURE case to guard against here.
+     *
+     * Icons are plain stock system drawables — a notification action icon
+     * is required by the API but not prominently displayed, so this
+     * doesn't reach for custom art.
      */
-    private fun actionsFor(downloadId: Long, paused: Boolean): List<android.app.Notification.Action> = emptyList()
+    private fun actionsFor(downloadId: Long, paused: Boolean): List<android.app.Notification.Action> {
+        val actions = mutableListOf<android.app.Notification.Action>()
+        actions.add(
+            if (paused) {
+                notificationAction(
+                    android.R.drawable.ic_media_play,
+                    "Resume",
+                    DownloadActionReceiver.resumePendingIntent(appContext, downloadId),
+                )
+            } else {
+                notificationAction(
+                    android.R.drawable.ic_media_pause,
+                    "Pause",
+                    DownloadActionReceiver.pausePendingIntent(appContext, downloadId),
+                )
+            },
+        )
+        actions.add(
+            notificationAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Cancel",
+                DownloadActionReceiver.cancelPendingIntent(appContext, downloadId),
+            ),
+        )
+        return actions
+    }
+
+    private fun notificationAction(
+        iconResId: Int,
+        label: CharSequence,
+        pendingIntent: android.app.PendingIntent,
+    ): android.app.Notification.Action =
+        android.app.Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(appContext, iconResId),
+            label,
+            pendingIntent,
+        ).build()
 
     /** Content text for a live (non-paused) download: bytes-downloaded/
      * total, plus speed and/or a remaining-time estimate once those are
