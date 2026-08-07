@@ -2153,4 +2153,30 @@ object DownloadEngine {
 
     private fun finalFile(relativePath: String) = File(getDownloadsRoot(), relativePath)
     private fun tempFile(relativePath: String) = File(finalFile(relativePath).path + TEMP_SUFFIX)
+
+    // --- Test seams (Task 4: NotificationContentTest, Robolectric) ---------
+    //
+    // `internal`, not `private`, for the same reason `DownloadState` itself is
+    // `internal` rather than `private` -- see that class's doc comment: AGP
+    // compiles the unit-test source set as a friend module, so `internal` is
+    // visible from `src/test` and invisible to every actual consumer of this
+    // plugin (the app module, at a different Gradle project boundary).
+    //
+    // `DownloadEngine` is a process-local singleton `object` (see this
+    // object's own class doc), so a Robolectric test cannot get a fresh
+    // instance per test the way `DownloadStateTest` constructs a fresh
+    // `DownloadState()` per test -- every test method in the same Robolectric
+    // sandbox shares this ONE object, and `requestStore`/`states` persist
+    // across test methods within it. Rather than fighting that (resetting
+    // shared singleton state between tests is fragile, and not even
+    // representative of how the real singleton behaves), `NotificationContentTest`
+    // gives each test its own downloadId, so tests cannot collide with each
+    // other's entries -- exactly how two real, unrelated downloads coexist in
+    // production. These two accessors are the seam that makes that possible
+    // without going through `startDownload`'s full OkHttp/UidtScheduler flow,
+    // which would require faking network and JobScheduler behavior that has
+    // nothing to do with what `buildNotification` renders. Neither is called
+    // from any production code path.
+    internal fun requestStoreForTest(): DownloadRequestStore = requestStore
+    internal fun stateForTest(downloadId: Long): DownloadState = stateFor(downloadId)
 }

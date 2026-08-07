@@ -10,18 +10,35 @@
 // work (foreground service, download job) ran fine regardless. See
 // AndroidManifest.xml and MainActivity.kt's doc comments for the fix.
 //
-// This spec covers the permission mechanics in isolation: declared in the
-// installed APK, requested on launch when not yet decided, grant/revoke
-// correctly reflected. The download-specific proof -- that a granted
-// permission makes an in-progress download's notification actually
-// visible, and a denied one doesn't break the download -- lives in
-// file-downloader.spec.ts, next to the download fixtures/helpers it needs.
+// 2026-08-08 (Task 4 of docs/superpowers/plans/2026-08-08-download-notification-actions.md):
+// this file used to also cover "declares POST_NOTIFICATIONS in the
+// installed APK's manifest". That assertion moved to
+// `NotificationContentTest`'s Robolectric suite
+// (src-tauri/plugins/tauri-plugin-file-downloader/android/src/test/...) --
+// Robolectric can load a merged manifest and check
+// `PackageManager.getPackageInfo(..., GET_PERMISSIONS)` without a real
+// device, which is a faster, real check of the same underlying fact
+// (though only for the file-downloader PLUGIN's own manifest declaration,
+// not the main app module's -- see that Robolectric test's own doc comment
+// for the distinction). What remains here -- proving `MainActivity
+// .onCreate`'s runtime permission REQUEST genuinely fires and that a real
+// grant/revoke is genuinely reflected -- needs a real device: Robolectric's
+// shadow can only tell you `checkSelfPermission`/`requestPermissions` were
+// CALLED with the right arguments, not that a real system permission dialog
+// appeared, which is the actual thing worth proving for what is otherwise a
+// one-line `if` statement in `MainActivity.onCreate`.
+//
+// This spec now covers only that remaining permission-request mechanics:
+// requested on launch when not yet decided, grant/revoke correctly
+// reflected. The download-specific proof -- that a granted permission makes
+// an in-progress download's notification actually visible, and a denied one
+// doesn't break the download -- lives in file-downloader.spec.ts, next to
+// the download fixtures/helpers it needs.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   clearAppData,
   clearLogcat,
-  declaresNotificationPermission,
   forceStopApp,
   isNotificationPermissionGranted,
   isPermissionDialogForeground,
@@ -47,10 +64,6 @@ describe("POST_NOTIFICATIONS permission", () => {
     // denied by this file shouldn't leak into them.
     await setNotificationPermission(true);
     await forceStopApp();
-  });
-
-  it("declares POST_NOTIFICATIONS in the installed APK's manifest", async () => {
-    expect(await declaresNotificationPermission()).toBe(true);
   });
 
   it(
