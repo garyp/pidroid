@@ -23,9 +23,46 @@
 
     Declared here rather than in the consuming app's manifest so the plugin
     stays self-contained: AGP's manifest merger folds these <application>
-    children into the app manifest automatically. The NPU backend needs no
-    manifest entry — it is pointed at a directory instead, via
-    Backend.NPU(nativeLibraryDir = ...).
+    children into the app manifest automatically.
+
+    The NPU backend needs BOTH halves: Backend.NPU(nativeLibraryDir = ...) tells
+    LiteRT where to find the *dispatch* library we bundle
+    (libLiteRtDispatch_GoogleTensor.so, fetched by scripts/fetch-npu-runtime.sh),
+    and the <uses-native-library> entry below covers the *vendor driver* that
+    dispatch library then dlopens for itself.
+
+    This file previously asserted "the NPU backend needs no manifest entry — it
+    is pointed at a directory instead". That was wrong, and it cost a full
+    Pixel 10 Pro debugging session. With the dispatch library correctly bundled
+    and loaded, engine creation still aborted; verbose native logging showed:
+
+      litert : Loading shared library: .../lib/arm64/libLiteRtDispatch_GoogleTensor.so
+             : Failed to dlopen 'libedgetpu_litert.so': dlopen failed:
+               library "libedgetpu_litert.so" not found
+             : Failed to load SouthBound symbols
+      litert : [dispatch_api.cc:83] Failed to initialize SB
+      tflite : Replacing 1 out of 1 node(s) with delegate (DispatchDelegate) node
+
+    LiteRT installs the dispatch delegate ANYWAY after SouthBound init fails,
+    and the process then dies on a native abort() inside nativeCreateEngine —
+    an abort no Kotlin try/catch can catch, so the npu -> gpu -> cpu fallback
+    cannot rescue it.
+
+    libedgetpu_litert.so is a Google Tensor vendor library — LiteRT hardcodes
+    /vendor/lib64/libedgetpu_litert.so (litert/vendors/google_tensor/adapter_odc.cc).
+    The bare-name "not found" is the signature of Android's native-library
+    namespace isolation (API 28+), the same barrier libOpenCL.so hits on the GPU
+    path, and the same declaration lifts it.
+
+    required="false" for the same reason as the two GPU entries: on any device
+    without the Tensor driver the entry is simply unsatisfied rather than making
+    the app uninstallable.
+
+    CAVEAT: <uses-native-library> only grants access to libraries the device
+    publishes in /vendor/etc/public.libraries*.txt. If libedgetpu_litert.so is
+    not listed there, no manifest entry can make it loadable by an ordinary app
+    and the NPU backend is simply unavailable to us — in which case the fix is
+    to stop attempting NPU, not to keep declaring things.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
@@ -34,6 +71,9 @@
             android:required="false" />
         <uses-native-library
             android:name="libOpenCL.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libedgetpu_litert.so"
             android:required="false" />
     </application>
 </manifest>
