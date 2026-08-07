@@ -91,6 +91,9 @@ private data class DownloadEntryPayload(
     val absolutePath: String? = null,
 )
 
+private const val MAX_BUFFERED_IDS = 16
+private const val MAX_BUFFERED_EVENTS_PER_ID = 8
+
 @TauriPlugin
 class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private val ctx: Context
@@ -106,6 +109,25 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // PERMANENT_FAILURE-doesn't-survive-restart caveat — doesn't sit here
     // forever with no future EVT_DOWNLOAD_EVENT ever coming to clear it.
     private val channels = ConcurrentHashMap<Long, Channel>()
+
+    // Task 12 (2026-08-07 emulator-test fix round): DownloadEngine's initial
+    // classification event for a download can reach handleEvent BEFORE the
+    // caller's Channel is registered for that id. DownloadEngineBindService
+    // broadcasts EVT_DOWNLOAD_EVENT for the engine's emitCurrentState() call
+    // (made during e.g. CMD_START_DOWNLOAD's handling) before it sends the
+    // command's own EVT_COMMAND_RESULT reply -- but startDownload/
+    // forceResume/forceRestart only call registerChannel() from inside that
+    // reply's closure. A download that starts already network-blocked
+    // (blocked_no_network / blocked_metered) emits exactly that one
+    // classification and nothing further until connectivity changes, so
+    // dropping it strands the caller with events=[] forever -- a real
+    // production bug (a download started with no network never notifies the
+    // UI), not just a test artifact. Buffer per-id and flush on
+    // registration. Bounded so a stray broadcast for an id this client never
+    // registers (e.g. a late duplicate for an already-completed, channel-
+    // removed download) can't grow it without limit.
+    private val channelLock = Any()
+    private val bufferedEvents = LinkedHashMap<Long, ArrayDeque<DownloadEventPayload>>()
 
     // Fix round 1 (whole-branch review): every command used to hand the
     // engine service a BRAND-NEW one-shot Messenger as its replyTo.
@@ -156,15 +178,19 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     // caller-supplied correlation id (there is no KEY_REQUEST_ID), so
     // replies can only be matched to callers by send order. Messenger/
     // Binder preserves order end-to-end for messages sent from the SAME
-    // thread to the same target, and every @Command here runs on Tauri's
-    // single JS-bridge dispatch thread (PluginManager.runCommand, called
-    // synchronously via JNI — see the deferred Important #3 finding), with
-    // DownloadEngineBindService.handleCommand replying synchronously
-    // before processing the next message — so among @Command-originated
-    // sends alone, reply order already mirrors send order. The one sender
-    // NOT on that thread is requestSnapshot(), called from the
-    // ServiceConnection callback (which this plugin runs on [ipcThread], not
-    // the main thread — see [ipcThread]).
+    // thread to the same target. Task 13 moved every command body's send
+    // (startDownload/forceResume/forceRestart/cancelDownload/removeDownload/
+    // listDownloads) off the main thread and onto [cmdThread] — a single
+    // HandlerThread's Handler is itself a FIFO queue, and Tauri still
+    // dispatches @Command calls one at a time on the main thread (posting
+    // each body in turn), so [cmdThread] processes those posted bodies in
+    // the same order the commands were issued, with
+    // DownloadEngineBindService.handleCommand replying synchronously before
+    // processing the next message — so among @Command-originated sends
+    // alone, reply order still mirrors send order, exactly as when they ran
+    // directly on the main thread. The one sender NOT on [cmdThread] is
+    // requestSnapshot(), called from the ServiceConnection callback (which
+    // this plugin runs on [ipcThread] — see [ipcThread]).
     // sendAwaitingReply closes that gap explicitly: it wraps "push the
     // closure" and "actually send the message" in one `synchronized(
     // sendLock)` block for EVERY caller, on EVERY thread — so no two sends
@@ -219,8 +245,8 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * and `awaitBind()` genuinely waits for the reconnect.
      *
      * `@Volatile` because it is swapped on [ipcThread] (the ServiceConnection
-     * callback) and read from Tauri's JS-bridge dispatch thread (the main
-     * thread) inside `awaitBind()`.
+     * callback) and read from [cmdThread] (Task 13 — see its doc comment)
+     * inside `awaitBind()`.
      */
     @Volatile private var bindLatch = CountDownLatch(1)
 
@@ -229,22 +255,24 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
      * events (via `incomingHandler`) and the `ServiceConnection` callbacks
      * (via `ipcExecutor`, passed to `bindService`).
      *
-     * It MUST be a thread OTHER than the one `@Command` methods run on. On
-     * this Tauri/wry build those run on the main (UI) thread, and both
-     * `listDownloads()` (blocking on the snapshot reply latch) and
-     * `awaitBind()` (blocking on `bindLatch`) park that thread waiting for a
-     * callback. Android's defaults would deliver BOTH the Messenger reply (a
+     * It MUST be a thread OTHER than the one that blocks waiting for those
+     * callbacks — originally the main (UI) thread itself (since `@Command`
+     * bodies used to run there directly), now [cmdThread] (Task 13 moved
+     * every blocking wait — `listDownloads()`'s snapshot latch, `awaitBind()`'s
+     * `bindLatch` — off the main thread and onto [cmdThread]; see its doc
+     * comment). Android's defaults would deliver BOTH the Messenger reply (a
      * main-looper `Handler`) and the bind callback (`bindService` with no
-     * executor) on the main thread too — so the blocked `@Command` would
-     * prevent the very callback that unblocks it from ever running: a
-     * guaranteed self-deadlock that made `listDownloads()` time out on every
-     * call and post-restart commands fail "not bound" during the rebind
-     * window. Delivering both here, off the main thread, lets an independent
-     * thread wake the parked `@Command`. All state these callbacks touch is
-     * already concurrency-safe (`channels`/`pendingReplies` are concurrent
-     * collections; `outgoingMessenger`/`bindLatch` are `@Volatile`), and
-     * `sendLock` still serialises every send regardless of origin thread, so
-     * the FIFO correlation argument above is unaffected.
+     * executor) on the main thread — which would self-deadlock a `@Command`
+     * blocking there directly (the original bug this thread split fixed),
+     * and would ALSO deadlock [cmdThread]'s waits if this thread were ever
+     * merged back into the main looper, since the main thread has nothing
+     * else parking it and could freely run the callback — the point is that
+     * delivery must happen on a thread OTHER than whichever one is parked
+     * waiting, whichever thread that currently is. All state these callbacks
+     * touch is already concurrency-safe (`channels`/`pendingReplies` are
+     * concurrent collections; `outgoingMessenger`/`bindLatch` are
+     * `@Volatile`), and `sendLock` still serialises every send regardless of
+     * origin thread, so the FIFO correlation argument above is unaffected.
      */
     private val ipcThread = HandlerThread("pidroid-downloader-ipc").apply { start() }
 
@@ -265,6 +293,60 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     private val ipcExecutor = Executor { command -> incomingHandler.post(command) }
 
     private val incomingMessenger = Messenger(incomingHandler)
+
+    /**
+     * Task 13 (2026-08-07 emulator-test fix round): the thread every
+     * `@Command`'s BODY actually runs on.
+     *
+     * The three-thread invariant this class now maintains — state it here,
+     * it is the crux:
+     *  * **main (UI) thread** — where Tauri delivers `@Command` calls. Must
+     *    NEVER block on IPC (blocking it >~5s triggers an ANR). Each
+     *    `@Command` posts its body to [cmdThread] and returns immediately;
+     *    `invoke` is resolved/rejected later, from [cmdThread] or
+     *    [ipcThread] — Tauri's Android plugin layer supports resolving an
+     *    `Invoke` asynchronously from any thread.
+     *  * **[cmdThread]** — runs every command body: `awaitBind()`,
+     *    `sendAwaitingReply(...)`, and (for `listDownloads`) the
+     *    snapshot-reply latch wait. Blocking here is safe (it is not the UI
+     *    thread), which is what lets `awaitBind()`'s timeout be raised to
+     *    tolerate a COLD `:downloader` process start (a kill or whole-app
+     *    relaunch), not just a warm rebind.
+     *  * **[ipcThread]** (existing) — delivers `Messenger` replies/events
+     *    and `ServiceConnection` callbacks, i.e. it is what counts down
+     *    `bindLatch` (`onServiceConnected`) and the snapshot latch (via the
+     *    reply closure). It MUST stay a thread distinct from [cmdThread]: if
+     *    a command's `awaitBind`/latch wait ran on the SAME thread that must
+     *    deliver the countdown, that is exactly the self-deadlock the
+     *    [ipcThread] split (fix round above) removed — reintroducing it on a
+     *    different thread would be the same bug wearing a new name.
+     *
+     * Root cause this fixes: after a `:downloader` process kill or a
+     * whole-app relaunch, a command issued during the rebind window has to
+     * wait for a genuinely COLD process start, which on a real device can
+     * exceed the old 2s `awaitBind` timeout — so the command failed "not
+     * bound" even though the engine reconnects moments later. The 2s could
+     * not simply be raised while `awaitBind` ran on the main thread (ANR
+     * risk); moving the wait to its own thread removes that ceiling.
+     *
+     * Single-threaded ONLY — a single `Handler` backed by one
+     * `HandlerThread` is a FIFO queue, and Tauri dispatches `@Command`s one
+     * at a time on the main thread, so posting bodies to this one queue
+     * preserves inter-command send order, which `pendingReplies`' FIFO
+     * correlation depends on (see its doc comment). A multi-thread executor
+     * here would break that ordering guarantee.
+     *
+     * Tradeoff of that single-threadedness: command bodies also serialize
+     * behind each other's BLOCKING waits, not just their sends. If one
+     * command's `awaitBind()` is riding out a cold rebind (up to 10s), a
+     * sibling command posted right after it doesn't even START its own wait
+     * until the first body finishes — its effective latency is additive,
+     * not just its own budget. This is expected, not a hang: it trades a
+     * little post-kill/relaunch UI sluggishness for the FIFO correctness
+     * this whole file depends on.
+     */
+    private val cmdThread = HandlerThread("pidroid-downloader-cmd").apply { start() }
+    private val cmdHandler = Handler(cmdThread.looper)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -347,49 +429,57 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // Stop the inbound-IPC thread (see [ipcThread]); quitSafely lets any
         // already-queued reply/event drain first.
         ipcThread.quitSafely()
+        // Same for the command thread (see [cmdThread]).
+        cmdThread.quitSafely()
     }
 
     @Command
     fun startDownload(invoke: Invoke) {
         val args = invoke.parseArgs(StartDownloadArgs::class.java)
-        val data = Bundle().apply {
-            putString(DownloadIpcProtocol.KEY_URL, args.url)
-            putString(DownloadIpcProtocol.KEY_RELATIVE_PATH, args.relativePath)
-            args.headers?.let { h -> putBundle(DownloadIpcProtocol.KEY_HEADERS, Bundle().apply { h.forEach { (k, v) -> putString(k, v) } }) }
-            putBoolean(DownloadIpcProtocol.KEY_ALLOW_METERED, args.allowMetered ?: false)
-            args.title?.let { putString(DownloadIpcProtocol.KEY_TITLE, it) }
-            args.description?.let { putString(DownloadIpcProtocol.KEY_DESCRIPTION, it) }
-        }
-        sendCommandAwaitingResult(DownloadIpcProtocol.CMD_START_DOWNLOAD, data, invoke) { downloadId ->
-            channels[downloadId] = args.onEvent
-            invoke.resolve(JSObject().put("downloadId", downloadId))
+        cmdHandler.post {
+            val data = Bundle().apply {
+                putString(DownloadIpcProtocol.KEY_URL, args.url)
+                putString(DownloadIpcProtocol.KEY_RELATIVE_PATH, args.relativePath)
+                args.headers?.let { h -> putBundle(DownloadIpcProtocol.KEY_HEADERS, Bundle().apply { h.forEach { (k, v) -> putString(k, v) } }) }
+                putBoolean(DownloadIpcProtocol.KEY_ALLOW_METERED, args.allowMetered ?: false)
+                args.title?.let { putString(DownloadIpcProtocol.KEY_TITLE, it) }
+                args.description?.let { putString(DownloadIpcProtocol.KEY_DESCRIPTION, it) }
+            }
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_START_DOWNLOAD, data, invoke) { downloadId ->
+                registerChannel(downloadId, args.onEvent)
+                invoke.resolve(JSObject().put("downloadId", downloadId))
+            }
         }
     }
 
     @Command
     fun watchDownload(invoke: Invoke) {
         val args = invoke.parseArgs(WatchDownloadArgs::class.java)
-        channels[args.downloadId] = args.onEvent
+        registerChannel(args.downloadId, args.onEvent)
         invoke.resolve()
     }
 
     @Command
     fun forceResume(invoke: Invoke) {
         val args = invoke.parseArgs(ForceResumeArgs::class.java)
-        val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
-        sendCommandAwaitingResult(DownloadIpcProtocol.CMD_FORCE_RESUME, data, invoke) { downloadId ->
-            channels[downloadId] = args.onEvent
-            invoke.resolve(JSObject().put("downloadId", downloadId))
+        cmdHandler.post {
+            val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_FORCE_RESUME, data, invoke) { downloadId ->
+                registerChannel(downloadId, args.onEvent)
+                invoke.resolve(JSObject().put("downloadId", downloadId))
+            }
         }
     }
 
     @Command
     fun forceRestart(invoke: Invoke) {
         val args = invoke.parseArgs(ForceRestartArgs::class.java)
-        val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
-        sendCommandAwaitingResult(DownloadIpcProtocol.CMD_FORCE_RESTART, data, invoke) { downloadId ->
-            channels[downloadId] = args.onEvent
-            invoke.resolve(JSObject().put("downloadId", downloadId))
+        cmdHandler.post {
+            val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_FORCE_RESTART, data, invoke) { downloadId ->
+                registerChannel(downloadId, args.onEvent)
+                invoke.resolve(JSObject().put("downloadId", downloadId))
+            }
         }
     }
 
@@ -413,63 +503,78 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // Uses the same snapshot path init()/onServiceConnected uses —
         // request fresh and wait briefly rather than caching, so a caller
         // always sees current state.
-        awaitBind()
-        val latch = CountDownLatch(1)
-        var result: List<DownloadEntryPayload>? = null
-        var errorMessage: String? = null
-        val sent = sendAwaitingReply(DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT, null) { msg ->
-            // EVT_COMMAND_ERROR (sendSnapshot() threw server-side, e.g. a
-            // TransactionTooLargeException on a large history, or the
-            // synthetic error onServiceDisconnected drains with) leaves
-            // `result` null and rejects below — it says nothing about which
-            // downloads exist.
-            if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
-                val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
-                result = entries.map { b ->
-                    DownloadEntryPayload(
-                        downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
-                        status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
-                        bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
-                        totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
-                        absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
-                    )
+        //
+        // Task 13: the whole body (including awaitBind() and the snapshot
+        // latch wait) runs on [cmdThread], never the main thread — blocking
+        // the main thread here is what used to risk an ANR and is what
+        // capped awaitBind's tolerance for a cold post-kill/relaunch rebind
+        // at 2s. The snapshot latch itself stays at 2s (the EVT_SNAPSHOT
+        // reply is fast once actually bound); it's `awaitBind`'s timeout
+        // that needed raising, and only moving off the main thread made
+        // that safe.
+        cmdHandler.post {
+            awaitBind()
+            val latch = CountDownLatch(1)
+            var result: List<DownloadEntryPayload>? = null
+            var errorMessage: String? = null
+            val sent = sendAwaitingReply(DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT, null) { msg ->
+                // EVT_COMMAND_ERROR (sendSnapshot() threw server-side, e.g. a
+                // TransactionTooLargeException on a large history, or the
+                // synthetic error onServiceDisconnected drains with) leaves
+                // `result` null and rejects below — it says nothing about
+                // which downloads exist.
+                if (msg.what == DownloadIpcProtocol.EVT_SNAPSHOT) {
+                    val entries = msg.data.getParcelableArrayList<Bundle>(DownloadIpcProtocol.KEY_ENTRIES) ?: arrayListOf()
+                    result = entries.map { b ->
+                        DownloadEntryPayload(
+                            downloadId = b.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID),
+                            status = b.getString(DownloadIpcProtocol.KEY_STATUS)!!,
+                            bytesDownloaded = b.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
+                            totalBytes = b.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
+                            absolutePath = b.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
+                        )
+                    }
+                } else {
+                    errorMessage = msg.data?.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE)
+                        ?: "the download engine could not produce a snapshot"
                 }
-            } else {
-                errorMessage = msg.data?.getString(DownloadIpcProtocol.KEY_ERROR_MESSAGE)
-                    ?: "the download engine could not produce a snapshot"
+                latch.countDown()
             }
-            latch.countDown()
+            if (!sent) {
+                invoke.reject("download engine service is not bound")
+                return@post
+            }
+            if (!latch.await(2, TimeUnit.SECONDS)) {
+                invoke.reject("timed out waiting for the download engine to list downloads")
+                return@post
+            }
+            val entries = result
+            if (entries == null) {
+                invoke.reject(errorMessage ?: "the download engine could not produce a snapshot")
+                return@post
+            }
+            invoke.resolveObject(entries)
         }
-        if (!sent) {
-            invoke.reject("download engine service is not bound")
-            return
-        }
-        if (!latch.await(2, TimeUnit.SECONDS)) {
-            invoke.reject("timed out waiting for the download engine to list downloads")
-            return
-        }
-        val entries = result
-        if (entries == null) {
-            invoke.reject(errorMessage ?: "the download engine could not produce a snapshot")
-            return
-        }
-        invoke.resolveObject(entries)
     }
 
     @Command
     fun cancelDownload(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadIdArgs::class.java)
-        sendFireAndForget(DownloadIpcProtocol.CMD_CANCEL_DOWNLOAD, Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) })
-        channels.remove(args.downloadId)
-        invoke.resolve()
+        cmdHandler.post {
+            sendFireAndForget(DownloadIpcProtocol.CMD_CANCEL_DOWNLOAD, Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) })
+            channels.remove(args.downloadId)
+            invoke.resolve()
+        }
     }
 
     @Command
     fun removeDownload(invoke: Invoke) {
         val args = invoke.parseArgs(DownloadIdArgs::class.java)
-        sendFireAndForget(DownloadIpcProtocol.CMD_REMOVE_DOWNLOAD, Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) })
-        channels.remove(args.downloadId)
-        invoke.resolve()
+        cmdHandler.post {
+            sendFireAndForget(DownloadIpcProtocol.CMD_REMOVE_DOWNLOAD, Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) })
+            channels.remove(args.downloadId)
+            invoke.resolve()
+        }
     }
 
     @Command
@@ -517,8 +622,18 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Blocks the CALLING thread until bound (or the timeout elapses). Only
+     * ever called from [cmdThread] (see its doc comment) — never the main
+     * thread — which is what makes this 10s timeout safe: it tolerates a
+     * genuinely COLD `:downloader` process start after a kill/whole-app
+     * relaunch, not just the ~hundreds-of-ms warm rebind the previous 2s
+     * value assumed. Blocking the main thread this long would risk an ANR;
+     * blocking [cmdThread] this long costs nothing but that thread's own
+     * queue depth.
+     */
     private fun awaitBind() {
-        bindLatch.await(2, TimeUnit.SECONDS)
+        bindLatch.await(10, TimeUnit.SECONDS)
     }
 
     /** Cancel/remove don't wait for a reply before resolving `invoke` — but
@@ -597,10 +712,30 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         return true
     }
 
+    /**
+     * Registers [onEvent] for [downloadId] and immediately delivers any
+     * events that arrived before this call — see [bufferedEvents]'s doc
+     * comment (Task 12) for why that can happen. Called from all four
+     * registration sites (startDownload/forceResume/forceRestart's reply
+     * closures, watchDownload) instead of writing `channels` directly.
+     */
+    private fun registerChannel(downloadId: Long, onEvent: Channel) {
+        val pending: List<DownloadEventPayload>
+        synchronized(channelLock) {
+            channels[downloadId] = onEvent
+            pending = bufferedEvents.remove(downloadId)?.toList() ?: emptyList()
+        }
+        for (payload in pending) {
+            onEvent.sendObject(payload)
+            if (payload.status == "complete" || payload.status == "failed") {
+                synchronized(channelLock) { channels.remove(downloadId) }
+            }
+        }
+    }
+
     private fun handleEvent(msg: Message) {
         val data = msg.data
         val downloadId = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
-        val channel = channels[downloadId] ?: return
         val status = data.getString(DownloadIpcProtocol.KEY_STATUS)!!
         val payload = DownloadEventPayload(
             downloadId = downloadId,
@@ -610,7 +745,27 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             reason = data.getString(DownloadIpcProtocol.KEY_REASON),
             absolutePath = data.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
         )
+        // Under channelLock: either the channel is already registered (send
+        // directly, no buffering) or it isn't yet (buffer, channel == null
+        // below) -- registerChannel's own lock use makes these two outcomes
+        // mutually exclusive and exactly-once (see Task 12's doc comment on
+        // `bufferedEvents`).
+        val channel = synchronized(channelLock) {
+            val existing = channels[downloadId]
+            if (existing == null) {
+                val q = bufferedEvents.getOrPut(downloadId) { ArrayDeque() }
+                q.addLast(payload)
+                while (q.size > MAX_BUFFERED_EVENTS_PER_ID) q.removeFirst()
+                while (bufferedEvents.size > MAX_BUFFERED_IDS) {
+                    bufferedEvents.remove(bufferedEvents.keys.first())
+                }
+            }
+            existing
+        }
+        if (channel == null) return
         channel.sendObject(payload)
-        if (status == "complete" || status == "failed") channels.remove(downloadId)
+        if (status == "complete" || status == "failed") {
+            synchronized(channelLock) { channels.remove(downloadId) }
+        }
     }
 }
