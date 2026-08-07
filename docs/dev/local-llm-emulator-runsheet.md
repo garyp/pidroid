@@ -69,6 +69,26 @@ Not runnable in an emulator or CI:
   "NPU dispatch library not bundled" message and `backend:"auto"` logs the skip and falls to CPU,
   rather than crashing unattributed.
 
+Runnable on an emulator, but **not yet covered by a spec**:
+
+- **`AgentService` survives a process death without the Activity.** `AgentService` declares
+  `external fun`s backed by `libpidroid_lib.so`, which nothing in the app's own Kotlin used to
+  load — it arrived as a side effect of Tauri's generated activity code, and the service inherited
+  it by sharing the process. Under `START_STICKY` the OS restarts the service *alone* after any
+  process death, where `onCreate` hit `UnsatisfiedLinkError: No implementation found for void
+  app.pidroid.AgentService.notifyServiceStarted()` and re-armed, looping. Observed on a Pixel 10
+  Pro, 2026-08-07, after a native abort in the LLM engine; a plain low-memory kill reaches it the
+  same way. Fixed by an explicit `System.loadLibrary` in the companion object.
+
+  **Why `tests/android/foreground-service.spec.ts` does not catch it:** its restart test uses
+  `forceStopApp()`, and `am force-stop` cancels pending sticky restarts — the app is then relaunched
+  Activity-first, which loads the library and hides the bug. A regression spec has to kill the
+  process *without* force-stop (`adb shell kill $(adb shell pidof app.pidroid)`), let START_STICKY
+  restart the service on its own, and assert `UnsatisfiedLinkError` never appears in logcat while
+  `AgentService` does. That was deliberately not written blind: the emulator is unavailable in the
+  Claude Code sandbox (no KVM), and an unrunnable Android spec is the exact "green unit suite,
+  red Android suite" trap `AGENTS.md` warns about. Write it against a live emulator.
+
 ## Task-5 threshold-tuning triage pointers
 
 Two heuristics in `tests/android/local-llm.spec.ts` were written without ever seeing a real
