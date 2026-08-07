@@ -431,6 +431,33 @@ change taking effect on the next load doesn't require re-deriving the deps objec
 `selectArtifact` falls back to the `"portable"` artifact whenever hardware acceleration is off,
 the device SoC is unknown, or no pinned variant matches the device's vendor/SKU.
 
+### Settings' "ready" state cannot trust `listDownloads()` alone
+
+`DownloaderPlugin.kt` downloads every file to a temp path and atomically renames it onto the real
+destination only once `DownloadManager` reports the transfer complete (see that file's
+`TEMP_SUFFIX` doc comment — needed so a re-download never leaves the fixed per-slot path
+momentarily empty). `DownloadManager`'s own row is never told about the rename, so its
+`local_uri`/`COLUMN_LOCAL_URI` keeps pointing at the now-gone temp file forever. That row can go
+stale or disappear independently of the app — e.g. a user clearing the completed download from the
+system Downloads UI, which only ever deletes what `DownloadManager` thinks it owns (the temp path,
+already gone) — without the real model file being touched at all.
+
+Field report: a user downloaded Qwen3 0.6B, chatted with it successfully, then opened Settings and
+saw the Download button instead of the ready/Delete state. `pidroid-local`'s provider
+(`local-model-provider.ts`) loads the model by its fixed absolute path directly, never through
+`listDownloads()`, which is why chat kept working throughout — only `LocalModelSection.tsx`'s
+"ready" bookkeeping, which used to reconstruct itself EXCLUSIVELY from a `listDownloads()` row match
+on every mount, lost track.
+
+Fix: `LocalModelSection.tsx`'s `boot()` now falls back to `reconcileFromOnDiskRecord` when neither
+`listDownloads()`-based path finds a row for a slot this device's own `localStorage` bookkeeping
+(`onDiskRecord`, written the moment a download last verified) says was downloaded — it re-hashes the
+file directly via `sha256()` against the hash THIS DEVICE recorded at verify time (never the
+currently-pinned catalog hash, which can differ after a catalog update without the on-disk file
+being wrong at all). `tauri-plugin-file-downloader`'s `remove_download` command gained an optional
+`absolutePath` fallback (validated against the downloads root the same way `sha256` is) so Delete
+still works on a slot reconciled this way, with no live `DownloadManager` row to delete through.
+
 ---
 
 ## Test-model provisioning (Android emulator spec)

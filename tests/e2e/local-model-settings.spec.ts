@@ -504,6 +504,114 @@ test.describe("Settings — Local model", () => {
     expect(watchCalls.some((c) => c.args.downloadId === persistedDownloadId)).toBe(true);
   });
 
+  test.describe("DownloadManager row loss (reconcileFromOnDiskRecord)", () => {
+    /**
+     * Field report: a user downloads a model, chats with it successfully,
+     * then opens Settings and sees Download instead of the ready state.
+     *
+     * Root cause: `DownloaderPlugin.kt` downloads to a temp path and
+     * atomically renames it onto the real destination once complete (see
+     * that file's `TEMP_SUFFIX` doc comment) — Android's `DownloadManager`
+     * is never told about the rename, so its own row keeps pointing at the
+     * (now-gone) temp path. That row can go stale or disappear
+     * independently of the app — e.g. a user clearing it from the system
+     * Downloads UI — without the real file being touched at all, since
+     * `DownloadManager.remove()` only ever deletes what it thinks it owns.
+     * `LocalModelSection.tsx`'s "ready" reconstruction used to rely
+     * EXCLUSIVELY on `listDownloads()` finding a matching row, so a
+     * disappeared row meant a fully-present, fully-working model showed
+     * "Download" again. `pidroid-local`'s provider loads the model by its
+     * fixed absolute path directly (never through `listDownloads()`), which
+     * is why chat kept working the whole time.
+     *
+     * Each test here simulates the row loss the same way: download+verify
+     * to ready (writing this device's own `onDisk`/`verified` localStorage
+     * bookkeeping the normal way), then `seedListDownloads([])` to clear the
+     * mock's `list_downloads()` state WITHOUT touching localStorage or the
+     * registered sha256 — mirroring a real device where the DownloadManager
+     * row is gone but the file and this device's own record of it are not.
+     */
+    async function downloadReadyThenLoseTheRow(page: Page): Promise<void> {
+      await openSettings(page);
+      const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+      await page.evaluate(
+        ({ path, hex }) => window.__pidroidLocalModelMock.setSha256(path, hex),
+        { path: QWEN_0_6B_PATH, hex: QWEN_0_6B_SHA256 },
+      );
+      await emitEvent(page, downloadId, {
+        status: "complete",
+        bytesDownloaded: QWEN_0_6B_SIZE_BYTES,
+        totalBytes: QWEN_0_6B_SIZE_BYTES,
+        absolutePath: QWEN_0_6B_PATH,
+      });
+      await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+      await page.evaluate(() => window.__pidroidLocalModelMock.seedListDownloads([]));
+
+      // Remount LocalModelSection by navigating away and back — same as the
+      // real app's tab switch, which conditionally unmounts SettingsView
+      // (App.tsx renders it only while `tab === "settings"`).
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(page.getByTestId(`local-model-row-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 10_000 });
+    }
+
+    test("a previously-verified download still reconciles to ready", async ({ page }) => {
+      await downloadReadyThenLoseTheRow(page);
+
+      // Reconciled via reconcileFromOnDiskRecord's direct sha256 re-check,
+      // not listDownloads() — this is the fix for the field report above.
+      await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+    });
+
+    test("Delete still removes the file via the absolutePath fallback with no live row", async ({ page }) => {
+      await downloadReadyThenLoseTheRow(page);
+      await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+      await page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`).click();
+      await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+      // remove_download was called with the real absolutePath even though
+      // no listDownloads() row (and thus no "real" downloadId) exists for
+      // this slot — see remove_download's Rust-side doc comment for why the
+      // native side needs this to actually delete the file.
+      const removeCalls = await page.evaluate(
+        () =>
+          (window.__pidroidTauriCalls as { cmd: string; args: { absolutePath?: string } }[]).filter(
+            (c) => c.cmd === "plugin:file-downloader|remove_download",
+          ),
+      );
+      expect(removeCalls.some((c) => c.args.absolutePath === QWEN_0_6B_PATH)).toBe(true);
+    });
+
+    test("a genuine hash mismatch reverts to Download with a notice and cleans up via absolutePath", async ({ page }) => {
+      await downloadReadyThenLoseTheRow(page);
+      await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+
+      // Simulate the on-disk content no longer matching what THIS DEVICE
+      // verified before (e.g. corruption) — clearing the registered hash
+      // makes the mock's sha256() fall back to a hash that can never match
+      // (see setSha256's doc comment).
+      await page.evaluate((path) => window.__pidroidLocalModelMock.setSha256(path, "f".repeat(64)), QWEN_0_6B_PATH);
+
+      await page.getByRole("button", { name: "Chat", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(page.getByTestId(`local-model-row-${QWEN_0_6B_ID}`)).toBeVisible({ timeout: 10_000 });
+
+      await expect(page.getByTestId(`local-model-download-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toContainText("Corrupt download, retry");
+
+      const removeCalls = await page.evaluate(
+        () =>
+          (window.__pidroidTauriCalls as { cmd: string; args: { absolutePath?: string } }[]).filter(
+            (c) => c.cmd === "plugin:file-downloader|remove_download",
+          ),
+      );
+      expect(removeCalls.some((c) => c.args.absolutePath === QWEN_0_6B_PATH)).toBe(true);
+    });
+  });
+
   test("unpinned entry renders as not-downloadable", async ({ page }) => {
     await openSettings(page);
 

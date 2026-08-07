@@ -63,6 +63,11 @@ class WatchDownloadArgs {
 @InvokeArg
 class DownloadIdArgs {
     var downloadId: Long = 0
+    // Only ever set by removeDownload's Rust caller (see lib.rs's
+    // remove_download doc comment) — cancelDownload always sends null. See
+    // removeById's doc comment for why a row-independent absolute path is
+    // needed at all.
+    var absolutePath: String? = null
 }
 
 /**
@@ -104,6 +109,16 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val root: File
         get() = File(ctx.getExternalFilesDir(null), "downloads")
+
+    /** Canonical-prefix containment check shared by `startDownload` (its
+     * `dest`/`tempDest`) and `removeById` (its `absolutePath` fallback
+     * delete) — resolves `..`/symlinks and works on a path that does not
+     * exist yet, unlike a raw string comparison. */
+    private fun isWithinRoot(candidate: File): Boolean {
+        val rootCanonical = root.canonicalPath
+        val candidateCanonical = candidate.canonicalPath
+        return candidateCanonical == rootCanonical || candidateCanonical.startsWith(rootCanonical + File.separator)
+    }
 
     companion object {
         /**
@@ -161,11 +176,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // command dispatch in `catch (e: Exception) -> invoke.reject(...)`, so
         // an unresolvable path rejects the download rather than proceeding.
         val dest = File(root, args.relativePath)
-        val rootCanonical = root.canonicalPath
-        val destCanonical = dest.canonicalPath
-        if (destCanonical != rootCanonical &&
-            !destCanonical.startsWith(rootCanonical + File.separator)
-        ) {
+        if (!isWithinRoot(dest)) {
             invoke.reject("invalid relativePath: resolves outside the downloads root")
             return
         }
@@ -180,10 +191,7 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         // must not rely on that transitivity being obvious to a future
         // reader.
         val tempDest = File(dest.path + TEMP_SUFFIX)
-        val tempDestCanonical = tempDest.canonicalPath
-        if (tempDestCanonical != rootCanonical &&
-            !tempDestCanonical.startsWith(rootCanonical + File.separator)
-        ) {
+        if (!isWithinRoot(tempDest)) {
             invoke.reject("invalid relativePath: temp destination resolves outside the downloads root")
             return
         }
@@ -311,6 +319,30 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         downloadManager.remove(args.downloadId)
+
+        // `absolutePath` (removeDownload only — see DownloadIdArgs' doc
+        // comment): the caller's own record of exactly which file this slot
+        // resolved to, deleted directly and unconditionally on top of the
+        // row-based cleanup above. Needed because that row-based cleanup can
+        // only ever act on a row THIS query actually found — if the
+        // DownloadManager row is already gone (its own database is
+        // independent of the real file once the TEMP_SUFFIX rename has
+        // moved it away, so e.g. a user clearing the entry from the system
+        // Downloads UI removes the row without touching the real file at
+        // all), the block above silently does nothing and the real file
+        // would otherwise never be removable again. Rust's `remove_download`
+        // command already validated this path is inside the downloads root
+        // (`paths::ensure_within_root`) before forwarding it here;
+        // `isWithinRoot` is a second, independent check on this side rather
+        // than trusting that validation transitively, matching
+        // `startDownload`'s own belt-and-braces stance (see its containment
+        // check's doc comment) since this plugin module is documented as
+        // standalone-extractable.
+        args.absolutePath?.let { path ->
+            val file = File(path)
+            if (isWithinRoot(file)) file.delete()
+        }
+
         invoke.resolve()
     }
 

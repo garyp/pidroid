@@ -162,7 +162,36 @@ export const tauriMockInitScript = `
   const mockDownloadChannels = new Map(); // downloadId -> Channel (has .onmessage)
   let mockListDownloadsRows = []; // DownloadEntry[] returned by list_downloads()
   let mockDownloadsRoot = "/mock/downloads-root";
-  const mockSha256ByPath = new Map(); // absolutePath -> hex string
+  // Backed by localStorage (not a bare in-memory Map): a real downloaded
+  // file's content — and therefore its sha256 — does not change just because
+  // the app process restarts, so a test that seeds a path's hash before a
+  // page.reload() (simulating an app restart) needs that registration to
+  // still be there afterward, the same way LocalModelSection.tsx's own
+  // reconcileFromOnDiskRecord fallback re-hashes a file it expects to be
+  // unchanged. Unlike the stronghold/extension-pins stores above this uses
+  // localStorage rather than sessionStorage — sessionStorage reads/writes
+  // fail in some sandboxed environments (see the warnings those stores
+  // already tolerate), and localStorage is what LocalModelSection.tsx's own
+  // "ready" bookkeeping is keyed on anyway, so the two are already proven to
+  // coexist correctly.
+  const MOCK_SHA256_STORAGE_KEY = "__pidroidMockSha256ByPath";
+  function loadMockSha256Store() {
+    try {
+      const raw = localStorage.getItem(MOCK_SHA256_STORAGE_KEY);
+      return raw ? new Map(Object.entries(JSON.parse(raw))) : new Map();
+    } catch (e) {
+      console.warn("[tauri-mock] loadMockSha256Store: localStorage read failed, falling back to empty store", e);
+      return new Map();
+    }
+  }
+  function persistMockSha256Store() {
+    try {
+      localStorage.setItem(MOCK_SHA256_STORAGE_KEY, JSON.stringify(Object.fromEntries(mockSha256ByPath)));
+    } catch (e) {
+      console.warn("[tauri-mock] persistMockSha256Store: localStorage write failed, store will not persist across reload", e);
+    }
+  }
+  const mockSha256ByPath = loadMockSha256Store(); // absolutePath -> hex string
   const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
   let mockLocalLlmStatus = { loaded: false };
   // Task 8 (per-SoC model selection): plugin:local-llm|get_device_soc's
@@ -220,6 +249,7 @@ export const tauriMockInitScript = `
     // explicitly wrong hash.
     setSha256(absolutePath, hex) {
       mockSha256ByPath.set(absolutePath, hex);
+      persistMockSha256Store();
     },
     // Fires a DownloadEvent on the channel registered for downloadId by the
     // most recent start_download/watch_download call.
@@ -819,6 +849,14 @@ export const tauriMockInitScript = `
       }
       case "plugin:file-downloader|remove_download": {
         mockDownloadChannels.delete(args.downloadId);
+        // Mirrors DownloaderPlugin.kt's removeById: absolutePath (when given —
+        // see remove_download's Rust-side doc comment) is deleted directly,
+        // regardless of whether downloadId still names a live row. A
+        // subsequent sha256() of a deleted file must not still report the
+        // stale registered hash.
+        if (args.absolutePath && mockSha256ByPath.delete(args.absolutePath)) {
+          persistMockSha256Store();
+        }
         return null;
       }
       case "plugin:file-downloader|sha256": {

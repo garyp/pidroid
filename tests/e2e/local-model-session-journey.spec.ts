@@ -30,6 +30,17 @@
  *     re-invoke `plugin:local-llm|load_model` on its first post-restart
  *     generate() call rather than silently (and incorrectly) assuming the
  *     model is still loaded into a now-gone native engine instance.
+ *   - persistence cycle gap: LocalModelSection.tsx's own "ready" (downloaded)
+ *     UI state reconstructs correctly across a restart even when
+ *     `list_downloads()` reports nothing for the slot — see
+ *     `reconcileFromOnDiskRecord`'s doc comment in that file. Field report:
+ *     Android's DownloadManager row for a completed download can go
+ *     stale/disappear independently of the app (this plugin renames the
+ *     completed file off the path DownloadManager itself tracks, so e.g.
+ *     clearing the entry from the system Downloads UI removes the row
+ *     without touching the real file) — a user could download a model, chat
+ *     with it successfully, and still see Settings offer to download it
+ *     again.
  */
 import { test, expect, waitForWorkerBoot } from "./fixtures/setup";
 import {
@@ -102,6 +113,17 @@ test.describe("local-model session journey: pidroid-local active across a worker
     await expect(page.locator("#settings-provider")).toBeVisible({ timeout: 10_000 });
     await expect(page.locator("#settings-provider")).toHaveValue(LOCAL_LLM_PROVIDER_ID, { timeout: 5_000 });
     await expect(page.locator("#settings-model")).toHaveValue(QWEN_0_6B_ID, { timeout: 5_000 });
+
+    // The Local model section's OWN "ready" bookkeeping also survives the
+    // restart — it still shows Delete (downloaded), not Download, even
+    // though tauri-mock.ts's list_downloads() mock state resets to empty on
+    // every navigation (see LocalModelSection.tsx's reconcileFromOnDiskRecord:
+    // this device's own localStorage record of the verified download is what
+    // recovers "ready" here, independent of any list_downloads() row —
+    // exactly the real-world case where Android's DownloadManager row for a
+    // completed download goes stale/missing while the file itself, and the
+    // chat session actively using it, are both still fine).
+    await expect(page.getByTestId(`local-model-delete-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 10_000 });
 
     // ── Post-restart turn: proves the lazy-reload path ─────────────────────
     await page.getByRole("button", { name: "Chat", exact: true }).click();

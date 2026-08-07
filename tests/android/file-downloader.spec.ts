@@ -502,6 +502,93 @@ describe("file-downloader plugin (Android DownloadManager)", () => {
     120_000,
   );
 
+  // Field report (Settings "ready" state reverting to Download after a
+  // successful download — docs/architecture/local-llm.md's "Settings'
+  // 'ready' state cannot trust listDownloads() alone"): DownloadManager's
+  // own row for a completed download can go stale/disappear independently
+  // of the app (this plugin renames the completed file off the path
+  // DownloadManager itself tracks — see TEMP_SUFFIX's doc comment), so
+  // LocalModelSection.tsx's Delete action now always forwards the file's
+  // real absolutePath to removeDownload rather than relying on downloadId
+  // alone. This proves the native side of that fallback directly: a bogus
+  // downloadId (no live row) still results in the real file being deleted.
+  it(
+    "removeDownload deletes the file via absolutePath even when downloadId has no live row",
+    async () => {
+      const relativePath = "test/remove-by-path-no-row.bin";
+      const firstRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        makeDownloadFlowScript({ fixtureUrl: FIXTURE_URL, relativePath, timeoutMs: 60_000 }),
+      )) as string;
+      const first = JSON.parse(firstRaw) as DownloadFlowResult;
+      expect(first.finalEvent.status).toBe("complete");
+      const finalPath = first.finalEvent.absolutePath;
+      expect(finalPath).toBeTruthy();
+
+      // Bogus id: no DownloadManager row was ever created with it, mirroring
+      // LocalModelSection.tsx's NO_DOWNLOAD_ROW_ID sentinel used once a slot
+      // is reconciled without a matching listDownloads() row.
+      const removeRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  await mod.removeDownload(-2, ${JSON.stringify(finalPath)});
+  try {
+    await mod.sha256(${JSON.stringify(finalPath)});
+    return JSON.stringify({ fileStillExists: true });
+  } catch (e) {
+    return JSON.stringify({ fileStillExists: false, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const result = JSON.parse(removeRaw) as { fileStillExists: boolean; message?: string };
+      expect(
+        result.fileStillExists,
+        `${finalPath} must be deleted by removeDownload's absolutePath fallback even with no matching row; got ${JSON.stringify(result)}`,
+      ).toBe(false);
+    },
+    90_000,
+  );
+
+  // Same security property sha256 already has (see "sha256 constrains its
+  // path to the downloads root" below): remove_download's absolutePath
+  // fallback must not become a delete-anything-under-the-app's-UID oracle.
+  // Rust's remove_download command validates via the same ensure_within_root
+  // check sha256 uses, BEFORE forwarding to the Kotlin side, so an
+  // out-of-root path must reject the whole call rather than silently
+  // ignoring just the bad path.
+  it(
+    "removeDownload rejects an absolutePath outside the downloads root",
+    async () => {
+      const raw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  try {
+    await mod.removeDownload(-2, "/data/local/tmp/pidroid-escape-probe.bin");
+    return JSON.stringify({ rejected: false });
+  } catch (e) {
+    return JSON.stringify({ rejected: true, message: String((e && e.message) || e) });
+  }
+})()
+`.trim(),
+      )) as string;
+      const result = JSON.parse(raw) as { rejected: boolean; message?: string };
+      expect(
+        result.rejected,
+        `removeDownload with an out-of-root absolutePath must be rejected; got ${JSON.stringify(result)}`,
+      ).toBe(true);
+      expect(result.message ?? "").toMatch(/outside|root|\.\.|invalid|absolute/i);
+    },
+    30_000,
+  );
+
   // Run-sheet fix-wave item #2: the Rust `validate_relative_path` guard is
   // unit-tested and the Kotlin canonical-prefix guard in DownloaderPlugin.kt is
   // compile-verified only — this closes the on-device gap by driving the real

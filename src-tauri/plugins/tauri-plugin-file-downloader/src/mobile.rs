@@ -53,6 +53,11 @@ struct WatchDownloadArgs {
 #[serde(rename_all = "camelCase")]
 struct DownloadIdArgs {
     download_id: i64,
+    /// Only ever set by `remove_download` (see that command's doc comment in
+    /// `lib.rs`) — `cancel_download` always passes `None`, which serializes
+    /// to a `null` Kotlin's `absolutePath: String? = null` field ignores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    absolute_path: Option<String>,
 }
 
 impl<R: Runtime> FileDownloader<R> {
@@ -84,13 +89,13 @@ impl<R: Runtime> FileDownloader<R> {
 
     pub fn cancel_download(&self, download_id: i64) -> Result<()> {
         self.0
-            .run_mobile_plugin("cancelDownload", DownloadIdArgs { download_id })
+            .run_mobile_plugin("cancelDownload", DownloadIdArgs { download_id, absolute_path: None })
             .map_err(Into::into)
     }
 
-    pub fn remove_download(&self, download_id: i64) -> Result<()> {
+    pub fn remove_download(&self, download_id: i64, absolute_path: Option<String>) -> Result<()> {
         self.0
-            .run_mobile_plugin("removeDownload", DownloadIdArgs { download_id })
+            .run_mobile_plugin("removeDownload", DownloadIdArgs { download_id, absolute_path })
             .map_err(Into::into)
     }
 

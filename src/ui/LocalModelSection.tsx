@@ -142,6 +142,22 @@ const IDLE_STATE: EntryRuntimeState = { status: "idle" };
  * clobber that already-more-current state — see `startEntryDownload`. */
 const PENDING_DOWNLOAD_ID = -1;
 
+/**
+ * `downloadId` used for a "ready" state reconstructed WITHOUT any matching
+ * `listDownloads()` row — see `reconcileFromOnDiskRecord` below for why this
+ * can legitimately happen (DownloadManager's own row going stale/disappearing
+ * independently of the real file). `handleDelete` always forwards the
+ * slot's `absolutePath` to `removeDownload` regardless of which sentinel (or
+ * real id) `downloadId` holds, so a Delete click still works correctly in
+ * this state — see `tauri-plugin-file-downloader`'s `remove_download` doc
+ * comment for the native side of that path. Distinct from
+ * `PENDING_DOWNLOAD_ID` on purpose: that one means "downloading, real id not
+ * back yet"; this one means "ready, no live row at all" — the two states
+ * never coexist, but a shared sentinel would blur two different meanings for
+ * a future reader.
+ */
+const NO_DOWNLOAD_ROW_ID = -2;
+
 /** The one DownloadManager pause reason (Kotlin's `reasonToString()`) this
  * feature acts on — Android queued the request because only a metered
  * connection is currently available. Exported so the unit test asserts
@@ -613,7 +629,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
         // comparing against bookkeeping for a file that no longer exists.
         clearOnDiskRecord(entry.id, preferred.soc);
         try {
-          await removeDownload(downloadId);
+          await removeDownload(downloadId, absolutePath);
         } catch {
           // Best-effort cleanup — still revert the UI state below either way.
         }
@@ -710,6 +726,84 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     }
     void verifyDownloadedFile(entry, preferred, downloadId, absolutePath);
     return { status: "verifying", downloadId };
+  }
+
+  /**
+   * Last-resort reconciliation for a slot `boot()`'s two `listDownloads()`-
+   * based paths (persisted-mapping lookup, absolutePath-matching fallback)
+   * both found NOTHING for — used only when this device's OWN bookkeeping
+   * (`onDiskRecord`, written the moment a download for this slot last
+   * verified) says the slot WAS downloaded.
+   *
+   * Why `listDownloads()` can miss a slot that is still genuinely present
+   * and in use: `DownloaderPlugin.kt` downloads to a temp path and
+   * atomically renames it onto the real destination once complete (see that
+   * file's `TEMP_SUFFIX` doc comment) — Android's `DownloadManager` is never
+   * told about the rename, so its own row keeps pointing at the (now-gone)
+   * temp path. That row can go stale or disappear independently of the app
+   * — e.g. a user clearing it from the system Downloads UI — without the
+   * real file being touched at all, since `DownloadManager` only ever
+   * deletes what it thinks it owns. `pidroid-local`'s provider
+   * (`local-model-provider.ts`) loads the model by its fixed absolute path
+   * directly, never through `listDownloads()`, so generation keeps working
+   * throughout — only this Settings section's "ready" bookkeeping was
+   * depending on the now-gone row.
+   *
+   * Verifies against `onDiskRecord.downloadedSha256` — the hash THIS DEVICE
+   * itself recorded when the file last verified — never `preferred.sha256`
+   * (the CURRENTLY pinned catalog hash), which can differ after a catalog
+   * update (e.g. a model rebuild that changes the pinned artifact) without
+   * the on-disk file being wrong at all; comparing against the live catalog
+   * value here would misclassify and delete a perfectly good, actively-used
+   * file. `resolveCompletedState` above makes the same distinction via
+   * `readVerifiedAbsolutePath`.
+   *
+   * On a genuine mismatch (the file's content no longer matches what this
+   * device verified before), there is no live download row to delete
+   * through — `removeDownload`'s `absolutePath` fallback (see
+   * `tauri-plugin-file-downloader`'s `remove_download` doc comment) is the
+   * only way to actually clean it up.
+   */
+  async function reconcileFromOnDiskRecord(
+    entry: PinnedModelEntry,
+    preferred: ResolvedArtifact,
+    onDiskRecord: OnDiskRecord,
+    expectedPath: string,
+  ): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    try {
+      const { hex } = await sha256(expectedPath);
+      if (hex.toLowerCase() === onDiskRecord.downloadedSha256.toLowerCase()) {
+        writeVerifiedFlag(entry.id, onDiskRecord.downloadedSha256, expectedPath);
+        setEntryStates((prev) =>
+          prev[key]?.status === "verifying"
+            ? { ...prev, [key]: { status: "ready", downloadId: NO_DOWNLOAD_ROW_ID, absolutePath: expectedPath } }
+            : prev,
+        );
+      } else {
+        clearOnDiskRecord(entry.id, preferred.soc);
+        clearVerifiedFlag(entry.id, onDiskRecord.downloadedSha256);
+        try {
+          await removeDownload(NO_DOWNLOAD_ROW_ID, expectedPath);
+        } catch {
+          // Best-effort cleanup — still revert the UI state below either way.
+        }
+        setEntryStates((prev) =>
+          prev[key]?.status === "verifying" ? { ...prev, [key]: { status: "idle", notice: "Corrupt download, retry" } } : prev,
+        );
+      }
+    } catch (err) {
+      // Covers a genuinely-missing file (e.g. deleted through some path
+      // outside this app entirely) as well as a transient IPC error — either
+      // way, do NOT clear the on-disk record here: a transient failure
+      // should get another chance on the next mount rather than permanently
+      // forgetting a file that may still be there.
+      setEntryStates((prev) =>
+        prev[key]?.status === "verifying"
+          ? { ...prev, [key]: { status: "idle", notice: `Verification failed: ${err instanceof Error ? err.message : String(err)}` } }
+          : prev,
+      );
+    }
   }
 
   useEffect(() => {
@@ -840,12 +934,29 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           // path, i.e. the row that's actually still "live" in DownloadManager's
           // own bookkeeping (the older row(s) are harmless orphans: same
           // reported absolutePath, but a stale downloadId nothing else needs).
+          let expectedPath: string | null = null;
           if (!nextStates[key]) {
-            const expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry, preferred.soc)) : null;
+            expectedPath = root ? joinDownloadsPath(root, modelRelativePath(entry, preferred.soc)) : null;
             const matches = expectedPath ? downloads.filter((d) => d.status === "complete" && d.absolutePath === expectedPath) : [];
             const match = matches.length > 0 ? matches.reduce((latest, d) => (d.downloadId > latest.downloadId ? d : latest)) : undefined;
             if (match && match.absolutePath) {
               nextStates[key] = resolveCompletedState(entry, preferred, match.downloadId, match.absolutePath);
+            }
+          }
+
+          // Last resort: neither listDownloads()-based path found a row for
+          // this slot at all, but this device's own bookkeeping says it was
+          // downloaded before — see reconcileFromOnDiskRecord's doc comment
+          // for why the DownloadManager row can legitimately be gone while
+          // the real file (and this device's record of having verified it)
+          // is not. Kicks off an async re-verify against the file directly;
+          // synchronously placeholder to "verifying" so the row doesn't
+          // flash "Download" while that's in flight.
+          if (!nextStates[key] && expectedPath) {
+            const onDiskRecord = readOnDiskRecord(entry.id, preferred.soc);
+            if (onDiskRecord) {
+              nextStates[key] = { status: "verifying", downloadId: NO_DOWNLOAD_ROW_ID };
+              void reconcileFromOnDiskRecord(entry, preferred, onDiskRecord, expectedPath);
             }
           }
         }
@@ -1180,7 +1291,12 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     const current = entryStates[key];
     if (!current || current.status !== "ready") return;
     try {
-      await removeDownload(current.downloadId);
+      // absolutePath is always forwarded (not just when downloadId is the
+      // NO_DOWNLOAD_ROW_ID sentinel): it's what lets Delete actually remove
+      // the file even when the DownloadManager row backing downloadId has
+      // already gone stale — see reconcileFromOnDiskRecord's doc comment and
+      // remove_download's Rust-side doc comment.
+      await removeDownload(current.downloadId, current.absolutePath);
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,

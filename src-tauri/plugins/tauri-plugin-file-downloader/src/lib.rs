@@ -107,13 +107,38 @@ async fn cancel_download<R: Runtime>(
         .map_err(Into::into)
 }
 
+/// `absolute_path`, when given, is a belt-and-braces cleanup hint: the
+/// caller's own record of exactly which file this download resolved to.
+///
+/// Why this exists (not just `download_id`): `DownloaderPlugin.kt` downloads
+/// to a temp path and atomically renames it onto the caller's real
+/// destination once complete (see that file's `TEMP_SUFFIX` doc comment) —
+/// Android's `DownloadManager` is never told about the renamed-to location,
+/// so its own row still records the (now-gone) temp path. That row can go
+/// stale or disappear independently of the app (e.g. a user clearing it from
+/// the system Downloads UI) without the real file being touched at all —
+/// `DownloadManager.remove()` only ever deletes what it thinks it owns.
+/// `LocalModelSection.tsx` can therefore reconstruct a slot as "ready" purely
+/// from its own on-device bookkeeping even when `list_downloads()` no longer
+/// reports a matching row, and its Delete action needs a way to actually
+/// remove the file in that case. Validated against the downloads root the
+/// same way `sha256`'s `absolute_path` is (fail closed on a bad path, never
+/// silently ignored) before being forwarded to the platform implementation.
 #[tauri::command]
 async fn remove_download<R: Runtime>(
     app: AppHandle<R>,
     download_id: i64,
+    absolute_path: Option<String>,
 ) -> std::result::Result<(), String> {
+    let validated_path = match absolute_path {
+        Some(path) => {
+            let root = app.file_downloader().get_downloads_root().map_err(String::from)?.path;
+            Some(paths::ensure_within_root(&root, &path)?.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
     app.file_downloader()
-        .remove_download(download_id)
+        .remove_download(download_id, validated_path)
         .map_err(Into::into)
 }
 

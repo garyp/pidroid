@@ -43,7 +43,7 @@ impl<R: Runtime> FileDownloader<R> {
         Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
     }
 
-    pub fn remove_download(&self, _download_id: i64) -> Result<()> {
+    pub fn remove_download(&self, _download_id: i64, _absolute_path: Option<String>) -> Result<()> {
         Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
     }
 
