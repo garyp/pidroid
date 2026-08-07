@@ -2126,3 +2126,124 @@ If NOT completed (scope turned out too large, or the investigation in Step 1 fou
 - **Spec coverage:** every section of `docs/superpowers/specs/2026-08-06-uidt-download-engine-design.md` maps to a task — Architecture/Components → Tasks 3-6, Wire contract changes → Task 7-8, Error handling → covered inline across Tasks 4/10 (server-doesn't-support-ranges and validator-mismatch both fall out of `interpretResumeResponse`'s FRESH_DOWNLOAD branch; process-force-stop recovery → Task 10 Step 3/6; device reboot → same persisted-store mechanism as PR #104, already covered by `DownloadRequestStore`'s existing reboot-survival property, no new task needed), Testing strategy → Task 2 (JUnit) + Tasks 8/9/10 (vitest/Playwright/emulator), Non-goals → Task 11 explicitly scoped last/cuttable, iOS/DownloadManager-fallback/multi-connection correctly excluded (no task references them).
 - **Type consistency:** `DownloadRequestMetadata` (Task 3) gains `bytesDownloaded`/`validator`, consumed identically in Task 4's `DownloadEngine` and nowhere else redeclared. `DownloadIpcProtocol` (Task 2) constants are used identically in Task 5 (`DownloadEngineBindService`) and Task 6 (`DownloaderPlugin`) — same key names, same `what` values, no drift. `DownloadEventSnapshot`/`DownloadEntrySnapshot` (Task 4) match the Bundle keys Task 5 reads/writes and the payload shapes Task 6 reconstructs. `classify`/`TransferPhase`/`MeteredAvailability` (Task 2) signatures match their Task 4 call sites exactly.
 - **Placeholder scan:** no TBD/TODO; Task 11's Step 1 "investigate, may expand scope" is a deliberate, explicit early-exit for a genuinely deferred/optional task, not a placeholder for required work.
+
+## Post-merge fixes: Android emulator-test findings (2026-08-07)
+
+Running the full `tests/android/file-downloader.spec.ts` + `local-llm.spec.ts` suite on a real emulator (`sdk_gphone64_x86_64`, a non-rootable Play-store image — the common case) surfaced five bugs the emulator layer catches but CI does not (CI has no emulator). Three are already fixed and pushed on this branch; two remain and are specified below as Tasks 12–13 for a follow-up agent to implement.
+
+**Already fixed on this branch (context — do NOT redo):**
+1. `AndroidManifest.xml` was missing `android.permission.ACCESS_NETWORK_STATE`, which `JobScheduler.schedule()` requires for any job carrying a connectivity constraint (`UidtScheduler` sets `setRequiredNetwork(...)`). Without it every download threw at schedule time. → added the permission.
+2. **`DownloaderPlugin`'s inbound IPC was delivered on the main thread, self-deadlocking every blocking `@Command`.** Root cause confirmed by thread-name instrumentation: Tauri `@Command` methods run on the **main (UI) thread** on this wry build (tid==pid), *not* the separate "JS-bridge dispatch thread" the reply-correlation comments assumed. `listDownloads()` blocked that thread on its snapshot-reply latch, but the `Messenger` reply (a main-looper `Handler`) and the `ServiceConnection` callbacks (default `bindService`) were delivered on the *same* main thread — so the blocked `@Command` prevented the callback that would unblock it. The `EVT_SNAPSHOT` reply was observed being processed on `main` exactly 2.0 s after `listDownloads` entry, i.e. only after the latch had already timed out. → introduced a dedicated `HandlerThread` **`ipcThread`** ("pidroid-downloader-ipc") and moved BOTH the `Messenger` `incomingHandler` AND the `ServiceConnection` callbacks (via the API-29 `bindService(intent, flags, Executor, conn)` overload, with `ipcExecutor = Executor { incomingHandler.post(it) }`) onto it. **Tasks 12–13 below build on this `ipcThread` and its established invariants — read `DownloaderPlugin.kt`'s current state first.**
+3. `tests/android/helpers/emulator.ts` `killDownloaderProcess()` used a bare `adb shell kill -9 <pid>`, which the `shell` user (uid 2000) cannot use on the app's own `:downloader` process (fails "Operation not permitted" on any non-rooted device). → routed through `run-as PACKAGE kill -9`.
+
+These three moved `file-downloader.spec.ts` from 4/14 → 10/14 passing and made `local-llm.spec.ts` fully green. Tasks 12–13 fix the remaining 4.
+
+### Task 12: Deliver a download's initial classification event even when the client hasn't registered its Channel yet (fixes `blocked_no_network`)
+
+**Files:**
+- Modify: `src-tauri/plugins/tauri-plugin-file-downloader/android/src/main/java/app/pidroid/plugins/downloader/DownloaderPlugin.kt`
+
+**Root cause (confirmed):** `DownloadEngine.startDownload` calls `emitCurrentState(id)` (its initial classification) *during* the call, and `DownloadEngineBindService.handleCommand`'s `CMD_START_DOWNLOAD` branch broadcasts that event (`replyTargets` already contains this client's `replyTo`, added at the top of `handleCommand`) **before** it calls `replyResult(replyTo, id)`. Both messages are delivered in that order on `ipcThread`. But `DownloaderPlugin.startDownload` only registers the caller's `Channel` (`channels[downloadId] = args.onEvent`) inside the *reply* closure — so the initial `EVT_DOWNLOAD_EVENT` reaches `handleEvent` while `channels[id]` is still empty and is dropped (`channels[downloadId] ?: return`). A download that goes on to transfer emits later events that arrive post-registration, so this is invisible for the happy path. But a download that starts already network-blocked (`blocked_no_network` in airplane mode; `blocked_metered` with metered-only) emits that single classification and nothing more until connectivity changes, so the drop strands the caller with `events=[]`. This is a real production bug, not just a test artifact: a download started with no network never notifies the UI of its blocked state. `tests/android/file-downloader.spec.ts` "no network at all is classified blocked_no_network" reproduces it deterministically.
+
+**Fix — buffer events for an as-yet-unregistered id and flush on registration:**
+
+- [ ] **Step 1: Add a buffer + a lock next to `channels`.**
+  ```kotlin
+  // channels is already: private val channels = ConcurrentHashMap<Long, Channel>()
+  private val channelLock = Any()
+  // Events can arrive before this client registers its Channel for an id
+  // (the engine's initial classification is broadcast before the command
+  // reply that hands us the id — see this task's root cause). Buffer them
+  // per-id and flush the instant a Channel registers. Bounded so a stray
+  // broadcast for an id this client never registers can't grow it without
+  // limit (e.g. a late duplicate for an already-completed, channel-removed
+  // download).
+  private val bufferedEvents = LinkedHashMap<Long, ArrayDeque<DownloadEventPayload>>()
+  ```
+  Add `private const val`s (or companion) `MAX_BUFFERED_IDS = 16` and `MAX_BUFFERED_EVENTS_PER_ID = 8`.
+
+- [ ] **Step 2: Add `registerChannel` and route all four registration sites through it.** Replace every `channels[downloadId] = args.onEvent` (in the `startDownload`, `forceResume`, `forceRestart` reply closures) and `channels[args.downloadId] = args.onEvent` (in `watchDownload`) with `registerChannel(<id>, args.onEvent)`:
+  ```kotlin
+  /** Registers [onEvent] for [downloadId] and immediately delivers any
+   * events that arrived before this call (see [bufferedEvents]). */
+  private fun registerChannel(downloadId: Long, onEvent: Channel) {
+      val pending: List<DownloadEventPayload>
+      synchronized(channelLock) {
+          channels[downloadId] = onEvent
+          pending = bufferedEvents.remove(downloadId)?.toList() ?: emptyList()
+      }
+      for (payload in pending) {
+          onEvent.sendObject(payload)
+          if (payload.status == "complete" || payload.status == "failed") {
+              synchronized(channelLock) { channels.remove(downloadId) }
+          }
+      }
+  }
+  ```
+
+- [ ] **Step 3: Make `handleEvent` buffer instead of drop when no Channel is registered.** Build the `DownloadEventPayload` first, then under `channelLock` either capture the live channel or buffer:
+  ```kotlin
+  private fun handleEvent(msg: Message) {
+      val data = msg.data
+      val downloadId = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
+      val status = data.getString(DownloadIpcProtocol.KEY_STATUS)!!
+      val payload = DownloadEventPayload(
+          downloadId = downloadId,
+          status = status,
+          bytesDownloaded = data.getLong(DownloadIpcProtocol.KEY_BYTES_DOWNLOADED),
+          totalBytes = data.getLong(DownloadIpcProtocol.KEY_TOTAL_BYTES),
+          reason = data.getString(DownloadIpcProtocol.KEY_REASON),
+          absolutePath = data.getString(DownloadIpcProtocol.KEY_ABSOLUTE_PATH),
+      )
+      val channel = synchronized(channelLock) {
+          val existing = channels[downloadId]
+          if (existing == null) {
+              val q = bufferedEvents.getOrPut(downloadId) { ArrayDeque() }
+              q.addLast(payload)
+              while (q.size > MAX_BUFFERED_EVENTS_PER_ID) q.removeFirst()
+              while (bufferedEvents.size > MAX_BUFFERED_IDS) {
+                  bufferedEvents.remove(bufferedEvents.keys.first())
+              }
+          }
+          existing
+      }
+      if (channel == null) return
+      channel.sendObject(payload)
+      if (status == "complete" || status == "failed") {
+          synchronized(channelLock) { channels.remove(downloadId) }
+      }
+  }
+  ```
+
+**Correctness notes for the implementer:**
+- The lock is required because `handleEvent` runs on `ipcThread` while `watchDownload`'s `registerChannel` runs on the main thread. `startDownload`/`forceResume`/`forceRestart`'s reply closures run on `ipcThread` (they are invoked from `incomingHandler`), so for the actual start-race the buffer-then-flush is same-thread and ordering is exact. For the `watchDownload` (main-thread) path a buffered event could in theory be delivered slightly out of order relative to a concurrent live event; that is benign (re-attach, not the initial-classification case) and not worth extra machinery.
+- No event is delivered twice: under the lock, `handleEvent` either sees the channel (direct send, no buffering) or buffers (channel null); `registerChannel` under the lock sets the channel then removes+returns the buffer. Exactly-once holds.
+
+**Verification:** `npm run test:android tests/android/file-downloader.spec.ts` — "no network at all is classified blocked_no_network" now passes (`reachedBlocked === true`), and no regression in the happy-path tests.
+
+### Task 13: Stop blocking the main/UI thread in `@Command` methods — run IPC on a dedicated command thread (fixes the post-kill / post-relaunch "download engine service is not bound" failures)
+
+**Files:**
+- Modify: `src-tauri/plugins/tauri-plugin-file-downloader/android/src/main/java/app/pidroid/plugins/downloader/DownloaderPlugin.kt`
+
+**Root cause (confirmed):** `@Command` methods run on the **main (UI) thread** (see Already-fixed #2). `awaitBind()` blocks that thread on `bindLatch` (currently `await(2, SECONDS)`), and `listDownloads()` additionally blocks it on the snapshot-reply latch. After a `:downloader` process kill or a whole-app relaunch, a command issued during the rebind window must wait for a **cold** `:downloader` process start, which on this emulator exceeds 2 s → `awaitBind` gives up, `outgoingMessenger` is still null, and the command fails "download engine service is not bound". The 2 s cannot simply be raised: blocking the main/UI thread > ~5 s triggers an ANR. The three tests this breaks — "…blocked_metered…forceResume…", "persisted request metadata survives an app process kill", "a fresh bind's snapshot reattaches…after a whole-app relaunch" — are the ones that issue a command as the first action after a kill/relaunch. (They are timing-sensitive: on a faster host the cold rebind can beat 2 s and they pass, which is why they were green when the feature was authored.)
+
+**Fix — never block the main thread; run every command's `awaitBind`+send+wait on a dedicated command thread, and resolve the `Invoke` asynchronously.** This completes the threading model whose first half (Already-fixed #2) moved *inbound* IPC off the main thread.
+
+**The three-thread invariant (state it in a class comment; it is the crux):**
+- **main (UI) thread** — where Tauri delivers `@Command` calls. Must never block on IPC (ANR). Each `@Command` posts its body to `cmdThread` and returns immediately; the `Invoke` is resolved/rejected later from `cmdThread` or `ipcThread` (Tauri allows async resolution from any thread).
+- **`cmdThread`** (new `HandlerThread` "pidroid-downloader-cmd") — runs every command body: `awaitBind()`, `sendAwaitingReply(...)`, and (for `listDownloads`) the snapshot-reply latch wait. Blocking here is safe (not the UI thread) so `awaitBind`'s timeout can be raised to tolerate a cold `:downloader` start (use `10` seconds).
+- **`ipcThread`** (existing) — delivers `Messenger` replies/events and `ServiceConnection` callbacks, i.e. it is what counts down `bindLatch` (in `onServiceConnected`) and the snapshot latch (via the reply closure). It MUST stay distinct from `cmdThread`: if a command's `awaitBind`/latch wait ran on the same thread that must deliver the countdown, that is exactly the self-deadlock Already-fixed #2 removed — re-introducing it on a different thread would be the same bug. Do not merge the two threads.
+
+- [ ] **Step 1: Add `cmdThread` and post command bodies to it.** Add `private val cmdThread = HandlerThread("pidroid-downloader-cmd").apply { start() }` and `private val cmdHandler = Handler(cmdThread.looper)`. Wrap the body of each sending `@Command` — `startDownload`, `forceResume`, `forceRestart`, `cancelDownload`, `removeDownload`, `listDownloads` — in `cmdHandler.post { ... }`. `parseArgs(...)` may stay on the calling (main) thread before the post if convenient, but everything from `awaitBind()`/`sendAwaitingReply(...)` onward MUST run inside the post. `watchDownload` sends nothing (it only calls `registerChannel` from Task 12) — it needs no post, but keep its `registerChannel` lock (Task 12) since it now runs on main while replies/flush run on `ipcThread`.
+- [ ] **Step 2: Raise `awaitBind`'s timeout.** Change `bindLatch.await(2, TimeUnit.SECONDS)` to `bindLatch.await(10, TimeUnit.SECONDS)`. This is now safe because `awaitBind` only ever runs on `cmdThread` (never the UI thread). Update its doc comment: the old "~hundreds of ms rebind" reasoning was for a *warm* rebind; a cold `:downloader` process start after a kill/relaunch can take several seconds, and the wait no longer risks an ANR.
+- [ ] **Step 3: Convert `listDownloads` to resolve asynchronously.** Its existing `CountDownLatch(1)` + `latch.await(2, SECONDS)` + `invoke.resolveObject/reject` pattern is fine to keep AS-IS *inside the `cmdHandler.post { }`* — the latch is now awaited on `cmdThread`, and the `EVT_SNAPSHOT` reply that counts it down still arrives on `ipcThread`, so the two are distinct and it no longer deadlocks. Leave the snapshot latch at 2 s (the reply is fast once bound). Just ensure the whole method body (including `awaitBind()`) is inside the post and that `invoke` is resolved/rejected on `cmdThread`.
+- [ ] **Step 4: `onDestroy` — also `cmdThread.quitSafely()`** alongside the existing `ipcThread.quitSafely()`.
+- [ ] **Step 5: Reconcile the reply-correlation comments.** The big `pendingReplies` doc comment argues FIFO correctness from "every `@Command` runs on Tauri's single JS-bridge dispatch thread … with `sendLock` serialising across threads". That conclusion still holds — update the specifics: sends now originate on `cmdThread` (command bodies) and `ipcThread` (`requestSnapshot` from `onServiceConnected`), and Tauri still dispatches `@Command`s serially so `cmdHandler`'s FIFO queue preserves inter-command order; `sendLock` still makes each "push closure + `messenger.send`" atomic across both threads. Nothing about the correlation invariant changes; only the identity of the sending threads does.
+
+**Correctness notes for the implementer:**
+- Tauri dispatches `@Command`s one at a time on the main thread, and a single `cmdHandler` is a FIFO queue, so posting bodies to it preserves send order between commands — the property `pendingReplies` relies on. Do not use a multi-thread executor for `cmdThread`; it must be single-threaded.
+- `invoke.resolve/reject` from a background thread is supported by Tauri's Android plugin layer (the existing async reply closures already reject from `ipcThread`).
+- Do not touch `DownloadEngine` or `DownloadEngineBindService`; this is entirely a `DownloaderPlugin` threading change.
+
+**Verification:** `npm run test:android tests/android/file-downloader.spec.ts` — all 14 pass, including the three kill/relaunch tests, run several times to shake out the former timing sensitivity. Then the full `npm run test:android` must be green (mandatory for worker-side changes per AGENTS.md). Also sanity-check no ANR is logged for `app.pidroid` in `adb logcat` across a run (`grep -i "ANR in app.pidroid"`).
