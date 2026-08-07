@@ -112,17 +112,28 @@ class DownloadUidtJobService : JobService() {
         // unconditionally set before any early-return path inside runJob can
         // call jobFinished().
         //
-        // JOB_END_NOTIFICATION_POLICY_REMOVE: the notification is the JOB's,
-        // so it disappears when the job ends (completion, permanent failure,
-        // a cancel that stops the running job) instead of lingering as a
-        // non-dismissible "Downloading" row. DownloadEngine.cancelNotification
-        // remains as the backstop for the cases where no job ever runs — see
-        // its doc comment.
+        // JOB_END_NOTIFICATION_POLICY_DETACH (changed from ...REMOVE for the
+        // notification-actions follow-up task): pausing a download must
+        // cancel its UIDT job outright (see DownloadEngine.pauseDownload) —
+        // that's the actual mechanism that prevents JobScheduler from
+        // auto-resuming it — but the notification must stay up, showing
+        // "Paused" plus a Resume action. Under the old REMOVE policy,
+        // cancelling the job for a pause would have made the system remove
+        // the notification the instant the job ended, which is exactly the
+        // opposite of what pausing needs. DETACH leaves the notification
+        // exactly as it is when the job ends, whatever the reason — which
+        // means DownloadEngine.cancelNotification() is no longer a backstop
+        // for a handful of edge cases layered on top of the system's own
+        // REMOVE-driven cleanup; it is now the ONLY thing that ever removes
+        // a live download's notification. See that function's own doc
+        // comment and DownloadEngine.kt's terminal-point audit for why every
+        // genuine terminal transition (complete/failed/cancelled/removed)
+        // calling it is now load-bearing, not optional.
         setNotification(
             params,
             downloadId.toInt(),
-            DownloadEngine.buildNotification(DownloadEngine.titleFor(downloadId)),
-            JobService.JOB_END_NOTIFICATION_POLICY_REMOVE,
+            DownloadEngine.buildNotification(downloadId),
+            JobService.JOB_END_NOTIFICATION_POLICY_DETACH,
         )
         // DownloadEngine.runJob's callback reports whether this dispatch
         // should be retried later (network hiccup, 5xx, timeout, or a

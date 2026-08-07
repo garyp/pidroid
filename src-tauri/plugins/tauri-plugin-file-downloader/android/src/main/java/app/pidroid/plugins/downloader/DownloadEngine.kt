@@ -163,9 +163,64 @@ internal class DownloadState {
     @Volatile var totalBytes: Long = 0L
     @Volatile var completed: CompletedRecord? = null
 
+    /** The byte count and wall-clock time of the last speed sample (see
+     * [recordSpeedSample]) — the two inputs a NEW sample needs to compute a
+     * delta against. Lives here rather than as a local in `runAttempt`'s
+     * caller because it must survive across the throttled progress-tick
+     * boundary: each tick only has "what did the previous tick see" to
+     * diff against, and per-download in-memory state that survives between
+     * throttled ticks (and across an attempt's own callback hops) is
+     * exactly what this class already exists to hold — see the class doc's
+     * rationale for why this is one object per downloadId rather than a
+     * loose local. */
+    @Volatile private var lastSpeedSampleBytes: Long = 0L
+    @Volatile private var lastSpeedSampleTimeMs: Long = 0L
+
+    /** Latest smoothed transfer rate for this download, bytes/second. Zero
+     * until the current attempt's first throttled tick records a sample
+     * (see [recordSpeedSample]) — `buildNotification` treats zero the same
+     * as "no estimate yet" via `formatRemainingTime`'s own `<= 0` guard. */
+    @Volatile var bytesPerSecond: Double = 0.0
+        private set
+
     val phase: TransferPhase get() = phaseValue
     val terminated: Boolean get() = terminatedValue
     val hasAttemptInFlight: Boolean get() = current != null
+
+    /** Resets the speed-sample baseline to `bytesAlreadyWritten` at
+     * `nowMs` — called once at the start of each attempt (see
+     * `runAttempt`/`handleResponseInner`), so the first throttled tick of
+     * a NEW attempt computes a rate against THIS attempt's own start, not
+     * a stale sample left over from a previous attempt. Without this, a
+     * resume after an arbitrarily long pause/retry/backoff gap would
+     * compute its first "rate" over that entire idle gap and report a
+     * wildly wrong (near-zero) speed for one tick. */
+    @Synchronized
+    fun resetSpeedSample(bytesAlreadyWritten: Long, nowMs: Long) {
+        lastSpeedSampleBytes = bytesAlreadyWritten
+        lastSpeedSampleTimeMs = nowMs
+        bytesPerSecond = 0.0
+    }
+
+    /** Records one throttled progress-tick sample and folds it into
+     * [bytesPerSecond] via light exponential smoothing (30% new / 70%
+     * previous) so the notification's displayed rate doesn't visibly jump
+     * around between ticks that happen to land close together vs far
+     * apart. Called at the SAME `PROGRESS_PERSIST_INTERVAL_BYTES`-gated
+     * point `DownloadEngine` already persists progress at. A zero or
+     * negative elapsed time (clock oddities) is a no-op for the rate but
+     * still advances the sample baseline, so a later tick isn't computed
+     * against a stale timestamp. */
+    @Synchronized
+    fun recordSpeedSample(writtenBytes: Long, nowMs: Long) {
+        val elapsedSeconds = (nowMs - lastSpeedSampleTimeMs) / 1000.0
+        if (elapsedSeconds > 0) {
+            val instantRate = (writtenBytes - lastSpeedSampleBytes) / elapsedSeconds
+            bytesPerSecond = if (bytesPerSecond <= 0.0) instantRate else (0.3 * instantRate + 0.7 * bytesPerSecond)
+        }
+        lastSpeedSampleBytes = writtenBytes
+        lastSpeedSampleTimeMs = nowMs
+    }
 
     @Synchronized
     fun setPhase(next: TransferPhase) {
@@ -424,6 +479,18 @@ object DownloadEngine {
                 state.setPhase(TransferPhase.COMPLETE)
                 state.completed = record
                 state.totalBytes = record.bytes
+                // Defensive, not load-bearing in the common case: a
+                // completedPrefs entry is only ever written AFTER
+                // handleResponseInner's own cancelNotification() call for
+                // that same completion (see persist ordering there), so by
+                // construction this id's notification should already be
+                // gone. But now that DETACH (this task) means nothing OTHER
+                // than an explicit cancelNotification() call ever removes a
+                // notification, a boot-time re-seed of a terminal state is
+                // exactly the kind of transition the terminal-point audit
+                // calls for double-checking -- cheap and idempotent, so
+                // there is no reason not to call it again here too.
+                cancelNotification(id)
             }
             // Persisted-but-unfinished downloads get a state too (phase
             // NOT_ATTEMPTED), so events emitted for them after a process
@@ -540,53 +607,162 @@ object DownloadEngine {
     }
 
     /**
-     * Builds the UIDT-required notification for one download. Plain
-     * notification (default tap-to-open-app behavior) — deep-linking into a
-     * specific screen is explicitly deferred, see the design spec's
-     * Non-Goals.
+     * Builds the UIDT-required notification for one download: live
+     * determinate/indeterminate progress, a `setSubText` percentage
+     * (visible even when the notification is collapsed), and a
+     * bytes/speed/remaining-time content line when that information is
+     * available. Plain notification otherwise (default tap-to-open-app
+     * behavior) — deep-linking into a specific screen is explicitly
+     * deferred, see the design spec's Non-Goals.
+     *
+     * Reads everything it needs (title, `paused`, `bytesDownloaded` from
+     * `requestStore`; `totalBytes`/`bytesPerSecond` from the in-memory
+     * [DownloadState]) itself, rather than being handed a precomputed
+     * snapshot — so every caller always builds from whatever this engine
+     * currently knows, with no risk of a caller passing a stale snapshot.
+     * There are two callers: `DownloadUidtJobService.onStartJob` (the
+     * UIDT-required FIRST notification, via `setNotification()`) and the
+     * refresh hook inside [emitCurrentState] (every later update, via
+     * plain `NotificationManager.notify()` with the same id — see
+     * [emitCurrentState]'s doc for why that is safe regardless of which of
+     * the two established the notification first).
+     *
+     * `actions` is deliberately a parameter (default empty) rather than
+     * built internally here: a follow-up task adds Cancel/Pause/Resume
+     * `Notification.Action`s, built from `PendingIntent`s targeting a new
+     * `BroadcastReceiver` this function does not know about — an empty
+     * list today, populated by whichever caller knows how to build them
+     * once that receiver exists.
      *
      * Whole-branch review finding C2: this used to be `postNotification`,
-     * which posted via `NotificationManager.notify()`. That is NOT what a
-     * user-initiated data transfer job requires — UIDT requires
-     * `JobService.setNotification()` to be called on the JobService object
-     * itself while the job executes, or the app gets an explicit ANR within
-     * seconds on targetSdk 34+ and the job is stopped. So this now only
-     * BUILDS the notification; `DownloadUidtJobService.onStartJob` hands it
-     * to `setNotification()` (see there). Nothing in this engine posts
-     * notifications directly anymore.
+     * which posted via `NotificationManager.notify()` unconditionally.
+     * That is NOT what a user-initiated data transfer job requires — UIDT
+     * requires `JobService.setNotification()` to be called on the
+     * JobService object itself while the job executes, or the app gets an
+     * explicit ANR within seconds on targetSdk 34+ and the job is stopped.
+     * So this only BUILDS the `Notification` object; what a caller does
+     * with it (`setNotification()` vs a plain refresh `notify()`) is up to
+     * that caller. `DownloadUidtJobService.onStartJob` still unconditionally
+     * calls `setNotification()` as the first thing it does for every job
+     * dispatch, so that UIDT requirement is unaffected by anything here.
      */
-    fun buildNotification(title: String?): android.app.Notification {
+    fun buildNotification(downloadId: Long, actions: List<android.app.Notification.Action> = emptyList()): android.app.Notification {
         ensureNotificationChannel()
-        return android.app.Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle(title ?: "Downloading")
+        val metadata = requestStore.get(downloadId)
+        val state = states[downloadId]
+        val baseTitle = metadata?.title ?: "Downloading"
+        val paused = metadata?.paused ?: false
+        val totalBytes = state?.totalBytes ?: 0L
+        val bytesDownloaded = metadata?.bytesDownloaded ?: 0L
+        val pct = formatPercent(bytesDownloaded, totalBytes)
+
+        val builder = android.app.Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOngoing(true)
-            .build()
+
+        if (paused) {
+            // Nothing is actively transferring -- deliberately no
+            // setProgress() call at all (leaving one off is how you get
+            // NO progress bar, determinate or otherwise) and no
+            // speed/ETA text, just what's on disk so far.
+            builder.setContentTitle("$baseTitle — Paused")
+            builder.setContentText(pausedContentText(bytesDownloaded, totalBytes))
+        } else {
+            builder.setContentTitle(baseTitle)
+            // Determinate once a Content-Length has told us the total;
+            // indeterminate before that (or for a genuinely
+            // Content-Length-less response) -- see formatPercent's own
+            // "0/unknown total" convention.
+            val indeterminate = totalBytes <= 0
+            builder.setProgress(100, pct ?: 0, indeterminate)
+            builder.setContentText(runningContentText(bytesDownloaded, totalBytes, state?.bytesPerSecond ?: 0.0))
+        }
+        pct?.let { builder.setSubText("$it%") }
+        actions.forEach { builder.addAction(it) }
+        return builder.build()
+    }
+
+    /** Content text for a live (non-paused) download: bytes-downloaded/
+     * total, plus speed and/or a remaining-time estimate once those are
+     * available, falling back sensibly when total/speed aren't known yet
+     * (e.g. before the response headers arrive). */
+    private fun runningContentText(bytesDownloaded: Long, totalBytes: Long, bytesPerSecond: Double): String {
+        val sizePart = if (totalBytes > 0) {
+            "${formatByteSize(bytesDownloaded)} of ${formatByteSize(totalBytes)}"
+        } else {
+            "${formatByteSize(bytesDownloaded)} downloaded"
+        }
+        val speedPart = if (bytesPerSecond > 0) "${formatByteSize(bytesPerSecond.toLong())}/s" else null
+        val remainingBytes = if (totalBytes > 0) totalBytes - bytesDownloaded else 0L
+        val etaPart = formatRemainingTime(remainingBytes, bytesPerSecond)?.let { "$it left" }
+        return listOfNotNull(sizePart, speedPart, etaPart).joinToString(" · ")
+    }
+
+    /** Content text for a paused download: no speed/ETA (nothing is
+     * transferring), just how much is on disk so far. */
+    private fun pausedContentText(bytesDownloaded: Long, totalBytes: Long): String {
+        val sizePart = if (totalBytes > 0) {
+            "${formatByteSize(bytesDownloaded)} of ${formatByteSize(totalBytes)}"
+        } else {
+            "${formatByteSize(bytesDownloaded)} downloaded"
+        }
+        return "Paused · $sizePart"
     }
 
     /**
      * Backstop dismissal for a notification whose job may never "end" on
-     * its own.
+     * its own -- and, since `DownloadUidtJobService.onStartJob` now uses
+     * `JOB_END_NOTIFICATION_POLICY_DETACH` (this task), the ONLY thing
+     * that ever removes a live download's notification at all. `DETACH`
+     * means the job ending (however it ends) never touches the
+     * notification, so this call is no longer a backstop for a handful of
+     * edge cases layered on top of the system's own cleanup — it is the
+     * WHOLE cleanup mechanism, and every genuine terminal transition
+     * (complete, permanently failed, cancelled/removed) MUST call it, or
+     * that download's notification is stuck forever.
      *
-     * With `JOB_END_NOTIFICATION_POLICY_REMOVE` (see
-     * `DownloadUidtJobService.onStartJob`) the system removes the
-     * notification when the JOB ends, which covers the normal
-     * completion/permanent-failure/cancel-while-running paths. It does NOT
-     * cover a download cancelled while its job is merely SCHEDULED (no job
-     * ever started, so no job ends — `JobScheduler.cancel` just drops it),
-     * nor a notification left over from a previous `:downloader` process
-     * whose job was killed mid-flight. Cheap and idempotent, so every
-     * terminal path calls it regardless of which case it is in.
+     * Terminal-point audit (every `cancelNotification` call site in this
+     * file, confirmed correct as of the DETACH switch):
+     *  - [cancelDownload] -- the user-facing cancel/remove verb (`removeDownload`
+     *    is an alias for it). Always terminal by definition; calls it
+     *    unconditionally and idempotently for both the "job was running" and
+     *    "job was only scheduled, never started" cases (whole-branch review
+     *    finding I4).
+     *  - `runJob`'s `metadata == null` branch -- the job was dispatched for a
+     *    download that was cancelled/removed/completed in the gap between
+     *    scheduling and dispatch. No transfer ever starts, so this is the
+     *    ONLY place that would otherwise clean up its (already-attached, via
+     *    `setNotification`) notification.
+     *  - The invalid-URL/-header branch of `runAttempt` and the terminal
+     *    (4xx) branch of `handleResponseInner` -- both set
+     *    `TransferPhase.PERMANENT_FAILURE`, which is terminal by definition
+     *    (`Classification.classify` maps it to `"failed"` unconditionally,
+     *    even if `paused` happens to still be true).
+     *  - `handleResponseInner`'s success path, right after `markComplete`
+     *    succeeds -- `TransferPhase.COMPLETE`, terminal by definition.
+     *  - `init()`'s completed-info re-seed loop and `reconcileOnBoot`'s
+     *    on-disk-promotion loop (both added by this task, defensively) --
+     *    these re-derive an already-terminal state at boot rather than
+     *    reacting to a live transition, for the narrow crash windows
+     *    described at each call site. Idempotent, so harmless even in the
+     *    overwhelmingly common case where the notification is already gone.
+     *
+     * And the converse, confirmed NOT to call it (all genuinely non-terminal):
+     * `pauseDownload` (pausing must keep the notification up, showing
+     * "Paused"), `unpauseDownload`, `forceResume`, `forceRestart`,
+     * `abortAttempt` (a system-initiated pause-like stop that preserves
+     * progress and leaves the job resumable), and the pre-attempt
+     * blocked/retrying branches inside `runJob`.
+     *
+     * Cheap and idempotent (a no-op if nothing is currently posted under
+     * `downloadId`), so it is always safe to call defensively, including
+     * from boot-time reconciliation paths that are re-deriving a terminal
+     * state rather than reacting to one happening live.
      */
     fun cancelNotification(downloadId: Long) {
         val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         manager.cancel(downloadId.toInt())
     }
-
-    /** The title to show on the UIDT-required notification posted at job
-     * start — read from the persisted request metadata, if any is still
-     * live for `downloadId`. */
-    fun titleFor(downloadId: Long): String? = requestStore.get(downloadId)?.title
 
     private fun stateFor(downloadId: Long): DownloadState =
         states.computeIfAbsent(downloadId) { DownloadState() }
@@ -1433,6 +1609,11 @@ object DownloadEngine {
         state.totalBytes = totalBytes
         var written = if (outcome == ResumeOutcome.RESUMED) temp.length() else 0
         var lastPersistedAt = written
+        // Fresh baseline for THIS attempt's speed samples -- see
+        // DownloadState.resetSpeedSample's doc for why a resume after an
+        // arbitrarily long idle gap must not compute its first rate across
+        // that gap.
+        state.resetSpeedSample(written, System.currentTimeMillis())
         val append = outcome == ResumeOutcome.RESUMED
         try {
             temp.sink(append = append).buffer().use { sink ->
@@ -1486,6 +1667,9 @@ object DownloadEngine {
                         if (written - lastPersistedAt >= PROGRESS_PERSIST_INTERVAL_BYTES) {
                             requestStore.updateProgress(downloadId, written, validator)
                             lastPersistedAt = written
+                            // Same throttle as the progress persist above --
+                            // see DownloadState.recordSpeedSample's doc.
+                            state.recordSpeedSample(written, System.currentTimeMillis())
                             emitCurrentState(downloadId, bytesOverride = written, totalOverride = totalBytes)
                         }
                     }
@@ -1602,6 +1786,53 @@ object DownloadEngine {
                 Log.w(TAG, "Listener threw while handling event for download $downloadId", e)
             }
         }
+        // Notification refresh hook. This is deliberately the ONE place
+        // that refreshes the live notification, rather than a call added
+        // at every one of emitCurrentState's many call sites: every
+        // trigger for a notification update (a byte-count-driven progress
+        // tick, a status transition like running -> paused -> running, a
+        // blocked/retrying transition, ...) already goes through
+        // emitCurrentState, so putting the refresh here covers all of them
+        // for free and keeps the "when do we refresh" decision in one
+        // place. It naturally inherits emitCurrentState's own call-site
+        // throttling too: the byte-count-driven path only calls this at
+        // most once per PROGRESS_PERSIST_INTERVAL_BYTES (see
+        // handleResponseInner), while every status-transition call site
+        // calls it immediately/unthrottled -- exactly the "progress
+        // throttled, transitions immediate" behavior the design calls for,
+        // with no separate throttle needed here.
+        //
+        // Gated on `status` NOT being terminal ("complete"/"failed"):
+        // every genuine terminal transition already calls
+        // `cancelNotification(downloadId)` at (or immediately around) the
+        // same `emitCurrentState` call that reports it (see e.g.
+        // handleResponseInner's completion and PERMANENT_FAILURE paths).
+        // Refreshing unconditionally here would resurrect the very
+        // notification that sibling call just tore down -- the classic
+        // "refresh right after cancel" stale-notification bug this gate
+        // exists to prevent. For every non-terminal status this is safe to
+        // call unconditionally: `NotificationManager.notify()` with the
+        // same id either updates a notification that
+        // `DownloadUidtJobService.onStartJob`'s `setNotification()` (or a
+        // previous refresh) already posted, or posts a fresh one a beat
+        // ahead of that -- e.g. right after `startDownload` schedules a
+        // job for a brand-new download, before `onStartJob` has run yet.
+        // That is harmless: `onStartJob` still unconditionally calls
+        // `setNotification()` moments later regardless, so the UIDT
+        // job-association requirement (see `cancelNotification`'s and
+        // `buildNotification`'s own doc comments, whole-branch review
+        // finding C2) is unaffected either way.
+        if (status != "complete" && status != "failed") {
+            try {
+                val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                manager.notify(downloadId.toInt(), buildNotification(downloadId))
+            } catch (e: Exception) {
+                // Best-effort, same posture as the listener dispatch above:
+                // a notification refresh failing must not take down the
+                // transfer it's describing.
+                Log.w(TAG, "Failed to refresh notification for download $downloadId", e)
+            }
+        }
     }
 
     private fun currentMeteredAvailability(): MeteredAvailability {
@@ -1687,6 +1918,20 @@ object DownloadEngine {
                 state.completed = CompletedRecord(dest.absolutePath, dest.length())
                 state.totalBytes = dest.length()
                 requestStore.remove(id)
+                // This id's requestStore entry surviving to this exact boot
+                // check means the crash that interrupted its previous
+                // completion landed no earlier than handleResponseInner's
+                // OWN cancelNotification() call for that completion (see
+                // the persist ordering there: cancelNotification() runs
+                // before the requestStore.remove() whose absence is what
+                // makes this branch reachable at all) -- so in the by-far
+                // common case this is a no-op. The one crash window it's
+                // NOT a no-op for is a crash landing in the single-line gap
+                // between markComplete() succeeding and cancelNotification()
+                // running; belt-and-braces for that gap, and cheap /
+                // idempotent either way. See this file's terminal-point
+                // cancelNotification() audit for the full reasoning.
+                cancelNotification(id)
                 promotedAny = true
             }
         }
