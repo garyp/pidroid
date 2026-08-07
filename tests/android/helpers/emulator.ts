@@ -83,13 +83,22 @@ export async function forceStopApp(): Promise<void> {
  * `ps` filtered on the process name, then `kill` it directly — this is what
  * actually reproduces a Task-Manager "Stop" tap. See
  * `docs/superpowers/specs/2026-08-06-uidt-download-engine-design.md`'s "Why
- * a separate process" for what this is meant to prove. */
+ * a separate process" for what this is meant to prove.
+ *
+ * The kill must go through `run-as PACKAGE`, not a bare `adb shell kill`: the
+ * `:downloader` process runs under the app's uid, but `adb shell` runs as the
+ * `shell` user (uid 2000), which lacks permission to signal another uid's
+ * process — a bare `kill -9` fails with "Operation not permitted" on any
+ * non-rooted device (the norm: `sdk_gphone`/Play-store emulator images and all
+ * physical devices reject `adb root`). `run-as` re-enters the debuggable app's
+ * own uid, from which killing the app's own process is permitted, so this works
+ * regardless of root. */
 export async function killDownloaderProcess(): Promise<void> {
   const psOutput = await adb("shell", "ps", "-A");
   const line = psOutput.split("\n").find((l) => l.includes(`${PACKAGE}:downloader`));
   if (!line) return; // not running — nothing to kill, treat as already-stopped
   const pid = line.trim().split(/\s+/)[1];
-  await adb("shell", "kill", "-9", pid);
+  await adb("shell", "run-as", PACKAGE, "kill", "-9", pid);
 }
 
 /** Toggles the emulator/device's Wi-Fi radio via `svc wifi` — used to force
