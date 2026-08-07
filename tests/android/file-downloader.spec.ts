@@ -52,9 +52,12 @@ import {
   clearAppData,
   clearLogcat,
   forceStopApp,
+  deviceBack,
   forwardWebViewCdp,
   evaluateInTarget,
   hasVisibleNotification,
+  isNotificationPermissionGranted,
+  isPermissionDialogForeground,
   killDownloaderProcess,
   listDevices,
   setAirplaneMode,
@@ -62,6 +65,8 @@ import {
   setWifiEnabled,
   startApp,
   waitFor,
+  waitForMeteredOnly,
+  waitForNoNetwork,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
 import { DOWNLOAD_FIXTURE_PATH } from "./global-setup";
@@ -479,6 +484,46 @@ let hostFixtureSha256 = "";
 let redownloadFixtureSha256 = "";
 let rangeResumeFixtureSha256 = "";
 
+/**
+ * Changes POST_NOTIFICATIONS and, when that actually flips the grant state,
+ * re-establishes the CDP connection.
+ *
+ * Android restarts an app's process on ANY runtime-permission change, so
+ * `pm grant`/`pm revoke` of POST_NOTIFICATIONS kills the main WebView (and
+ * its CDP socket) out from under this file's `cdpPort`. Every test after such
+ * a flip would then fail with "fetch failed: other side closed" against the
+ * dead socket. This relaunches the app to a clean state and re-forwards CDP +
+ * re-injects the guest bundle, updating the shared `cdpPort` — mirroring
+ * notifications.spec.ts's "relaunch to a clean, dialog-free state" pattern,
+ * but additionally reconnecting CDP because this file drives the WebView.
+ *
+ * A no-op change (already in the requested state) leaves the live CDP
+ * connection untouched. On a denial the relaunched app re-requests the
+ * permission, so the system dialog is best-effort dismissed (BACK) to keep it
+ * off the WebView.
+ */
+async function setNotificationPermissionAndReconnect(granted: boolean): Promise<void> {
+  if ((await isNotificationPermissionGranted()) === granted) return; // no restart → CDP still valid
+  await setNotificationPermission(granted);
+  await forceStopApp();
+  await startApp();
+  if (!granted && (await isPermissionDialogForeground().catch(() => false))) {
+    await deviceBack(); // back out of the re-request dialog so it isn't over the WebView
+  }
+  cdpPort = await waitFor(
+    0,
+    async () => {
+      try {
+        return await forwardWebViewCdp();
+      } catch {
+        return undefined;
+      }
+    },
+    { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket after permission change" },
+  );
+  await evaluateInTarget(cdpPort, "page", guestBundle);
+}
+
 describe("file-downloader plugin (Android UIDT engine)", () => {
   beforeAll(async () => {
     const devices = await listDevices();
@@ -607,8 +652,9 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       // Simulates the user tapping Allow on MainActivity's runtime request
       // (see notifications.spec.ts for coverage of that request actually
       // firing) -- this test is about what happens once it's granted, not
-      // how it gets granted.
-      await setNotificationPermission(true);
+      // how it gets granted. Granting restarts the app process (and resolves
+      // beforeAll's still-open request dialog), so reconnect CDP.
+      await setNotificationPermissionAndReconnect(true);
 
       const raw = (await evaluateInTarget(
         cdpPort,
@@ -650,8 +696,10 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       // denying (or never granting) the permission must not break the
       // download itself, only suppress its notification. This is exactly
       // what made the original bug easy to miss in the first place --
-      // "the download is working" was true the whole time.
-      await setNotificationPermission(false);
+      // "the download is working" was true the whole time. Revoking restarts
+      // the app process (killing the WebView/CDP), so reconnect CDP before
+      // driving the download.
+      await setNotificationPermissionAndReconnect(false);
 
       const raw = (await evaluateInTarget(
         cdpPort,
@@ -671,8 +719,9 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       // that follows in this file (the shared `afterAll` above only
       // re-grants once the whole file is done) -- nothing later currently
       // touches notifications, but a future test added after this one
-      // shouldn't silently inherit a denied state.
-      await setNotificationPermission(true);
+      // shouldn't silently inherit a denied state. Re-granting restarts the
+      // app again, so reconnect CDP for the tests that follow.
+      await setNotificationPermissionAndReconnect(true);
     },
     90_000,
   );
@@ -1457,6 +1506,12 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
     async () => {
       try {
         await setAirplaneMode(true);
+        // `cmd connectivity airplane-mode enable` returns before the framework
+        // tears down the active network, and this fixture transfers over the
+        // adb-reverse loopback regardless of airplane mode — so a download
+        // started too soon completes instead of blocking. Wait for the
+        // no-network state to settle so the pre-attempt check blocks it.
+        await waitForNoNetwork();
         const raw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -1732,6 +1787,13 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       try {
         await setAirplaneMode(false);
         await setWifiEnabled(false);
+        // `svc wifi disable` returns before the framework switches the default
+        // route to (metered) cellular. This fixture is tiny and served over the
+        // adb-reverse loopback, so a download started in that window transfers
+        // to completion instead of being blocked_metered — making the setup
+        // flaky. Wait for the metered-only state to actually settle first, so
+        // the engine's pre-attempt check blocks the download deterministically.
+        await waitForMeteredOnly();
         const startRaw = (await evaluateInTarget(
           cdpPort,
           "page",
@@ -1776,23 +1838,26 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         // Redesign's headline claim: listDownloads() itself (not just a
         // live polled event) must report the correct classification after
         // a process kill — proves cursorToEntry's classification is shared
-        // by both entry points, not just the poller.
+        // by both entry points, not just the poller. Poll rather than read
+        // once: after a whole-app relaunch the `:downloader` process cold-
+        // starts and reloads DownloadRequestStore before it can report the
+        // reattached download, so a single immediate snapshot can race that
+        // load and come back empty.
         const listRaw = (await evaluateInTarget(
           newCdpPort,
           "page",
-          `
-(async () => {
-  const mod = ${GUEST_MODULE_GLOBAL};
-  const entries = await mod.listDownloads();
-  return JSON.stringify({ entries });
-})()
-`.trim(),
+          makeWaitForListStatusScript({
+            downloadId: started.downloadId,
+            expectedStatus: "blocked_metered",
+            timeoutMs: 15000,
+          }),
         )) as string;
-        const { entries } = JSON.parse(listRaw) as { entries: DownloadEventLike[] };
-        const reattachedEntry = entries.find((e) => e.downloadId === started.downloadId);
+        const { entry: reattachedEntry } = JSON.parse(listRaw) as {
+          entry?: { downloadId: number; status: string };
+        };
         expect(
           reattachedEntry?.status,
-          `listDownloads() must report blocked_metered for downloadId ${started.downloadId} after relaunch; entries=${JSON.stringify(entries)}`,
+          `listDownloads() must report blocked_metered for downloadId ${started.downloadId} after relaunch (polled 15s)`,
         ).toBe("blocked_metered");
 
         const resumeRaw = (await evaluateInTarget(
