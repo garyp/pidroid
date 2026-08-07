@@ -116,6 +116,51 @@ class AgentService : Service() {
     companion object {
         private const val TAG = "AgentService"
         const val CHANNEL_ID = "pidroid_agent_channel"
+
+        /**
+         * Load the Rust shared library that backs this class's `external fun`
+         * declarations, before any of them can be called.
+         *
+         * **Why this is needed even though it looks redundant.** Nothing in the
+         * app's own Kotlin ever loaded `libpidroid_lib.so` — it was loaded as a
+         * side effect of Tauri's *generated* activity code when `MainActivity`
+         * started. In normal operation `AgentService` runs in the same process
+         * and silently inherited that load, so the dependency was invisible.
+         *
+         * It stops being invisible the moment the service starts **without** the
+         * activity, which is exactly what `START_STICKY` arranges: when the
+         * process dies for any reason (an OS low-memory kill — the very thing
+         * this foreground service exists to survive — or a native crash), Android
+         * restarts the service alone in a fresh process. `onCreate` then called
+         * [notifyServiceStarted] against an unresolved JNI symbol and died with:
+         *
+         * ```
+         * java.lang.UnsatisfiedLinkError: No implementation found for void
+         *   app.pidroid.AgentService.notifyServiceStarted() ... is the library
+         *   loaded, e.g. System.loadLibrary?
+         *     at app.pidroid.AgentService.onCreate(AgentService.kt:285)
+         * ```
+         *
+         * Because START_STICKY keeps re-arming, that is a restart loop, not a
+         * single failure. Observed on a Pixel 10 Pro on 2026-08-07, where a
+         * native abort in the local-LLM engine killed the process and this
+         * second crash followed 1.5 s later in a new one.
+         *
+         * `pidroid_lib` matches `[lib] name` in `src-tauri/Cargo.toml`.
+         * `System.loadLibrary` is idempotent per class loader, so the common
+         * case (activity already loaded it) is a no-op.
+         */
+        init {
+            runCatching { System.loadLibrary("pidroid_lib") }
+                .onFailure {
+                    // Deliberately not rethrown: the JNI calls below will still
+                    // fail, but the service can at least reach startForeground()
+                    // and leave an attributed log line instead of an opaque
+                    // UnsatisfiedLinkError from a class initializer.
+                    Log.e(TAG, "could not load libpidroid_lib.so — JNI calls will fail", it)
+                }
+        }
+
         const val NOTIFICATION_ID = 1
         const val ACTION_START = "app.pidroid.action.START_AGENT"
         const val ACTION_STOP = "app.pidroid.action.STOP_AGENT"

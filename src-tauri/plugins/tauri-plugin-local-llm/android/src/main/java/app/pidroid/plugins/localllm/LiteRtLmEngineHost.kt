@@ -24,6 +24,7 @@
 package app.pidroid.plugins.localllm
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Capabilities
@@ -35,6 +36,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.OpenApiTool
 import com.google.ai.edge.litertlm.SamplerConfig
@@ -329,6 +331,7 @@ class LiteRtLmEngineHost(private val appContext: Context) {
         cacheDir: String?,
         speculativeDecoding: String? = null,
     ): LoadResult = lock.withLock {
+        raiseNativeLogSeverityOnDebugBuilds()
         unloadLocked()
 
         val requested = backend.lowercase()
@@ -1155,6 +1158,49 @@ class LiteRtLmEngineHost(private val appContext: Context) {
      * `build.gradle.kts` and
      * docs/superpowers/specs/2026-08-03-tensor-npu-runtime-bundling-design.md).
      */
+    /**
+     * Raise LiteRT / LiteRT-LM's own **native** log severity to VERBOSE, once
+     * per process, on debuggable builds only.
+     *
+     * The native layer has its own severity filter, independent of Android's
+     * log-tag levels — `adb shell setprop log.tag.litert VERBOSE` does not
+     * reach it. Without this, the lines that explain *why* an NPU load failed
+     * are simply never emitted, and all we see is the one-line warning
+     * `[npu_registry.cc:34] NPU accelerator could not be loaded and
+     * registered: kLiteRtStatusErrorInvalidArgument` followed by a native
+     * `abort()` inside `nativeCreateEngine` — which is exactly where the
+     * Pixel 10 Pro investigation stalled.
+     *
+     * What this unlocks, all logged under tag `litert` / `native`:
+     *  - `Dispatch API is (not) statically linked.` — decides whether LiteRT
+     *    even checks for a dispatch library directory.
+     *  - `Setting dispatch library path from main_executor_settings: <dir>` vs.
+     *    `No valid library path provided.` — whether the `nativeLibraryDir` we
+     *    pass via [Backend.NPU] actually reached the LiteRT environment as
+     *    `kLiteRtEnvOptionTagDispatchLibraryDir`.
+     *
+     * Those three lines discriminate between the only two branches that can
+     * produce `kLiteRtStatusErrorInvalidArgument` out of
+     * `LiteRtRegisterNpuAccelerator` (null environment handle, or the dispatch
+     * library directory option being unset).
+     *
+     * Debuggable-only, and deliberately not a wire field: it is a diagnostic,
+     * it is global process state (`Engine.setNativeMinLogSeverity` affects
+     * every engine instance), and release builds should not pay for verbose
+     * native logging. `ApplicationInfo.FLAG_DEBUGGABLE` is used rather than
+     * `BuildConfig.DEBUG` because this is a library module — its own
+     * `BuildConfig` describes the plugin, not the consuming app.
+     */
+    private fun raiseNativeLogSeverityOnDebugBuilds() {
+        if (nativeLogSeverityRaised) return
+        nativeLogSeverityRaised = true
+        val debuggable = (appContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable) return
+        runCatching { Engine.setNativeMinLogSeverity(LogSeverity.VERBOSE) }
+            .onSuccess { Log.i(TAG, "native LiteRT log severity raised to VERBOSE (debuggable build)") }
+            .onFailure { Log.w(TAG, "could not raise native LiteRT log severity", it) }
+    }
+
     private fun npuDispatchLibraryPresent(): Boolean {
         val dir = File(appContext.applicationInfo.nativeLibraryDir)
         val libs = dir.listFiles { f -> f.isFile && f.name.startsWith("libLiteRtDispatch") }
@@ -1426,6 +1472,18 @@ class LiteRtLmEngineHost(private val appContext: Context) {
 
     companion object {
         private const val TAG = "LocalLlm"
+
+        /**
+         * Guards [raiseNativeLogSeverityOnDebugBuilds] to one call per process.
+         *
+         * Companion-scoped, not instance-scoped, because
+         * `Engine.setNativeMinLogSeverity` is global native state — a second
+         * host instance setting it again would be harmless but would repeat the
+         * log line. `@Volatile` rather than a lock: the only cost of a lost
+         * race is setting the same value twice.
+         */
+        @Volatile
+        private var nativeLogSeverityRaised = false
 
         const val ROLE_USER = "user"
         const val ROLE_ASSISTANT = "assistant"
