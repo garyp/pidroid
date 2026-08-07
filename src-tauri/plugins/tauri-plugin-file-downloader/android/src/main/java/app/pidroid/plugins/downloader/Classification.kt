@@ -34,12 +34,21 @@ enum class TransferPhase {
  * Contract Changes: that value represented DownloadManager's own internal
  * size-over-mobile auto-cap, a mechanism specific to DownloadManager's own
  * queueing that a self-implemented engine has no analog for.
+ *
+ * `paused` is checked right after the terminal-phase checks (COMPLETE/
+ * PERMANENT_FAILURE) and before every other branch: a user-initiated pause
+ * (`DownloadEngine.pauseDownload`) overrides whatever the phase/network
+ * state would otherwise report, because unlike `blocked_metered`/
+ * `blocked_no_network` it must NOT auto-resume when conditions change —
+ * only an explicit `unpauseDownload` clears it. Terminal states are never
+ * overridden: a completed or permanently-failed download stays "complete"/
+ * "failed" even if it happens to still be marked paused.
  */
-fun classify(phase: TransferPhase, allowMetered: Boolean, metered: MeteredAvailability): String = when (phase) {
+fun classify(phase: TransferPhase, allowMetered: Boolean, metered: MeteredAvailability, paused: Boolean): String = when (phase) {
     TransferPhase.COMPLETE -> "complete"
     TransferPhase.PERMANENT_FAILURE -> "failed"
-    TransferPhase.RUNNING -> "running"
-    TransferPhase.NOT_ATTEMPTED, TransferPhase.FAILED_ATTEMPT -> when (metered) {
+    TransferPhase.RUNNING -> if (paused) "paused" else "running"
+    TransferPhase.NOT_ATTEMPTED, TransferPhase.FAILED_ATTEMPT -> if (paused) "paused" else when (metered) {
         MeteredAvailability.NO_NETWORK -> "blocked_no_network"
         MeteredAvailability.METERED_ONLY -> if (allowMetered) retryOrQueued(phase) else "blocked_metered"
         MeteredAvailability.UNMETERED_AVAILABLE -> retryOrQueued(phase)

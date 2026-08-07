@@ -36,6 +36,15 @@ data class DownloadRequestMetadata(
      * attempt. Null if the server sent neither (resume is still attempted
      * without a validator — see RangeResume.kt's `buildResumeHeaders`). */
     val validator: String? = null,
+    /** True iff the user explicitly paused this download (`DownloadEngine
+     * .pauseDownload`) and it has not since been explicitly resumed
+     * (`unpauseDownload`). Distinct from the network-driven
+     * `blocked_metered`/`blocked_no_network` classifications: those
+     * auto-resume the moment conditions change, this one does not —
+     * `rescheduleLiveDownloads()`'s boot-time sweep skips any download with
+     * `paused == true`, so it stays paused across app/device restarts until
+     * the user (or a future notification action) explicitly resumes it. */
+    val paused: Boolean = false,
 )
 
 /**
@@ -125,6 +134,17 @@ class DownloadRequestStore(ctx: Context) {
         persist()
     }
 
+    /** Updates only the `paused` flag of an existing entry, leaving every
+     * other field exactly as it is — same shape as [updateAllowMetered], for
+     * the same reason: a targeted field update rather than a read-modify-
+     * `put`, so this can't roll back a concurrent progress persist. */
+    fun updatePaused(downloadId: Long, paused: Boolean) {
+        val current = cache[downloadId] ?: return
+        if (current.paused == paused) return
+        cache[downloadId] = current.copy(paused = paused)
+        persist()
+    }
+
     /** Drops any persisted entry whose downloadId isn't in `liveDownloadIds`
      * — defensive cleanup for an entry that somehow survived past its
      * download's own removal (e.g. a crash between the two). Called once
@@ -155,6 +175,7 @@ class DownloadRequestStore(ctx: Context) {
         put("description", m.description ?: JSONObject.NULL)
         put("bytesDownloaded", m.bytesDownloaded)
         put("validator", m.validator ?: JSONObject.NULL)
+        put("paused", m.paused)
     }
 
     private fun fromJson(obj: JSONObject): DownloadRequestMetadata {
@@ -169,6 +190,7 @@ class DownloadRequestStore(ctx: Context) {
             description = if (obj.isNull("description")) null else obj.getString("description"),
             bytesDownloaded = obj.optLong("bytesDownloaded", 0),
             validator = if (obj.isNull("validator") || !obj.has("validator")) null else obj.getString("validator"),
+            paused = obj.optBoolean("paused", false),
         )
     }
 

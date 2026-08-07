@@ -492,6 +492,13 @@ object DownloadEngine {
      * requestStore entry at all by then; the check is kept for the same
      * defensive reason `listDownloads` keeps its own.)
      *
+     * A download with `paused == true` is skipped too — see
+     * [DownloadEngine.pauseDownload]. This is the mechanism that makes a
+     * user pause survive an app/device restart: without this check, a
+     * paused-but-live download would look exactly like any other
+     * job-less-but-live entry above and get auto-rescheduled on the very
+     * next boot, defeating the entire point of pausing.
+     *
      * A download that ALREADY has a job (pending or executing) is skipped
      * too — see [UidtScheduler.isJobPending]. That is not just an
      * optimization: `init()` is called by `DownloadUidtJobService.onStartJob`
@@ -503,6 +510,7 @@ object DownloadEngine {
             val metadata = requestStore.get(id) ?: continue
             val phase = states[id]?.phase ?: TransferPhase.NOT_ATTEMPTED
             if (phase == TransferPhase.COMPLETE || phase == TransferPhase.PERMANENT_FAILURE) continue
+            if (metadata.paused) continue
             if (UidtScheduler.isJobPending(appContext, id)) continue
             Log.i(TAG, "Boot: download $id is live but has no job behind it; re-scheduling")
             if (!UidtScheduler.scheduleJob(appContext, id, metadata.allowMetered)) {
@@ -807,34 +815,52 @@ object DownloadEngine {
      * plain resume and the persisted flag is left exactly as the user set it
      * when they started the download.
      *
-     * If an attempt is ALREADY in flight for this download, this is a
-     * deliberate no-op (beyond re-emitting current state): the download is
-     * by definition already resuming, and scheduling another job for it
-     * would only produce a dispatch that `runJob` has to decline. Doing it
-     * this way — rather than resetting the phase and scheduling
-     * unconditionally, as this function used to — also removes `forceResume`
-     * from the set of paths that could ever put two attempts on the same
-     * temp file. (Note that an in-flight attempt classifies as `running`, so
-     * the metered flip above can never race one: it only fires for a
+     * The actual "make a job happen" part — no-op if an attempt is already
+     * in flight, else requeue and schedule, throwing if JobScheduler refuses
+     * — is the shared [reschedule] helper; see its doc for that behavior and
+     * the `@throws`. (Note that an in-flight attempt classifies as `running`,
+     * so the metered flip above can never race one: it only fires for a
      * download that is not transferring.)
-     *
-     * @throws IllegalStateException if JobScheduler refuses the job (see
-     *   [UidtScheduler.scheduleJob]) — reported to the caller rather than
-     *   silently returning a success this function did not achieve.
      */
     fun forceResume(downloadId: Long): Long? {
         val metadata = requestStore.get(downloadId) ?: return null
         val state = stateFor(downloadId)
         var allowMetered = metadata.allowMetered
         if (!allowMetered &&
-            classify(state.phase, false, currentMeteredAvailability()) == "blocked_metered"
+            classify(state.phase, false, currentMeteredAvailability(), metadata.paused) == "blocked_metered"
         ) {
             Log.i(TAG, "forceResume($downloadId): download is blocked on metered data; enabling metered for it")
             requestStore.updateAllowMetered(downloadId, true)
             allowMetered = true
         }
+        return reschedule(downloadId, state, allowMetered, "forceResume")
+    }
+
+    /**
+     * Shared tail of [forceResume] and [unpauseDownload]: if no attempt is
+     * already in flight, resets the phase and asks `UidtScheduler` to
+     * schedule a job for it, throwing on refusal so the caller sees the
+     * failure rather than a silent no-op; either way, re-emits current
+     * state.
+     *
+     * Deliberately does NOT touch `requestStore`'s `allowMetered` or
+     * `paused` fields — those are each caller's own business (the metered
+     * flip is exclusive to [forceResume]; clearing `paused` is exclusive to
+     * [unpauseDownload]) so this helper only ever does the "make a job
+     * happen" part common to both.
+     *
+     * If an attempt is ALREADY in flight for this download, this is a
+     * deliberate no-op (beyond re-emitting current state): the download is
+     * by definition already resuming, and scheduling another job for it
+     * would only produce a dispatch that `runJob` has to decline.
+     *
+     * @throws IllegalStateException if JobScheduler refuses the job (see
+     *   [UidtScheduler.scheduleJob]) — reported to the caller rather than
+     *   silently returning a success this function did not achieve.
+     */
+    private fun reschedule(downloadId: Long, state: DownloadState, allowMetered: Boolean, caller: String): Long {
         if (!state.requeueIfIdle()) {
-            Log.i(TAG, "forceResume($downloadId): an attempt is already in flight; nothing to do")
+            Log.i(TAG, "$caller($downloadId): an attempt is already in flight; nothing to do")
             emitCurrentState(downloadId)
             return downloadId
         }
@@ -964,6 +990,61 @@ object DownloadEngine {
         }
     }
 
+    /**
+     * User-initiated pause: stops the in-flight transfer WITHOUT discarding
+     * resume state or the partial temp file — same "preserve bytes"
+     * primitive as [abortAttempt] (`StopReason.ABORT`, then a RUNNING-only
+     * compare-and-set demotion to NOT_ATTEMPTED) — but unlike `abortAttempt`
+     * this is PERMANENT until an explicit [unpauseDownload]:
+     *
+     * - `abortAttempt` is SYSTEM-initiated, via `DownloadUidtJobService
+     *   .onStopJob` reacting to a lost UIDT constraint (e.g. Wi-Fi drops).
+     *   It leaves the UIDT job scheduled/pending, so the job auto-resumes
+     *   the moment the constraint is satisfied again — that's the whole
+     *   point of `blocked_metered`/`blocked_no_network` auto-recovering.
+     * - `pauseDownload` is USER-initiated (the notification/in-app Pause
+     *   button). It additionally cancels the UIDT job outright
+     *   (`UidtScheduler.cancelJob`) — a cancelled job cannot be
+     *   constraint-redispatched by JobScheduler, which is the actual
+     *   mechanism that prevents auto-resume here — and persists `paused =
+     *   true` so the state survives an app/device restart (`requestStore
+     *   .updatePaused`, and `rescheduleLiveDownloads()`'s boot sweep skips
+     *   it). Only [unpauseDownload] clears it.
+     *
+     * A no-op (mirroring `abortAttempt`) if the download isn't known to
+     * in-memory state.
+     */
+    fun pauseDownload(downloadId: Long) {
+        val state = states[downloadId] ?: return
+        state.stopCurrentAttempt(StopReason.ABORT)
+        state.compareAndSetPhase(TransferPhase.RUNNING, TransferPhase.NOT_ATTEMPTED)
+        UidtScheduler.cancelJob(appContext, downloadId)
+        requestStore.updatePaused(downloadId, true)
+        emitCurrentState(downloadId)
+    }
+
+    /**
+     * User-initiated resume of a download paused via [pauseDownload]:
+     * clears the persisted `paused` flag, then reschedules exactly like
+     * [forceResume]'s tail (see [reschedule]) — EXCEPT it does not touch
+     * `allowMetered` at all. Resuming from an explicit user pause carries no
+     * statement about which networks the user is willing to spend for it;
+     * that flag stays exactly as it was before the pause (unlike
+     * `forceResume`'s blocked-metered flip, which exists specifically for
+     * the "Download over cellular data anyway" button).
+     *
+     * @return the downloadId, or null if it isn't known to `requestStore`
+     *   (mirrors [forceResume]'s null-handling).
+     * @throws IllegalStateException if JobScheduler refuses the job — see
+     *   [reschedule].
+     */
+    fun unpauseDownload(downloadId: Long): Long? {
+        val metadata = requestStore.get(downloadId) ?: return null
+        requestStore.updatePaused(downloadId, false)
+        val state = stateFor(downloadId)
+        return reschedule(downloadId, state, metadata.allowMetered, "unpauseDownload")
+    }
+
     fun listDownloads(): List<DownloadEntrySnapshot> =
         (requestStore.allIds() + states.keys).distinct().mapNotNull { id ->
             val state = states[id]
@@ -988,7 +1069,7 @@ object DownloadEngine {
             val metadata = requestStore.get(id) ?: return@mapNotNull null
             DownloadEntrySnapshot(
                 downloadId = id,
-                status = classify(phase, metadata.allowMetered, currentMeteredAvailability()),
+                status = classify(phase, metadata.allowMetered, currentMeteredAvailability(), metadata.paused),
                 bytesDownloaded = metadata.bytesDownloaded,
                 totalBytes = state?.totalBytes ?: 0L,
                 absolutePath = null,
@@ -1470,7 +1551,7 @@ object DownloadEngine {
     ) {
         val state = states[downloadId] ?: return
         val metadata = requestStore.get(downloadId)
-        val status = classify(state.phase, metadata?.allowMetered ?: false, currentMeteredAvailability())
+        val status = classify(state.phase, metadata?.allowMetered ?: false, currentMeteredAvailability(), metadata?.paused ?: false)
         val snapshot = DownloadEventSnapshot(
             downloadId = downloadId,
             status = status,
