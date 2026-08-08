@@ -81,6 +81,18 @@ class DownloadRequestStore(ctx: Context) {
         ctx.getSharedPreferences("pidroid_downloader_state", Context.MODE_PRIVATE)
     private val cache = ConcurrentHashMap<Long, DownloadRequestMetadata>()
 
+    // Serialises every read-modify-write mutation below (and its persist()).
+    // ConcurrentHashMap makes a single get/put atomic, but the "read current,
+    // copy with one field changed, put it back" sequence in updateProgress/
+    // updatePaused/updateAllowMetered is NOT atomic across methods: two of them
+    // racing on the same id (e.g. an aborting attempt's final updateProgress
+    // interleaving with a user's updatePaused) can lose one field's write —
+    // observed as a paused download coming back "running" after a relaunch
+    // because the paused flag was clobbered before it was persisted. The
+    // targeted-field-update design comments below reduce, but do not eliminate,
+    // that window on their own; this lock closes it.
+    private val writeLock = Any()
+
     init {
         val raw = prefs.getString(KEY, null)
         if (raw != null) {
@@ -96,22 +108,22 @@ class DownloadRequestStore(ctx: Context) {
         }
     }
 
-    fun put(downloadId: Long, metadata: DownloadRequestMetadata) {
+    fun put(downloadId: Long, metadata: DownloadRequestMetadata) = synchronized(writeLock) {
         cache[downloadId] = metadata
         persist()
     }
 
     fun get(downloadId: Long): DownloadRequestMetadata? = cache[downloadId]
 
-    fun remove(downloadId: Long) {
+    fun remove(downloadId: Long) = synchronized(writeLock) {
         if (cache.remove(downloadId) != null) persist()
     }
 
     /** Updates only the resume-state fields for an in-progress download,
      * called on DownloadEngine's throttled persist cadence (not on every
      * chunk — see the design spec's progress-persistence rationale). */
-    fun updateProgress(downloadId: Long, bytesDownloaded: Long, validator: String?) {
-        val current = cache[downloadId] ?: return
+    fun updateProgress(downloadId: Long, bytesDownloaded: Long, validator: String?) = synchronized(writeLock) {
+        val current = cache[downloadId] ?: return@synchronized
         cache[downloadId] = current.copy(bytesDownloaded = bytesDownloaded, validator = validator)
         persist()
     }
@@ -127,9 +139,9 @@ class DownloadRequestStore(ctx: Context) {
      * than a read-modify-`put` at the call site, for the same reason
      * `updateProgress` is: a `put` of a metadata object read earlier could
      * roll back a concurrent progress persist. */
-    fun updateAllowMetered(downloadId: Long, allowMetered: Boolean) {
-        val current = cache[downloadId] ?: return
-        if (current.allowMetered == allowMetered) return
+    fun updateAllowMetered(downloadId: Long, allowMetered: Boolean) = synchronized(writeLock) {
+        val current = cache[downloadId] ?: return@synchronized
+        if (current.allowMetered == allowMetered) return@synchronized
         cache[downloadId] = current.copy(allowMetered = allowMetered)
         persist()
     }
@@ -138,9 +150,9 @@ class DownloadRequestStore(ctx: Context) {
      * other field exactly as it is — same shape as [updateAllowMetered], for
      * the same reason: a targeted field update rather than a read-modify-
      * `put`, so this can't roll back a concurrent progress persist. */
-    fun updatePaused(downloadId: Long, paused: Boolean) {
-        val current = cache[downloadId] ?: return
-        if (current.paused == paused) return
+    fun updatePaused(downloadId: Long, paused: Boolean) = synchronized(writeLock) {
+        val current = cache[downloadId] ?: return@synchronized
+        if (current.paused == paused) return@synchronized
         cache[downloadId] = current.copy(paused = paused)
         persist()
     }
@@ -149,9 +161,9 @@ class DownloadRequestStore(ctx: Context) {
      * — defensive cleanup for an entry that somehow survived past its
      * download's own removal (e.g. a crash between the two). Called once
      * at DownloadEngine construction. */
-    fun sweepOrphans(liveDownloadIds: Set<Long>) {
+    fun sweepOrphans(liveDownloadIds: Set<Long>) = synchronized(writeLock) {
         val stale = cache.keys.filter { it !in liveDownloadIds }
-        if (stale.isEmpty()) return
+        if (stale.isEmpty()) return@synchronized
         stale.forEach { cache.remove(it) }
         persist()
     }
