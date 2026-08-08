@@ -1,7 +1,8 @@
 [default]
 description = "Default permissions for the file-downloader plugin"
 permissions = [
-  "allow-start-download", "allow-watch-download", "allow-list-downloads",
-  "allow-cancel-download", "allow-remove-download", "allow-sha256",
-  "allow-get-downloads-root",
+  "allow-start-download", "allow-watch-download", "allow-force-resume",
+  "allow-force-restart", "allow-pause-download", "allow-unpause-download",
+  "allow-list-downloads", "allow-cancel-download",
+  "allow-remove-download", "allow-sha256", "allow-get-downloads-root",
 ]

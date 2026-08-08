@@ -85,7 +85,7 @@ describe("findOrphanedDownloads", () => {
     const catalog: LocalModelEntry[] = [];
     const downloads = [
       row({ downloadId: 1, status: "running" }),
-      row({ downloadId: 2, status: "paused" }),
+      row({ downloadId: 2, status: "queued" }),
       row({ downloadId: 3, status: "failed" }),
     ];
     expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);

@@ -164,6 +164,8 @@ export const tauriMockInitScript = `
   let mockDownloadsRoot = "/mock/downloads-root";
   const mockSha256ByPath = new Map(); // absolutePath -> hex string
   const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
+  const mockPauseShouldFail = new Set(); // downloadIds whose NEXT pause_download() rejects once, then clears
+  const mockUnpauseShouldFail = new Set(); // downloadIds whose NEXT unpause_download() rejects once, then clears
   let mockLocalLlmStatus = { loaded: false };
   // Task 8 (per-SoC model selection): plugin:local-llm|get_device_soc's
   // canned response. Defaults to the desktop stub's all-null shape (see
@@ -232,6 +234,15 @@ export const tauriMockInitScript = `
     // reverts to normal success) — drives the failed-cancel journey.
     failNextCancel(downloadId) {
       mockCancelShouldFail.add(downloadId);
+    },
+    // Makes the NEXT pause_download(downloadId) / unpause_download(downloadId)
+    // call reject once (then reverts to normal success) — drives the
+    // failed-pause / failed-resume notice journeys.
+    failNextPause(downloadId) {
+      mockPauseShouldFail.add(downloadId);
+    },
+    failNextUnpause(downloadId) {
+      mockUnpauseShouldFail.add(downloadId);
     },
     setLocalLlmStatus(status) {
       mockLocalLlmStatus = status;
@@ -806,6 +817,55 @@ export const tauriMockInitScript = `
       case "plugin:file-downloader|watch_download": {
         mockDownloadChannels.set(args.downloadId, args.onEvent);
         return null;
+      }
+      case "plugin:file-downloader|force_resume": {
+        // Mirrors the real UIDT engine: a TRUE resume that reuses the SAME
+        // downloadId (see DownloadEngine.kt's forceResume — it does not
+        // touch persisted bytesDownloaded/validator, it just re-schedules a
+        // job for the existing request). It also re-registers the caller's
+        // new Channel for that id, exactly as DownloaderPlugin.forceResume
+        // does with its own channels[downloadId] = args.onEvent assignment.
+        //
+        // This used to mint a NEW downloadId, describing PR #104's
+        // pre-migration DownloadManager-based cancel-and-recreate — factually
+        // wrong since the UIDT migration (whole-branch review finding I8).
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
+      }
+      case "plugin:file-downloader|force_restart": {
+        // Same same-id semantics as force_resume above (DownloadEngine.kt's
+        // forceRestart re-schedules a job for the EXISTING downloadId), but
+        // this is the byte-0 "discard partial progress" escape hatch rather
+        // than a Range-based resume. The mock doesn't need to model
+        // "discards bytes" itself — LocalModelSection's handleForceRestart
+        // already optimistically resets bytesDownloaded to 0 client-side
+        // before this call resolves (see its doc comment).
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
+      }
+      case "plugin:file-downloader|pause_download": {
+        // Mirrors DownloadEngine.kt's pauseDownload: cancels the job outright
+        // (real engine) but leaves the caller's existing Channel registered —
+        // a paused download is still watchable, not removed, unlike cancel.
+        // Returns void, matching the Rust command's Result<(), String>.
+        if (mockPauseShouldFail.has(args.downloadId)) {
+          mockPauseShouldFail.delete(args.downloadId);
+          throw new Error("Pause failed (test-injected)");
+        }
+        return null;
+      }
+      case "plugin:file-downloader|unpause_download": {
+        // Same same-id semantics as force_resume above (DownloadEngine.kt's
+        // unpauseDownload re-schedules a job for the EXISTING downloadId,
+        // clearing the paused flag) — reuses the caller's downloadId and
+        // re-registers its new Channel, exactly as DownloaderPlugin.unpauseDownload
+        // does with its own channels[downloadId] = args.onEvent assignment.
+        if (mockUnpauseShouldFail.has(args.downloadId)) {
+          mockUnpauseShouldFail.delete(args.downloadId);
+          throw new Error("Unpause failed (test-injected)");
+        }
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
       }
       case "plugin:file-downloader|list_downloads":
         return mockListDownloadsRows;

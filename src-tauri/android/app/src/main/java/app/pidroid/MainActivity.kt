@@ -1,11 +1,15 @@
 package app.pidroid
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -161,6 +165,35 @@ class MainActivity : TauriActivity() {
      */
     private var pendingDeepLinkUri: String? = null
 
+    /**
+     * Must be registered as a field (not from inside `onCreate`'s body) — the
+     * Activity Result API requires `registerForActivityResult` to be called
+     * before the Activity reaches STARTED, and a field initializer runs during
+     * construction, well before `onCreate`.
+     *
+     * A denial is not an error — every notification-posting path already
+     * degrades gracefully with the permission simply suppressing display,
+     * not failing.
+     *
+     * On a GRANT, explicitly re-posts AgentService's foreground notification
+     * if it's already running. This call is fire-and-forget relative to
+     * `MainWebViewHolder.startAgentService()`, called synchronously right
+     * after it in `onCreate` below — on a genuinely fresh install/`pm
+     * clear`, AgentService's own `startForeground()` call (required within
+     * 5s of `startForegroundService`) races this still-open dialog and can
+     * lose, so its FIRST notification would otherwise silently never
+     * display until some later event (a session-name change, or the next
+     * app restart once the grant is already decided) happened to refresh
+     * it. See `AgentService.repostCurrentNotification`'s doc comment.
+     */
+    private val requestNotificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Log.d("PiDroid", "POST_NOTIFICATIONS permission ${if (granted) "granted" else "denied"}")
+            if (granted) {
+                AgentService.repostCurrentNotification()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         instance = this
         enableEdgeToEdge()
@@ -191,6 +224,19 @@ class MainActivity : TauriActivity() {
         // PluginManager.onNewIntent etc.) sees the correct launch intent.
         if (isViewIntent) {
             setIntent(originalIntent)
+        }
+
+        // Request POST_NOTIFICATIONS if not already granted (API 33+, "dangerous"
+        // permission -- denied by default). Both AgentService's persistent
+        // foreground notification and the file-downloader plugin's UIDT job
+        // notification depend on this; without it they silently never appear
+        // even though the underlying foreground service / download job runs
+        // fine (see AndroidManifest.xml's doc comment on the permission).
+        // A no-op if already granted, and the system itself suppresses the
+        // dialog after the user has denied it twice -- no extra bookkeeping
+        // needed here.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         // Store the application context for service lifecycle JNI calls.

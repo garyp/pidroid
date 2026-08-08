@@ -24,6 +24,18 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!--
+        Required to show any notification at all (API 33+, a "dangerous" runtime
+        permission denied by default until the user grants it). Without this,
+        every notification the app posts (AgentService's persistent foreground
+        notification, and the file-downloader plugin's UIDT job notification)
+        is silently suppressed by the system: no crash, no error, the underlying
+        work (foreground service, download job) still runs, the notification
+        just never appears. MainActivity.onCreate requests this at runtime; see
+        its doc comment.
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
         Required for WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY in AgentService.
         This is a "special permission" (AppOpsManager.OP_SYSTEM_ALERT_WINDOW) that cannot
         be auto-granted. The user must grant it manually:

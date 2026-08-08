@@ -360,6 +360,11 @@ declare global {
         event: { status: string; bytesDownloaded: number; totalBytes: number; reason?: string; absolutePath?: string },
       ) => void;
       failNextCancel: (downloadId: number) => void;
+      /** Makes the NEXT `plugin:file-downloader|pause_download(downloadId)` /
+       * `unpause_download(downloadId)` call reject once, then revert to
+       * normal success — see tauri-mock.ts's `failNextPause`/`failNextUnpause`. */
+      failNextPause: (downloadId: number) => void;
+      failNextUnpause: (downloadId: number) => void;
       /**
        * Task 6 (`tests/e2e/local-model-settings.spec.ts` "Load now:
        * forced-MTP-unsupported failure" case): makes the NEXT

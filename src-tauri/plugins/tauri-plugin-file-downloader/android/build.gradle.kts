@@ -10,10 +10,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        // Matches the consuming app and ANDROID_MIN_SDK in
+        // UIDT (JobInfo.setUserInitiated) requires API 34+. Bumped from 28 —
+        // PiDroid targets Pixel 10 Pro (API 36) only, well above this floor.
+        // Must equal minSdk in the app module and ANDROID_MIN_SDK in
         // scripts/android-versions.env (enforced by
         // tests/android-versions-consistency.test.ts).
-        minSdk = 28
+        minSdk = 34
     }
 
     // Mirrors the compile settings every other Tauri Android plugin in this
@@ -24,6 +26,21 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    // Robolectric (Task 4: NotificationContentTest) needs AGP to package this
+    // module's merged manifest (POST_NOTIFICATIONS permission, the
+    // DownloadActionReceiver <receiver> entry) onto the unit-test classpath so
+    // its simulated PackageManager/ShadowApplication can see them -- without
+    // this, `ApplicationProvider.getApplicationContext()` still works, but
+    // manifest-derived lookups like `getPackageInfo(..., GET_PERMISSIONS)`
+    // silently come back empty. This module has no `res/` of its own, but the
+    // flag is still what makes AGP emit the merged-manifest resources.ap_ that
+    // Robolectric reads at test time, not just an actual-resources concern.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
     }
 }
 
@@ -54,4 +71,17 @@ dependencies {
     // consuming app's generated root settings.gradle (see this plugin's own
     // android/settings.gradle for the standalone-build equivalent).
     implementation(project(":tauri-android"))
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    // Robolectric (Task 4): the first genuinely Android-framework-dependent
+    // test in this codebase (see NotificationContentTest.kt's class doc for
+    // why the three pre-existing Kotlin JUnit files deliberately don't need
+    // this). 4.16.1 is the latest published NON-beta 4.x release as of this
+    // writing (4.17 is still beta-only on Maven Central) and supports this
+    // module's compileSdk/minSdk (34) comfortably.
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    // ApplicationProvider.getApplicationContext() -- the Robolectric-shadowed
+    // Context NotificationContentTest builds notifications against. 1.7.0 is
+    // the latest published stable (non-alpha/beta/rc) release.
+    testImplementation("androidx.test:core:1.7.0")
 }

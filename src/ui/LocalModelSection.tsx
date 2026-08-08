@@ -55,6 +55,10 @@ import {
   listDownloads,
   cancelDownload,
   removeDownload,
+  forceResume,
+  forceRestart,
+  pauseDownload,
+  unpauseDownload,
   sha256,
   getDownloadsRoot,
   type DownloadEntry,
@@ -127,9 +131,15 @@ type PinnedModelEntry = LocalModelEntry & {
  * — rebuilt on every mount from `listDownloads()` + localStorage. `notice` is
  * carried on every variant (not just "idle") so a transient error (e.g. a
  * failed Delete) can be shown without discarding the state it happened in. */
+/** The in-progress sub-states a "downloading" row can be in — everything
+ * but "running"/"queued" is DownloaderPlugin.kt's own classification (see
+ * its `classifyStatus` doc comment), not something this component
+ * interprets itself. */
+type DownloadingSubState = "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "paused";
+
 type EntryRuntimeState =
   | { status: "idle"; notice?: string }
-  | { status: "downloading"; downloadId: number; bytesDownloaded: number; totalBytes: number; reason?: string; allowMetered?: boolean; notice?: string }
+  | { status: "downloading"; downloadId: number; downloadState: DownloadingSubState; bytesDownloaded: number; totalBytes: number; notice?: string }
   | { status: "verifying"; downloadId: number; notice?: string }
   | { status: "ready"; downloadId: number; absolutePath: string; notice?: string };
 
@@ -141,12 +151,6 @@ const IDLE_STATE: EntryRuntimeState = { status: "idle" };
  * real `downloadId`), in which case the resolved-promise handler must NOT
  * clobber that already-more-current state — see `startEntryDownload`. */
 const PENDING_DOWNLOAD_ID = -1;
-
-/** The one DownloadManager pause reason (Kotlin's `reasonToString()`) this
- * feature acts on — Android queued the request because only a metered
- * connection is currently available. Exported so the unit test asserts
- * against the same literal instead of a second hand-typed copy. */
-export const PAUSED_QUEUED_FOR_WIFI = "PAUSED_QUEUED_FOR_WIFI";
 
 /** Composes the absolute path a catalog entry's file lives/will live at,
  * duplicating `joinDownloadsPath` from `src/extensions-default/local-model-provider.ts`
@@ -643,35 +647,49 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * download found at boot (no known prior ready state to revert to in
    * either case) — those keep the original idle-on-failure behavior.
    *
-   * `allowMetered` (whole-branch review fix): whether THIS download was
-   * itself started with `allowMetered: true` (e.g. via `handleForceCellular`)
-   * — carried through so the render can tell "paused for Wi-Fi, never tried
-   * metered" apart from "paused for Wi-Fi despite metered being allowed" (a
-   * real device/carrier data cap, `getMaxBytesOverMobile()`, can re-pause
-   * with the identical reason even with metered allowed). Defaults to
-   * `false` — the boot-time reattach path has no record of what the
-   * original request was started with, so a reattached download is
-   * conservatively treated as "haven't tried metered yet". */
+   * Every non-terminal `event.status` value (`"running"`, `"queued"`,
+   * `"retrying"`, `"blocked_metered"`, `"blocked_no_network"`) maps straight
+   * into `downloadState` — the plugin has already done all the
+   * classification (see DownloaderPlugin.kt's `classifyStatus`), this
+   * component just renders it. */
   function handleDownloadEvent(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     event: DownloadEvent,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
-    allowMetered: boolean = false,
   ): void {
     const key = slotKey(entry.id, preferred.soc);
-    if (event.status === "running" || event.status === "paused") {
-      setEntryStates((prev) => ({
-        ...prev,
-        [key]: {
-          status: "downloading",
-          downloadId: event.downloadId,
-          bytesDownloaded: event.bytesDownloaded,
-          totalBytes: event.totalBytes,
-          reason: event.reason,
-          allowMetered,
-        },
-      }));
+    const downloadState = event.status;
+    if (downloadState !== "complete" && downloadState !== "failed") {
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        // Staleness guard (whole-branch review finding): this callback
+        // stays registered on a download's onEvent channel for as long as
+        // the native side keeps delivering to it, which can outlive this
+        // handler's original reason for existing — e.g. a user cancels
+        // while a concurrent pauseDownload() call is still in flight, and
+        // its "paused" event lands on the channel after handleCancel
+        // already reset entryStates[key] to idle. Applying it anyway would
+        // resurrect a download the user just cancelled. Only apply if the
+        // slot is STILL "downloading" for this exact downloadId (or still
+        // optimistically PENDING_DOWNLOAD_ID — resume flows reuse the SAME
+        // downloadId rather than minting a new one, so an event for the
+        // resumed download can legitimately arrive before its own
+        // optimistic placeholder gets swapped back to the real id).
+        const stillLive =
+          !!cur && cur.status === "downloading" && (cur.downloadId === event.downloadId || cur.downloadId === PENDING_DOWNLOAD_ID);
+        if (!stillLive) return prev;
+        return {
+          ...prev,
+          [key]: {
+            status: "downloading",
+            downloadId: event.downloadId,
+            downloadState,
+            bytesDownloaded: event.bytesDownloaded,
+            totalBytes: event.totalBytes,
+          },
+        };
+      });
     } else if (event.status === "complete") {
       clearActiveDownloadId(entry.id, preferred.soc);
       if (!event.absolutePath) {
@@ -793,8 +811,8 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
               // stale mapping) — drop it and fall through to the
               // absolutePath-based fallback below.
               clearActiveDownloadId(entry.id, preferred.soc);
-            } else if (row.status === "running" || row.status === "paused") {
-              nextStates[key] = { status: "downloading", downloadId: row.downloadId, bytesDownloaded: row.bytesDownloaded, totalBytes: row.totalBytes };
+            } else if (row.status !== "complete" && row.status !== "failed") {
+              nextStates[key] = { status: "downloading", downloadId: row.downloadId, downloadState: row.status, bytesDownloaded: row.bytesDownloaded, totalBytes: row.totalBytes };
               watchDownload(row.downloadId, (event) => {
                 // Guard against a StrictMode double-invoked effect (or a real
                 // unmount) resolving after this run was torn down — without
@@ -969,12 +987,11 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     previousReadyState?: Extract<EntryRuntimeState, { status: "ready" }>,
-    allowMetered: boolean = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
       ...prev,
-      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, bytesDownloaded: 0, totalBytes: preferred.sizeBytes, allowMetered },
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: 0, totalBytes: preferred.sizeBytes },
     }));
     try {
       const headers = entry.requiresHfToken && hfToken ? { Authorization: `Bearer ${hfToken}` } : undefined;
@@ -983,11 +1000,10 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           url: preferred.url,
           relativePath: modelRelativePath(entry, preferred.soc),
           headers,
-          allowMetered,
           title: entry.name,
           description: "Downloading model…",
         },
-        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState, allowMetered),
+        (event) => handleDownloadEvent(entry, preferred, event, previousReadyState),
       );
       writeActiveDownloadId(entry.id, preferred.soc, downloadId);
       setEntryStates((prev) => {
@@ -1131,48 +1147,199 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     setEntryStates((prev) => ({ ...prev, [key]: IDLE_STATE }));
   }
 
-  /** Cancels a download currently paused waiting for Wi-Fi and immediately
-   * restarts the same slot with `allowMetered: true`. DownloadManager has no
-   * API to change an already-enqueued request's network constraint, so
-   * cancel-then-restart is the only way to "allow metered" for a request
-   * that's already paused.
-   *
-   * Whole-branch review fix: this DOES discard any bytes already
-   * downloaded — `DownloadManager.remove()` deletes the temp file (see
-   * `DownloaderPlugin.kt`'s `removeById`), and `PAUSED_QUEUED_FOR_WIFI`
-   * fires on ANY resume attempt, not just at enqueue time, so a download
-   * that dropped from Wi-Fi to cellular mid-transfer pauses with this
-   * exact reason too. The render below warns the user before they click
-   * when `bytesDownloaded > 0`. A cancel failure keeps the row in its
-   * current "downloading" state with a notice — same failure posture as
-   * `handleCancel` — rather than silently dropping to idle or attempting
-   * the restart against a possibly-still-live download. The `reason`
-   * check below is a defensive match for the render's own gate (redundant
-   * today since the button only renders under that exact condition), so
-   * this function's contract holds even if a future caller invokes it
-   * without going through the render gate. */
-  async function handleForceCellular(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+  /** Forces a stuck download to resume right now — used for BOTH
+   * `blocked_metered` (needs cellular permission) and `retrying` (just
+   * skip the engine's own backoff wait); the plugin's `forceResume`
+   * command decides internally which one applies, this component doesn't
+   * need to know. This is a TRUE resume (Range-based, via the UIDT engine)
+   * — no bytes are lost, so there is no data-loss warning here (contrast
+   * `handleForceRestart` below, which explicitly discards progress). A
+   * failure keeps the row in its current "downloading" state with a
+   * notice, same posture as `handleCancel`, rather than silently dropping
+   * to idle. */
+  async function handleForceResume(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     const current = entryStates[key];
     if (
       !current ||
       current.status !== "downloading" ||
-      current.reason !== PAUSED_QUEUED_FOR_WIFI ||
+      (current.downloadState !== "blocked_metered" && current.downloadState !== "retrying") ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    // Optimistically clear the blocked/retrying state right away — mirrors
+    // startEntryDownload's PENDING_DOWNLOAD_ID placeholder for its own
+    // async gap. Without this, entryStates keeps showing the OLD downloadId
+    // and downloadState (button still visible, still clickable) until the
+    // first event from the NEW download's channel arrives: a Cancel click
+    // in that window targets a downloadId the plugin already removed
+    // (no-op) and then wipes the mapping to the real live download, and a
+    // rapid second click re-fires forceResume against the same stale
+    // (already-dropped) downloadId, which the plugin correctly rejects but
+    // surfaces as a confusing error even though the first call succeeded.
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: current.bytesDownloaded, totalBytes: current.totalBytes },
+    }));
+    try {
+      const { downloadId } = await forceResume(current.downloadId, (event) => handleDownloadEvent(entry, preferred, event));
+      writeActiveDownloadId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, downloadId } };
+        }
+        return prev;
+      });
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Couldn't restart the download: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+    }
+  }
+
+  /** Discards any bytes already downloaded and restarts from byte 0 — the
+   * explicit escape hatch for a resume that's stuck or a partial file
+   * that's corrupted (original requirement: allow forcing a retry-skip
+   * even at the cost of losing progress, with a warning). Distinct from
+   * `handleForceResume`, which never loses data. Same optimistic-update
+   * pattern as `handleForceResume` — see that function's comment for why. */
+  async function handleForceRestart(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      (current.downloadState !== "blocked_metered" && current.downloadState !== "retrying") ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: 0, totalBytes: current.totalBytes },
+    }));
+    try {
+      const { downloadId } = await forceRestart(current.downloadId, (event) => handleDownloadEvent(entry, preferred, event));
+      writeActiveDownloadId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, downloadId } };
+        }
+        return prev;
+      });
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Couldn't restart the download: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+    }
+  }
+
+  /** Pauses an actively running/queued download — mirrors `handleCancel`'s
+   * shape (no Channel needed; `pauseDownload` resolves `void`, unlike
+   * `forceResume`/`forceRestart`/the new `handleResume`). Deliberately does
+   * NOT set `downloadState` to `"paused"` itself: unlike `handleResume`/
+   * `handleForceResume`/`handleForceRestart`, which DO hardcode an
+   * optimistic `downloadState: "running"` placeholder (always paired with
+   * `PENDING_DOWNLOAD_ID`) to bridge the gap until a new downloadId comes
+   * back, `pauseDownload` hands back no new id for this handler to bridge
+   * toward — there is nothing to optimistically swap to. So `"paused"`
+   * specifically is always sourced from the real event: the plugin emits
+   * it on the download's already-registered onEvent channel (from whenever
+   * it started being watched), and `handleDownloadEvent` picks it up the
+   * same way it picks up every other status.
+   *
+   * Scoped to `"running"`/`"queued"` only (UX judgment call — see the task
+   * report): `blocked_metered` and `retrying` already show their own action
+   * buttons (force-cellular/retry-now, plus start-over once bytes exist), so
+   * a Pause button there would pile a fourth button onto an already-busy
+   * row without adding anything a user actually needs — those states are
+   * already "not currently transferring", which is what Pause is for. */
+  async function handlePause(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      (current.downloadState !== "running" && current.downloadState !== "queued") ||
       current.downloadId === PENDING_DOWNLOAD_ID
     ) {
       return;
     }
     try {
-      await cancelDownload(current.downloadId);
+      await pauseDownload(current.downloadId);
+    } catch (err) {
+      // Same posture as handleCancel/handleForceResume on failure: stay put
+      // and surface the error, rather than guessing at a new state — the
+      // real "paused" (or lack thereof) event is still the source of truth.
+      //
+      // Whole-branch review finding: only apply that notice if NOTHING else
+      // moved this slot on during the await. Unlike handleCancel/
+      // handleForceResume/handleForceRestart, this handler sets no
+      // optimistic placeholder to block concurrent transitions (see this
+      // function's own doc comment for why it can't) — so a real
+      // DownloadEvent (the download completing while the pause call is
+      // still in flight) or another user action (Cancel) can legitimately
+      // advance entryStates[key] past `current` before this catch runs.
+      // Blindly restoring `current` would clobber that newer state (e.g. a
+      // "ready" row) with a stale "downloading" row and a "Pause failed"
+      // notice. `prev[key] === current` detects "still exactly the object I
+      // captured before the await" — entryStates values are always replaced
+      // wholesale, never mutated in place, so referential equality is a
+      // precise freshness check here.
+      setEntryStates((prev) =>
+        prev[key] === current
+          ? { ...prev, [key]: { ...current, notice: `Pause failed: ${err instanceof Error ? err.message : String(err)}` } }
+          : prev,
+      );
+    }
+  }
+
+  /** Resumes a paused download — same optimistic-update shape as
+   * `handleForceResume` (needs a Channel: `unpauseDownload` re-enters "live"
+   * state and keeps emitting progress events to the caller). Unlike
+   * `handleForceRestart`, this preserves `bytesDownloaded` rather than
+   * resetting to 0 — pausing never discards bytes (same primitive as the
+   * automatic Wi-Fi-loss pause, per the plan's Design section), so resuming
+   * shouldn't lose them either. */
+  async function handleResume(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      current.downloadState !== "paused" ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    // Optimistically clear the paused state right away — mirrors
+    // handleForceResume's placeholder handling of its own async gap (see
+    // that function's comment for the race it avoids).
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: current.bytesDownloaded, totalBytes: current.totalBytes },
+    }));
+    try {
+      const { downloadId } = await unpauseDownload(current.downloadId, (event) => handleDownloadEvent(entry, preferred, event));
+      writeActiveDownloadId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, downloadId } };
+        }
+        return prev;
+      });
     } catch (err) {
       setEntryStates((prev) => ({
         ...prev,
-        [key]: { ...current, notice: `Couldn't switch to cellular: ${err instanceof Error ? err.message : String(err)}` },
+        [key]: { ...current, notice: `Couldn't resume the download: ${err instanceof Error ? err.message : String(err)}` },
       }));
-      return;
     }
-    clearActiveDownloadId(entry.id, preferred.soc);
-    await startEntryDownload(entry, preferred, undefined, true);
   }
 
   async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
@@ -1380,25 +1547,72 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                       <span className="settings-hint">
                         {formatBytes(state.bytesDownloaded)} / {formatBytes(state.totalBytes)}
                       </span>
-                      {state.reason === PAUSED_QUEUED_FOR_WIFI && !state.allowMetered && (
+                      {state.downloadState === "blocked_metered" && (
                         <>
                           <span className="settings-hint" data-testid={`local-model-wifi-wait-${testIdSuffix}`}>
                             Waiting for Wi-Fi
-                            {state.bytesDownloaded > 0 && " — switching to cellular restarts this download from the beginning"}
                           </span>
                           <button
                             type="button"
                             data-testid={`local-model-force-cellular-${testIdSuffix}`}
-                            onClick={() => void handleForceCellular(entry, slot)}
+                            onClick={() => void handleForceResume(entry, slot)}
                           >
                             Download over cellular data anyway
                           </button>
                         </>
                       )}
-                      {state.reason === PAUSED_QUEUED_FOR_WIFI && state.allowMetered && (
-                        <span className="settings-hint" data-testid={`local-model-cellular-blocked-${testIdSuffix}`}>
-                          Your device or carrier won't allow a download this large over cellular
+                      {state.downloadState === "retrying" && (
+                        <>
+                          <span className="settings-hint" data-testid={`local-model-retrying-${testIdSuffix}`}>
+                            Having trouble downloading
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`local-model-retry-now-${testIdSuffix}`}
+                            onClick={() => void handleForceResume(entry, slot)}
+                          >
+                            Retry now
+                          </button>
+                        </>
+                      )}
+                      {(state.downloadState === "blocked_metered" || state.downloadState === "retrying") && state.bytesDownloaded > 0 && (
+                        <button
+                          type="button"
+                          data-testid={`local-model-force-restart-${testIdSuffix}`}
+                          onClick={() => void handleForceRestart(entry, slot)}
+                          title="Discards the partial download and starts over from the beginning"
+                        >
+                          Start over instead
+                        </button>
+                      )}
+                      {state.downloadState === "blocked_no_network" && (
+                        <span className="settings-hint" data-testid={`local-model-no-network-${testIdSuffix}`}>
+                          No internet connection
                         </span>
+                      )}
+                      {(state.downloadState === "running" || state.downloadState === "queued") &&
+                        state.downloadId !== PENDING_DOWNLOAD_ID && (
+                          <button
+                            type="button"
+                            data-testid={`local-model-pause-${testIdSuffix}`}
+                            onClick={() => void handlePause(entry, slot)}
+                          >
+                            Pause
+                          </button>
+                        )}
+                      {state.downloadState === "paused" && (
+                        <>
+                          <span className="settings-hint" data-testid={`local-model-paused-${testIdSuffix}`}>
+                            Paused
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`local-model-resume-${testIdSuffix}`}
+                            onClick={() => void handleResume(entry, slot)}
+                          >
+                            Resume
+                          </button>
+                        </>
                       )}
                       {state.downloadId !== PENDING_DOWNLOAD_ID && (
                         <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>

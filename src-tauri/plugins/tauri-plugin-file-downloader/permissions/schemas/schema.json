@@ -307,6 +307,30 @@
           "markdownDescription": "Denies the cancel_download command without any pre-configured scope."
         },
         {
+          "description": "Enables the force_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-force-restart",
+          "markdownDescription": "Enables the force_restart command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the force_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-force-restart",
+          "markdownDescription": "Denies the force_restart command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the force_resume command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-force-resume",
+          "markdownDescription": "Enables the force_resume command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the force_resume command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-force-resume",
+          "markdownDescription": "Denies the force_resume command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_downloads_root command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-downloads-root",
@@ -329,6 +353,18 @@
           "type": "string",
           "const": "deny-list-downloads",
           "markdownDescription": "Denies the list_downloads command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pause_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pause-download",
+          "markdownDescription": "Enables the pause_download command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pause_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pause-download",
+          "markdownDescription": "Denies the pause_download command without any pre-configured scope."
         },
         {
           "description": "Enables the remove_download command without any pre-configured scope.",
@@ -367,6 +403,18 @@
           "markdownDescription": "Denies the start_download command without any pre-configured scope."
         },
         {
+          "description": "Enables the unpause_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-unpause-download",
+          "markdownDescription": "Enables the unpause_download command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the unpause_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-unpause-download",
+          "markdownDescription": "Denies the unpause_download command without any pre-configured scope."
+        },
+        {
           "description": "Enables the watch_download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-watch-download",
@@ -379,10 +427,10 @@
           "markdownDescription": "Denies the watch_download command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`",
+          "description": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`"
+          "markdownDescription": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`"
         }
       ]
     }
