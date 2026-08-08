@@ -1223,13 +1223,16 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
   /** Pauses an actively running/queued download — mirrors `handleCancel`'s
    * shape (no Channel needed; `pauseDownload` resolves `void`, unlike
    * `forceResume`/`forceRestart`/the new `handleResume`). Deliberately does
-   * NOT set `downloadState` to `"paused"` itself: re-confirmed against
-   * `handleDownloadEvent` above that every status transition in this
-   * component — including this one — is event-driven, not handler-driven.
-   * The plugin emits a `"paused"` event on the download's already-registered
-   * onEvent channel (from whenever it started being watched), and
-   * `handleDownloadEvent` picks that up the same way it picks up every other
-   * status.
+   * NOT set `downloadState` to `"paused"` itself: unlike `handleResume`/
+   * `handleForceResume`/`handleForceRestart`, which DO hardcode an
+   * optimistic `downloadState: "running"` placeholder (always paired with
+   * `PENDING_DOWNLOAD_ID`) to bridge the gap until a new downloadId comes
+   * back, `pauseDownload` hands back no new id for this handler to bridge
+   * toward — there is nothing to optimistically swap to. So `"paused"`
+   * specifically is always sourced from the real event: the plugin emits
+   * it on the download's already-registered onEvent channel (from whenever
+   * it started being watched), and `handleDownloadEvent` picks it up the
+   * same way it picks up every other status.
    *
    * Scoped to `"running"`/`"queued"` only (UX judgment call — see the task
    * report): `blocked_metered` and `retrying` already show their own action
