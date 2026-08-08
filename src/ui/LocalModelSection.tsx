@@ -57,6 +57,8 @@ import {
   removeDownload,
   forceResume,
   forceRestart,
+  pauseDownload,
+  unpauseDownload,
   sha256,
   getDownloadsRoot,
   type DownloadEntry,
@@ -1218,6 +1220,90 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     }
   }
 
+  /** Pauses an actively running/queued download — mirrors `handleCancel`'s
+   * shape (no Channel needed; `pauseDownload` resolves `void`, unlike
+   * `forceResume`/`forceRestart`/the new `handleResume`). Deliberately does
+   * NOT set `downloadState` to `"paused"` itself: re-confirmed against
+   * `handleDownloadEvent` above that every status transition in this
+   * component — including this one — is event-driven, not handler-driven.
+   * The plugin emits a `"paused"` event on the download's already-registered
+   * onEvent channel (from whenever it started being watched), and
+   * `handleDownloadEvent` picks that up the same way it picks up every other
+   * status.
+   *
+   * Scoped to `"running"`/`"queued"` only (UX judgment call — see the task
+   * report): `blocked_metered` and `retrying` already show their own action
+   * buttons (force-cellular/retry-now, plus start-over once bytes exist), so
+   * a Pause button there would pile a fourth button onto an already-busy
+   * row without adding anything a user actually needs — those states are
+   * already "not currently transferring", which is what Pause is for. */
+  async function handlePause(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      (current.downloadState !== "running" && current.downloadState !== "queued") ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    try {
+      await pauseDownload(current.downloadId);
+    } catch (err) {
+      // Same posture as handleCancel/handleForceResume on failure: stay put
+      // and surface the error, rather than guessing at a new state — the
+      // real "paused" (or lack thereof) event is still the source of truth.
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Pause failed: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+    }
+  }
+
+  /** Resumes a paused download — same optimistic-update shape as
+   * `handleForceResume` (needs a Channel: `unpauseDownload` re-enters "live"
+   * state and keeps emitting progress events to the caller). Unlike
+   * `handleForceRestart`, this preserves `bytesDownloaded` rather than
+   * resetting to 0 — pausing never discards bytes (same primitive as the
+   * automatic Wi-Fi-loss pause, per the plan's Design section), so resuming
+   * shouldn't lose them either. */
+  async function handleResume(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
+    const key = slotKey(entry.id, preferred.soc);
+    const current = entryStates[key];
+    if (
+      !current ||
+      current.status !== "downloading" ||
+      current.downloadState !== "paused" ||
+      current.downloadId === PENDING_DOWNLOAD_ID
+    ) {
+      return;
+    }
+    // Optimistically clear the paused state right away — mirrors
+    // handleForceResume's placeholder handling of its own async gap (see
+    // that function's comment for the race it avoids).
+    setEntryStates((prev) => ({
+      ...prev,
+      [key]: { status: "downloading", downloadId: PENDING_DOWNLOAD_ID, downloadState: "running", bytesDownloaded: current.bytesDownloaded, totalBytes: current.totalBytes },
+    }));
+    try {
+      const { downloadId } = await unpauseDownload(current.downloadId, (event) => handleDownloadEvent(entry, preferred, event));
+      writeActiveDownloadId(entry.id, preferred.soc, downloadId);
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        if (cur && cur.status === "downloading" && cur.downloadId === PENDING_DOWNLOAD_ID) {
+          return { ...prev, [key]: { ...cur, downloadId } };
+        }
+        return prev;
+      });
+    } catch (err) {
+      setEntryStates((prev) => ({
+        ...prev,
+        [key]: { ...current, notice: `Couldn't resume the download: ${err instanceof Error ? err.message : String(err)}` },
+      }));
+    }
+  }
+
   async function handleDelete(entry: PinnedModelEntry, preferred: ResolvedArtifact): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     const current = entryStates[key];
@@ -1465,6 +1551,30 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
                         <span className="settings-hint" data-testid={`local-model-no-network-${testIdSuffix}`}>
                           No internet connection
                         </span>
+                      )}
+                      {(state.downloadState === "running" || state.downloadState === "queued") &&
+                        state.downloadId !== PENDING_DOWNLOAD_ID && (
+                          <button
+                            type="button"
+                            data-testid={`local-model-pause-${testIdSuffix}`}
+                            onClick={() => void handlePause(entry, slot)}
+                          >
+                            Pause
+                          </button>
+                        )}
+                      {state.downloadState === "paused" && (
+                        <>
+                          <span className="settings-hint" data-testid={`local-model-paused-${testIdSuffix}`}>
+                            Paused
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`local-model-resume-${testIdSuffix}`}
+                            onClick={() => void handleResume(entry, slot)}
+                          >
+                            Resume
+                          </button>
+                        </>
                       )}
                       {state.downloadId !== PENDING_DOWNLOAD_ID && (
                         <button type="button" data-testid={`local-model-cancel-${testIdSuffix}`} onClick={() => void handleCancel(entry, slot)}>

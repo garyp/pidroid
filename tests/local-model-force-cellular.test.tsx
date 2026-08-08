@@ -31,6 +31,11 @@ const forceRestartMock = vi.fn().mockImplementation((_downloadId: number, onEven
   downloadEventHandler = onEvent;
   return Promise.resolve({ downloadId: 3 });
 });
+const pauseDownloadMock = vi.fn().mockResolvedValue(undefined);
+const unpauseDownloadMock = vi.fn().mockImplementation((_downloadId: number, onEvent: (event: Record<string, unknown>) => void) => {
+  downloadEventHandler = onEvent;
+  return Promise.resolve({ downloadId: 4 });
+});
 
 vi.mock("@pidroid/plugin-file-downloader", () => ({
   getDownloadsRoot: vi.fn().mockResolvedValue({ path: "/downloads" }),
@@ -41,6 +46,8 @@ vi.mock("@pidroid/plugin-file-downloader", () => ({
   removeDownload: vi.fn().mockResolvedValue(undefined),
   forceResume: (...args: unknown[]) => forceResumeMock(...args),
   forceRestart: (...args: unknown[]) => forceRestartMock(...args),
+  pauseDownload: (...args: unknown[]) => pauseDownloadMock(...args),
+  unpauseDownload: (...args: unknown[]) => unpauseDownloadMock(...args),
   sha256: vi.fn(),
 }));
 
@@ -64,6 +71,8 @@ beforeEach(() => {
   startDownloadMock.mockClear();
   forceResumeMock.mockClear();
   forceRestartMock.mockClear();
+  pauseDownloadMock.mockClear();
+  unpauseDownloadMock.mockClear();
 });
 
 afterEach(() => {
@@ -264,5 +273,118 @@ describe("LocalModelSection — force-resume", () => {
     expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("Couldn't restart");
     // Still showing the Start-over button — the row reverted to its prior state, not idle.
     expect(screen.getByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`)).toBeTruthy();
+  });
+});
+
+describe("LocalModelSection — pause/resume", () => {
+  it("shows a Pause button for a running download and calls pauseDownload (not other functions) with the right id", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "running", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    const pauseBtn = await screen.findByTestId(`local-model-pause-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(pauseBtn);
+
+    await waitFor(() => expect(pauseDownloadMock).toHaveBeenCalledTimes(1));
+    expect(pauseDownloadMock).toHaveBeenCalledWith(1);
+    expect(unpauseDownloadMock).not.toHaveBeenCalled();
+    expect(forceResumeMock).not.toHaveBeenCalled();
+    expect(forceRestartMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a Pause button for a queued download too", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "queued", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+
+    await waitFor(() => expect(screen.getByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeTruthy());
+  });
+
+  it("does not show a Pause button for blocked_metered, retrying, or blocked_no_network", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "blocked_metered", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    await waitFor(() => expect(screen.getByTestId(`local-model-wifi-wait-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.queryByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeNull();
+
+    downloadEventHandler!({ downloadId: 1, status: "retrying", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    await waitFor(() => expect(screen.getByTestId(`local-model-retrying-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.queryByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeNull();
+
+    downloadEventHandler!({ downloadId: 1, status: "blocked_no_network", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    await waitFor(() => expect(screen.getByTestId(`local-model-no-network-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.queryByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeNull();
+  });
+
+  it("shows a Paused hint + Resume button for paused, with Cancel still present", async () => {
+    await startDownloadAndGetHandler();
+
+    downloadEventHandler!({ downloadId: 1, status: "paused", bytesDownloaded: 500, totalBytes: FIRST_PINNED.sizeBytes });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`local-model-paused-${TEST_ID_SUFFIX}`)).toBeTruthy();
+      expect(screen.getByTestId(`local-model-resume-${TEST_ID_SUFFIX}`)).toBeTruthy();
+      expect(screen.getByTestId(`local-model-cancel-${TEST_ID_SUFFIX}`)).toBeTruthy();
+    });
+    // No Pause button while already paused, and no Start-over — paused is
+    // not treated as a "stuck" state the way blocked_metered/retrying are.
+    expect(screen.queryByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeNull();
+    expect(screen.queryByTestId(`local-model-force-restart-${TEST_ID_SUFFIX}`)).toBeNull();
+  });
+
+  it("clicking Resume calls unpauseDownload and optimistically updates state, preserving bytesDownloaded", async () => {
+    await startDownloadAndGetHandler();
+
+    const halfway = Math.floor(FIRST_PINNED.sizeBytes / 2);
+    downloadEventHandler!({ downloadId: 1, status: "paused", bytesDownloaded: halfway, totalBytes: FIRST_PINNED.sizeBytes });
+    const resumeBtn = await screen.findByTestId(`local-model-resume-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(resumeBtn);
+
+    // Immediately after the click (before unpauseDownload's promise
+    // settles), the paused hint/Resume button must already be gone — proves
+    // the optimistic update fired synchronously — and progress must still
+    // show the preserved byte count (unlike handleForceRestart, which resets
+    // to 0).
+    expect(screen.queryByTestId(`local-model-paused-${TEST_ID_SUFFIX}`)).toBeNull();
+    expect(screen.queryByTestId(`local-model-resume-${TEST_ID_SUFFIX}`)).toBeNull();
+    expect((screen.getByTestId(`local-model-progress-${TEST_ID_SUFFIX}`) as HTMLProgressElement).value).toBe(halfway);
+
+    await waitFor(() => expect(unpauseDownloadMock).toHaveBeenCalledTimes(1));
+    expect(unpauseDownloadMock.mock.calls[0][0]).toBe(1);
+    expect(forceResumeMock).not.toHaveBeenCalled();
+    expect(pauseDownloadMock).not.toHaveBeenCalled();
+  });
+
+  it("a pauseDownload rejection shows a notice and leaves the row in place", async () => {
+    await startDownloadAndGetHandler();
+    pauseDownloadMock.mockRejectedValueOnce(new Error("engine unavailable"));
+
+    downloadEventHandler!({ downloadId: 1, status: "running", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    const pauseBtn = await screen.findByTestId(`local-model-pause-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(pauseBtn);
+
+    await waitFor(() => expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("Pause failed");
+    // Still showing the Pause button — the row reverted to its prior
+    // (running) state rather than flipping to paused or idle.
+    expect(screen.getByTestId(`local-model-pause-${TEST_ID_SUFFIX}`)).toBeTruthy();
+  });
+
+  it("an unpauseDownload rejection shows a notice and leaves the row in place", async () => {
+    await startDownloadAndGetHandler();
+    unpauseDownloadMock.mockRejectedValueOnce(new Error("no persisted request metadata"));
+
+    downloadEventHandler!({ downloadId: 1, status: "paused", bytesDownloaded: 500, totalBytes: FIRST_PINNED.sizeBytes });
+    const resumeBtn = await screen.findByTestId(`local-model-resume-${TEST_ID_SUFFIX}`);
+
+    fireEvent.click(resumeBtn);
+
+    await waitFor(() => expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`)).toBeTruthy());
+    expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("Couldn't resume");
+    // Still showing paused + Resume — the row reverted to its prior state, not idle.
+    expect(screen.getByTestId(`local-model-paused-${TEST_ID_SUFFIX}`)).toBeTruthy();
+    expect(screen.getByTestId(`local-model-resume-${TEST_ID_SUFFIX}`)).toBeTruthy();
   });
 });
