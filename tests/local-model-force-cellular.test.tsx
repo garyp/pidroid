@@ -9,7 +9,7 @@
  * docs/superpowers/specs/2026-08-05-download-plugin-network-state-redesign-design.md.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
 import { LocalModelSection } from "../src/ui/LocalModelSection";
 import { LOCAL_MODEL_CATALOG, isPinned } from "../src/local-llm/catalog";
 
@@ -36,13 +36,14 @@ const unpauseDownloadMock = vi.fn().mockImplementation((_downloadId: number, onE
   downloadEventHandler = onEvent;
   return Promise.resolve({ downloadId: 4 });
 });
+const cancelDownloadMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@pidroid/plugin-file-downloader", () => ({
   getDownloadsRoot: vi.fn().mockResolvedValue({ path: "/downloads" }),
   listDownloads: vi.fn().mockResolvedValue([]),
   startDownload: (...args: unknown[]) => startDownloadMock(...args),
   watchDownload: vi.fn(),
-  cancelDownload: vi.fn().mockResolvedValue(undefined),
+  cancelDownload: (...args: unknown[]) => cancelDownloadMock(...args),
   removeDownload: vi.fn().mockResolvedValue(undefined),
   forceResume: (...args: unknown[]) => forceResumeMock(...args),
   forceRestart: (...args: unknown[]) => forceRestartMock(...args),
@@ -73,6 +74,7 @@ beforeEach(() => {
   forceRestartMock.mockClear();
   pauseDownloadMock.mockClear();
   unpauseDownloadMock.mockClear();
+  cancelDownloadMock.mockClear();
 });
 
 afterEach(() => {
@@ -386,5 +388,81 @@ describe("LocalModelSection — pause/resume", () => {
     // Still showing paused + Resume — the row reverted to its prior state, not idle.
     expect(screen.getByTestId(`local-model-paused-${TEST_ID_SUFFIX}`)).toBeTruthy();
     expect(screen.getByTestId(`local-model-resume-${TEST_ID_SUFFIX}`)).toBeTruthy();
+  });
+
+  // Whole-branch review findings (handlePause sets no optimistic placeholder
+  // to block concurrent transitions during its await — see that function's
+  // own doc comment for why it can't): these two regression-test the fixes
+  // for the races that gap leaves open.
+
+  it("a Cancel that lands while pauseDownload is still in flight is not undone by a stale 'paused' event", async () => {
+    await startDownloadAndGetHandler();
+    downloadEventHandler!({ downloadId: 1, status: "running", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    const pauseBtn = await screen.findByTestId(`local-model-pause-${TEST_ID_SUFFIX}`);
+
+    let resolvePause: () => void = () => {};
+    pauseDownloadMock.mockImplementationOnce(() => new Promise<void>((resolve) => { resolvePause = resolve; }));
+    fireEvent.click(pauseBtn);
+    await waitFor(() => expect(pauseDownloadMock).toHaveBeenCalledTimes(1));
+
+    // handlePause set no placeholder, so Cancel is still clickable during
+    // the pending pause call — click it and let it resolve (the mock
+    // resolves immediately).
+    const cancelBtn = screen.getByTestId(`local-model-cancel-${TEST_ID_SUFFIX}`);
+    fireEvent.click(cancelBtn);
+    await waitFor(() => expect(cancelDownloadMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId(`local-model-download-${TEST_ID_SUFFIX}`)).toBeTruthy());
+
+    // NOW the pause call finally resolves, and the plugin's still-registered
+    // channel delivers the "paused" event it was always going to send.
+    // Wrapped in act() (not just fireEvent/waitFor, which the rest of this
+    // file relies on): a guarded update is a NO-OP, so there's nothing to
+    // poll for afterward — the assertions below need the DOM to be fully
+    // flushed against this exact dispatch before they run, not merely
+    // "eventually consistent" with it.
+    await act(async () => {
+      resolvePause();
+      await Promise.resolve();
+      downloadEventHandler!({ downloadId: 1, status: "paused", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    });
+
+    // Must stay idle — the stale event must not resurrect the cancelled
+    // download as "Paused".
+    expect(screen.getByTestId(`local-model-download-${TEST_ID_SUFFIX}`)).toBeTruthy();
+    expect(screen.queryByTestId(`local-model-paused-${TEST_ID_SUFFIX}`)).toBeNull();
+    expect(screen.queryByTestId(`local-model-resume-${TEST_ID_SUFFIX}`)).toBeNull();
+  });
+
+  it("a pauseDownload rejection arriving after the download already moved on does not clobber the newer state", async () => {
+    await startDownloadAndGetHandler();
+    downloadEventHandler!({ downloadId: 1, status: "running", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes });
+    const pauseBtn = await screen.findByTestId(`local-model-pause-${TEST_ID_SUFFIX}`);
+
+    let rejectPause: (err: Error) => void = () => {};
+    pauseDownloadMock.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectPause = reject; }));
+    fireEvent.click(pauseBtn);
+    await waitFor(() => expect(pauseDownloadMock).toHaveBeenCalledTimes(1));
+
+    // The download actually fails while the pause call is still pending —
+    // a real DownloadEvent, not a user action.
+    downloadEventHandler!({ downloadId: 1, status: "failed", bytesDownloaded: 0, totalBytes: FIRST_PINNED.sizeBytes, reason: "ENOSPC" });
+    await waitFor(() => expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("ENOSPC"));
+
+    // NOW the stale pause call rejects. Wrapped in act() for the same
+    // reason as the sibling test above — a guarded catch is a no-op, so
+    // there's nothing to poll for afterward; the assertions need the DOM
+    // fully flushed against this exact rejection first.
+    await act(async () => {
+      rejectPause(new Error("too late"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The real failure notice must survive — not clobbered by "Pause
+    // failed: too late" — and the row must stay idle (Download button
+    // available), not reverted to a stale "downloading" row.
+    expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).toContain("ENOSPC");
+    expect(screen.getByTestId(`local-model-notice-${TEST_ID_SUFFIX}`).textContent).not.toContain("Pause failed");
+    expect(screen.getByTestId(`local-model-download-${TEST_ID_SUFFIX}`)).toBeTruthy();
   });
 });

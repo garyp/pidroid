@@ -1299,6 +1299,26 @@ object DownloadEngine {
         }
         UidtScheduler.cancelJob(appContext, downloadId)
         requestStore.updatePaused(downloadId, true)
+        // Whole-branch review finding: the guard above and this persist are
+        // NOT one atomic operation -- `handleResponseInner` runs on OkHttp's
+        // own callback thread (not synchronized against this method beyond
+        // DownloadState's individual @Synchronized accessors) and can land
+        // its own terminal `state.setPhase(PERMANENT_FAILURE)` in the window
+        // between the guard's read above and the persist just above this
+        // comment. Left unchecked, that races a durable `paused=true` onto a
+        // download that is actually PERMANENT_FAILURE -- exactly the harmful
+        // combination the guard above exists to prevent, just reached a few
+        // instructions later. Re-checking here narrows the window to "the
+        // gap between the two reads" rather than closing it outright, and
+        // rolls back if it was lost -- the same tradeoff already accepted by
+        // `emitCurrentState`'s own `!state.terminated` re-check elsewhere in
+        // this class. `cancelJob` above is safe to leave as-is either way:
+        // cancelling an already-finished/never-(re)scheduled job is a
+        // harmless no-op.
+        if (state.phase == TransferPhase.COMPLETE || state.phase == TransferPhase.PERMANENT_FAILURE) {
+            requestStore.updatePaused(downloadId, false)
+            return
+        }
         emitCurrentState(downloadId)
     }
 

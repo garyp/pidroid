@@ -661,16 +661,35 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     const key = slotKey(entry.id, preferred.soc);
     const downloadState = event.status;
     if (downloadState !== "complete" && downloadState !== "failed") {
-      setEntryStates((prev) => ({
-        ...prev,
-        [key]: {
-          status: "downloading",
-          downloadId: event.downloadId,
-          downloadState,
-          bytesDownloaded: event.bytesDownloaded,
-          totalBytes: event.totalBytes,
-        },
-      }));
+      setEntryStates((prev) => {
+        const cur = prev[key];
+        // Staleness guard (whole-branch review finding): this callback
+        // stays registered on a download's onEvent channel for as long as
+        // the native side keeps delivering to it, which can outlive this
+        // handler's original reason for existing — e.g. a user cancels
+        // while a concurrent pauseDownload() call is still in flight, and
+        // its "paused" event lands on the channel after handleCancel
+        // already reset entryStates[key] to idle. Applying it anyway would
+        // resurrect a download the user just cancelled. Only apply if the
+        // slot is STILL "downloading" for this exact downloadId (or still
+        // optimistically PENDING_DOWNLOAD_ID — resume flows reuse the SAME
+        // downloadId rather than minting a new one, so an event for the
+        // resumed download can legitimately arrive before its own
+        // optimistic placeholder gets swapped back to the real id).
+        const stillLive =
+          !!cur && cur.status === "downloading" && (cur.downloadId === event.downloadId || cur.downloadId === PENDING_DOWNLOAD_ID);
+        if (!stillLive) return prev;
+        return {
+          ...prev,
+          [key]: {
+            status: "downloading",
+            downloadId: event.downloadId,
+            downloadState,
+            bytesDownloaded: event.bytesDownloaded,
+            totalBytes: event.totalBytes,
+          },
+        };
+      });
     } else if (event.status === "complete") {
       clearActiveDownloadId(entry.id, preferred.soc);
       if (!event.absolutePath) {
@@ -1257,10 +1276,26 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
       // Same posture as handleCancel/handleForceResume on failure: stay put
       // and surface the error, rather than guessing at a new state — the
       // real "paused" (or lack thereof) event is still the source of truth.
-      setEntryStates((prev) => ({
-        ...prev,
-        [key]: { ...current, notice: `Pause failed: ${err instanceof Error ? err.message : String(err)}` },
-      }));
+      //
+      // Whole-branch review finding: only apply that notice if NOTHING else
+      // moved this slot on during the await. Unlike handleCancel/
+      // handleForceResume/handleForceRestart, this handler sets no
+      // optimistic placeholder to block concurrent transitions (see this
+      // function's own doc comment for why it can't) — so a real
+      // DownloadEvent (the download completing while the pause call is
+      // still in flight) or another user action (Cancel) can legitimately
+      // advance entryStates[key] past `current` before this catch runs.
+      // Blindly restoring `current` would clobber that newer state (e.g. a
+      // "ready" row) with a stale "downloading" row and a "Pause failed"
+      // notice. `prev[key] === current` detects "still exactly the object I
+      // captured before the await" — entryStates values are always replaced
+      // wholesale, never mutated in place, so referential equality is a
+      // precise freshness check here.
+      setEntryStates((prev) =>
+        prev[key] === current
+          ? { ...prev, [key]: { ...current, notice: `Pause failed: ${err instanceof Error ? err.message : String(err)}` } }
+          : prev,
+      );
     }
   }
 

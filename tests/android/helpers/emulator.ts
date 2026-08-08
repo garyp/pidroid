@@ -190,17 +190,6 @@ export async function isNotificationPermissionGranted(): Promise<boolean> {
   return match?.[1] === "true";
 }
 
-/** True once the manifest's `<uses-permission>` for POST_NOTIFICATIONS has
- * actually reached the INSTALLED APK — proves the declaration survived the
- * Gradle manifest merge and the `sync-android-sources.sh` shadow-dir copy,
- * independent of whatever the current grant state happens to be. `dumpsys
- * package` lists every declared permission under "requested permissions:"
- * regardless of whether it was ever granted. */
-export async function declaresNotificationPermission(): Promise<boolean> {
-  const out = await adb("shell", "dumpsys", "package", PACKAGE);
-  return out.includes("android.permission.POST_NOTIFICATIONS");
-}
-
 /** True if a currently-active status-bar notification's dump contains
  * [matchText] — used to prove a notification the app posted is actually
  * VISIBLE to the user, not just that the underlying job/service ran. This
