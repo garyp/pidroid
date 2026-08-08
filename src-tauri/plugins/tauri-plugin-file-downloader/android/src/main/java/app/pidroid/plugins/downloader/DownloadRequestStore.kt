@@ -163,7 +163,21 @@ class DownloadRequestStore(ctx: Context) {
         for ((id, metadata) in cache) {
             obj.put(id.toString(), toJson(metadata))
         }
-        prefs.edit().putString(KEY, obj.toString()).apply()
+        // commit(), NOT apply(): this store exists precisely so a download's
+        // request metadata survives an abrupt process death (a Task-Manager
+        // force-stop, the system reclaiming the process — see this class's doc
+        // comment). apply() only guarantees the write reaches disk on an
+        // orderly shutdown; an `am force-stop`/SIGKILL kills the process before
+        // the async flush runs, silently losing any not-yet-flushed write. A
+        // download that never made progress (e.g. one blocked_metered from the
+        // start) persists exactly ONCE, at startDownload, so with apply() its
+        // metadata simply vanished across a force-stop+relaunch — it never
+        // appeared in listDownloads() and could not be force-resumed. commit()
+        // writes synchronously, so the entry is durable before put() returns.
+        // The callers are all infrequent (start/remove/user-action, plus the
+        // deliberately throttled updateProgress), so the synchronous write is
+        // not a hot path.
+        prefs.edit().putString(KEY, obj.toString()).commit()
     }
 
     private fun toJson(m: DownloadRequestMetadata): JSONObject = JSONObject().apply {
