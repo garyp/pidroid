@@ -353,7 +353,19 @@ function makeWaitForListStatusScript(opts: {
   const deadline = Date.now() + ${opts.timeoutMs};
   let entry;
   while (Date.now() < deadline) {
-    const entries = await mod.listDownloads();
+    // Tolerate a transient rejection here (notably "download engine service is
+    // not bound"): right after a process kill / whole-app relaunch the plugin's
+    // bind to the cold-starting :downloader process can take a few seconds, and
+    // on a loaded emulator that can exceed a single command's awaitBind window.
+    // The design treats "not bound" as transient/retryable (LocalModelSection
+    // does the same), so keep polling rather than failing the whole eval.
+    let entries;
+    try {
+      entries = await mod.listDownloads();
+    } catch {
+      await new Promise((r) => setTimeout(r, 300));
+      continue;
+    }
     entry = entries.find((e) => e.downloadId === ${opts.downloadId});
     if (entry && entry.status === ${JSON.stringify(opts.expectedStatus)}) break;
     await new Promise((r) => setTimeout(r, 300));
@@ -1956,7 +1968,21 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         `
 (async () => {
   const mod = ${GUEST_MODULE_GLOBAL};
-  const entries = await mod.listDownloads();
+  // Still a single listDownloads() and NO other command first (the test's
+  // point) — but retried on a transient rejection: on a cold whole-app
+  // relaunch the plugin's bind to the freshly-respawned :downloader can take
+  // a few seconds, and on a loaded emulator that exceeds one command's
+  // awaitBind window ("download engine service is not bound"). Retrying the
+  // SAME snapshot call rides that out without dispatching anything else.
+  const deadline = Date.now() + 20000;
+  let entries;
+  while (true) {
+    try { entries = await mod.listDownloads(); break; }
+    catch (e) {
+      if (Date.now() >= deadline) throw e;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
   return JSON.stringify({ entries });
 })()
 `.trim(),
