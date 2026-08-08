@@ -132,6 +132,30 @@ class DownloadEngineBindService : Service() {
                     replyError(replyTo, e.message ?: "removeDownload failed")
                 }
             }
+            DownloadIpcProtocol.CMD_PAUSE_DOWNLOAD -> {
+                val id = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
+                try {
+                    DownloadEngine.pauseDownload(id)
+                    // Same "reply on success too" shape CMD_CANCEL_DOWNLOAD's
+                    // fix round 3 comment explains above — pauseDownload is
+                    // void/no-throw but this handler still owes exactly one
+                    // reply per accepted command, or the next unrelated reply
+                    // gets silently consumed by this command's still-pending
+                    // queue entry.
+                    replyResult(replyTo, id)
+                } catch (e: Exception) {
+                    replyError(replyTo, e.message ?: "pauseDownload failed")
+                }
+            }
+            DownloadIpcProtocol.CMD_UNPAUSE_DOWNLOAD -> {
+                val id = data.getLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID)
+                try {
+                    val result = DownloadEngine.unpauseDownload(id)
+                    if (result != null) replyResult(replyTo, result) else replyError(replyTo, "no persisted request metadata for downloadId $id — cannot unpause")
+                } catch (e: Exception) {
+                    replyError(replyTo, e.message ?: "unpauseDownload failed")
+                }
+            }
             DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT -> {
                 if (replyTo != null) {
                     try {

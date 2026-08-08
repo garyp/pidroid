@@ -133,7 +133,7 @@ type PinnedModelEntry = LocalModelEntry & {
  * but "running"/"queued" is DownloaderPlugin.kt's own classification (see
  * its `classifyStatus` doc comment), not something this component
  * interprets itself. */
-type DownloadingSubState = "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network";
+type DownloadingSubState = "running" | "queued" | "retrying" | "blocked_metered" | "blocked_no_network" | "paused";
 
 type EntryRuntimeState =
   | { status: "idle"; notice?: string }

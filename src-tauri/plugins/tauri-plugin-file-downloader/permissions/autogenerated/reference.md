@@ -8,6 +8,8 @@ Default permissions for the file-downloader plugin
 - `allow-watch-download`
 - `allow-force-resume`
 - `allow-force-restart`
+- `allow-pause-download`
+- `allow-unpause-download`
 - `allow-list-downloads`
 - `allow-cancel-download`
 - `allow-remove-download`
@@ -156,6 +158,32 @@ Denies the list_downloads command without any pre-configured scope.
 <tr>
 <td>
 
+`file-downloader:allow-pause-download`
+
+</td>
+<td>
+
+Enables the pause_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:deny-pause-download`
+
+</td>
+<td>
+
+Denies the pause_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `file-downloader:allow-remove-download`
 
 </td>
@@ -227,6 +255,32 @@ Enables the start_download command without any pre-configured scope.
 <td>
 
 Denies the start_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:allow-unpause-download`
+
+</td>
+<td>
+
+Enables the unpause_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:deny-unpause-download`
+
+</td>
+<td>
+
+Denies the unpause_download command without any pre-configured scope.
 
 </td>
 </tr>

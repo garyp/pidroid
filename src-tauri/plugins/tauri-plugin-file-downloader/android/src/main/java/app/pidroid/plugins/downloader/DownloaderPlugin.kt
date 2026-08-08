@@ -74,6 +74,12 @@ class ForceRestartArgs {
     lateinit var onEvent: Channel
 }
 
+@InvokeArg
+class UnpauseDownloadArgs {
+    var downloadId: Long = 0
+    lateinit var onEvent: Channel
+}
+
 private data class DownloadEventPayload(
     val downloadId: Long,
     val status: String,
@@ -477,6 +483,33 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
         cmdHandler.post {
             val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
             sendCommandAwaitingResult(DownloadIpcProtocol.CMD_FORCE_RESTART, data, invoke) { downloadId ->
+                registerChannel(downloadId, args.onEvent)
+                invoke.resolve(JSObject().put("downloadId", downloadId))
+            }
+        }
+    }
+
+    @Command
+    fun pauseDownload(invoke: Invoke) {
+        val args = invoke.parseArgs(DownloadIdArgs::class.java)
+        cmdHandler.post {
+            // Unlike cancelDownload/removeDownload, do NOT remove the
+            // channel from `channels` — a paused download is still a live,
+            // watchable download (just not currently transferring), so
+            // future EVT_DOWNLOAD_EVENT broadcasts for it (e.g. the
+            // "paused" status transition itself, or a later resume) must
+            // keep reaching this caller's Channel.
+            sendFireAndForget(DownloadIpcProtocol.CMD_PAUSE_DOWNLOAD, Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) })
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun unpauseDownload(invoke: Invoke) {
+        val args = invoke.parseArgs(UnpauseDownloadArgs::class.java)
+        cmdHandler.post {
+            val data = Bundle().apply { putLong(DownloadIpcProtocol.KEY_DOWNLOAD_ID, args.downloadId) }
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_UNPAUSE_DOWNLOAD, data, invoke) { downloadId ->
                 registerChannel(downloadId, args.onEvent)
                 invoke.resolve(JSObject().put("downloadId", downloadId))
             }

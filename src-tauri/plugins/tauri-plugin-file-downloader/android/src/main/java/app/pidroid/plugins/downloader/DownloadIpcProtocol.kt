@@ -24,6 +24,8 @@ object DownloadIpcProtocol {
      * successful bind, covering app-relaunch reattachment (this replaces
      * PR #104's listDownloads()-based boot-reattach path). */
     const val CMD_REQUEST_SNAPSHOT = 6
+    const val CMD_PAUSE_DOWNLOAD = 7
+    const val CMD_UNPAUSE_DOWNLOAD = 8
 
     // ---- Events: :downloader process -> main process ----
     /** One DownloadEvent (a single download's current state). */

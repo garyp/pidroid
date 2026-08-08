@@ -11,6 +11,7 @@
 // (whole-branch review finding C1).
 const COMMANDS: &[&str] = &[
     "start_download", "watch_download", "force_resume", "force_restart",
+    "pause_download", "unpause_download",
     "list_downloads", "cancel_download", "remove_download", "sha256",
     "get_downloads_root",
 ];
