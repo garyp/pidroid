@@ -230,6 +230,290 @@ export async function isPermissionDialogForeground(): Promise<boolean> {
   return /mCurrentFocus.*PermissionController/i.test(out) || /mCurrentFocus.*GrantPermissionsActivity/i.test(out);
 }
 
+// ---------------------------------------------------------------------------
+// UI Automator dump-based interaction helpers (Task 8 of
+// docs/superpowers/plans/2026-08-08-download-notification-actions.md).
+//
+// Everything above this point can only *observe* system UI (dumpsys).
+// These helpers can additionally *drive* it: pull the current UI hierarchy
+// via `adb shell uiautomator dump`, parse it well enough to find a node by
+// its `text`/`resource-id` attribute, and tap that node's center via the
+// existing `deviceTap`. This is the ONLY way this suite can prove a real
+// tap on a notification's Pause/Resume/Cancel action button actually
+// reaches `DownloadActionReceiver` -> `DownloadEngine` (see that
+// receiver's own doc comment for the PendingIntent/action-string scheme)
+// -- Robolectric cannot attest to a real tap, and Playwright/CDP cannot
+// reach outside the WebView into the system notification shade at all.
+//
+// Deliberately NOT using androidx.test.uiautomator or Espresso (would mean
+// standing up a parallel androidTest/connectedAndroidTest source set for no
+// capability this plain `uiautomator dump` CLI approach doesn't already
+// give us more cheaply) -- see the plan doc's "Tests" section for the full
+// rationale.
+//
+// IMPORTANT (disclosed limitation): every selector/resource-id/format
+// assumption below was written from reading DownloadEngine.kt's literal
+// `Notification.Action` label strings ("Pause"/"Resume"/"Cancel" -- see
+// `actionsFor`/`notificationAction`) and from well-known AOSP
+// PermissionController resource-id conventions, NOT from an actual
+// `uiautomator dump` captured on a running emulator -- this sandbox has no
+// `/dev/kvm` and cannot boot one (see AGENTS.md). If a real device run
+// finds a selector wrong, fix it here; the parsing/tap plumbing itself
+// (parseUiAutomatorNodes, bounds math, deviceTap) does not depend on the
+// specific strings/ids being right.
+
+/** Device-side path uiautomator dumps its XML to. Arbitrary, just needs to
+ * be somewhere `adb shell cat` can read back (external storage is normally
+ * writable by `uiautomator`, which runs as `shell`). */
+const UI_DUMP_DEVICE_PATH = "/sdcard/pidroid-uiautomator-dump.xml";
+
+/**
+ * Dumps the current UI hierarchy (whatever's on screen right now -- the
+ * launcher, this app, the notification shade, a system dialog, ...) as
+ * uiautomator's XML.
+ *
+ * Uses the well-established two-step "dump to a file on the device, then
+ * `cat` it back" form rather than `uiautomator dump /dev/tty` (which some
+ * docs claim streams XML straight to stdout): piping through a `/dev/tty`
+ * redirect on the device side, THEN through adb's own stdout framing, has a
+ * real risk of truncation/corruption, and its availability isn't
+ * guaranteed across API levels/OEM images. Not verified against a real
+ * device from this sandbox (no KVM -- see AGENTS.md); if this needs
+ * revisiting, try `adb shell uiautomator dump /dev/tty` directly on a real
+ * AVD and compare output before switching.
+ */
+export async function dumpUiHierarchyXml(): Promise<string> {
+  await adb("shell", "uiautomator", "dump", UI_DUMP_DEVICE_PATH);
+  return adb("shell", "cat", UI_DUMP_DEVICE_PATH);
+}
+
+export interface UiNode {
+  text: string;
+  resourceId: string;
+  className: string;
+  packageName: string;
+  contentDesc: string;
+  clickable: boolean;
+  enabled: boolean;
+  bounds: string;
+}
+
+/**
+ * Minimal, dependency-free parse of uiautomator's dump XML: extracts every
+ * `<node ...>` opening tag's attributes, regardless of whether that
+ * particular tag is self-closed (`<node .../>`, the common case for leaf
+ * nodes) or has children (`<node ...>...</node>`, for containers) -- we
+ * only ever need a flat list of nodes with their own attributes (not the
+ * tree/parent-child structure), so a single non-greedy tag-attribute regex
+ * is enough and avoids pulling in an XML parsing dependency for one CLI
+ * output's worth of well-formed, attribute-only-content XML.
+ */
+export function parseUiAutomatorNodes(xml: string): UiNode[] {
+  const nodes: UiNode[] = [];
+  const nodeTagRe = /<node\b([^>]*)>/g;
+  const attrRe = /([\w-]+)="([^"]*)"/g;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = nodeTagRe.exec(xml)) !== null) {
+    const attrs: Record<string, string> = {};
+    let attrMatch: RegExpExecArray | null;
+    attrRe.lastIndex = 0;
+    while ((attrMatch = attrRe.exec(tagMatch[1])) !== null) {
+      attrs[attrMatch[1]] = attrMatch[2];
+    }
+    nodes.push({
+      text: attrs["text"] ?? "",
+      resourceId: attrs["resource-id"] ?? "",
+      className: attrs["class"] ?? "",
+      packageName: attrs["package"] ?? "",
+      contentDesc: attrs["content-desc"] ?? "",
+      clickable: attrs["clickable"] === "true",
+      enabled: attrs["enabled"] === "true",
+      bounds: attrs["bounds"] ?? "",
+    });
+  }
+  return nodes;
+}
+
+/** Parses uiautomator's `bounds="[x1,y1][x2,y2]"` attribute format. */
+export function parseUiBounds(bounds: string): { x1: number; y1: number; x2: number; y2: number } | null {
+  const m = bounds.match(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
+  if (!m) return null;
+  return { x1: Number(m[1]), y1: Number(m[2]), x2: Number(m[3]), y2: Number(m[4]) };
+}
+
+/** Center point of a `bounds` attribute, in device screen coordinates --
+ * what `deviceTap` expects. */
+export function centerOfUiBounds(bounds: string): { x: number; y: number } | null {
+  const b = parseUiBounds(bounds);
+  if (!b) return null;
+  return { x: Math.round((b.x1 + b.x2) / 2), y: Math.round((b.y1 + b.y2) / 2) };
+}
+
+/**
+ * Pulls down the notification shade so its contents (including
+ * per-notification action buttons, which are NOT part of the collapsed
+ * status-bar view) become part of the UI hierarchy `dumpUiHierarchyXml`
+ * can see.
+ *
+ * `cmd statusbar expand-notifications` is the modern (API 26+/Nougat+)
+ * shortcut; `service call statusbar 1` is the older raw-Binder-transaction
+ * fallback some pre-`cmd`-dispatch images still need. This project's AVDs
+ * are all well above API 26 (see scripts/android-versions.env), so the
+ * fallback is not expected to ever fire in practice -- kept defensively
+ * rather than assumed unnecessary, since this sandbox cannot verify either
+ * command against a real device.
+ */
+export async function expandNotificationShade(): Promise<void> {
+  try {
+    await adb("shell", "cmd", "statusbar", "expand-notifications");
+  } catch {
+    await adb("shell", "service", "call", "statusbar", "1");
+  }
+}
+
+/** Counterpart to {@link expandNotificationShade} -- collapses the shade
+ * back down, so it doesn't linger over the WebView for whatever the next
+ * `evaluateInTarget`/screenshot call does. Best-effort: a failure here
+ * doesn't invalidate whatever assertion already happened. */
+export async function collapseNotificationShade(): Promise<void> {
+  try {
+    await adb("shell", "cmd", "statusbar", "collapse");
+  } catch {
+    await adb("shell", "service", "call", "statusbar", "2").catch(() => undefined);
+  }
+}
+
+/**
+ * Finds a clickable node whose `text` attribute exactly matches a
+ * `Notification.Action` label. The three labels this suite taps
+ * ("Pause"/"Resume"/"Cancel") are the literal strings
+ * `DownloadEngine.kt`'s `actionsFor`/`notificationAction` set -- see that
+ * file for the source of truth if this ever needs updating.
+ *
+ * Falls back to a non-clickable exact-text match (still returns it) so a
+ * caller gets a clearer "found the label but it's not clickable" signal
+ * rather than silently trying a different node -- action button text nodes
+ * are expected to be clickable themselves on stock Android notification
+ * layouts, but this hasn't been verified against a real dump from this
+ * sandbox (no KVM).
+ */
+export async function findNotificationActionNode(label: string): Promise<UiNode | undefined> {
+  const xml = await dumpUiHierarchyXml();
+  const nodes = parseUiAutomatorNodes(xml);
+  return nodes.find((n) => n.text === label && n.clickable) ?? nodes.find((n) => n.text === label);
+}
+
+/**
+ * Expands the notification shade, finds the node for `label`
+ * ("Pause"/"Resume"/"Cancel"), and taps its center -- polling/re-expanding
+ * up to `timeoutMs` since the shade's contents can take a moment to render
+ * after `expandNotificationShade` returns (or the target notification may
+ * not have posted/refreshed yet). Returns whether a tap was actually
+ * delivered; callers should treat `false` as a hard test failure (there is
+ * no legitimate reason the action button wouldn't eventually appear once
+ * the underlying notification is up) -- see this file's canary-style
+ * pattern elsewhere (`hasVisibleNotification`) for the same philosophy:
+ * this helper doesn't paper over a miss, it reports one.
+ *
+ * If MULTIPLE notifications with the same label are visible at once (e.g.
+ * two downloads both showing "Pause"), this taps whichever node
+ * `parseUiAutomatorNodes` returns first -- callers are responsible for only
+ * calling this when exactly one download's notification carries the label
+ * being tapped (see download-notification-actions.spec.ts's test
+ * ordering).
+ */
+export async function tapNotificationAction(
+  label: "Pause" | "Resume" | "Cancel",
+  opts?: { timeoutMs?: number },
+): Promise<boolean> {
+  const timeoutMs = opts?.timeoutMs ?? 15_000;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await expandNotificationShade();
+    const node = await findNotificationActionNode(label);
+    if (node) {
+      const center = centerOfUiBounds(node.bounds);
+      if (center) {
+        await deviceTap(center.x, center.y);
+        return true;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+/**
+ * Best-guess resource-ids for `PermissionController`'s
+ * `GrantPermissionsActivity` Allow/Deny buttons, used by
+ * {@link findPermissionDialogNode} below. `com.android.permissioncontroller`
+ * is the modern (API 29+) package; `com.android.packageinstaller` is kept
+ * as a fallback for older AOSP images that host the same activity under
+ * the legacy package name. NOT verified against a real device from this
+ * sandbox (no KVM) -- if these turn out wrong on the real AVD,
+ * `findPermissionDialogNode`'s text-based fallback (below) is the second,
+ * independent signal to fall back on, and both should be corrected
+ * together once verified.
+ */
+const PERMISSION_ALLOW_RESOURCE_IDS = [
+  "com.android.permissioncontroller:id/permission_allow_button",
+  "com.android.permissioncontroller:id/permission_allow_foreground_only_button",
+  "com.android.permissioncontroller:id/permission_allow_one_time_button",
+  "com.android.packageinstaller:id/permission_allow_button",
+];
+const PERMISSION_DENY_RESOURCE_IDS = [
+  "com.android.permissioncontroller:id/permission_deny_button",
+  "com.android.permissioncontroller:id/permission_deny_and_dont_ask_again_button",
+  "com.android.packageinstaller:id/permission_deny_button",
+];
+
+/**
+ * Finds the real Allow/Deny button node on `PermissionController`'s
+ * runtime permission dialog, by resource-id first (see the two ID lists
+ * above), falling back to an exact-text match ("Allow"/"Deny"/"Don't
+ * allow", case-insensitive) if none of the guessed ids hit -- a second,
+ * independent signal so a wrong resource-id guess doesn't silently make
+ * this function useless. Hardens {@link isPermissionDialogForeground}'s
+ * existing `dumpsys window` regex probe (which can only ever say "some
+ * PermissionController-ish window has focus", not "here is the actual
+ * button, drive a real tap through it") -- kept alongside it, not
+ * replacing it, since the old probe has zero uiautomator dependency and
+ * stays useful as a first-pass, string-format-agnostic check.
+ */
+export async function findPermissionDialogNode(kind: "allow" | "deny"): Promise<UiNode | undefined> {
+  const xml = await dumpUiHierarchyXml();
+  const nodes = parseUiAutomatorNodes(xml);
+  const ids = kind === "allow" ? PERMISSION_ALLOW_RESOURCE_IDS : PERMISSION_DENY_RESOURCE_IDS;
+  const byId = nodes.find((n) => ids.includes(n.resourceId));
+  if (byId) return byId;
+  const textRe = kind === "allow" ? /^allow( only while using the app| once)?$/i : /^(deny|don.?t allow)$/i;
+  return nodes.find((n) => n.clickable && textRe.test(n.text.trim()));
+}
+
+/** uiautomator-based alternative to {@link isPermissionDialogForeground} --
+ * confirms the dialog is foreground by actually finding a real Allow/Deny
+ * button in the current hierarchy, not by regex-matching a window-manager
+ * dump whose format isn't part of any stable API (see that function's own
+ * caveat). Still best-effort in the sense that the resource-id guesses
+ * above are unverified -- see their own doc comment. */
+export async function isPermissionDialogForegroundViaUiAutomator(): Promise<boolean> {
+  return (
+    (await findPermissionDialogNode("allow")) !== undefined || (await findPermissionDialogNode("deny")) !== undefined
+  );
+}
+
+/** Finds and taps the real Allow/Deny button -- drives an actual tap
+ * through the system permission dialog instead of only detecting it (the
+ * plan's "bonus" ask). Returns whether a tap was delivered. */
+export async function tapPermissionDialogButton(kind: "allow" | "deny"): Promise<boolean> {
+  const node = await findPermissionDialogNode(kind);
+  if (!node) return false;
+  const center = centerOfUiBounds(node.bounds);
+  if (!center) return false;
+  await deviceTap(center.x, center.y);
+  return true;
+}
+
 export async function clearLogcat(): Promise<void> {
   await adb("logcat", "-c");
 }
