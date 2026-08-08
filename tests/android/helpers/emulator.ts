@@ -730,6 +730,34 @@ export async function withCdpSession<T>(
   });
 }
 
+/**
+ * True for the transient CDP connection failures worth re-forwarding + retrying:
+ * the forwarded tcp port dropping (`ECONNREFUSED`), the CDP socket closing
+ * mid-request (`other side closed` / `UND_ERR_SOCKET`, `ECONNRESET`), etc.
+ *
+ * Crucially it walks the whole error chain: an undici `fetch` failure surfaces
+ * as `TypeError: fetch failed` whose real code is nested in `err.cause` (often
+ * an `AggregateError` whose `.errors[]` each carry the `ECONNREFUSED`). Matching
+ * only the top-level `.message` (as this used to) missed every one of those, so
+ * the retry never fired for the flaky post-relaunch reconnects.
+ */
+function isTransientCdpError(err: unknown): boolean {
+  const CODES = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET"];
+  const MESSAGES = ["ECONNREFUSED", "ECONNRESET", "other side closed", "socket hang up"];
+  const seen = new Set<unknown>();
+  const visit = (e: unknown): boolean => {
+    if (e == null || typeof e !== "object" || seen.has(e)) return false;
+    seen.add(e);
+    const anyE = e as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof anyE.code === "string" && CODES.includes(anyE.code)) return true;
+    if (typeof anyE.message === "string" && MESSAGES.some((m) => (anyE.message as string).includes(m)))
+      return true;
+    if (Array.isArray(anyE.errors) && anyE.errors.some(visit)) return true;
+    return visit(anyE.cause);
+  };
+  return visit(err);
+}
+
 /** Evaluate JS in either the page (main thread) or worker target.
  *
  * When Phase 6 Task 5b is active, the app process hosts TWO WebViews:
@@ -741,9 +769,11 @@ export async function withCdpSession<T>(
  * the MAIN app WebView (the one NOT serving from appassets.androidplatform.net)
  * so that `window.__pidroidTest` and the tab bar are accessible.
  *
- * Retries on ECONNREFUSED by re-running forwardWebViewCdp to obtain a fresh port
- * mapping. WebView 148 on cold CI emulators can drop the forwarded port briefly
- * after app boot. Backoff: 1s → 2s → 4s (3 retries, max 4 attempts total).
+ * Retries on transient CDP connection failures (see isTransientCdpError:
+ * ECONNREFUSED, a socket closing mid-request, etc.) by re-running
+ * forwardWebViewCdp to obtain a fresh port mapping. WebView 148 on cold/loaded
+ * emulators can drop the forwarded port or reset the CDP socket briefly after
+ * an app boot or relaunch. Backoff: 1s → 2s → 4s (3 retries, max 4 attempts).
  */
 export async function evaluateInTarget(
   port: number,
@@ -805,19 +835,17 @@ export async function evaluateInTarget(
       });
     } catch (err) {
       lastError = err;
-      const isConnRefused =
-        err instanceof Error &&
-        (err.message.includes("ECONNREFUSED") || err.message.includes("connect ECONNREFUSED") || (err as NodeJS.ErrnoException).code === "ECONNREFUSED");
+      const transient = isTransientCdpError(err);
 
-      if (!isConnRefused || attempt === MAX_ATTEMPTS - 1) {
+      if (!transient || attempt === MAX_ATTEMPTS - 1) {
         // Non-retryable error, or retries exhausted — fail immediately.
         throw err;
       }
 
       const backoffMs = 1_000 * Math.pow(2, attempt); // 1s, 2s, 4s
       console.warn(
-        `[evaluateInTarget] ECONNREFUSED on port ${currentPort} (attempt ${attempt + 1}/${MAX_ATTEMPTS}), ` +
-          `re-forwarding CDP and retrying in ${backoffMs}ms…`,
+        `[evaluateInTarget] transient CDP error on port ${currentPort} (attempt ${attempt + 1}/${MAX_ATTEMPTS}): ` +
+          `${err instanceof Error ? err.message : String(err)} — re-forwarding CDP and retrying in ${backoffMs}ms…`,
       );
       await new Promise((r) => setTimeout(r, backoffMs));
 
