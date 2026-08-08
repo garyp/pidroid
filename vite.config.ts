@@ -272,6 +272,66 @@ const testFixtureServer: Plugin = {
       res.setHeader("Location", "/vite.svg");
       res.end();
     });
+    // A body streamed SLOWLY, so a download stays IN-PROGRESS long enough for
+    // download-notification-actions.spec.ts to interact with its live
+    // notification (expand the shade, find the Pause/Resume/Cancel button, tap
+    // it) before it finishes. A normal `@fs` fixture completes over the
+    // adb-reverse loopback in ~1-2s — faster than the shade-expand+dump+tap
+    // sequence — so its notification is gone before the tap, which is exactly
+    // why those tests were failing. Tunable via query params:
+    //   bytes:      total size            (default 3_000_000)
+    //   chunkBytes: bytes per write       (default 32_768)
+    //   chunkMs:    delay between writes  (default 300)
+    // At the defaults that is ~107 KB/s (~28s for the full body): it reaches
+    // the 1 MB partial threshold in ~9s, stays running well past the tap, and
+    // still completes inside the Resume test's 60s poll. Supports Range so a
+    // paused download's Resume continues (206) rather than only restarting.
+    // Deterministic content (same multiplicative-hash pattern as
+    // makeTestFixtureLargeAsset) so a resumed transfer yields identical bytes.
+    server.middlewares.use("/test-fixtures/slow-download", (req, res) => {
+      const params = new URL(req.url ?? "", "http://localhost").searchParams;
+      const total = Math.max(1, Number(params.get("bytes") ?? 3_000_000));
+      const chunkBytes = Math.max(1, Number(params.get("chunkBytes") ?? 32_768));
+      const chunkMs = Math.max(0, Number(params.get("chunkMs") ?? 300));
+
+      const rangeMatch =
+        typeof req.headers.range === "string" ? req.headers.range.match(/bytes=(\d+)-/) : null;
+      const start = rangeMatch ? Math.min(Number(rangeMatch[1]), total) : 0;
+
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Accept-Ranges", "bytes");
+      if (rangeMatch) {
+        res.statusCode = 206;
+        res.setHeader("Content-Range", `bytes ${start}-${total - 1}/${total}`);
+      }
+      res.setHeader("Content-Length", String(total - start));
+
+      let offset = start;
+      let aborted = false;
+      // The engine aborts the connection on pause/cancel; stop pumping so we
+      // don't write to a dead socket (which would emit an error).
+      res.on("close", () => {
+        aborted = true;
+      });
+
+      const pump = () => {
+        if (aborted || res.writableEnded) return;
+        if (offset >= total) {
+          res.end();
+          return;
+        }
+        const end = Math.min(offset + chunkBytes, total);
+        const buf = Buffer.alloc(end - offset);
+        for (let i = 0; i < buf.length; i++) buf[i] = ((offset + i) * 2654435761) & 0xff;
+        offset = end;
+        const scheduleNext = () => {
+          if (!aborted) setTimeout(pump, chunkMs);
+        };
+        if (res.write(buf)) scheduleNext();
+        else res.once("drain", scheduleNext);
+      };
+      pump();
+    });
   },
 };
 

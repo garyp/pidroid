@@ -27,8 +27,6 @@
 // system notification UI, not just the guest-js API).
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
-import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   clearAppData,
@@ -38,6 +36,7 @@ import {
   forwardWebViewCdp,
   evaluateInTarget,
   hasVisibleNotification,
+  killDownloaderProcess,
   listDevices,
   setNotificationPermission,
   startApp,
@@ -51,20 +50,18 @@ const GUEST_JS_PATH = resolve(
   "src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts",
 );
 
-// A dedicated, non-committed fixture (same rationale as file-downloader
-// .spec.ts's RANGE_RESUME_FIXTURE_PATH: large enough that the download is
-// still genuinely in flight by the time this file has done its
-// adb-round-trip-heavy work -- start command, poll for partial bytes,
-// expand the notification shade, uiautomator dump + parse, tap -- which is
-// slower than a plain CDP call and needs real headroom over the fast
-// adb-reverse loopback this suite's downloads travel over). 8 MB matches
-// RANGE_RESUME_FIXTURE_BYTES's own sizing rationale there.
-const ACTIONS_FIXTURE_PATH = resolve(
-  process.cwd(),
-  "tests/android/fixtures/download-notification-actions.bin",
-);
-const ACTIONS_FIXTURE_URL = `http://127.0.0.1:1420/@fs${ACTIONS_FIXTURE_PATH}`;
-const ACTIONS_FIXTURE_BYTES = 8_000_000;
+// These tests must interact with a download's LIVE notification (expand the
+// shade, uiautomator-dump, find + tap Pause/Resume/Cancel) before it finishes.
+// A plain `@fs` fixture completes over the fast adb-reverse loopback in ~1-2s
+// -- faster than that adb-round-trip-heavy sequence -- so its notification is
+// already gone by the tap, and a bigger file doesn't help (the loopback just
+// transfers it proportionally faster). So this uses vite.config.ts's
+// `/test-fixtures/slow-download` endpoint, which STREAMS its body at a
+// controlled rate: it reaches the 1 MB partial threshold in ~9s, stays running
+// well past the tap, and still completes inside the Resume test's 60s poll.
+// See that endpoint's doc comment for the query-param knobs.
+const ACTIONS_FIXTURE_URL =
+  "http://127.0.0.1:1420/test-fixtures/slow-download?bytes=3000000&chunkBytes=32768&chunkMs=300";
 
 /** Matches DownloadEngine.kt's PROGRESS_PERSIST_INTERVAL_BYTES -- the
  * smallest bytesDownloaded value that could only have come from a real
@@ -234,6 +231,36 @@ function makeSampleStatusOverWindowScript(opts: {
 let cdpPort = 0;
 let guestBundle = "";
 
+/**
+ * Stops any still-running download job left over from an earlier test, so this
+ * test's fresh download is the only one competing for a notification action
+ * button.
+ *
+ * Why it's needed: Android AUTO-GROUPS multiple notifications on the same
+ * channel into a collapsed summary (whose children's action buttons don't
+ * render), and — worse for Cancel — the Pause/Resume download's UIDT job can
+ * keep running (foreground-service notification, with its OWN "Cancel" button)
+ * even after that download has completed, so a bare tapNotificationAction
+ * ("Cancel") could tap the wrong download's button. Killing the isolated
+ * `:downloader` process stops that orphaned job; when the process respawns
+ * (on this test's own startDownload) it re-seeds the finished download as
+ * COMPLETE from completedPrefs, so it no longer carries a Pause/Cancel action.
+ *
+ * Deliberately kills ONLY the `:downloader` process, not the whole app
+ * (`am force-stop`): a whole-app relaunch reloads the WebView, and re-injecting
+ * the guest bundle then races Tauri's `__TAURI_INTERNALS__` setup (intermittent
+ * "Cannot read properties of undefined (reading 'transformCallback')"). Killing
+ * just `:downloader` leaves the main WebView — and the injected guest module —
+ * untouched, so no CDP re-forward or re-injection is needed.
+ */
+async function stopLeftoverDownloadJobs(): Promise<void> {
+  await killDownloaderProcess();
+  // Give the foreground-service notification time to tear down and the plugin
+  // time to notice the disconnect before this test issues its next command
+  // (which respawns the process and rebinds).
+  await new Promise((r) => setTimeout(r, 1_000));
+}
+
 describe("download notification actions (real device taps, Task 8)", () => {
   beforeAll(async () => {
     const devices = await listDevices();
@@ -241,7 +268,8 @@ describe("download notification actions (real device taps, Task 8)", () => {
       throw new Error("No emulator/device attached. Run `emulator -avd <name>` first.");
     }
 
-    await writeFile(ACTIONS_FIXTURE_PATH, randomBytes(ACTIONS_FIXTURE_BYTES));
+    // No fixture file to write: these tests stream from vite.config.ts's
+    // `/test-fixtures/slow-download` endpoint (see ACTIONS_FIXTURE_URL).
 
     await forceStopApp();
     await clearAppData();
@@ -425,6 +453,10 @@ describe("download notification actions (real device taps, Task 8)", () => {
     async () => {
       const relativePath = "test/notif-cancel.bin";
       const stateKey = "__pidroidNotifCancelState";
+
+      // Stop any leftover running download job so this one's is the only
+      // notification carrying a "Cancel" button (see stopLeftoverDownloadJobs).
+      await stopLeftoverDownloadJobs();
 
       const startRaw = (await evaluateInTarget(
         cdpPort,

@@ -393,6 +393,34 @@ export async function findNotificationActionNode(label: string): Promise<UiNode 
 }
 
 /**
+ * Expands one still-collapsed notification/group in the shade, if any, and
+ * returns whether it tapped something.
+ *
+ * A notification's action buttons (Pause/Resume/Cancel) only render when it is
+ * EXPANDED. Once an app has more than one notification the shade stacks/
+ * auto-groups them collapsed, hiding those buttons — so a download notification
+ * sitting next to the foreground-service notification (or a prior download's)
+ * shows only its title/progress, not its actions. Android's expand affordance
+ * is a node with resource-id `.../expand_button` whose contentDesc is "Expand"
+ * while collapsed (and "Collapse" once open); tapping it opens that
+ * notification (or, for a group summary, the group — whose children may then
+ * need expanding in turn, hence the caller loops). Only ever taps an "Expand"
+ * one, never a "Collapse", so this can't close a notification it already
+ * opened.
+ */
+async function expandOneCollapsedNotification(): Promise<boolean> {
+  const nodes = parseUiAutomatorNodes(await dumpUiHierarchyXml());
+  const collapsed = nodes.find(
+    (n) => n.resourceId.endsWith(":id/expand_button") && n.clickable && n.contentDesc === "Expand",
+  );
+  if (!collapsed) return false;
+  const center = centerOfUiBounds(collapsed.bounds);
+  if (!center) return false;
+  await deviceTap(center.x, center.y);
+  return true;
+}
+
+/**
  * Expands the notification shade, finds the node for `label`
  * ("Pause"/"Resume"/"Cancel"), and taps its center -- polling/re-expanding
  * up to `timeoutMs` since the shade's contents can take a moment to render
@@ -419,7 +447,17 @@ export async function tapNotificationAction(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await expandNotificationShade();
-    const node = await findNotificationActionNode(label);
+    let node = await findNotificationActionNode(label);
+    // The action buttons only render on an EXPANDED notification; the shade
+    // collapses them once the app has more than one notification (see
+    // expandOneCollapsedNotification). Expand collapsed notifications/groups
+    // one at a time — expanding a group can reveal further-collapsed children —
+    // and look again after each, up to a few levels.
+    for (let i = 0; i < 4 && !node; i++) {
+      if (!(await expandOneCollapsedNotification())) break;
+      await new Promise((r) => setTimeout(r, 400));
+      node = await findNotificationActionNode(label);
+    }
     if (node) {
       const center = centerOfUiBounds(node.bounds);
       if (center) {
