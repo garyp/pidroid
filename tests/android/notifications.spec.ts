@@ -42,9 +42,11 @@ import {
   forceStopApp,
   isNotificationPermissionGranted,
   isPermissionDialogForeground,
+  isPermissionDialogForegroundViaUiAutomator,
   listDevices,
   setNotificationPermission,
   startApp,
+  tapPermissionDialogButton,
   waitFor,
 } from "./helpers/emulator";
 
@@ -78,29 +80,56 @@ describe("POST_NOTIFICATIONS permission", () => {
       await clearLogcat();
       await startApp();
 
-      // Best-effort: dumpsys window's exact text format is not a stable
-      // public API and can vary across Android/OEM builds (see
-      // isPermissionDialogForeground's doc comment) -- a miss here is
-      // inconclusive, not proof the request didn't fire. The grant/revoke
-      // assertions below are what actually prove the fix end-to-end and
-      // don't depend on this probe.
+      // Best-effort, TWO independent probes: the original dumpsys-window
+      // regex (format not a stable public API -- see
+      // isPermissionDialogForeground's own doc comment) OR'd with the
+      // uiautomator-element-lookup hardening added in Task 8 of
+      // docs/superpowers/plans/2026-08-08-download-notification-actions.md
+      // (finds the actual Allow/Deny button node, not just a window-manager
+      // focus string). A miss on both is inconclusive, not proof the
+      // request didn't fire -- the grant/revoke assertions below are what
+      // actually prove the fix end-to-end and don't depend on either probe.
       const sawDialog = await waitFor(
         0,
-        async () => ((await isPermissionDialogForeground()) ? true : undefined),
+        async () =>
+          ((await isPermissionDialogForeground()) || (await isPermissionDialogForegroundViaUiAutomator())
+            ? true
+            : undefined),
         { timeoutMs: 8_000, pollMs: 500, label: "permission-request dialog foreground" },
       ).catch(() => false);
       if (!sawDialog) {
         console.warn(
           "[notifications.spec] did not observe the system permission dialog in the foreground within 8s " +
-            "-- dumpsys window's format may differ on this AVD/Android version; continuing with the " +
-            "grant/revoke assertions below, which don't depend on this probe.",
+            "(neither the dumpsys-window regex nor the uiautomator element lookup found it) -- the AVD/Android " +
+            "version's dialog format may differ from both probes' assumptions; continuing with the " +
+            "grant/revoke assertions below, which don't depend on either probe.",
         );
+      } else {
+        // Best-effort real tap through the actual system dialog, exercising
+        // the uiautomator-based tapPermissionDialogButton helper end-to-end
+        // (its PermissionController resource-id guesses are unverified
+        // against a real device -- see emulator.ts's doc comment). Purely
+        // exploratory: whether this tap lands or not, setNotificationPermission(true)
+        // right below remains the sole thing the assertion actually depends
+        // on, so a wrong resource-id guess here can't turn into a false
+        // test failure -- only into this console.warn.
+        const tapped = await tapPermissionDialogButton("allow").catch(() => false);
+        if (!tapped) {
+          console.warn(
+            "[notifications.spec] tapPermissionDialogButton('allow') did not find/tap a real Allow button " +
+              "-- its PermissionController resource-id guesses may be wrong for this AVD/Android version " +
+              "(see emulator.ts's PERMISSION_ALLOW_RESOURCE_IDS doc comment); falling back to the " +
+              "pm-grant simulation below, which is what the assertion actually relies on.",
+          );
+        }
       }
 
-      // Simulate the user tapping Allow. `pm grant` doesn't reliably
-      // dismiss an already-open system dialog across every Android
-      // version, so relaunch to a clean, dialog-free state afterward
-      // rather than assume it closed on its own.
+      // Simulate (or, if the real tap above landed, merely confirm) the
+      // user tapping Allow via `pm grant` -- deterministic regardless of
+      // whether the exploratory real tap above worked. `pm grant` doesn't
+      // reliably dismiss an already-open system dialog across every
+      // Android version, so relaunch to a clean, dialog-free state
+      // afterward rather than assume it closed on its own.
       await setNotificationPermission(true);
       await forceStopApp();
       await startApp();
