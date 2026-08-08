@@ -261,6 +261,39 @@ async function stopLeftoverDownloadJobs(): Promise<void> {
   await new Promise((r) => setTimeout(r, 1_000));
 }
 
+/**
+ * After a whole-app relaunch, (re)injects the guest bundle and waits until it —
+ * and Tauri — are actually usable on the fresh page.
+ *
+ * A bare `evaluateInTarget(port, guestBundle)` right after the CDP socket
+ * appears is racy: the WebView can still be finishing its boot (a late reload
+ * wipes the just-injected `window.__pidroidGuestModule`, or `__TAURI_INTERNALS__`
+ * isn't set up yet), so the first real guest call intermittently throws
+ * "Cannot read properties of undefined (reading 'listDownloads')" /
+ * "…(reading 'transformCallback')". Re-inject on every poll and gate on a
+ * trivial guest command succeeding, so a page that reloaded after an earlier
+ * inject simply gets re-injected until it stays put.
+ */
+async function injectGuestUntilReady(port: number): Promise<void> {
+  await waitFor(
+    0,
+    async () => {
+      try {
+        await evaluateInTarget(port, "page", guestBundle);
+        await evaluateInTarget(
+          port,
+          "page",
+          `(async () => { await ${GUEST_MODULE_GLOBAL}.getDownloadsRoot(); return true; })()`,
+        );
+        return true;
+      } catch {
+        return undefined;
+      }
+    },
+    { timeoutMs: 20_000, pollMs: 400, label: "guest/Tauri ready after relaunch" },
+  );
+}
+
 describe("download notification actions (real device taps, Task 8)", () => {
   beforeAll(async () => {
     const devices = await listDevices();
@@ -571,7 +604,7 @@ describe("download notification actions (real device taps, Task 8)", () => {
         },
         { timeoutMs: 30_000, pollMs: 500, label: "WebView CDP socket after relaunch (pause-restart)" },
       );
-      await evaluateInTarget(newCdpPort, "page", guestBundle);
+      await injectGuestUntilReady(newCdpPort);
       cdpPort = newCdpPort; // last test in the file -- kept for consistency with file-downloader.spec.ts's pattern
 
       // Proof 1 (paused-survives-restart): listDownloads() must report
