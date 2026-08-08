@@ -116,6 +116,62 @@ export async function setAirplaneMode(enabled: boolean): Promise<void> {
   await adb("shell", "cmd", "connectivity", "airplane-mode", enabled ? "enable" : "disable");
 }
 
+/** Polls until the device's ACTIVE default network is metered (cellular
+ * only, no unmetered Wi-Fi) — i.e. `DownloadEngine.currentMeteredAvailability()`
+ * would return `METERED_ONLY`.
+ *
+ * `svc wifi disable` returns as soon as the radio command is queued, well
+ * before the framework has actually torn down the Wi-Fi network and switched
+ * the default route to cellular. A `blocked_metered` test that starts a
+ * download in that window still sees an UNMETERED default network, so the
+ * engine's pre-attempt check does NOT block it — and because the fixture is
+ * served over the `adb reverse` loopback (which transfers regardless of the
+ * Wi-Fi/cellular default), the download then COMPLETES instead of blocking,
+ * producing a flaky `reachedBlocked === false` / empty-`listDownloads()`
+ * failure. Await this after `setWifiEnabled(false)` so the metered-only state
+ * is settled before the download starts. */
+export async function waitForMeteredOnly(timeoutMs = 20_000): Promise<void> {
+  await waitFor(
+    0,
+    async () => {
+      const out = await adb("shell", "dumpsys", "connectivity");
+      const idMatch = out.match(/Active default network:\s*(\d+)/);
+      if (!idMatch) return undefined;
+      // Find the NetworkAgentInfo block for the active default network and
+      // read its capabilities. Metered-only == that network is NOT unmetered.
+      const block = out.match(
+        new RegExp(`NetworkAgentInfo\\{network\\{${idMatch[1]}\\}[\\s\\S]*?nc\\{\\[([^\\]]*)\\]`),
+      );
+      if (!block) return undefined;
+      return block[1].includes("NOT_METERED") ? undefined : true;
+    },
+    { timeoutMs, pollMs: 500, label: "metered-only default network" },
+  );
+}
+
+/** Polls until the device has NO active default network — i.e.
+ * `DownloadEngine.currentMeteredAvailability()` (ConnectivityManager.activeNetwork)
+ * returns `NO_NETWORK`.
+ *
+ * The airplane-mode analogue of {@link waitForMeteredOnly}, and required for
+ * the same reason: `cmd connectivity airplane-mode enable` returns before the
+ * framework has torn down the active network, and the fixture transfers over
+ * the `adb reverse` loopback regardless of airplane mode, so a download started
+ * too soon COMPLETES instead of being classified `blocked_no_network`. Await
+ * this after `setAirplaneMode(true)` so the no-network state is settled first. */
+export async function waitForNoNetwork(timeoutMs = 20_000): Promise<void> {
+  await waitFor(
+    0,
+    async () => {
+      const out = await adb("shell", "dumpsys", "connectivity");
+      // A numeric "Active default network: <id>" means a network is still up;
+      // once it's gone (airplane mode settled) the line has no id.
+      return /Active default network:\s*\d+/.test(out) ? undefined : true;
+    },
+    { timeoutMs, pollMs: 500, label: "no active network" },
+  );
+}
+
 /** Grants or revokes POST_NOTIFICATIONS directly via `pm` — bypasses the
  * real runtime dialog (unlike SYSTEM_ALERT_WINDOW's `appops`, this is an
  * ordinary "dangerous" permission `pm grant`/`pm revoke` can set directly),
