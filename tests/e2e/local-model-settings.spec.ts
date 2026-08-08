@@ -427,6 +427,137 @@ test.describe("Settings — Local model", () => {
     await expect(progress).toHaveJSProperty("value", 0);
   });
 
+  test("pause path: Pause button pauses a running download, shows Paused + Resume", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, { status: "running", bytesDownloaded: 100_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+
+    const pauseBtn = page.getByTestId(`local-model-pause-${QWEN_0_6B_ID}-portable`);
+    await expect(pauseBtn).toBeVisible();
+
+    await pauseBtn.click();
+
+    const pauseCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|pause_download" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(pauseCalls.length).toBe(1);
+
+    // handlePause has no new downloadId to bridge toward (pauseDownload
+    // resolves void) — the UI only flips to "Paused" once the real "paused"
+    // DownloadEvent arrives, same downloadId throughout.
+    await expect(page.getByTestId(`local-model-paused-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+    await emitEvent(page, downloadId, { status: "paused", bytesDownloaded: 100_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+
+    await expect(page.getByTestId(`local-model-paused-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-resume-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(pauseBtn).toHaveCount(0);
+    // Cancel stays available alongside Paused/Resume.
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+  });
+
+  test("resume path: Resume button unpauses via the plugin and preserves progress", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, { status: "paused", bytesDownloaded: 250_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    const resumeBtn = page.getByTestId(`local-model-resume-${QWEN_0_6B_ID}-portable`);
+    await expect(resumeBtn).toBeVisible();
+
+    await resumeBtn.click();
+
+    // unpause_download is a TRUE resume: it resolves with the SAME
+    // downloadId (mirrors force_resume) — Cancel button reappears once its
+    // PENDING_DOWNLOAD_ID placeholder resolves.
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId(`local-model-paused-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+    const unpauseCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|unpause_download" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(unpauseCalls.length).toBe(1);
+
+    // Unlike forceRestart, handleResume PRESERVES bytesDownloaded — the
+    // optimistic update carries it over, and the progress bar should already
+    // reflect it even before any new event arrives for the resolved id.
+    const progress = page.getByTestId(`local-model-progress-${QWEN_0_6B_ID}-portable`);
+    await expect(progress).toHaveJSProperty("value", 250_000_000);
+
+    const newDownloadId = await page.evaluate(() => window.__pidroidLocalModelMock.getLastDownloadId());
+    await emitEvent(page, newDownloadId, { status: "running", bytesDownloaded: 260_000_000, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(progress).toHaveJSProperty("value", 260_000_000);
+  });
+
+  test("failed-pause path: pauseDownload rejection keeps downloading state, retry-pause succeeds", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+    await emitEvent(page, downloadId, { status: "running", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+
+    await page.evaluate((id) => window.__pidroidLocalModelMock.failNextPause(id), downloadId);
+
+    const pauseBtn = page.getByTestId(`local-model-pause-${QWEN_0_6B_ID}-portable`);
+    await pauseBtn.click();
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toContainText("Pause failed", {
+      timeout: 5_000,
+    });
+    // Still running/unpaused — Pause button (not Resume) is showing.
+    await expect(pauseBtn).toBeVisible();
+    await expect(page.getByTestId(`local-model-resume-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+
+    // Retry: the one-shot failure flag was consumed, so this pause succeeds.
+    await pauseBtn.click();
+    const pauseCalls = await page.evaluate(
+      (id) =>
+        (window.__pidroidTauriCalls as { cmd: string; args: { downloadId?: number } }[]).filter(
+          (c) => c.cmd === "plugin:file-downloader|pause_download" && c.args.downloadId === id,
+        ),
+      downloadId,
+    );
+    expect(pauseCalls.length).toBe(2);
+  });
+
+  test("failed-resume path: unpauseDownload rejection keeps Paused state, retry-resume succeeds", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+    await emitEvent(page, downloadId, { status: "paused", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+
+    await page.evaluate((id) => window.__pidroidLocalModelMock.failNextUnpause(id), downloadId);
+
+    const resumeBtn = page.getByTestId(`local-model-resume-${QWEN_0_6B_ID}-portable`);
+    await resumeBtn.click();
+    await expect(page.getByTestId(`local-model-notice-${QWEN_0_6B_ID}-portable`)).toContainText("Couldn't resume the download", {
+      timeout: 5_000,
+    });
+    // Still paused — the failed unpause reverts the optimistic update.
+    await expect(page.getByTestId(`local-model-paused-${QWEN_0_6B_ID}-portable`)).toBeVisible();
+    await expect(resumeBtn).toBeVisible();
+
+    // Retry: the one-shot failure flag was consumed, so this resume succeeds.
+    await resumeBtn.click();
+    await expect(page.getByTestId(`local-model-cancel-${QWEN_0_6B_ID}-portable`)).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("Pause button is absent for blocked_metered/retrying/blocked_no_network states", async ({ page }) => {
+    await openSettings(page);
+    const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);
+
+    await emitEvent(page, downloadId, { status: "blocked_metered", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(page.getByTestId(`local-model-pause-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+
+    await emitEvent(page, downloadId, { status: "retrying", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(page.getByTestId(`local-model-pause-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+
+    await emitEvent(page, downloadId, { status: "blocked_no_network", bytesDownloaded: 0, totalBytes: QWEN_0_6B_SIZE_BYTES });
+    await expect(page.getByTestId(`local-model-pause-${QWEN_0_6B_ID}-portable`)).toHaveCount(0);
+  });
+
   test("blocked_no_network path: shows a message with no override", async ({ page }) => {
     await openSettings(page);
     const downloadId = await startDownloadAndGetId(page, QWEN_0_6B_ID);

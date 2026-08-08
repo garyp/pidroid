@@ -164,6 +164,8 @@ export const tauriMockInitScript = `
   let mockDownloadsRoot = "/mock/downloads-root";
   const mockSha256ByPath = new Map(); // absolutePath -> hex string
   const mockCancelShouldFail = new Set(); // downloadIds whose NEXT cancel_download() rejects once, then clears
+  const mockPauseShouldFail = new Set(); // downloadIds whose NEXT pause_download() rejects once, then clears
+  const mockUnpauseShouldFail = new Set(); // downloadIds whose NEXT unpause_download() rejects once, then clears
   let mockLocalLlmStatus = { loaded: false };
   // Task 8 (per-SoC model selection): plugin:local-llm|get_device_soc's
   // canned response. Defaults to the desktop stub's all-null shape (see
@@ -232,6 +234,15 @@ export const tauriMockInitScript = `
     // reverts to normal success) — drives the failed-cancel journey.
     failNextCancel(downloadId) {
       mockCancelShouldFail.add(downloadId);
+    },
+    // Makes the NEXT pause_download(downloadId) / unpause_download(downloadId)
+    // call reject once (then reverts to normal success) — drives the
+    // failed-pause / failed-resume notice journeys.
+    failNextPause(downloadId) {
+      mockPauseShouldFail.add(downloadId);
+    },
+    failNextUnpause(downloadId) {
+      mockUnpauseShouldFail.add(downloadId);
     },
     setLocalLlmStatus(status) {
       mockLocalLlmStatus = status;
@@ -829,6 +840,30 @@ export const tauriMockInitScript = `
         // "discards bytes" itself — LocalModelSection's handleForceRestart
         // already optimistically resets bytesDownloaded to 0 client-side
         // before this call resolves (see its doc comment).
+        mockDownloadChannels.set(args.downloadId, args.onEvent);
+        return { downloadId: args.downloadId };
+      }
+      case "plugin:file-downloader|pause_download": {
+        // Mirrors DownloadEngine.kt's pauseDownload: cancels the job outright
+        // (real engine) but leaves the caller's existing Channel registered —
+        // a paused download is still watchable, not removed, unlike cancel.
+        // Returns void, matching the Rust command's Result<(), String>.
+        if (mockPauseShouldFail.has(args.downloadId)) {
+          mockPauseShouldFail.delete(args.downloadId);
+          throw new Error("Pause failed (test-injected)");
+        }
+        return null;
+      }
+      case "plugin:file-downloader|unpause_download": {
+        // Same same-id semantics as force_resume above (DownloadEngine.kt's
+        // unpauseDownload re-schedules a job for the EXISTING downloadId,
+        // clearing the paused flag) — reuses the caller's downloadId and
+        // re-registers its new Channel, exactly as DownloaderPlugin.unpauseDownload
+        // does with its own channels[downloadId] = args.onEvent assignment.
+        if (mockUnpauseShouldFail.has(args.downloadId)) {
+          mockUnpauseShouldFail.delete(args.downloadId);
+          throw new Error("Unpause failed (test-injected)");
+        }
         mockDownloadChannels.set(args.downloadId, args.onEvent);
         return { downloadId: args.downloadId };
       }
