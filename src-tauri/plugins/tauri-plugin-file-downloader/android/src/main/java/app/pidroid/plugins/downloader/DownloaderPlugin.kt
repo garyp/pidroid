@@ -80,6 +80,12 @@ class UnpauseDownloadArgs {
     lateinit var onEvent: Channel
 }
 
+@InvokeArg
+class SweepModelFilesArgs {
+    /** Downloads-root-relative paths the sweep must preserve. */
+    lateinit var keepPaths: List<String>
+}
+
 private data class DownloadEventPayload(
     val downloadId: Long,
     val status: String,
@@ -613,6 +619,21 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun getDownloadsRoot(invoke: Invoke) {
         invoke.resolve(JSObject().put("path", File(ctx.getExternalFilesDir(null), "downloads").absolutePath))
+    }
+
+    @Command
+    fun sweepModelFiles(invoke: Invoke) {
+        val args = invoke.parseArgs(SweepModelFilesArgs::class.java)
+        cmdHandler.post {
+            val data = Bundle().apply {
+                putStringArray(DownloadIpcProtocol.KEY_KEEP_PATHS, args.keepPaths.toTypedArray())
+            }
+            // The reply's downloadId slot carries the deleted-file count here
+            // (this command has no downloadId) — see CMD_SWEEP_MODEL_FILES.
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_SWEEP_MODEL_FILES, data, invoke) { deletedCount ->
+                invoke.resolve(JSObject().put("deleted", deletedCount))
+            }
+        }
     }
 
     /**

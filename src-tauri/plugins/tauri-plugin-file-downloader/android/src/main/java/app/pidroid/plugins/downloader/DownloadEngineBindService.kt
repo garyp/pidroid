@@ -156,6 +156,18 @@ class DownloadEngineBindService : Service() {
                     replyError(replyTo, e.message ?: "unpauseDownload failed")
                 }
             }
+            DownloadIpcProtocol.CMD_SWEEP_MODEL_FILES -> {
+                try {
+                    val keep = data.getStringArray(DownloadIpcProtocol.KEY_KEEP_PATHS)?.toSet() ?: emptySet()
+                    val deleted = DownloadEngine.sweepModelFiles(keep)
+                    // Reuse the EVT_COMMAND_RESULT/KEY_DOWNLOAD_ID reply shape to
+                    // carry the deleted-file count back (this command has no
+                    // downloadId) — one reply per accepted command, as elsewhere.
+                    replyResult(replyTo, deleted.toLong())
+                } catch (e: Exception) {
+                    replyError(replyTo, e.message ?: "sweepModelFiles failed")
+                }
+            }
             DownloadIpcProtocol.CMD_REQUEST_SNAPSHOT -> {
                 if (replyTo != null) {
                     try {

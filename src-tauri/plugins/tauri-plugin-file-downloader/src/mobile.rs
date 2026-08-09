@@ -144,4 +144,10 @@ impl<R: Runtime> FileDownloader<R> {
             .run_mobile_plugin("getDownloadsRoot", ())
             .map_err(Into::into)
     }
+
+    pub fn sweep_model_files(&self, keep_paths: Vec<String>) -> Result<SweepModelFilesResponse> {
+        self.0
+            .run_mobile_plugin("sweepModelFiles", SweepModelFilesArgs { keep_paths })
+            .map_err(Into::into)
+    }
 }

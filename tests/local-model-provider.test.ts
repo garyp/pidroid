@@ -110,6 +110,7 @@ vi.mock("../src/local-llm/catalog", async (importOriginal) => {
 import { Channel } from "@tauri-apps/api/core";
 import {
   localModelProviderFactory,
+  sweepOrphanedModelFiles,
   LOCAL_LLM_PROVIDER_ID,
   LOCAL_LLM_API,
   DOWNLOAD_FIRST_MESSAGE,
@@ -1026,5 +1027,63 @@ describe("localModelProviderFactory", () => {
 
     await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
     expect(loadCalls).toBe(2); // same slot again — no reload
+  });
+});
+
+describe("sweepOrphanedModelFiles", () => {
+  // Mocked LOCAL_MODEL_CATALOG (above): fixture-pinned (portable),
+  // fixture-pinned-b (portable), fixture-pinned-variant (portable +
+  // qualcomm-sm8750), fixture-unpinned (not selectable → contributes nothing).
+  const qualcommSoc = { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: "sun", board: "sun" };
+
+  it("resolves the device SoC and sweeps with the catalog keep-set (both variants of the hardware entry)", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") return qualcommSoc;
+      if (cmd === "plugin:file-downloader|sweep_model_files") return { deleted: 2 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_model_files");
+    expect(sweepCall, "sweep_model_files must be invoked").toBeDefined();
+    const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
+    expect(new Set(keepPaths)).toEqual(
+      new Set([
+        "models/fixture-pinned/portable/model.litertlm",
+        "models/fixture-pinned-b/portable/model.litertlm",
+        "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
+        "models/fixture-pinned-variant/portable/model.litertlm",
+      ]),
+    );
+  });
+
+  it("falls back to portable-only keep paths when get_device_soc rejects (non-Android)", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") throw new Error("no such plugin");
+      if (cmd === "plugin:file-downloader|sweep_model_files") return { deleted: 0 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_model_files");
+    const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
+    // No hardware variant selected → only portable slots for every selectable entry.
+    expect(new Set(keepPaths)).toEqual(
+      new Set([
+        "models/fixture-pinned/portable/model.litertlm",
+        "models/fixture-pinned-b/portable/model.litertlm",
+        "models/fixture-pinned-variant/portable/model.litertlm",
+      ]),
+    );
+  });
+
+  it("swallows a sweep_model_files rejection without throwing", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") return null;
+      throw new Error("engine not bound");
+    });
+    await expect(sweepOrphanedModelFiles({ invoke: invoke as never })).resolves.toBeUndefined();
   });
 });

@@ -591,6 +591,60 @@ object DownloadEngine {
 
     fun getDownloadsRoot(): File = File(appContext.getExternalFilesDir(null), "downloads")
 
+    /**
+     * Deletes orphaned files under the downloads `models/` subtree and prunes
+     * directories left empty, returning the number of files deleted.
+     *
+     * A file is KEPT iff its downloads-root-relative path is one of: a
+     * [keepRelativePaths] entry (the caller's catalog-derived set of model
+     * paths this device should have), a currently-persisted download's final
+     * path, or a currently-persisted download's in-flight `.pidroid-download-tmp`
+     * path (both read from [requestStore], so a live/queued/paused download and
+     * its temp are never touched). Everything else under `models/` is removed —
+     * including a stale `.pidroid-download-tmp` left by an interrupted download
+     * that is no longer tracked, which is exactly the kind of large leftover
+     * worth reclaiming.
+     *
+     * Scoped strictly to `models/`: the model-download feature is the only
+     * writer of that subtree (every model has always been written under
+     * downloads/models/<…>), so it can reclaim everything in it that no current
+     * catalog slot or live download references — big files left behind by
+     * earlier on-disk naming schemes, removed catalog entries, and so on.
+     * Nothing outside `models/` is ever touched.
+     */
+    fun sweepModelFiles(keepRelativePaths: Set<String>): Int {
+        val root = getDownloadsRoot()
+        val modelsDir = File(root, "models")
+        if (!modelsDir.isDirectory) return 0
+
+        val livePaths = requestStore.allIds().mapNotNull { requestStore.get(it)?.relativePath }
+        val keep = keepRelativePaths + livePaths + livePaths.map { it + TEMP_SUFFIX }
+
+        var deleted = 0
+        // Bottom-up so a directory is visited only after its contents, letting
+        // us prune it once emptied.
+        modelsDir.walkBottomUp().forEach { f ->
+            when {
+                f == modelsDir -> Unit
+                f.isFile -> {
+                    val rel = f.relativeTo(root).invariantSeparatorsPath
+                    if (rel !in keep) {
+                        if (f.delete()) {
+                            deleted++
+                            Log.i(TAG, "sweepModelFiles: deleted orphan $rel")
+                        } else {
+                            Log.w(TAG, "sweepModelFiles: could not delete $rel")
+                        }
+                    }
+                }
+                f.isDirectory -> {
+                    if (f.listFiles()?.isEmpty() == true) f.delete()
+                }
+            }
+        }
+        return deleted
+    }
+
     private const val NOTIFICATION_CHANNEL_ID = "pidroid_downloads"
     private var channelCreated = false
 

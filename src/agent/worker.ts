@@ -61,7 +61,7 @@ import { sampleFormattingFactory } from "../extensions-default/sample-formatting
 import { sampleSlotWidgetFactory } from "../extensions-default/sample-slot-widget";
 import { testImageToolFactory } from "../extensions-default/test-image-tool";
 import { anthropicOAuthProviderFactory } from "../extensions-default/anthropic-oauth-provider";
-import { localModelProviderFactory } from "../extensions-default/local-model-provider";
+import { localModelProviderFactory, sweepOrphanedModelFiles } from "../extensions-default/local-model-provider";
 import type { Capability } from "./extension-capabilities";
 import { builtinProviders, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -802,6 +802,16 @@ async function init(): Promise<void> {
         console.warn("[worker] OPFS pruning sweep failed (non-fatal):", e);
       }
     })();
+  });
+
+  // Step 9: Best-effort once-per-worker reclamation of orphaned on-device model
+  // files (big downloads left by earlier naming schemes / removed catalog
+  // entries). Deferred with queueMicrotask — like the Step 8 prune above — so it
+  // runs during idle time after the server is wired up rather than on the
+  // critical boot path. Fire-and-forget; swallows its own errors and never
+  // blocks worker_ready. See sweepOrphanedModelFiles' doc comment.
+  queueMicrotask(() => {
+    void sweepOrphanedModelFiles({ invoke });
   });
 
   // worker_ready is emitted by createPiRpcServer once its onmessage handler

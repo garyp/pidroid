@@ -58,3 +58,16 @@ pub struct Sha256Response {
 pub struct DownloadsRootResponse {
     pub path: String,
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepModelFilesArgs {
+    /// Downloads-root-relative paths the sweep must preserve.
+    pub keep_paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepModelFilesResponse {
+    pub deleted: i64,
+}

@@ -26,6 +26,11 @@ object DownloadIpcProtocol {
     const val CMD_REQUEST_SNAPSHOT = 6
     const val CMD_PAUSE_DOWNLOAD = 7
     const val CMD_UNPAUSE_DOWNLOAD = 8
+    /** Deletes orphaned files under the downloads `models/` subtree that are
+     * neither a caller-supplied keep path (KEY_KEEP_PATHS) nor part of a live
+     * download. Replies EVT_COMMAND_RESULT with the deleted-file count in
+     * KEY_DOWNLOAD_ID. */
+    const val CMD_SWEEP_MODEL_FILES = 9
 
     // ---- Events: :downloader process -> main process ----
     /** One DownloadEvent (a single download's current state). */
@@ -57,4 +62,7 @@ object DownloadIpcProtocol {
     /** An ArrayList<Bundle> (each a DownloadEntry-shaped Bundle using the
      * keys above minus KEY_REASON), set via Bundle.putParcelableArrayList. */
     const val KEY_ENTRIES = "entries"
+    /** A String[] of downloads-root-relative paths that CMD_SWEEP_MODEL_FILES
+     * must preserve, set via Bundle.putStringArray. */
+    const val KEY_KEEP_PATHS = "keepPaths"
 }

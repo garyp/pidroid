@@ -15,6 +15,7 @@ Default permissions for the file-downloader plugin
 - `allow-remove-download`
 - `allow-sha256`
 - `allow-get-downloads-root`
+- `allow-sweep-model-files`
 
 ## Permission Table
 
@@ -255,6 +256,32 @@ Enables the start_download command without any pre-configured scope.
 <td>
 
 Denies the start_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:allow-sweep-model-files`
+
+</td>
+<td>
+
+Enables the sweep_model_files command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:deny-sweep-model-files`
+
+</td>
+<td>
+
+Denies the sweep_model_files command without any pre-configured scope.
 
 </td>
 </tr>

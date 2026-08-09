@@ -12,7 +12,8 @@
  * the model itself stays). Running/paused/failed rows are never flagged —
  * only a "complete" row can be a stale leftover FILE worth reclaiming.
  */
-import { isVariantPinned, type LocalModelEntry } from "./catalog";
+import { isVariantPinned, modelRelativePath, type LocalModelEntry } from "./catalog";
+import { selectArtifact, type DeviceSoc } from "./select-variant";
 import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
 
 export interface OrphanedSlot {
@@ -70,4 +71,31 @@ export function findOrphanedDownloads(
     }
   }
   return orphans;
+}
+
+/**
+ * The downloads-root-relative model file paths this device is expected to keep:
+ * for every catalog entry, the path of BOTH its preferHardware=true and =false
+ * artifact selection (so toggling `preferHardware` never orphans a still-usable
+ * variant). This is the keep-set for the file-downloader plugin's `models/`
+ * sweep (`DownloadEngine.sweepModelFiles`), which deletes everything else under
+ * `models/` — old on-disk naming schemes, removed catalog entries, other
+ * devices' SoC variants — while the plugin additionally preserves any live
+ * download's file/temp from its own request store.
+ *
+ * Pure and catalog/soc-driven so it can be unit-tested and computed at worker
+ * boot without touching the filesystem.
+ */
+export function modelFileKeepPaths(
+  catalog: readonly LocalModelEntry[],
+  deviceSoc: DeviceSoc | null,
+): string[] {
+  const keep = new Set<string>();
+  for (const entry of catalog) {
+    for (const preferHardware of [true, false]) {
+      const artifact = selectArtifact(entry, deviceSoc, preferHardware);
+      if (artifact) keep.add(modelRelativePath(entry, artifact.soc));
+    }
+  }
+  return [...keep];
 }

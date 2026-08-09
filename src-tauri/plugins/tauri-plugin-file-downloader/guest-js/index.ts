@@ -72,3 +72,11 @@ export const cancelDownload = (downloadId: number) => invoke<void>("plugin:file-
 export const removeDownload = (downloadId: number) => invoke<void>("plugin:file-downloader|remove_download", { downloadId });
 export const sha256 = (absolutePath: string) => invoke<{ hex: string }>("plugin:file-downloader|sha256", { absolutePath });
 export const getDownloadsRoot = () => invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
+
+/**
+ * Deletes orphaned files under the downloads `models/` subtree — everything not
+ * in `keepPaths` (downloads-root-relative catalog/staged paths) and not part of
+ * a live download. Returns how many files were deleted. No-op on desktop.
+ */
+export const sweepModelFiles = (keepPaths: readonly string[]) =>
+  invoke<{ deleted: number }>("plugin:file-downloader|sweep_model_files", { keepPaths });

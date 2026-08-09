@@ -110,6 +110,7 @@ import {
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
+import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
 import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
 import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
 
@@ -316,6 +317,40 @@ export type LocalModelExtensionFactory = ExtensionFactory & {
   resetLoadedModel: () => void;
   loadEntryNow: (entryId: string) => Promise<LoadEntryNowResult>;
 };
+
+/**
+ * One-time-per-worker reclamation of orphaned on-device model files. Resolves
+ * the device SoC (so hardware variants for THIS device are kept), derives the
+ * catalog keep-set (`modelFileKeepPaths` — both preferHardware variants of every
+ * entry), and asks the file-downloader plugin to delete everything else under
+ * its `models/` subtree (`plugin:file-downloader|sweep_model_files`). The plugin
+ * additionally preserves any live download's file/temp from its own request
+ * store, so this only ever reclaims genuinely untracked leftovers — big files
+ * from earlier on-disk naming schemes, removed catalog entries, other devices'
+ * SoC variants.
+ *
+ * Deliberately a standalone boot task rather than a side effect of
+ * `localModelProviderFactory`/its extension factory: constructing the provider
+ * must stay free of I/O so it can be unit-tested in isolation. Call this once,
+ * fire-and-forget, from worker boot (see `src/agent/worker.ts`). Swallows every
+ * error — a failed sweep just leaves the disk untouched and never blocks
+ * startup. No-op on desktop (the plugin's desktop stub returns `deleted: 0`).
+ */
+export async function sweepOrphanedModelFiles(deps: Pick<LocalModelProviderDeps, "invoke">): Promise<void> {
+  try {
+    let deviceSoc: DeviceSoc | null;
+    try {
+      deviceSoc = await deps.invoke<DeviceSoc>("plugin:local-llm|get_device_soc");
+    } catch {
+      deviceSoc = null; // non-Android or probe failed — keep-set falls back to portable-only slots
+    }
+    const keepPaths = modelFileKeepPaths(LOCAL_MODEL_CATALOG, deviceSoc);
+    const res = await deps.invoke<{ deleted: number }>("plugin:file-downloader|sweep_model_files", { keepPaths });
+    if (res?.deleted) console.log(`[local-model] reclaimed ${res.deleted} orphaned model file(s)`);
+  } catch (e) {
+    console.warn(`[local-model] orphaned-model-file sweep skipped: ${String(e)}`);
+  }
+}
 
 export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalModelExtensionFactory {
   // Mutable slot, updated by whichever session's extension-factory

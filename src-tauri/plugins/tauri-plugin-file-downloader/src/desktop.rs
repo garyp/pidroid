@@ -76,4 +76,10 @@ impl<R: Runtime> FileDownloader<R> {
             path: dir.to_string_lossy().into_owned(),
         })
     }
+
+    pub fn sweep_model_files(&self, _keep_paths: Vec<String>) -> Result<SweepModelFilesResponse> {
+        // No on-device models directory to reclaim on desktop (this plugin is a
+        // stub here — see the header). Nothing to sweep.
+        Ok(SweepModelFilesResponse { deleted: 0 })
+    }
 }

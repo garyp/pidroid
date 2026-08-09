@@ -403,6 +403,18 @@
           "markdownDescription": "Denies the start_download command without any pre-configured scope."
         },
         {
+          "description": "Enables the sweep_model_files command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sweep-model-files",
+          "markdownDescription": "Enables the sweep_model_files command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sweep_model_files command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sweep-model-files",
+          "markdownDescription": "Denies the sweep_model_files command without any pre-configured scope."
+        },
+        {
           "description": "Enables the unpause_download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-unpause-download",
@@ -427,10 +439,10 @@
           "markdownDescription": "Denies the watch_download command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`",
+          "description": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`\n- `allow-sweep-model-files`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`"
+          "markdownDescription": "Default permissions for the file-downloader plugin\n#### This default permission set includes:\n\n- `allow-start-download`\n- `allow-watch-download`\n- `allow-force-resume`\n- `allow-force-restart`\n- `allow-pause-download`\n- `allow-unpause-download`\n- `allow-list-downloads`\n- `allow-cancel-download`\n- `allow-remove-download`\n- `allow-sha256`\n- `allow-get-downloads-root`\n- `allow-sweep-model-files`"
         }
       ]
     }
