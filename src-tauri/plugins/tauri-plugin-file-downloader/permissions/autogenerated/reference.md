@@ -15,7 +15,7 @@ Default permissions for the file-downloader plugin
 - `allow-remove-download`
 - `allow-sha256`
 - `allow-get-downloads-root`
-- `allow-sweep-model-files`
+- `allow-sweep-orphaned-files`
 
 ## Permission Table
 
@@ -263,12 +263,12 @@ Denies the start_download command without any pre-configured scope.
 <tr>
 <td>
 
-`file-downloader:allow-sweep-model-files`
+`file-downloader:allow-sweep-orphaned-files`
 
 </td>
 <td>
 
-Enables the sweep_model_files command without any pre-configured scope.
+Enables the sweep_orphaned_files command without any pre-configured scope.
 
 </td>
 </tr>
@@ -276,12 +276,12 @@ Enables the sweep_model_files command without any pre-configured scope.
 <tr>
 <td>
 
-`file-downloader:deny-sweep-model-files`
+`file-downloader:deny-sweep-orphaned-files`
 
 </td>
 <td>
 
-Denies the sweep_model_files command without any pre-configured scope.
+Denies the sweep_orphaned_files command without any pre-configured scope.
 
 </td>
 </tr>

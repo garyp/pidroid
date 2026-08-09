@@ -15,7 +15,7 @@ import { join } from "node:path";
 // "<plugin>.<cmd> not allowed. Command not found" — even though the Rust fn
 // exists and compiles. Miss #3 and it's rejected the same way once #2 is fixed.
 // Both have bitten this repo (force_resume/force_restart, then
-// sweep_model_files). Nothing at compile time catches the drift, so this test
+// sweep_orphaned_files). Nothing at compile time catches the drift, so this test
 // does — it fails loudly the moment a new command is added to one place but not
 // the others, instead of surfacing only on-device.
 //

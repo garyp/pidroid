@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-sweep-orphaned-files"
+description = "Enables the sweep_orphaned_files command without any pre-configured scope."
+commands.allow = ["sweep_orphaned_files"]
+
+[[permission]]
+identifier = "deny-sweep-orphaned-files"
+description = "Denies the sweep_orphaned_files command without any pre-configured scope."
+commands.deny = ["sweep_orphaned_files"]

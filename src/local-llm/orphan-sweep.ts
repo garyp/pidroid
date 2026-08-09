@@ -77,9 +77,10 @@ export function findOrphanedDownloads(
  * The downloads-root-relative model file paths this device is expected to keep:
  * for every catalog entry, the path of BOTH its preferHardware=true and =false
  * artifact selection (so toggling `preferHardware` never orphans a still-usable
- * variant). This is the keep-set for the file-downloader plugin's `models/`
- * sweep (`DownloadEngine.sweepModelFiles`), which deletes everything else under
- * `models/` — old on-disk naming schemes, removed catalog entries, other
+ * variant). This is the keep-set the local-model extension passes to the
+ * file-downloader plugin's generic `sweep_orphaned_files` for its `models/`
+ * subtree (`DownloadEngine.sweepOrphanedFiles`), which deletes everything else
+ * under `models/` — old on-disk naming schemes, removed catalog entries, other
  * devices' SoC variants — while the plugin additionally preserves any live
  * download's file/temp from its own request store.
  *

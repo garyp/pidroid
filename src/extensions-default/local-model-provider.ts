@@ -319,22 +319,30 @@ export type LocalModelExtensionFactory = ExtensionFactory & {
 };
 
 /**
- * One-time-per-worker reclamation of orphaned on-device model files. Resolves
- * the device SoC (so hardware variants for THIS device are kept), derives the
- * catalog keep-set (`modelFileKeepPaths` — both preferHardware variants of every
- * entry), and asks the file-downloader plugin to delete everything else under
- * its `models/` subtree (`plugin:file-downloader|sweep_model_files`). The plugin
- * additionally preserves any live download's file/temp from its own request
- * store, so this only ever reclaims genuinely untracked leftovers — big files
- * from earlier on-disk naming schemes, removed catalog entries, other devices'
- * SoC variants.
+ * Downloads-root-relative directory this extension owns for on-device model
+ * files. The file-downloader plugin is model-agnostic; this is the subtree the
+ * local-model feature writes into (`models/<id>/<soc>/model.litertlm`) and the
+ * one it asks the plugin to reclaim orphans from.
+ */
+const MODELS_DIR = "models";
+
+/**
+ * One-time-per-worker reclamation of orphaned on-device model files, owned by
+ * THIS extension (not the runtime). Resolves the device SoC (so hardware
+ * variants for this device are kept), derives the catalog keep-set
+ * (`modelFileKeepPaths` — both preferHardware variants of every entry), and asks
+ * the file-downloader plugin's generic sweep to delete everything else under the
+ * extension's `models/` subtree (`plugin:file-downloader|sweep_orphaned_files`).
+ * The plugin additionally preserves any live download's file/temp from its own
+ * request store, so this only ever reclaims genuinely untracked leftovers — big
+ * files from earlier on-disk naming schemes, removed catalog entries, other
+ * devices' SoC variants.
  *
- * Deliberately a standalone boot task rather than a side effect of
- * `localModelProviderFactory`/its extension factory: constructing the provider
- * must stay free of I/O so it can be unit-tested in isolation. Call this once,
- * fire-and-forget, from worker boot (see `src/agent/worker.ts`). Swallows every
+ * Fired fire-and-forget by `localModelProviderFactory` when the extension is
+ * instantiated (see there) — the runtime knows nothing about it. Swallows every
  * error — a failed sweep just leaves the disk untouched and never blocks
  * startup. No-op on desktop (the plugin's desktop stub returns `deleted: 0`).
+ * Exported for unit testing.
  */
 export async function sweepOrphanedModelFiles(deps: Pick<LocalModelProviderDeps, "invoke">): Promise<void> {
   try {
@@ -345,7 +353,10 @@ export async function sweepOrphanedModelFiles(deps: Pick<LocalModelProviderDeps,
       deviceSoc = null; // non-Android or probe failed — keep-set falls back to portable-only slots
     }
     const keepPaths = modelFileKeepPaths(LOCAL_MODEL_CATALOG, deviceSoc);
-    const res = await deps.invoke<{ deleted: number }>("plugin:file-downloader|sweep_model_files", { keepPaths });
+    const res = await deps.invoke<{ deleted: number }>("plugin:file-downloader|sweep_orphaned_files", {
+      relativeDir: MODELS_DIR,
+      keepPaths,
+    });
     if (res?.deleted) console.log(`[local-model] reclaimed ${res.deleted} orphaned model file(s)`);
   } catch (e) {
     console.warn(`[local-model] orphaned-model-file sweep skipped: ${String(e)}`);
@@ -379,6 +390,12 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
     }
     return cachedDeviceSoc;
   }
+
+  // The extension owns its on-device model storage, so it owns cleaning up
+  // orphans in it — once per worker, when it is instantiated (this factory is
+  // built exactly once per worker by the runtime, which knows nothing about the
+  // sweep). Fire-and-forget: it must not delay boot and swallows its own errors.
+  void sweepOrphanedModelFiles(deps);
 
   const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {
     // Which (model id, soc slot) is currently loaded into the native engine,

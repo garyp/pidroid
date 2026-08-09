@@ -13,7 +13,7 @@ const COMMANDS: &[&str] = &[
     "start_download", "watch_download", "force_resume", "force_restart",
     "pause_download", "unpause_download",
     "list_downloads", "cancel_download", "remove_download", "sha256",
-    "get_downloads_root", "sweep_model_files",
+    "get_downloads_root", "sweep_orphaned_files",
 ];
 fn main() {
     tauri_plugin::Builder::new(COMMANDS).android_path("android").build();

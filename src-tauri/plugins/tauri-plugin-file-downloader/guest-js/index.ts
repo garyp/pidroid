@@ -74,9 +74,11 @@ export const sha256 = (absolutePath: string) => invoke<{ hex: string }>("plugin:
 export const getDownloadsRoot = () => invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
 
 /**
- * Deletes orphaned files under the downloads `models/` subtree — everything not
- * in `keepPaths` (downloads-root-relative catalog/staged paths) and not part of
- * a live download. Returns how many files were deleted. No-op on desktop.
+ * Deletes orphaned files under the downloads-root-relative `relativeDir` subtree
+ * — everything not in `keepPaths` (downloads-root-relative paths the caller wants
+ * kept) and not part of a live download. The plugin is agnostic about what the
+ * files are; the caller owns `relativeDir` and the keep set. Returns how many
+ * files were deleted. No-op on desktop.
  */
-export const sweepModelFiles = (keepPaths: readonly string[]) =>
-  invoke<{ deleted: number }>("plugin:file-downloader|sweep_model_files", { keepPaths });
+export const sweepOrphanedFiles = (relativeDir: string, keepPaths: readonly string[]) =>
+  invoke<{ deleted: number }>("plugin:file-downloader|sweep_orphaned_files", { relativeDir, keepPaths });

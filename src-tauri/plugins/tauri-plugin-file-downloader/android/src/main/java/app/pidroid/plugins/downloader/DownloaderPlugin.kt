@@ -81,7 +81,9 @@ class UnpauseDownloadArgs {
 }
 
 @InvokeArg
-class SweepModelFilesArgs {
+class SweepOrphanedFilesArgs {
+    /** Downloads-root-relative directory to sweep. */
+    lateinit var relativeDir: String
     /** Downloads-root-relative paths the sweep must preserve. */
     lateinit var keepPaths: List<String>
 }
@@ -622,15 +624,16 @@ class DownloaderPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun sweepModelFiles(invoke: Invoke) {
-        val args = invoke.parseArgs(SweepModelFilesArgs::class.java)
+    fun sweepOrphanedFiles(invoke: Invoke) {
+        val args = invoke.parseArgs(SweepOrphanedFilesArgs::class.java)
         cmdHandler.post {
             val data = Bundle().apply {
+                putString(DownloadIpcProtocol.KEY_SWEEP_DIR, args.relativeDir)
                 putStringArray(DownloadIpcProtocol.KEY_KEEP_PATHS, args.keepPaths.toTypedArray())
             }
             // The reply's downloadId slot carries the deleted-file count here
-            // (this command has no downloadId) — see CMD_SWEEP_MODEL_FILES.
-            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_SWEEP_MODEL_FILES, data, invoke) { deletedCount ->
+            // (this command has no downloadId) — see CMD_SWEEP_ORPHANED_FILES.
+            sendCommandAwaitingResult(DownloadIpcProtocol.CMD_SWEEP_ORPHANED_FILES, data, invoke) { deletedCount ->
                 invoke.resolve(JSObject().put("deleted", deletedCount))
             }
         }

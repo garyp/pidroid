@@ -77,9 +77,13 @@ impl<R: Runtime> FileDownloader<R> {
         })
     }
 
-    pub fn sweep_model_files(&self, _keep_paths: Vec<String>) -> Result<SweepModelFilesResponse> {
-        // No on-device models directory to reclaim on desktop (this plugin is a
-        // stub here — see the header). Nothing to sweep.
-        Ok(SweepModelFilesResponse { deleted: 0 })
+    pub fn sweep_orphaned_files(
+        &self,
+        _relative_dir: String,
+        _keep_paths: Vec<String>,
+    ) -> Result<SweepOrphanedFilesResponse> {
+        // No downloads directory to reclaim on desktop (this plugin is a stub
+        // here — see the header). Nothing to sweep.
+        Ok(SweepOrphanedFilesResponse { deleted: 0 })
     }
 }

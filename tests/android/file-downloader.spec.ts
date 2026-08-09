@@ -2023,10 +2023,12 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
     90_000,
   );
 
-  // Model orphan-file sweep (sweepModelFiles). This proves the whole on-device
-  // command path — guest-js → Rust → run_mobile_plugin → Kotlin @Command →
-  // Messenger IPC to the :downloader process → DownloadEngine.sweepModelFiles →
-  // real File deletion — and the actual reclamation policy against real files.
+  // Generic orphan-file sweep (sweepOrphanedFiles). This proves the whole
+  // on-device command path — guest-js → Rust → run_mobile_plugin → Kotlin
+  // @Command → Messenger IPC to the :downloader process →
+  // DownloadEngine.sweepOrphanedFiles → real File deletion — and the actual
+  // reclamation policy against real files. The plugin is model-agnostic; the
+  // caller passes the subtree ("models") and keep set.
   //
   // The "orphans" here are staged with `adb shell` DIRECTLY under the app's
   // external files dir, NOT via a real download: the sweep deliberately keeps
@@ -2036,7 +2038,7 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
   // record — exactly the shape of a leftover from an older app version / naming
   // scheme, which is what the user asked to reclaim.
   it(
-    "sweepModelFiles deletes untracked orphan model files and keeps the catalog keep-set",
+    "sweepOrphanedFiles deletes untracked orphan files in a subtree and keeps the caller keep-set",
     async () => {
       // Retry any plugin call on a transient "download engine service is not
       // bound" rejection: this test runs after ones that kill the :downloader
@@ -2102,12 +2104,12 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       const sweepRaw = (await evaluateInTarget(
         cdpPort,
         "page",
-        callWithRebindRetry(`mod.sweepModelFiles([${JSON.stringify(keepRel)}])`),
+        callWithRebindRetry(`mod.sweepOrphanedFiles("models", [${JSON.stringify(keepRel)}])`),
       )) as string;
       const sweep = JSON.parse(sweepRaw) as { deleted: number };
       expect(
         sweep.deleted,
-        `sweepModelFiles should have deleted the 3 staged orphans; got ${JSON.stringify(sweep)}`,
+        `sweepOrphanedFiles should have deleted the 3 staged orphans; got ${JSON.stringify(sweep)}`,
       ).toBe(3);
 
       // Verify on-device: keep survives, all orphans gone, removed-entry dir pruned.

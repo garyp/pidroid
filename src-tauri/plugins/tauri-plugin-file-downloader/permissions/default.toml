@@ -5,5 +5,5 @@ permissions = [
   "allow-force-restart", "allow-pause-download", "allow-unpause-download",
   "allow-list-downloads", "allow-cancel-download",
   "allow-remove-download", "allow-sha256", "allow-get-downloads-root",
-  "allow-sweep-model-files",
+  "allow-sweep-orphaned-files",
 ]

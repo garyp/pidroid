@@ -592,30 +592,37 @@ object DownloadEngine {
     fun getDownloadsRoot(): File = File(appContext.getExternalFilesDir(null), "downloads")
 
     /**
-     * Deletes orphaned files under the downloads `models/` subtree and prunes
-     * directories left empty, returning the number of files deleted.
+     * Deletes orphaned files under the downloads-root-relative [relativeDir]
+     * subtree, prunes directories left empty, and returns the number of files
+     * deleted. Generic: the plugin has no notion of what kind of files these are
+     * (models or anything else) — the caller owns [relativeDir] and supplies the
+     * set of paths to keep.
      *
      * A file is KEPT iff its downloads-root-relative path is one of: a
-     * [keepRelativePaths] entry (the caller's catalog-derived set of model
-     * paths this device should have), a currently-persisted download's final
-     * path, or a currently-persisted download's in-flight `.pidroid-download-tmp`
-     * path (both read from [requestStore], so a live/queued/paused download and
-     * its temp are never touched). Everything else under `models/` is removed —
-     * including a stale `.pidroid-download-tmp` left by an interrupted download
-     * that is no longer tracked, which is exactly the kind of large leftover
-     * worth reclaiming.
+     * [keepRelativePaths] entry (the caller's set of paths that should exist),
+     * a currently-persisted download's final path, or a currently-persisted
+     * download's in-flight `.pidroid-download-tmp` path (both read from
+     * [requestStore], so a live/queued/paused download and its temp are never
+     * touched regardless of which directory they live in). Everything else under
+     * [relativeDir] is removed — including a stale `.pidroid-download-tmp` left
+     * by an interrupted download that is no longer tracked.
      *
-     * Scoped strictly to `models/`: the model-download feature is the only
-     * writer of that subtree (every model has always been written under
-     * downloads/models/<…>), so it can reclaim everything in it that no current
-     * catalog slot or live download references — big files left behind by
-     * earlier on-disk naming schemes, removed catalog entries, and so on.
-     * Nothing outside `models/` is ever touched.
+     * [relativeDir] is contained to the downloads root: a value that would
+     * escape it (absolute, or containing `..`) is refused and nothing is swept.
      */
-    fun sweepModelFiles(keepRelativePaths: Set<String>): Int {
+    fun sweepOrphanedFiles(relativeDir: String, keepRelativePaths: Set<String>): Int {
         val root = getDownloadsRoot()
-        val modelsDir = File(root, "models")
-        if (!modelsDir.isDirectory) return 0
+        val sweepDir = File(root, relativeDir)
+        // Containment guard: never sweep outside the downloads root, whatever the
+        // caller passed. Canonical-path comparison covers `..`, symlinks, and
+        // absolute inputs.
+        val rootCanon = root.canonicalFile
+        val sweepCanon = sweepDir.canonicalFile
+        if (sweepCanon != rootCanon && !sweepCanon.path.startsWith(rootCanon.path + File.separator)) {
+            Log.w(TAG, "sweepOrphanedFiles: refusing to sweep '$relativeDir' outside the downloads root")
+            return 0
+        }
+        if (!sweepDir.isDirectory) return 0
 
         val livePaths = requestStore.allIds().mapNotNull { requestStore.get(it)?.relativePath }
         val keep = keepRelativePaths + livePaths + livePaths.map { it + TEMP_SUFFIX }
@@ -623,17 +630,17 @@ object DownloadEngine {
         var deleted = 0
         // Bottom-up so a directory is visited only after its contents, letting
         // us prune it once emptied.
-        modelsDir.walkBottomUp().forEach { f ->
+        sweepDir.walkBottomUp().forEach { f ->
             when {
-                f == modelsDir -> Unit
+                f == sweepDir -> Unit
                 f.isFile -> {
                     val rel = f.relativeTo(root).invariantSeparatorsPath
                     if (rel !in keep) {
                         if (f.delete()) {
                             deleted++
-                            Log.i(TAG, "sweepModelFiles: deleted orphan $rel")
+                            Log.i(TAG, "sweepOrphanedFiles: deleted orphan $rel")
                         } else {
-                            Log.w(TAG, "sweepModelFiles: could not delete $rel")
+                            Log.w(TAG, "sweepOrphanedFiles: could not delete $rel")
                         }
                     }
                 }
