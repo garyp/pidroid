@@ -1076,9 +1076,9 @@ describe("sweepOrphanedModelFiles", () => {
     );
   });
 
-  it("falls back to portable-only keep paths when get_device_soc rejects (non-Android)", async () => {
+  it("uses portable-only keep paths when get_device_soc RESOLVES null (non-Android / low API)", async () => {
     const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
-      if (cmd === "plugin:local-llm|get_device_soc") throw new Error("no such plugin");
+      if (cmd === "plugin:local-llm|get_device_soc") return null;
       if (cmd === "plugin:file-downloader|sweep_orphaned_files") return { deleted: 0 };
       throw new Error(`unexpected invoke: ${cmd}`);
     });
@@ -1087,7 +1087,7 @@ describe("sweepOrphanedModelFiles", () => {
 
     const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
     const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
-    // No hardware variant selected → only portable slots for every selectable entry.
+    // A resolved null legitimately means "no hardware variant" → portable slots only.
     expect(new Set(keepPaths)).toEqual(
       new Set([
         "models/fixture-pinned/portable/model.litertlm",
@@ -1095,6 +1095,21 @@ describe("sweepOrphanedModelFiles", () => {
         "models/fixture-pinned-variant/portable/model.litertlm",
       ]),
     );
+  });
+
+  it("SKIPS the sweep (fail-safe) when the get_device_soc probe REJECTS — never deletes on a degraded keep-set", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") throw new Error("plugin unavailable");
+      if (cmd === "plugin:file-downloader|sweep_orphaned_files") return { deleted: 7 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    // The whole point: a failed probe must NOT reach the sweep with a
+    // portable-only keep-set (which would reclaim a still-valid hardware variant).
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
+    expect(sweepCall, "sweep_orphaned_files must NOT be invoked when the SoC probe fails").toBeUndefined();
   });
 
   it("swallows a sweep_orphaned_files rejection without throwing", async () => {

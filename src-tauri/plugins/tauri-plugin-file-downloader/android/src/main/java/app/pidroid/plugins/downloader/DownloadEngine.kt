@@ -607,19 +607,27 @@ object DownloadEngine {
      * [relativeDir] is removed — including a stale `.pidroid-download-tmp` left
      * by an interrupted download that is no longer tracked.
      *
-     * [relativeDir] is contained to the downloads root: a value that would
-     * escape it (absolute, or containing `..`) is refused and nothing is swept.
+     * [relativeDir] must resolve to a STRICT subdirectory of the downloads root:
+     * a value that would escape it (absolute, or containing `..`) OR that resolves
+     * to the root itself (`""`, `"."`) is refused and nothing is swept — sweeping
+     * the entire downloads root is never a supported operation.
+     *
+     * Runs synchronously on the caller's thread (the `:downloader` main looper for
+     * the IPC path), so it is intended for reasonably small subtrees.
      */
     fun sweepOrphanedFiles(relativeDir: String, keepRelativePaths: Set<String>): Int {
         val root = getDownloadsRoot()
         val sweepDir = File(root, relativeDir)
-        // Containment guard: never sweep outside the downloads root, whatever the
-        // caller passed. Canonical-path comparison covers `..`, symlinks, and
-        // absolute inputs.
         val rootCanon = root.canonicalFile
-        val sweepCanon = sweepDir.canonicalFile
-        if (sweepCanon != rootCanon && !sweepCanon.path.startsWith(rootCanon.path + File.separator)) {
-            Log.w(TAG, "sweepOrphanedFiles: refusing to sweep '$relativeDir' outside the downloads root")
+        val rootPrefix = rootCanon.path + File.separator
+        // Containment guard: require a STRICT subdirectory of the downloads root.
+        // Canonical-path comparison covers `..`, symlinks, and absolute inputs;
+        // requiring the `rootPrefix` (root + separator) prefix ALSO refuses
+        // relativeDir "" / "." (which resolve to the root itself). Sweeping the
+        // whole downloads root is a footgun for a generic command and no caller
+        // needs it.
+        if (!sweepDir.canonicalFile.path.startsWith(rootPrefix)) {
+            Log.w(TAG, "sweepOrphanedFiles: refusing to sweep '$relativeDir' (not a subdirectory of the downloads root)")
             return 0
         }
         if (!sweepDir.isDirectory) return 0
@@ -635,8 +643,16 @@ object DownloadEngine {
                 f == sweepDir -> Unit
                 f.isFile -> {
                     val rel = f.relativeTo(root).invariantSeparatorsPath
+                    // Defense-in-depth (mirrors sha256's per-file ensure_within_root):
+                    // FileTreeWalk follows directory symlinks, so a symlinked dir
+                    // inside the subtree could surface a file whose REAL location is
+                    // outside the root. The keep check uses the structural `rel`, but
+                    // the actual delete is gated on the canonical path staying in root,
+                    // so we can never delete a target outside it.
                     if (rel !in keep) {
-                        if (f.delete()) {
+                        if (!f.canonicalFile.path.startsWith(rootPrefix)) {
+                            Log.w(TAG, "sweepOrphanedFiles: skipping $rel (resolves outside the downloads root)")
+                        } else if (f.delete()) {
                             deleted++
                             Log.i(TAG, "sweepOrphanedFiles: deleted orphan $rel")
                         } else {

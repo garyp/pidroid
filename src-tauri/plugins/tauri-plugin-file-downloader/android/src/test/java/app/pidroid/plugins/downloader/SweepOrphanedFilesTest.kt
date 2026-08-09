@@ -105,4 +105,18 @@ class SweepOrphanedFilesTest {
         assertTrue("a `..` relativeDir must sweep nothing", exists("sentinel.bin"))
         File(DownloadEngine.getDownloadsRoot(), "sentinel.bin").delete()
     }
+
+    @Test
+    fun `refuses to sweep the whole downloads root (empty or dot relativeDir)`() {
+        // "" and "." both resolve to the downloads root itself. Sweeping the whole
+        // root is never supported — it must be refused, not silently reclaim every
+        // subtree (e.g. an unrelated sibling of models/).
+        write("$dir/keep-entry/v1/blob.bin")
+        write("other-feature/blob.bin") // a sibling subtree the sweep must never touch
+        assertEquals("empty relativeDir must sweep nothing", 0, DownloadEngine.sweepOrphanedFiles("", emptySet()))
+        assertEquals("dot relativeDir must sweep nothing", 0, DownloadEngine.sweepOrphanedFiles(".", emptySet()))
+        assertTrue(exists("$dir/keep-entry/v1/blob.bin"))
+        assertTrue(exists("other-feature/blob.bin"))
+        File(DownloadEngine.getDownloadsRoot(), "other-feature").deleteRecursively()
+    }
 }

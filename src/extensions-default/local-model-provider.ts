@@ -111,6 +111,7 @@ import type { LlmEvent } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
 import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
+import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
 import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
 import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
 
@@ -133,8 +134,11 @@ export interface LocalModelProviderDeps {
 }
 
 /** Registered provider id — shows up as `pidroid-local` in `models.json`
- * overrides, `list_models`, and the Settings model picker. */
-export const LOCAL_LLM_PROVIDER_ID = "pidroid-local";
+ * overrides, `list_models`, and the Settings model picker. Defined in the shared
+ * `local-llm` domain layer (see `provider-id.ts`) so the main-thread UI can match
+ * against it without importing from this worker-side extension module; re-exported
+ * here for the provider's own callers. */
+export { LOCAL_LLM_PROVIDER_ID };
 
 /** Custom `Api` string (see design decision 1 above). Not one of pi-ai's
  * `KnownApi` values — legal because `Api = KnownApi | (string & {})`. */
@@ -349,9 +353,18 @@ export async function sweepOrphanedModelFiles(deps: Pick<LocalModelProviderDeps,
     let deviceSoc: DeviceSoc | null;
     try {
       deviceSoc = await deps.invoke<DeviceSoc>("plugin:local-llm|get_device_soc");
-    } catch {
-      deviceSoc = null; // non-Android or probe failed — keep-set falls back to portable-only slots
+    } catch (e) {
+      // Fail-safe: the keep-set is device-SoC-specific, so a FAILED probe (as
+      // distinct from a legitimately resolved `null` on a non-Android / <API-31
+      // device, which is handled below) means we can't tell which hardware
+      // variant this device should keep. Sweeping with a portable-only keep-set
+      // would delete a still-valid hardware build, so skip this boot entirely
+      // rather than delete on incomplete knowledge.
+      console.warn(`[local-model] orphaned-model-file sweep skipped: device SoC probe failed: ${String(e)}`);
+      return;
     }
+    // A resolved `null` (non-Android / low API) legitimately means "no hardware
+    // variant" — proceed with the portable-only keep-set that yields.
     const keepPaths = modelFileKeepPaths(LOCAL_MODEL_CATALOG, deviceSoc);
     const res = await deps.invoke<{ deleted: number }>("plugin:file-downloader|sweep_orphaned_files", {
       relativeDir: MODELS_DIR,

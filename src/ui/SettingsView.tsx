@@ -10,7 +10,7 @@ import type { ModelInfo, ThinkingLevel } from "../pi-rpc/types";
 import { useTheme, type ThemeName } from "./ThemeProvider";
 import { beginManualCodeLogin, cancelManualCodeCapture } from "../lib/oauth-interaction-bridge";
 import { LocalModelSection } from "./LocalModelSection";
-import { LOCAL_LLM_PROVIDER_ID } from "../extensions-default/local-model-provider";
+import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
 
 /**
  * Fallback level list, used only when the active model doesn't declare its own
