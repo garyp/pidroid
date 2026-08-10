@@ -201,27 +201,36 @@ describe("findOrphanedDownloads", () => {
 
 const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };
 
+const STAGED = ".pidroid-update-staged";
+// Every kept artifact also keeps its staged-update sibling — see the
+// "protects a completed-but-unpromoted staged update" test below for why.
+const withStaged = (paths: string[]): string[] => paths.flatMap((p) => [p, p + STAGED]);
+
 describe("modelFileKeepPaths", () => {
-  it("keeps just the portable slot when the device has no matching hardware variant", () => {
-    // deviceSoc null → both preferHardware values resolve to portable → one path.
-    expect(modelFileKeepPaths([makeEntry()], null)).toEqual(["models/gemma-4-e2b-it/portable/model.litertlm"]);
+  it("keeps just the portable slot (and its staging sibling) when the device has no matching hardware variant", () => {
+    // deviceSoc null → both preferHardware values resolve to portable → one artifact.
+    expect(new Set(modelFileKeepPaths([makeEntry()], null))).toEqual(
+      new Set(withStaged(["models/gemma-4-e2b-it/portable/model.litertlm"])),
+    );
   });
 
   it("keeps BOTH the hardware and portable slots on a device whose variant is pinned", () => {
     // preferHardware=true → google-tensor-g5, =false → portable: a preference
     // toggle must never orphan the other still-usable variant.
     expect(new Set(modelFileKeepPaths([makeEntry()], pixel))).toEqual(
-      new Set([
-        "models/gemma-4-e2b-it/google-tensor-g5/model.litertlm",
-        "models/gemma-4-e2b-it/portable/model.litertlm",
-      ]),
+      new Set(
+        withStaged([
+          "models/gemma-4-e2b-it/google-tensor-g5/model.litertlm",
+          "models/gemma-4-e2b-it/portable/model.litertlm",
+        ]),
+      ),
     );
   });
 
   it("keeps a slot per catalog entry and dedupes", () => {
     const catalog = [makeEntry({ id: "a" }), makeEntry({ id: "b" })];
     expect(new Set(modelFileKeepPaths(catalog, null))).toEqual(
-      new Set(["models/a/portable/model.litertlm", "models/b/portable/model.litertlm"]),
+      new Set(withStaged(["models/a/portable/model.litertlm", "models/b/portable/model.litertlm"])),
     );
   });
 
@@ -239,7 +248,19 @@ describe("modelFileKeepPaths", () => {
       makeEntry({ id: "gguf-model", runtime: "llama-cpp", variants: undefined }),
     ];
     expect(new Set(modelFileKeepPaths(catalog, null))).toEqual(
-      new Set(["models/lite-model/portable/model.litertlm", "models/gguf-model/portable/model.gguf"]),
+      new Set(withStaged(["models/lite-model/portable/model.litertlm", "models/gguf-model/portable/model.gguf"])),
     );
+  });
+
+  it("protects a completed-but-unpromoted staged update: the keep-set names each artifact's `.pidroid-update-staged` sibling", () => {
+    // Regression: the UIDT download engine drops a download's request-store
+    // entry on completion, so the plugin's own keep-set no longer covers a
+    // finished staging file. Without the sibling here, a worker-boot sweep
+    // racing verifyAndPromoteStagedUpdate's multi-GB hash would delete a
+    // completed update mid-promotion. A re-pin changes the hash, not the
+    // runtime, so the staging path is always <current-artifact> + suffix.
+    const keep = modelFileKeepPaths([makeEntry()], null);
+    expect(keep).toContain("models/gemma-4-e2b-it/portable/model.litertlm");
+    expect(keep).toContain(`models/gemma-4-e2b-it/portable/model.litertlm${STAGED}`);
   });
 });

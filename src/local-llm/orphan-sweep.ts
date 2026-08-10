@@ -143,8 +143,11 @@ export function findOrphanedDownloads(
  * file-downloader plugin's generic `sweep_orphaned_files` for its `models/`
  * subtree (`DownloadEngine.sweepOrphanedFiles`), which deletes everything else
  * under `models/` — old on-disk naming schemes, removed catalog entries, other
- * devices' SoC variants — while the plugin additionally preserves any live
- * download's file/temp from its own request store.
+ * devices' SoC variants. The plugin also preserves any IN-FLIGHT download's
+ * file/temp from its request store, but it drops that entry on COMPLETION — so
+ * the keep-set below explicitly adds each artifact's staged-update sibling
+ * (`<artifact><STAGED_UPDATE_SUFFIX>`) to protect a completed-but-unpromoted
+ * update from being swept mid-promotion. See the loop body.
  *
  * Pure and catalog/soc-driven so it can be unit-tested and computed at worker
  * boot without touching the filesystem.
@@ -157,7 +160,20 @@ export function modelFileKeepPaths(
   for (const entry of catalog) {
     for (const preferHardware of [true, false]) {
       const artifact = selectArtifact(entry, deviceSoc, preferHardware);
-      if (artifact) keep.add(modelRelativePath(entry, artifact.soc));
+      if (artifact) {
+        const rel = modelRelativePath(entry, artifact.soc);
+        keep.add(rel);
+        // Also keep the staged-update sibling for this exact slot. The plugin's
+        // own request-store keep-set does NOT cover it once the download
+        // completes (the UIDT engine drops the request-store entry on
+        // completion), so without this a worker-boot sweep racing
+        // `verifyAndPromoteStagedUpdate`'s multi-gigabyte hash could delete a
+        // finished-but-unpromoted update. A re-pin changes the hash, not the
+        // runtime, so the staging file always carries the current artifact name
+        // plus the suffix. Mirrors `findOrphanedDownloads`, which likewise never
+        // reaps a staging file for a still-selectable slot.
+        keep.add(rel + STAGED_UPDATE_SUFFIX);
+      }
     }
   }
   return [...keep];

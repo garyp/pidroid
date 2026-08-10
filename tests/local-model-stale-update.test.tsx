@@ -535,6 +535,45 @@ describe("boot resume of an update interrupted by process death", () => {
     expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBe(String(UPDATE_DOWNLOAD_ID));
   });
 
+  it("re-attaches a staged download a kill left in the QUEUED state, not just running/paused", async () => {
+    // Regression for the UIDT status expansion: after a kill the engine
+    // reconstructs a persisted in-flight download as NOT_ATTEMPTED, which
+    // classifies as "queued" for a Wi-Fi-only staged update. A
+    // running||paused-only re-attach check strands it — no watch, no
+    // auto-promote — and a second Update click would then start a DUPLICATE
+    // download to the same staging path. Must re-attach on any non-terminal
+    // status, exactly like the fresh-download boot pass.
+    const { watchDownload, startDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    seedInFlightUpdate({ status: "queued", bytesDownloaded: 0, totalBytes: 100, absolutePath: undefined });
+
+    render(<LocalModelSection />);
+
+    await waitFor(() => expect((watchDownload as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(UPDATE_DOWNLOAD_ID));
+    expect(startDownload).not.toHaveBeenCalled();
+    expect(localStorage.getItem(ACTIVE_UPDATE_KEY)).toBe(String(UPDATE_DOWNLOAD_ID));
+  });
+
+  it("keeps a live staged update as 'updating' when its download reports a non-terminal blocked status", async () => {
+    // The four statuses the UIDT engine added beyond running/paused —
+    // queued/retrying/blocked_metered/blocked_no_network — must NOT be dropped
+    // by the update event handler: the slot stays "updating" with live
+    // progress rather than freezing.
+    const { startDownload } = await import("@pidroid/plugin-file-downloader");
+    seedStaleSlot();
+    render(<LocalModelSection />);
+
+    fireEvent.click(await findUpdateButton());
+    await waitFor(() => expect(startDownload).toHaveBeenCalledTimes(1));
+
+    downloadEventHandler!({ downloadId: 77, status: "blocked_metered", bytesDownloaded: 40, totalBytes: 100 });
+
+    const progress = (await screen.findByTestId(`local-model-progress-${ENTRY.id}-portable`)) as HTMLProgressElement;
+    await waitFor(() => expect(progress.value).toBe(40));
+    // Still usable throughout — the old artifact is never demoted.
+    expect(screen.getByTestId(`local-model-load-now-${ENTRY.id}`)).toBeTruthy();
+  });
+
   it("reclaims a staged download that had already failed, and says so", async () => {
     const { removeDownload } = await import("@pidroid/plugin-file-downloader");
     seedStaleSlot();

@@ -1593,14 +1593,18 @@ describe("sweepOrphanedModelFiles", () => {
     expect(sweepCall, "sweep_orphaned_files must be invoked").toBeDefined();
     const args = sweepCall![1] as { relativeDir: string; keepPaths: string[] };
     expect(args.relativeDir, "the local-model extension sweeps its own models/ dir").toBe("models");
+    // Each kept artifact also keeps its `.pidroid-update-staged` sibling so the
+    // plugin's generic sweep can't delete a completed-but-unpromoted update.
     expect(new Set(args.keepPaths)).toEqual(
-      new Set([
-        "models/fixture-pinned/portable/model.litertlm",
-        "models/fixture-pinned-b/portable/model.litertlm",
-        "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
-        "models/fixture-pinned-variant/portable/model.litertlm",
-        "models/fixture-gguf/portable/model.gguf",
-      ]),
+      new Set(
+        [
+          "models/fixture-pinned/portable/model.litertlm",
+          "models/fixture-pinned-b/portable/model.litertlm",
+          "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
+          "models/fixture-pinned-variant/portable/model.litertlm",
+          "models/fixture-gguf/portable/model.gguf",
+        ].flatMap((p) => [p, `${p}.pidroid-update-staged`]),
+      ),
     );
   });
 
@@ -1616,13 +1620,16 @@ describe("sweepOrphanedModelFiles", () => {
     const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
     const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
     // A resolved null legitimately means "no hardware variant" → portable slots only.
+    // Each artifact still keeps its `.pidroid-update-staged` sibling.
     expect(new Set(keepPaths)).toEqual(
-      new Set([
-        "models/fixture-pinned/portable/model.litertlm",
-        "models/fixture-pinned-b/portable/model.litertlm",
-        "models/fixture-pinned-variant/portable/model.litertlm",
-        "models/fixture-gguf/portable/model.gguf",
-      ]),
+      new Set(
+        [
+          "models/fixture-pinned/portable/model.litertlm",
+          "models/fixture-pinned-b/portable/model.litertlm",
+          "models/fixture-pinned-variant/portable/model.litertlm",
+          "models/fixture-gguf/portable/model.gguf",
+        ].flatMap((p) => [p, `${p}.pidroid-update-staged`]),
+      ),
     );
   });
 

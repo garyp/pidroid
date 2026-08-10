@@ -1214,7 +1214,15 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           const row = downloads.find((d) => d.downloadId === updateId);
           if (!row) {
             clearActiveUpdateId(entry.id, preferred.soc);
-          } else if (row.status === "running" || row.status === "paused") {
+          } else if (row.status !== "complete" && row.status !== "failed") {
+            // Any non-terminal status re-attaches — NOT just "running"/"paused".
+            // After a kill the UIDT engine reconstructs a persisted in-flight
+            // download with phase NOT_ATTEMPTED, which classifies as "queued"
+            // (staged updates run Wi-Fi-only), so a running||paused-only check
+            // here would leave the update un-re-attached: no progress, no
+            // auto-promote, and the stranded activeUpdate mapping would let a
+            // second click start a duplicate download to the same staging path.
+            // Mirrors the fresh-download boot pass above.
             nextStates[key] = {
               status: "updating",
               downloadId: base.downloadId,
@@ -1494,7 +1502,13 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     event: DownloadEvent,
   ): void {
     const key = slotKey(entry.id, preferred.soc);
-    if (event.status === "running" || event.status === "paused") {
+    // Every non-terminal status keeps the slot "updating" — not just
+    // "running"/"paused". The UIDT download engine also emits "queued",
+    // "retrying", "blocked_metered" and "blocked_no_network"; treating those
+    // as terminal (the original code silently dropped them) would freeze the
+    // update's progress and, worse, strand it on boot re-attach — see the
+    // matching non-terminal check in the boot pass and in handleDownloadEvent.
+    if (event.status !== "complete" && event.status !== "failed") {
       setEntryStates((prev) => ({
         ...prev,
         [key]: {
