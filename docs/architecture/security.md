@@ -78,6 +78,8 @@ Two hardening properties, added after a security review of the [Aug 2026 refacto
 - **Fail-closed on load.** A built-in that throws during load is swallowed into `loadExtensionsAsync`'s `errors` list — which for this gate would leave the tools ungated. `assertPermissionGateLoaded` makes the worker refuse to build the session in that case rather than serve write/edit/javascript without approval.
 - **Approved-args freeze (TOCTOU).** pi's `tool_call` `event.input` is mutable and re-used at execute time with **no** re-validation, and a later-registered `tool_call` handler (e.g. a user-installed OPFS extension, which registers after the built-ins and needs no capability for `pi.on`) runs *after* the gate. On approval the gate `Object.freeze`s the input so a later handler cannot swap `path`/`code` post-approval; a mutation attempt throws and blocks the tool. This defends **consent integrity**, not privilege — a co-resident malicious extension already has unmediated worker access (see the Threat Model) and does not need the TOCTOU to cause harm.
 
+**Open questions** — whether this should stay a JS extension or move into core for a stronger guarantee, whether `/` writes should get a Rust approval backstop, name-based vs. effect-based gating, and the ApprovalSheet-vs-`ctx.ui.select` security trade — are tracked in [`docs/superpowers/plans/2026-08-10-permission-gate-security-and-core-vs-extension.md`](../superpowers/plans/2026-08-10-permission-gate-security-and-core-vs-extension.md).
+
 ---
 
 ## Extension Approval Ledger: Rust-Owned and Hash-Pinned (Phase 2)
