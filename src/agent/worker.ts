@@ -48,7 +48,7 @@ import { llmFetch } from "./llm-fetch";
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
-import { permissionGateFactory, type GateConfirm } from "../extensions-default/permission-gate";
+import { permissionGateFactory, assertPermissionGateLoaded, PERMISSION_GATE_NAME, type GateConfirm } from "../extensions-default/permission-gate";
 import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
 import { todoFactory } from "../extensions-default/todo";
@@ -468,7 +468,7 @@ async function init(): Promise<void> {
     // public rich-confirmation UI (structured layout + code scroll/collapse that
     // ctx.ui.select can't yet provide). Closest gap to close — see
     // docs/superpowers/decisions/2026-08-10-default-extensions-no-special-host-treatment.md.
-    { name: "permission-gate", factory: permissionGateFactory({ gateConfirm }) as never, capabilities: [] },
+    { name: PERMISSION_GATE_NAME, factory: permissionGateFactory({ gateConfirm }) as never, capabilities: [] },
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
     { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
     { name: "todo", factory: todoFactory as never, capabilities: ["ui", "register-tool", "register-command"] },
@@ -595,6 +595,12 @@ async function init(): Promise<void> {
     if (extErrors.length > 0) {
       console.error("[pidroid] extension load errors:", JSON.stringify(extErrors));
     }
+    // Fail CLOSED on the security gate: if permission-gate threw during load,
+    // refuse to build the session rather than serve write/edit/javascript
+    // ungated. (Removing the gate from the built-in list entirely — a code
+    // change, not a load failure — would drop the on-device extension-write-gate
+    // spec's approval sheet, so that spec covers it.)
+    assertPermissionGateLoaded(extErrors);
     // Drain extension-registered custom model providers (built-ins that call
     // `pi.registerProvider()`, e.g. anthropic-oauth-provider.ts,
     // local-model-provider.ts) into `modelRuntime` BEFORE resolving the

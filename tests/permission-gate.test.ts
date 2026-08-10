@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { permissionGateFactory, type GateConfirmRequest } from "../src/extensions-default/permission-gate";
+import {
+  permissionGateFactory,
+  assertPermissionGateLoaded,
+  type GateConfirmRequest,
+} from "../src/extensions-default/permission-gate";
 
 type Decision = "once" | "session" | "deny";
 type ToolCallEvent = { toolName: string; input: Record<string, unknown> };
@@ -98,5 +102,45 @@ describe("permission-gate extension", () => {
     await handler({ toolName: "write", input: {} });
     const [request] = gateConfirm.mock.calls[0] as [GateConfirmRequest];
     expect(request.target).toBe("(no target)");
+  });
+
+  it("freezes the approved input so a later handler can't swap the args (TOCTOU mitigation)", async () => {
+    const gateConfirm = vi.fn(async () => "once" as Decision);
+    const { handler } = setup(gateConfirm);
+    const event = { toolName: "write", input: { path: "/work/foo.ts", content: "x" } };
+    const result = await handler(event);
+    expect(result).toBeUndefined();
+    // pi re-uses this same object at execute time with no re-validation, so
+    // freezing it is what prevents a later tool_call handler from substituting
+    // the approved path/code. A mutation attempt throws (strict mode) → the
+    // runner propagates it and the tool never runs with swapped args.
+    expect(Object.isFrozen(event.input)).toBe(true);
+    expect(() => {
+      (event.input as Record<string, unknown>).path = "/etc/passwd";
+    }).toThrow();
+    expect(event.input.path).toBe("/work/foo.ts");
+  });
+
+  it("also freezes on the session-allowed short-circuit path", async () => {
+    const gateConfirm = vi.fn(async () => "session" as Decision);
+    const { handler } = setup(gateConfirm);
+    await handler({ toolName: "write", input: { path: "/a" } }); // records the session grant
+    const event2 = { toolName: "write", input: { path: "/b" } };
+    await handler(event2); // short-circuits on sessionAllowed — must still freeze
+    expect(gateConfirm).toHaveBeenCalledTimes(1);
+    expect(Object.isFrozen(event2.input)).toBe(true);
+  });
+});
+
+describe("assertPermissionGateLoaded (fail-closed)", () => {
+  it("throws when the gate had a load error — the worker must not serve gated tools ungated", () => {
+    expect(() =>
+      assertPermissionGateLoaded([{ path: "builtin://permission-gate", error: "boom" }]),
+    ).toThrow(/permission-gate failed to load/);
+  });
+
+  it("does not throw when the gate loaded cleanly (unrelated errors are ignored)", () => {
+    expect(() => assertPermissionGateLoaded([])).not.toThrow();
+    expect(() => assertPermissionGateLoaded([{ path: "builtin://todo", error: "x" }])).not.toThrow();
   });
 });

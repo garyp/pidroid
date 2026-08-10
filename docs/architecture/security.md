@@ -67,6 +67,19 @@ This is a **Phase 1** posture (the "mounts + write-gate" phase of `docs/superpow
 
 ---
 
+## Tool-Call Approval Gate (`permission-gate`)
+
+Distinct from the Rust *path*-based fs approval above, the **`permission-gate`** default extension (`src/extensions-default/permission-gate.ts`) gates the dangerous *tools themselves* — `write`, `edit`, `javascript` (`GATED_TOOLS`) — prompting the user to approve each call (the "Approve tool call" ApprovalSheet: Allow-once / Allow-for-session / Deny). It's a real registered extension using pi's `tool_call` hook (fires before every tool executes; vetoes with `{ block: true }`), registered **first** so it wins the veto. "Allow for session" is scoped to the AgentSession (resets on /clear·switch·fork).
+
+**For ordinary writes under `/`, this is the *sole* user-consent boundary.** `classify_dangerous` (above) only Rust-gates `extensions/`/`settings`/`exports`; a write/edit to a normal project file under `/` runs `READ_WRITE_NO_APPROVAL` with no Rust re-approval, and `javascript` has no code-level Rust gate at all. So for the common case the tool-call gate — not the Rust ledger — is what asks the user. (Reads are never gated.) Two consequences worth keeping in view: gating is **name-based** (a differently-named file-mutating tool would not be gated), and it is a **worker-side JS control** (a compromised worker can bypass it, same caveat as `LayerDispatcher`).
+
+Two hardening properties, added after a security review of the [Aug 2026 refactor](../superpowers/decisions/2026-08-10-default-extensions-no-special-host-treatment.md) that made this a real extension:
+
+- **Fail-closed on load.** A built-in that throws during load is swallowed into `loadExtensionsAsync`'s `errors` list — which for this gate would leave the tools ungated. `assertPermissionGateLoaded` makes the worker refuse to build the session in that case rather than serve write/edit/javascript without approval.
+- **Approved-args freeze (TOCTOU).** pi's `tool_call` `event.input` is mutable and re-used at execute time with **no** re-validation, and a later-registered `tool_call` handler (e.g. a user-installed OPFS extension, which registers after the built-ins and needs no capability for `pi.on`) runs *after* the gate. On approval the gate `Object.freeze`s the input so a later handler cannot swap `path`/`code` post-approval; a mutation attempt throws and blocks the tool. This defends **consent integrity**, not privilege — a co-resident malicious extension already has unmediated worker access (see the Threat Model) and does not need the TOCTOU to cause harm.
+
+---
+
 ## Extension Approval Ledger: Rust-Owned and Hash-Pinned (Phase 2)
 
 Phase 1's write-gate stops an *unapproved write* from landing silently, but the original ledger it checked against — `/home/user/.pi/extensions/.approvals.json` — lived in OPFS: JS-writable, and never actually consulted at load time. It was write-only dead data; nothing stopped an already-approved bundle from being overwritten in place afterwards and loaded anyway. Spec: `docs/superpowers/specs/2026-07-21-extension-authoring-security-design.md` §8, §17.6.
