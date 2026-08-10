@@ -48,7 +48,7 @@ import { llmFetch } from "./llm-fetch";
 // SessionManager.create(cwd) — writes JSONL via node:fs alias -> OPFS stub.
 
 import modelsJsonContent from "../../src-tauri/resources/models.json?raw";
-import type { GateConfirmRequest } from "../extensions-default/permission-gate";
+import { permissionGateFactory, type GateConfirm } from "../extensions-default/permission-gate";
 import { mobileDefaultsFactory } from "../extensions-default/mobile-defaults";
 import { undoRedoFactory } from "../extensions-default/undo-redo";
 import { todoFactory } from "../extensions-default/todo";
@@ -89,7 +89,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { createPiRpcServer, notifyCredentialPersistFailed, withApproval } from "./pi-rpc-server";
 import type { PiRpcServer, RpcPort } from "./pi-rpc-server";
 import type { CompactionRegistration } from "./session-compactor";
-import { gateToolDef } from "./gate-tool-def";
 import { ExecutionEnvAdapter, VIRTUAL_CWD } from "./execution-env-adapter";
 import { createJavascriptToolDefinition } from "./js-tool";
 import { JsEngineManager } from "./js-engine/manager";
@@ -162,13 +161,10 @@ const VIRTUAL_AGENT_DIR = "/agent";
 // Tool setup
 // ---------------------------------------------------------------------------
 
-// Track which tool names the user has approved for the entire session.
-const sessionAllowed = new Set<string>();
-
-// Hoisted reference so the `ui` closure can call requestUI on the server
-// once it's created. We assign `server` below after `gatedToolDefs` is built.
-// By the time `confirm` is ever invoked (during an agent tool call), `server`
-// is non-null.
+// Hoisted reference so the `gateConfirm` closure can call requestUI on the
+// server once it's created. We assign `server` below after the extensions are
+// built. By the time `gateConfirm` is ever invoked (during an agent tool call),
+// `server` is non-null.
 let server: PiRpcServer | undefined;
 
 // Hoisted reference so the PIDROID_TEST_SEAM message handler below (module
@@ -177,22 +173,24 @@ let server: PiRpcServer | undefined;
 // below). Only read by the "registerTestModelProvider" test-seam op.
 let testSeamModelRuntime: ModelRuntime | undefined;
 
-const ui = {
-  async confirm({ tool, target }: GateConfirmRequest, _options: readonly string[]): Promise<"once" | "session" | "deny"> {
-    try {
-      const result = await server!.requestUI<{ decision: "allow_once" | "allow_session" | "deny" }>(
-        "gate_tool_call",
-        { tool, target, description: `Allow ${tool}?` },
-      );
-      switch (result.decision) {
-        case "allow_once": return "once";
-        case "allow_session": return "session";
-        case "deny": return "deny";
-      }
-    } catch {
-      return "deny";
+// Injected into the permission-gate extension (permissionGateFactory). Presents
+// a gated tool call to the user via the custom `gate_tool_call` ApprovalSheet
+// (Pi RPC UI request) and maps the decision to the extension's 3-way choice.
+// `server!` is read lazily — by the time a tool call fires, the server exists.
+const gateConfirm: GateConfirm = async ({ tool, target }) => {
+  try {
+    const result = await server!.requestUI<{ decision: "allow_once" | "allow_session" | "deny" }>(
+      "gate_tool_call",
+      { tool, target, description: `Allow ${tool}?` },
+    );
+    switch (result.decision) {
+      case "allow_once": return "once";
+      case "allow_session": return "session";
+      case "deny": return "deny";
     }
-  },
+  } catch {
+    return "deny";
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -354,7 +352,9 @@ async function init(): Promise<void> {
 
   // Build ToolDefinition[] for all coding tools, wiring Tauri-backed Operations.
   // noTools: "builtin" disables pi's built-in tools; these definitions replace them.
-  const rawToolDefs: ToolDefinition<any, any>[] = [
+  // write/edit/javascript are gated for approval by the permission-gate default
+  // extension's `tool_call` handler (not by wrapping these defs — see below).
+  const toolDefs: ToolDefinition<any, any>[] = [
     createReadToolDefinition(VIRTUAL_CWD, { operations: adapter.readOps }),
     createWriteToolDefinition(VIRTUAL_CWD, { operations: adapter.writeOps }),
     createEditToolDefinition(VIRTUAL_CWD, { operations: adapter.editOps }),
@@ -363,10 +363,6 @@ async function init(): Promise<void> {
     createLsToolDefinition(VIRTUAL_CWD, { operations: adapter.lsOps }),
     createJavascriptToolDefinition(VIRTUAL_CWD, { manager: jsEngineManager }),
   ];
-
-  const gatedToolDefs: ToolDefinition<any, any>[] = rawToolDefs.map((tool) =>
-    gateToolDef(tool, { ui, sessionAllowed }),
-  );
 
   // Await the credential store now — all preceding OPFS phases ran
   // concurrently with it — then build the ModelRuntime on top of it.
@@ -459,6 +455,12 @@ async function init(): Promise<void> {
     getPreferHardwareModels: () => settingsStorage.getPreferHardwareModels(),
   });
   const resourceLoader = new OPFSResourceLoader(undefined, extDeps, [
+    // FIRST so its `tool_call` handler registers before any other extension's
+    // tools — `emitToolCall` returns on the first handler that blocks, so the
+    // gate must win the veto. Gates write/edit/javascript (GATED_TOOLS) via the
+    // injected `gateConfirm`; needs no capabilities (`pi.on` is ungated and it
+    // uses no `ctx.ui`).
+    { name: "permission-gate", factory: permissionGateFactory({ gateConfirm }) as never, capabilities: [] },
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
     { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
     { name: "todo", factory: todoFactory as never, capabilities: ["ui", "register-tool", "register-command"] },
@@ -633,7 +635,7 @@ async function init(): Promise<void> {
       sessionStartEvent,
       model: sessionModel,
       noTools: "builtin",
-      customTools: gatedToolDefs,
+      customTools: toolDefs,
     });
     return {
       ...result,
@@ -716,8 +718,10 @@ async function init(): Promise<void> {
     modelRegistry: sharedModelRegistry,
     compactionRegistrations,
     settingsStorage,
-    resetLocalModelLoad: localModelProvider.resetLoadedModel,
-    loadLocalModelEntry: localModelProvider.loadEntryNow,
+    // Inject the local-model extension's control surface as one contract-typed
+    // object (LocalModelControl) — the RPC server drives it without importing
+    // the extension. See src/agent/local-model-control.ts.
+    localModelControl: localModelProvider.control,
   });
   const rpcServerMs = t() - t0RpcServer;
 

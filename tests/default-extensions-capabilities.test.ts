@@ -65,6 +65,7 @@ import { ALL_CAPABILITIES, toGrant, type Capability, type CapabilityGrant } from
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 
 import { mobileDefaultsFactory } from "../src/extensions-default/mobile-defaults";
+import { permissionGateFactory } from "../src/extensions-default/permission-gate";
 import { undoRedoFactory } from "../src/extensions-default/undo-redo";
 import { todoFactory } from "../src/extensions-default/todo";
 import { webFetchFactory } from "../src/extensions-default/web-fetch";
@@ -90,6 +91,7 @@ const NO_DEPS: ExtensionHostDeps = {
 // Mirrors worker.ts's built-in list (Task 4b Step 2). Kept side-by-side so a
 // future edit to one prompts an edit to the other.
 const DECLARED: Record<string, readonly Capability[]> = {
+  "permission-gate": [],
   "mobile-defaults": [],
   "undo-redo": ["ui", "register-command"],
   todo: ["ui", "register-tool", "register-command"],
@@ -137,6 +139,10 @@ describe("built-in extensions declare their minimal capabilities (dogfood)", () 
   });
 
   const registerOnly: Array<{ name: string; factory: ExtensionFactory; deps?: ExtensionHostDeps }> = [
+    // permission-gate: registers a single `pi.on("tool_call")` handler (events
+    // are ungated) and uses the injected `gateConfirm`, not `ctx.ui` — so it
+    // needs no capabilities, same shape as mobile-defaults.
+    { name: "permission-gate", factory: permissionGateFactory({ gateConfirm: async () => "deny" }) },
     { name: "mobile-defaults", factory: mobileDefaultsFactory },
     { name: "test-image", factory: testImageToolFactory },
     {

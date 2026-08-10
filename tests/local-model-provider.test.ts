@@ -321,7 +321,7 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
     expect(loadCalls).toBe(1);
 
-    factory.resetLoadedModel();
+    factory.control.resetLoad();
 
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
     expect(loadCalls).toBe(2);
@@ -819,7 +819,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
-      const result = await factory.loadEntryNow("fixture-pinned");
+      const result = await factory.control.loadEntry("fixture-pinned");
 
       expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
     });
@@ -829,7 +829,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
-      const result = await factory.loadEntryNow("fixture-unpinned");
+      const result = await factory.control.loadEntry("fixture-unpinned");
 
       expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
       expectNoModelLoad(invoke);
@@ -840,7 +840,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
-      const result = await factory.loadEntryNow("no-such-entry");
+      const result = await factory.control.loadEntry("no-such-entry");
 
       expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
       expectNoModelLoad(invoke);
@@ -861,7 +861,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
-      const result = await factory.loadEntryNow("fixture-pinned");
+      const result = await factory.control.loadEntry("fixture-pinned");
 
       expect(result).toEqual({
         ok: false,
@@ -885,7 +885,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
 
-      const result = await factory.loadEntryNow("fixture-pinned");
+      const result = await factory.control.loadEntry("fixture-pinned");
 
       expect(result).toEqual({ ok: false, error: "Load failed: native engine: file not found" });
     });
@@ -911,7 +911,7 @@ describe("localModelProviderFactory", () => {
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(pi as any);
 
-      await factory.loadEntryNow("fixture-pinned");
+      await factory.control.loadEntry("fixture-pinned");
       expect(loadCalls).toBe(1);
 
       await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);

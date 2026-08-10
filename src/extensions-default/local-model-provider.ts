@@ -114,6 +114,7 @@ import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
 import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
 import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
 import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
+import type { LocalModelControl } from "../agent/local-model-control";
 
 /** Same DI shape as `net-host-api.ts`'s `InvokeFn` — the worker's proxied
  * `@tauri-apps/api/core` `invoke` (patched by `worker-tauri-proxy.ts` so it
@@ -312,14 +313,14 @@ export type LoadEntryNowResult =
   | { ok: true; activeBackend: string; supportsSpeculativeDecoding?: boolean }
   | { ok: false; error: string };
 
-/** Extension factory + two escape hatches into the CURRENT session's
- * extension-runtime closure, for callers outside it (Pi RPC command
- * handlers) — see `resetLoadedModel`'s doc comment below for why this
- * pattern exists, and `loadEntryNow`'s own doc comment for why it needs the
- * same pattern. */
+/** Extension factory plus the extension's `control` surface — the RPC-driven
+ * controls it exposes to the runtime (constrained/speculative decoding modes,
+ * load-now, and a load-state reset that reaches into the CURRENT session's
+ * extension-runtime closure). The runtime depends only on the `LocalModelControl`
+ * contract (`src/agent/local-model-control.ts`), never on this module; see the
+ * `control` object below for why the reset/load escape hatches exist. */
 export type LocalModelExtensionFactory = ExtensionFactory & {
-  resetLoadedModel: () => void;
-  loadEntryNow: (entryId: string) => Promise<LoadEntryNowResult>;
+  control: LocalModelControl;
 };
 
 /**
@@ -738,7 +739,16 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
     });
   };
 
-  return Object.assign(extensionFactory, {
+  // The control surface the Pi-RPC server drives (contract in
+  // src/agent/local-model-control.ts). Bundling these into one extension-owned
+  // object is what lets the runtime depend on the `LocalModelControl` contract
+  // instead of importing this module's functions/closures directly.
+  const control: LocalModelControl = {
+    // Module-level worker state: constrained mode is read per-request by
+    // streamSimple; speculative mode is applied at the next load_model. Exposed
+    // here so the RPC server no longer imports these setters directly.
+    setConstrainedDecoding: setLocalLlmConstrainedDecoding,
+    setSpeculativeDecoding: setLocalLlmSpeculativeDecoding,
     /**
      * Invalidates the currently-active session's `loadedModelId` tracking.
      *
@@ -762,29 +772,29 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
      * session switch, fork, or full worker restart happened to reset it.
      *
      * Wired to the existing `set_prefer_hardware_accelerated_models` Pi RPC
-     * command (see `pi-rpc-server.ts`'s handler and `worker.ts`'s
-     * `resetLocalModelLoad` wiring) — that command already runs INSIDE the
-     * worker for every toggle, so this reuses that round-trip rather than
-     * inventing a new one. Resetting on every toggle (not just when a
-     * redownload actually fires) is deliberately conservative: it can cost
-     * one redundant `load_model` call on the next generate when nothing
+     * command (see `pi-rpc-server.ts`'s handler) — that command already runs
+     * INSIDE the worker for every toggle, so this reuses that round-trip
+     * rather than inventing a new one. Resetting on every toggle (not just
+     * when a redownload actually fires) is deliberately conservative: it can
+     * cost one redundant `load_model` call on the next generate when nothing
      * needed unloading, which is cheap next to the alternative of silently
      * skipping a reload the native engine actually needs.
      */
-    resetLoadedModel: (): void => {
+    resetLoad: (): void => {
       resetCurrentSessionLoadedModel?.();
     },
     /**
      * Loads `entryId` immediately, for the CURRENTLY-active session's
-     * extension-runtime closure — see `resetLoadedModel`'s doc comment
-     * above for why an outside-the-closure escape hatch is needed at all.
-     * Resolves `{ ok: false, error: "not ready" }` in the (practically
-     * unreachable, since `loadEntryNowCurrentSession` is set synchronously
-     * during `extensionFactory`) case no session has run yet.
+     * extension-runtime closure — see `resetLoad`'s doc comment above for
+     * why an outside-the-closure escape hatch is needed at all. Resolves
+     * `{ ok: false, error: "not ready" }` in the (practically unreachable,
+     * since `loadEntryNowCurrentSession` is set synchronously during
+     * `extensionFactory`) case no session has run yet.
      */
-    loadEntryNow: (entryId: string): Promise<LoadEntryNowResult> =>
+    loadEntry: (entryId: string): Promise<LoadEntryNowResult> =>
       loadEntryNowCurrentSession ? loadEntryNowCurrentSession(entryId) : Promise.resolve({ ok: false, error: "not ready" }),
-  });
+  };
+  return Object.assign(extensionFactory, { control });
 }
 
 export default localModelProviderFactory;
