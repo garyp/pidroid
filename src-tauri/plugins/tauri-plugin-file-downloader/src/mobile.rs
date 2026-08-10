@@ -144,4 +144,14 @@ impl<R: Runtime> FileDownloader<R> {
             .run_mobile_plugin("getDownloadsRoot", ())
             .map_err(Into::into)
     }
+
+    pub fn sweep_orphaned_files(
+        &self,
+        relative_dir: String,
+        keep_paths: Vec<String>,
+    ) -> Result<SweepOrphanedFilesResponse> {
+        self.0
+            .run_mobile_plugin("sweepOrphanedFiles", SweepOrphanedFilesArgs { relative_dir, keep_paths })
+            .map_err(Into::into)
+    }
 }

@@ -58,3 +58,18 @@ pub struct Sha256Response {
 pub struct DownloadsRootResponse {
     pub path: String,
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepOrphanedFilesArgs {
+    /// Downloads-root-relative directory to sweep.
+    pub relative_dir: String,
+    /// Downloads-root-relative paths the sweep must preserve.
+    pub keep_paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepOrphanedFilesResponse {
+    pub deleted: i64,
+}

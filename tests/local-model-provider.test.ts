@@ -110,6 +110,7 @@ vi.mock("../src/local-llm/catalog", async (importOriginal) => {
 import { Channel } from "@tauri-apps/api/core";
 import {
   localModelProviderFactory,
+  sweepOrphanedModelFiles,
   LOCAL_LLM_PROVIDER_ID,
   LOCAL_LLM_API,
   DOWNLOAD_FIRST_MESSAGE,
@@ -163,6 +164,23 @@ async function collectEvents(stream: AsyncIterable<unknown>): Promise<unknown[]>
     events.push(event);
   }
   return events;
+}
+
+/**
+ * Asserts the native model LOAD / GENERATE path was never invoked. Tolerates
+ * the provider's own once-per-worker orphaned-file sweep, which fires when the
+ * factory is constructed (`plugin:local-llm|get_device_soc` +
+ * `plugin:file-downloader|sweep_orphaned_files`) — that is unrelated boot
+ * cleanup, not the load path these short-circuit tests care about.
+ */
+const MODEL_LOAD_COMMANDS = [
+  "plugin:local-llm|load_model",
+  "plugin:local-llm|generate",
+  "plugin:file-downloader|get_downloads_root",
+];
+function expectNoModelLoad(invoke: ReturnType<typeof vi.fn>): void {
+  const loadCalls = invoke.mock.calls.map((c) => String(c[0])).filter((cmd) => MODEL_LOAD_COMMANDS.includes(cmd));
+  expect(loadCalls, `no model load/generate invoke expected; saw: ${loadCalls.join(", ")}`).toEqual([]);
 }
 
 describe("localModelProviderFactory", () => {
@@ -407,7 +425,7 @@ describe("localModelProviderFactory", () => {
       streamSimple(makeModel("fixture-pinned"), emptyContext(), { signal: controller.signal }) as any,
     );
 
-    expect(invoke).not.toHaveBeenCalled();
+    expectNoModelLoad(invoke);
     const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
       | { type: "error"; reason: string }
       | undefined;
@@ -415,7 +433,7 @@ describe("localModelProviderFactory", () => {
     expect(errorEvent!.reason).toBe("aborted");
   });
 
-  it("unpinned entry: yields a readable download-first error WITHOUT calling invoke at all", async () => {
+  it("unpinned entry: yields a readable download-first error WITHOUT hitting the model-load path", async () => {
     const invoke = vi.fn();
     const pi = makeFakePi();
     localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
@@ -423,7 +441,7 @@ describe("localModelProviderFactory", () => {
 
     const events = await collectEvents(streamSimple(makeModel("fixture-unpinned"), emptyContext(), undefined) as any);
 
-    expect(invoke).not.toHaveBeenCalled();
+    expectNoModelLoad(invoke);
     const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
       | { type: "error"; error: { errorMessage?: string } }
       | undefined;
@@ -806,7 +824,7 @@ describe("localModelProviderFactory", () => {
       expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
     });
 
-    it("returns ok:false for an unpinned entry without calling invoke", async () => {
+    it("returns ok:false for an unpinned entry without hitting the model-load path", async () => {
       const invoke = vi.fn();
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
@@ -814,10 +832,10 @@ describe("localModelProviderFactory", () => {
       const result = await factory.loadEntryNow("fixture-unpinned");
 
       expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
-      expect(invoke).not.toHaveBeenCalled();
+      expectNoModelLoad(invoke);
     });
 
-    it("returns ok:false for an unknown entry id without calling invoke", async () => {
+    it("returns ok:false for an unknown entry id without hitting the model-load path", async () => {
       const invoke = vi.fn();
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
       factory(makeFakePi() as any);
@@ -825,7 +843,7 @@ describe("localModelProviderFactory", () => {
       const result = await factory.loadEntryNow("no-such-entry");
 
       expect(result).toEqual({ ok: false, error: "Model is not downloaded." });
-      expect(invoke).not.toHaveBeenCalled();
+      expectNoModelLoad(invoke);
     });
 
     it("returns the specific MTP-unsupported message when the marker string is present", async () => {
@@ -1026,5 +1044,79 @@ describe("localModelProviderFactory", () => {
 
     await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
     expect(loadCalls).toBe(2); // same slot again — no reload
+  });
+});
+
+describe("sweepOrphanedModelFiles", () => {
+  // Mocked LOCAL_MODEL_CATALOG (above): fixture-pinned (portable),
+  // fixture-pinned-b (portable), fixture-pinned-variant (portable +
+  // qualcomm-sm8750), fixture-unpinned (not selectable → contributes nothing).
+  const qualcommSoc = { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: "sun", board: "sun" };
+
+  it("resolves the device SoC and sweeps the models/ dir with the catalog keep-set (both variants of the hardware entry)", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") return qualcommSoc;
+      if (cmd === "plugin:file-downloader|sweep_orphaned_files") return { deleted: 2 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
+    expect(sweepCall, "sweep_orphaned_files must be invoked").toBeDefined();
+    const args = sweepCall![1] as { relativeDir: string; keepPaths: string[] };
+    expect(args.relativeDir, "the local-model extension sweeps its own models/ dir").toBe("models");
+    expect(new Set(args.keepPaths)).toEqual(
+      new Set([
+        "models/fixture-pinned/portable/model.litertlm",
+        "models/fixture-pinned-b/portable/model.litertlm",
+        "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
+        "models/fixture-pinned-variant/portable/model.litertlm",
+      ]),
+    );
+  });
+
+  it("uses portable-only keep paths when get_device_soc RESOLVES null (non-Android / low API)", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") return null;
+      if (cmd === "plugin:file-downloader|sweep_orphaned_files") return { deleted: 0 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
+    const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
+    // A resolved null legitimately means "no hardware variant" → portable slots only.
+    expect(new Set(keepPaths)).toEqual(
+      new Set([
+        "models/fixture-pinned/portable/model.litertlm",
+        "models/fixture-pinned-b/portable/model.litertlm",
+        "models/fixture-pinned-variant/portable/model.litertlm",
+      ]),
+    );
+  });
+
+  it("SKIPS the sweep (fail-safe) when the get_device_soc probe REJECTS — never deletes on a degraded keep-set", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") throw new Error("plugin unavailable");
+      if (cmd === "plugin:file-downloader|sweep_orphaned_files") return { deleted: 7 };
+      throw new Error(`unexpected invoke: ${cmd}`);
+    });
+
+    await sweepOrphanedModelFiles({ invoke: invoke as never });
+
+    // The whole point: a failed probe must NOT reach the sweep with a
+    // portable-only keep-set (which would reclaim a still-valid hardware variant).
+    const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
+    expect(sweepCall, "sweep_orphaned_files must NOT be invoked when the SoC probe fails").toBeUndefined();
+  });
+
+  it("swallows a sweep_orphaned_files rejection without throwing", async () => {
+    const invoke = vi.fn(async (cmd: string, _payload?: unknown) => {
+      if (cmd === "plugin:local-llm|get_device_soc") return null;
+      throw new Error("engine not bound");
+    });
+    await expect(sweepOrphanedModelFiles({ invoke: invoke as never })).resolves.toBeUndefined();
   });
 });

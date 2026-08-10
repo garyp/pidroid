@@ -162,8 +162,14 @@ class AgentService : Service() {
         }
 
         const val NOTIFICATION_ID = 1
-        private const val DEFAULT_NOTIFICATION_TITLE = "Pi agent"
-        private const val DEFAULT_NOTIFICATION_TEXT = "Running in background"
+        // This is the foreground-service ANCHOR notification (Android requires a
+        // persistent notification for as long as the agent service runs). It is
+        // NOT a per-conversation alert — the text is deliberately a generic,
+        // tap-to-open action rather than the active session name, which users
+        // mistook for "the agent has a message for you". Tapping it brings the
+        // app (and its current conversation) to the foreground.
+        private const val DEFAULT_NOTIFICATION_TITLE = "PiDroid agent"
+        private const val DEFAULT_NOTIFICATION_TEXT = "Open current conversation"
         const val ACTION_START = "app.pidroid.action.START_AGENT"
         const val ACTION_STOP = "app.pidroid.action.STOP_AGENT"
 

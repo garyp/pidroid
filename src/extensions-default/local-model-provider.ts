@@ -110,6 +110,8 @@ import {
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
 import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
+import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
+import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
 import { toLocalLlmRequest } from "../agent/local-llm/request-mapping";
 import { pumpEventsToStream } from "../agent/local-llm/event-adapter";
 
@@ -132,8 +134,11 @@ export interface LocalModelProviderDeps {
 }
 
 /** Registered provider id — shows up as `pidroid-local` in `models.json`
- * overrides, `list_models`, and the Settings model picker. */
-export const LOCAL_LLM_PROVIDER_ID = "pidroid-local";
+ * overrides, `list_models`, and the Settings model picker. Defined in the shared
+ * `local-llm` domain layer (see `provider-id.ts`) so the main-thread UI can match
+ * against it without importing from this worker-side extension module; re-exported
+ * here for the provider's own callers. */
+export { LOCAL_LLM_PROVIDER_ID };
 
 /** Custom `Api` string (see design decision 1 above). Not one of pi-ai's
  * `KnownApi` values — legal because `Api = KnownApi | (string & {})`. */
@@ -317,6 +322,60 @@ export type LocalModelExtensionFactory = ExtensionFactory & {
   loadEntryNow: (entryId: string) => Promise<LoadEntryNowResult>;
 };
 
+/**
+ * Downloads-root-relative directory this extension owns for on-device model
+ * files. The file-downloader plugin is model-agnostic; this is the subtree the
+ * local-model feature writes into (`models/<id>/<soc>/model.litertlm`) and the
+ * one it asks the plugin to reclaim orphans from.
+ */
+const MODELS_DIR = "models";
+
+/**
+ * One-time-per-worker reclamation of orphaned on-device model files, owned by
+ * THIS extension (not the runtime). Resolves the device SoC (so hardware
+ * variants for this device are kept), derives the catalog keep-set
+ * (`modelFileKeepPaths` — both preferHardware variants of every entry), and asks
+ * the file-downloader plugin's generic sweep to delete everything else under the
+ * extension's `models/` subtree (`plugin:file-downloader|sweep_orphaned_files`).
+ * The plugin additionally preserves any live download's file/temp from its own
+ * request store, so this only ever reclaims genuinely untracked leftovers — big
+ * files from earlier on-disk naming schemes, removed catalog entries, other
+ * devices' SoC variants.
+ *
+ * Fired fire-and-forget by `localModelProviderFactory` when the extension is
+ * instantiated (see there) — the runtime knows nothing about it. Swallows every
+ * error — a failed sweep just leaves the disk untouched and never blocks
+ * startup. No-op on desktop (the plugin's desktop stub returns `deleted: 0`).
+ * Exported for unit testing.
+ */
+export async function sweepOrphanedModelFiles(deps: Pick<LocalModelProviderDeps, "invoke">): Promise<void> {
+  try {
+    let deviceSoc: DeviceSoc | null;
+    try {
+      deviceSoc = await deps.invoke<DeviceSoc>("plugin:local-llm|get_device_soc");
+    } catch (e) {
+      // Fail-safe: the keep-set is device-SoC-specific, so a FAILED probe (as
+      // distinct from a legitimately resolved `null` on a non-Android / <API-31
+      // device, which is handled below) means we can't tell which hardware
+      // variant this device should keep. Sweeping with a portable-only keep-set
+      // would delete a still-valid hardware build, so skip this boot entirely
+      // rather than delete on incomplete knowledge.
+      console.warn(`[local-model] orphaned-model-file sweep skipped: device SoC probe failed: ${String(e)}`);
+      return;
+    }
+    // A resolved `null` (non-Android / low API) legitimately means "no hardware
+    // variant" — proceed with the portable-only keep-set that yields.
+    const keepPaths = modelFileKeepPaths(LOCAL_MODEL_CATALOG, deviceSoc);
+    const res = await deps.invoke<{ deleted: number }>("plugin:file-downloader|sweep_orphaned_files", {
+      relativeDir: MODELS_DIR,
+      keepPaths,
+    });
+    if (res?.deleted) console.log(`[local-model] reclaimed ${res.deleted} orphaned model file(s)`);
+  } catch (e) {
+    console.warn(`[local-model] orphaned-model-file sweep skipped: ${String(e)}`);
+  }
+}
+
 export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalModelExtensionFactory {
   // Mutable slot, updated by whichever session's extension-factory
   // invocation ran MOST RECENTLY (loadExtensionsAsync calls the function
@@ -344,6 +403,12 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
     }
     return cachedDeviceSoc;
   }
+
+  // The extension owns its on-device model storage, so it owns cleaning up
+  // orphans in it — once per worker, when it is instantiated (this factory is
+  // built exactly once per worker by the runtime, which knows nothing about the
+  // sweep). Fire-and-forget: it must not delay boot and swallows its own errors.
+  void sweepOrphanedModelFiles(deps);
 
   const extensionFactory: ExtensionFactory = (pi: ExtensionAPI): void => {
     // Which (model id, soc slot) is currently loaded into the native engine,

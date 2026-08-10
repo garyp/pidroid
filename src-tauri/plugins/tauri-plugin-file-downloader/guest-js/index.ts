@@ -72,3 +72,13 @@ export const cancelDownload = (downloadId: number) => invoke<void>("plugin:file-
 export const removeDownload = (downloadId: number) => invoke<void>("plugin:file-downloader|remove_download", { downloadId });
 export const sha256 = (absolutePath: string) => invoke<{ hex: string }>("plugin:file-downloader|sha256", { absolutePath });
 export const getDownloadsRoot = () => invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
+
+/**
+ * Deletes orphaned files under the downloads-root-relative `relativeDir` subtree
+ * — everything not in `keepPaths` (downloads-root-relative paths the caller wants
+ * kept) and not part of a live download. The plugin is agnostic about what the
+ * files are; the caller owns `relativeDir` and the keep set. Returns how many
+ * files were deleted. No-op on desktop.
+ */
+export const sweepOrphanedFiles = (relativeDir: string, keepPaths: readonly string[]) =>
+  invoke<{ deleted: number }>("plugin:file-downloader|sweep_orphaned_files", { relativeDir, keepPaths });

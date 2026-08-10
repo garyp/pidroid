@@ -76,4 +76,14 @@ impl<R: Runtime> FileDownloader<R> {
             path: dir.to_string_lossy().into_owned(),
         })
     }
+
+    pub fn sweep_orphaned_files(
+        &self,
+        _relative_dir: String,
+        _keep_paths: Vec<String>,
+    ) -> Result<SweepOrphanedFilesResponse> {
+        // No downloads directory to reclaim on desktop (this plugin is a stub
+        // here — see the header). Nothing to sweep.
+        Ok(SweepOrphanedFilesResponse { deleted: 0 })
+    }
 }

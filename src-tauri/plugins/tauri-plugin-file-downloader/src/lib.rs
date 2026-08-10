@@ -209,6 +209,17 @@ async fn get_downloads_root<R: Runtime>(
     app.file_downloader().get_downloads_root().map_err(Into::into)
 }
 
+#[tauri::command]
+async fn sweep_orphaned_files<R: Runtime>(
+    app: AppHandle<R>,
+    relative_dir: String,
+    keep_paths: Vec<String>,
+) -> std::result::Result<SweepOrphanedFilesResponse, String> {
+    app.file_downloader()
+        .sweep_orphaned_files(relative_dir, keep_paths)
+        .map_err(Into::into)
+}
+
 /// Initializes the file-downloader plugin.
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("file-downloader")
@@ -224,6 +235,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             remove_download,
             sha256,
             get_downloads_root,
+            sweep_orphaned_files,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

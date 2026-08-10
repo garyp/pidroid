@@ -32,7 +32,6 @@ import {
   getAgentServiceStatus,
   openOverlaySettings,
   startAgentService,
-  updateAgentNotification,
   type AgentServiceStatus,
   type ServiceRpcPort,
 } from "./lib/service-transport";
@@ -723,28 +722,11 @@ export function App() {
     };
   }, []);
 
-  // ── Phase 6 Task 5e: Reflect active session in the foreground notification ──
-  //
-  // Subscribe to session lifecycle events and update the Android persistent
-  // notification with the active session name. `update_agent_notification` is
-  // a no-op on desktop, so no platform check is needed here.
-  //
-  // `session_info_changed` carries the user-visible session name on a live
-  // rename. `session_switched` carries the newly-active session's stored name
-  // directly (see PiRpcEvent doc comment) — it is NOT always "New session":
-  // switching into a previously-named session must show that name right away,
-  // not fall back to a placeholder that only a later rename would replace.
-  useEffect(() => {
-    if (!client) return;
-    return client.subscribe((ev) => {
-      if (ev.type === "session_info_changed") {
-        const sessionTitle = ev.name ?? "New session";
-        void updateAgentNotification("PiDroid agent", sessionTitle);
-      } else if (ev.type === "session_switched") {
-        void updateAgentNotification("PiDroid agent", ev.name ?? "New session");
-      }
-    });
-  }, [client]);
+  // The foreground-service anchor notification deliberately shows a fixed
+  // tap-to-open message (see AgentService's DEFAULT_NOTIFICATION_TEXT), NOT the
+  // active session name — users read a per-conversation title there as "the
+  // agent has a message for you". So there is no longer a session→notification
+  // subscription here.
 
   if (!client) return <ThemeProvider><div className="status">Booting agent…</div></ThemeProvider>;
 

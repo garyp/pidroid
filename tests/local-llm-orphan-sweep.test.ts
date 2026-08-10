@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { findOrphanedDownloads } from "../src/local-llm/orphan-sweep";
+import { findOrphanedDownloads, modelFileKeepPaths } from "../src/local-llm/orphan-sweep";
 import type { LocalModelEntry } from "../src/local-llm/catalog";
+import type { DeviceSoc } from "../src/local-llm/select-variant";
 import type { DownloadEntry } from "@pidroid/plugin-file-downloader";
 
 const ROOT = "/mock/downloads-root";
@@ -95,5 +96,37 @@ describe("findOrphanedDownloads", () => {
     const catalog: LocalModelEntry[] = [];
     const downloads = [row({ downloadId: 1, status: "complete" })];
     expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);
+  });
+});
+
+const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };
+
+describe("modelFileKeepPaths", () => {
+  it("keeps just the portable slot when the device has no matching hardware variant", () => {
+    // deviceSoc null → both preferHardware values resolve to portable → one path.
+    expect(modelFileKeepPaths([makeEntry()], null)).toEqual(["models/gemma-4-e2b-it/portable/model.litertlm"]);
+  });
+
+  it("keeps BOTH the hardware and portable slots on a device whose variant is pinned", () => {
+    // preferHardware=true → google-tensor-g5, =false → portable: a preference
+    // toggle must never orphan the other still-usable variant.
+    expect(new Set(modelFileKeepPaths([makeEntry()], pixel))).toEqual(
+      new Set([
+        "models/gemma-4-e2b-it/google-tensor-g5/model.litertlm",
+        "models/gemma-4-e2b-it/portable/model.litertlm",
+      ]),
+    );
+  });
+
+  it("keeps a slot per catalog entry and dedupes", () => {
+    const catalog = [makeEntry({ id: "a" }), makeEntry({ id: "b" })];
+    expect(new Set(modelFileKeepPaths(catalog, null))).toEqual(
+      new Set(["models/a/portable/model.litertlm", "models/b/portable/model.litertlm"]),
+    );
+  });
+
+  it("omits an entry that resolves to no selectable artifact", () => {
+    const unpinned = makeEntry({ pinned: false, url: null, fileName: null, sizeBytes: null, sha256: null, variants: [] });
+    expect(modelFileKeepPaths([unpinned], pixel)).toEqual([]);
   });
 });

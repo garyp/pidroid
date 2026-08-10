@@ -44,6 +44,19 @@ async function adb(...args: string[]): Promise<string> {
   return stdout;
 }
 
+/**
+ * Runs an arbitrary `adb shell` command line and returns stdout. Exposed for
+ * specs that need to stage or inspect files under the app's external files dir
+ * (`getExternalFilesDir(null)` → `/storage/emulated/0/Android/data/<pkg>/…`).
+ * adb retains read/write access to `Android/data/<pkg>/` even on scoped-storage
+ * API levels, so this can create the kind of *untracked* leftover files that
+ * `DownloadEngine.sweepOrphanedFiles` exists to reclaim — files with no
+ * requestStore record, which a real download through the plugin can't produce.
+ */
+export async function adbShell(...args: string[]): Promise<string> {
+  return adb("shell", ...args);
+}
+
 export async function listDevices(): Promise<string[]> {
   const out = await adb("devices");
   return out

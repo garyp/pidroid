@@ -49,6 +49,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  adbShell,
   clearAppData,
   clearLogcat,
   forceStopApp,
@@ -2020,5 +2021,113 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       cdpPort = newCdpPort; // last test in the file — kept for consistency with the pattern above
     },
     90_000,
+  );
+
+  // Generic orphan-file sweep (sweepOrphanedFiles). This proves the whole
+  // on-device command path — guest-js → Rust → run_mobile_plugin → Kotlin
+  // @Command → Messenger IPC to the :downloader process →
+  // DownloadEngine.sweepOrphanedFiles → real File deletion — and the actual
+  // reclamation policy against real files. The plugin is model-agnostic; the
+  // caller passes the subtree ("models") and keep set.
+  //
+  // The "orphans" here are staged with `adb shell` DIRECTLY under the app's
+  // external files dir, NOT via a real download: the sweep deliberately keeps
+  // every requestStore-tracked path (a completed download's file is handled by
+  // the separate RECORD sweep, findOrphanedDownloads/removeDownload), so a real
+  // download would be kept, not reclaimed. adb-staged files have no requestStore
+  // record — exactly the shape of a leftover from an older app version / naming
+  // scheme, which is what the user asked to reclaim.
+  it(
+    "sweepOrphanedFiles deletes untracked orphan files in a subtree and keeps the caller keep-set",
+    async () => {
+      // Retry any plugin call on a transient "download engine service is not
+      // bound" rejection: this test runs after ones that kill the :downloader
+      // process, and on a loaded emulator the rebind can exceed a single
+      // command's awaitBind window (same pattern as makeWaitForListStatusScript).
+      const callWithRebindRetry = (expr: string): string =>
+        `
+(async () => {
+  const mod = ${GUEST_MODULE_GLOBAL};
+  const deadline = Date.now() + 20000;
+  while (true) {
+    try { return JSON.stringify(await (${expr})); }
+    catch (e) {
+      if (Date.now() >= deadline) throw e;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+})()
+`.trim();
+
+      const rootRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        callWithRebindRetry("mod.getDownloadsRoot()"),
+      )) as string;
+      const downloadsRoot = (JSON.parse(rootRaw) as { path: string }).path;
+      const modelsDir = `${downloadsRoot}/models`;
+
+      const keepRel = "models/keep-entry/portable/model.litertlm";
+      // Three orphans: an old pre-<soc> path, a removed-entry path, and a stale
+      // temp whose base is not a live download.
+      const orphanRels = [
+        "models/keep-entry/model.litertlm",
+        "models/removed-entry/portable/model.litertlm",
+        `${keepRel}${TEMP_SUFFIX}`,
+      ];
+
+      // Stage a clean models/ tree, then all four files. The app's own
+      // once-per-worker boot sweep (sweepOrphanedModelFiles) may still be
+      // clearing leftover files under models/ right after startup, and a plain
+      // `rm -rf` races with it on FUSE-emulated storage ("chmod …: No such file
+      // or directory"). Retry until the delete completes cleanly — which also
+      // guarantees the boot sweep has finished touching models/ (it runs once
+      // and never again), so nothing will delete our staged files out from
+      // under the explicit sweep below.
+      await waitFor(
+        0,
+        async () => {
+          try {
+            await adbShell("rm", "-rf", modelsDir);
+            return true;
+          } catch {
+            return undefined;
+          }
+        },
+        { timeoutMs: 15_000, pollMs: 500, label: "clear models/ before staging (races the boot sweep)" },
+      );
+      for (const rel of [keepRel, ...orphanRels]) {
+        const abs = `${downloadsRoot}/${rel}`;
+        await adbShell("sh", "-c", `'mkdir -p "$(dirname "${abs}")" && echo -n data > "${abs}"'`);
+      }
+
+      const sweepRaw = (await evaluateInTarget(
+        cdpPort,
+        "page",
+        callWithRebindRetry(`mod.sweepOrphanedFiles("models", [${JSON.stringify(keepRel)}])`),
+      )) as string;
+      const sweep = JSON.parse(sweepRaw) as { deleted: number };
+      expect(
+        sweep.deleted,
+        `sweepOrphanedFiles should have deleted the 3 staged orphans; got ${JSON.stringify(sweep)}`,
+      ).toBe(3);
+
+      // Verify on-device: keep survives, all orphans gone, removed-entry dir pruned.
+      const lsKeep = await adbShell("sh", "-c", `'[ -f "${downloadsRoot}/${keepRel}" ] && echo YES || echo NO'`);
+      expect(lsKeep.trim(), "the catalog keep-set file must survive the sweep").toBe("YES");
+      for (const rel of orphanRels) {
+        const ls = await adbShell("sh", "-c", `'[ -e "${downloadsRoot}/${rel}" ] && echo YES || echo NO'`);
+        expect(ls.trim(), `orphan ${rel} must have been deleted`).toBe("NO");
+      }
+      const lsPruned = await adbShell(
+        "sh",
+        "-c",
+        `'[ -e "${downloadsRoot}/models/removed-entry" ] && echo YES || echo NO'`,
+      );
+      expect(lsPruned.trim(), "an emptied orphan directory should be pruned").toBe("NO");
+
+      await adbShell("rm", "-rf", modelsDir).catch(() => {}); // best-effort teardown
+    },
+    60_000,
   );
 });
