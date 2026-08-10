@@ -833,7 +833,6 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
     event: DownloadEvent,
-    allowMetered: boolean = false,
   ): void {
     const key = slotKey(entry.id, preferred.soc);
     const downloadState = event.status;
@@ -1371,15 +1370,13 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
    * state being replaced, and no caller of this function has one — see
    * `handleDownloadEvent`'s doc comment.
    *
-   * `allowMetered` (whole-branch review fix) is forwarded both to
-   * `startDownload` itself and to `handleDownloadEvent`, so the render can
-   * distinguish "paused for Wi-Fi, never tried metered" from "paused despite
-   * metered being allowed". Defaults to `false`; `handleForceCellular` is the
-   * one caller that passes `true`. */
+   * A metered (cellular) override for a stuck download is no longer this
+   * function's concern: the UIDT engine owns that now, via the plugin's
+   * `forceResume` command driven from `handleForceResume`. A fresh download
+   * still starts Wi-Fi/unmetered-only. */
   async function startEntryDownload(
     entry: PinnedModelEntry,
     preferred: ResolvedArtifact,
-    allowMetered: boolean = false,
   ): Promise<void> {
     const key = slotKey(entry.id, preferred.soc);
     setEntryStates((prev) => ({
@@ -1396,7 +1393,7 @@ export function LocalModelSection({ client, onReadyModelIdsChange }: LocalModelS
           title: entry.name,
           description: "Downloading model…",
         },
-        (event) => handleDownloadEvent(entry, preferred, event, allowMetered),
+        (event) => handleDownloadEvent(entry, preferred, event),
       );
       writeActiveDownloadId(entry.id, preferred.soc, downloadId);
       setEntryStates((prev) => {

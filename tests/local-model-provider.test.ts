@@ -1599,6 +1599,7 @@ describe("sweepOrphanedModelFiles", () => {
         "models/fixture-pinned-b/portable/model.litertlm",
         "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
         "models/fixture-pinned-variant/portable/model.litertlm",
+        "models/fixture-gguf/portable/model.gguf",
       ]),
     );
   });
@@ -1620,6 +1621,7 @@ describe("sweepOrphanedModelFiles", () => {
         "models/fixture-pinned/portable/model.litertlm",
         "models/fixture-pinned-b/portable/model.litertlm",
         "models/fixture-pinned-variant/portable/model.litertlm",
+        "models/fixture-gguf/portable/model.gguf",
       ]),
     );
   });
