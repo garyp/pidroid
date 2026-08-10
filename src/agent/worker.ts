@@ -450,6 +450,10 @@ async function init(): Promise<void> {
   // further down — see local-model-provider.ts's `resetLoadedModel` doc
   // comment for why the Settings toggle's cross-realm `unload_model` call
   // needs this escape hatch.
+  // TODO(default-ext-api): injected `invoke` (raw native-plugin access) and the
+  // `control` surface (see below) are host special-treatment a third-party
+  // extension can't get — stop-gaps for missing public capabilities. See
+  // docs/superpowers/decisions/2026-08-10-default-extensions-no-special-host-treatment.md.
   const localModelProvider = localModelProviderFactory({
     invoke,
     getPreferHardwareModels: () => settingsStorage.getPreferHardwareModels(),
@@ -460,6 +464,10 @@ async function init(): Promise<void> {
     // gate must win the veto. Gates write/edit/javascript (GATED_TOOLS) via the
     // injected `gateConfirm`; needs no capabilities (`pi.on` is ungated and it
     // uses no `ctx.ui`).
+    // TODO(default-ext-api): injected `gateConfirm` is a stop-gap for a missing
+    // public rich-confirmation UI (structured layout + code scroll/collapse that
+    // ctx.ui.select can't yet provide). Closest gap to close — see
+    // docs/superpowers/decisions/2026-08-10-default-extensions-no-special-host-treatment.md.
     { name: "permission-gate", factory: permissionGateFactory({ gateConfirm }) as never, capabilities: [] },
     { name: "mobile-defaults", factory: mobileDefaultsFactory as never, capabilities: [] },
     { name: "undo-redo", factory: undoRedoFactory as never, capabilities: ["ui", "register-command"] },
@@ -496,6 +504,10 @@ async function init(): Promise<void> {
     // extension).
     {
       name: "anthropic-oauth",
+      // TODO(default-ext-api): injected exchange/refresh/pkce are a stop-gap for
+      // missing public OAuth support in the provider/extension API (pi has an
+      // `oauth` provider-config path worth investigating). See
+      // docs/superpowers/decisions/2026-08-10-default-extensions-no-special-host-treatment.md.
       factory: anthropicOAuthProviderFactory({
         exchange: exchangeAnthropicCode,
         refresh: refreshAnthropicToken,
