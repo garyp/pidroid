@@ -165,6 +165,38 @@ describe("findOrphanedDownloads", () => {
     ];
     expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([{ downloadId: 5, id: null, soc: null }]);
   });
+
+  it("keeps BOTH runtimes at once: a valid .litertlm and a valid .gguf on disk together are neither orphaned", () => {
+    // The whole point of per-slot `runtimeForSlot`: with one litert-lm entry
+    // and one llama-cpp entry both pinned and downloaded, the sweep must keep
+    // each one's artifact — the presence of the OTHER runtime's file on disk
+    // must not make either look stale.
+    const catalog = [
+      makeEntry({ id: "lite-model", runtime: "litert-lm", variants: undefined }),
+      makeEntry({ id: "gguf-model", runtime: "llama-cpp", variants: undefined }),
+    ];
+    const downloads = [
+      row({ downloadId: 1, absolutePath: `${ROOT}/models/lite-model/portable/model.litertlm` }),
+      row({ downloadId: 2, absolutePath: `${ROOT}/models/gguf-model/portable/model.gguf` }),
+    ];
+    expect(findOrphanedDownloads(downloads, ROOT, catalog)).toEqual([]);
+  });
+
+  it("flags the cross-runtime mismatches even with both file types present: a .gguf at a litert-lm slot and a .litertlm at a llama-cpp slot are BOTH orphans", () => {
+    // The mirror of the test above: the classifier keys the expected filename
+    // off each slot's OWN runtime, so a file of the wrong runtime type is an
+    // orphan regardless of the other slot's (correct) file sitting next to it.
+    const catalog = [
+      makeEntry({ id: "lite-model", runtime: "litert-lm", variants: undefined }),
+      makeEntry({ id: "gguf-model", runtime: "llama-cpp", variants: undefined }),
+    ];
+    const downloads = [
+      row({ downloadId: 1, absolutePath: `${ROOT}/models/lite-model/portable/model.gguf` }),
+      row({ downloadId: 2, absolutePath: `${ROOT}/models/gguf-model/portable/model.litertlm` }),
+    ];
+    const orphans = findOrphanedDownloads(downloads, ROOT, catalog);
+    expect(orphans.map((o) => o.downloadId).sort((a, b) => a - b)).toEqual([1, 2]);
+  });
 });
 
 const pixel: DeviceSoc = { socManufacturer: "Google", socModel: "Tensor G5", hardware: "zuma", board: "zuma" };
@@ -196,5 +228,18 @@ describe("modelFileKeepPaths", () => {
   it("omits an entry that resolves to no selectable artifact", () => {
     const unpinned = makeEntry({ pinned: false, url: null, fileName: null, sizeBytes: null, sha256: null, variants: [] });
     expect(modelFileKeepPaths([unpinned], pixel)).toEqual([]);
+  });
+
+  it("keeps both runtimes' files: a litert-lm entry contributes .litertlm and a llama-cpp entry contributes .gguf", () => {
+    // The keep-set the extension hands the plugin's sweep must name each
+    // entry's runtime-correct artifact, so a mixed-runtime catalog with both
+    // models downloaded leaves both files on disk.
+    const catalog = [
+      makeEntry({ id: "lite-model", runtime: "litert-lm", variants: undefined }),
+      makeEntry({ id: "gguf-model", runtime: "llama-cpp", variants: undefined }),
+    ];
+    expect(new Set(modelFileKeepPaths(catalog, null))).toEqual(
+      new Set(["models/lite-model/portable/model.litertlm", "models/gguf-model/portable/model.gguf"]),
+    );
   });
 });
