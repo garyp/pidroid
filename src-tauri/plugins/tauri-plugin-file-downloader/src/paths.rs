@@ -26,6 +26,69 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// Filename suffix marking a caller's STAGING artifact — the destination an
+/// "update available" re-download writes to while the file it will replace
+/// stays in place and stays usable.
+///
+/// MIRRORED IN TYPESCRIPT as `STAGED_UPDATE_SUFFIX` in
+/// `src/local-llm/catalog.ts`, which is what COMPOSES the staging
+/// `relativePath` passed to `start_download`. The two must agree; they cannot
+/// share a definition across the language boundary, so each carries a pointer
+/// to the other. A mismatch fails loudly and harmlessly — [`staged_final_path`]
+/// rejects any path that does not end in this suffix, so nothing is moved.
+///
+/// Note this is a DIFFERENT suffix from `DownloaderPlugin.kt`'s `TEMP_SUFFIX`,
+/// and the two nest: a staged update's DownloadManager destination is
+/// `…/model.gguf` + this suffix + `TEMP_SUFFIX`, and the Kotlin side's own
+/// atomic move drops only its own suffix. That leaves a fully-downloaded, not
+/// yet verified file at the staging path — exactly what
+/// `promote_staged_file` then hashes and promotes.
+pub const STAGED_UPDATE_SUFFIX: &str = ".pidroid-update-staged";
+
+/// Derives the promotion destination for a staging path: the same path with
+/// [`STAGED_UPDATE_SUFFIX`] removed.
+///
+/// The destination is DERIVED, never accepted from the caller. `promote_staged_file`
+/// is a "replace one file with another" primitive reachable from WebView
+/// JavaScript, and a two-argument (from, to) shape would let any caller move an
+/// arbitrary in-root file over any other in-root file. Deriving the target from
+/// the source constrains every possible promotion to "this staging file becomes
+/// the artifact it is staging for, in the same directory" — which is also what
+/// makes the rename atomic (`rename(2)` is only atomic within one filesystem,
+/// and a same-directory rename cannot cross one).
+///
+/// Rejects a path that does not end in the suffix (nothing to promote), and a
+/// path whose stripped form names no file: empty, a trailing separator, or a
+/// final component of `.`/`..`.
+///
+/// The `.`/`..` cases are reachable — `/downloads/..pidroid-update-staged`
+/// strips to `/downloads/.`, and a triple-dot variant to `/downloads/..` —
+/// because `..` is a legal prefix of a real filename and `validate_relative_path`
+/// only rejects a `..` COMPONENT, not a name that starts with one. Neither is a
+/// hazard on its own (`rename(2)` onto a directory fails `EISDIR`, and onto `.`
+/// fails `EBUSY`), so this is about failing at the right layer with the right
+/// message rather than surfacing an errno from a promotion that was never
+/// coherent. Fix round 1, review Minor.
+pub fn staged_final_path(staged_path: &str) -> Result<PathBuf, String> {
+    let Some(final_path) = staged_path.strip_suffix(STAGED_UPDATE_SUFFIX) else {
+        return Err(format!(
+            "invalid staged path {staged_path:?}: must end with {STAGED_UPDATE_SUFFIX:?}"
+        ));
+    };
+    // On the RAW final segment, not `Path::components()`: `Components`
+    // normalizes an interior "." away entirely, so `Path::new("/downloads/.")`
+    // ends in `Normal("downloads")` and a component-based check silently
+    // misses the very case this guard exists for.
+    let last_segment = final_path.rsplit('/').next().unwrap_or("");
+    let names_a_file = !last_segment.is_empty() && last_segment != "." && last_segment != "..";
+    if !names_a_file {
+        return Err(format!(
+            "invalid staged path {staged_path:?}: nothing left after removing {STAGED_UPDATE_SUFFIX:?}"
+        ));
+    }
+    Ok(PathBuf::from(final_path))
+}
+
 /// Validates a caller-supplied path that will be joined onto the platform
 /// downloads root.
 ///
@@ -258,5 +321,68 @@ mod tests {
         assert!(ensure_within_root(root.to_str().unwrap(), real.to_str().unwrap()).is_ok());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ---------------------------------------------------------------
+    // staged_final_path
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn derives_the_artifact_path_by_stripping_the_staging_suffix() {
+        // The exact shape src/local-llm/catalog.ts's stagedUpdateRelativePath()
+        // produces, joined onto a downloads root.
+        let staged = "/downloads/models/qwen3.5-0.8b/portable/model.gguf.pidroid-update-staged";
+        assert_eq!(
+            staged_final_path(staged).unwrap(),
+            PathBuf::from("/downloads/models/qwen3.5-0.8b/portable/model.gguf")
+        );
+    }
+
+    #[test]
+    fn rejects_a_path_that_is_not_a_staging_path() {
+        // Without this the command would degenerate into "move any in-root
+        // file over any other in-root file" — see staged_final_path's doc
+        // comment for why the destination is derived, never passed in.
+        for path in [
+            "/downloads/models/a/portable/model.gguf",
+            "/downloads/models/a/portable/model.gguf.pidroid-download-tmp",
+            "/downloads/models/a/portable/model.gguf.pidroid-update-staged.bak",
+        ] {
+            let err = staged_final_path(path).expect_err(path);
+            assert!(
+                err.contains("must end with"),
+                "unexpected error for {path:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_staging_path_with_nothing_left_to_promote_onto() {
+        for path in [
+            ".pidroid-update-staged",
+            "/downloads/models/a/portable/.pidroid-update-staged",
+            // Stripping leaves a "." or ".." final component — a directory, not
+            // a file to promote onto. Reachable because ".." is a legal prefix
+            // of a real filename, so nothing upstream rejects these.
+            "/downloads/..pidroid-update-staged",
+            "/downloads/...pidroid-update-staged",
+            "..pidroid-update-staged",
+        ] {
+            let err = staged_final_path(path).expect_err(path);
+            assert!(
+                err.contains("nothing left"),
+                "unexpected error for {path:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn still_accepts_a_filename_that_merely_starts_with_dots() {
+        // The guard above is about the STRIPPED form being "."/"..", not about
+        // leading dots — a real (if odd) filename must still promote.
+        assert_eq!(
+            staged_final_path("/downloads/..hidden.gguf.pidroid-update-staged").unwrap(),
+            PathBuf::from("/downloads/..hidden.gguf")
+        );
     }
 }

@@ -71,6 +71,19 @@ export const listDownloads = () => invoke<DownloadEntry[]>("plugin:file-download
 export const cancelDownload = (downloadId: number) => invoke<void>("plugin:file-downloader|cancel_download", { downloadId });
 export const removeDownload = (downloadId: number) => invoke<void>("plugin:file-downloader|remove_download", { downloadId });
 export const sha256 = (absolutePath: string) => invoke<{ hex: string }>("plugin:file-downloader|sha256", { absolutePath });
+/**
+ * Atomically replaces an artifact with the staged download sitting beside it,
+ * and resolves with the FINAL path (the argument minus the staging suffix —
+ * the destination is derived in Rust, never passed in; see
+ * `src/paths.rs`'s `staged_final_path`).
+ *
+ * `absolutePath` must be inside the downloads root and must end in the staging
+ * suffix — `STAGED_UPDATE_SUFFIX` in `src/local-llm/catalog.ts`, which is what
+ * composes it. Callers are expected to have verified the staged file's sha256
+ * FIRST: this command does no hashing of its own, it just performs the swap.
+ */
+export const promoteStagedFile = (absolutePath: string) =>
+  invoke<{ path: string }>("plugin:file-downloader|promote_staged_file", { absolutePath });
 export const getDownloadsRoot = () => invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
 
 /**

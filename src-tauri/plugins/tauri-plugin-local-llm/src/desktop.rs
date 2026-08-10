@@ -1,60 +1,51 @@
-use tauri::{ipc::Channel, plugin::PluginApi, AppHandle, Runtime};
+use tauri::{plugin::PluginApi, AppHandle, Runtime as TauriRuntime};
 
-use crate::models::*;
+use crate::engine::LocalLlmEngine;
+use crate::models::{DeviceSocResponse, Runtime};
 use crate::{Error, Result};
 
-/// v1 has no desktop on-device LLM runtime — the plugin is Android-only for
-/// now (see `AGENTS.md`'s foreground-service architecture note and the brief
-/// this crate was scaffolded from). Every operation other than `status`
-/// returns a typed "unsupported" error a caller can pattern-match on;
-/// `status` returns a real (always-unloaded) response so callers can query
-/// it unconditionally without special-casing the platform.
+#[cfg(llama_cpp)]
+use crate::llama_cpp_engine::LlamaCppEngine;
+#[cfg(not(llama_cpp))]
+use crate::engine::LLAMA_CPP_UNSUPPORTED_TARGET;
+
+/// There is no Kotlin on desktop, so the LiteRT-LM engine cannot exist here and
+/// its factory arm reports this. Callers pattern-match on the prefix (see
+/// `src/extensions-default/local-model-provider.ts`), so the wording is part of
+/// the contract. `status` and `get_device_soc` stay real (always-unloaded /
+/// all-null) so callers can query them unconditionally without special-casing
+/// the platform.
 pub const UNSUPPORTED_PLATFORM: &str = "UNSUPPORTED_PLATFORM: local-llm is Android-only in v1";
 
-pub struct LocalLlm<R: Runtime> {
+pub struct Platform<R: TauriRuntime> {
     #[allow(dead_code)]
     app: AppHandle<R>,
 }
 
-pub fn init<R: Runtime, C: serde::de::DeserializeOwned>(
+pub fn init<R: TauriRuntime, C: serde::de::DeserializeOwned>(
     app: &AppHandle<R>,
     _api: PluginApi<R, C>,
-) -> Result<LocalLlm<R>> {
-    Ok(LocalLlm { app: app.clone() })
+) -> Result<Platform<R>> {
+    Ok(Platform { app: app.clone() })
 }
 
-impl<R: Runtime> LocalLlm<R> {
-    pub fn load_model(&self, _payload: LoadModelRequest) -> Result<LoadModelResponse> {
-        Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
+impl<R: TauriRuntime> Platform<R> {
+    /// `LitertLm` is unconstructible here (no Kotlin); `LlamaCpp` is
+    /// Rust-native and works, which makes desktop the only place the llama.cpp
+    /// engine can be exercised without an emulator.
+    pub fn new_engine(&self, runtime: Runtime) -> Result<Box<dyn LocalLlmEngine>> {
+        match runtime {
+            Runtime::LitertLm => Err(Error::Message(UNSUPPORTED_PLATFORM.into())),
+            #[cfg(llama_cpp)]
+            Runtime::LlamaCpp => Ok(Box::new(LlamaCppEngine::new())),
+            #[cfg(not(llama_cpp))]
+            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_UNSUPPORTED_TARGET.into())),
+        }
     }
 
-    pub fn generate(&self, _payload: LocalLlmRequest, _on_event: Channel<LlmEvent>) -> Result<()> {
-        Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
-    }
-
-    pub fn cancel_generation(&self, _request_id: String) -> Result<()> {
-        Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
-    }
-
-    pub fn unload_model(&self) -> Result<()> {
-        Err(Error::Message(UNSUPPORTED_PLATFORM.into()))
-    }
-
-    /// Real on desktop (unlike the operations above) so callers can poll
-    /// status unconditionally — always reports "not loaded".
-    pub fn status(&self) -> Result<StatusResponse> {
-        Ok(StatusResponse {
-            loaded: false,
-            model_path: None,
-            active_backend: None,
-            supports_speculative_decoding: None,
-        })
-    }
-
-    /// Real on desktop (like `status`) — SoC identifiers are an Android-only
-    /// concept, so this always reports all-null, letting per-SoC
-    /// model-selection logic fall back to a portable default without
-    /// special-casing the platform.
+    /// Real on desktop — SoC identifiers are an Android-only concept, so this
+    /// always reports all-null, letting per-SoC model-selection logic fall back
+    /// to a portable default without special-casing the platform.
     pub fn get_device_soc(&self) -> Result<DeviceSocResponse> {
         Ok(DeviceSocResponse {
             soc_manufacturer: None,

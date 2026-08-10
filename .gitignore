@@ -27,11 +27,15 @@ tests/**/*.js
 # not deterministic content worth committing, and would bloat the repo.
 tests/android/fixtures/*.bin
 
-# Symlink to the cached local-llm model (see modelFixtureUrl in
-# tests/android/global-setup.ts) so Vite can serve it under the project
-# root — points at a $HOME/.cache path that only exists on the machine that
-# ran the suite, so it's not something another checkout could resolve anyway.
+# Symlinks to the cached local-llm models (see modelFixtureUrl in
+# tests/android/global-setup.ts) so Vite can serve them under the project
+# root — they point at $HOME/.cache paths that only exist on the machine that
+# ran the suite, so they're not something another checkout could resolve
+# anyway. `.litertlm` is the LiteRT-LM engine's artifact; `.gguf` is the
+# llama.cpp engine's, which lands here for the same reason now that
+# local-llm-llama.spec.ts provisions by download rather than adb push.
 tests/android/fixtures/*.litertlm
+tests/android/fixtures/*.gguf
 
 vite.config.js
 vite.config.d.ts

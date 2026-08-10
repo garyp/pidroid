@@ -267,3 +267,63 @@ Specs that need a fully-booted app (e.g. `tests/android/javascript.spec.ts`) cal
 **CDP socket timeout after app boot.** WebView 148 on cold CI emulators can briefly drop the forwarded port right after boot. `evaluateInTarget` retries with ECONNREFUSED detection and re-runs `forwardWebViewCdp()` on each retry. If you see intermittent ECONNREFUSED failures in specs, increase the retry count or add a `waitFor` before the first `evaluateInTarget` call.
 
 **`removeAllForwards` is safe because `fileParallelism: false`.** `forwardWebViewCdp` calls `removeAllForwards` at the start to avoid accumulating `adb forward` entries. This is only correct because specs run sequentially. Do not change `fileParallelism` without auditing all CDP forward usage.
+
+---
+
+## Desktop End-to-End Suite (`tests/desktop/*.spec.ts`)
+
+A fourth, **optional** layer, added for the llama.cpp runtime: the real Tauri
+desktop binary, driven through WebDriver, against the **real llama.cpp engine
+over the real Tauri IPC bridge**. It is the only suite that does that without
+an Android device.
+
+```bash
+npm run test:desktop              # cargo build --bin pidroid, then xvfb-run -a vitest
+# or, with a binary and a display already:
+npm run test:desktop:build
+xvfb-run -a npm run test:desktop:run
+```
+
+Deliberately **not** part of `npm test` or `npm run test:e2e`: it needs a built
+binary, an X display, and a ~550 MB GGUF on disk.
+
+Prerequisites on Linux: `apt install webkit2gtk-driver xvfb` and
+`cargo install tauri-driver --locked`. The model is downloaded on first run
+into `~/.cache/pidroid-test-models` (the same cache `tests/android/global-setup.ts`
+uses) and verified against `src/local-llm/catalog-data.json`'s pinned sha256.
+
+**Why WebDriver and not Playwright.** Tauri on Linux renders in WebKitGTK,
+which exposes no CDP endpoint, so Playwright cannot attach to a Tauri window
+at all — that is why `tests/e2e/` runs plain Vite in Chromium against a mocked
+Tauri IPC bridge. The sanctioned route is `tauri-driver` (rewrites
+`tauri:options` capabilities into `webkitgtk:browserOptions`, launches the app
+with `TAURI_WEBVIEW_AUTOMATION=true`) in front of the system
+`WebKitWebDriver`. `tests/desktop/helpers/webdriver.ts` is a small hand-rolled
+W3C client over `fetch` — the suite adds **zero npm dependencies**.
+
+**Frontend serving.** A debug `cargo build` produces a *dev-mode* binary (the
+`custom-protocol` feature that embeds `frontendDist` is a release concern), so
+it loads `tauri.conf.json`'s `devUrl`. `tests/desktop/global-setup.ts` spawns a
+Vite dev server on 1420, the same shape as the Android suite — but **without**
+`PIDROID_MOCK_LLM` and **without** `PIDROID_E2E`, because this suite exists to
+drive the real engine against the real shipping catalog.
+
+**Isolation.** Every run gets a fresh `HOME`/`XDG_*`, which relocates both
+Tauri's `app_data_dir()` (hence the file-downloader's downloads root, hence the
+model slot) and WebKitGTK's own storage.
+
+### Known limitation: the UI and agent worker cannot run on WebKitGTK
+
+This suite drives *page context → real Tauri IPC → real engine*. It cannot
+drive the React UI or the agent worker: WebKitGTK 2.52 ships `StorageAPI`,
+`FileSystem`, `FileSystemWritableStream` and `AccessHandle` **disabled by
+default**, so `navigator.storage` is `undefined`, `src/agent/opfs-fs-root.ts`'s
+`isOpfsEnv` is false, and `main.tsx`'s import graph dies at module scope on
+"OPFS not available in this environment" before React mounts. Force-enabling
+all four (not possible through wry/tauri anyway) still leaves
+`createSyncAccessHandle()` throwing `NotSupportedError: Backend does not
+support this operation`. The same limitation means **`npm run tauri dev`
+cannot render the app on Linux**. Full evidence, including how it was
+measured, is in [`tests/desktop/README.md`](../../tests/desktop/README.md).
+
+The UI→worker leg of the local-model path therefore stays Android-emulator-only.

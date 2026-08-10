@@ -32,6 +32,7 @@ import {
   newVariant,
   newQuickJSWASMModuleFromVariant,
   type QuickJSContext,
+  type QuickJSDeferredPromise,
   type QuickJSWASMModule,
   type QuickJSHandle,
 } from "quickjs-emscripten-core";
@@ -84,13 +85,22 @@ const CONSOLE_ERR_FN_NAME = "__pidroid_console_err";
 // drainPendingHostCalls). Guest code is never required to await a host call's
 // completion before returning — notably AbortController.abort()'s guest-side
 // "tell Rust to drop the stream" cleanup call (guest/streams.ts's fetchStream)
-// is fire-and-forget by design, matching the real AbortController.abort()
-// contract. Without this grace period, ctx.dispose() racing that call's
-// still-pending QuickJS-side promise resolution crashes the WASM runtime
-// (quickjs-emscripten-core's ctx.newError touches a Lifetime that's about to
-// be freed — "Lifetime not alive" / "list_empty(&rt->gc_obj_list)"). Local/
-// in-process cleanup calls like fetchAbort settle near-instantly, so this
-// grace period is a safety net, not a real wait in practice.
+// and the opaque-redirect stream release (guest/fetch.ts) are fire-and-forget
+// by design, matching the real AbortController.abort() / WHATWG contract. The
+// grace lets the common case finish on its ordinary path, where the guest's
+// continuation runs and the call's VM-side handles are freed normally.
+//
+// It is a courtesy, NOT the safety property: exceeding it MUST be benign. It
+// used to be fatal. ctx.dispose() ran anyway while the bridge's deferred
+// promise still owned live resolve/reject JSObjects, so QuickJS's own
+// list_empty(&rt->gc_obj_list) assertion fired in JS_FreeRuntime and took down
+// the runtime — discarding an already-correct result (Android nightly #142, on
+// the opaque-redirect path: there the fire-and-forget fetchAbort crosses six
+// thread/process boundaries each way, so 250ms is genuinely reachable on a
+// loaded emulator; the old text here claimed such calls "settle near-instantly"
+// and that assumption was the bug). HostCallTracker.tearDown() now frees those
+// handles while ctx is still alive and turns late settlements into no-ops, so
+// raising this number is tuning, never a fix.
 const HOST_CALL_DRAIN_GRACE_MS = 250;
 
 // The `?url`-resolved wasmLocation override is only meaningful (and only
@@ -204,6 +214,95 @@ interface HostCallOutcome {
   body?: Uint8Array;
 }
 
+/**
+ * The VM-side state one in-flight host call owns. Both fields are live QuickJS
+ * objects on the runtime's gc_obj_list while set, so both have to be freed
+ * before ctx.dispose() — see HostCallTracker.
+ *
+ * `deferred` is the field that actually leaks in the bug this tracker exists to
+ * fix. `response` is defence in depth: measured over an instrumented boundary
+ * sweep it was never still set at tearDown() time, because the fulfil handler
+ * that assigns it, the library's deferred.resolve, and the `pumped` callback
+ * that disposes it are one continuous microtask drain, while tearDown() is only
+ * reachable from the grace *timer* (a macrotask) or from allSettled — which
+ * presupposes `pumped` already ran. Freed there anyway: the cost of that
+ * reasoning being wrong on some future ordering is a runtime abort, and the
+ * cost of the guard is one `.alive` check per torn-down call.
+ */
+interface InFlightHostCall {
+  /** The bridge promise handed to the guest. Set immediately after creation. */
+  deferred?: QuickJSDeferredPromise;
+  /** The reply object built for the call's result, once it has one. */
+  response?: QuickJSHandle;
+}
+
+/**
+ * Per-exec() bookkeeping for host calls the guest fired but never awaited (see
+ * HOST_CALL_DRAIN_GRACE_MS). Holds the `pumped` promises exec()'s drain waits
+ * on, the VM-side state each in-flight call owns, and the `tornDown` flag that
+ * makes a settlement landing after teardown a no-op instead of a use-after-free.
+ *
+ * Deliberately per exec() call, never per engine instance: every exec() builds
+ * its own context, so a flag or handle set shared across runs would gate — or
+ * worse, free — the wrong context's objects.
+ */
+class HostCallTracker {
+  /** Pumped-settlement promises; drained (with a bounded grace) before teardown. */
+  readonly pending = new Set<Promise<void>>();
+  private readonly calls = new Set<InFlightHostCall>();
+  private tornDown = false;
+
+  /** True once tearDown() has run: the context is disposed or about to be. */
+  get isTornDown(): boolean {
+    return this.tornDown;
+  }
+
+  track(call: InFlightHostCall): void {
+    this.calls.add(call);
+  }
+
+  /** Drop a call that completed its own cleanup on the ordinary path. */
+  untrack(call: InFlightHostCall): void {
+    this.calls.delete(call);
+  }
+
+  /**
+   * Free what every still-unsettled call is holding, and latch `tornDown`.
+   * MUST run while ctx is still alive, immediately before ctx.dispose(): a
+   * deferred promise's resolve/reject functions are unmanaged Lifetimes —
+   * ctx.newPromise allocates them via memory.heapValueHandle, outside the
+   * context Scope — and are freed only by resolve/reject/dispose, so a call
+   * still in flight at dispose time leaves two JSObjects on the runtime's
+   * gc_obj_list and trips its list_empty(&rt->gc_obj_list) assertion.
+   *
+   * dispose(), NOT reject(): rejecting calls back INTO the VM (callFunction,
+   * plus quickjs-emscripten-core's own ctx.newError on the reject path), which
+   * is the sibling "Lifetime not alive" crash this file's header documents.
+   * dispose() frees the handle (guarded by .alive) and the resolvers, and
+   * touches nothing else.
+   */
+  tearDown(): void {
+    this.tornDown = true;
+    for (const call of this.calls) {
+      if (call.response?.alive) call.response.dispose();
+      call.deferred?.dispose();
+    }
+    this.calls.clear();
+  }
+}
+
+/**
+ * A promise that never settles, used by the host-call bridge's teardown guards:
+ * once the context is gone, neither settling nor rejecting is safe (both drive
+ * ctx calls inside quickjs-emscripten-core's newPromise plumbing), so the only
+ * outcome that touches nothing is no outcome at all. Freshly allocated per call
+ * rather than shared at module scope so the adopting promise's reaction
+ * closures become garbage with it instead of being retained forever.
+ */
+function neverSettles<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
 async function invokeHostMethod(
   host: JsHostApi,
   method: JsHostMethod,
@@ -279,6 +378,30 @@ function formatGuestError(dumped: unknown): string {
   return String(dumped);
 }
 
+/**
+ * True only for the shape emscripten's own `abort()` throws.
+ *
+ * Gates exactly one decision — whether a teardown failure is allowed to be
+ * swallowed so the run's already-computed result survives. It deliberately does
+ * NOT gate the module recycle, which is unconditional; see
+ * settleWasmCallFailures.
+ *
+ * Both halves are load-bearing. `abort()` (see the `Aborted(` string in every
+ * `@jitl/quickjs-wasmfile-release-sync` glue build) is the only thing on this
+ * path that constructs a `WebAssembly.RuntimeError`, and it is also what writes
+ * the `Aborted(` prefix — so the pair identifies a WASM-level abort and not, say,
+ * a trap raised by guest code. Everything else must stay unclassified and keep
+ * propagating loudly: quickjs-emscripten-core's own use-after-free
+ * ("Lifetime not alive") is a plain `Error` and fails both halves, and a
+ * RuntimeError from any other source fails the message half.
+ *
+ * Exported for tests, which pin it against an abort object captured from a real
+ * WASM abort rather than a hand-built lookalike.
+ */
+export function isEmscriptenAbort(error: unknown): error is WebAssembly.RuntimeError {
+  return error instanceof WebAssembly.RuntimeError && error.message.startsWith("Aborted(");
+}
+
 function serializeCompletionValue(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {
@@ -289,6 +412,18 @@ function serializeCompletionValue(value: unknown): string | undefined {
   } catch {
     return String(value);
   }
+}
+
+/**
+ * Which call into WASM failed, for the recycle canary. Spans a run's whole WASM
+ * lifecycle, not just its teardown: context creation can fail the same way and
+ * leaves the same orphaned allocation behind.
+ */
+type WasmCallSite = "context creation" | "host-call teardown" | "context dispose";
+
+interface WasmCallFailure {
+  site: WasmCallSite;
+  error: unknown;
 }
 
 export class QuickJsEngine implements JsEngine {
@@ -311,12 +446,23 @@ export class QuickJsEngine implements JsEngine {
       return { stdout: "", stderr: "", error: "execution aborted" };
     }
     const mod = await this.loadModule();
-    const ctx = mod.newContext();
+    // newContext() is this run's first call into WASM and can fail there like
+    // any other (see the teardown guards below). Nothing has been computed yet,
+    // so there is no result worth preserving and this always rethrows — but the
+    // memo still has to go, or a half-built runtime's allocation stays orphaned
+    // inside a module we would keep handing to every later run.
+    let ctx: QuickJSContext;
+    try {
+      ctx = mod.newContext();
+    } catch (error) {
+      this.recycleWasmModule([{ site: "context creation", error }]);
+      throw error;
+    }
     const capture = new ConsoleCapture(opts.onOutput);
     // Host calls the guest fires without awaiting their completion (see
-    // HOST_CALL_DRAIN_GRACE_MS) — drained with a bounded grace period before
-    // ctx.dispose() in the finally block below.
-    const pendingHostCalls = new Set<Promise<void>>();
+    // HOST_CALL_DRAIN_GRACE_MS) — drained with a bounded grace period, then
+    // force-torn-down, before ctx.dispose() in the finally block below.
+    const hostCalls = new HostCallTracker();
 
     // Tracks *why* the interrupt handler fired, so the reported error is
     // actionable (spec §1: distinct messages for timeout vs abort) instead of
@@ -342,7 +488,7 @@ export class QuickJsEngine implements JsEngine {
         return false;
       });
 
-      this.installGlobals(ctx, host, capture, pendingHostCalls);
+      this.installGlobals(ctx, host, capture, hostCalls);
 
       const wrapped = `(async () => {\n${code}\n})()`;
       const evalResult = ctx.evalCode(wrapped, "guest.js", { type: "global" });
@@ -370,7 +516,14 @@ export class QuickJsEngine implements JsEngine {
       const promiseHandle = evalResult.value;
       const resultPromise = ctx.resolvePromise(promiseHandle);
       promiseHandle.dispose();
-      ctx.runtime.executePendingJobs();
+      // executePendingJobs() returns DisposableResult: success carries a job
+      // count, but a job that threw carries a live heapValueHandle to the error.
+      // Discarding that handle leaks a JSObject and reaches the same
+      // list_empty(&rt->gc_obj_list) abort by an independent route, so dispose
+      // it. (`error` is typed `undefined` on the success branch — the optional
+      // call is the whole discrimination.)
+      const bootJobs = ctx.runtime.executePendingJobs();
+      bootJobs.error?.dispose();
       const settledResult = await resultPromise;
 
       if (settledResult.error) {
@@ -400,19 +553,167 @@ export class QuickJsEngine implements JsEngine {
       // hard-kill / abort-terminate). A hard-kill terminates this engine worker
       // outright, so an exec()-teardown abort here would silently miss exactly
       // the abnormal termini. See JsEngineManager.abortEntryStreams.
-      await this.drainPendingHostCalls(pendingHostCalls);
-      ctx.dispose();
+      await this.drainPendingHostCalls(hostCalls.pending);
+      // The drain is best-effort and may have timed out. tearDown() makes that
+      // outcome survivable: it frees whatever the still-unsettled calls hold
+      // while ctx is still alive, and latches the flag that neuters their late
+      // settlements. Between drain and dispose, never after dispose.
+      // BOTH remaining steps call into WASM, so both can abort there, and they
+      // are guarded separately and in this order for one reason: an abort in
+      // tearDown() must not skip ctx.dispose(). tearDown() frees the handles
+      // a still-unsettled host call holds (QTS_FreeValuePointer, itself a WASM
+      // call); losing the whole context on top of that would leak strictly more
+      // than the original failure did. The list_empty assertion in
+      // JS_FreeRuntime is much the likelier of the two, but "unlikely" is not a
+      // reason to let the rarer one take the context with it.
+      const failures: WasmCallFailure[] = [];
+      try {
+        hostCalls.tearDown();
+      } catch (error) {
+        failures.push({ site: "host-call teardown", error });
+      }
+      try {
+        ctx.dispose();
+      } catch (error) {
+        failures.push({ site: "context dispose", error });
+      }
+      if (failures.length > 0) this.settleWasmCallFailures(failures);
     }
   }
 
   /**
+   * Recycle the module for every teardown failure, then decide whether the run
+   * survives it.
+   *
+   * Recycling is UNCONDITIONAL and deliberately not gated on isEmscriptenAbort:
+   * *any* throw out of a WASM call during teardown leaves the runtime unfreed
+   * and its allocation orphaned in the module's heap, whatever shape the throw
+   * has. The memo is the only thing keeping that heap alive, and rebuilding
+   * costs one module load, so guessing wrong in this direction is nearly free
+   * while guessing wrong in the other direction is the unbounded leak. Gating
+   * the recycle would have meant a plain WASM trap in JS_FreeRuntime (a
+   * RuntimeError with no "Aborted(" prefix) destroying the result *and* keeping
+   * the leaked heap memoised — the worst of both.
+   *
+   * Only the *swallow* is gated. An emscripten abort is a recognised, understood
+   * teardown failure and the run's already-computed value stands; anything else
+   * is rethrown and keeps its original loud behaviour.
+   *
+   * Returning the value is DELIBERATE, not an accident of control flow. The
+   * guest program has usually finished correctly by the time teardown runs — the
+   * residual trigger is an OOM in a promise job that lands *after* the run's own
+   * result settled. Letting the abort escape exec()'s `finally` replaced that
+   * correct result with the raw "Aborted(Assertion failed:
+   * list_empty(&rt->gc_obj_list) ...)" text, which JsEngineWorkerEntry's
+   * .catch() then forwarded to the model as the tool's error with stdout/stderr
+   * blanked (Android nightly #142). Converting a good run into an error because
+   * *cleanup* failed is the wrong trade, and showing the model an internal WASM
+   * assertion string is worse than not mentioning it. Nothing is hidden: every
+   * recycle logs a canary.
+   */
+  private settleWasmCallFailures(failures: WasmCallFailure[]): void {
+    // One recycle and one canary line per module drop, however many calls
+    // failed: two lines read as two recycles in a device log and would inflate
+    // the apparent frequency of the rarest path in this engine.
+    this.recycleWasmModule(failures);
+    const propagating = failures.find(({ error }) => !isEmscriptenAbort(error));
+    if (!propagating) return;
+    // WHICH error propagates is unchanged — the first unclassified one — because
+    // that is the one exec()'s caller must not lose. But at most two guarded
+    // calls can fail in a single teardown, and the one left behind is often the
+    // more diagnostic of the pair: a tearDown() abort carrying the
+    // list_empty(&rt->gc_obj_list) assertion, next to a dispose()
+    // "Lifetime not alive" that is merely its consequence. Attaching it as
+    // `cause` keeps the real error object — stack and all — reachable from the
+    // thrown one instead of surviving only as console text.
+    //
+    // Only when `cause` is free, which it is for every shape this path produces
+    // (emscripten's RuntimeError, quickjs-emscripten-core's QuickJSUseAfterFree);
+    // if some future error arrives with its own cause, that one is more
+    // informative than ours and the canary above logged both objects anyway.
+    const companion = failures.find((failure) => failure !== propagating);
+    if (companion && propagating.error instanceof Error && propagating.error.cause === undefined) {
+      try {
+        propagating.error.cause = companion.error;
+      } catch {
+        // Best-effort, and it MUST stay that way: assigning `cause` on a frozen
+        // or sealed Error, or one whose `cause` is accessor-backed, throws a
+        // TypeError in strict mode. Neither shape this path produces today
+        // (emscripten's RuntimeError, quickjs-emscripten-core's
+        // QuickJSUseAfterFree) is either of those, so this is unreachable until
+        // a dependency changes — but if it ever did throw, it would throw from
+        // inside exec()'s `finally` and replace the propagating error with an
+        // unrelated TypeError, breaking the one invariant this whole path
+        // exists to hold: the same object always propagates. Enriching the
+        // error is a convenience; propagating the right error is not.
+        // The canary already logged both objects, so nothing is lost here.
+      }
+    }
+    throw propagating.error;
+  }
+
+  /**
+   * Drop the memoised module so the failed runtime's heap can be collected, and
+   * say so out loud.
+   *
+   * Why dropping the memo matters — and it is NOT because the module is
+   * "poisoned". That was the original theory and it is measurably false: the
+   * glue sets its ABORT flag, but no exported _QTS_* function consults it in any
+   * of the three emscripten builds this package ships, and an engine whose
+   * module has aborted runs the next program correctly (5000 consecutive aborts
+   * on one module changed nothing). The real damage is memory. JS_FreeRuntime
+   * asserts *before* it frees anything, so the failed runtime's entire
+   * allocation is orphaned inside the WASM heap, and a WebAssembly.Memory never
+   * shrinks. On a mobile WebView that is fatal on its own, and unreclaimable
+   * while the memo holds the module alive. `modulePromise` is the only handle,
+   * so clearing it makes the whole Memory garbage and the next loadModule()
+   * starts from the initial heap again.
+   *
+   * Magnitudes, all measured in Node under vitest and quoted as Node numbers —
+   * none of them is claimed for the WebView, where this has not been run: on the
+   * OOM-in-a-promise-job trigger the heap went 16MB → 1.28GB across one abort
+   * and was still 1.28GB five clean runs later, and a build with this recycle
+   * removed dies at 8.1GB. The reload it costs is also a Node number (tens of
+   * ms, module already in memory); on the browser/Android path loadModule()
+   * goes through newVariant(..., { wasmLocation }) and the glue re-fetches and
+   * recompiles the ~500KB .wasm from its asset URL, so expect meaningfully more
+   * there. Still cheap against an unbounded leak, and still a rare path.
+   *
+   * There is deliberately no "engine is recycling" fence against concurrent
+   * exec()s. A concurrent run holds its own `mod` local and is not doomed —
+   * nothing about the old module stopped working — so failing it would invent a
+   * failure rather than prevent one. It also cannot arise in production:
+   * JsEngineWorkerEntry.handleRun rejects an overlapping run outright
+   * ("engine worker busy with another run") and JsEngineManager enforces the
+   * same one-in-flight rule. Such a run simply finishes on the old module, which
+   * is then collected with it.
+   */
+  private recycleWasmModule(failures: WasmCallFailure[]): void {
+    this.modulePromise = undefined;
+    // Same register as the "[pidroid] OPFS handle-not-primed miss" canary: this
+    // path must never be silent, because it means a QuickJS runtime leaked a
+    // heap we could not free any other way. One line per module drop, naming
+    // every call that failed — and logging the error *objects*, not their
+    // messages, so whichever one does not propagate still arrives with a stack.
+    console.error(
+      `[pidroid] QuickJS WASM module recycled after a failed ${failures
+        .map((failure) => failure.site)
+        .join(" and ")};` +
+        " the failed runtime's heap is unreclaimable and was dropped with the module:",
+      ...failures.map((failure) => failure.error),
+    );
+  }
+
+  /**
    * Best-effort drain — see HOST_CALL_DRAIN_GRACE_MS. This runs inside exec()'s
-   * `finally`, immediately before ctx.dispose(), so it MUST NOT reject: a
-   * pending settlement's `pumped` callback (executePendingJobs / responseHandle
-   * dispose) can throw during an error/abort teardown, and if that propagated
-   * here it would both skip ctx.dispose() (context leak) and convert a
-   * successful run into a rejected exec(). Promise.allSettled never rejects, so
-   * ctx.dispose() is always reached and exec()'s real return value is preserved.
+   * `finally`, just before HostCallTracker.tearDown() and ctx.dispose(), so it
+   * MUST NOT reject: a pending settlement's `pumped` callback
+   * (executePendingJobs / response-handle dispose) can throw during an
+   * error/abort teardown, and if that propagated here it would skip both the
+   * tear-down and ctx.dispose() (context leak, plus the very handle leak
+   * tearDown exists to prevent) and convert a successful run into a rejected
+   * exec(). Promise.allSettled never rejects, so teardown is always reached and
+   * exec()'s real return value is preserved.
    * The grace timeout is cleared as soon as the race settles so we don't leave a
    * live ~250ms timer per exec().
    */
@@ -458,7 +759,7 @@ export class QuickJsEngine implements JsEngine {
     ctx: QuickJSContext,
     host: JsHostApi,
     capture: ConsoleCapture,
-    pendingHostCalls: Set<Promise<void>>,
+    hostCalls: HostCallTracker,
   ): void {
     // Deferred-promise host-call bridge (README "Async on host, sync in
     // QuickJS"): the guest-visible function is a plain sync newFunction that
@@ -515,9 +816,16 @@ export class QuickJsEngine implements JsEngine {
       // pressure. Pumping first means the object is read while still definitely
       // alive under our own reference, and is still disposed before this
       // `.then()` returns, so the leak fix is unaffected.
-      let responseHandle: QuickJSHandle | undefined;
+      const call: InFlightHostCall = {};
       const resultPromise: Promise<QuickJSHandle> = invokeHostMethod(host, method, args, buffers).then(
         ({ meta, body }) => {
+          // Landed after exec()'s teardown: ctx is disposed (or a statement
+          // away from it), so building the reply below would be a
+          // use-after-free — and letting this promise settle at all would drive
+          // callFunction inside newPromise's own resolve path. A promise that
+          // never settles is the one outcome that touches nothing; the VM-side
+          // promise it fronts dies with the context either way.
+          if (hostCalls.isTornDown) return neverSettles<QuickJSHandle>();
           const obj = ctx.newObject();
           const metaStr = ctx.newString(JSON.stringify(meta === undefined ? null : meta));
           ctx.setProp(obj, "metaJson", metaStr);
@@ -531,26 +839,51 @@ export class QuickJsEngine implements JsEngine {
             ctx.setProp(obj, "body", bodyHandle);
             bodyHandle.dispose();
           }
-          responseHandle = obj;
+          call.response = obj;
           return obj;
+        },
+        (error: unknown) => {
+          // Same guard for the rejection path, which is the more dangerous one:
+          // newPromise's built-in handler calls ctx.newError(error) BEFORE
+          // rejecting, and on a dead context that throws QuickJSUseAfterFree
+          // ("Lifetime not alive") out of an unhandled rejection.
+          if (hostCalls.isTornDown) return neverSettles<QuickJSHandle>();
+          throw error;
         },
       );
       const deferred = ctx.newPromise(resultPromise);
-      // Tracked in pendingHostCalls (see HOST_CALL_DRAIN_GRACE_MS): the guest
-      // isn't required to await this call's completion before its own script
-      // returns (e.g. AbortController.abort()'s fire-and-forget fetchAbort
-      // cleanup), so exec() drains any still-pending ones — with a bounded
-      // grace period — before disposing ctx, rather than risking a dispose
-      // racing this settlement's own ctx access (executePendingJobs/dispose
-      // below, and quickjs-emscripten-core's internal ctx.newError on reject).
+      call.deferred = deferred;
+      hostCalls.track(call);
+      // Tracked in the HostCallTracker (see HOST_CALL_DRAIN_GRACE_MS): the
+      // guest isn't required to await this call's completion before its own
+      // script returns (e.g. AbortController.abort()'s fire-and-forget
+      // fetchAbort cleanup), so exec() drains any still-pending ones — with a
+      // bounded grace period — before disposing ctx, rather than risking a
+      // dispose racing this settlement's own ctx access (executePendingJobs/
+      // dispose below, and quickjs-emscripten-core's internal ctx.newError on
+      // reject). When the grace loses that race, tearDown() frees this call's
+      // handles first and the isTornDown guards below stand the settlement down.
       const pumped = deferred.settled.then(() => {
-        ctx.runtime.executePendingJobs();
-        responseHandle?.dispose();
+        // Defence in depth, unlike the two guards on the result promise above,
+        // which do fire in practice. This callback is a microtask continuous
+        // with the fulfil handler (settled resolves from inside the library's
+        // deferred.resolve), so it cannot interleave with a tearDown() that
+        // only ever runs from the grace timer — a macrotask — or from
+        // allSettled, which requires this callback to have already run.
+        // Instrumenting all three guards across a grace-boundary sweep never
+        // caught this one. Kept because that argument is about ordering we
+        // don't own, and being wrong here costs a runtime abort.
+        if (hostCalls.isTornDown) return;
+        const jobs = ctx.runtime.executePendingJobs();
+        jobs.error?.dispose(); // a throwing job's error handle — see the boot pump
+        call.response?.dispose();
+        call.response = undefined;
+        hostCalls.untrack(call);
       });
-      pendingHostCalls.add(pumped);
+      hostCalls.pending.add(pumped);
       pumped.then(
-        () => pendingHostCalls.delete(pumped),
-        () => pendingHostCalls.delete(pumped),
+        () => hostCalls.pending.delete(pumped),
+        () => hostCalls.pending.delete(pumped),
       );
       return deferred.handle;
     });

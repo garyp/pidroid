@@ -75,6 +75,7 @@ export default defineConfig({
         /local-model-agent-settled\.spec\.ts/,
         /local-model-multi-turn-chat\.spec\.ts/,
         /local-model-not-downloaded-error\.spec\.ts/,
+        /local-model-runtime-journey\.spec\.ts/,
       ],
     },
     {
@@ -105,6 +106,9 @@ export default defineConfig({
       // project too. local-model-not-downloaded-error.spec.ts needs the same
       // catalog's unpinned gemma-4-e2b-it entry to exercise the
       // selected-but-never-downloaded chat-error path.
+      // local-model-runtime-journey.spec.ts (Task 9 of the llama.cpp plan)
+      // needs the catalog's llama-cpp fixture entry (llama-guard-7b-gguf) —
+      // same reason.
       testMatch: [
         /local-model-settings\.spec\.ts/,
         /local-model-journey\.spec\.ts/,
@@ -112,6 +116,7 @@ export default defineConfig({
         /local-model-agent-settled\.spec\.ts/,
         /local-model-multi-turn-chat\.spec\.ts/,
         /local-model-not-downloaded-error\.spec\.ts/,
+        /local-model-runtime-journey\.spec\.ts/,
       ],
     },
   ],

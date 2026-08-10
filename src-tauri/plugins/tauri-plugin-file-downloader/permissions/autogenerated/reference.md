@@ -14,6 +14,7 @@ Default permissions for the file-downloader plugin
 - `allow-cancel-download`
 - `allow-remove-download`
 - `allow-sha256`
+- `allow-promote-staged-file`
 - `allow-get-downloads-root`
 - `allow-sweep-orphaned-files`
 
@@ -178,6 +179,32 @@ Enables the pause_download command without any pre-configured scope.
 <td>
 
 Denies the pause_download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:allow-promote-staged-file`
+
+</td>
+<td>
+
+Enables the promote_staged_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`file-downloader:deny-promote-staged-file`
+
+</td>
+<td>
+
+Denies the promote_staged_file command without any pre-configured scope.
 
 </td>
 </tr>

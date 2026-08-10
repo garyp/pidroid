@@ -13,6 +13,41 @@ pub struct LoadModelRequest {
     /// model file lacks an MTP head — that surfaces as a normal `loadModel`
     /// rejection. "off" sets it false. See `LlmEngineHost.load`'s KDoc.
     pub speculative_decoding: Option<String>,
+    /// Which on-device engine runs this artifact: "litert-lm" | "llama-cpp".
+    /// Authored per catalog entry (see src/local-llm/catalog.ts) — never
+    /// sniffed and never a global preference, because it decides the artifact
+    /// filename and therefore has to be known before the download exists.
+    pub runtime: String,
+    /// Requested KV-cache size in tokens. Meaningful only for "llama-cpp",
+    /// where n_ctx is a load parameter; a LiteRT-LM artifact bakes its
+    /// cache_length in at conversion time and ignores this.
+    pub context_size: Option<u32>,
+}
+
+/// The engine selector carried by `LoadModelRequest.runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    LitertLm,
+    LlamaCpp,
+}
+
+impl Runtime {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "litert-lm" => Ok(Self::LitertLm),
+            "llama-cpp" => Ok(Self::LlamaCpp),
+            other => Err(format!(
+                "unknown runtime {other:?} (expected \"litert-lm\" or \"llama-cpp\")"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LitertLm => "litert-lm",
+            Self::LlamaCpp => "llama-cpp",
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,7 +92,11 @@ pub struct LlmMessage {
 /// builds `StartDownloadRequest` internally rather than deserializing it
 /// directly off the wire — so this type exists for internal grouping and for
 /// `mobile.rs`'s `run_mobile_plugin` forward, not as a command parameter.
-#[derive(Debug, Deserialize)]
+///
+/// `Clone` because `LlamaCppEngine::generate` has to hand an owned copy to the
+/// decode thread: the trait method takes `&LocalLlmRequest` (the Kotlin
+/// forwarder needs nothing more) and the decode outlives the call by design.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalLlmRequest {
     pub request_id: String,
@@ -84,11 +123,18 @@ pub enum LlmEvent {
     TextDelta {
         text: String,
     },
-    /// A run of the model's thinking (reasoning) content from LiteRT-LM's
-    /// separate "thought" channel. Only jinja-preserving artifacts route
-    /// reasoning into a channel; artifacts that inline `<think>…</think>` as
-    /// answer text emit it as `TextDelta` instead. See the guest-js `LlmEvent`
-    /// and docs/architecture/local-llm.md.
+    /// A run of the model's thinking (reasoning) content, on a channel separate
+    /// from the answer.
+    ///
+    /// Both runtimes can produce it, by different routes. LiteRT-LM: only
+    /// jinja-preserving artifacts route reasoning into a separate "thought"
+    /// channel; artifacts that inline `<think>…</think>` as answer text emit it
+    /// as `TextDelta` instead and the split happens in
+    /// `response-text-scanner.ts`. llama.cpp: `common_chat_parse` separates
+    /// `reasoning_content` from `content` using the template's own grammar, so
+    /// the split is always structural and never needs guessing — see
+    /// `llama/generate.rs`. See also the guest-js `LlmEvent` and
+    /// docs/architecture/local-llm.md.
     ThinkingDelta {
         text: String,
     },
@@ -122,6 +168,10 @@ pub struct StatusResponse {
     /// model is loaded, or when the introspection failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_speculative_decoding: Option<bool>,
+    /// Which engine currently holds the loaded model, if any. Absent when
+    /// nothing is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 /// Device SoC identifiers used for per-SoC model selection. Fields are
@@ -137,4 +187,24 @@ pub struct DeviceSocResponse {
     pub soc_model: Option<String>,
     pub hardware: Option<String>,
     pub board: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+
+    #[test]
+    fn parses_known_runtimes_and_rejects_others() {
+        assert_eq!(Runtime::parse("litert-lm"), Ok(Runtime::LitertLm));
+        assert_eq!(Runtime::parse("llama-cpp"), Ok(Runtime::LlamaCpp));
+        assert!(Runtime::parse("gguf").is_err());
+        assert!(Runtime::parse("").is_err());
+    }
+
+    #[test]
+    fn as_str_round_trips_through_parse() {
+        for r in [Runtime::LitertLm, Runtime::LlamaCpp] {
+            assert_eq!(Runtime::parse(r.as_str()), Ok(r));
+        }
+    }
 }

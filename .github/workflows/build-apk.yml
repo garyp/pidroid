@@ -35,6 +35,21 @@ jobs:
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
+      - name: Install llama.cpp build prerequisites
+        # llama-cpp-sys-2 compiles llama.cpp from source via CMake and generates
+        # its bindings with bindgen, which dlopen()s libclang.so at runtime.
+        # Neither is guaranteed on the runner image, and neither is implied by
+        # the Android NDK (whose clang only covers the Android target — CMake
+        # still needs a host compiler for its configure probes). This job does
+        # not source scripts/android-env.sh (see "Build debug APK" below), so
+        # ninja-build is installed but CMake still picks Unix Makefiles here —
+        # see android-build.yml's cargo-check-android job for the path where
+        # CMAKE_GENERATOR=Ninja actually applies. Same package set
+        # scripts/setup-android-env.sh installs locally.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:

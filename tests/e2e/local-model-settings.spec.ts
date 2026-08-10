@@ -38,6 +38,7 @@ import type { Page } from "@playwright/test";
 const QWEN_0_6B_ID = "qwen3-0.6b"; // pinned, no HF token required
 const QWEN_8B_ID = "qwen3-8b"; // pinned, requiresHfToken: true
 const GEMMA_UNPINNED_ID = "gemma-4-e2b-it"; // left unpinned
+const LLAMA_CPP_ID = "llama-guard-7b-gguf"; // pinned, runtime: "llama-cpp" (Task 9)
 // The on-disk filename every model normalizes to, WITHIN its soc-specific
 // folder. Per the local-model-variant-coexistence work's Task 1,
 // `modelRelativePath(entry, soc)` in src/local-llm/catalog.ts returns
@@ -713,5 +714,67 @@ test.describe("Settings — Local model", () => {
     await expect(row).toBeVisible();
     await expect(row).toContainText("Not yet available (catalog entry not pinned)");
     await expect(page.getByTestId(`local-model-download-${GEMMA_UNPINNED_ID}-portable`)).toHaveCount(0);
+  });
+
+  // Task 9 (docs/superpowers/plans/2026-07-31-local-llm-llama-cpp.md): the
+  // runtime badge and its runtime-scoped backend label. A litert-lm row must
+  // show its catalog `backends` list (NPU/GPU/CPU-shaped); a llama-cpp row
+  // must NEVER show "GPU"/"NPU" — the llama.cpp plugin build only supports
+  // CPU inference on Android today (Tasks 5/6 of the same plan), so showing
+  // a GPU/NPU backend for it would be a lie a user could act on. See
+  // LocalModelSection.tsx's `formatBackendsLabel` doc comment.
+  test("runtime badge and backend label are runtime-scoped", async ({ page }) => {
+    await openSettings(page);
+
+    // litert-lm row: raw runtime value, backends list built from the
+    // catalog's own `backends: ["gpu", "cpu"]` (see E2E_TEST_AUTHORED_MODELS).
+    await expect(page.getByTestId(`local-model-runtime-${QWEN_0_6B_ID}-portable`)).toHaveText("litert-lm");
+    await expect(page.getByTestId(`local-model-backends-${QWEN_0_6B_ID}-portable`)).toHaveText("GPU / CPU");
+
+    // llama-cpp row: raw runtime value, backend label hardcoded to
+    // "CPU-only on Android" regardless of what the catalog's own `backends`
+    // field says (this fixture's is `["cpu"]`, but the label must not just
+    // echo it — see the doc comment above).
+    await expect(page.getByTestId(`local-model-row-${LLAMA_CPP_ID}`)).toBeVisible();
+    await expect(page.getByTestId(`local-model-runtime-${LLAMA_CPP_ID}-portable`)).toHaveText("llama-cpp");
+    await expect(page.getByTestId(`local-model-backends-${LLAMA_CPP_ID}-portable`)).toHaveText("CPU-only on Android");
+  });
+
+  // Fix round 1 (Task 9 review, Important 1): `llama-guard-7b-gguf`'s
+  // portable slot is `runtime: "llama-cpp"` (its PARENT entry's runtime),
+  // but its `google-tensor-g5` VARIANT is authored with the OPPOSITE
+  // runtime, `"litert-lm"` (see catalog.ts's E2E_TEST_CATALOG_DATA doc
+  // comment). This is the only test in the suite that can tell
+  // `runtimeForSlot(entry, slot.soc)` (correct) apart from `entry.runtime`
+  // (wrong, but would still pass every other local-model E2E test) —
+  // a reviewer's mutation test proved that gap by swapping the two call
+  // sites in LocalModelSection.tsx and watching every other test here stay
+  // green. Requires a matching device SoC to be seeded BEFORE navigation so
+  // `candidateSlots` resolves the Tensor variant at all — same ordering
+  // requirement as local-model-variant-journey.spec.ts's `seedDeviceSoc`.
+  test("a variant's own runtime overrides its parent's on the badge/backend label", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__pidroidLocalModelMock.setDeviceSoc({
+        socManufacturer: "Google",
+        socModel: "Tensor G5",
+        hardware: "zuma",
+        board: "zuma",
+      });
+    });
+    await openSettings(page);
+
+    // Portable slot: the PARENT's own runtime, llama-cpp — CPU-only label.
+    await expect(page.getByTestId(`local-model-runtime-${LLAMA_CPP_ID}-portable`)).toHaveText("llama-cpp");
+    await expect(page.getByTestId(`local-model-backends-${LLAMA_CPP_ID}-portable`)).toHaveText("CPU-only on Android");
+
+    // Tensor variant slot: its OWN runtime, litert-lm — NOT the parent's
+    // llama-cpp, and NOT "CPU-only on Android". If either call site in
+    // LocalModelSection.tsx read `entry.runtime` instead of
+    // `runtimeForSlot(entry, slot.soc)`, this row would (wrongly) show
+    // "llama-cpp" / "CPU-only on Android" too.
+    await expect(page.getByTestId(`local-model-runtime-${LLAMA_CPP_ID}-google-tensor-g5`)).toHaveText("litert-lm");
+    await expect(page.getByTestId(`local-model-backends-${LLAMA_CPP_ID}-google-tensor-g5`)).toHaveText(
+      "NPU / GPU / CPU",
+    );
   });
 });

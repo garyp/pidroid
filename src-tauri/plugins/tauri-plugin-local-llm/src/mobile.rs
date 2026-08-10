@@ -1,99 +1,55 @@
-use serde::{de::DeserializeOwned, Serialize};
+use serde::de::DeserializeOwned;
 use tauri::{
-    ipc::Channel,
     plugin::{PluginApi, PluginHandle},
-    AppHandle, Runtime,
+    AppHandle, Runtime as TauriRuntime,
 };
 
-use crate::models::*;
+use crate::engine::LocalLlmEngine;
+use crate::litertlm_engine::LiteRtLmEngine;
+use crate::models::{DeviceSocResponse, Runtime};
 use crate::Result;
+
+#[cfg(llama_cpp)]
+use crate::llama_cpp_engine::LlamaCppEngine;
+#[cfg(not(llama_cpp))]
+use crate::{engine::LLAMA_CPP_UNSUPPORTED_TARGET, Error};
 
 const PLUGIN_IDENTIFIER: &str = "app.pidroid.plugins.localllm";
 
-pub fn init<R: Runtime, C: DeserializeOwned>(
+pub fn init<R: TauriRuntime, C: DeserializeOwned>(
     _app: &AppHandle<R>,
     api: PluginApi<R, C>,
-) -> Result<LocalLlm<R>> {
+) -> Result<Platform<R>> {
     let handle = api.register_android_plugin(PLUGIN_IDENTIFIER, "LocalLlmPlugin")?;
-    Ok(LocalLlm(handle))
+    Ok(Platform { handle })
 }
 
-/// Android-side handle. The Kotlin plugin class (`LocalLlmPlugin`, added in a
-/// later task) is what actually owns the LiteRT-LM engine; every method here
-/// is a thin `run_mobile_plugin` forward using the same camelCase command
-/// names the guest-js bindings invoke, so the wire shape stays one name in
-/// two places instead of three.
-pub struct LocalLlm<R: Runtime>(PluginHandle<R>);
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LoadModelArgs {
-    model_path: String,
-    backend: String,
-    cache_dir: Option<String>,
-    speculative_decoding: Option<String>,
+/// Android-side platform seam. Holds the Kotlin plugin handle and hands out
+/// engines; the commands themselves are dispatched by `engine::LocalLlm`.
+pub struct Platform<R: TauriRuntime> {
+    handle: PluginHandle<R>,
 }
 
-// A locally-Serialize'd mirror of `LocalLlmRequest` (which is Deserialize-only
-// — it models the shape the *guest-js* command args deserialize from, not
-// something this crate re-serializes) plus the event channel, sent as one
-// payload to `run_mobile_plugin`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GenerateArgs {
-    request_id: String,
-    messages: Vec<LlmMessage>,
-    system_prompt: Option<String>,
-    tools: Option<Vec<LlmToolDecl>>,
-    max_tokens: Option<u32>,
-    temperature: Option<f64>,
-    enable_thinking: Option<bool>,
-    constrained_decoding: Option<String>,
-    on_event: Channel<LlmEvent>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CancelGenerationArgs {
-    request_id: String,
-}
-
-impl<R: Runtime> LocalLlm<R> {
-    pub fn load_model(&self, payload: LoadModelRequest) -> Result<LoadModelResponse> {
-        let LoadModelRequest { model_path, backend, cache_dir, speculative_decoding } = payload;
-        self.0
-            .run_mobile_plugin(
-                "loadModel",
-                LoadModelArgs { model_path, backend, cache_dir, speculative_decoding },
-            )
-            .map_err(Into::into)
+impl<R: TauriRuntime> Platform<R> {
+    /// Both runtimes are constructible on mobile — the platform asymmetry
+    /// (there is no Kotlin on desktop) lives in the factories, not in the
+    /// `LocalLlmEngine` trait.
+    pub fn new_engine(&self, runtime: Runtime) -> Result<Box<dyn LocalLlmEngine>> {
+        match runtime {
+            Runtime::LitertLm => Ok(Box::new(LiteRtLmEngine::new(self.handle.clone()))),
+            // The `mobile` cfg also covers iOS, which is outside the llama.cpp
+            // dependency table; PiDroid does not ship there, hence the arm
+            // rather than an unconditional constructor.
+            #[cfg(llama_cpp)]
+            Runtime::LlamaCpp => Ok(Box::new(LlamaCppEngine::new())),
+            #[cfg(not(llama_cpp))]
+            Runtime::LlamaCpp => Err(Error::Message(LLAMA_CPP_UNSUPPORTED_TARGET.into())),
+        }
     }
 
-    pub fn generate(&self, payload: LocalLlmRequest, on_event: Channel<LlmEvent>) -> Result<()> {
-        let LocalLlmRequest { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking, constrained_decoding } = payload;
-        self.0
-            .run_mobile_plugin(
-                "generate",
-                GenerateArgs { request_id, messages, system_prompt, tools, max_tokens, temperature, enable_thinking, constrained_decoding, on_event },
-            )
-            .map_err(Into::into)
-    }
-
-    pub fn cancel_generation(&self, request_id: String) -> Result<()> {
-        self.0
-            .run_mobile_plugin("cancelGeneration", CancelGenerationArgs { request_id })
-            .map_err(Into::into)
-    }
-
-    pub fn unload_model(&self) -> Result<()> {
-        self.0.run_mobile_plugin("unloadModel", ()).map_err(Into::into)
-    }
-
-    pub fn status(&self) -> Result<StatusResponse> {
-        self.0.run_mobile_plugin("status", ()).map_err(Into::into)
-    }
-
+    /// Off the engine trait on purpose: a device question, answerable with
+    /// nothing loaded.
     pub fn get_device_soc(&self) -> Result<DeviceSocResponse> {
-        self.0.run_mobile_plugin("getDeviceSoc", ()).map_err(Into::into)
+        self.handle.run_mobile_plugin("getDeviceSoc", ()).map_err(Into::into)
     }
 }

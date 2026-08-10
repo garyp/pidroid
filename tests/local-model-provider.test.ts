@@ -28,11 +28,19 @@ vi.mock("@tauri-apps/api/core", async () => {
 // vi.mock factories are hoisted above the file's top-level const
 // declarations, so the fixtures they close over must be created via
 // vi.hoisted() rather than plain module-scope consts.
-const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY } = vi.hoisted(() => {
+const {
+  PINNED_ENTRY,
+  PINNED_ENTRY_B,
+  PINNED_ENTRY_WITH_VARIANT,
+  UNPINNED_ENTRY,
+  PINNED_GGUF_ENTRY,
+  PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT,
+} = vi.hoisted(() => {
   const pinned: LocalModelEntry = {
     id: "fixture-pinned",
     name: "Fixture Pinned Model",
     hfRepo: "litert-community/Fixture-Pinned",
+    runtime: "litert-lm",
     url: "https://huggingface.co/litert-community/Fixture-Pinned/resolve/main/fixture.litertlm",
     fileName: "fixture.litertlm",
     sizeBytes: 123456,
@@ -51,6 +59,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY 
     id: "fixture-pinned-b",
     name: "Fixture Pinned Model B",
     hfRepo: "litert-community/Fixture-Pinned-B",
+    runtime: "litert-lm",
     url: "https://huggingface.co/litert-community/Fixture-Pinned-B/resolve/main/fixture-b.litertlm",
     fileName: "fixture-b.litertlm",
     sizeBytes: 654321,
@@ -66,6 +75,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY 
     id: "fixture-unpinned",
     name: "Fixture Unpinned Model",
     hfRepo: "litert-community/Fixture-Unpinned",
+    runtime: "litert-lm",
     url: null,
     fileName: null,
     sizeBytes: null,
@@ -87,6 +97,7 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY 
       {
         vendor: "qualcomm",
         soc: "qualcomm-sm8750",
+        runtime: "litert-lm",
         backends: ["npu"],
         url: "https://huggingface.co/litert-community/Fixture-Pinned/resolve/main/fixture-sm8750.litertlm",
         fileName: "fixture-sm8750.litertlm",
@@ -96,14 +107,71 @@ const { PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY 
       },
     ],
   };
-  return { PINNED_ENTRY: pinned, PINNED_ENTRY_B: pinnedB, PINNED_ENTRY_WITH_VARIANT: pinnedWithVariant, UNPINNED_ENTRY: unpinned };
+  // Task 7: a pinned llama-cpp entry — the GGUF-runtime counterpart to
+  // `pinned` above, needed to prove the provider threads `entry.runtime`
+  // (and, for llama-cpp only, `entry.contextWindow` as `contextSize`) into
+  // the `load_model` invoke, and that an UNSUPPORTED_PLATFORM rejection for
+  // it is never mislabelled "On-device models require Android" (llama.cpp
+  // DOES run on desktop).
+  const pinnedGguf: LocalModelEntry = {
+    id: "fixture-gguf",
+    name: "Fixture GGUF Model",
+    hfRepo: "acme/Fixture-GGUF",
+    runtime: "llama-cpp",
+    url: "https://huggingface.co/acme/Fixture-GGUF/resolve/main/fixture-Q4_K_M.gguf",
+    fileName: "fixture-Q4_K_M.gguf",
+    sizeBytes: 222222,
+    sha256: "c".repeat(64),
+    pinned: true,
+    requiresHfToken: false,
+    toolCalling: true,
+    thinking: false,
+    backends: ["cpu"],
+    contextWindow: 4096,
+  };
+  // Task 9 review, fix round 1, Important 2: a litert-lm PARENT entry with a
+  // llama-cpp VARIANT — the exact per-variant-runtime-differs-from-parent
+  // shape Task 8's `runtimeForSlot` exists to resolve. Deliberately NOT
+  // added to the shared `LOCAL_MODEL_CATALOG` mock array below (which would
+  // perturb the "registers ... one models[] entry per catalog item" test's
+  // exact-match array) — the tests that need it swap `LOCAL_MODEL_CATALOG`'s
+  // contents locally instead, same pattern as the "load_model fires twice
+  // when the same catalog id resolves to different runtimes" test already
+  // uses below.
+  const pinnedMixedRuntimeVariant: LocalModelEntry = {
+    ...pinned,
+    id: "fixture-mixed-runtime-variant",
+    name: "Fixture Mixed Runtime Variant",
+    runtime: "litert-lm",
+    variants: [
+      {
+        vendor: "qualcomm",
+        soc: "qualcomm-sm8750",
+        runtime: "llama-cpp",
+        backends: ["cpu"],
+        url: "https://huggingface.co/acme/Fixture-GGUF/resolve/main/fixture-mixed-sm8750-Q4_K_M.gguf",
+        fileName: "fixture-mixed-sm8750-Q4_K_M.gguf",
+        sizeBytes: 333,
+        sha256: "e".repeat(64),
+        pinned: true,
+      },
+    ],
+  };
+  return {
+    PINNED_ENTRY: pinned,
+    PINNED_ENTRY_B: pinnedB,
+    PINNED_ENTRY_WITH_VARIANT: pinnedWithVariant,
+    UNPINNED_ENTRY: unpinned,
+    PINNED_GGUF_ENTRY: pinnedGguf,
+    PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT: pinnedMixedRuntimeVariant,
+  };
 });
 
 vi.mock("../src/local-llm/catalog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/local-llm/catalog")>();
   return {
     ...actual,
-    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY],
+    LOCAL_MODEL_CATALOG: [PINNED_ENTRY, PINNED_ENTRY_B, PINNED_ENTRY_WITH_VARIANT, UNPINNED_ENTRY, PINNED_GGUF_ENTRY],
   };
 });
 
@@ -120,6 +188,7 @@ import {
 } from "../src/extensions-default/local-model-provider";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { LlmEvent, LocalLlmRequest } from "@pidroid/plugin-local-llm";
+import { LOCAL_MODEL_CATALOG } from "../src/local-llm/catalog";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -200,6 +269,7 @@ describe("localModelProviderFactory", () => {
       expect.objectContaining({ id: "fixture-pinned-b", name: "Fixture Pinned Model B", contextWindow: 4096 }),
       expect.objectContaining({ id: "fixture-pinned-variant", name: "Fixture Pinned With Variant", contextWindow: 8192 }),
       expect.objectContaining({ id: "fixture-unpinned", name: "Fixture Unpinned Model", contextWindow: 8192 }),
+      expect.objectContaining({ id: "fixture-gguf", name: "Fixture GGUF Model", contextWindow: 4096 }),
     ]);
     for (const model of pi.config?.models ?? []) {
       expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -240,10 +310,13 @@ describe("localModelProviderFactory", () => {
     const stream = streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined);
     const events = await collectEvents(stream as any);
 
-    // loadModel invoked with the composed path + backend "auto".
+    // loadModel invoked with the composed path + backend "auto" + the
+    // entry's runtime; contextSize is omitted (undefined) for litert-lm.
     expect(capturedLoadArgs).toEqual({
       modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
       backend: "auto",
+      runtime: "litert-lm",
+      contextSize: undefined,
       speculativeDecoding: "auto",
     });
 
@@ -359,9 +432,27 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
 
     expect(loadCalls).toEqual([
-      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned-b/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
-      { modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm", backend: "auto", speculativeDecoding: "auto" },
+      {
+        modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
+        backend: "auto",
+        runtime: "litert-lm",
+        contextSize: undefined,
+        speculativeDecoding: "auto",
+      },
+      {
+        modelPath: "/data/downloads/models/fixture-pinned-b/portable/model.litertlm",
+        backend: "auto",
+        runtime: "litert-lm",
+        contextSize: undefined,
+        speculativeDecoding: "auto",
+      },
+      {
+        modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
+        backend: "auto",
+        runtime: "litert-lm",
+        contextSize: undefined,
+        speculativeDecoding: "auto",
+      },
     ]);
   });
 
@@ -824,6 +915,32 @@ describe("localModelProviderFactory", () => {
       expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
     });
 
+    it("pins the full load_model invoke payload (Task 7 fix round 1, Important 1: this invoke had zero shape coverage before)", async () => {
+      const invoke = vi.fn();
+      let capturedLoadArgs: any;
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          capturedLoadArgs = args;
+          return { activeBackend: "npu", supportsSpeculativeDecoding: true };
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
+      factory(makeFakePi() as any);
+
+      await factory.loadEntryNow("fixture-pinned");
+
+      expect(capturedLoadArgs).toEqual({
+        modelPath: "/data/downloads/models/fixture-pinned/portable/model.litertlm",
+        backend: "auto",
+        runtime: "litert-lm",
+        contextSize: undefined,
+        speculativeDecoding: "auto",
+      });
+    });
+
     it("returns ok:false for an unpinned entry without hitting the model-load path", async () => {
       const invoke = vi.fn();
       const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
@@ -888,6 +1005,28 @@ describe("localModelProviderFactory", () => {
       const result = await factory.loadEntryNow("fixture-pinned");
 
       expect(result).toEqual({ ok: false, error: "Load failed: native engine: file not found" });
+    });
+
+    it("does not claim desktop is unsupported for a llama-cpp entry (Task 7 fix round 1, Important 2)", async () => {
+      // llama.cpp DOES run on desktop (see local-model-provider.ts's
+      // describeLoadError doc comment) — an UNSUPPORTED_PLATFORM-prefixed
+      // rejection for a llama-cpp "Load now" click must fall through to the
+      // generic "Load failed" message, not DESKTOP_UNSUPPORTED_MESSAGE.
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          throw new Error("UNSUPPORTED_PLATFORM: nope");
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => false });
+      factory(makeFakePi() as any);
+
+      const result = await factory.loadEntryNow("fixture-gguf");
+
+      expect(result).toEqual({ ok: false, error: "Load failed: UNSUPPORTED_PLATFORM: nope" });
     });
 
     it("sets loadedModelKey so a subsequent streamSimple call skips reloading", async () => {
@@ -1005,6 +1144,8 @@ describe("localModelProviderFactory", () => {
     expect(capturedLoadArgs).toEqual({
       modelPath: "/data/downloads/models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
       backend: "auto",
+      runtime: "litert-lm",
+      contextSize: undefined,
       speculativeDecoding: "auto",
     });
   });
@@ -1045,6 +1186,392 @@ describe("localModelProviderFactory", () => {
     await collectEvents(streamSimple(makeModel("fixture-pinned-variant"), emptyContext(), undefined) as any);
     expect(loadCalls).toBe(2); // same slot again — no reload
   });
+
+  // -----------------------------------------------------------------------
+  // Task 7: runtime wiring. `runtime` became a REQUIRED wire field on
+  // `load_model` in Task 3; these prove the provider actually threads
+  // `entry.runtime` (and, for llama-cpp only, `entry.contextWindow` as
+  // `contextSize`) into the invoke, and that `loadedModelKey` is keyed on
+  // runtime too.
+  // -----------------------------------------------------------------------
+  describe("runtime wiring (Task 7)", () => {
+    /** Scripted `invoke` that captures the `load_model` args and resolves
+     * `generate` immediately with a `done` event — same shape as the other
+     * happy-path mocks in this file. */
+    function makeLoadCapturingInvoke() {
+      let capturedLoadArgs: any;
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          capturedLoadArgs = args;
+          return { activeBackend: "cpu" };
+        }
+        if (cmd === "plugin:local-llm|generate") {
+          const channel = args.onEvent as Channel<LlmEvent>;
+          queueMicrotask(() => channel.onmessage!({ type: "done" }));
+          return undefined;
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+      return { invoke, getLoadArgs: () => capturedLoadArgs };
+    }
+
+    it("passes the entry's runtime and context size to load_model for a llama-cpp entry", async () => {
+      const { invoke, getLoadArgs } = makeLoadCapturingInvoke();
+      const pi = makeFakePi();
+      localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
+
+      await collectEvents(pi.config!.streamSimple!(makeModel("fixture-gguf"), emptyContext(), undefined) as any);
+
+      expect(invoke).toHaveBeenCalledWith(
+        "plugin:local-llm|load_model",
+        expect.objectContaining({
+          runtime: "llama-cpp",
+          contextSize: 4096,
+          modelPath: expect.stringContaining("model.gguf"),
+        }),
+      );
+      expect(getLoadArgs().modelPath).toBe("/data/downloads/models/fixture-gguf/portable/model.gguf");
+    });
+
+    it("omits contextSize for a litert-lm entry", async () => {
+      // n_ctx is a llama.cpp load parameter; a .litertlm artifact bakes its
+      // cache_length in at conversion time, so sending one would imply a
+      // knob that does not exist.
+      const { invoke } = makeLoadCapturingInvoke();
+      const pi = makeFakePi();
+      localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
+
+      await collectEvents(pi.config!.streamSimple!(makeModel("fixture-pinned"), emptyContext(), undefined) as any);
+
+      expect(invoke).toHaveBeenCalledWith(
+        "plugin:local-llm|load_model",
+        expect.objectContaining({ runtime: "litert-lm", contextSize: undefined }),
+      );
+    });
+
+    it("does not claim desktop is unsupported for a llama-cpp entry", async () => {
+      // llama.cpp DOES run on desktop, so an UNSUPPORTED_PLATFORM rejection
+      // for a GGUF entry means something else went wrong and must not be
+      // mislabelled as "On-device models require Android".
+      const invoke = vi.fn();
+      invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          throw new Error("UNSUPPORTED_PLATFORM: nope");
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const pi = makeFakePi();
+      localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
+
+      const events = await collectEvents(pi.config!.streamSimple!(makeModel("fixture-gguf"), emptyContext(), undefined) as any);
+      const text = JSON.stringify(events);
+      expect(text).not.toContain(DESKTOP_UNSUPPORTED_MESSAGE);
+      expect(text).toContain(DOWNLOAD_FIRST_MESSAGE);
+    });
+
+    it("load_model fires twice when the same catalog id resolves to different runtimes, proving loadedModelKey includes the runtime", async () => {
+      // The catalog can never literally hold two entries with the SAME id
+      // (streamSimple resolves `entry` via `LOCAL_MODEL_CATALOG.find(id)`,
+      // which would only ever reach the first match) — so this simulates a
+      // "same id, same soc, different runtime" second load by mutating the
+      // (mocked, in-test-only) catalog array's contents between the two
+      // streamSimple calls, all while reusing the SAME extension-factory
+      // session (same `loadedModelKey` closure). If `loadedModelKey` were
+      // still keyed only on `id:soc` (pre-Task-7), the second call would
+      // wrongly believe the model was already loaded and skip load_model.
+      const invoke = vi.fn();
+      let loadCalls = 0;
+      invoke.mockImplementation(async (cmd: string, args: any) => {
+        if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+        if (cmd === "plugin:local-llm|load_model") {
+          loadCalls++;
+          return { activeBackend: "cpu" };
+        }
+        if (cmd === "plugin:local-llm|generate") {
+          const channel = args.onEvent as Channel<LlmEvent>;
+          queueMicrotask(() => channel.onmessage!({ type: "done" }));
+          return undefined;
+        }
+        throw new Error(`unexpected invoke: ${cmd}`);
+      });
+
+      const pi = makeFakePi();
+      localModelProviderFactory({ invoke, getPreferHardwareModels: () => false })(pi as any);
+      const streamSimple = pi.config!.streamSimple!;
+
+      const sharedId = "fixture-shared-id";
+      const litertVariant: LocalModelEntry = { ...PINNED_ENTRY, id: sharedId };
+      const llamaVariant: LocalModelEntry = { ...PINNED_GGUF_ENTRY, id: sharedId };
+      const originalEntries = [...LOCAL_MODEL_CATALOG];
+
+      try {
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(litertVariant);
+        await collectEvents(streamSimple(makeModel(sharedId), emptyContext(), undefined) as any);
+        expect(loadCalls).toBe(1);
+
+        // Same id, same "portable" soc (preferHardware is false), different
+        // runtime — a stale id:soc-only key would treat this as "already
+        // loaded" and skip the second load_model call.
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(llamaVariant);
+        await collectEvents(streamSimple(makeModel(sharedId), emptyContext(), undefined) as any);
+        expect(loadCalls).toBe(2);
+      } finally {
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(...originalEntries);
+      }
+    });
+
+    // -------------------------------------------------------------------
+    // Fix round 1 (Task 9 review, Important 2): the payload's `runtime`
+    // (and the `contextSize` gate, and `loadedModelKey`) must come from the
+    // SAME per-slot resolution (`runtimeForSlot`) as `modelPath` — not from
+    // `entry.runtime`. Before this fix, a llama-cpp variant under a
+    // litert-lm parent shipped `modelPath` ending in `.gguf` together with
+    // `runtime: "litert-lm"`, which fails the engine's magic-byte assertion
+    // at load. `PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT` (litert-lm parent,
+    // llama-cpp `qualcomm-sm8750` variant) is the only fixture in this file
+    // where the two runtimes genuinely differ.
+    // -------------------------------------------------------------------
+    describe("per-slot runtime resolution (Task 9 review fix round 1, Important 2)", () => {
+      function withMixedRuntimeVariantInCatalog<T>(run: () => Promise<T>): Promise<T> {
+        const originalEntries = [...LOCAL_MODEL_CATALOG];
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT);
+        return run().finally(() => {
+          LOCAL_MODEL_CATALOG.length = 0;
+          LOCAL_MODEL_CATALOG.push(...originalEntries);
+        });
+      }
+
+      it("streamSimple: the VARIANT's own runtime (llama-cpp), not the litert-lm parent's, drives the load_model payload", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let capturedLoadArgs: any;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              capturedLoadArgs = args;
+              return { activeBackend: "cpu" };
+            }
+            if (cmd === "plugin:local-llm|generate") {
+              const channel = args.onEvent as Channel<LlmEvent>;
+              queueMicrotask(() => channel.onmessage!({ type: "done" }));
+              return undefined;
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => true })(pi as any);
+
+          await collectEvents(
+            pi.config!.streamSimple!(makeModel("fixture-mixed-runtime-variant"), emptyContext(), undefined) as any,
+          );
+
+          // Exact-match, not objectContaining: this is the wire shape a
+          // wrong `entry.runtime` read would silently corrupt (runtime +
+          // contextSize would read "litert-lm"/undefined instead of
+          // "llama-cpp"/8192 while modelPath still correctly ends in
+          // .gguf) — a loose matcher on one field at a time would not have
+          // caught that combination.
+          expect(capturedLoadArgs).toEqual({
+            modelPath: "/data/downloads/models/fixture-mixed-runtime-variant/qualcomm-sm8750/model.gguf",
+            backend: "auto",
+            runtime: "llama-cpp",
+            contextSize: 8192, // entry.contextWindow — inherited from the `pinned` base fixture
+            speculativeDecoding: "auto",
+          });
+        });
+      });
+
+      it("loadEntryNow: same per-slot resolution as streamSimple for the explicit 'Load now' path", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let capturedLoadArgs: any;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              capturedLoadArgs = args;
+              return { activeBackend: "cpu" };
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => true });
+          factory(makeFakePi() as any);
+
+          const result = await factory.loadEntryNow("fixture-mixed-runtime-variant");
+
+          expect(result).toEqual({ ok: true, activeBackend: "cpu" });
+          expect(capturedLoadArgs).toEqual({
+            modelPath: "/data/downloads/models/fixture-mixed-runtime-variant/qualcomm-sm8750/model.gguf",
+            backend: "auto",
+            runtime: "llama-cpp",
+            contextSize: 8192,
+            speculativeDecoding: "auto",
+          });
+        });
+      });
+
+      it("loadedModelKey is keyed on the SLOT's runtime: switching between the litert-lm portable slot and the llama-cpp variant of the SAME entry always reloads", async () => {
+        // Sanity-check from the review: does modelKey need to key on the
+        // per-slot runtime, or is `soc` alone always enough to force a
+        // reload? For this fixture, "portable" and "qualcomm-sm8750" are
+        // already two different `soc` values, so a stale
+        // `${id}:${soc}:${entry.runtime}` key (constant `entry.runtime`
+        // component) would ALSO reload correctly here purely because `soc`
+        // changes — this test does not distinguish the two key shapes. It
+        // exists to pin the observable behavior (always reloads on a
+        // portable<->variant switch within one entry) as a regression
+        // guard, not to prove the key fix was load-bearing by itself.
+        // `runtimeForSlot(entry, soc)` is a pure function of static catalog
+        // data, so for a fixed entry `(id, soc)` already determines the
+        // effective runtime deterministically — meaning the key fix cannot
+        // be distinguished from the old `entry.runtime` version by ANY
+        // production scenario (only the separately-covered "same id, same
+        // soc='portable', catalog mutated between calls" test above can),
+        // but it is still the semantically correct value to key on, since
+        // it is literally what the payload just sent.
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          let loadCalls = 0;
+          let preferHardware = false;
+          invoke.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              loadCalls++;
+              return { activeBackend: "cpu" };
+            }
+            if (cmd === "plugin:local-llm|generate") {
+              const channel = args.onEvent as Channel<LlmEvent>;
+              queueMicrotask(() => channel.onmessage!({ type: "done" }));
+              return undefined;
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => preferHardware })(pi as any);
+          const streamSimple = pi.config!.streamSimple!;
+          const model = makeModel("fixture-mixed-runtime-variant");
+
+          preferHardware = false; // portable slot -> litert-lm
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(1);
+
+          preferHardware = true; // qualcomm-sm8750 slot -> llama-cpp
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(2);
+
+          preferHardware = false; // back to portable -> litert-lm
+          await collectEvents(streamSimple(model, emptyContext(), undefined) as any);
+          expect(loadCalls).toBe(3);
+        });
+      });
+    });
+
+    // -------------------------------------------------------------------
+    // Final-fix wave (Fix 4): the fourth and last instance of the
+    // per-slot-runtime bug family — `describeLoadError`/`toReadableStreamError`
+    // (via `streamSimple`'s catch) and `loadEntryNow`'s catch block both used
+    // to gate their UNSUPPORTED_PLATFORM handling on `entry.runtime` (the
+    // PARENT's runtime) instead of the resolved SLOT runtime. Unlike the
+    // other three instances this doesn't corrupt the wire payload — it only
+    // mislabels the error message — which is why it was deferred, but the
+    // same `PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT` fixture (litert-lm
+    // parent, llama-cpp `qualcomm-sm8750` variant) proves it: llama.cpp DOES
+    // run on desktop, so an UNSUPPORTED_PLATFORM rejection for the variant's
+    // SLOT must never be mislabelled "On-device models require Android"
+    // (`DESKTOP_UNSUPPORTED_MESSAGE`), even though the PARENT entry's own
+    // `runtime` field says "litert-lm".
+    // -------------------------------------------------------------------
+    describe("error-message runtime resolution (final-fix wave, Fix 4)", () => {
+      function withMixedRuntimeVariantInCatalog<T>(run: () => Promise<T>): Promise<T> {
+        const originalEntries = [...LOCAL_MODEL_CATALOG];
+        LOCAL_MODEL_CATALOG.length = 0;
+        LOCAL_MODEL_CATALOG.push(PINNED_ENTRY_WITH_MIXED_RUNTIME_VARIANT);
+        return run().finally(() => {
+          LOCAL_MODEL_CATALOG.length = 0;
+          LOCAL_MODEL_CATALOG.push(...originalEntries);
+        });
+      }
+
+      it("streamSimple: an UNSUPPORTED_PLATFORM rejection for the llama-cpp VARIANT is not mislabelled desktop-unsupported (the litert-lm PARENT's runtime must not gate this)", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              throw new Error("UNSUPPORTED_PLATFORM: nope");
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const pi = makeFakePi();
+          localModelProviderFactory({ invoke, getPreferHardwareModels: () => true })(pi as any);
+
+          const events = await collectEvents(
+            pi.config!.streamSimple!(makeModel("fixture-mixed-runtime-variant"), emptyContext(), undefined) as any,
+          );
+          const errorEvent = events.find((e) => (e as { type: string }).type === "error") as
+            | { type: "error"; error: { errorMessage?: string } }
+            | undefined;
+          expect(errorEvent).toBeDefined();
+          // Old (pre-Fix-4) behavior: `entry.runtime === "litert-lm"` gated
+          // this to DESKTOP_UNSUPPORTED_MESSAGE. Correct behavior: the SLOT
+          // that actually failed to load is llama-cpp, so this falls through
+          // to the generic DOWNLOAD_FIRST_MESSAGE fallback instead.
+          expect(errorEvent!.error.errorMessage).toBe(DOWNLOAD_FIRST_MESSAGE);
+        });
+      });
+
+      it("loadEntryNow: an UNSUPPORTED_PLATFORM rejection for the llama-cpp VARIANT is not mislabelled desktop-unsupported (the litert-lm PARENT's runtime must not gate this)", async () => {
+        await withMixedRuntimeVariantInCatalog(async () => {
+          const invoke = vi.fn();
+          invoke.mockImplementation(async (cmd: string) => {
+            if (cmd === "plugin:file-downloader|get_downloads_root") return { path: "/data/downloads" };
+            if (cmd === "plugin:local-llm|get_device_soc") {
+              return { socManufacturer: "Qualcomm", socModel: "SM8750", hardware: null, board: null };
+            }
+            if (cmd === "plugin:local-llm|load_model") {
+              throw new Error("UNSUPPORTED_PLATFORM: nope");
+            }
+            throw new Error(`unexpected invoke: ${cmd}`);
+          });
+
+          const factory = localModelProviderFactory({ invoke, getPreferHardwareModels: () => true });
+          factory(makeFakePi() as any);
+
+          const result = await factory.loadEntryNow("fixture-mixed-runtime-variant");
+
+          // Old (pre-Fix-4) behavior: `entry.runtime === "litert-lm"` gated
+          // this to `{ ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE }`.
+          // Correct behavior: the SLOT that actually failed to load is
+          // llama-cpp, so this falls through to the generic "Load failed"
+          // message instead.
+          expect(result).toEqual({ ok: false, error: "Load failed: UNSUPPORTED_PLATFORM: nope" });
+        });
+      });
+    });
+  });
 });
 
 describe("sweepOrphanedModelFiles", () => {
@@ -1066,13 +1593,18 @@ describe("sweepOrphanedModelFiles", () => {
     expect(sweepCall, "sweep_orphaned_files must be invoked").toBeDefined();
     const args = sweepCall![1] as { relativeDir: string; keepPaths: string[] };
     expect(args.relativeDir, "the local-model extension sweeps its own models/ dir").toBe("models");
+    // Each kept artifact also keeps its `.pidroid-update-staged` sibling so the
+    // plugin's generic sweep can't delete a completed-but-unpromoted update.
     expect(new Set(args.keepPaths)).toEqual(
-      new Set([
-        "models/fixture-pinned/portable/model.litertlm",
-        "models/fixture-pinned-b/portable/model.litertlm",
-        "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
-        "models/fixture-pinned-variant/portable/model.litertlm",
-      ]),
+      new Set(
+        [
+          "models/fixture-pinned/portable/model.litertlm",
+          "models/fixture-pinned-b/portable/model.litertlm",
+          "models/fixture-pinned-variant/qualcomm-sm8750/model.litertlm",
+          "models/fixture-pinned-variant/portable/model.litertlm",
+          "models/fixture-gguf/portable/model.gguf",
+        ].flatMap((p) => [p, `${p}.pidroid-update-staged`]),
+      ),
     );
   });
 
@@ -1088,12 +1620,16 @@ describe("sweepOrphanedModelFiles", () => {
     const sweepCall = invoke.mock.calls.find((c) => c[0] === "plugin:file-downloader|sweep_orphaned_files");
     const keepPaths: string[] = (sweepCall![1] as { keepPaths: string[] }).keepPaths;
     // A resolved null legitimately means "no hardware variant" → portable slots only.
+    // Each artifact still keeps its `.pidroid-update-staged` sibling.
     expect(new Set(keepPaths)).toEqual(
-      new Set([
-        "models/fixture-pinned/portable/model.litertlm",
-        "models/fixture-pinned-b/portable/model.litertlm",
-        "models/fixture-pinned-variant/portable/model.litertlm",
-      ]),
+      new Set(
+        [
+          "models/fixture-pinned/portable/model.litertlm",
+          "models/fixture-pinned-b/portable/model.litertlm",
+          "models/fixture-pinned-variant/portable/model.litertlm",
+          "models/fixture-gguf/portable/model.gguf",
+        ].flatMap((p) => [p, `${p}.pidroid-update-staged`]),
+      ),
     );
   });
 

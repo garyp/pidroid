@@ -25,6 +25,7 @@
       {
         "vendor": "google",
         "soc": "google-tensor-g5",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -39,6 +40,7 @@
       {
         "vendor": "intel",
         "soc": "intel-lnl",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -53,6 +55,7 @@
       {
         "vendor": "intel",
         "soc": "intel-ptl",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -67,6 +70,7 @@
       {
         "vendor": "qualcomm",
         "soc": "qualcomm-qcs8275",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -81,6 +85,7 @@
       {
         "vendor": "qualcomm",
         "soc": "qualcomm-sm8750",
+        "runtime": "litert-lm",
         "backends": [
           "npu",
           "gpu",
@@ -101,5 +106,37 @@
     "sizeBytes": 3659530240,
     "sha256": "0b2a8980ce155fd97673d8e820b4d29d9c7d99b8fa6806f425d969b145bd52e0",
     "variants": []
+  },
+  "qwen3.5-0.8b": {
+    "pinned": true,
+    "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_K_M.gguf",
+    "fileName": "Qwen3.5-0.8B-Q4_K_M.gguf",
+    "sizeBytes": 549698976,
+    "sha256": "ac7c9d7a1b3e3695bb3bd50f8ceaa97f9c93e99ccc3d3d1a620301b6dd6d3d86",
+    "revision": "cf8a611f6ed2c2060046219a19f12cd3d5ecd67c"
+  },
+  "qwen3.5-9b": {
+    "pinned": true,
+    "url": "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
+    "fileName": "Qwen3.5-9B-Q4_K_M.gguf",
+    "sizeBytes": 5868826976,
+    "sha256": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+    "revision": "9716a636ee4bddc3fed678220b7a33dd2a4160ae"
+  },
+  "gemma-4-e2b-it-gguf": {
+    "pinned": true,
+    "url": "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+    "fileName": "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+    "sizeBytes": 2620370976,
+    "sha256": "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+    "revision": "66a399f68ddd113b06dff02fca9523e55465d11d"
+  },
+  "gemma-4-e4b-it-gguf": {
+    "pinned": true,
+    "url": "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    "fileName": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+    "sizeBytes": 4215695776,
+    "sha256": "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
+    "revision": "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265"
   }
 }

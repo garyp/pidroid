@@ -262,7 +262,9 @@ job is to map those deltas onto the existing `LlmEvent` union.
 An earlier draft of this spec said llama.cpp ships "per-model-family tool-call grammars and parsers",
 implying a fixed list of supported families a model must be on. **That is wrong**, and the
 correction changes where the risk sits. Verified by reading the `common/` sources vendored in
-`llama-cpp-sys-2` 0.1.146 — the exact copy we would ship, not upstream master:
+`llama-cpp-sys-2` 0.1.146, not upstream master. (Task 4 later moved the pin to **0.1.153**; Task 1
+independently confirmed the autoparser and the `PEG_GEMMA4` format are present in *both* vendorings,
+so this passage's conclusion is unaffected by the version change.)
 
 `common/chat.h`'s format enum is only four values: `CONTENT_ONLY`, `PEG_SIMPLE`, `PEG_NATIVE`,
 `PEG_GEMMA4`. The mechanism (`chat-auto-parser-generator.cpp`, `chat-diff-analyzer.cpp`) is a
@@ -399,10 +401,20 @@ resolves it, and should consider both outcomes:
 This applies regardless of **who** publishes it — Google or unsloth. The publisher does not change
 which container it is in or what GGUF can represent.
 
-## Version pinning: 0.1.146, and why not the latest
+## Version pinning: 0.1.153 plus our own shim
 
-**The newest `llama-cpp-2` cannot do tool calling.** This is the most consequential constraint in
-the design, and it is not a preference.
+> **RESOLVED by Task 4 (2026-08-01) — this section originally concluded "pin `=0.1.146`", and that
+> conclusion has been overturned.** The shim spike this section calls for succeeded, so we take the
+> **current** crates (`llama-cpp-2 = "=0.1.153"`, `llama-cpp-sys-2 = "=0.1.153"`) plus our own
+> `extern "C"` shim over `common_chat_*`. The original reasoning is preserved below, corrected
+> in place, so that nobody re-litigates the `0.1.146` pin. Full evidence:
+> [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md).
+
+**The newest `llama-cpp-2` cannot do tool calling *through its own API*.** That much is confirmed
+first-hand and is the most consequential constraint in the design. What this section originally got
+wrong is the inference drawn from it — that the API being absent from the *crate* meant the
+capability was out of reach. The C++ that does the work is still vendored, still compiled, and (as
+Task 4 proved) still linkable from a downstream crate.
 
 The entire OpenAI-compat layer was **deleted upstream** in commit `fed596a` (2026-06-08,
 "remove openai-compatible api functionality"). Verified by inspecting the published crates:
@@ -415,17 +427,32 @@ The entire OpenAI-compat layer was **deleted upstream** in commit `fed596a` (202
 | 0.1.153 (latest) | 2026-07-28 | **gone** | **none** | yes | 187 |
 
 In 0.1.153 there is no `tools_json`, no `parse_tool_calls`, no `ChatParseStateOaicompat` — and the
-underlying `llama_rs_*_oaicompat` C shim is gone from `llama-cpp-sys-2` as well, so it cannot be
-re-wrapped from the outside either. What survives is `apply_chat_template(&[LlamaChatMessage], bool)`,
-which takes role/content pairs only: **there is no way to pass tools into the template at all.**
+underlying `llama_rs_*_oaicompat` C shim is gone from `llama-cpp-sys-2` as well, so *that* FFI
+cannot be re-wrapped from the outside. What survives is
+`apply_chat_template(&[LlamaChatMessage], bool)`, which takes role/content pairs only: **there is no
+way to pass tools into the template at all.** (Task 4 note: this remains exactly true of the
+crate's own FFI. What it does *not* imply — and an earlier reading of this paragraph did imply — is
+that the capability is unreachable. We bind the underlying C++ `common_chat_*` symbols directly,
+bypassing `llama_rs_*_oaicompat` entirely.)
 
-So "use the latest" would mean giving up the single thing that most justifies preferring llama.cpp
-over LiteRT-LM. We pin **`llama-cpp-2 = "=0.1.146"`** — the newest release that still has the API —
-and `llama-cpp-sys-2 = "=0.1.146"` alongside it, because the facade does not pin the sys crate and
-the skew is a hard compile error (the spike hit exactly this: cargo resolved sys 0.1.153 against
-facade 0.1.144, 22 errors, after ~3.5 min of wasted CMake).
+So "use the latest **and nothing else**" would mean giving up the single thing that most justifies
+preferring llama.cpp over LiteRT-LM. This section originally concluded from that: pin
+`llama-cpp-2 = "=0.1.146"`, the newest release that still has the API.
 
-### What 0.1.146 costs us
+**Task 4 overturned that conclusion.** We pin **`llama-cpp-2 = "=0.1.153"`** and
+**`llama-cpp-sys-2 = "=0.1.153"`** and supply the missing FFI ourselves — see "The shim exit"
+below, which is no longer speculative. What survives unchanged from the original reasoning is *why
+both crates must be pinned*: the facade does not pin the sys crate and the skew is a hard compile
+error (the build spike hit exactly this: cargo resolved sys 0.1.153 against facade 0.1.144, 22
+errors, after ~3.5 min of wasted CMake). Task 4 added a second, independent reason — the shim's
+`build.rs` locates the vendored `common/chat.h` by a version-literal registry path, because
+`llama-cpp-sys-2` emits no `cargo:include=`.
+
+### What 0.1.146 would have cost us — the rejected option
+
+> Retained as the record of why `=0.1.146` is **rejected**, not as a description of what we ship.
+> The third item was discovered by Task 4 and is the decisive one; it was not known when this list
+> was first written.
 
 - **8 model architectures**, out of 187. Its vendored llama.cpp already has `GEMMA4`, `QWEN3`,
   `QWEN35`, `QWEN3NEXT`, `SMOLLM3`, `LLAMA4` — every family we would realistically ship on a phone.
@@ -435,10 +462,34 @@ facade 0.1.144, 22 errors, after ~3.5 min of wasted CMake).
   for tool calling forfeits them. (The LiteRT-LM engine keeps its own MTP support — that path is
   unaffected.)
 - **No upstream security or bug fixes** for the vendored llama.cpp without leaving this API.
+- **No KV/prefix reuse for Qwen3.5 — the decisive cost, found by Task 4.** `n_rs_seq` and
+  `llm_arch_supports_rs_rollback()` (recurrent-state rollback, true for exactly `QWEN35`/`QWEN35MOE`)
+  exist **only** in 0.1.153; the string `n_rs_seq` appears 0 times in 0.1.146's entire tree. Qwen3.5
+  is a hybrid recurrent architecture, and in 0.1.146 `llama_memory_recurrent::seq_rm` returns
+  `false` for *any* partial truncation, with `llama_memory_hybrid::seq_rm` propagating the failure.
+  So the `llama_memory_seq_rm(mem, seq, keep, -1)` that prefix reuse depends on cannot succeed for
+  `keep > 0`: every turn reprocesses the whole prompt. Two of the five models the catalog locks are
+  Qwen3.5, which makes this a correctness gap in a shipped feature, not a missed optimisation.
 
 ### Is there a replacement API in the newer versions?
 
-**Partially, and the missing part is the important part.** What 0.1.153 still exposes:
+**No — and Task 4 established that it is not coming, either.** The technical survey below was
+confirmed first-hand against the extracted 0.1.153 crates; what it lacked was the forward-looking
+half:
+
+- **The crate maintainers were asked to restore the API, and declined.** PR #1048, "feat:
+  reintroduce api for tool use templating" (opened 2026-06-17), was **closed unmerged** on
+  2026-06-22. Both maintainers argued the same line: llama-cpp-rs should be "dead simple, very
+  close to raw bindings", and chat templating / tool-call parsing "is best done in rust, outside of
+  llama.cpp".
+- **Upstream llama.cpp has not re-exposed a C entry point either.** At master, `common/chat.h` has
+  no `extern "C"` and traffics in `std::string`/`std::vector`/`std::unique_ptr`; the only
+  chat-related C API in `include/llama.h` is still `llama_chat_apply_template`, taking
+  role/content `llama_chat_message` pairs. Wrapping *that* would be strictly better than owning a
+  shim — but it does not exist, so the option is void.
+
+The practical consequence is that **the FFI is ours to maintain in either version**, which removes
+the main argument for the frozen pin. What 0.1.153 still exposes natively:
 
 - `json_schema_to_grammar(schema_json) -> String` (`lib.rs:328`) — a tool's JSON schema to GBNF.
 - `LlamaSampler::grammar` / `grammar_lazy` / `grammar_lazy_patterns` — unchanged.
@@ -480,6 +531,13 @@ Ranking, for Task 4: **shim > pin 0.1.146 > Rust-native**. But adopt `llguidance
 half regardless of which path wins — it is available in both versions and is a cleaner fit than
 `json_schema_to_grammar` + GBNF.
 
+> **Task 4 outcome:** the ranking is **preserved**, and the gap between first and second place is
+> much wider than this section assumed — see the Qwen3.5 item added above. `llguidance` is adopted
+> as directed. Worth recording for honesty: the crate maintainers argue for option (c), and claim
+> minijinja outperforms llama.cpp's jinja and llguidance outperforms GBNF. Those are performance
+> arguments; ours is a correctness/coverage one (knowing each family's tool-call convention), and
+> it is the binding constraint for a tool-driven agent.
+
 ### The shim exit — better than it first appears
 
 `common/chat.cpp`, `chat-auto-parser-*.cpp` and `chat-diff-analyzer.cpp` are **still vendored and
@@ -487,25 +545,44 @@ still compiled** in 0.1.153, behind a `common` cargo feature that is **on by def
 `llama-cpp-sys-2` and `llama-cpp-2`. The C++ engine is in the build; only the FFI wrapper exposing
 it to Rust was deleted.
 
-The removal itself reads as collateral rather than deprecation: `fed596a` removed `examples/server`,
-`examples/openai_stream.rs` and `wrapper_oai.cpp`/`.h` together (22 files, −4281 lines), with the
-commit message "remove openai-compatible api functionality" and no stated rationale or replacement.
-It looks like dropping an example OpenAI server, with the wrapper going along with it — not a
-judgement that the API was wrong.
+**Correction (Task 4): the removal was deliberate, not collateral.** This paragraph originally read
+"The removal itself reads as collateral rather than deprecation … no stated rationale or
+replacement. It looks like dropping an example OpenAI server, with the wrapper going along with it
+— not a judgement that the API was wrong." That is factually wrong. `fed596a` (22 files, −4281
+lines) is the squash of **PR #1037**, whose body argues the removal at length as deliberate scope
+reduction — "It's far simpler to maintain going forward, it fits better with the scope of this
+project (to be direct low-level bindings of the libllama.a API)" — and names the proximate trigger:
+upstream llama.cpp moved `common_chat_msg_diff_to_json_oaicompat()` out of `common` and into
+`server`, so the crate could no longer link it without building llama-server.
+
+The correction does **not** change the decision; it changes the reason. It removes a bad reason for
+taking the shim ("they'll probably bring it back, so don't strand ourselves") and replaces it with
+the real one: **nobody upstream will maintain this for us in either version**, so the maintenance
+burden is identical whether we pin or not — and pinning adds a frozen llama.cpp on top of it. It
+also has one direct consequence for the shim itself: `common_chat_msg_diff_to_json_oaicompat` is
+gone from `common`, so we must serialize `common_chat_msg_diff` ourselves.
 
 That makes carrying **our own `extern "C"` shim over `common_chat_*`** a more attractive option than
 a dead-end pin: we would be re-adding roughly what `fed596a` deleted, scoped to the three or four
 entry points we need, in our own repo where we control it — while tracking current llama.cpp.
 
-**This is unverified in one specific way**: whether a downstream crate's `cc`-compiled shim can link
-`common_chat_*` symbols out of `llama-cpp-sys-2`'s build. That is a small, cheap experiment, and the
-plan runs it as **Task 4** before any engine code is written, precisely so we are not committed to a
-frozen dependency by default.
+**This was unverified in one specific way** — whether a downstream crate's `cc`-compiled shim can
+link `common_chat_*` symbols out of `llama-cpp-sys-2`'s build — and the plan ran it as **Task 4**
+before any engine code was written, precisely so we would not be committed to a frozen dependency by
+default.
 
-**Decision rule for Task 4:** if the shim links, take latest `llama-cpp-2` plus our shim — better
-llama.cpp, ongoing upgrades, and speculative decoding becomes reachable. If it does not, fall back
-to pinning 0.1.146 and accept the dead-end with the costs enumerated above. Either way the engine
-code above is unchanged; only how we obtain the template/parse calls differs.
+**Task 4 result: it links. On both targets.** Host (`x86_64-unknown-linux-gnu`) and
+`aarch64-linux-android`, in both a bin and a release cdylib. The host build additionally *ran* the
+full round trip — `common_chat_templates_init` → `common_chat_templates_apply` with a real tool in
+`inputs.tools` → `common_chat_parse` — so this is verified at runtime, not merely at link. The
+aarch64 binary resolved 1254 `common_chat_*` symbols out of `libllama-common.a`. Output and symbol
+dumps: [`../decisions/2026-08-01-llama-cpp-version-choice.md`](../decisions/2026-08-01-llama-cpp-version-choice.md) §2.
+
+**Decision, per that rule:** take current `llama-cpp-2` (`=0.1.153`) plus our shim — better
+llama.cpp, ongoing upgrades, `n_rs_seq` rollback (without which Qwen3.5 prefix reuse is impossible),
+and speculative decoding becomes reachable later (still out of v1 scope — do not implement). The
+engine code above is unchanged; only how we obtain the template/parse calls differs. Shim surface
+sketch and size estimate: decision doc §5.3; five binding implementation traps: §7.
 
 ## v1 scope, and why
 
@@ -545,17 +622,21 @@ mistake for one:
 - **`mmproj-*.gguf`** — the vision/audio projector (~1–2 GB). Only needed for multimodal, which is
   out of v1 scope; skip it.
 - **`mtp-*.gguf`** — an MTP drafter for speculative decoding (Gemma 4 ships one; the
-  `gemma4-assistant` architecture is present in our pinned llama.cpp). Unusable at our pinned crate
-  version anyway, per the speculative-decoding note above.
+  `gemma4-assistant` architecture is present in our pinned llama.cpp). Out of v1 scope regardless,
+  per the speculative-decoding note below.
 
 Both are additional *entries* in a repo listing, so "pick the file matching the requested quant"
 must be a positive match, not "the only `.gguf` present".
 
 ### No speculative decoding
 
-**This is a consequence of the version decision** (Task 4), not an independent scope choice.
-`llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in 0.1.153; it is
-absent from 0.1.146.
+**This was framed as a consequence of the version decision** (Task 4), not an independent scope
+choice: `llama-cpp-2` gained it (`src/speculative.rs`, `llama_rs_mtp_speculative_*`) in 0.1.153 and
+it is absent from 0.1.146, so the then-assumed `=0.1.146` pin forfeited it.
+
+**Task 4 outcome: the constraint is gone, the exclusion stands.** We now pin `=0.1.153`, which has
+`src/speculative.rs`, so speculative decoding is *reachable*. It remains **out of v1 scope** — as a
+deliberate choice now rather than a forced one. Do not implement it in this plan.
 
 **Correction to an earlier draft of this spec.** That draft claimed speculative decoding needs a
 second GGUF per entry, and therefore shared the multi-artifact-catalog prerequisite with `mtmd`

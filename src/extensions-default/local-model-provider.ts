@@ -108,7 +108,14 @@ import {
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { LlmEvent } from "@pidroid/plugin-local-llm";
-import { LOCAL_MODEL_CATALOG, isPinned, modelRelativePath, type LocalModelEntry } from "../local-llm/catalog";
+import {
+  LOCAL_MODEL_CATALOG,
+  isPinned,
+  modelRelativePath,
+  runtimeForSlot,
+  type LocalModelEntry,
+  type LocalLlmRuntime,
+} from "../local-llm/catalog";
 import { selectArtifact, type DeviceSoc } from "../local-llm/select-variant";
 import { modelFileKeepPaths } from "../local-llm/orphan-sweep";
 import { LOCAL_LLM_PROVIDER_ID } from "../local-llm/provider-id";
@@ -286,13 +293,29 @@ const MTP_UNSUPPORTED_MESSAGE =
  * for an already-downloaded, pinned entry (see its own doc comment), so
  * the same fallback would be actively wrong there. `loadEntryNow` has its
  * own catch block with its own fallback message instead.
+ *
+ * Takes the failing entry's `runtime`: `UNSUPPORTED_PLATFORM` is a real
+ * desktop-unsupported signal only for `litert-lm` (`desktop.rs`'s stub
+ * rejects EVERY litert-lm call outright on non-Android). llama.cpp DOES run
+ * on desktop — see `engine.rs`'s `LLAMA_CPP_UNSUPPORTED_TARGET` (only ever
+ * compiled in for a target outside the llama.cpp dependency table, in
+ * practice iOS only, which PiDroid does not ship), which happens to share
+ * the same `"UNSUPPORTED_PLATFORM: ..."` string prefix as litert-lm's
+ * desktop stub even though it means something entirely different (a
+ * build-target gate, not "this whole runtime is Android-only") — so an
+ * `UNSUPPORTED_PLATFORM`-prefixed rejection for a `llama-cpp` entry must NOT
+ * be mislabelled "On-device models require Android"; it falls through to
+ * the same DOWNLOAD_FIRST_MESSAGE fallback as any other unrecognized
+ * failure.
  */
-function describeLoadError(err: unknown): string {
+function describeLoadError(err: unknown, runtime: LocalLlmRuntime): string {
   const message = err instanceof Error ? err.message : String(err);
   if (message.includes(MTP_UNSUPPORTED_MARKER)) {
     return MTP_UNSUPPORTED_MESSAGE;
   }
-  return message.startsWith(UNSUPPORTED_PLATFORM_PREFIX) ? DESKTOP_UNSUPPORTED_MESSAGE : DOWNLOAD_FIRST_MESSAGE;
+  return runtime === "litert-lm" && message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)
+    ? DESKTOP_UNSUPPORTED_MESSAGE
+    : DOWNLOAD_FIRST_MESSAGE;
 }
 
 /**
@@ -300,8 +323,8 @@ function describeLoadError(err: unknown): string {
  * either the lazy `load_model` call or `generate` itself rejecting before a
  * single wire event arrived. See design decision 2 above.
  */
-function toReadableStreamError(err: unknown): string {
-  return describeLoadError(err);
+function toReadableStreamError(err: unknown, runtime: LocalLlmRuntime): string {
+  return describeLoadError(err, runtime);
 }
 
 /** Result of an explicit "Load now" attempt (`LocalModelSection.tsx`'s
@@ -452,20 +475,65 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
      * command's name or argument shape ever changes. `loadEntryNow` below is
      * a SECOND call site sharing this same duplicated-contract concern —
      * check both places.
+     *
+     * Takes `onSlotResolved`, called SYNCHRONOUSLY the moment the slot's
+     * runtime is known — before the `load_model` invoke that can reject. A
+     * caller that needs to describe a load (or the `generate` call that
+     * follows it) failing can use it to capture the right per-slot runtime
+     * for `toReadableStreamError` instead of falling back to the parent
+     * entry's. This can't instead be a return value: a rejected promise
+     * never reaches a `return` statement, so a caller relying on the
+     * resolved value alone would lose it on exactly the failure path that
+     * needs it most (see this function's own call site in `streamSimple`).
      */
-    async function ensureModelLoaded(entry: LocalModelEntry & { fileName: string }): Promise<void> {
+    async function ensureModelLoaded(
+      entry: LocalModelEntry & { fileName: string },
+      onSlotResolved?: (runtime: LocalLlmRuntime) => void,
+    ): Promise<void> {
       const preferHardware = deps.getPreferHardwareModels();
       const deviceSoc = await resolveDeviceSoc();
       // Non-null: entry is pinned (guaranteed by the caller), which
       // guarantees selectArtifact's portable fallback.
       const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
-      const modelKey = `${entry.id}:${preferred.soc}`;
+      // Fix round 1 (Task 9 review, Important 2): the SLOT's own runtime,
+      // not `entry.runtime` — `modelPath` below is already computed per slot
+      // via `modelRelativePath` -> `runtimeForSlot`, so a variant whose
+      // runtime differs from its parent entry's (see `runtimeForSlot`'s doc
+      // comment in ../local-llm/catalog) previously shipped a `.gguf` path
+      // together with `runtime: "litert-lm"` (or vice versa) — when that
+      // mismatch resolves to the `llama-cpp` engine, its magic-byte assertion
+      // then fails at load; when it resolves to `litert-lm`, Kotlin has no
+      // equivalent check and fails opaquely inside LiteRT-LM instead.
+      // `slotRuntime` is the single source both the path and the payload's
+      // `runtime`/`contextSize` now read from, so the two can never disagree
+      // again.
+      const slotRuntime = runtimeForSlot(entry, preferred.soc);
+      onSlotResolved?.(slotRuntime);
+      // Includes the slot's runtime, not just id + soc: switching between two
+      // catalog entries that happen to share an id/soc pairing but differ in
+      // runtime (should never happen for the SAME id today, but the key must
+      // still be correct in principle) must still trigger a reload, since the
+      // native engine slot is keyed by runtime too (see engine.rs's
+      // cross-runtime swap). Using `slotRuntime` here (rather than
+      // `entry.runtime`) is a no-op for the "portable" slot — `runtimeForSlot`
+      // returns `entry.runtime` there by definition — and only changes
+      // anything for a non-portable slot whose variant declares its own
+      // runtime, which is exactly the case this key must get right.
+      const modelKey = `${entry.id}:${preferred.soc}:${slotRuntime}`;
       if (loadedModelKey === modelKey) return;
       const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
       const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
       await deps.invoke("plugin:local-llm|load_model", {
         modelPath,
         backend: "auto",
+        runtime: slotRuntime,
+        // n_ctx is a llama.cpp load parameter; a .litertlm artifact bakes its
+        // cache_length in at conversion time, so sending one for litert-lm
+        // would imply a knob that does not exist. Gated on the SLOT's
+        // runtime (see above) — `contextWindow` itself stays an entry-level
+        // field (no per-variant override exists in the catalog schema), so
+        // only the gating condition, not the value, is per-slot.
+        contextSize: slotRuntime === "llama-cpp" ? entry.contextWindow : undefined,
         speculativeDecoding: speculativeDecodingMode,
       });
       loadedModelKey = modelKey;
@@ -484,17 +552,35 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
       if (!entry || !isPinned(entry)) {
         return { ok: false, error: "Model is not downloaded." };
       }
+      // Fix round 4 (final-fix wave, Fix 4): defaults to the parent entry's
+      // runtime so an error thrown BEFORE `runtimeForSlot` resolves below
+      // (e.g. `get_downloads_root` failing) still has something to report
+      // with — overwritten with the real SLOT runtime the moment it's known,
+      // same as `ensureModelLoaded`'s returned value serves `streamSimple`.
+      let slotRuntimeForError: LocalLlmRuntime = entry.runtime;
       try {
         const preferHardware = deps.getPreferHardwareModels();
         const deviceSoc = await resolveDeviceSoc();
         // Non-null: isPinned(entry) guarantees selectArtifact's portable fallback.
         const preferred = selectArtifact(entry, deviceSoc, preferHardware)!;
-        const modelKey = `${entry.id}:${preferred.soc}`;
+        // Fix round 1 (Task 9 review, Important 2): same per-slot resolution
+        // as ensureModelLoaded above — see its comment.
+        const slotRuntime = runtimeForSlot(entry, preferred.soc);
+        slotRuntimeForError = slotRuntime;
+        // Same runtime-qualified key as ensureModelLoaded above — see its
+        // comment.
+        const modelKey = `${entry.id}:${preferred.soc}:${slotRuntime}`;
         const { path: downloadsRoot } = await deps.invoke<{ path: string }>("plugin:file-downloader|get_downloads_root");
         const modelPath = joinDownloadsPath(downloadsRoot, modelRelativePath(entry, preferred.soc));
         const result = await deps.invoke<{ activeBackend: string; supportsSpeculativeDecoding?: boolean }>(
           "plugin:local-llm|load_model",
-          { modelPath, backend: "auto", speculativeDecoding: speculativeDecodingMode },
+          {
+            modelPath,
+            backend: "auto",
+            runtime: slotRuntime,
+            contextSize: slotRuntime === "llama-cpp" ? entry.contextWindow : undefined,
+            speculativeDecoding: speculativeDecodingMode,
+          },
         );
         loadedModelKey = modelKey;
         return { ok: true, ...result };
@@ -508,9 +594,24 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
         // a fine multi-hundred-MB file for no reason. This catch keeps the
         // two recognizable failure modes (MTP-unsupported, desktop) but gives
         // any other failure its own message instead.
+        //
+        // Same runtime gate as `describeLoadError` above (fix round 1,
+        // Important 2): `UNSUPPORTED_PLATFORM` only means "desktop is
+        // unsupported" for litert-lm — llama.cpp runs on desktop, so an
+        // UNSUPPORTED_PLATFORM-prefixed rejection for a llama-cpp entry must
+        // fall through to the generic "Load failed" message instead.
+        //
+        // Fix round 4 (final-fix wave, Fix 4): reads `slotRuntimeForError`
+        // (the resolved SLOT runtime), not `entry.runtime` — the fourth and
+        // final instance of the per-slot-runtime bug family closed on this
+        // branch; a variant whose runtime differs from its parent entry's
+        // must not have desktop-unsupported errors mislabelled using the
+        // wrong runtime's gate.
         const message = err instanceof Error ? err.message : String(err);
         if (message.includes(MTP_UNSUPPORTED_MARKER)) return { ok: false, error: MTP_UNSUPPORTED_MESSAGE };
-        if (message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        if (slotRuntimeForError === "litert-lm" && message.startsWith(UNSUPPORTED_PLATFORM_PREFIX)) {
+          return { ok: false, error: DESKTOP_UNSUPPORTED_MESSAGE };
+        }
         return { ok: false, error: `Load failed: ${message}` };
       }
     }
@@ -640,6 +741,19 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           handleEvent(event);
         };
 
+        // Fix round 4 (final-fix wave, Fix 4): defaults to the parent entry's
+        // runtime so a failure thrown BEFORE `ensureModelLoaded` even gets to
+        // resolve the real SLOT runtime (e.g. the pre-load abort check) still
+        // has something to report with; overwritten via `ensureModelLoaded`'s
+        // `onSlotResolved` callback the moment the slot is known — SYNCHRONOUSLY,
+        // before the `load_model` invoke that can reject — so the `catch`
+        // below describes the error using the SLOT that was actually
+        // (attempted to be) loaded, not the parent entry's, even when
+        // `ensureModelLoaded` itself rejects (see its own doc comment for why
+        // a return value alone can't do this). See `toReadableStreamError`'s
+        // call site below.
+        let slotRuntimeForError: LocalLlmRuntime = entry.runtime;
+
         try {
           // Fix round 1 (A): if the caller already aborted before we even
           // started, don't touch invoke() at all — skip the (potentially
@@ -652,7 +766,9 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
             return;
           }
 
-          await ensureModelLoaded(entry);
+          await ensureModelLoaded(entry, (runtime) => {
+            slotRuntimeForError = runtime;
+          });
 
           // Fix round 1 (A): re-check immediately after the load resolves.
           // `generate` has NOT been invoked yet at this point, so the
@@ -701,7 +817,12 @@ export function localModelProviderFactory(deps: LocalModelProviderDeps): LocalMo
           // through `onWireEvent` also detaches the abort listener: a
           // genuine invoke REJECTION is the one case where the invoke
           // settling really does mean no stream is coming.
-          onWireEvent({ type: "error", message: toReadableStreamError(err) });
+          //
+          // Fix round 4 (final-fix wave, Fix 4): `slotRuntimeForError`, not
+          // `entry.runtime` — the third and fourth instances of the same
+          // per-slot-runtime bug family are `loadEntryNow`'s catch above and
+          // this call site; both now read the resolved SLOT runtime.
+          onWireEvent({ type: "error", message: toReadableStreamError(err, slotRuntimeForError) });
         }
       })();
 

@@ -1,13 +1,43 @@
-# On-Device LLM (LiteRT-LM)
+# On-Device LLM (LiteRT-LM + llama.cpp)
 
 How PiDroid runs pi-coding-agent against a model executing entirely on-device, with no
 network dependency at inference time. Read this before touching `src-tauri/plugins/tauri-plugin-local-llm/`,
 `src-tauri/plugins/tauri-plugin-file-downloader/`, `src/local-llm/`, `src/extensions-default/local-model-provider.ts`,
 or `src/agent/local-llm/`.
 
-**Related docs:** `docs/superpowers/specs/2026-07-24-local-llm-litert-design.md` (original design + validation
-log), `docs/architecture/security.md` (capability gating referenced below), `docs/superpowers/decisions/2026-05-20-shadow-dir-vs-tauri-plugin.md`
-(why these two features are Tauri plugins, not shadow-dir code).
+**Two engines, one plugin.** `tauri-plugin-local-llm` hosts TWO on-device inference engines behind
+one Rust trait: the original **LiteRT-LM** engine (a thin forwarder into a Kotlin/JNI host, Android
+only) and a newer **llama.cpp** engine (Rust-native via `llama-cpp-2`, every platform the crate
+targets — Android, Linux, macOS, Windows). Which one runs a given catalog entry is a per-entry (and
+per hardware-variant) **catalog field**, not something sniffed from the file — see "Two runtimes
+behind one plugin" below. **The shipping catalog now carries both**: four `litert-lm` entries
+(`qwen3-0.6b`, `qwen3-8b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`) and four `llama-cpp` GGUF entries
+(`qwen3.5-0.8b`, `qwen3.5-9b`, `gemma-4-e2b-it-gguf`, `gemma-4-e4b-it-gguf` — pinned by HF revision
+SHA, see `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md`). The llama.cpp path is
+therefore no longer dormant, but it has still **never been verified on a real Android device or
+emulator**, and constrained decoding is gated OFF by default for it — see "llama.cpp's own
+constrained decoding" and "What remains unverified" below.
+
+Most of this document — everything under "The `pidroid-local` provider seam" through "Speculative
+decoding (MTP) knob" — describes the **LiteRT-LM engine specifically** and is marked as such in each
+section's heading. Sections that apply to both engines, or exist only for llama.cpp, say so
+explicitly.
+
+**Related docs:**
+- `docs/superpowers/specs/2026-07-24-local-llm-litert-design.md` — original (LiteRT-LM-only) design +
+  validation log.
+- `docs/superpowers/specs/2026-07-31-local-llm-llama-cpp-design.md` — the llama.cpp runtime's design spec.
+- `docs/superpowers/decisions/2026-07-31-llama-cpp-android-build-spike.md` — the build/toolchain spike
+  that proved `llama-cpp-2` links and runs on `aarch64-linux-android` before Task 5 committed to it.
+- `docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md` — why `llama-cpp-2`/
+  `llama-cpp-sys-2` are pinned at exactly `=0.1.153`, the `common_chat_*` shim rationale, and (§10) what
+  Task 6 measured about `n_rs_seq`/KV-prefix reuse on Qwen3.5.
+- `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md` — the locked GGUF artifacts
+  (repo/revision/quant/sha256) for every llama.cpp catalog entry, including the Android-emulator test
+  model this document's "Test-model provisioning" section describes.
+- `docs/architecture/security.md` (capability gating referenced below).
+- `docs/superpowers/decisions/2026-05-20-shadow-dir-vs-tauri-plugin.md` (why these two features are
+  Tauri plugins, not shadow-dir code).
 
 ---
 
@@ -23,7 +53,9 @@ touches PiDroid or generated types at all.
 
 - **`tauri-plugin-file-downloader`** — generic background downloads via Android `DownloadManager`.
   Model-agnostic: moves `(url, headers) → file` and knows nothing about LLMs.
-- **`tauri-plugin-local-llm`** — the LiteRT-LM engine host (load, generate, cancel, status).
+- **`tauri-plugin-local-llm`** — the on-device engine host (load, generate, cancel, status), now
+  hosting BOTH the LiteRT-LM engine (Kotlin/JNI, Android only) and the llama.cpp engine (Rust-native,
+  every platform) behind one dispatcher — see "Two runtimes behind one plugin" below.
 
 **Self-contained, future-standalone.** Both are structured for later extraction into their own
 repositories: own workspace crate, standard plugin layout (Rust core, `android/`, `guest-js/`,
@@ -72,18 +104,115 @@ migration. Full detail and citations: `src-tauri/plugins/tauri-plugin-local-llm/
 
 ---
 
+## Two runtimes behind one plugin
+
+`src-tauri/plugins/tauri-plugin-local-llm/src/engine.rs` defines one trait, `LocalLlmEngine`
+(`load`/`generate`/`cancel_generation`/`unload`/`status`/`runtime`), implemented by two structs:
+
+- **`LiteRtLmEngine`** (`litertlm_engine.rs`) — a thin forwarder to the Kotlin/JNI host
+  (`LiteRtLmEngineHost.kt`), Android only. Everything from "The `pidroid-local` provider seam" through
+  "Speculative decoding (MTP) knob" below describes this engine.
+- **`LlamaCppEngine`** (`llama_cpp_engine.rs` + the `llama/` submodule) — Rust-native, built directly
+  against `llama-cpp-2`/`llama-cpp-sys-2` (pinned `=0.1.153`) plus a hand-written `extern "C"` shim
+  over llama.cpp's own `common_chat_*` C++ API. No Kotlin, no JNI, no second Gradle module — it
+  compiles for every platform the plugin's `Cargo.toml` targets (`android`, `linux`, `macos`,
+  `windows`), which is what makes it directly testable on a development host via `cargo test`, not
+  only on-device (see "What remains unverified" at the end of this document and
+  `docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md`).
+
+**Dispatch.** `LocalLlm` (also `engine.rs`) holds `RwLock<Option<Box<dyn LocalLlmEngine>>>` — **at
+most one engine resident at a time**, across both types. `load_model` parses the request's
+`runtime` field first (`Runtime::parse`, from `models.rs`), and if it differs from whatever is
+currently resident, releases the old engine (its own `unload()`, which is what actually frees
+multi-gigabyte weights) BEFORE constructing the new one — never the other way around, since two
+resident engines at once is the OOM this design exists to prevent on a phone. This is a hard
+memory constraint, not a style choice, and it is why llama.cpp lives inside this plugin rather than
+as a second plugin: two plugins would mean two independent locks with no shared view of what is
+resident. See `engine.rs`'s own extensive doc comments (`load_into_slot`) for the ordering guarantees
+and their unit-test coverage.
+
+**Selection is a catalog field, known before the file exists.** `src/local-llm/catalog.ts`'s
+`LocalLlmRuntime = "litert-lm" | "llama-cpp"` is authored per `LocalModelEntry` AND, independently,
+per `LocalModelVariant` (a hardware-specific artifact can run a DIFFERENT engine than its parent
+entry — `runtimeForSlot(entry, soc)` resolves the effective runtime for a given SoC slot, falling
+back to the entry's own `runtime` for the portable slot or an unrecognized SoC; `backendsForSlot`
+does the analogous thing for the backend list). The runtime decides the artifact's file EXTENSION
+(`artifactFileName`: `model.litertlm` vs `model.gguf`) but lands in the exact same
+`downloads/models/<id>/<soc>/` directory layout either way — see "Model storage path" below, which
+applies to both engines unchanged. `local-model-provider.ts` reads `runtimeForSlot` once per load and
+sends it on the wire (`load_model`'s `runtime` field, plus `contextSize: entry.contextWindow` for a
+`llama-cpp` slot only — a LiteRT-LM artifact bakes its context length in at conversion time, so the
+field is meaningless for that runtime and always omitted).
+
+**The wire protocol needed NO per-runtime changes.** `LlmEvent` (`text_delta` / `thinking_delta` /
+`tool_call` / `usage` / `done` / `error`) is the same tagged union for both engines — this was a
+deliberate Task 3 design goal, not an accident, and it is why `src/agent/local-llm/event-adapter.ts`
+and `src/agent/local-llm/request-mapping.ts` needed zero edits to add the second engine. Both engines
+independently produce the SAME shapes: LiteRT-LM's Kotlin host hand-builds them
+(`LocalLlmPlugin.toJSObject`); llama.cpp's Rust engine builds them from
+`common_chat_parse`/`common_chat_msg_diff`'s structured output (`generate.rs`'s
+`chat_delta_to_events`) — see "Output text is scanned, not passed through" below for why that
+matters (llama.cpp does NOT need an equivalent of `response-text-scanner.ts`).
+
+**`constrainedDecoding`/`enableThinking`/`speculativeDecoding` are shared REQUEST fields with
+per-engine INTERPRETATIONS**, not per-engine fields — see each field's own section below for what each
+engine actually does with it. `speculativeDecoding` is the one exception worth flagging up front:
+`LlamaCppEngine`'s `LoadModelRequest` construction never reads it at all — a documented no-op for
+`llama-cpp`, not a bug (llama.cpp v1 scope excludes speculative decoding entirely; see "Speculative
+decoding (MTP) knob" below).
+
+### Build and toolchain (llama.cpp only)
+
+`llama-cpp-sys-2` is a CMake-based sys crate — it compiles llama.cpp's C/C++ sources, not just links
+a prebuilt library. Two consequences worth knowing before touching `Cargo.toml` or the Android build:
+
+- **`ANDROID_NDK_ROOT` is load-bearing.** The CMake invocation needs it to find the NDK's toolchain
+  file; `source scripts/android-env.sh` sets it (see AGENTS.md). Without it, the sys crate's build
+  script fails during `cargo build --target aarch64-linux-android`, not silently.
+- **`libc++_shared.so` packaging.** The crate's `android-shared-stdcxx` feature (default-on for this
+  plugin — see `Cargo.toml`'s comment) makes CMake set `ANDROID_STL=c++_shared` and emit
+  `cargo:rustc-link-lib=c++_shared`, which is what makes `cargo_mobile2` auto-package
+  `libc++_shared.so` into the APK's `jniLibs` alongside `libpidroid_lib.so`. Confirmed via
+  `llvm-readelf -d`: the linked `.so`'s `DT_NEEDED` includes `libc++_shared.so` (plus `libdl.so`/
+  `libm.so`/`libc.so`) — see the version-choice decision doc §2.2 for the full on-device-target build
+  log this was verified against.
+- **The `common_chat_*` shim, and the symbol-linkage trap it guards against.** The pinned
+  `llama-cpp-2` release deleted its own OpenAI-compat tool-calling FFI upstream (PR #1037), so
+  `shim/chat_shim.cpp` compiles directly against llama.cpp's own `common/chat.h` and links
+  `common_chat_*` symbols out of `libllama-common.a` (still built by the crate's default `common`
+  feature). Because `libpidroid_lib.so` is a **cdylib**, rustc applies no `-Wl,--no-undefined` —
+  if nothing in the Rust link graph referenced `llama_cpp_2`, the crate's rlibs (and the
+  `common_chat_*` symbols with them) would silently drop out of the final `.so`, and the build would
+  report success while every model load fails with a `dlopen` error far from the actual cause.
+  `scripts/check-llama-shim-symbols.sh` is the guard: it inspects the built `.so` with `llvm-nm` and
+  fails loudly if `common_chat_*` is undefined, or if neither `common_chat_*` nor the shim's own
+  `pidroid_chat_*` symbols are defined at all (which would mean the check passed vacuously against a
+  library that never linked the shim in the first place). It runs automatically via the npm `post*`
+  hooks on `test:android:build`/`build:apk` — see the script's own header comment for the full
+  rationale and where else it can be pointed.
+- **The pin itself is `=0.1.153`, a floor we own a shim for, not a frozen dead end.** See
+  `docs/superpowers/decisions/2026-08-01-llama-cpp-version-choice.md` for the full version-choice
+  writeup (why not `0.1.146`, what `0.1.153` unlocked for Qwen3.5's `n_rs_seq`/recurrent-state
+  rollback) and AGENTS.md's "Critical gotchas" for the one-paragraph summary.
+
+---
+
 ## The `pidroid-local` provider seam
 
+Engine-agnostic — this section describes the ONE code path both engines share on the JS/worker side.
 `src/extensions-default/local-model-provider.ts` registers a `pi.registerProvider("pidroid-local",
 {...})` extension — the same **documented custom-streaming-API path**
 (`pi-coding-agent`'s `docs/custom-provider.md`) `anthropic-oauth-provider.ts` uses, not a fork of
 the request pipeline:
 
 - `streamSimple(model, context, options)` is the entire integration point. It resolves the
-  catalog entry for `model.id`, lazily loads its file into the native engine
-  (`plugin:local-llm|load_model`, backend `"auto"`), mints a fresh `requestId`, and invokes
+  catalog entry for `model.id`, resolves the effective slot runtime (`runtimeForSlot(entry,
+  preferred.soc)` — see "Two runtimes behind one plugin" above), lazily loads its file into the
+  native engine (`plugin:local-llm|load_model`, backend `"auto"`, plus `runtime` and — for a
+  `llama-cpp` slot only — `contextSize: entry.contextWindow`), mints a fresh `requestId`, and invokes
   `plugin:local-llm|generate` with a Tauri `Channel` whose events are adapted
-  (`src/agent/local-llm/event-adapter.ts`) into pi-ai's `AssistantMessageEventStream`.
+  (`src/agent/local-llm/event-adapter.ts`) into pi-ai's `AssistantMessageEventStream` — unchanged by
+  which engine actually produced them, since `LlmEvent` is one wire shape for both (see above).
 - **No `llm_request`, no `provider_hosts` allowlist entry, no HTTP.** The transport is Tauri
   `invoke()` calls through the worker's already-proxied `@tauri-apps/api/core` (the same `invoke`
   `worker.ts` uses for `approval_enforce`/`pin_extension`) — never the `fetch` shim. This means
@@ -129,7 +258,8 @@ alongside `streamSimple` and its own `models[]` — those top-level fields are p
 `pi-coding-agent`'s own `validateExtensionProvider` bookkeeping ("`baseUrl` is required when defining
 custom models", "no authentication method configured"), never actually used for a network request:
 `composeModelProvider` only ever invokes this provider's own `streamSimple` (backed by Tauri
-`invoke()` to the on-device LiteRT-LM plugin, never `pi.fetch` or pi-ai's built-in HTTP client)
+`invoke()` to the on-device local-llm plugin — whichever engine the entry's `runtime` names — never
+`pi.fetch` or pi-ai's built-in HTTP client)
 because `local-model-provider`'s id has no built-in base, its `api` matches every one of its own
 `models[]` entries, and none of them overrides its own `baseUrl`/`api`. That combination — no
 built-in base, `api` matching all of the provider's own models — is what makes "`register-provider`
@@ -149,7 +279,7 @@ Bearer-token Anthropic Messages-API traffic genuinely leave the device.
 
 ---
 
-## Output text is scanned, not passed through
+## Output text is scanned, not passed through (LiteRT-LM only)
 
 `src/agent/local-llm/response-text-scanner.ts` sits between the plugin's wire `text_delta`
 events and `event-adapter.ts`'s pi-ai event emission. It exists because a raw on-device decode
@@ -187,9 +317,35 @@ Markers can arrive split across wire deltas, so the scanner withholds any traili
 match and releases it on `flush()` (called on `done`/`error`/`tool_call`) — no output is
 dropped, only delayed.
 
+### llama.cpp needs no equivalent scanner
+
+Both problems this section solves are structural non-issues for the llama.cpp engine, because
+llama.cpp's own `common_chat_parse` (via the `common_chat_*` shim — see "Two runtimes behind one
+plugin" above) already separates a turn into `content` / `reasoning_content` / `tool_calls` using the
+model's OWN embedded chat template as the parser's grammar, rather than us re-deriving that structure
+from raw text after the fact:
+
+- **Reasoning** arrives as its own `reasoning_content` diff (`generate.rs`'s `chat_delta_to_events`),
+  emitted directly as `LlmEvent::ThinkingDelta` — never inline `<think>` text needing to be
+  segmented out. There is no artifact-shape split to reason about either (unlike LiteRT-LM's
+  stripped-vs-jinja-preserving distinction below): every llama.cpp GGUF carries its full chat
+  template, so the parser's separation always applies (or does not, uniformly, for a template with no
+  reasoning support at all — see "Thinking is a setting" below).
+- **Stop/tool-call syntax** never reaches the visible text stream in the first place: `chat_shim`'s
+  PEG-arena parser (`common_chat_templates_apply`'s `parser` output) is what turns raw generated text
+  into a structured `tool_calls` array; only genuine `content` becomes `text_delta` events. There is
+  no analogue of `STOP_MARKERS`' "wrong EOS token" failure mode, because llama.cpp's own EOG-token
+  detection (`model.is_eog_token`) is read from the GGUF's own vocabulary metadata, not a
+  separately-declared stop-token SET that can drift out of sync with a specific conversion.
+
 ---
 
-## Thinking is a setting, driven by `extraContext`
+## Thinking is a setting
+
+`enableThinking` is a shared wire field (`LocalLlmRequest.enableThinking` — see "Two runtimes behind
+one plugin" above), but the two engines carry it to the model by different mechanisms. This section
+(through "The Settings thinking-level control is model-driven") describes the **LiteRT-LM** mechanism,
+`extraContext`; llama.cpp's own mechanism is its own subsection near the end of this section.
 
 A reasoning model's template decides for itself whether to emit a `<think>` block, gated on an
 `enable_thinking` variable — Qwen3's is:
@@ -289,8 +445,41 @@ the opt-in-only `xhigh`/`max`), so Settings offered five graded levels for a con
 signal — `enableThinking` on `LocalLlmRequest` — is boolean (see "Thinking is a setting" above).
 Picking "medium" vs "high" for a local model changed nothing on-device; the map makes the picker
 honest about that instead of implying a token-budget-style spectrum LiteRT-LM doesn't have.
+`LOCAL_LLM_THINKING_LEVEL_MAP` is applied to a registered model regardless of which engine runs it —
+both engines' thinking control is a boolean, so this map is correct for a `llama-cpp` entry too, not
+LiteRT-LM-specific despite living in the same file as the rest of this section's LiteRT-LM mechanism.
 
-### Constrained decoding is a Settings toggle
+### llama.cpp's own `enable_thinking` mechanism
+
+No `extraContext`, no separate "thought channel" concept, no artifact-shape split (stripped vs.
+jinja-preserving) — a llama.cpp GGUF always carries its full chat template, so the mechanism above's
+whole "only binds when the artifact preserves the Jinja template" caveat does not apply here. Instead:
+
+- `LocalLlmRequest.enableThinking` is threaded straight into `chat_shim`'s template inputs
+  (`common_chat_templates_inputs.enable_thinking` — `generate.rs`'s `build_template_inputs`) on every
+  request. Unlike LiteRT-LM's request-shaped `Option<bool>`, this defaults to `true` when the request
+  omits it (`request.enable_thinking.unwrap_or(true)`) — matching the template convention above
+  (`enable_thinking|default(true)`) directly rather than leaving an absent value for the template's
+  own Jinja default to resolve, since llama.cpp's `chat_shim` always supplies a concrete boolean.
+  Whether this actually toggles anything is, exactly as for LiteRT-LM, entirely up to whether the
+  model's own template reads the variable — a template that doesn't is silently unaffected, never an
+  error.
+- The parser's output already separates `reasoning_content` from `content` structurally (see
+  "llama.cpp needs no equivalent scanner" above) — `chat_delta_to_events` turns a `reasoning_content`
+  diff into `LlmEvent::ThinkingDelta` directly. There is no second path to keep in sync the way
+  LiteRT-LM's inline-`<think>`-vs-thought-channel split requires, because there is only ever one path.
+- `reasoning_content` extraction is requested UNCONDITIONALLY, regardless of `enableThinking`
+  (`generate.rs`'s `reasoning_extraction_is_always_requested` test) — this only matters for a template
+  that emits reasoning content the request didn't ask for (not the common case), and keeps the parser
+  behaviour uniform rather than branching on the same field twice.
+
+### Constrained decoding is a Settings toggle — shared field, per-engine mechanism
+
+`constrainedDecoding: "auto" | "on" | "off"` is a single wire field and a single Settings control
+(Settings → Local model), but the two engines act on it completely differently. This subsection
+covers the LiteRT-LM mechanism; llama.cpp's own is its own subsection right after, and it carries
+**the single largest residual risk in this whole feature** — read it before shipping any
+`runtime: "llama-cpp"` catalog entry.
 
 `ExperimentalFlags.enableConversationConstrainedDecoding` ("primarily used for function calling",
 upstream default `false`) used to be hardwired on whenever a request declared tools. It is now a
@@ -317,9 +506,112 @@ turn ran with the template default (thinking ON) and no way to change it, while
 `reasoning: false` simultaneously pinned the Settings level to "off". On Qwen3-0.6B that
 produced turns spent entirely on reasoning with no answer and no tool call.
 
+### llama.cpp's own constrained decoding — and the `GGML_ASSERT` abort risk
+
+`constrained_decoding_enabled(request)` in `generate.rs` reads the same three-way
+`"auto"/"on"/"off"` REQUEST FIELD LiteRT-LM does, and resolves it completely differently. **The two
+engines never share a resolver**: `litertlm_engine.rs` forwards the raw string across JNI and the
+Kotlin host applies its own rule; `generate.rs` applies the one below. So this is one wire field with
+two independent meanings, not one rule with an exception.
+
+**llama.cpp** (`constrained_decoding_enabled_for`, which `constrained_decoding_enabled` calls with
+this module's own `Runtime::LlamaCpp`):
+
+| `constrained_decoding` | resolves to |
+|---|---|
+| absent / `"auto"` / unrecognized | **disabled** — the abort gate below |
+| `"on"` | enabled |
+| `"off"` | disabled |
+
+That `"auto"` row is the `GGML_ASSERT` gate described two subsections down: off by default, with
+`"on"` the deliberate opt-in that arms the grammar. Before the gate the rule was the
+runtime-independent `!matches!(request.constrained_decoding.as_deref(), Some("off"))`. The function
+still takes a `Runtime` and still has a `litert-lm` arm — that is what makes it legible and testable
+as a runtime-KEYED gate rather than a bare default flip in a llama-only file — but **that arm is
+exercised by unit tests only** and is not a claim about how LiteRT-LM behaves.
+
+**LiteRT-LM**, for contrast, resolves the same field in Kotlin
+(`LiteRtLmEngineHost.kt`'s `constrainedDecodingFor`): `"on"`/`"off"` force the flag, and anything
+else — including absent and unrecognized — falls back to a **tools-present heuristic**, i.e. on iff
+the turn declares tools. It also toggles something else entirely
+(`ExperimentalFlags.enableConversationConstrainedDecoding`, not a grammar sampler).
+
+Back to llama.cpp. Whether the grammar sampler is
+actually ADDED to the chain is gated separately, at the call site
+(`!applied.grammar.is_empty() && constrained_decoding_enabled(request)`) — unchanged by the gate: a
+template that produced a grammar AND a request the table above resolves to enabled. **There is no
+"declares tools" condition anywhere in this check** — a tool-FREE request against a template that
+happens to emit a grammar (uncommon today, but not something this function rules out) is treated
+exactly the same as a tool-declaring one. This matters for the abort risk two
+subsections down: do not read "auto" as "only engages when tools are declared." What it toggles is
+completely different from LiteRT-LM's flag, too: whether llama.cpp's own **grammar sampler**
+(`LlamaSampler::grammar`/`grammar_lazy_patterns`) is added to the sampling chain at all. The grammar
+itself is not PiDroid's — `common_chat_templates_apply` derives it from the model's OWN embedded
+template (its tool-call syntax section), and, for templates that gate tool-call syntax behind a
+trigger phrase (Qwen3.5's is the literal string `<tool_call>`), a set of **trigger patterns** that
+arm the grammar lazily so free-form prose before the trigger is not constrained at all — only text
+after the model has committed to calling a tool is. `grammar_triggers_to_sampler_inputs` (`generate.rs`)
+converts the template's declared triggers into what `LlamaSampler::grammar_lazy_patterns` needs;
+Task 6's fix round 2 corrected a bug there that silently dropped `WORD`-type triggers (Qwen3.5's own
+trigger type), which had made `constrained_decoding: "on"` a no-op for most tool-tuned model families
+until then — see the plan doc's `CORRECTED 2026-08-01` note on its Task 6 Step 5 for the fuller
+story, plus task-6-report.md's fix-round-2 writeup.
+
+**The risk, precisely.** Once the grammar is genuinely armed (post fix round 2), it is on a **live**
+decode path for the first time. If the model emits tool-call-shaped text that the grammar then
+REJECTS — a template/grammar mismatch, or the model going off-script after the trigger fires — the
+grammar's internal parse stacks can go empty, and llama.cpp's `llama_grammar_accept` trips
+`GGML_ASSERT(!stacks.empty())` (`llama-grammar.cpp:940`). **`GGML_ASSERT` calls `abort()`.** This is a
+hard process-level abort, not a Rust panic or a `Result::Err` — `llama_cpp_engine.rs`'s
+`catch_unwind` around the decode thread (see "Two runtimes behind one plugin" above, "Contract for
+engine implementors") cannot intercept it, because there is no Rust unwinding to catch. A grammar
+rejecting post-trigger text kills the WHOLE APP PROCESS, not just the one turn — on Android this is a
+crash the user sees, not a readable `{type: "error"}` event `event-adapter.ts` could turn into a
+message.
+
+One reachable route to this WAS found during Task 6 (the double-`sampler.accept()` bug — see
+`generate.rs`'s comment at the token-sampling loop) and is now fixed and covered by a unit test. What
+has **not** been ruled out is a grammar/template pairing that rejects legitimate model output for a
+reason unrelated to that specific bug — e.g. a model that drifts from its own template's expected
+tool-call syntax under sampling temperature, or a template whose grammar is simply too strict for
+what the model actually tends to emit. `llama_cpp_engine.rs`'s
+`a_tool_tuned_model_emits_a_structured_tool_call` cargo test (env-gated on
+`PIDROID_GGUF_TEST_MODEL_TOOLS`) has exercised the grammar-armed path successfully against
+Qwen3.5-0.8B, greedy-sampled, on a development host — see task-10-report.md for that run's real
+output — but that is ONE model, ONE prompt, ONE (deterministic, temperature-0) sampling configuration,
+and it has never run on an Android device or emulator, where the process-level blast radius (does an
+abort() inside the foreground service's hidden WebView process take the visible activity down with
+it, or only the background one?) is also unverified — see "What remains unverified" at the end of
+this document.
+
+**The gate that landed, and what retires it.** This was documented-only through Task 10 (a
+Settings-default flip would have been unobservable while no shipping catalog entry was
+`runtime: "llama-cpp"`). Task 11 landed the four GGUF entries, so it landed the gate in the same
+change, in the shape this section prescribed: **runtime-keyed, inside
+`constrained_decoding_enabled` itself**, not a Settings default. A global localStorage toggle was the
+wrong shape precisely BECAUSE "auto" arms the grammar for any grammar-producing template regardless
+of whether the request declares tools (see the correction above) — it cannot distinguish "this
+catalog entry's template is known to arm a grammar, gate it" from "this one never produces a grammar,
+there's nothing to gate", and it would have gated LiteRT-LM's unrelated flag along with it.
+
+`constrained_decoding_enabled_for` is unit-tested over the whole three-way x two-runtime table
+(`llama::generate::tests::auto_is_runtime_keyed_while_on_and_off_mean_the_same_everywhere`), plus a
+second test that this module's own decode path really routes through the `llama-cpp` key rather than
+retaining the old unkeyed rule.
+
+**What retires it:** real device testing — sampled (not just greedy), across several catalog models
+(both Qwen3.5 sizes at minimum, ideally a Gemma 4 entry too, since Gemma 4 uses an entirely different
+parser, `COMMON_CHAT_FORMAT_PEG_GEMMA4`) — exercising tool-calling without triggering this abort.
+Until then, `constrained_decoding: "on"` is how that testing reaches the armed path; it is what
+`a_tool_tuned_model_emits_a_structured_tool_call` sets, which is why that test still exercises the
+grammar under the gate. Note what the gate costs while it is on: llama.cpp's tool-call PARSING is
+unaffected (`common_chat_parse` and the PEG arena run either way — the env-gated tool test passes
+with the grammar armed *or* not), so what is given up is the sampler-level guarantee that post-trigger
+text is well-formed, not tool calling itself.
+
 ---
 
-## Conversation-state mapping (prefix-delta rule)
+## Conversation-state mapping (prefix-delta rule) (LiteRT-LM only)
 
 pi-ai sends the full message history on every request; a LiteRT-LM `Conversation` holds native
 KV-cache state. `LiteRtLmEngineHost.kt` keeps one live `Conversation` plus a record of the message
@@ -395,6 +687,59 @@ Expect the proactive checks (not the backstop) to be what actually fires: essent
 a thinking-capable Qwen3 catalog entry — stripped or jinja-preserving — opens with at least an
 empty thinking block, so essentially every append attempt following one would need one of the two.
 
+## Token-prefix reuse (llama.cpp)
+
+llama.cpp has no equivalent of a `Conversation` object with its own prefix-tracking bookkeeping —
+`request-mapping.ts` re-sends the full message history on every request (never edited to do
+otherwise — see the Global Constraints on this file), and `LlamaCppEngine`'s job is to avoid
+re-DECODING the tokens it has already decoded, working directly against the KV cache:
+
+- **`append_only_prefix_len(cached, prompt_tokens)`** (`stream_decode.rs`) is deliberately simple: it
+  returns the length of the previously-cached token sequence ONLY IF the new turn's tokenized prompt
+  is byte-for-byte identical over that whole prefix and strictly longer; otherwise `0`. No
+  longest-common-subsequence search, no partial-match heuristics — a token-level strict-extension
+  check.
+- **`reuse_kv_prefix`** (`generate.rs`) acts on that answer via `llama_memory_seq_rm`, which — for an
+  ATTENTION kv cache — can truncate at any position for free (rows past the cut are simply dropped).
+  So the removal it issues is always one of exactly two shapes: `[len, ∞)` (remove nothing, because
+  the prefix already covers the whole cache) or a full clear. **A PARTIAL rollback (removing some but
+  not all of the trailing rows) is never requested** — reuse is all-or-nothing, matched or not,
+  never today a "trim the tail" operation.
+- **`n_rs_seq` is NOT the prefix-reuse enabler it looks like it should be** — see
+  `context.rs`'s `N_RS_SEQ` doc comment (the authoritative source) and the version-choice decision
+  doc's §10 amendment for the full story of how this was originally misdiagnosed. In short:
+  `n_rs_seq` bounds how far a **recurrent** (Gated-Delta-Net / hybrid) architecture's state can be
+  ROLLED BACK by a snapshot ring — but `reuse_kv_prefix` never requests a rollback (it only ever asks
+  for "nothing" or "everything," per the point above), so `n_rs_seq` is irrelevant to whether prefix
+  reuse fires, for EVERY architecture, attention or hybrid. Its one real upstream consumer is
+  **speculative decoding** (`common_params_speculative::need_n_rs_seq()` returns the drafted-token
+  count for MTP, `0` otherwise) — a mechanism this runtime does not implement (v1 scope excludes
+  speculative decoding entirely; see "Speculative decoding (MTP) knob" below). The constant is
+  therefore `N_RS_SEQ = 0` — not "2," an earlier value that was wrong for both the (never-actually-
+  needed) reuse purpose AND for MTP's real default (`draft.n_max` defaults to 3). A non-zero value has
+  a real, measured cost: `llama_memory_recurrent` allocates its ENTIRE recurrent-state buffer sized
+  `1 + n_rs_seq`, so `n_rs_seq = 2` cost ~38 MiB extra RAM on a Qwen3.5-0.8B load and ~100 MiB on the
+  9B, for a rollback capability nothing ever used.
+- **What Task 6 actually measured about Qwen3.5.** Qwen3.5 (`qwen35`/`qwen35moe` — the only
+  architectures llama.cpp's own `llm_arch_supports_rs_rollback` lets `n_rs_seq` apply to at all;
+  every other catalog entry, including the SmolLM2 emulator-test model, pays nothing regardless of
+  this constant) is hybrid-recurrent. Its chat template appends `<think>\n\n</think>\n\n` to the
+  GENERATION prompt but omits it when re-rendering that same turn as HISTORY on the next turn — so a
+  second turn's tokenized prompt diverges from the first turn's cached tokens by that block (~5
+  tokens) plus every token the model generated, and `append_only_prefix_len` correctly reports `0`
+  (no reuse) on turn 2. Measured directly: `keep=0 tokens, n_rs_seq=0` in the real cargo-test log
+  (`llama_cpp_engine::tests::append_only_reuse_declines_a_qwen35_second_turn` — see task-10-report.md
+  for a fresh run's output). This is a property of Qwen3.5's TEMPLATE, not a bug in the reuse logic:
+  covering it would need `n_rs_seq ≈ 69` for a 64-token turn (~1.2 GB on the 0.8B alone), which is
+  why the decision doc's §10 amendment concluded prefix reuse is inert for Qwen3.5 on this runtime
+  "whatever `n_rs_seq` is" — not a version-specific limitation Task 4 could have avoided by choosing
+  differently. SmolLM2 (plain, non-recurrent `llama` architecture) DOES reuse its prefix on a second
+  turn with unchanged history (`keep=49 tokens` observed in the same log), since its template has no
+  equivalent divergence.
+- **When MTP eventually lands, `n_rs_seq` must be DERIVED from the load request, never hardcoded
+  again** — see `context.rs`'s doc comment for exactly where to plumb it through
+  (`Context::new`/`ContextParams`).
+
 ---
 
 ## Model storage path
@@ -407,10 +752,22 @@ across metered/interrupted transfers) **cannot write into internal app storage**
 (`app_data_dir`/`filesDir`), only into external/scoped storage. Model files are therefore outside
 the `fs_bridge.rs` sandbox that governs agent file writes — this is intentional and fine, since
 they're opaque binary artifacts the agent never reads or writes through the fs tools, only the
-Kotlin engine host loads them by absolute path.
+engine (Kotlin host or, for `llama-cpp`, the Rust engine itself) loads them by absolute path.
 
-`src/local-llm/catalog.ts`'s `modelRelativePath(entry, soc)` (`models/<id>/<soc>/model.litertlm`)
-is joined onto the downloads root by both `local-model-provider.ts` (before `load_model`) and the
+This layout is identical for both engines — only the final path segment's EXTENSION differs
+(`artifactFileName(runtime)`: `model.litertlm` vs `model.gguf`), driven by the SLOT's own effective
+runtime (`runtimeForSlot`, see "Two runtimes behind one plugin" above), not the parent entry's. The
+`llama-cpp` engine additionally verifies the file's magic bytes match the declared runtime at load
+time (`llama_cpp_engine.rs`'s `Model::load` rejects a non-GGUF file before llama.cpp itself ever
+sees it — see `model.rs`'s `accepts_a_gguf_header`/`rejects_a_non_gguf_header` tests), so a
+mis-authored `llama-cpp` catalog entry (or the wrong file sitting in the slot) fails loudly and
+specifically, not with a generic native crash. `LiteRtLmEngineHost` (Kotlin) does **not** perform an
+equivalent check — a mis-authored `litert-lm` entry fails inside LiteRT-LM itself, not with an
+attributable "wrong file type" error.
+
+`src/local-llm/catalog.ts`'s `modelRelativePath(entry, soc)` (`models/<id>/<soc>/model.litertlm` or
+`.../model.gguf`) is joined onto the downloads root by both `local-model-provider.ts` (before
+`load_model`) and the
 download UI (before `startDownload`), so the two agree on where a given catalog entry's file lives
 without either hardcoding the root. `soc` is a `ResolvedArtifact.soc` value — `"portable"` or a
 vendor/SoC-specific string (see `src/local-llm/select-variant.ts`) — so each variant of a model
@@ -433,11 +790,13 @@ the device SoC is unknown, or no pinned variant matches the device's vendor/SKU.
 
 ---
 
-## Test-model provisioning (Android emulator spec)
+## Test-model provisioning (Android emulator specs)
 
-`tests/android/local-llm.spec.ts` needs a real, small `.litertlm` file on device — never a fake
-fixture. `tests/android/global-setup.ts`'s `ensureLocalLlmModelCached()` downloads it once on the
-host, caches it, and pushes it to the emulator so repeat runs don't re-download:
+Both engine specs need a real, small model file on device — never a fake fixture — and both use the
+SAME TOFU-sidecar mechanism in `tests/android/global-setup.ts`, one function per engine, downloading
+once on the host, caching, and pushing to the emulator so repeat runs don't re-download.
+
+### LiteRT-LM: `tests/android/local-llm.spec.ts` / `ensureLocalLlmModelCached()`
 
 - **Default: `litert-community/SmolLM2-135M-Instruct`** (~100-140 MB), not the originally-planned
   Qwen3-0.6B — chosen to keep the download/push size down for routine CI-shaped runs. Override
@@ -453,9 +812,66 @@ host, caches it, and pushes it to the emulator so repeat runs don't re-download:
   every subsequent run — on any machine — verifies with zero network I/O once the cache is warm.
   Delete the sidecar (or the whole cache dir) to force re-discovery against a different repo/file.
 
+### llama.cpp: `tests/android/local-llm-llama.spec.ts` / `ensureLocalLlmLlamaModelCached()`
+
+- **Default: `unsloth/SmolLM2-135M-Instruct-GGUF`, quant `Q8_0`** (~138 MiB) — the SAME model
+  FAMILY as the LiteRT-LM spec's default (Task 10 brief: keeps the two engine specs directly
+  comparable and the download small), but a different repo (a community GGUF conversion, not a
+  litert-community one) and — unlike the LiteRT-LM default, which was an educated guess when Task 5
+  wrote it — the EXACT repo/quant Task 1 locked from a real, verified Hugging Face read (see
+  `docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md` §7, which also confirms from the
+  GGUF header itself that this artifact's chat template has zero tool-calling support — see
+  `local-llm-llama.spec.ts`'s own header comment). Overrides:
+  `PIDROID_LOCAL_LLM_LLAMA_MODEL_REPO` (a different repo), `PIDROID_LOCAL_LLM_LLAMA_MODEL_QUANT` (a
+  different quant token — must be the exact token, e.g. `Q4_K_M`, present in exactly one repo-root
+  `.gguf` filename), `PIDROID_LOCAL_LLM_LLAMA_MODEL_FILENAME` (bypasses quant selection, forces one
+  file).
+- **Same TOFU-sidecar contract** as the LiteRT-LM path, with one difference: the HF API call adds
+  `?blobs=true`, which is what makes `siblings[].lfs.sha256` arrive on that ONE call for a GGUF repo
+  (verified by hand: every GGUF repo checked while building this omits `lfs` from a plain
+  `/api/models/<repo>` response, same as the litert-community repos above) — without it this path
+  would ALWAYS fall through to trust-on-first-download, never the strict HF-declared-hash path.
+- **File selection reuses Task 8's own rule**, `selectGgufSibling(siblings, quant)`
+  (`scripts/pin-local-models.mjs`) — the exact quant-token matching (repo-root-only, `mmproj-`/`mtp-`
+  excluded, `\b`-bounded, throws on a multi-part shard/no-match/ambiguous-match) the shipping
+  catalog's pin script uses, so this spec's model selection and a future shipping catalog entry's
+  selection are governed by ONE tested rule, not two independently-maintained ones.
+- **Separate cache identity, separate on-device directory.** The sidecar meta path is derived from
+  BOTH repo and quant (`MODEL_META_PATH_LLAMA`), and the artifact lands in its own device
+  subdirectory (`modelRelativePathLlama`, namespaced under `MODEL_SLUG_LLAMA`) — running both specs
+  never has one engine's test artifact collide with or shadow the other's.
+- **Provisioned by a real download, never `adb push`.** Both engines' Android specs put the model on
+  the device by fetching it through the app's own `tauri-plugin-file-downloader`
+  (`tests/android/helpers/model-download.ts`, shared by `local-llm.spec.ts`,
+  `local-llm-llama.spec.ts` and `local-llm-llama-tools.spec.ts`), from the host's Vite dev server
+  over `adb reverse`, with the on-device sha256 verified against the cached host file's. PR #103
+  moved the LiteRT-LM path across; the llama.cpp path followed. `adb push` reports success while
+  writing through a scoped-storage view the app's own FUSE mount never observes on the nightly CI
+  image, and the `run-as <pkg> cp` fallback cannot traverse `/storage/emulated` there — a
+  green-locally / red-on-nightly failure shape. The download must run AFTER `clearAppData()` (which
+  wipes the app's external app-specific directory) and AFTER `startApp()` (it goes through the app's
+  own Tauri IPC).
+- **Not the same env vars as `llama_cpp_engine.rs`'s own cargo tests.** `PIDROID_GGUF_TEST_MODEL` /
+  `PIDROID_GGUF_TEST_MODEL_TOOLS` drive a plain `cargo test -p tauri-plugin-local-llm` run directly
+  against a manually- or TOFU-populated `~/.cache/pidroid-test-models/` path — no Android involved at
+  all. Both mechanisms happen to read from the same cache directory by convention (so a warm cache
+  serves both), not by any code sharing.
+
 ---
 
-## Speculative decoding (MTP) knob
+## Speculative decoding (MTP) knob (LiteRT-LM only)
+
+`speculativeDecoding` is a wire field `LlamaCppEngine`'s `LoadModelRequest` construction never even
+READS — a documented no-op for `runtime: "llama-cpp"`, not a bug (llama.cpp v1 scope excludes
+speculative decoding entirely; see "Deliberately deferred" in the plan doc's self-review notes). This
+whole section, including "Also a Settings toggle," describes LiteRT-LM's mechanism only. **llama.cpp
+CAN, in principle, do MTP** — the catalog's `qwen3.5`/`qwen3.5-9b` entries bundle MTP weights as
+`blk.%d.nextn.*` tensors inside the main GGUF (no separate artifact needed, unlike Gemma 4's
+`mtp-*.gguf` siblings) — but it needs a two-context, two-sided-KV-rollback decode-loop feature
+(`MtpSpeculative`) this runtime does not implement yet; see the plan's "Deliberately deferred" note
+for why it is considered the cheaper of the two v1 follow-ups (vs. multimodal). When it lands,
+`context.rs`'s `N_RS_SEQ` constant is the first thing that must change — see "Token-prefix reuse
+(llama.cpp)" above for exactly how.
 
 `loadModel(opts)` accepts `speculativeDecoding?: "auto" | "on" | "off"` (default `"auto"`),
 mapped onto LiteRT-LM's `ExperimentalFlags.enableSpeculativeDecoding: Boolean?` — a
@@ -543,4 +959,87 @@ so the file must be a real regular file in that directory or every NPU attempt f
 worker bundles) + `src/local-llm/catalog-data.json` (network-derived fields, filled in by
 `npm run pin-local-models`). See the design spec's "Model catalog (v1)" table for the full
 model/backend/tool-calling matrix, and the spec's "Validation results" section for what's
-confirmed vs. still pending.
+confirmed vs. still pending. `runtime` is authored per entry AND, independently, per hardware
+variant (see "Two runtimes behind one plugin" above) — **every entry in the SHIPPING catalog is
+`runtime: "litert-lm"` today**; the four llama.cpp models
+`docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md` locked (`qwen3.5-0.8b`,
+`qwen3.5-9b`, `gemma-4-e2b-it`, `gemma-4-e4b-it`) are fully specified — repo, revision, quant, size,
+sha256, all pin-script-ready via `selectGgufSibling`/`buildGgufPinnedRecord`
+(`scripts/pin-local-models.mjs`) — but none has actually been added to `AUTHORED_MODELS` yet. Adding
+the first one is a real product decision, not a mechanical step: see "What remains unverified" below
+for what should be resolved first.
+
+---
+
+## What remains unverified (llama.cpp runtime)
+
+Every task on this branch (Tasks 1-10) developed and tested the llama.cpp runtime without a real
+Android device or emulator — Rust unit tests, host-side `cargo test` runs against real GGUF models
+(see `llama_cpp_engine.rs`'s env-gated tests and this document's "Test-model provisioning" section),
+`cargo check --target aarch64-linux-android`, and Playwright/vitest coverage of the JS-side plumbing
+with the plugin's `invoke()` surface mocked. **None of that is the same as the real Tauri IPC hop,
+the real JNI-free-but-still-cross-language `.so` boundary, or a real phone's memory/thermal
+envelope.** This is the single largest residual risk in the whole feature, and it is deliberately
+recorded here rather than left implicit in a "should be fine" assumption:
+
+- **The Tauri IPC hop for the new plugin surface has never round-tripped on a device.**
+  `plugin:local-llm|load_model`/`generate`/`cancel_generation`/`status` all gained a `runtime` (and,
+  for `load_model`, `contextSize`) argument and `status()`'s `runtime` response field — every
+  Android-specific serialization/deserialization step (Rust `serde` ↔ Tauri's Android IPC bridge ↔ the
+  guest-js `invoke()` call) for those specific new fields is exercised by
+  `tests/android/local-llm-llama.spec.ts` in principle, but that spec has only ever been TYPE-CHECKED
+  and hand-reviewed (see task-10-report.md), never actually RUN — see AGENTS.md's "Android
+  verification is mandatory" for why (`npm run test:android` needs a KVM-capable emulator this
+  environment does not have).
+- **`scripts/check-llama-shim-symbols.sh` has never run against a real Android build of this
+  branch.** Precisely: it asserts zero UNDEFINED `common_chat_*` symbols in the built
+  `libpidroid_lib.so` (trap T5-A — the actual guard) AND at least one DEFINED `common_chat_*` symbol
+  AND at least one DEFINED `pidroid_chat_*` symbol (so the first assertion can't pass vacuously
+  against a `.so` that never linked the shim at all). That third check is a coarse presence probe
+  over the WHOLE `pidroid_chat_*` prefix, not a check that the shim's four functional entry points
+  specifically (`pidroid_chat_templates_init`, `pidroid_chat_templates_apply`, `pidroid_chat_parse`,
+  `pidroid_chat_compute_diffs` — `shim/chat_shim.h` declares three more: `pidroid_chat_smoke`, a
+  standalone smoke test, and `pidroid_chat_templates_free`/`pidroid_chat_string_free`, lifecycle
+  cleanup) are each individually linked. It runs automatically via
+  `npm run test:android:build`'s `post*` npm hooks, but `test:android:build` itself has never
+  completed in this environment (no Android SDK/NDK/JDK pre-installed here — see AGENTS.md's
+  "Toolchain missing?" for how to provision them, ~20 min, and then the build itself, ~10 min more).
+  `cargo check --target aarch64-linux-android -p tauri-plugin-local-llm` (which DOES run here) proves
+  the `#[cfg(target_os = "android")]` code type-checks; it proves NOTHING about whether the shim
+  actually links, because `cargo check` does not link.
+- **The `GGML_ASSERT(!stacks.empty())` abort risk (see "llama.cpp's own constrained decoding" above)
+  has not been exercised on-device, across multiple catalog models, or under sampled (non-greedy)
+  decoding.** This is the risk most likely to matter in practice: it is a hard process abort, not a
+  recoverable error, and it can only be ruled out empirically, not by code review. **The recommended
+  gate is now LANDED** (Task 11, in the same change as the four GGUF catalog entries): `"auto"` — the
+  default, and what every request the app sends today carries — resolves to `false` for
+  `runtime: "llama-cpp"` inside `constrained_decoding_enabled_for`, so the grammar sampler is not
+  armed unless a request explicitly asks for `"on"`. That converts this from an open risk into a
+  closed-by-default one; what stays unverified is the underlying hazard, and the gate is what should
+  be REMOVED once on-device, sampled, multi-model tool-calling has exercised the armed path without
+  aborting.
+- **On-device performance and memory are unmeasured.** Every real-GGUF `cargo test` run in this
+  environment ran on an x86-64 development host with no memory pressure and (per-test) `max_tokens:
+  64` prompts — nothing here says anything about decode throughput on an actual ARM phone CPU, peak
+  RSS while a multi-gigabyte Q4_K_M GGUF (Gemma 4 E4B is ~4.6 GiB, Qwen3.5-9B ~5.3 GiB) is resident
+  alongside the rest of the app, or thermal throttling over a long generation. The catalog decision
+  doc's `contextWindow` values (§8) are explicitly flagged there as "a recommendation, not a
+  measurement" for the same reason.
+- **The foreground service's interaction with the new decode thread is untested.** The Android
+  foreground service can host the whole agent worker — including a resident llama.cpp engine — in a
+  hidden WebView so it survives backgrounding (see `docs/architecture/foreground-service.md`).
+  `LlamaCppEngine::generate` spawns a plain OS thread per decode (not a coroutine/executor pool the
+  way the Kotlin host's `scope.launch` is) and holds the dispatcher's READ lock for the RPC call only
+  (see `engine.rs`'s "Contract for engine implementors"), so nothing in the design obviously conflicts
+  with the foreground service's own threading — but nothing has confirmed that empirically either:
+  whether a decode thread survives a service restart, how it interacts with Android's process-priority
+  demotion for a backgrounded app, and whether an abort() inside the service's hidden WebView process
+  (see the `GGML_ASSERT` point above) takes the visible Activity down with it or only the background
+  one, are all open questions belonging to on-device testing that has not happened.
+
+The four `runtime: "llama-cpp"` catalog entries have now landed (Task 11), so "before the first
+entry is added" is no longer the deadline for any of the above — the two items that were named as
+must-precede-that-entry (the `GGML_ASSERT` gate, and CI coverage for the release-before-load OOM
+invariant) were closed in that same change. Everything still listed above remains open and needs a
+real Android device or emulator; it should be worked in roughly the order listed, and none of it is
+reachable from this environment (no KVM).

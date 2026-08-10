@@ -903,6 +903,40 @@ export const tauriMockInitScript = `
         // real catalog sha256 — see setSha256's doc comment above.
         return { hex: hex !== undefined ? hex : "0".repeat(64) };
       }
+      case "plugin:file-downloader|promote_staged_file": {
+        // Mirrors the Rust command (src/lib.rs's promote_staged_file): same
+        // containment check as sha256 above, the destination is DERIVED by
+        // stripping the staging suffix rather than supplied, and the move is
+        // atomic. Kept faithful for the same reason the sha256 case is — a
+        // mock more permissive than production is how a caller passing a
+        // non-staging path passes E2E and fails on device.
+        const p = String(args.absolutePath);
+        let rootPrefix = mockDownloadsRoot;
+        while (rootPrefix.endsWith("/")) rootPrefix = rootPrefix.slice(0, -1);
+        if (p !== rootPrefix && !p.startsWith(rootPrefix + "/")) {
+          throw new Error("path " + p + " is outside the downloads root " + rootPrefix);
+        }
+        // Keep in sync with STAGED_UPDATE_SUFFIX in src/local-llm/catalog.ts
+        // and src-tauri/plugins/tauri-plugin-file-downloader/src/paths.rs.
+        const suffix = ".pidroid-update-staged";
+        if (!p.endsWith(suffix)) {
+          throw new Error("invalid staged path " + p + ": must end with " + suffix);
+        }
+        const finalPath = p.slice(0, -suffix.length);
+        if (finalPath === "" || finalPath.endsWith("/")) {
+          throw new Error("invalid staged path " + p + ": nothing left after removing " + suffix);
+        }
+        // The bytes really do move: carry the staged file's registered hash
+        // over to the final path (and drop it from the staging path), so a
+        // later re-verify of the artifact sees the NEW content, exactly as a
+        // real rename would leave it.
+        const stagedHex = mockSha256ByPath.get(p);
+        if (stagedHex !== undefined) {
+          mockSha256ByPath.set(finalPath, stagedHex);
+          mockSha256ByPath.delete(p);
+        }
+        return { path: finalPath };
+      }
       case "plugin:file-downloader|get_downloads_root":
         return { path: mockDownloadsRoot };
       case "plugin:local-llm|status":

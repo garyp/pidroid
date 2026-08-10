@@ -45,14 +45,14 @@
 //
 // TIMEOUTS: generous throughout, but reduced from this spec's first draft
 // (which was sized for Qwen3-0.6B) now that the default is the much smaller
-// SmolLM-135M-Instruct — a smaller download/push and a materially faster CPU
+// SmolLM-135M-Instruct — a smaller download and a materially faster CPU
 // decode. `Engine.initialize()` is documented at up to ~10 s; the emulator's
 // x86_64 CPU backend is the only one that can come up (no NPU/GPU in
 // emulation — see task-4 report risk #4). These numbers are still untested
 // estimates, not measured — tune the `it(...)` timeout arguments below if a
 // real run needs more headroom, and if you escalate to Qwen3-0.6B via the
 // env overrides above, budget MORE time everywhere (especially the
-// `beforeAll` push and the long-generation tests) than what's set here.
+// `beforeAll` download and the long-generation tests) than what's set here.
 // Timeouts are independent of vitest.android.config.ts's global 180_000
 // default.
 //
@@ -93,6 +93,11 @@ import {
   waitFor,
 } from "./helpers/emulator";
 import { bundleGuestModule, GUEST_MODULE_GLOBAL } from "./helpers/guest-module";
+// Provisioning goes through the app's OWN file-downloader plugin, not adb push
+// — see helpers/model-download.ts's header for the CI failure modes that
+// motivated the switch, and why the script is shared with
+// local-llm-llama.spec.ts rather than copied into each spec.
+import { provisionModelByDownload } from "./helpers/model-download";
 import { ensureLocalLlmModelCached, modelFixtureUrl, modelRelativePath } from "./global-setup";
 import { LOCAL_MODEL_CATALOG } from "../../src/local-llm/catalog";
 import { STOP_MARKERS } from "../../src/agent/local-llm/response-text-scanner";
@@ -116,20 +121,6 @@ const REQUEST_MAPPING_PATH = resolve(
   "src/agent/local-llm/request-mapping.ts",
 );
 const REQUEST_MAPPING_GLOBAL = "window.__pidroidRequestMapping";
-
-// tauri-plugin-file-downloader's guest-js, injected alongside the local-llm
-// plugin's own guest-js (a third bundle in the same page, on its own global —
-// see bundleGuestModule's globalName param) so beforeAll can provision the
-// model via a REAL download instead of an adb push. See modelFixtureUrl's doc
-// comment in global-setup.ts for why: adb push (and its run-as-cp fallback)
-// into the app's own Android/data/<pkg>/ directory turned out to be
-// unreliable on the nightly CI emulator, while this is the exact mechanism
-// file-downloader.spec.ts already exercises successfully every night.
-const DOWNLOADER_GUEST_JS_PATH = resolve(
-  process.cwd(),
-  "src-tauri/plugins/tauri-plugin-file-downloader/guest-js/index.ts",
-);
-const DOWNLOADER_MODULE_GLOBAL = "window.__pidroidDownloaderModule";
 
 // The APP-SIDE response scanner. Bundled alongside the mapper above so the
 // append-fast-path regression test below can reproduce, faithfully, what
@@ -373,50 +364,11 @@ function importAndCollect(): string {
   return `const mod = ${GUEST_MODULE_GLOBAL};`;
 }
 
-/**
- * Downloads the model via the REAL tauri-plugin-file-downloader plugin (see
- * DOWNLOADER_MODULE_GLOBAL's doc comment for why) and returns its on-device
- * absolutePath plus an on-device sha256, so beforeAll can verify it against
- * the host-side hash from ensureLocalLlmModelCached — belt-and-suspenders in
- * place of the old run-as-stat check, using the plugin's own `sha256` command
- * (the same one file-downloader.spec.ts already trusts) rather than an
- * ad hoc adb one.
- */
-function makeDownloadModelScript(opts: { url: string; relativePath: string; timeoutMs: number }): string {
-  return `
-(async () => {
-  const mod = ${DOWNLOADER_MODULE_GLOBAL};
-  const events = [];
-  const start = await mod.startDownload(
-    { url: ${JSON.stringify(opts.url)}, relativePath: ${JSON.stringify(opts.relativePath)} },
-    (e) => events.push(e),
-  );
-  const isTerminal = (e) => e && (e.status === "complete" || e.status === "failed");
-  const deadline = Date.now() + ${opts.timeoutMs};
-  let finalEvent = events.find(isTerminal);
-  while (!finalEvent && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 200));
-    finalEvent = events.find(isTerminal);
-  }
-  if (!finalEvent) {
-    throw new Error(
-      "model download did not reach a terminal status within ${opts.timeoutMs}ms. events=" + JSON.stringify(events),
-    );
-  }
-  if (finalEvent.status !== "complete") {
-    throw new Error("model download failed: " + JSON.stringify(finalEvent));
-  }
-  const hashResult = await mod.sha256(finalEvent.absolutePath);
-  return JSON.stringify({ absolutePath: finalEvent.absolutePath, sha256: hashResult.hex });
-})()
-`.trim();
-}
-
 function makeLoadModelScript(opts: { modelPath: string }): string {
   return `
 (async () => {
   ${importAndCollect()}
-  const result = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu" });
+  const result = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu", runtime: "litert-lm" });
   return JSON.stringify({ result });
 })()
 `.trim();
@@ -699,7 +651,7 @@ function makeCancelPhase2Script(opts: {
   const unloadStart = Date.now();
   await mod.unloadModel();
   const unloadMs = Date.now() - unloadStart;
-  const loadResult = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu" });
+  const loadResult = await mod.loadModel({ modelPath: ${JSON.stringify(opts.modelPath)}, backend: "cpu", runtime: "litert-lm" });
   const statusAfterReload = await mod.status();
 
   return JSON.stringify({
@@ -963,34 +915,19 @@ describe("local-llm plugin (LiteRT-LM on-device engine)", () => {
     );
     await evaluateInTarget(cdpPort, "page", requestMappingBundle);
 
-    // Third module, distinct global (see DOWNLOADER_MODULE_GLOBAL above) —
-    // provisions the model via a real download AFTER clearAppData() (which
-    // wipes the app's external app-specific directory, same as any push
-    // would have been wiped by) and AFTER the app is running (the download
-    // goes through the app's own Tauri IPC, not adb).
-    const downloaderBundle = await bundleGuestModule(
-      DOWNLOADER_GUEST_JS_PATH,
-      DOWNLOADER_MODULE_GLOBAL,
-    );
-    await evaluateInTarget(cdpPort, "page", downloaderBundle);
-    const raw = (await evaluateInTarget(
-      cdpPort,
-      "page",
-      makeDownloadModelScript({
-        url: fixtureUrl,
-        relativePath: modelRelativePath(model.filename),
-        timeoutMs: 300_000,
-      }),
-    )) as string;
-    const downloaded = JSON.parse(raw) as { absolutePath: string; sha256: string };
-    if (downloaded.sha256 !== model.sha256) {
-      throw new Error(
-        `model downloaded to ${downloaded.absolutePath} but its on-device sha256 ` +
-          `(${downloaded.sha256}) does not match the cached host file's sha256 ` +
-          `(${model.sha256}) — corrupted download or a stale fixture symlink`,
-      );
-    }
-    devicePath = downloaded.absolutePath;
+    // Third module, distinct global (bundled + injected inside
+    // provisionModelByDownload) — provisions the model via a real download
+    // AFTER clearAppData() (which wipes the app's external app-specific
+    // directory, same as any push would have been wiped by) and AFTER the app
+    // is running (the download goes through the app's own Tauri IPC, not adb).
+    // The on-device sha256 is verified against the cached host file's hash
+    // inside the helper.
+    devicePath = await provisionModelByDownload(cdpPort, {
+      url: fixtureUrl,
+      relativePath: modelRelativePath(model.filename),
+      expectedSha256: model.sha256,
+      timeoutMs: 300_000,
+    });
 
     // Fourth module, distinct global (see RESPONSE_SCANNER_PATH above).
     const responseScannerBundle = await bundleGuestModule(

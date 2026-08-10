@@ -153,6 +153,21 @@ for _pidroid_target in aarch64 x86_64; do
   export "CARGO_TARGET_${_pidroid_upper}_LINUX_ANDROID_LINKER=$_pidroid_ndk_bin/${_pidroid_target}-linux-android${ANDROID_MIN_SDK}-clang"
 done
 
+# --- CMake generator (llama-cpp-sys-2) --------------------------------------
+# The `cmake` crate reads the CMAKE_GENERATOR env var when the dependent
+# crate's own build.rs doesn't call .generator() explicitly (llama-cpp-sys-2's
+# does not), and falls back to "Unix Makefiles" otherwise. Setting it here is
+# what actually makes the ninja-build package installed by
+# setup-android-env.sh / the CI apt steps do anything — without this, cmake
+# always picked Unix Makefiles regardless of what was on PATH. Every path that
+# sources this file (a developer/agent shell, and android-build.yml's
+# cargo-check-android and apk-build jobs) picks this up; workflows that build
+# without sourcing it (android.yml, build-apk.yml) still install ninja-build
+# but do not currently set this, so CMake falls back to Unix Makefiles there
+# — see the comments on those jobs' "Install llama.cpp build prerequisites"
+# steps.
+export CMAKE_GENERATOR=Ninja
+
 if [ -n "${PIDROID_ANDROID_ENV_QUIET:-}" ]; then :; else
   echo "android-env: SDK=$ANDROID_HOME"
   echo "android-env: NDK=$NDK_HOME (minSdk $ANDROID_MIN_SDK wrappers)"

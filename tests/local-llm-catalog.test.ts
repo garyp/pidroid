@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   LOCAL_MODEL_CATALOG,
   AUTHORED_MODELS,
+  artifactFileName,
   isPinned,
   modelRelativePath,
   isVariantPinned,
@@ -28,6 +29,7 @@ function makePinnedFixture(overrides: Partial<LocalModelEntry> = {}): LocalModel
     id: "fixture-model",
     name: "Fixture Model",
     hfRepo: "litert-community/Fixture-Model",
+    runtime: "litert-lm",
     url: "https://huggingface.co/litert-community/Fixture-Model/resolve/main/fixture-model.litertlm",
     fileName: "fixture-model.litertlm",
     sizeBytes: 123456,
@@ -197,11 +199,48 @@ describe("modelRelativePath", () => {
 
   it("returns a distinct slot path for every entry x portable/each pinned variant's soc", () => {
     for (const entry of LOCAL_MODEL_CATALOG) {
-      expect(modelRelativePath(entry, "portable")).toBe(`models/${entry.id}/portable/model.litertlm`);
+      // The expected filename comes from the SLOT's runtime, not a hardcoded
+      // ".litertlm": the catalog ships both runtimes now (see
+      // tests/local-llm-runtime-selection.test.ts for the exact id -> runtime
+      // map this relies on).
+      expect(modelRelativePath(entry, "portable")).toBe(
+        `models/${entry.id}/portable/${artifactFileName(entry.runtime)}`,
+      );
       for (const variant of entry.variants ?? []) {
-        expect(modelRelativePath(entry, variant.soc)).toBe(`models/${entry.id}/${variant.soc}/model.litertlm`);
+        expect(modelRelativePath(entry, variant.soc)).toBe(
+          `models/${entry.id}/${variant.soc}/${artifactFileName(variant.runtime)}`,
+        );
       }
     }
+  });
+
+  it("a VARIANT's own runtime drives its slot's filename, independent of the parent entry's runtime", () => {
+    // Regression guard for the field going inert again: a litert-lm parent
+    // entry with a llama-cpp variant must land that variant under
+    // model.gguf, not model.litertlm — the whole point of per-variant slots
+    // (docs/superpowers/specs/2026-07-31-local-model-variant-coexistence-design.md).
+    const entry = makePinnedFixture({
+      id: "mixed-runtime-entry",
+      runtime: "litert-lm",
+      variants: [
+        {
+          vendor: "qualcomm",
+          soc: "qualcomm-sm8750",
+          runtime: "llama-cpp",
+          backends: ["cpu"],
+          url: "https://huggingface.co/acme/test/resolve/deadbeef/model-q4_k_m.gguf",
+          fileName: "model-q4_k_m.gguf",
+          sizeBytes: 500,
+          sha256: "d".repeat(64),
+          pinned: true,
+          revision: "deadbeef",
+        },
+      ],
+    });
+    // Parent's own ("portable") slot still resolves via the parent's runtime.
+    expect(modelRelativePath(entry, "portable")).toBe("models/mixed-runtime-entry/portable/model.litertlm");
+    // The variant's slot resolves via the VARIANT's runtime, not the parent's.
+    expect(modelRelativePath(entry, "qualcomm-sm8750")).toBe("models/mixed-runtime-entry/qualcomm-sm8750/model.gguf");
   });
 });
 
@@ -224,11 +263,11 @@ describe("isPinned", () => {
 
 describe("LocalModelVariant / isVariantPinned", () => {
   const pinned: LocalModelVariant = {
-    vendor: "google", soc: "google-tensor-g5", backends: ["npu", "gpu", "cpu"],
+    vendor: "google", soc: "google-tensor-g5", runtime: "litert-lm", backends: ["npu", "gpu", "cpu"],
     url: "https://h/f.litertlm", fileName: "f.litertlm", sizeBytes: 10, sha256: "a".repeat(64), pinned: true,
   };
   const unpinned: LocalModelVariant = {
-    vendor: "qualcomm", soc: "qualcomm-sm8750", backends: ["npu", "gpu", "cpu"],
+    vendor: "qualcomm", soc: "qualcomm-sm8750", runtime: "litert-lm", backends: ["npu", "gpu", "cpu"],
     url: null, fileName: null, sizeBytes: null, sha256: null, pinned: false,
   };
   it("narrows network fields when pinned", () => {
@@ -239,13 +278,163 @@ describe("LocalModelVariant / isVariantPinned", () => {
 });
 
 describe("scripts/pin-local-models.mjs — CATALOG_REPOS stays in sync with the app catalog", () => {
-  it("has exactly one CATALOG_REPOS entry per AUTHORED_MODELS entry, matching id/hfRepo/requiresHfToken", () => {
+  it("has exactly one CATALOG_REPOS entry per AUTHORED_MODELS entry, matching id/hfRepo/requiresHfToken/runtime/quant", () => {
     expect(CATALOG_REPOS.length).toBe(AUTHORED_MODELS.length);
     for (const authored of AUTHORED_MODELS) {
       const repoEntry = CATALOG_REPOS.find((r) => r.id === authored.id);
       expect(repoEntry, `no CATALOG_REPOS entry for id "${authored.id}"`).toBeDefined();
       expect(repoEntry?.hfRepo).toBe(authored.hfRepo);
       expect(repoEntry?.requiresHfToken).toBe(authored.requiresHfToken);
+      expect(repoEntry?.runtime, `id "${authored.id}"`).toBe(authored.runtime);
+      expect(repoEntry?.quant, `id "${authored.id}"`).toBe(authored.quant);
+    }
+  });
+
+  it("a quant is declared for exactly the llama-cpp rows — recordForRepo throws without one", () => {
+    // `recordForRepo` REQUIRES `quant` for a "llama-cpp" row (it is the
+    // positive match `selectGgufSibling` picks the weights with) and never
+    // reads it for a "litert-lm" one. A llama-cpp row that lost its quant
+    // would fail the whole pin run; a litert-lm row that grew one would be
+    // silently inert, which is the direction worth catching here.
+    expect(
+      Object.fromEntries(CATALOG_REPOS.map((r) => [r.id, r.quant ?? null])),
+    ).toEqual({
+      "qwen3-0.6b": null,
+      "qwen3-8b": null,
+      "gemma-4-e2b-it": null,
+      "gemma-4-e4b-it": null,
+      "qwen3.5-0.8b": "Q4_K_M",
+      "qwen3.5-9b": "Q4_K_M",
+      "gemma-4-e2b-it-gguf": "UD-Q4_K_XL",
+      "gemma-4-e4b-it-gguf": "UD-Q4_K_XL",
+    });
+  });
+});
+
+describe("LOCAL_MODEL_CATALOG — the shipping llama-cpp (GGUF) entries", () => {
+  /**
+   * Exact-shape pin of all four `runtime: "llama-cpp"` entries, `toEqual` and
+   * not `toMatchObject`: every value here was verified first-hand against
+   * huggingface.co in
+   * docs/superpowers/decisions/2026-08-01-llama-cpp-model-catalog.md §8/§10
+   * (GGUF headers read by HTTP Range request; `lfs.oid` cross-checked against
+   * `x-linked-etag`), and `npm run pin-local-models` reproduces the
+   * network-derived five byte-for-byte. A `toMatchObject` would let a
+   * silently DROPPED field (`quant`, `revision`, `thinking`) pass — and a
+   * dropped `revision` is exactly the failure this feature's pinning exists
+   * to prevent, since an unpinned GGUF lets an upstream chat-template edit
+   * change on-device tool-calling with no change on our side.
+   *
+   * The `sizeBytes`/`sha256` literals are the load-bearing half: the
+   * downloader verifies the downloaded bytes against them, so a wrong digit
+   * here is a model that can never finish downloading.
+   */
+  it("pins all four entries exactly, network fields included", () => {
+    const gguf = LOCAL_MODEL_CATALOG.filter((e) => e.runtime === "llama-cpp");
+    expect(gguf).toEqual([
+      {
+        id: "qwen3.5-0.8b",
+        name: "Qwen3.5 0.8B",
+        hfRepo: "unsloth/Qwen3.5-0.8B-MTP-GGUF",
+        runtime: "llama-cpp",
+        requiresHfToken: false,
+        toolCalling: true,
+        thinking: true,
+        backends: ["cpu"],
+        contextWindow: 32768,
+        quant: "Q4_K_M",
+        pinned: true,
+        url: "https://huggingface.co/unsloth/Qwen3.5-0.8B-MTP-GGUF/resolve/cf8a611f6ed2c2060046219a19f12cd3d5ecd67c/Qwen3.5-0.8B-Q4_K_M.gguf",
+        fileName: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        sizeBytes: 549698976,
+        sha256: "ac7c9d7a1b3e3695bb3bd50f8ceaa97f9c93e99ccc3d3d1a620301b6dd6d3d86",
+        revision: "cf8a611f6ed2c2060046219a19f12cd3d5ecd67c",
+      },
+      {
+        id: "qwen3.5-9b",
+        name: "Qwen3.5 9B",
+        hfRepo: "unsloth/Qwen3.5-9B-MTP-GGUF",
+        runtime: "llama-cpp",
+        requiresHfToken: false,
+        toolCalling: true,
+        thinking: true,
+        backends: ["cpu"],
+        contextWindow: 32768,
+        quant: "Q4_K_M",
+        pinned: true,
+        url: "https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/resolve/9716a636ee4bddc3fed678220b7a33dd2a4160ae/Qwen3.5-9B-Q4_K_M.gguf",
+        fileName: "Qwen3.5-9B-Q4_K_M.gguf",
+        sizeBytes: 5868826976,
+        sha256: "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe",
+        revision: "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+      },
+      {
+        id: "gemma-4-e2b-it-gguf",
+        name: "Gemma 4 E2B (instruction-tuned, QAT, GGUF)",
+        hfRepo: "unsloth/gemma-4-E2B-it-qat-GGUF",
+        runtime: "llama-cpp",
+        requiresHfToken: false,
+        toolCalling: true,
+        thinking: true,
+        backends: ["cpu"],
+        contextWindow: 32768,
+        quant: "UD-Q4_K_XL",
+        pinned: true,
+        url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        fileName: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        sizeBytes: 2620370976,
+        sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+        revision: "66a399f68ddd113b06dff02fca9523e55465d11d",
+      },
+      {
+        id: "gemma-4-e4b-it-gguf",
+        name: "Gemma 4 E4B (instruction-tuned, QAT, GGUF)",
+        hfRepo: "unsloth/gemma-4-E4B-it-qat-GGUF",
+        runtime: "llama-cpp",
+        requiresHfToken: false,
+        toolCalling: true,
+        thinking: true,
+        backends: ["cpu"],
+        contextWindow: 32768,
+        quant: "UD-Q4_K_XL",
+        pinned: true,
+        url: "https://huggingface.co/unsloth/gemma-4-E4B-it-qat-GGUF/resolve/8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265/gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+        fileName: "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+        sizeBytes: 4215695776,
+        sha256: "df0fd4ee07072c607c29a0a1cb4f98918426cca12f45a2776bdd6ee6d09a4de3",
+        revision: "8c5a9e4fd5482e2be20fe0bf013b4c262a8f4265",
+      },
+    ]);
+  });
+
+  it("does NOT ship the test-only smollm2-135m-instruct entry", () => {
+    // §7/§8 of the decision doc mark it TEST-ONLY: its chat template has no
+    // tool section at all, so it is a runtime-loads fixture, never a model to
+    // offer a user of a tool-driven agent.
+    expect(LOCAL_MODEL_CATALOG.some((e) => e.id === "smollm2-135m-instruct")).toBe(false);
+    expect(CATALOG_REPOS.some((r) => r.id === "smollm2-135m-instruct")).toBe(false);
+  });
+
+  it("every llama-cpp entry's URL is revision-pinned, and its revision matches the URL's own path segment", () => {
+    // The `revision` column and the URL are written by the same builder, so
+    // the real risk is not that they disagree but that the URL silently falls
+    // back to a BRANCH (`/resolve/main/...`) while `revision` still reads
+    // like a SHA. Deriving the expected URL segment from `revision` catches
+    // both.
+    for (const entry of LOCAL_MODEL_CATALOG.filter((e) => e.runtime === "llama-cpp")) {
+      expect(entry.revision, `${entry.id}.revision`).toMatch(/^[0-9a-f]{40}$/);
+      expect(entry.url, `${entry.id}.url`).toBe(
+        `https://huggingface.co/${entry.hfRepo}/resolve/${entry.revision}/${entry.fileName}`,
+      );
+    }
+  });
+
+  it("no llama-cpp entry claims a GPU/NPU backend it cannot have", () => {
+    // `llama-cpp-sys-2`'s default features build ggml's CPU backend only, and
+    // the engine reports `active_backend: "cpu"` for every request — see
+    // `ACTIVE_BACKEND` in llama_cpp_engine.rs.
+    for (const entry of LOCAL_MODEL_CATALOG.filter((e) => e.runtime === "llama-cpp")) {
+      expect(entry.backends, `${entry.id}.backends`).toEqual(["cpu"]);
     }
   });
 });
@@ -364,14 +553,29 @@ describe("scripts/pin-local-models.mjs — pure logic (mocked HF tree payload, n
     expect(parseVariant("gemma-4-E2B-it-web.litertlm")).toBeNull();
   });
 
-  it("selectModelFileVariants pins one variant per hardware build", () => {
+  it("selectModelFileVariants pins one variant per hardware build, with an EXACT shape (regression guard for `runtime` silently going missing — see review round 1, Important 2)", () => {
     const tree = [
       { type: "file", path: "M.litertlm", size: 600 },
       { type: "file", path: "M_Google_Tensor_G5.litertlm", size: 700, lfs: { oid: "a".repeat(64), size: 700, pointerSize: 1 } },
       { type: "file", path: "M-web.litertlm", size: 500 },
     ];
     const variants = selectModelFileVariants(tree);
-    expect(variants.map((v) => v.soc)).toEqual(["google-tensor-g5"]);
-    expect(variants[0]).toMatchObject({ vendor: "google", fileName: "M_Google_Tensor_G5.litertlm", pinned: true, sha256: "a".repeat(64) });
+    // toEqual (not toMatchObject): every field must be present, `runtime`
+    // included — LocalModelVariant.runtime is REQUIRED, so a pin run that
+    // silently dropped it would ship a variant record TypeScript's own type
+    // says can't exist. toMatchObject would not have caught that.
+    expect(variants).toEqual([
+      {
+        vendor: "google",
+        soc: "google-tensor-g5",
+        runtime: "litert-lm",
+        backends: ["npu", "gpu", "cpu"],
+        pinned: true,
+        url: "https://huggingface.co//resolve/main/M_Google_Tensor_G5.litertlm",
+        fileName: "M_Google_Tensor_G5.litertlm",
+        sizeBytes: 700,
+        sha256: "a".repeat(64),
+      },
+    ]);
   });
 });

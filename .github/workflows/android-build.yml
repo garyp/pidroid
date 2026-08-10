@@ -96,6 +96,21 @@ jobs:
       - name: Install npm deps
         run: npm ci
 
+      - name: Install llama.cpp build prerequisites
+        # llama-cpp-sys-2 compiles llama.cpp from source via CMake and generates
+        # its bindings with bindgen, which dlopen()s libclang.so at runtime.
+        # Neither is guaranteed on the runner image, and neither is implied by
+        # the Android NDK (whose clang only covers the Android target — CMake
+        # still needs a host compiler for its configure probes). ninja-build
+        # is what CMake actually uses here: "Check Android-only Rust compiles"
+        # below sources scripts/android-env.sh, which sets
+        # CMAKE_GENERATOR=Ninja — without that, cmake defaults to Unix
+        # Makefiles and this package would sit on disk unused.
+        # Same package set scripts/setup-android-env.sh installs locally.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+
       - name: Set up Rust + Android 64-bit target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -187,6 +202,12 @@ jobs:
       - name: Install npm deps
         run: npm ci
 
+      - name: Install llama.cpp build prerequisites
+        # See the identical step in cargo-check-android above.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev
+
       - name: Set up Rust + Android 64-bit target (emulator ABI)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -224,9 +245,23 @@ jobs:
       - name: Build debug APK
         # Same target the emulator suite installs, so a green build here means
         # android.yml's first step will not fail on a compile error.
+        #
+        # Sourced rather than relying on android-actions/setup-android to export
+        # ANDROID_NDK_ROOT — the same incidental dependency removed in 6f53008.
+        # llama-cpp-sys-2's CMake stage locates the NDK's android.toolchain.cmake
+        # through ANDROID_NDK_ROOT specifically (never NDK_HOME), so without this
+        # the build dies with "Android NDK not found" minutes in.
+        #
+        # This step also runs the T5-A dangling-symbol assertion: package.json's
+        # `posttest:android:build` hook invokes
+        # scripts/check-llama-shim-symbols.sh, which fails the job if the built
+        # libpidroid_lib.so has undefined common_chat_* symbols — a link that
+        # succeeds silently and then fails at dlopen on device.
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
-        run: npm run test:android:build
+        run: |
+          source scripts/android-env.sh
+          npm run test:android:build
 
       - name: Upload emulator APK
         # NOT a distributable build, and deliberately named so nobody mistakes it
