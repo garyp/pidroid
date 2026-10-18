@@ -14,7 +14,7 @@ How PiDroid's GitHub Actions workflows are structured, what runs when, and how t
 | `ci.yml` | PR + push to main | Calls `_fast-suite.yml` |
 | `android-build.yml` | PR + push to main + daily 03:00 UTC + `workflow_dispatch` | `cargo check` for `aarch64-linux-android`; debug APK build (non-PR only) |
 | `playwright.yml` | Daily 04:00 UTC + `workflow_dispatch` | Playwright E2E (Chromium) |
-| `android.yml` | Daily 04:00 UTC + `workflow_dispatch` | Android emulator suite (full `test:android`) |
+| `android.yml` | Daily 04:00 UTC (skipped if `main` is unchanged since the last run) + `workflow_dispatch` | Android emulator suite (build, install, then all `tests/android` specs) |
 | `build-apk.yml` | `workflow_dispatch` + tag push (`v*.*.*`) | Fast suite gate → debug APK build → GitHub Release |
 
 ---
@@ -68,7 +68,7 @@ Filtering is a `dorny/paths-filter` job + a job-level `if:`, not a workflow-leve
 
 `apk-build` shares `android.yml`'s cargo cache key on purpose: it runs the identical `test:android:build` for the identical target, so a post-merge run warms the nightly emulator job rather than competing with it for the repo's 10 GB cache budget.
 
-**Why this is separate from the fast suite.** `npm run rust:ci` is `cargo check`/`cargo test` for the **host** target, and host compilation skips every `#[cfg(target_os = "android")]` block. Before this workflow existed, nothing pre-merge ever compiled the Android-only Rust, and the Kotlin/resources were compiled only as a side effect of `android.yml` running `test:android` → `test:android:build` — nightly, inside the emulator job, where a compile failure reads as an "infra" verdict and burns a second emulator attempt before reporting.
+**Why this is separate from the fast suite.** `npm run rust:ci` is `cargo check`/`cargo test` for the **host** target, and host compilation skips every `#[cfg(target_os = "android")]` block. Before this workflow existed, nothing pre-merge ever compiled the Android-only Rust, and the Kotlin/resources were compiled only as a side effect of `android.yml` running `test:android` → `test:android:build` — nightly, inside the emulator job, where a compile failure reads as an "infra" verdict instead of at merge time.
 
 **Cross-compile env.** `tauri android build` sets the cc-rs/linker env itself via cargo-mobile2; a bare `cargo check --target` does not, so the job exports `CC_aarch64_linux_android` and friends from the NDK preinstalled on the runner image. The `-android24-` clang wrapper must track `minSdk` in `src-tauri/android/app/build.gradle.kts`.
 
@@ -93,7 +93,7 @@ To trigger on demand: **Actions → Playwright E2E → Run workflow**.
 
 ## Android Emulator Suite (`android.yml`)
 
-Runs daily at 04:00 UTC and on manual trigger. Runs the full `npm run test:android` suite (all `tests/android/**/*.spec.ts`) on a real x86_64 Android emulator.
+Runs daily at 04:00 UTC and on manual trigger. The scheduled run is skipped when `main`'s HEAD equals the `head_sha` of the last completed run of this workflow (any outcome; the `changes` job does the comparison), so an unchanged, already-red commit isn't re-run for nothing. Manual dispatch always runs. Because the comparison ignores outcome, a red commit is not retried by the schedule: re-run it via **Actions → Android (emulator) → Run workflow**. A skipped night shows as a green run with a `::warning::` annotation. If the lookup API call fails, the gate fails open and runs the suite. Builds the test APK, then runs all `tests/android/**/*.spec.ts` on a real x86_64 Android emulator.
 
 To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
@@ -107,7 +107,11 @@ To trigger on demand: **Actions → Android (emulator) → Run workflow**.
 
 **Disk space.** ubuntu-latest runners have approximately 14 GB free after system packages. The google_apis system image (~2 GB), WebView APK (143 MB), Rust cross-compile target, and emulator together approach the limit. The workflow deletes pre-installed large items (dotnet, ghc, boost, AGENT_TOOLSDIRECTORY, ghcup) before the emulator step.
 
-**Emulator script.** The test script is written to `/tmp/run-android-tests.sh` before the emulator boots (the `android-emulator-runner` action runs each `script:` line in a separate `sh -c`; shell functions defined inline cause syntax errors). The script: roots the device, identifies the system WebView package name, verifies the bundled APK's package name matches, installs it, activates it as the WebView provider, verifies WebView version >= 137, then calls `npm run test:android`.
+**Emulator script.** The test script is written to `/tmp/run-android-tests.sh` before the emulator boots (the `android-emulator-runner` action runs each `script:` line in a separate `sh -c`; shell functions defined inline cause syntax errors). The script: roots the device, identifies the system WebView package name, verifies the bundled APK's package name matches, installs it, activates it as the WebView provider, verifies WebView version >= 137, then installs the pre-built APK and runs vitest.
+
+**Build happens before the emulator.** `npm run test:android:build` runs as its own step with no emulator running, then the Gradle daemons are stopped. Building concurrently with a software-rendered QEMU on the 2-core runner starved the emulator (`detected a hanging thread 'QEMU2 …'`, dropped `adb`, and eventually a runner shutdown signal). The emulator script therefore runs `test:android:install` + `vitest`, never `npm run test:android`.
+
+**No retry.** There is a single emulator attempt (suite capped at 40 min). The old fresh-VM retry never rescued a deterministic failure and doubled the cost of an infra one.
 
 ---
 
