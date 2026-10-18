@@ -6,15 +6,50 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Scheduled runs are skipped unless main has moved since the last completed
+  # run of this workflow (any outcome — a red night on an unchanged commit
+  # would just fail again, and the emulator job costs ~1 h of runner time).
+  # Manual dispatch always runs.
+  changes:
+    name: changed since last run?
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Compare HEAD against the last completed run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "Manual run — always running."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last="$(gh api "repos/$REPO/actions/workflows/android.yml/runs?status=completed&per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
+          echo "HEAD=$GITHUB_SHA  last completed run=${last:-none}"
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            echo "No changes since the last run — skipping the emulator job."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   android-emulator:
     name: full suite on Android emulator
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
-    # One-time setup (SDK + Rust + WASM) is ~5 min. The suite is ~5 min locally
-    # but each spec force-stops and reboots the app several times, much slower on
-    # the software-rendered CI emulator. Each attempt's suite is capped at 40 min
-    # (see "Write emulator script"); the job runs up to two attempts on fresh
-    # emulators, so 120 min fits setup + 2 × (boot + capped suite) with headroom.
-    timeout-minutes: 120
+    # One-time setup (SDK + Rust + WASM) is ~5 min, the APK build ~10-15 min,
+    # emulator boot ~2 min, and the suite is capped at 40 min (see "Write
+    # emulator script"). There is no retry, so 90 min fits that with headroom.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -95,6 +130,19 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
         run: npm run android:init
 
+      # Build the test APK BEFORE the emulator exists. Building inside the
+      # emulator script put Vite (6 GB heap), Cargo and Gradle on the same
+      # 2-core runner as a software-rendered QEMU; QEMU's CPU/main-loop threads
+      # hung ("detected a hanging thread"), the emulator dropped mid-suite and
+      # eventually the runner itself was killed. Stop the Gradle/Kotlin daemons
+      # afterwards so their heaps are released before QEMU boots.
+      - name: Build test APK (no emulator running)
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
+        run: |
+          npm run test:android:build
+          (cd src-tauri/gen/android && ./gradlew --stop) || true
+
       # Write the emulator test script BEFORE the emulator starts.
       # android-emulator-runner executes each `script:` line as a separate
       # `sh -c` invocation, so shell functions defined inline cause syntax errors.
@@ -104,20 +152,6 @@ jobs:
           cat > /tmp/run-android-tests.sh << 'RUN_EOF'
           #!/bin/sh
           set -eu
-          # Classification the workflow reads to decide whether a fresh-VM retry
-          # is worthwhile (see the "Decide whether to retry" step). Values:
-          #   pass          - suite green
-          #   deterministic - vitest ran and a small number of specs genuinely
-          #                   failed; a fresh VM would fail identically, so the
-          #                   workflow SKIPS the retry (saves a ~25 min re-run).
-          #   infra         - transient/degraded-VM failure worth retrying:
-          #                   WebView-install/boot failure, the 40 min cap
-          #                   tripping, or a mass spec failure (sick emulator).
-          # Default to "infra" so any early/unexpected exit before the suite even
-          # runs is treated as transient and retried.
-          VERDICT_FILE="${PIDROID_VERDICT_FILE:-/tmp/pidroid-verdict}"
-          echo "infra" > "$VERDICT_FILE"
-
           bash scripts/install-webview.sh /tmp/google-webview.apk
           # Force background dexopt of the freshly installed WebView (345 MB)
           # to finish NOW, synchronously, instead of letting it storm I/O
@@ -127,68 +161,16 @@ jobs:
           echo "=== pm bg-dexopt-job (force dexopt before tests) ==="
           adb shell pm bg-dexopt-job || true
 
-          # Cap the suite so a degraded emulator (where every spec times out on
-          # boot/CDP/worker-ready) aborts this attempt in ~40 min instead of
-          # grinding to the job wall, leaving time for the fresh-emulator retry.
-          # A healthy suite finishes well under 20 min; a slow-but-working VM in
-          # ~30 min. -k force-kills 30 s after SIGTERM if vitest ignores it.
-          # Run WITHOUT `set -e` so we can read the exit code and classify the
-          # failure instead of aborting. `tee` keeps output live in the CI log
-          # while capturing it for classification; the brace group + `echo $?`
-          # captures timeout's exit code without the bash-only PIPESTATUS.
-          LOG=/tmp/pidroid-suite.log
-          set +e
-          { timeout -k 30s 40m npm run test:android; echo $? > /tmp/pidroid-code; } | tee "$LOG"
-          code="$(cat /tmp/pidroid-code)"
-
-          if [ "$code" -eq 0 ]; then
-            echo "pass" > "$VERDICT_FILE"
-            exit 0
-          fi
-          if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
-            # 124 = SIGTERM at the 40 min deadline, 137 = SIGKILL after the -k
-            # grace: the suite was cut short by a degraded/wedged emulator.
-            echo "infra" > "$VERDICT_FILE"
-            exit "$code"
-          fi
-          # vitest exited non-zero on its own — it ran far enough to print a
-          # summary. Count failed spec files from the "Test Files N failed" line
-          # (ANSI stripped first). A handful of failed files is a genuine test
-          # failure a fresh VM would reproduce (deterministic, no retry); most
-          # files red means a sick emulator (infra, retry). Unparseable summary
-          # (suite likely crashed early) defaults to infra/retry.
-          FAILED="$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E 'Test Files' | tail -1 | grep -oE '[0-9]+ failed' | grep -oE '[0-9]+' | head -1)"
-          if [ -n "$FAILED" ] && [ "$FAILED" -lt 4 ]; then
-            echo "deterministic" > "$VERDICT_FILE"
-          else
-            echo "infra" > "$VERDICT_FILE"
-          fi
-          exit "$code"
+          # The APK is already built (see "Build test APK"), so only install it
+          # and run vitest — never `npm run test:android`, which would rebuild
+          # on top of the emulator. Capped at 40 min so a wedged emulator
+          # fails the job instead of grinding to the job timeout; -k force-kills
+          # 30 s after SIGTERM if vitest ignores it.
+          timeout -k 30s 40m sh -c 'npm run test:android:install && npx vitest run --config vitest.android.config.ts'
           RUN_EOF
           chmod +x /tmp/run-android-tests.sh
 
-      # GitHub's hosted Android emulator is a major source of nightly flakiness:
-      # most runners give a healthy KVM-accelerated VM (full suite ~20 min,
-      # green), but an unlucky one is so degraded that every spec times out on
-      # boot/CDP/worker-ready, or the package manager dies mid WebView install.
-      # Neither is a code defect, and a fresh emulator almost always clears it —
-      # so run the suite on attempt 1 and, only if it failed for a TRANSIENT
-      # reason, provision a brand-new emulator and run it once more. Each
-      # android-emulator-runner invocation boots a fresh AVD, so attempt 2 is a
-      # clean VM.
-      #
-      # The retry is gated on the script's verdict (see "Write emulator script"):
-      # a *deterministic* failure — vitest ran and a genuine test failed — is
-      # NOT retried, because a fresh VM would fail identically and the ~25 min
-      # re-run is pure waste (this is exactly what a real test regression looks
-      # like, and it made the nightly take ~50 min to report a red it already
-      # knew at ~8 min). Only "infra" verdicts (boot/install failure, the 40 min
-      # cap tripping, or a mass spec failure) get the fresh-VM retry. The job is
-      # green if either attempt passes and red otherwise (see "Report suite
-      # outcome" — required because attempt 1 is continue-on-error).
-      - name: Run android suite on emulator (attempt 1)
-        id: android_attempt1
-        continue-on-error: true
+      - name: Run android suite on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # google_apis: userdebug build with GMS, no Play Store.
@@ -209,57 +191,3 @@ jobs:
           script: sh /tmp/run-android-tests.sh
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
-          PIDROID_VERDICT_FILE: /tmp/pidroid-verdict-1
-
-      # Read attempt 1's verdict (written to the runner filesystem by the script)
-      # into a step output the retry gate can branch on. Defaults to "infra" if
-      # the file is missing (attempt 1 died before writing it → worth a retry).
-      - name: Decide whether to retry
-        id: retry_decision
-        if: always()
-        run: |
-          verdict="$(cat /tmp/pidroid-verdict-1 2>/dev/null || echo infra)"
-          echo "attempt 1 verdict: $verdict"
-          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
-
-      # Retry once on a fresh emulator only if attempt 1 failed for a transient
-      # ("infra") reason. Same config as attempt 1 (see that step for the
-      # profile/emulator-options rationale).
-      - name: Run android suite on emulator (attempt 2 — fresh emulator)
-        id: android_attempt2
-        if: steps.android_attempt1.outcome == 'failure' && steps.retry_decision.outputs.verdict == 'infra'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_5
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: sh /tmp/run-android-tests.sh
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
-          PIDROID_VERDICT_FILE: /tmp/pidroid-verdict-2
-
-      # Attempt 1 is continue-on-error, so it never fails the job on its own;
-      # this step is the single place the job's pass/fail is decided.
-      - name: Report suite outcome
-        if: always()
-        run: |
-          a1="${{ steps.android_attempt1.outcome }}"
-          a2="${{ steps.android_attempt2.outcome }}"
-          verdict="${{ steps.retry_decision.outputs.verdict }}"
-          echo "attempt1=$a1  attempt2=${a2:-skipped}  verdict=$verdict"
-          if [ "$a1" = "success" ]; then
-            echo "Suite passed on attempt 1."
-            exit 0
-          fi
-          if [ "$a2" = "success" ]; then
-            echo "Suite passed on attempt 2 (fresh emulator)."
-            exit 0
-          fi
-          if [ "$verdict" = "deterministic" ]; then
-            echo "::error::Deterministic suite failure — a real test failed and was NOT retried (a fresh emulator would fail identically). See attempt 1 logs."
-          else
-            echo "::error::Android suite failed on both the initial and fresh-emulator attempts."
-          fi
-          exit 1
