@@ -10,11 +10,9 @@ name: Android build
 # share, service_ipc, service_lifecycle. Nothing in the pre-merge gate ever
 # compiled that code.
 #
-# It was compiled nightly, but only as a side effect: android.yml runs
-# `npm run test:android`, whose first step is `test:android:build`. That means a
-# Kotlin or manifest break surfaced ~24h later, inside an emulator job, where the
-# retry classifier reads the unparseable output as an "infra" failure and burns a
-# second ~25 min emulator attempt before reporting.
+# It was compiled nightly, but only as a side effect: android.yml built the APK
+# as part of its emulator run. That means a Kotlin or manifest break surfaced
+# ~24h later, inside the emulator job, instead of at merge time.
 #
 # So: check the Android Rust on every PR that touches it, and build the APK
 # post-merge and nightly. Neither runs a device — see android.yml for that.

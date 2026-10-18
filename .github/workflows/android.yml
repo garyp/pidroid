@@ -31,11 +31,12 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # Fail open: if the API call errors, run the suite rather than skip it.
           last="$(gh api "repos/$REPO/actions/workflows/android.yml/runs?status=completed&per_page=20" \
-            --jq "[.workflow_runs[] | select(.id != $RUN_ID and .conclusion != \"cancelled\")][0].head_sha // \"\"")"
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID and .conclusion != \"cancelled\")][0].head_sha // \"\"")" || last=""
           echo "HEAD=$GITHUB_SHA  last completed run=${last:-none}"
           if [ "$last" = "$GITHUB_SHA" ]; then
-            echo "No changes since the last run — skipping the emulator job."
+            echo "::warning::Skipped: main is unchanged since the last run, so this green run says nothing new. Check the previous run for the result, or re-run via workflow_dispatch."
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -135,7 +136,7 @@ jobs:
       # 2-core runner as a software-rendered QEMU; QEMU's CPU/main-loop threads
       # hung ("detected a hanging thread"), the emulator dropped mid-suite and
       # eventually the runner itself was killed. Stop the Gradle/Kotlin daemons
-      # afterwards so their heaps are released before QEMU boots.
+      # afterwards to release the Gradle heap before QEMU boots.
       - name: Build test APK (no emulator running)
         env:
           JAVA_HOME: ${{ env.JAVA_HOME_21_X64 }}
