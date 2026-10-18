@@ -52,6 +52,7 @@ import {
   adbShell,
   clearAppData,
   clearLogcat,
+  downloaderDiagnostics,
   forceStopApp,
   deviceBack,
   forwardWebViewCdp,
@@ -334,6 +335,17 @@ function makeStartPartialDownloadScript(opts: {
   });
 })()
 `.trim();
+}
+
+/**
+ * Call right before asserting that a post-kill `forceResume`/`forceRestart`
+ * succeeded. On failure, prints why the `:downloader` process isn't back
+ * (see `downloaderDiagnostics`) so a "service is not bound" failure is
+ * diagnosable from the CI log alone; no-op when the action succeeded.
+ */
+async function logDownloaderDiagnosticsOnFailure(succeeded: boolean | undefined, label: string): Promise<void> {
+  if (succeeded) return;
+  console.error(`[file-downloader.spec] ${label} failed -- :downloader diagnostics:\n${await downloaderDiagnostics()}`);
 }
 
 /**
@@ -1137,6 +1149,7 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         )) as string;
         const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
 
+        await logDownloaderDiagnosticsOnFailure(resumed.actionSucceeded, "forceResume after kill");
         expect(
           resumed.actionSucceeded,
           `forceResume(${started.downloadId}) never succeeded after killing :downloader ` +
@@ -1287,6 +1300,7 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
         )) as string;
         const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
 
+        await logDownloaderDiagnosticsOnFailure(resumed.actionSucceeded, "forceResume");
         expect(
           resumed.actionSucceeded,
           `forceResume(${started.downloadId}) never succeeded; lastError=${resumed.lastError}`,
@@ -1603,6 +1617,7 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
       )) as string;
       const resumed = JSON.parse(resumeRaw) as ResumeAfterKillResult;
 
+      await logDownloaderDiagnosticsOnFailure(resumed.actionSucceeded, "forceResume after kill");
       expect(
         resumed.actionSucceeded,
         `forceResume(${started.downloadId}) never succeeded after killing :downloader ` +
@@ -1728,6 +1743,7 @@ describe("file-downloader plugin (Android UIDT engine)", () => {
             `file's correctness`,
         );
       }
+      await logDownloaderDiagnosticsOnFailure(restarted.restarted, "forceRestart after kill");
       expect(restarted.restarted, `forceRestart(${started.downloadId}) never succeeded; lastError=${restarted.lastError}`).toBe(true);
       expect(restarted.downloadId).toBe(started.downloadId);
       if (started.reachedPartial && !restarted.usedShortCircuit) {

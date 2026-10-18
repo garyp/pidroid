@@ -563,6 +563,46 @@ export async function dumpLogcat(): Promise<string> {
 }
 
 /**
+ * Best-effort snapshot of why the `:downloader` process is or isn't running,
+ * for failure messages when a command keeps rejecting "download engine
+ * service is not bound" after `killDownloaderProcess()`. Distinguishes "the
+ * system never restarted the service" (empty `ps`, a restart delay in the
+ * `dumpsys` ServiceRecord, or ActivityManager "Scheduling restart" lines)
+ * from "it restarted but the plugin never rebound" (process present, no
+ * connection in `dumpsys`). Never throws — a diagnostics failure must not
+ * mask the real assertion.
+ */
+export async function downloaderDiagnostics(): Promise<string> {
+  const section = async (title: string, fn: () => Promise<string>): Promise<string> => {
+    try {
+      return `--- ${title} ---\n${(await fn()).trim()}`;
+    } catch (e) {
+      return `--- ${title} (failed: ${String((e as Error)?.message ?? e)}) ---`;
+    }
+  };
+  const tail = (text: string, maxLines: number) => text.split("\n").slice(-maxLines).join("\n");
+  const parts = [
+    await section("ps -A | downloader", async () =>
+      (await adb("shell", "ps", "-A")).split("\n").filter((l) => l.includes(`${PACKAGE}:downloader`)).join("\n") ||
+      "(no :downloader process)",
+    ),
+    await section(`dumpsys activity services ${PACKAGE}`, async () =>
+      tail(await adb("shell", "dumpsys", "activity", "services", PACKAGE), 80),
+    ),
+    await section("logcat (downloader / service restart lines)", async () =>
+      tail(
+        (await dumpLogcat())
+          .split("\n")
+          .filter((l) => /downloader|DownloaderPlugin|DownloadEngine|Scheduling restart|Process .* has died|restart/i.test(l))
+          .join("\n"),
+        60,
+      ),
+    ),
+  ];
+  return parts.join("\n");
+}
+
+/**
  * Pull the WebView CDP unix socket, forward to localhost, return port.
  *
  * Picks the highest-PID socket so cross-restart suites don't grab a stale
