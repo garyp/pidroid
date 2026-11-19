@@ -100,10 +100,16 @@ test.describe("extension write-approval sheet: requested capabilities", () => {
     // capabilities into the pin — the sheet's display matches what's actually
     // enforced (not just a UI-only string), same assertion style as
     // extension-capabilities.spec.ts.
-    const pinCalls = await page.evaluate(() =>
-      window.__pidroidTauriCalls.filter((c) => c.cmd === "pin_extension"),
-    );
-    expect(pinCalls).toHaveLength(1);
+    //
+    // Poll rather than snapshot: LayerDispatcher.writeFile records the pin only
+    // AFTER the approval resolves, via a worker -> main-thread invoke hop, so
+    // the dialog can already be hidden while the pin_extension call is still in
+    // flight. A one-shot read right after the dialog closes won the race on a
+    // fast machine and lost it on the 2-core CI runner (0 calls, 3/3 attempts).
+    const readPinCalls = () =>
+      page.evaluate(() => window.__pidroidTauriCalls.filter((c) => c.cmd === "pin_extension"));
+    await expect.poll(async () => (await readPinCalls()).length).toBe(1);
+    const pinCalls = await readPinCalls();
     expect((pinCalls[0]!.args as { capabilities: string[] }).capabilities).toEqual([
       "ui",
       "network",
