@@ -81,6 +81,33 @@ describe("QuickJsEngine teardown — pending host-call drain", () => {
     expect(r.returnValue).toBe('"done"');
   });
 
+  // Regression: on a loaded Android emulator a fire-and-forget host call's IPC
+  // round-trip can outlast a short fixed grace period, so exec() disposed the
+  // context with the call's QuickJS-side promise still pending and the WASM
+  // runtime aborted ("list_empty(&rt->gc_obj_list)" in JS_FreeRuntime) — seen
+  // once in tests/android/javascript-fetch.spec.ts's redirect test (2026-11-20
+  // nightly) and passing on the runs either side of it. The call here settles
+  // well after the old 250 ms grace but within a realistic slow-device bound.
+  it("a fire-and-forget host call that settles slower than a fast device still does not crash the run", async () => {
+    const host = streamingHost([new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])]);
+    host.fetchAbort = async () => {
+      await new Promise((r) => setTimeout(r, 600));
+    };
+    const r = await new QuickJsEngine().exec(
+      `
+      const controller = new AbortController();
+      const res = await fetch("https://x.test/stream", { signal: controller.signal });
+      const reader = res.body.getReader();
+      await reader.read();
+      controller.abort(); // fire-and-forget fetchAbort; guest returns without awaiting it
+      return "done";
+      `,
+      { host, timeout: 5000, signal: signal() },
+    );
+    expect(r.error).toBeUndefined();
+    expect(r.returnValue).toBe('"done"');
+  });
+
   // The Important fix, isolated: the drain runs in exec()'s finally immediately
   // before ctx.dispose(). A pending settlement's `pumped` callback
   // (executePendingJobs / responseHandle dispose) can throw during an
