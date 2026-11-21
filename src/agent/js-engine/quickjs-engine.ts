@@ -90,8 +90,17 @@ const CONSOLE_ERR_FN_NAME = "__pidroid_console_err";
 // (quickjs-emscripten-core's ctx.newError touches a Lifetime that's about to
 // be freed — "Lifetime not alive" / "list_empty(&rt->gc_obj_list)"). Local/
 // in-process cleanup calls like fetchAbort settle near-instantly, so this
-// grace period is a safety net, not a real wait in practice.
-const HOST_CALL_DRAIN_GRACE_MS = 250;
+// grace period is a safety net, not a real wait in practice: the drain returns
+// the moment the calls settle, so a generous cap costs nothing when they do.
+//
+// It must outlast the slowest realistic IPC round-trip, not the typical one.
+// The cap used to be 250 ms, and on a loaded Android emulator a fetch cleanup
+// call occasionally took longer — ctx.dispose() then ran with its promise
+// still pending and aborted the runtime (tests/android/javascript-fetch.spec.ts
+// redirect test, 2026-11-20 nightly). Keep it well under WATCHDOG_GRACE_MS
+// (5 s): the manager's wall-clock watchdog covers `timeout + WATCHDOG_GRACE_MS`
+// and this wait happens inside that window.
+const HOST_CALL_DRAIN_GRACE_MS = 3_000;
 
 // The `?url`-resolved wasmLocation override is only meaningful (and only
 // resolves to a fetchable URL) in a browser/worker context, where Vite bundles
