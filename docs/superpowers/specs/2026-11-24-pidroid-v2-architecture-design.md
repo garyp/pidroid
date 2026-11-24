@@ -1,7 +1,7 @@
 # PiDroid v2: Architecture Design
 
 - **Date:** 2026-11-24
-- **Status:** Draft for review
+- **Status:** Approved by the project owner (2026-11-24)
 - **Branch:** `claude/fervent-cannon-lvas0s`. The branch starts empty. Selected code from the current PiDroid is copied in during implementation ([Appendix A](#appendix-a-porting-from-the-current-pidroid)).
 - **Owner decisions:** [2026-11-24-pidroid-v2-owner-decisions.md](../decisions/2026-11-24-pidroid-v2-owner-decisions.md), cited as "OD-n".
 - **Provenance:** design-author proposals are listed in [§13](#13-decision-index). Other statements are owner decisions (OD-n), sourced facts, or marked as estimates.
@@ -390,7 +390,7 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 - **Placeholders:** the runtime only sees typed placeholders (e.g. `pidroid-secret:anthropic`). Rust substitutes a placeholder **only in its binding's header, toward its binding's origins.** A placeholder found anywhere else (body, URL, another header) is refused and audited.
 - **OAuth:** subscription logins use standard OAuth2 in Rust/Kotlin. Token refresh is a generic OAuth2 refresh in Rust, driven by data (token endpoint, client id), so tokens never enter the runtime.
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
-- **v1 provider:** proposed as Anthropic, to be confirmed in Phase 1 (see the open question in [§14](#14-open-items-for-the-implementation-plan)).
+- **v1 provider:** one provider with an **API key** (OD-30); proposed as Anthropic. Subscription OAuth logins come later, through the generic OAuth2 refresh.
 - The same binding mechanism serves MCP servers and, later, extensions' third-party credentials.
 
 #### Network egress
@@ -477,6 +477,7 @@ An append-only table, viewable in Settings → Activity, records:
   - **Home:** pinned surfaces.
   - **Inbox:** approvals, agent questions, finished background work, failures and budget alerts. Notifications deep-link here.
   - **Conversations:** a searchable list; each conversation shows its turns (likely a chat transcript) with surfaces inline and tool activity collapsible.
+- **Conversation rendering is native Flutter code, not A2UI.** The Rust core streams Durable's conversation observations (`watch()` / `ConversationTranscript`) through the UI gateway. The conversation view renders user and assistant messages as Markdown, streams text as it arrives, shows tool activity as collapsible rows and approvals as the trusted card. Only agent-generated surfaces inside a turn are rendered by `a2ui_flutter`.
   - **Composer:** on every screen. Text, voice, attachments, share-in and a visible model picker.
   - **Settings:** models, extensions (enable, declared capabilities, versions, rollback), grants and activity, budgets, accounts, export/restore.
 - **Rendering:**
@@ -836,7 +837,7 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
 
 ## 13. Decision index
 
-**Owner decisions:** OD-1 to OD-29, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
+**Owner decisions:** OD-1 to OD-30, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
 
 **Proposed by the design author:**
 
@@ -871,7 +872,7 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
 - **Observability:** local ring buffer, nothing leaves the device.
 - **Crash loops:** Durable's `restartLimit` only, with Inbox Retry; the user-Stop check.
 - **Agent runtime placement:** an embedded engine in the Rust core; Durable storage on its SQLite core.
-- **Cloud provider:** Anthropic as the v1 provider, to be confirmed in Phase 1.
+- **Cloud provider:** Anthropic as the v1 provider, with an API key (OD-30).
 - **UI shell:** the layout, which still needs a visual design pass.
 - **Gates and targets:** the spike gates, and the targets in [§4](#4-goals-non-goals-anti-goals-targets).
 
@@ -897,7 +898,6 @@ The requirements are fixed by this document; the implementation plan settles the
 
 | Question | Owner | Resolve by |
 |---|---|---|
-| Do the v1 provider's terms allow its subscription OAuth tokens in a third-party client? If not, use an API key or another provider. | Project owner | Before choosing the Phase 1 provider |
 | Does a runtime discard-and-reopen count toward Durable's `restartLimit` the way a process death does? | Implementer | Spike 0.1 |
 
 ## Appendix A: Porting from the current PiDroid

@@ -37,3 +37,4 @@ This record lists decisions the project owner made and the reasons the owner gav
 | 27 | **A chat transcript or terminal-like UI is not an anti-goal.** | A chat transcript is such a common agent interface that some version of it is likely. |
 | 28 | **Common functionality (MCP and others) comes as built-in extensions,** chosen from a catalog of the pi-coding-agent features lost in the move to Pi Durable. Some come in v1, the rest in a follow-up. | Parity with useful Pi features without a custom host API. |
 | 29 | **The product is PiDroid v2,** not a new product name. | — |
+| 30 | **v1 uses an API key** for its cloud provider. Subscription OAuth comes later. | Avoids the open question about provider terms for subscription tokens in a third-party client. |
