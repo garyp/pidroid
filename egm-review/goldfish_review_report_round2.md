@@ -1,3 +1,5 @@
+Status: resolved (2026-11-24)
+
 # Goldfish Annotated Review Report: Stage 7, Round 2
 
 **Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md` (full file, commit `8578e16`).
@@ -259,3 +261,10 @@ Add a §8 row comparing the two options:
 
 **CONTEST:** none.
 **DECLINE:** none.
+
+---
+
+## Resolution decisions
+
+- **E3:** the owner asked whether a PiDroid SDK is needed at all. Resolved as **OD-21**: extensions are standard Pi Durable extensions, with per-extension `pidroid:*` host modules and a manifest, and no wrapper SDK. When the app version changes, installed extensions are re-tested.
+- **U1–U12:** auto-accepted by the owner. All applied in the rewritten document.
