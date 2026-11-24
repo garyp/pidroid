@@ -52,3 +52,25 @@ Inventive-Catalyst items: IC-1, 4, 7, 8 and 9 were rejected. IC-2, 3, 5 and 6 we
 - **F13.** A few platform API names could move to Appendix A (optional).
 
 **Highest-value simplifications:** F1, F2, F3, F4.
+
+---
+
+## Resolution (2026-11-24)
+
+The project owner accepted the simplifications. All of them were applied except where noted:
+
+- **F1:** codemode defaults to option B (native sandbox runtime); option A is the fallback. Codemode stays in scope, because agent-driven code execution is an original requirement. Its gate moves from spike 0.1 to the Phase 2 entry criteria.
+- **F2:** the process-split measurement moves to the start of Phase 4. The message-only interface stays from v1.
+- **F3:** the conversation tag is removed from v1. The gateway is noted as the attach point for routing and labels later.
+- **F4:** `request_grant` is an ordinary tool on the single park path. Hooks and background tasks fail with an Inbox notice, and the user grants the capability from Settings.
+- **F5:** the wakelock cap moves to §14. Wakelocks are logged in Diagnostics, not the security audit.
+- **F6:** extensions are re-tested only when the bundled Durable or `pidroid:*` version changes.
+- **F7 (owner decision OD-22):** if both engines pass, both ship, selectable per model, for on-device comparison.
+- **F8:** step-down retry happens only if spike 3.2 calls for it.
+- **F9:** one Rust-enforced daily budget. A separate background budget goes to Later.
+- **F10:** alternatives that aren't viable are removed from the layer table.
+- **F11:** generic secret binding and `pidroid:secrets` go to Later. The capability name is reserved.
+- **F12:** surface freshness and install-card previews go to Later.
+- **F13:** declined (optional).
+
+Review concluded after Stage 8 (feature-spec preset). Stage 9 (implementation readiness) runs against the implementation plan.
