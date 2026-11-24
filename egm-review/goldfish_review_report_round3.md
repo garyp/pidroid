@@ -1,3 +1,5 @@
+Status: resolved (2026-11-24)
+
 # Goldfish Annotated Review Report: Stage 7, Round 3
 
 **Target:** design doc at commit `74e4ed9`.
@@ -91,3 +93,26 @@ Requirements the doc now states, whose exact mechanism the plan settles:
 | V5 | SY-3-2 to SY-3-11, the SY-3 nits, and the DC-3 nits for the split measurement and spike 3.1 |
 | V6 | (consolidation) |
 | DECLINE | DC-3 body-binding nit |
+
+---
+
+## Resolution decisions
+
+The owner asked whether the process was being followed, noting that goldfish review is about understanding, not every detail. Resolution approach revised:
+
+- Architecture-level findings are fixed briefly (V1–V5).
+- Mechanism-level findings are **settled by deferral** to a new §14, "Open items for the implementation plan". In EGM terms they are recorded without a fix, so they count as settled and do not reopen in later rounds.
+
+Settled by deferral to §14:
+
+- DC-3-3 (usage parsing);
+- DC-3-8 and DC-3-9 (`request_grant` shape);
+- DC-3-10 (secret binding details);
+- DC-3-12 (restart counts);
+- the DC-3 nits on SQL CPU/disk limits and OAuth/terms.
+
+Crash loops (DC-3-12): the owner asked whether JS crashes can be told apart from ordinary Android kills.
+
+- JS failures mostly don't kill the process.
+- Process deaths are classified by Android's exit reasons. Only `CRASH`, `CRASH_NATIVE` and `ANR` count toward PiDroid's crash-loop breaker.
+- Durable's `restartLimit` is a high backstop.
