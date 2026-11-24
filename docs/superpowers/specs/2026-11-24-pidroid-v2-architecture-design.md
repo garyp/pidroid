@@ -229,7 +229,7 @@ These are guidelines, revisable during implementation (OD-18).
 1. The user submits in the composer. The UI gateway passes the input to the Rust core, which submits it to the harness in the agent runtime.
 2. Durable commits the input and starts a generation. The runtime-side provider wrapper sends the model request through the model gateway (budgets) and Rust egress, where the provider auth header is injected.
 3. The model's tool calls run as Durable tasks. Each one's capabilities are checked by Rust ([§7.3](#73-security-boundary-and-capability-broker)); `ask` approvals appear on the trusted card and are answered on the approval channel.
-4. The built-in A2UI extension compiles the agent's A2UI output with `@a2ui/agent` and writes it through `surface:write`. Rust validates it and stores it in `surfaces.db`, and the UI gateway streams it to the renderer.
+4. The agent's A2UI output (Express blocks in the assistant message) and tool results (`output` plus `details`) are committed to the transcript. The conversation view renders them from the transcript ([§7.6](#76-ui-flutter)). Only surfaces pinned to Home are written to `surfaces.db`, through `surface:write`.
 
 **Background wake:**
 
@@ -415,7 +415,7 @@ An append-only table, viewable in Settings → Activity, records:
 
 - **Databases:**
   - `harness.db`: Pi Durable, through its portable SQLite core over the Rust facade; WAL, `synchronous=NORMAL`.
-  - `surfaces.db`: surface structure and data. Read by Rust for Home; written by the runtime only via `surface:write`.
+  - `surfaces.db`: a cache of the surfaces pinned to Home (structure and data). Read by Rust for Home; written by the runtime only via `surface:write`. It is not a record of conversation UI; conversations render from the transcript.
   - `ext/<namespace>.db`: extension data, via `db:<namespace>`.
   - `policy.db`: grants, approvals, audit, secrets, pins. **Never opened through any facade.**
 - **SQL lockdown.** The facade is untrusted SQL from the runtime.
@@ -423,9 +423,10 @@ An append-only table, viewable in Settings → Activity, records:
   - A SQLite authorizer (`sqlite3_set_authorizer`) denies `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension` (also disabled at build time) and every pragma except a short allowlist (e.g. `user_version`, `table_info`).
   - Statement length and blob sizes are capped.
   - Denials are audited.
-- **Surfaces:**
+- **Home surfaces:**
   - Stored as **structure** (A2UI components) plus **data** (A2UI data model).
   - Home renders from `surfaces.db` before the agent runtime starts.
+  - Pinning a conversation surface to Home copies its current structure and data here.
   - Extensions refresh data with A2UI data-model updates, without a model. Structural regeneration goes through the model queue.
 - **VFS mounts** (canonicalization ported from the current `fs_bridge.rs`):
   - `/files`: user documents and skills, exportable;
@@ -477,7 +478,17 @@ An append-only table, viewable in Settings → Activity, records:
   - **Home:** pinned surfaces.
   - **Inbox:** approvals, agent questions, finished background work, failures and budget alerts. Notifications deep-link here.
   - **Conversations:** a searchable list; each conversation shows its turns (likely a chat transcript) with surfaces inline and tool activity collapsible.
-- **Conversation rendering is native Flutter code, not A2UI.** The Rust core streams Durable's conversation observations (`watch()` / `ConversationTranscript`) through the UI gateway. The conversation view renders user and assistant messages as Markdown, streams text as it arrives, shows tool activity as collapsible rows and approvals as the trusted card. Only agent-generated surfaces inside a turn are rendered by `a2ui_flutter`.
+- **Conversation rendering is native Flutter code, not A2UI.** The Rust core streams Durable's conversation observations (`watch()` / `ConversationTranscript`) through the UI gateway. The conversation view renders user and assistant messages as Markdown, streams text as it arrives, shows tool activity as collapsible rows and approvals as the trusted card. Only A2UI content inside a turn is rendered by `a2ui_flutter`.
+- **Everything in a conversation renders from the transcript, live and after reload, through the same code path** (OD-31). This follows pi-coding-agent's own pattern ([tool-rendering research](../../../egm-review/context/research-tool-rendering-history.md)):
+  - **Per tool call, the transcript stores only data:** the arguments, the model-facing `output`, and Pi Durable's UI-only **`details`** channel (small JSON, persisted, never sent to the model). No rendered UI is stored, and none is repeated per call.
+  - **Tool templates.** An extension may declare, per tool, an **A2UI template**: catalog components bound to paths in `details` (and `args`), plus display hints (display name, icon from a fixed set, a one-line summary template). Templates live in the extension's `package.json` (`pidroid.tools`) and are stored once per extension version. They are validated against the catalog at install time.
+  - **Rendering is a pure function** of (template, args, `details`, output, status). No JavaScript runs to render, so old conversations render before the agent runtime starts.
+  - **Live updates:** a running tool updates `details` with Durable's `api.details()`, and the row re-renders.
+  - **Schema drift:** `details` carries a small template version (`v`). Every extension version is kept, so a row uses the template of the version that produced it.
+  - **Fallback:** with no template (an MCP tool, or a removed extension), the row shows the tool name, a one-line argument summary, status, and the text output, with the raw `details` collapsed.
+  - **Interaction:** template actions send A2UI `action` events to the agent. They are enabled only while the tool's extension is loaded; otherwise they are shown disabled.
+  - **Model-generated surfaces:** the model's Express blocks are part of the assistant message, so the a2ui extension's output is recompiled from the transcript on load, with the same pure renderer.
+  - **Approvals** waiting on a tool call show the trusted approval card inline.
   - **Composer:** on every screen. Text, voice, attachments, share-in and a visible model picker.
   - **Settings:** models, extensions (enable, declared capabilities, versions, rollback), grants and activity, budgets, accounts, export/restore.
 - **Rendering:**
@@ -486,7 +497,7 @@ An append-only table, viewable in Settings → Activity, records:
   - Surfaces use A2UI's own `_template` and macros.
 - **Agent side: A2UI is a built-in Pi Durable extension** (OD-24), with no special host path:
   - a prompt section **generated by the `@a2ui/agent` SDK from the catalog**, so the catalog is the single source of what the model may use;
-  - a response hook that parses the model's `<a2ui>` Express blocks with the SDK's streaming parser, and writes surfaces through `pidroid:surface` (Rust validates and stores them);
+  - parsing of the model's `<a2ui>` Express blocks with the SDK's streaming parser, for validation and repair. The blocks stay in the assistant message, which is what the conversation view renders;
   - the SDK's validate-and-repair loop returns errors to the model;
   - Express is the default format for cloud models; the SDK's Node `fs`/`path` imports are replaced at bundle time.
 
@@ -679,7 +690,8 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 - **Durable storage: SQLite core.** The JSONL core keeps the whole history in memory (per the Durable README), which suits short-lived agents, not a long-running assistant.
 - **Foreground-service type: `specialUse`.** `dataSync` has a daily time limit.
 - **Secrets: Keystore-wrapped SQLite.** Stronghold needed a vendored patch for a concurrency deadlock, and its Argon2 KDF cost about 30 s per save on the emulator.
-- **Surfaces: a Rust-owned table.** Storing them as Durable documents would mean the runtime must boot before Home renders.
+- **Home surfaces: a Rust-owned cache.** Storing them as Durable documents would mean the runtime must boot before Home renders.
+- **Conversation UI from the transcript plus templates** (OD-31) rather than per-call stored surfaces (fragile, and duplicates the transcript) or old PiDroid's anchor messages plus a history-reconstruction pass (transcript bloat, entry-id surface identity, registration-order races).
 
 ## 9. Risks and mitigations
 
@@ -770,7 +782,7 @@ QuickJS, on a Pixel 10 Pro.
 - Egress with header-only, origin-bound secrets and the SSRF filter.
 - The foreground service with its grace window, and the two-path waker.
 - One cloud provider, through the gateway with budgets.
-- The Flutter shell with A2UI surfaces (structure + data).
+- The Flutter shell: Home surfaces (structure + data) and the conversation view, rendering from the transcript with generic tool rows and tool templates.
 - `pidroid:*` host modules and the v1 built-in extensions except skills and mcp-http ([§7.7](#77-extensions-and-skills)).
 - Export/restore.
 - The adversarial tests for the SQL authorizer and placeholders.
@@ -837,7 +849,7 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
 
 ## 13. Decision index
 
-**Owner decisions:** OD-1 to OD-30, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
+**Owner decisions:** OD-1 to OD-31, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
 
 **Proposed by the design author:**
 
@@ -859,7 +871,8 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
   - the SQL authorizer policy.
 - **Storage:**
   - Keystore-wrapped secrets;
-  - surfaces stored as structure + data in a Rust table;
+  - Home surfaces cached as structure + data in a Rust table;
+  - tool templates in `package.json` (`pidroid.tools`), rendered from transcript `details`;
   - the VFS layout;
   - export encryption and restore.
 - **Models:**
