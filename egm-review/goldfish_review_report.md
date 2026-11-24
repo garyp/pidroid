@@ -2,7 +2,7 @@ Status: resolved (interactive breakdown, 2026-11-24)
 
 # Goldfish Annotated Review Report: Stage 7, Round 1
 
-- **Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md` (full file)
+- **Target:** `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (full file)
 - **Inputs:** the Stage 7 round 1 findings (`critic_report.md`). The resolver also folded in the Stage 5 findings (`zoom_out_report.md`) and the Stage 6 findings (`comprehension_report.md`). In EGM, Stage 7 is the only stage that applies fixes, so this is the place to handle all three.
 - **Layout:** about 120 findings overlap heavily, so they are grouped into **resolution themes**. Every finding id appears in exactly one theme, listed in the traceability matrix at the end.
 - **Categories:**
@@ -22,7 +22,7 @@ Because of the number and depth of the fixes, the doc will be **rewritten**, not
 - **Severity:** 🔴 Blocker (part of ST-1-1) and 🟡 Major (DC-1-6, part).
 - **Finding:** The doc says "the user chose A", "decided with the user" and so on. Those decisions were made in conversation with the project owner, and no reviewer could read that conversation.
 - **Proposed handling:**
-  - Add `docs/superpowers/decisions/2026-11-24-pidroid-next-owner-decisions.md`, recording each owner decision with its date and the stated reason.
+  - Add `docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`, recording each owner decision with its date and the stated reason.
   - Link it from the doc.
   - Give every decision a technical rationale in the doc, so that no rejection rests on "the owner chose".
 - **Owner action:** confirm that the record is accurate once it is written.
@@ -299,7 +299,7 @@ None. All nits are fixed cheaply in T18.
 
 | Item | Decision |
 |---|---|
-| E1 | Add the fact: owner-decision record written (`docs/superpowers/decisions/2026-11-24-pidroid-next-owner-decisions.md`). |
+| E1 | Add the fact: owner-decision record written (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`). |
 | E2 | **Changed.** Subagent research found the original llama.cpp rationale (reliable tool calling; GGUF availability; Ente Ensu as the reference). Resolved as an engine bake-off: ship whatever passes. The owner also moved on-device models to a fast-follow phase after a cloud-only v1. |
 | T1 | **Replaced** by the owner's boundary model: Rust is the only hard boundary, and all JS (Pi Durable plus extensions) is untrusted. The message-only runtime interface comes now; the `isolatedProcess` split comes before public release. The per-extension SDK bridge is dropped. An advisory per-extension layer is "Later" and is kept possible by the SDK wrapper. |
 | T2 | Accepted, reshaped by T1: Rust grants (allow / ask / deny), up-front declaration, a park before `execute()`, signals only from Rust, and core-only capabilities. |

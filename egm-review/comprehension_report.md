@@ -1,6 +1,6 @@
 # Stage 6: Comprehension Test
 
-- **Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md`
+- **Target:** `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`
 - **FeatureRange:** full file. **DetailedRange:** N/A.
 - **Reviewer:** `egm-comprehension` (`agents/comprehension.md`).
 - **No document standard and no GoldfishContext:** the review tests whether the doc stands on its own.

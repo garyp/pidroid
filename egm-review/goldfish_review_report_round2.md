@@ -2,7 +2,7 @@ Status: resolved (2026-11-24)
 
 # Goldfish Annotated Review Report: Stage 7, Round 2
 
-**Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md` (full file, commit `8578e16`).
+**Target:** `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (full file, commit `8578e16`).
 **Inputs:** `critic_report_round2.md`.
 **Settled from round 1:** privacy labels deferred (OD-15), no per-extension enforcement (OD-13), cloud-only v1 (OD-11). No finding reopens these.
 

@@ -1,6 +1,6 @@
 # Stage 5: Initial Zoom Out Review
 
-**Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md` (full file, draft as of commit `ac10dc9`)
+**Target:** `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (full file, draft as of commit `ac10dc9`)
 
 **GoldfishContext:** `egm-review/context/*` (Pi Durable README, A2UI Express spec, A2UI inference formats, PiDroid code survey, PiDroid branch survey)
 

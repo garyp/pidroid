@@ -1,5 +1,5 @@
-# PiDroid Next
+# PiDroid v2
 
 Clean-slate redesign of PiDroid. No code yet.
 
-- Architecture design: [docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md](docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md)
+- Architecture design: [docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md](docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md)
