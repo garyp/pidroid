@@ -1,3 +1,5 @@
+Status: resolved (2026-11-24). Loop ended by the project owner after round 4: accepted and proceeding to Stage 8.
+
 # Goldfish Annotated Review Report — Stage 7, Round 4
 
 **Target:** the design doc at `4665a31`.
@@ -44,3 +46,15 @@
 | X10 | SY-4 nits |
 | X11 | ST-4 diagram nit |
 | DECLINE | ST-4 formatting nits |
+
+---
+
+## Resolution decisions
+
+- **Simplified by the owner** ("keep things simple"):
+  - **X1 → crash loops:** Durable's `restartLimit` only (moderate, e.g. 10), counting every process death and runtime restart. Faulted tasks appear in the Inbox with Retry. No exit-reason classifier, execution marker or custom breaker.
+  - **X4 → runtime overrun:** always discard the runtime and reopen from storage, with no attribution.
+- **X2 (user Stop check):** kept at the owner's request.
+- **X3, X5–X11:** applied as proposed.
+
+**Loop outcome:** five rounds' cap not reached. After round 4 the owner accepted the document as converging (corrections shrinking to mechanism level) and chose to proceed to Stage 8.

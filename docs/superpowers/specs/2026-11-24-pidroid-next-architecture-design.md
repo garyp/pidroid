@@ -4,11 +4,7 @@
 - **Status:** Draft for review
 - **Branch:** `claude/fervent-cannon-lvas0s`. The branch starts empty. Selected code from the current PiDroid is copied in during implementation ([Appendix A](#appendix-a-porting-from-the-current-pidroid)).
 - **Owner decisions:** [2026-11-24-pidroid-next-owner-decisions.md](../decisions/2026-11-24-pidroid-next-owner-decisions.md), cited as "OD-n".
-- **Terms:**
-  - *Project owner* is the person who made the OD decisions.
-  - *User* is whoever uses the app.
-  - *Implementer* is whoever builds from this spec.
-- **Proposals:** design-author proposals are listed in [§13](#13-decision-index); everything else is an owner decision (OD-n) or a sourced fact.
+- **Provenance:** design-author proposals are listed in [§13](#13-decision-index). Other statements are owner decisions (OD-n), sourced facts, or marked as estimates.
 
 ## 1. Problem statement
 
@@ -100,8 +96,13 @@ See the [README copy](../../../egm-review/context/pi-durable-README.md).
 | StrongBox | A hardware-backed Android Keystore implementation. |
 | UIDT | An Android "user-initiated data transfer" job, used by the existing downloader. |
 | Foundation phases | Phases 0–2 ([§11](#11-phasing)). |
+| Project owner / user / implementer | The person who made the OD decisions / whoever uses the app / whoever builds from this spec. |
+| Spike | A time-boxed experiment with go/no-go gates ([§11](#11-phasing)). |
+| Home / Inbox | The app's main screen of pinned surfaces / its list of approvals, questions and notices ([§7.6](#76-ui-flutter)). |
+| JNI / frb | Java Native Interface (Kotlin↔Rust calls) / `flutter_rust_bridge` (Dart↔Rust calls). |
+| PKCE / R8 / SoC | OAuth proof-key flow / Android's code shrinker / system-on-chip. |
 | v1 | The foundation release: the output of Phases 0–2, used by the project owner. "Fast follow" means Phase 3 (on-device models). |
-| W^X | "Write xor execute". Android forbids executing files the app itself wrote. JIT code pages inside an engine (e.g. V8) are allowed. |
+| W^X | "Write xor execute": memory is never writable and executable at once. Separately, Android forbids executing files the app itself wrote (app-data exec). An engine's own JIT (e.g. V8) is allowed. |
 | Doze | Android's idle mode, which defers alarms and jobs while the device is idle. |
 | zRAM | Compressed swap in RAM; Android moves memory there under pressure. |
 | AVF | Android Virtualization Framework (VMs), not available to third-party apps. |
@@ -152,7 +153,7 @@ See the [README copy](../../../egm-review/context/pi-durable-README.md).
 These are guidelines, revisable during implementation (OD-18).
 
 - **Home within 1 s.** Home appears within 1 s of cold start on a Pixel 10 Pro, rendered from stored surfaces.
-- **Fast recovery after a kill.** After the process is killed mid-task, work resumes within about 90 s outside Doze. In Doze it resumes within the platform's allow-while-idle window, which can be several minutes.
+- **Recovery after a kill.** After the process is killed mid-task, work resumes within about 90 s outside Doze (the ~60 s heartbeat plus restart). In Doze it resumes within the platform's allow-while-idle window, which can be several minutes.
 - **Every side effect checked.** Every side effect passes a Rust grant check, verified by tests.
 - **No rebuild to add an extension.** An agent-written extension goes from draft to enabled without an app rebuild.
 
@@ -162,8 +163,8 @@ These are guidelines, revisable during implementation (OD-18).
 |---|---|
 | Pi Durable is "Experimental. The API changes without notice between releases." | Pin exact versions and keep the app's own Durable calls in one `harness-adapter` module. Run Durable's conformance suites on upgrade. Vendor the package if an upgrade breaks conformance. Extensions use Durable directly (OD-21) and are re-tested when the app version changes ([§7.7](#77-extensions-and-skills)). |
 | Pi Durable has portable SQLite/JSONL storage cores that need only an async `SqliteDatabase` facade (`exec/run/get/all/transaction/close`). It ships `registerStorageConformance` and `registerEnvConformance` suites. Node imports appear only in its `*/node` subpaths ([harness survey](../../../egm-review/context/research-agent-harnesses.md)). | Storage is Rust SQLite behind the facade, locked down ([§7.4](#74-storage-and-data)). Running without Node is unverified; spike 0.1 checks it. |
-| Durable tools touch files and processes only through a host-supplied `ExecutionEnv`. Its `read` tool sends PNG, JPEG, GIF and WebP files of up to 2000×2000 px and 4.5 MB as-is, and refuses anything larger, when no image processor is configured. | Rust owns the filesystem. No image processor is needed in v1. |
-| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../../egm-review/context/pi-codemode-README.md)). | Codemode option A needs a `WebAssembly` API in the runtime ([§7.8](#78-code-execution)). |
+| Durable tools touch files and processes only through a host-supplied `ExecutionEnv`. Its `read` tool sends PNG, JPEG, GIF and WebP files of up to 2000×2000 px and 4.5 MB of base64 as-is, and refuses anything larger, when no image processor is configured. | Rust owns the filesystem. No image processor is needed in v1. |
+| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../../egm-review/context/pi-codemode-README.md)). | Upstream also offers `RemoteCodemodeSandbox`, which keeps the session-side journal while the script VM runs elsewhere. Codemode option A uses it with the VM on PiDroid's sandbox thread ([§7.8](#78-code-execution)). |
 | The Rust `v8` crate publishes no Android prebuilds. Six releases from v130 to v152.2.0 were checked, and Android is not in its CI. Third-party V8 builds can't be linked with its bindings ([V8 research](../../../egm-review/context/research-v8-on-android.md)). | V8 is only possible via our own CI source build. Start with QuickJS (OD-20). |
 | A2UI: protocol 1.0, packages 0.x. `a2ui_flutter` 0.5.0 supports 1.0, and together with `a2ui_core` replaces `genui`. `@a2ui/agent` 0.2.1 compiles Express to wire JSON, streaming ([UI-protocol survey](../../../egm-review/context/research-agent-ui-protocols.md)). | Use `a2ui_core` + `a2ui_flutter`. The agent SDK runs in the runtime. Pin exact versions. |
 | The A2UI project's eval (`core_v1_0`, gemini-3.8-flash, 54 samples) shows Express with 67% fewer UI output tokens, 23% fewer total output tokens including thinking, and the same first-try pass rate. There is no data for Gemma-class on-device models ([inference formats](../../../egm-review/context/a2ui-inference-formats.mdx)). | Express is the SDK default for cloud models. Spike 3.3 measures it on device. |
@@ -187,9 +188,9 @@ These are guidelines, revisable during implementation (OD-18).
 | | a2ui_flutter + PiDroid catalog         |    | Keystore (secret wrapping key)           |   |
 | |   (no direct remote resource loads)    |    | Device providers: intents, share,        |   |
 | | Trusted approval card (fixed UI)       |    |   SAF, notifications                     |   |
-| +----------------------------------------+    | Exit-reason reader (last exit cause)     |   |
+| +----------------------------------------+    | Last-exit check (user Stop)              |   |
 |                                               +------------------------------------------+   |
-|   | UI gateway (frb)  | approval channel             ^ platform adapter (JNI)                |
+|   | UI gateway (frb)  | approval channel           ^ platform adapter (JNI)                  |
 |   v (display, input)  v (answers only, trusted)    |                                         |
 | +---------------------------------- Rust core (trusted) -----------------------------------+ |
 | | Capability broker: grants, approvals, audit     Secrets: Keystore-wrapped, origin-bound  | |
@@ -250,7 +251,7 @@ These are guidelines, revisable during implementation (OD-18).
 **Background wake:**
 
 1. An exact alarm fires (or the in-process timer, if the process is alive). Kotlin's receiver calls the Rust core, which Kotlin's `Application` initialized at process start.
-2. The Rust core reads the last exit reason, starts the foreground service if work is due, and calls `harness.resume()` (single-flight).
+2. Unless the last exit was a user Stop ([§7.1](#71-process-and-lifecycle)), the Rust core starts the foreground service if work is due and calls `harness.resume()` (single-flight).
 3. Durable runs the due tasks; side effects go through the same capability checks. Approvals become Inbox items and notifications.
 4. When no work is active and nothing is due within 2 minutes, the service stops and one alarm stays armed.
 
@@ -274,14 +275,15 @@ These are guidelines, revisable during implementation (OD-18).
   - **Permissions:** `USE_EXACT_ALARM` (no user grant needed for sideloaded builds). Revisit with `SCHEDULE_EXACT_ALARM` if the app ever ships on Play.
   - Both wake paths can call `resume()`; the waker makes `resume()` and the foreground-service start idempotent with a single-flight guard.
 - **Core ownership.** Kotlin's `Application` initializes the Rust core once per process (a JNI singleton). Dart's `flutter_rust_bridge` only attaches to that instance, and re-attaches after a Flutter engine restart.
-- **Crash loops.** Most JS failures never kill the process: exceptions become task errors, hangs are interrupted by the watchdog ([§7.2](#72-agent-runtime-js-host)), and heap growth hits the runtime's memory cap. For real process deaths, Kotlin reads the last exit reason (`ActivityManager.getHistoricalProcessExitReasons`). Only crash-type exits (`CRASH`, `CRASH_NATIVE`, `ANR`) count toward PiDroid's crash-loop breaker. Ordinary kills (low memory, memory limiter, user stop, update) do not. A small Rust "currently executing" marker attributes a crash to the task or extension that was running. Durable's own `restartLimit` is set high as a backstop.
+- **Crash loops (kept simple).** Durable's own `restartLimit`, set to a moderate value (e.g. 10), counts every process death and runtime restart the same way. A task that reaches it ends as faulted and appears in the Inbox with a **Retry** action. A long task that Android kills many times may be faulted needlessly; the user retries. PiDroid adds no crash classifier or breaker of its own.
+- **User Stop is respected.** At start-up Kotlin checks the last exit reason (`ActivityManager.getHistoricalProcessExitReasons`). If it was user-requested (Task Manager "Stop"), the Rust core disarms the heartbeat and does not auto-resume until the user opens the app.
 - **Process death mid-turn** is handled by Durable: interrupted model requests are retried, and tools follow the replay policy. Built-in tools declare their replay policy.
 - **Boot:** a `BOOT_COMPLETED` receiver only re-arms the next alarm.
 - **Storage ownership:** one process owns each database. The UI never opens them directly.
 
 ### 7.2 Agent runtime (JS host)
 
-- **Engine (OD-20):** QuickJS-ng via `rquickjs`, behind the `AgentRuntime` trait. V8 is the fallback, built from source for Android in our own CI and consumed via `RUSTY_V8_ARCHIVE`.
+- **Engine (OD-20):** QuickJS-ng via `rquickjs`, behind the `AgentRuntime` trait. V8 is the fallback, built from source for Android in the project's own CI and consumed via `RUSTY_V8_ARCHIVE`.
 - **Web APIs** implemented in Rust:
   - `fetch` and streams;
   - `TextEncoder`/`TextDecoder`;
@@ -292,7 +294,7 @@ These are guidelines, revisable during implementation (OD-18).
   - `structuredClone`;
   - `queueMicrotask`.
 
-  `llrt_modules` may supply some of these, but its own networking is excluded: `fetch` is always backed by the broker. Our own Rust shims are the fallback.
+  `llrt_modules` may supply some of these, but its own networking is excluded: `fetch` is always backed by the broker. PiDroid's own Rust shims are the fallback.
 - **No Node built-ins.** Pi packages are pre-bundled at build time, and Node imports are aliased to small shims there.
 - **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model`, `pidroid:secrets`. The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
 - **On-device TypeScript.**
@@ -301,7 +303,7 @@ These are guidelines, revisable during implementation (OD-18).
   - Results are cached by content hash.
   - Type-checking is not part of the security model.
 - **Startup.** The bundled JS (Pi + glue) is precompiled to engine bytecode at build time. Extensions resolve `@earendil-works/pi-durable` to the app's own module instance, and the loader re-registers enabled extensions before `harness.resume()`.
-- **Watchdog.** The agent runtime has a QuickJS heap cap and a per-phase CPU budget enforced by Rust's interrupt handler. Over budget, the phase is aborted, the task faulted, the failure attributed to the extension where possible, and an extension that repeats it is disabled.
+- **Watchdog.** The agent runtime has a QuickJS heap cap and a CPU budget enforced by Rust's interrupt handler. If either is hit, the Rust core discards the runtime and reopens the Harness from storage, with no attempt to attribute blame. Repeated restarts of the same task run into `restartLimit` (to be confirmed in spike 0.1).
 
 Engine comparison (figures are estimates):
 
@@ -377,7 +379,7 @@ The following are **core-only**: install or enable extensions, create pins, and 
 4. The answer mints a grant matching **exactly the parameters shown on the card**: concrete host-call parameters when declared, otherwise the capability scope (an origin or path prefix). Scopes are once, time-boxed or always.
 5. Rust matches later host calls against the grant itself. The hook is only flow control.
 6. The park happens in the hook, before `execute()`; on wake Durable reruns the hooks, then `execute()` runs once. Durable does not check who sends a signal, so safety rests on step 5: Rust matches every host call against its grants.
-7. A capability missing *inside* `execute()` (an under-declared or runtime-discovered need, e.g. a pagination URL) returns an error naming it, never a park. A built-in `request_grant` tool lets the model ask for it through the trusted card and retry. Work outside tool calls (background tasks, hooks) cannot park; it files an Inbox grant request instead. Nested calls inside codemode fail fast the same way.
+7. A capability missing *inside* `execute()` (an under-declared or runtime-discovered need, e.g. a pagination URL) returns an error naming it, never a park. A built-in `request_grant` tool lets the model ask for it through the trusted card and retry. PiDroid does not park outside tool calls, to keep one approval path; background tasks and hooks file an Inbox grant request instead. Nested calls inside codemode fail fast the same way.
 
 #### Approval UI
 
@@ -396,7 +398,7 @@ There are four kinds:
 - composer submissions;
 - approval answers, which travel only on the trusted channel.
 
-The agent's catalogs exclude renderer functions with external effects. Opening links and sharing go through `device:intents.open` and `device:share`. The renderer **loads no remote resources directly**: images and media in surfaces are fetched through Rust egress under `net:<origin>` grants, or come from VFS or `content://` URIs. Rust validates every surface write against the catalog schema, and a surface that fails to render is isolated, with a "reset surface" action.
+The agent's catalogs exclude renderer functions with external effects. Opening links and sharing go through `device:intents.open` and `device:share`. The renderer **loads no remote resources directly**: images and media in surfaces are fetched through Rust egress only from origins that are already granted (renderer fetches never prompt; otherwise a placeholder shows), or come from VFS or `content://` URIs. Rust validates every surface write against the catalog schema, and a surface that fails to render is isolated, with a "reset surface" action.
 
 #### Secrets
 
@@ -486,7 +488,7 @@ An append-only table, viewable in Settings → Activity, records:
   - **Initial candidates:**
     - Gemma 4 E2B (default);
     - Gemma 4 E4B, if spike 3.2 allows;
-    - Qwen3.5 2B/4B. This is a deliberate change from the branch's 0.8B/9B and matches Ensu's mid sizes.
+    - Qwen3.5 2B/4B. This changes the branch's 0.8B/9B to match Ensu's mid sizes.
 
 ### 7.6 UI (Flutter)
 
@@ -517,7 +519,7 @@ An append-only table, viewable in Settings → Activity, records:
   - Durable's `ExecutionEnv` covers files;
   - global `fetch` covers the network.
 - **Built-ins** are standard extensions too: file tools, device intents and share, the skills loader, and model policy.
-- **Version changes.** On start-up, the Rust core compares the stored app version with the running one. If they differ, it re-runs every installed extension's tests against the real bundled Durable (only `pidroid:*` mocked) and disables any that fail, with an Inbox notice. Only the affected extensions wait for their tests; `resume()` is not blocked. This limits the impact of Durable API changes on on-device extensions, which CI never rebuilds. Agent-written tests give partial assurance only.
+- **Version changes.** On start-up, the Rust core compares the stored app version with the running one. If they differ, it re-runs every installed extension's tests against the real bundled Durable (only `pidroid:*` mocked) and disables any that fail, with an Inbox notice. Extensions waiting for their re-test stay unregistered; `resume()` is not blocked. This limits the impact of Durable API changes on on-device extensions, which CI never rebuilds. For a disabled extension, the Inbox offers to abort its blocked tasks so their conversations can continue.
 - **Skills** are agentskills.io `SKILL.md` directories under `/files/skills`.
   - A built-in indexes their names and descriptions into a prompt section and loads bodies on demand.
   - Skill files grant nothing.
@@ -527,12 +529,12 @@ An append-only table, viewable in Settings → Activity, records:
 
 **Sandbox runtime.** Codemode, scratch computation and extension test runs execute in a **separate sandbox runtime**: a distinct engine instance with its own heap, memory limit and interrupt handler, created by the Rust core.
 
-**Codemode implementation.** Both options run in the sandbox runtime on its own thread, with tool calls relayed to the agent runtime, so the agent stays responsive. Spike 0.1 tries option A first. Switch to option B if A fails its gate, or if the project owner decides from the recorded timing. Neither outcome triggers a switch to V8.
+**Codemode implementation.** In both options the script VM runs on the sandbox runtime's own thread, with tool calls relayed to the agent runtime, so the agent stays responsive. Spike 0.1 tries option A first. Switch to option B if A fails its gate, or if the project owner decides from the recorded timing. Neither outcome triggers a switch to V8.
 
-| | A. WebAssembly API on QuickJS + upstream `InlineCodemodeSandbox` unchanged | B. Native second rquickjs runtime + PiDroid `CodemodeSandbox` |
+| | A. Upstream `RemoteCodemodeSandbox` + PiDroid `remote` running the upstream `/portable` VM core on the sandbox thread | B. Native second rquickjs runtime + PiDroid `CodemodeSandbox` |
 |---|---|---|
-| Replay semantics | Upstream, unchanged | Ported or reproduced |
-| Main cost | Implementing the JS `WebAssembly` API over wasmi or Wasmtime's Pulley interpreter (interpreters, no generated code) | Porting replay |
+| Replay semantics | Upstream session-side journal and fingerprint, unmodified | Ported or reproduced |
+| PiDroid writes | The `remote` host, the relay, and a JS `WebAssembly` API over wasmi or Wasmtime's Pulley interpreter | The sandbox and the replay port |
 | Speed | Two interpreter layers; expected slower (spike 0.1 measures) | Expected faster |
 | Isolation | Wasm memory isolation | Separate heap |
 
@@ -566,7 +568,7 @@ Each Kotlin adapter is a provider behind `device_call`. Its schema lives in the 
    - test results;
    - surface previews.
 4. On approval, Rust copies the extension to `/extensions/<name>/<version>`, pins its hash, and hot-loads it.
-5. Every version is kept, and rollback is one tap. A crash-looping extension (Durable `task_faulted` breaker) is disabled and reported.
+5. Rust snapshots and hashes the draft before showing the card, then installs exactly that snapshot. Every version is kept, and rollback is one tap. A task that faults repeatedly shows in the Inbox, where the user can disable its extension.
 
 #### Repository changes (Phase 2)
 
@@ -600,8 +602,8 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 - **Chosen: Pi Durable.** It is the only option with all of: commit-before-show durability, signals, approval parking, deferred tools, codemode replay, pluggable storage, and no Node imports in its core. The risk is its experimental API ([§9](#9-risks-and-mitigations)).
 - **Rejected:**
   - **pi-agent-core / pi-coding-agent:** no durability.
-  - **Koog** (Kotlin): native on Android and LiteRT-ready, but it moves the host to Kotlin and has no codemode, durable sleeps or TS extensions.
-  - **Rig + own durability** (Rust): we would rebuild durability, approvals, compaction and `tool_search`.
+  - **Koog** (Kotlin): native on Android with on-device LiteRT support, but it moves the host to Kotlin and has no codemode, durable sleeps or TS extensions.
+  - **Rig + own durability** (Rust): PiDroid would rebuild durability, approvals, compaction and `tool_search`.
   - **Vercel AI SDK + Workflow:** needs Node and a server-side backend.
   - **LangGraph.js:** re-runs whole nodes on resume.
   - **Temporal, Restate, DBOS, Cloudflare Agents, Mastra:** need a server or platform.
@@ -611,7 +613,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 - **Chosen: standard Durable extensions plus `pidroid:*` modules.** No wrapper around Durable's extension API; PiDroid maintains only the `pidroid:*` modules and the manifest. The agent can use Pi's own docs, and extensions stay portable.
 - **Rejected:**
   - **Wrapper SDK passing Durable through:** adds a layer without adding stability.
-  - **Our own versioned SDK hiding Durable:** keeps the harness swappable for extensions, but means designing and maintaining an extension API.
+  - **A PiDroid versioned SDK hiding Durable:** keeps the harness swappable for extensions, but means designing and maintaining an extension API.
 
 ### Agent→UI protocol (OD-3)
 
@@ -623,7 +625,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
   - **Vercel genUI, Tambo, Thesys:** React-based. They need a server or a hosted service (Tambo's cloud has shut down).
   - **AG-UI:** a transport that carries A2UI, not an alternative to it.
 
-### Where the agent runs
+### Where the agent runs (proposal, under OD-2 and OD-4)
 
 - **Chosen: an embedded engine in the Rust core.** Direct host calls, no WebView.
 - **Rejected:**
@@ -634,10 +636,10 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 - **Chosen: QuickJS first, for build simplicity, memory and iOS.** Fall back to V8 if spike 0.1's `Intl` gate fails, or choose it deliberately for DevTools.
 - **Rejected:**
-  - **V8 built in our own CI:** trade-offs in the [§7.2](#72-agent-runtime-js-host) table.
+  - **V8 built in the project's own CI:** trade-offs in the [§7.2](#72-agent-runtime-js-host) table.
   - **Prebuilt V8** (Javet, Kudo, NativeScript): can't link with the Rust bindings, and Javet only offers a Java/JNI API.
 
-### Codemode sandbox (OD-7)
+### Codemode sandbox (proposal)
 
 - **Chosen: try A in spike 0.1, fall back to B.** Both options and their trade-offs are in the [§7.8](#78-code-execution) table.
 - **Rejected:**
@@ -649,7 +651,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 - **Chosen: Rust only; all JS untrusted.** Plus a later advisory layer (OD-14).
 - **Rejected: per-extension sandboxes with an SDK bridge.** They conflict with Durable's in-process extension model (live `api`/`tx` objects) and need a large proxy layer.
 
-### Process layout (OD-13, OD-16)
+### Process layout (proposal, under OD-13)
 
 - **Chosen: a message-only interface from v1, with the split in Phase 4.** Its cost is measured in Phase 1. The inference split happens only if the data warrants it.
 - **Rejected:**
@@ -658,9 +660,9 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 ### UI shell (OD-4)
 
-- **Chosen: Flutter.** Official A2UI 1.0 renderer, Material 3 widgets, and the same code on iOS and Linux.
+- **Chosen: Flutter.** Official A2UI 1.0 renderer, Material 3 widgets, and the shell is reusable on iOS and Linux (the UI gateway still allows other shells).
 - **Rejected:**
-  - **Tauri 2 + web UI.** For: reuses the existing Tauri plugins and the most mature A2UI renderer (React), and saves one language. Against:
+  - **Tauri 2 + web UI.** For: reuses the existing Tauri plugins and the React A2UI renderer, and saves one language. Against:
     - the UI is rendered in a WebView;
     - its main benefit, hosting a WebView-based agent, no longer applies.
   - **Jetpack Compose.** For: platform widgets. Against:
@@ -672,25 +674,25 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 - **Chosen: decided by bake-off (spike 3.1) between LiteRT-LM and llama.cpp.**
   - **LiteRT-LM:** the only NPU path on Tensor. Tool calls depend on the artifact.
-  - **llama.cpp:** widest GGUF availability. Grammars ship in Ensu. CPU only on Android.
+  - **llama.cpp:** models are most often published as GGUF. Grammars ship in Ensu. CPU only on Android.
 - **Rejected:**
   - **ExecuTorch:** no Tensor backend.
-  - **MLC:** GPU only (OpenCL/Vulkan), no Tensor NPU path, lower momentum, and no proven tool-calling path for our models.
+  - **MLC:** GPU only (OpenCL/Vulkan), no Tensor NPU path, and no proven tool-calling path for our models.
   - **AICore:** foreground only.
 
 ### Repository changes (OD-7)
 
-- **Chosen: handoff to a cloud coding agent.** The device can't build or test the change. CI rules provide supply-chain safety.
+- **Chosen: handoff to a cloud coding agent.** The device can't build or test the change. CI rules limit signing-key and token exposure.
 - **Rejected:**
   - **On-device git:** the device can't build or test what it changes.
   - **Manual only:** loses agent-driven low-level changes.
 
 ### Smaller calls (proposals)
 
-- **Transpiler: oxc** (smaller dependency tree, a single-purpose transformer API; no benchmark run). swc was rejected only because it is equivalent with a larger dependency tree.
+- **Transpiler: oxc** (smaller dependency tree, a single-purpose transformer API; no benchmark run). swc was rejected for its larger dependency tree; no functional or performance comparison was made.
 - **Durable storage: SQLite core.** The JSONL core keeps the whole history in memory (per the Durable README), which suits short-lived agents, not a long-running assistant.
 - **Foreground-service type: `specialUse`.** `dataSync` has a daily time limit.
-- **Secrets: Keystore-wrapped SQLite.** Stronghold deadlocked under concurrency and took about 30 s per save in the current app, on the emulator.
+- **Secrets: Keystore-wrapped SQLite.** Stronghold needed a vendored patch for a concurrency deadlock, and its Argon2 KDF cost about 30 s per save on the emulator.
 - **Surfaces: a Rust-owned table.** Storing them as Durable documents would mean the runtime must boot before Home renders.
 
 ## 9. Risks and mitigations
@@ -702,11 +704,11 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 | A Durable storage migration runs with no prior backup | Data | Accepted gap (OD-17); manual export before updating; schema-versioned backup is "Later" |
 | Pi Durable or its dependencies need something QuickJS lacks | Dependency | Spike 0.1 gates; polyfill; V8 fallback |
 | V8 also fails | Dependency | Stop and revisit where the agent runs ([§8](#8-alternatives-considered)) |
-| `llrt_modules` (beta) won't build | Build | Our own Rust shims |
+| `llrt_modules` (beta) won't build | Build | PiDroid's own Rust shims |
 | A2UI packages are 0.x | Dependency | Exact pins; renderer fixture tests |
 | Express parsing is slow on QuickJS | Performance | Spike 0.1 measures; fall back to direct JSON |
 | The runtime sends malicious SQL | Security | One file per connection; SQLite authorizer; size caps; audit; adversarial tests |
-| A memory-safety bug in the engine exposes the Rust core before the split | Security | Accepted while the owner is the only user; split in Phase 4 |
+| A memory-safety bug in the engine exposes the Rust core before the split | Security | Accepted until Phase 4 (before public release), when the runtime is split out |
 | A buggy extension damages data (no per-extension enforcement) | Security | `ask` approvals; audit; export/restore; advisory layer "Later" (OD-14) |
 | The runtime rewrites its own state | Security | `policy.db` out of reach; audit; export/restore |
 | A secret is exfiltrated through placeholders | Security | Placeholders substituted only in adapter header fields, toward bound origins; refused elsewhere |
@@ -716,12 +718,14 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 | Install control and pins can be bypassed by a compromised runtime (`eval` + registry) | Security | Accepted: integrity controls, not a security boundary; Rust grants still apply |
 | The conversation tag and background tag come from the runtime | Security | Accepted: advisory only; future enforcement needs Rust-derived identity |
 | The repo-handoff token, and injected text reaching the cloud coding agent | Supply chain | Token scoped to creating issues/tasks only; owner reviews every PR; CI rules |
-| Power loss after a side effect but before its commit (`synchronous=NORMAL`) can repeat a side effect | Data | Accepted; replay-safe tools by default; revisit `FULL` if it matters |
+| Power loss after a side effect but before its commit (`synchronous=NORMAL`) can repeat a side effect | Data | Accepted. Side-effecting built-ins are not `replay: "safe"`, and external effects carry idempotency keys where the service supports them; revisit `FULL` if it matters |
 | Approval from the lock screen | Security | Notification actions require device unlock |
-| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Gateway budgets, background budget, 80% alert, 429 backoff |
+| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Gateway budgets, background budget, 80% alert, 429 backoff; overshoot by up to 4 in-flight requests accepted |
 | A malicious CI change leaks the signing key | Supply chain | CI rules ([§7.10](#710-self-modification)) |
 | `storage_failed` | Reliability | Reopen with backoff (3 attempts), then a terminal state with an Inbox notice and export |
-| `task_faulted` (a crash-looping extension or task) | Reliability | Durable breaker; disable the extension; Inbox notice |
+| A task keeps crashing or restarting | Reliability | Durable's `restartLimit` faults it; Inbox shows it with Retry; the user can disable its extension |
+| A disabled extension leaves tasks blocked | Reliability | Inbox action aborts its blocked tasks |
+| A long background local generation delays foreground work (Phase 3) | UX | Capped length for background local generations |
 | `task_outdated` (a task kind removed) | Reliability | Durable marks the task outdated; the Inbox shows it; roll back the extension |
 | An inference crash or memory kill takes down the Rust core | Reliability | Durable resume; step-down retry; inference split if spike 3.2 warrants it |
 | Recovery is delayed under Doze | Reliability | Heartbeat alarm; Doze-forced test |
@@ -744,14 +748,15 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
   - downloader;
   - unlock-required approvals;
   - alarm wake with no Activity (core initialized by `Application`);
-  - an extension that hangs (watchdog) and one that leaks memory (heap cap).
+  - Task Manager Stop: the heartbeat is disarmed and work stays paused until the app is opened;
+  - an extension that hangs and one that leaks memory: the runtime restarts, reopens from storage, and other conversations continue.
 - **Adversarial suite.** Full suite in Phase 4. The SQL-authorizer and placeholder tests ship in Phase 1. Cases:
   - hostile scripts reading secrets;
   - placeholders in bodies, URLs or toward the wrong origins;
   - capability calls with no grant;
   - SQL `ATTACH`, `VACUUM INTO` and pragma abuse;
   - forging approvals via A2UI;
-  - surface image beacons (remote URLs in surfaces);
+  - surface image beacons: no egress to ungranted origins, and no prompt;
   - SSRF and DNS rebinding;
   - prompt injection against the approval flow.
 - **Physical Pixel 10 Pro:** Phase 3 measurements, recorded in `docs/perf/`.
@@ -801,10 +806,10 @@ QuickJS, on a Pixel 10 Pro.
 
 ### Phase 3: on-device models
 
-This is the fast follow (OD-11). It comes before release readiness, per OD-16, which supersedes OD-11's "last phase" wording. It opens with three spikes; their gates are guidelines under OD-18.
+This is the fast follow (OD-11). It comes before release readiness, per OD-16; so Phase 3 is not literally the last phase named in OD-11. It opens with three spikes; their gates are guidelines under OD-18.
 
 - **3.1 Engine bake-off.** Gemma 4 E2B on LiteRT-LM (NPU/GPU) against llama.cpp (CPU), on the same fixed **100-case** tool-calling set. Gates:
-  - **pass:** at least 84 of 100 tool calls correct (a 90% target minus tolerance);
+  - **pass:** at least 84 of 100 tool calls correct (a 90% target minus about 6 points, roughly the sampling error at n=100);
   - "thinking off" honored;
   - at least 15 tok/s decode and 200 tok/s prefill.
 
@@ -868,31 +873,38 @@ After the spikes, Phase 3 delivers the winning engine(s), the catalog and downlo
 - **Code execution:** codemode option A, then B.
 - **Process split:** the Phase 1 measurement and its 100 ms guideline.
 - **Observability:** local ring buffer, nothing leaves the device.
-- **Crash loops:** exit-reason-based breaker, with Durable's `restartLimit` as a backstop.
+- **Crash loops:** Durable's `restartLimit` only, with Inbox Retry; the user-Stop check.
+- **Agent runtime placement:** an embedded engine in the Rust core; Durable storage on its SQLite core.
 - **Repository changes:** the cloud-agent handoff and the CI rules.
 - **Cloud provider:** Anthropic as the v1 provider, to be confirmed in Phase 1.
 - **UI shell:** the layout, which still needs a visual design pass.
 - **Gates and targets:** the spike gates, and the targets in [§4](#4-goals-non-goals-anti-goals-targets).
 
-**Left to the implementer:**
-
-- exact crates: wasmi vs Pulley, `llrt_modules` vs our own shims, JSON-Schema code generators, the encryption library;
-- how the gateway tag travels (spike 0.1);
-- the codemode default for local models;
-- visual design details.
-
 ## 14. Open items for the implementation plan
 
-These requirements are stated in this document; the implementation plan settles their exact mechanism. They are settled for the design review.
+### Deferred mechanisms
 
+The requirements are fixed by this document; the implementation plan settles the mechanism.
+
+- Exact crates: wasmi vs Pulley, `llrt_modules` vs PiDroid's own shims, JSON-Schema code generators, the encryption library.
+- How the gateway tag travels (spike 0.1 gate).
+- The codemode default for local models (Phase 3).
+- Visual design details.
 - Usage parsing per provider for budgets, and the fallback request cap.
 - The CPU budget and heap cap values for the agent runtime and sandbox.
 - The SQLite pragma allowlist (derived from what Durable issues), a progress handler for long queries, and per-database size quotas.
 - The shape of the `request_grant` tool and Inbox grant requests.
 - Generic secret binding in trusted UI (origin, header name, prefix) and the `pidroid:secrets` API.
-- The codemode relay protocol between the sandbox and agent runtimes.
-- The `restartLimit` backstop value, and whether Durable lets the host adjust restart counts.
-- How a v1 provider's OAuth refresh is disabled in pi-ai, and whether the provider's terms allow its subscription tokens in a third-party client.
+- The codemode `remote` relay between the sandbox and agent runtimes.
+- The `restartLimit` value.
+- How the v1 provider's OAuth refresh is disabled in pi-ai.
+
+### Open questions
+
+| Question | Owner | Resolve by |
+|---|---|---|
+| Do the v1 provider's terms allow its subscription OAuth tokens in a third-party client? If not, use an API key or another provider. | Project owner | Before choosing the Phase 1 provider |
+| Does a runtime discard-and-reopen count toward Durable's `restartLimit` the way a process death does? | Implementer | Spike 0.1 |
 
 ## Appendix A: Porting from the current PiDroid
 
