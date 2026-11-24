@@ -1,3 +1,5 @@
+Status: resolved (interactive breakdown, 2026-11-24)
+
 # Goldfish Annotated Review Report: Stage 7, Round 1
 
 - **Target:** `docs/superpowers/specs/2026-11-24-pidroid-next-architecture-design.md` (full file)
@@ -290,3 +292,34 @@ None. All nits are fixed cheaply in T18.
 | T17 | CO-6, CO-11, SY-1-6, SY-1-7, SY-1-8, SY-1-9, DC-1-21, ST-1-15 |
 | T18 | ST-1-5 to ST-1-14, CO-10, CO-14, CO-16, ZO-11 to ZO-16, SY-1-10 to SY-1-26 (except SY-1-21) |
 | T19 | DC-1-16, DC-1-19 |
+
+---
+
+## Resolution decisions (interactive breakdown with the project owner)
+
+| Item | Decision |
+|---|---|
+| E1 | Add the fact: owner-decision record written (`docs/superpowers/decisions/2026-11-24-pidroid-next-owner-decisions.md`). |
+| E2 | **Changed.** Subagent research found the original llama.cpp rationale (reliable tool calling; GGUF availability; Ente Ensu as the reference). Resolved as an engine bake-off: ship whatever passes. The owner also moved on-device models to a fast-follow phase after a cloud-only v1. |
+| T1 | **Replaced** by the owner's boundary model: Rust is the only hard boundary, and all JS (Pi Durable plus extensions) is untrusted. The message-only runtime interface comes now; the `isolatedProcess` split comes before public release. The per-extension SDK bridge is dropped. An advisory per-extension layer is "Later" and is kept possible by the SDK wrapper. |
+| T2 | Accepted, reshaped by T1: Rust grants (allow / ask / deny), up-front declaration, a park before `execute()`, signals only from Rust, and core-only capabilities. |
+| T3 | **Skipped.** Privacy labels are deferred until after on-device models, with their own design. The model gateway is kept. |
+| T4 | Accepted. |
+| T5 | Accepted. |
+| T6 | Accepted. |
+| T7 | Accepted, moved to the on-device phase. v1 uses a simple foreground-first queue. |
+| T8 | Accepted, as defense in depth. |
+| T9 | Accepted. |
+| T10 | Accepted. |
+| T11 | Accepted. |
+| T12 | **Revised.** No pre-upgrade snapshots. Manual export is in v1; schema-versioned backup is "Later". |
+| T13 | Accepted after research on QuickJS vs V8, prebuilt V8 and Jetpack JavaScriptEngine. QuickJS first, V8 via our own CI build as the fallback, and an `Intl` check added. Spikes 0.2–0.4 move to the on-device phase. |
+| T14 | Accepted after surveys of agent harnesses and agent-UI protocols. Pi Durable and A2UI were confirmed. |
+| T15 | Accepted. |
+| T16 | Accepted with reordering: on-device models (Phase 3) come before release readiness (Phase 4). |
+| T17 | Accepted. Targets are guidelines, not requirements. |
+| T18 | Accepted. Correction: the JS-engine trait is **kept**, not collapsed, per the new goal of strict layer separation (OD-19). |
+| T19 | Accepted. |
+| New | Goal added: strict layer separation with clean, swappable interfaces (OD-19, §6.3). |
+
+The document was rewritten to apply all of the above.
