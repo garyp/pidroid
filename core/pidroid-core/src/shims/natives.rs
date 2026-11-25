@@ -211,11 +211,10 @@ fn install_timers<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> 
                         _ = rx => false,
                     };
                     state.lock().unwrap().cancel.remove(&id);
-                    // Settling the promise hands control back to JS: a new slice starts.
-                    if let Some(hook) = hook {
-                        hook();
-                    }
-                    fired
+                    // Settling the promise hands control back to JS: a new slice starts. Past a
+                    // CPU trip the timer settles as cancelled instead.
+                    let resume = hook.is_none_or(|hook| hook());
+                    fired && resume
                 })?;
                 let ret = Object::new(ctx.clone())?;
                 ret.set("id", id)?;

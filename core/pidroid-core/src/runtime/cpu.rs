@@ -8,6 +8,8 @@
 //! per wall second and trips once its level exceeds `cpu_window_budget`. Egress I/O is not
 //! charged.
 
+use std::cell::Cell;
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,23 +19,61 @@ use super::RuntimeLimits;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ThreadCpuClock;
 
+/// Consecutive failed reads on one thread after which [`ThreadCpuClock::now`] fails closed.
+const CLOCK_FAILURES_TOLERATED: u32 = 3;
+
+thread_local! {
+    /// The calling thread's last good reading and its run of failed reads since.
+    static CLOCK_STATE: Cell<(Duration, u32)> = const { Cell::new((Duration::ZERO, 0)) };
+}
+
 impl ThreadCpuClock {
     /// CPU time the calling thread has used so far.
+    ///
+    /// `clock_gettime` cannot fail for this clock on Linux or Android. Should it fail anyway,
+    /// the read is logged and returns the thread's last good reading; after
+    /// [`CLOCK_FAILURES_TOLERATED`] failures in a row it fails closed with
+    /// [`Duration::MAX`], which trips every watchdog that measures from an earlier reading.
     pub fn now() -> Duration {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `ts` is a valid, writable timespec; the clock id is a constant.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-        if rc != 0 {
-            // Cannot happen on Linux or Android (the clock always exists for the caller).
-            return Duration::ZERO;
-        }
-        Duration::new(
-            u64::try_from(ts.tv_sec).unwrap_or(0),
-            u32::try_from(ts.tv_nsec).unwrap_or(0),
-        )
+        let mut ts = MaybeUninit::<libc::timespec>::uninit();
+        // SAFETY: `ts` points to writable timespec storage; the clock id is a constant.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, ts.as_mut_ptr()) };
+        let reading = (rc == 0).then(|| {
+            // SAFETY: `clock_gettime` returned 0, so it initialised `ts`.
+            let ts = unsafe { ts.assume_init() };
+            Duration::new(
+                u64::try_from(ts.tv_sec).unwrap_or(0),
+                u32::try_from(ts.tv_nsec).unwrap_or(0),
+            )
+        });
+        Self::record(reading)
+    }
+
+    /// Folds one read into the calling thread's [`CLOCK_STATE`].
+    fn record(reading: Option<Duration>) -> Duration {
+        CLOCK_STATE.with(|state| {
+            let (last, failures) = state.get();
+            match reading {
+                Some(now) => {
+                    state.set((now, 0));
+                    now
+                }
+                None => {
+                    let failures = failures.saturating_add(1);
+                    state.set((last, failures));
+                    log::error!(
+                        target: "pidroid::runtime",
+                        "thread CPU clock read failed ({failures} in a row): {}",
+                        std::io::Error::last_os_error()
+                    );
+                    if failures >= CLOCK_FAILURES_TOLERATED {
+                        Duration::MAX
+                    } else {
+                        last
+                    }
+                }
+            }
+        })
     }
 }
 
@@ -97,11 +137,24 @@ impl CpuAccount {
     /// Runs `f` and charges the CPU it used, measured with [`ThreadCpuClock`] on the calling
     /// thread. Wrap every blocking closure run for the runtime's host calls (ruling R-c); the
     /// actor sees an overflow at its next interrupt check or slice start.
+    /// `f` is charged even if it panics.
     pub fn charged<T>(&self, f: impl FnOnce() -> T) -> T {
-        let t0 = ThreadCpuClock::now();
-        let out = f();
-        self.charge(ThreadCpuClock::now().saturating_sub(t0));
-        out
+        /// Charges on drop, so an unwinding closure is charged too.
+        struct Charge<'a> {
+            account: &'a CpuAccount,
+            t0: Duration,
+        }
+        impl Drop for Charge<'_> {
+            fn drop(&mut self) {
+                self.account
+                    .charge(ThreadCpuClock::now().saturating_sub(self.t0));
+            }
+        }
+        let _charge = Charge {
+            account: self,
+            t0: ThreadCpuClock::now(),
+        };
+        f()
     }
 
     /// [`tokio::task::spawn_blocking`] of `f` inside [`CpuAccount::charged`].
@@ -144,6 +197,44 @@ mod tests {
         assert!(
             (Duration::from_millis(150)..=Duration::from_millis(250)).contains(&used),
             "200 ms busy loop used {used:?} of CPU"
+        );
+    }
+
+    #[test]
+    fn clock_failure_keeps_last_then_fails_closed() {
+        // A fresh thread, so the thread-local state starts clean.
+        std::thread::spawn(|| {
+            let good = Duration::from_millis(7);
+            assert_eq!(ThreadCpuClock::record(Some(good)), good);
+            assert_eq!(ThreadCpuClock::record(None), good);
+            assert_eq!(ThreadCpuClock::record(None), good);
+            assert_eq!(ThreadCpuClock::record(None), Duration::MAX);
+            // A good read ends the run.
+            let later = Duration::from_millis(9);
+            assert_eq!(ThreadCpuClock::record(Some(later)), later);
+            assert_eq!(ThreadCpuClock::record(None), later);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn charged_counts_a_panicking_closure() {
+        let limits = RuntimeLimits {
+            cpu_window_budget: Duration::from_millis(50),
+            ..RuntimeLimits::default()
+        };
+        let acct = CpuAccount::new(&limits);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            acct.charged(|| {
+                spin_for(Duration::from_millis(100));
+                panic!("deliberate");
+            })
+        }));
+        assert!(res.is_err());
+        assert!(
+            acct.charge(Duration::ZERO),
+            "the panicking closure was not charged"
         );
     }
 

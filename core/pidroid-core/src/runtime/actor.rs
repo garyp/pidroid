@@ -12,14 +12,13 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
-use super::quickjs::Engine;
+use super::quickjs::{Engine, Tripwire};
 use super::{AgentRuntime, CpuAccount, HostTable, RuntimeError, RuntimeLimits, Trust};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
@@ -197,8 +196,8 @@ fn actor_main(
     };
     let local = LocalSet::new();
     local.block_on(&tokio_rt, async move {
-        let poisoned = Arc::new(AtomicBool::new(false));
-        let engine = match Engine::new(limits, host, cpu, poisoned.clone()).await {
+        let trip = Arc::new(Tripwire::default());
+        let engine = match Engine::new(limits, host, cpu, trip.clone()).await {
             Ok(engine) => Rc::new(engine),
             Err(e) => {
                 let _ = init_tx.send(Err(e));
@@ -207,7 +206,7 @@ fn actor_main(
         };
         let _ = init_tx.send(Ok(()));
         let poison = Rc::new(Poison {
-            poisoned,
+            trip,
             reported: Cell::new(false),
         });
 
@@ -222,7 +221,7 @@ fn actor_main(
             let engine = engine.clone();
             let poison = poison.clone();
             tokio::task::spawn_local(async move {
-                let _guard = PoisonOnPanic(poison.poisoned.clone());
+                let _guard = PoisonOnPanic(poison.trip.clone());
                 match cmd {
                     Command::Load {
                         name,
@@ -271,63 +270,88 @@ fn actor_main(
 
 /// The actor's poisoned state.
 struct Poison {
-    /// Shared with the engine's interrupt handler, which sets it when the watchdog trips.
-    poisoned: Arc<AtomicBool>,
+    /// Shared with the engine's CPU watchdog, which sets it (with a CPU cause) when it trips.
+    trip: Arc<Tripwire>,
     /// Whether a command has already reported the limit error that poisoned the actor.
     reported: Cell<bool>,
 }
 
 impl Poison {
     fn is_set(&self) -> bool {
-        self.poisoned.load(Ordering::Relaxed)
+        self.trip.is_set()
     }
 
     fn set(&self) {
-        self.poisoned.store(true, Ordering::Relaxed);
+        self.trip.set();
+    }
+
+    /// Poisons the actor for limit error `e`: the first command to report a limit gets `e`,
+    /// any later one `Poisoned`.
+    fn report(&self, e: RuntimeError) -> RuntimeError {
+        self.set();
+        if self.reported.replace(true) {
+            RuntimeError::Poisoned
+        } else {
+            e
+        }
+    }
+
+    /// The error for a command that finds the actor poisoned: `CpuBudgetExceeded` for the
+    /// first command to observe a CPU trip nobody has reported yet (one detected outside any
+    /// command's result, e.g. in a timer callback or at a slice start), `Poisoned` otherwise.
+    fn poisoned_error(&self) -> RuntimeError {
+        if self.trip.cpu_cause() && !self.reported.replace(true) {
+            RuntimeError::CpuBudgetExceeded
+        } else {
+            RuntimeError::Poisoned
+        }
     }
 
     /// Runs `op` unless the actor is poisoned (or the heap is already at its cap), and poisons
     /// it when `op` hits a limit or leaves the heap at its cap. The first command to see a
-    /// limit error gets it; any other command finishing after the poisoning gets `Poisoned`.
+    /// limit error gets it (a CPU trip no command result carried is reported by
+    /// [`Poison::poisoned_error`]); any other command finishing after the poisoning gets
+    /// `Poisoned`.
+    ///
+    /// `op` is dropped as soon as the actor is poisoned: JS killed by an uncatchable interrupt
+    /// inside a promise job never settles the promise `op` awaits (rquickjs drops job errors).
     async fn guard<T>(
         &self,
         engine: &Engine,
         op: impl Future<Output = Result<T, RuntimeError>>,
     ) -> Result<T, RuntimeError> {
+        // Created before the check, so a poisoning after it is never missed.
+        let poisoned = self.trip.notified();
         if self.is_set() || engine.heap_at_cap().await {
             self.set();
-            return Err(RuntimeError::Poisoned);
+            return Err(self.poisoned_error());
         }
-        let mut res = op.await;
-        let limit_hit = |r: &Result<T, RuntimeError>| {
-            matches!(
-                r,
-                Err(RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)
-            )
+        let res = tokio::select! {
+            biased;
+            res = op => res,
+            () = poisoned => return Err(self.poisoned_error()),
         };
-        if !limit_hit(&res) && engine.heap_at_cap().await {
-            res = Err(RuntimeError::HeapExhausted);
+        // Recorded before any await, so the command that hit the limit is the one to report it.
+        if let Err(e @ (RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)) = res {
+            return Err(self.report(e));
         }
-        if limit_hit(&res) {
-            self.set();
-            if !self.reported.replace(true) {
-                return res;
-            }
+        if engine.heap_at_cap().await {
+            return Err(self.report(RuntimeError::HeapExhausted));
         }
         if self.is_set() {
-            return Err(RuntimeError::Poisoned);
+            return Err(self.poisoned_error());
         }
         res
     }
 }
 
 /// Poisons the actor if a command task unwinds: the engine may be left inconsistent.
-struct PoisonOnPanic(Arc<AtomicBool>);
+struct PoisonOnPanic(Arc<Tripwire>);
 
 impl Drop for PoisonOnPanic {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.store(true, Ordering::Relaxed);
+            self.0.set();
         }
     }
 }

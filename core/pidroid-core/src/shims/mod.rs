@@ -22,8 +22,10 @@ const GLOBALS_JS: &str = include_str!("globals.js");
 
 /// Called just before a native promise that resumes JS (a timer) settles. The runtime stores
 /// one in the context's userdata to start a new CPU slice there; without one it is skipped.
+/// It returns `false` when JS must not resume (the CPU watchdog has tripped): the timer then
+/// settles as cancelled, so its callback never runs.
 #[derive(Clone)]
-pub(crate) struct ResumeHook(pub(crate) Arc<dyn Fn() + Send + Sync>);
+pub(crate) struct ResumeHook(pub(crate) Arc<dyn Fn() -> bool + Send + Sync>);
 
 // SAFETY: `ResumeHook` holds no `'js` data, so changing its lifetime changes nothing.
 unsafe impl<'js> JsLifetime<'js> for ResumeHook {
