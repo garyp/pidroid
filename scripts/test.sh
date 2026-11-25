@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# The single test entry point: every task's verification step runs this.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+echo "== runtime-js =="
+cd "$ROOT/runtime-js"
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm run build:conformance
+
+echo "== core: no test hooks =="
+cd "$ROOT/core"
+cargo test -p pidroid-core
+
+echo "== core: workspace with test hooks =="
+cargo test --workspace --features pidroid-core/test-hooks
+
+if [ -n "${ANDROID_NDK_HOME:-}" ]; then
+  echo "== core: Android check (jni.rs) =="
+  LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+  SYSROOT="$LLVM/sysroot"
+  export LIBCLANG_PATH="${LIBCLANG_PATH:-$LLVM/lib}"
+  env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+    cargo ndk -t arm64-v8a check -p pidroid-core --features test-hooks
+else
+  echo "SKIPPED: Android check (ANDROID_NDK_HOME unset); jni.rs not compiled" >&2
+fi
+echo "== all steps passed =="

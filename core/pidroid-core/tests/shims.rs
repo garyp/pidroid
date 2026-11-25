@@ -393,3 +393,53 @@ async fn bundle_boots_without_reference_errors() {
         Err(e) => panic!("bundle failed to load: {e:?}"),
     }
 }
+
+// ---- codec agreement (Task 1) ----
+
+/// The module-side codec (`boundary.ts`, exported by `agent.mjs`) and the global one
+/// (`globals.js`'s `$b64`, exposed as `__b64`) must produce and accept the same bytes.
+#[tokio::test]
+async fn b64_codecs_agree() {
+    let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
+        panic!("{BUNDLE}: {e}. Run `npm run build` in runtime-js first")
+    });
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module("agent", source).await.unwrap();
+    let body = r#"
+        import { boundaryEncode, boundaryDecode } from "agent";
+        export async function f() {
+          const check = (x) => {
+            const enc = __b64.encode(x);
+            const viaBoundary = JSON.parse(boundaryEncode(x)).$b64;
+            if (viaBoundary !== enc) throw new Error("encode differs for " + Array.from(x.slice(0, 8)) + ": " + viaBoundary + " vs " + enc);
+            const a = __b64.decode(enc);
+            const b = boundaryDecode(JSON.stringify({ $b64: enc }));
+            if (!(b instanceof Uint8Array)) throw new Error("boundaryDecode did not return bytes");
+            if (a.length !== x.length || b.length !== x.length) throw new Error("length differs");
+            for (let i = 0; i < x.length; i++) {
+              if (a[i] !== x[i] || b[i] !== x[i]) throw new Error("decode differs at " + i);
+            }
+          };
+          let n = 0;
+          for (let len = 0; len <= 4; len++) {
+            for (let v = 0; v < 256; v++) {
+              const x = new Uint8Array(len);
+              for (let i = 0; i < len; i++) x[i] = (v + i * 85) & 255;
+              check(x);
+              check(new Uint8Array(len).fill(v));
+              n += 2;
+            }
+          }
+          let s = 0x12345678;
+          const big = new Uint8Array(65536);
+          for (let i = 0; i < big.length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; big[i] = s >>> 24; }
+          check(big);
+          return n + 1;
+        }"#;
+    rt.load_module("t", body.to_string()).await.unwrap();
+    let out = tokio::time::timeout(Duration::from_secs(60), rt.call("t", "f", "[]".into()))
+        .await
+        .expect("call did not finish within 60 s")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!(2561));
+}

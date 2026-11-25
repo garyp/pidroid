@@ -23,6 +23,13 @@
     for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
     return u8;
   };
+  // The one global base64 codec, shared with boundary.ts's tests (`__b64`): frozen, non-enumerable.
+  Object.defineProperty(G, "__b64", {
+    value: Object.freeze({ encode: toB64, decode: fromB64 }),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
   /** A Uint8Array view of a BufferSource. */
   const toBytes = (data, what = "argument") => {
     if (data instanceof ArrayBuffer) return new Uint8Array(data);

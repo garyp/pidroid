@@ -43,3 +43,33 @@ async fn durable_storage_conformance() {
         failed.len()
     );
 }
+
+/// The newest mtime of any file under `dir`.
+fn newest_mtime(dir: &std::path::Path) -> std::time::SystemTime {
+    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        let t = if path.is_dir() {
+            newest_mtime(&path)
+        } else {
+            std::fs::metadata(&path).unwrap().modified().unwrap()
+        };
+        newest = newest.max(t);
+    }
+    newest
+}
+
+/// `build.rs` embeds `agent.mjs`, and tests load `conformance.mjs`; a stale bundle silently
+/// tests old JS. Both must be at least as new as everything under `runtime-js/src`.
+#[test]
+fn conformance_bundle_fresh() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
+    let newest_src = newest_mtime(&root.join("src"));
+    for name in ["conformance.mjs", "agent.mjs"] {
+        let p = root.join("dist").join(name);
+        let m = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .unwrap_or_else(|_| panic!("stale dist: run scripts/test.sh ({name} missing)"));
+        assert!(m >= newest_src, "stale dist: run scripts/test.sh ({name} older than runtime-js/src)");
+    }
+}
