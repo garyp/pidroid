@@ -16,6 +16,14 @@ const PLACEHOLDER = "pidroid-secret:anthropic";
 let harness: Harness | undefined;
 let root: Conversation | undefined;
 const reports: Report[] = [];
+/** Highest `restarts` among the live task records right after `Harness.open` recovered them. */
+let bootRestarts = 0;
+
+/** Highest `restarts` among live task records (`Harness.inspect`: reads only, runs nothing). */
+async function liveRestarts(h: Harness): Promise<number> {
+  const { tasks } = await h.inspect(BACKGROUND_CONTEXT);
+  return tasks.reduce((n, t) => Math.max(n, t.record.restarts ?? 0), 0);
+}
 
 function booted(): { harness: Harness; root: Conversation } {
   if (!harness || !root) throw new Error("not booted");
@@ -44,6 +52,9 @@ export async function boot(cfg: BootConfig): Promise<void> {
     },
     BACKGROUND_CONTEXT,
   );
+  // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
+  // included) can enable scheduling, which clears the count once a task progresses.
+  bootRestarts = await liveRestarts(h);
   root = await h.root(BACKGROUND_CONTEXT, { agent: { model: { provider: "anthropic", modelId: cfg.modelId } } });
   harness = h;
 }
@@ -92,7 +103,8 @@ export async function transcript(): Promise<TranscriptLine[]> {
 }
 
 export async function restartCount(): Promise<number> {
-  let n = 0;
+  const { harness } = booted();
+  let n = Math.max(bootRestarts, await liveRestarts(harness));
   for (const r of reports) if (r.kind === "task_interrupted") n = Math.max(n, r.restarts);
   return n;
 }

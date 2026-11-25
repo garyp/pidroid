@@ -44,6 +44,10 @@ pub enum AgentError {
     /// request would silently go to the real origin instead.
     #[error("origin rewrites need a build with the test-hooks feature")]
     OriginRewriteUnsupported,
+    /// The origin rewrite target is not loopback (`127.0.0.1`, `::1` or `localhost`); the
+    /// real key would be sent there.
+    #[error("origin rewrite target must be loopback (127.0.0.1, ::1 or localhost): {0}")]
+    OriginRewriteNotLoopback(String),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
     #[error("unexpected result from the runtime: {0}")]
@@ -59,11 +63,16 @@ impl Agent {
     /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
     /// interrupted in an earlier process).
     pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
-        if cfg.api_key.is_empty() {
+        if cfg.api_key.trim().is_empty() {
             return Err(AgentError::MissingApiKey);
         }
         if cfg.anthropic_origin_rewrite.is_some() && !cfg!(feature = "test-hooks") {
             return Err(AgentError::OriginRewriteUnsupported);
+        }
+        if let Some(to) = &cfg.anthropic_origin_rewrite {
+            if !is_loopback_origin(to) {
+                return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
+            }
         }
         let binding = SecretBinding {
             name: "anthropic".into(),
@@ -121,7 +130,11 @@ impl Agent {
             .collect()
     }
 
-    /// The highest `restarts` among `task_interrupted` reports since boot.
+    /// How often the work interrupted in an earlier process was cut off: the highest `restarts`
+    /// among the task records recovered by `boot` (read from storage right after
+    /// `Harness.open`, before anything is scheduled), the live task records now, and the
+    /// `task_interrupted` reports since boot (tasks ended for crashes). Read it before
+    /// [`Agent::resume`]: Durable clears a task's count once it progresses.
     pub async fn restart_count(&self) -> Result<u32, AgentError> {
         let v = self.call("restartCount", json!([])).await?;
         v.as_u64()
@@ -133,6 +146,21 @@ impl Agent {
         let out = self.rt.call(MODULE, export, args.to_string()).await?;
         serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
     }
+}
+
+/// Whether `origin` is an `http`/`https` URL on `127.0.0.1`, `::1` or `localhost`.
+fn is_loopback_origin(origin: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+            Some(url::Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+            None => false,
+        }
 }
 
 #[cfg(all(test, not(feature = "test-hooks")))]

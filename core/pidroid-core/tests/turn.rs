@@ -117,3 +117,102 @@ async fn missing_key() {
     );
     assert!(server.requests().is_empty());
 }
+
+#[tokio::test]
+async fn non_loopback_rewrite_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    for target in [
+        "http://example.com",
+        "https://10.0.0.1:8443",
+        "http://127.0.0.2",
+    ] {
+        let res = Agent::start(AgentConfig {
+            data_dir: dir.path().to_path_buf(),
+            api_key: "test-key".into(),
+            anthropic_origin_rewrite: Some(target.into()),
+            limits: RuntimeLimits::default(),
+        })
+        .await;
+        assert!(
+            matches!(res, Err(AgentError::OriginRewriteNotLoopback(_))),
+            "{target}: {:?}",
+            res.err()
+        );
+    }
+    for target in ["http://localhost:1", "http://[::1]:1"] {
+        let res = Agent::start(AgentConfig {
+            data_dir: dir.path().to_path_buf(),
+            api_key: "".into(),
+            anthropic_origin_rewrite: Some(target.into()),
+            limits: RuntimeLimits::default(),
+        })
+        .await;
+        // Accepted as loopback, so only the (earlier) empty-key check refuses it.
+        assert!(matches!(res, Err(AgentError::MissingApiKey)), "{target}");
+    }
+}
+
+#[tokio::test]
+async fn whitespace_key_is_missing() {
+    let server = hello_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let res = Agent::start(config(dir.path(), &server, " \t\n")).await;
+    assert!(
+        matches!(res, Err(AgentError::MissingApiKey)),
+        "{:?}",
+        res.err()
+    );
+}
+
+/// A process killed mid-turn: the reopened agent reports the recovered task's restart before
+/// `resume()`, and `resume()` then finishes the turn.
+#[tokio::test]
+async fn restart_count_after_drop_mid_turn() {
+    let mut stalled: Vec<Step> = FIXTURE
+        .split_inclusive("\n\n")
+        .take(3)
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    stalled.push(Step::Sleep(Duration::from_secs(600)));
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, hello_script()])]).await;
+    let dir = tempfile::tempdir().unwrap();
+
+    let agent = std::sync::Arc::new(
+        within(
+            "start 1",
+            Agent::start(config(dir.path(), &server, "test-key")),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(agent.restart_count().await.unwrap(), 0);
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    within("model request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // Let the first deltas arrive, then kill: every handle to the runtime goes away.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    turn.abort();
+    let _ = turn.await;
+    drop(agent);
+
+    let agent = within(
+        "start 2",
+        Agent::start(config(dir.path(), &server, "test-key")),
+    )
+    .await
+    .unwrap();
+    let restarts = agent.restart_count().await.unwrap();
+    assert!(restarts >= 1, "restart_count before resume = {restarts}");
+    within("resume", agent.resume()).await.unwrap();
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
+    );
+    assert_eq!(server.requests().len(), 2);
+}
