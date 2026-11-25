@@ -1,0 +1,87 @@
+//! `Intl` audit: every member `runtime-js/scripts/intl-audit.mjs` looks for must work (en-US) once
+//! the agent bundle is loaded, natively or through `runtime-js/src/intl-polyfill.ts`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
+use serde_json::Value;
+
+const DIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime-js/dist");
+
+/// Minimal en-US smoke call per audited member; each must give a non-empty string or a number.
+fn smoke(member: &str) -> Option<&'static str> {
+    Some(match member {
+        "Intl.Collator" => r#"new Intl.Collator("en-US").compare("a", "b")"#,
+        "Intl.DateTimeFormat" => r#"new Intl.DateTimeFormat("en-US").format(new Date(0))"#,
+        "Intl.DisplayNames" => r#"new Intl.DisplayNames("en-US", { type: "region" }).of("US")"#,
+        "Intl.ListFormat" => r#"new Intl.ListFormat("en-US").format(["a", "b", "c"])"#,
+        "Intl.Locale" => r#"new Intl.Locale("en-US").toString()"#,
+        "Intl.NumberFormat" => r#"new Intl.NumberFormat("en-US").format(1234.5)"#,
+        "Intl.PluralRules" => r#"new Intl.PluralRules("en-US").select(1)"#,
+        "Intl.RelativeTimeFormat" => r#"new Intl.RelativeTimeFormat("en-US").format(-1, "day")"#,
+        "Intl.Segmenter" => {
+            r#"[...new Intl.Segmenter("en-US", { granularity: "word" }).segment("hello world")].length"#
+        }
+        "Intl.getCanonicalLocales" => r#"Intl.getCanonicalLocales("en-us")[0]"#,
+        "Intl.supportedValuesOf" => r#"Intl.supportedValuesOf("calendar").length"#,
+        "Intl[" => r#"new Intl["NumberFormat"]("en-US").format(1)"#,
+        "new Intl." => r#"new Intl.NumberFormat("en-US").format(1234.5)"#,
+        ".toLocaleString(" => r#"new Date(0).toLocaleString("en-US")"#,
+        ".toLocaleDateString(" => r#"new Date(0).toLocaleDateString("en-US")"#,
+        ".toLocaleTimeString(" => r#"new Date(0).toLocaleTimeString("en-US")"#,
+        ".localeCompare(" => r#""a".localeCompare("b")"#,
+        ".toLocaleUpperCase(" => r#""a".toLocaleUpperCase("en-US")"#,
+        ".toLocaleLowerCase(" => r#""A".toLocaleLowerCase("en-US")"#,
+        _ => return None,
+    })
+}
+
+#[tokio::test]
+async fn intl_members_work() {
+    let usage_path = format!("{DIST}/intl-usage.json");
+    let usage = std::fs::read_to_string(&usage_path).unwrap_or_else(|e| {
+        panic!(
+            "{usage_path} is missing ({e}). It is a build artefact; run \
+             `cd runtime-js && npm run build && npm run intl-audit` first."
+        )
+    });
+    let usage: Value = serde_json::from_str(&usage).unwrap();
+    let members = usage["members"].as_object().expect("members object");
+    assert!(!members.is_empty(), "audit listed no members");
+
+    let bundle = std::fs::read_to_string(format!("{DIST}/agent.mjs"))
+        .expect("runtime-js/dist/agent.mjs (run `npm run build`)");
+
+    let mut failures = Vec::new();
+    for member in members.keys() {
+        let Some(expr) = smoke(member) else {
+            failures.push(format!("{member}: no smoke call defined in tests/intl.rs"));
+            continue;
+        };
+        let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+        rt.load_module("agent", bundle.clone()).await.unwrap();
+        rt.load_module(
+            "smoke",
+            format!("export async function f(){{ return {expr}; }}"),
+        )
+        .await
+        .unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(5), rt.call("smoke", "f", "[]".into()))
+            .await
+            .expect("smoke call timed out");
+        match out {
+            Err(e) => failures.push(format!("{member}: `{expr}` threw {e:?}")),
+            Ok(json) => match serde_json::from_str::<Value>(&json) {
+                Ok(Value::String(s)) if !s.is_empty() => {}
+                Ok(Value::Number(_)) => {}
+                other => failures.push(format!("{member}: `{expr}` gave {other:?}")),
+            },
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unsupported Intl members:\n{}",
+        failures.join("\n")
+    );
+}

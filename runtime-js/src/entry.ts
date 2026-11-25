@@ -1,3 +1,4 @@
+import "./intl-polyfill.ts";
 import * as durable from "@earendil-works/pi-durable";
 import { Harness, createRegistry, AssistantEntry } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
