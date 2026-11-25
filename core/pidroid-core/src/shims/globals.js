@@ -1034,6 +1034,15 @@
   }
   define("Headers", Headers);
 
+  // ---- FormData (inert: only for `instanceof` checks, as in the Anthropic SDK's buildBody) ----
+
+  class FormData {
+    constructor() {
+      throw new DOMException("FormData is not supported", "NotSupportedError");
+    }
+  }
+  define("FormData", FormData);
+
   // ---- Request, Response (bodies are bytes or a ReadableStream; no Blob/FormData) ----
 
   const kSetBody = Symbol("setBody");

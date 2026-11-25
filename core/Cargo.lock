@@ -760,6 +760,7 @@ name = "pidroid-cli"
 version = "0.0.0"
 dependencies = [
  "pidroid-core",
+ "serde_json",
  "tempfile",
  "test-support",
  "tokio",

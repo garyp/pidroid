@@ -1,1 +1,181 @@
-fn main() {}
+//! Headless PiDroid agent.
+//!
+//! ```text
+//! pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] turn <text>
+//! pidroid-cli --data <dir> [--origin-rewrite <url>] resume
+//! ```
+//!
+//! The Anthropic key comes from `ANTHROPIC_API_KEY`. Both commands print the transcript as JSON
+//! lines (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for
+//! `https://api.anthropic.com` to another origin (a mock); it needs a build with the
+//! `test-hooks` feature and is refused otherwise.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pidroid_core::agent::{Agent, AgentConfig};
+use pidroid_core::runtime::RuntimeLimits;
+
+const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume)";
+
+#[derive(Debug, PartialEq)]
+enum Command {
+    Turn { text: String, request_id: String },
+    Resume,
+}
+
+#[derive(Debug, PartialEq)]
+struct Args {
+    data: PathBuf,
+    origin_rewrite: Option<String>,
+    command: Command,
+}
+
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut data = None;
+    let mut origin_rewrite = None;
+    let mut request_id = None;
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
+        match a.as_str() {
+            "--data" => data = Some(PathBuf::from(value("--data")?)),
+            "--origin-rewrite" => origin_rewrite = Some(value("--origin-rewrite")?),
+            "--request-id" => request_id = Some(value("--request-id")?),
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
+            _ => rest.push(a),
+        }
+    }
+    let data = data.ok_or("--data is required")?;
+    let command = match rest.as_slice() {
+        [c, text] if c == "turn" => Command::Turn {
+            text: text.clone(),
+            request_id: request_id.unwrap_or_else(default_request_id),
+        },
+        [c] if c == "resume" => {
+            if request_id.is_some() {
+                return Err("--request-id applies to turn only".into());
+            }
+            Command::Resume
+        }
+        _ => return Err("expected `turn <text>` or `resume`".into()),
+    };
+    Ok(Args {
+        data,
+        origin_rewrite,
+        command,
+    })
+}
+
+/// A fresh request ID per invocation; pass `--request-id` to make a turn idempotent.
+fn default_request_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("cli-{nanos}")
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    let api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    let agent = Agent::start(AgentConfig {
+        data_dir: args.data,
+        api_key,
+        anthropic_origin_rewrite: args.origin_rewrite,
+        limits: RuntimeLimits::default(),
+    })
+    .await
+    .map_err(|e| format!("start: {e}"))?;
+    match &args.command {
+        Command::Turn { text, request_id } => agent
+            .submit(text, request_id)
+            .await
+            .map_err(|e| format!("turn: {e}"))?,
+        Command::Resume => agent.resume().await.map_err(|e| format!("resume: {e}"))?,
+    }
+    let transcript = agent
+        .transcript()
+        .await
+        .map_err(|e| format!("transcript: {e}"))?;
+    for (role, text) in transcript {
+        println!("{}", serde_json::json!({ "role": role, "text": text }));
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args = match parse(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("pidroid-cli: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("pidroid-cli: tokio runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(run(args)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("pidroid-cli: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(v: &[&str]) -> Result<Args, String> {
+        parse(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_turn_and_resume() {
+        let a = p(&[
+            "--data",
+            "d",
+            "--origin-rewrite",
+            "http://x",
+            "--request-id",
+            "r1",
+            "turn",
+            "hi",
+        ])
+        .unwrap();
+        assert_eq!(
+            a,
+            Args {
+                data: "d".into(),
+                origin_rewrite: Some("http://x".into()),
+                command: Command::Turn {
+                    text: "hi".into(),
+                    request_id: "r1".into()
+                },
+            }
+        );
+        let a = p(&["resume", "--data", "d"]).unwrap();
+        assert_eq!(a.command, Command::Resume);
+        assert_eq!(a.origin_rewrite, None);
+    }
+
+    #[test]
+    fn rejects_bad_args() {
+        assert!(p(&["turn", "hi"]).is_err(), "missing --data");
+        assert!(p(&["--data", "d"]).is_err(), "missing command");
+        assert!(p(&["--data", "d", "turn"]).is_err(), "missing text");
+        assert!(p(&["--data", "d", "--bogus", "turn", "x"]).is_err());
+        assert!(p(&["--data"]).is_err());
+        assert!(p(&["--data", "d", "--request-id", "r", "resume"]).is_err());
+    }
+}

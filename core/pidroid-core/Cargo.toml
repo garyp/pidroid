@@ -43,3 +43,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "storage_facade"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "turn"
+required-features = ["test-hooks"]

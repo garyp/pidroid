@@ -367,6 +367,18 @@ async fn console_performance_process() {
     assert_eq!(v, json!({"t": true, "env": "object"}));
 }
 
+#[tokio::test]
+async fn form_data_is_inert() {
+    let v = run(r#"let name = null;
+                   try { new FormData(); } catch (e) { name = e.name; }
+                   return { fn: typeof FormData, isInstance: ({}) instanceof FormData, name };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"fn": "function", "isInstance": false, "name": "NotSupportedError"})
+    );
+}
+
 // ---- discovery ----
 
 #[tokio::test]
