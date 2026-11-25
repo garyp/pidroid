@@ -23,6 +23,7 @@ fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, Stri
             origins: origins.iter().map(|s| s.to_string()).collect(),
             header: header.into(),
             prefix: prefix.into(),
+            provider: None,
         },
         SECRET.into(),
     )

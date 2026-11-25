@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{origin_of, EgressError};
@@ -18,8 +19,8 @@ use super::{origin_of, EgressError};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
-/// Where a named secret may be sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a named secret may be sent. Stored as JSON in `policy.db` (`secrets.binding_json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretBinding {
     /// The `<name>` in `pidroid-secret:<name>`.
     pub name: String,
@@ -29,6 +30,10 @@ pub struct SecretBinding {
     pub header: String,
     /// Text before the placeholder in the header value (e.g. `"Bearer "`), kept on substitution.
     pub prefix: String,
+    /// `Some(provider)` marks a model-provider credential; its origins fall under the model
+    /// gateway's daily budget (Task 15).
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 impl SecretBinding {
@@ -210,6 +215,7 @@ mod tests {
                 origins: vec!["https://api.anthropic.com:443/".into()],
                 header: "x-api-key".into(),
                 prefix: String::new(),
+                provider: None,
             },
             "sk-secret".into(),
         )]
@@ -302,6 +308,7 @@ mod tests {
                 origins: vec!["https://api.anthropic.com".into()],
                 header: "Authorization".into(),
                 prefix: "Bearer ".into(),
+                provider: None,
             },
             "sk-secret".into(),
         )];

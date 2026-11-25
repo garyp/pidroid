@@ -464,6 +464,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         origins: vec![ANTHROPIC_ORIGIN.into()],
         header: "x-api-key".into(),
         prefix: String::new(),
+        provider: Some("anthropic".into()),
     };
     let egress = Arc::new(Egress::new(EgressConfig {
         allowed_origins: vec![ANTHROPIC_ORIGIN.into()],

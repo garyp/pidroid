@@ -6,7 +6,7 @@
 //! <root>/db/ext/                  per-extension databases
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
-//! <root>/keys/                    Linux key file only; not created here
+//! <root>/keys/secret.key          FileKeyCipher key (Linux; Android interim until 1b)
 //! ```
 //!
 //! Only one [`DataDir`] per root can be open at a time, across processes and within one: a
@@ -88,7 +88,8 @@ impl DataDir {
         self.root.join("vfs")
     }
 
-    /// Where the Linux key file lives; created by its user, not by [`DataDir::open`].
+    /// Where [`FileKeyCipher`](crate::secrets::FileKeyCipher) keeps its key file; created by
+    /// it, not by [`DataDir::open`].
     pub fn keys_dir(&self) -> PathBuf {
         self.root.join("keys")
     }

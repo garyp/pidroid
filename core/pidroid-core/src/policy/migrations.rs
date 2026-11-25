@@ -68,6 +68,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;
     "#,
+    // 3: sealed secrets (Task 12a). `sealed` is a `SecretCipher` output whose AAD is `name`.
+    r#"
+    CREATE TABLE secrets (
+        name TEXT PRIMARY KEY,
+        binding_json TEXT NOT NULL,
+        sealed BLOB NOT NULL
+    );
+    "#,
 ];
 
 /// Brings `c` up to the latest schema, one transaction per migration. A database from a newer

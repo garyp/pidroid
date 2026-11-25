@@ -9,6 +9,7 @@ pub mod egress;
 mod jni;
 pub mod policy;
 pub mod runtime;
+pub mod secrets;
 pub mod shims;
 pub mod storage;
 pub mod vfs;
