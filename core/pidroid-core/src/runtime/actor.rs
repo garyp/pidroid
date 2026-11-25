@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
@@ -36,6 +37,8 @@ enum Command {
         args_json: String,
         reply: Reply<String>,
     },
+    /// Stops the actor now, even while other handles or in-flight commands remain.
+    Shutdown,
 }
 
 /// Handle to a runtime actor. Cloning shares the actor; it stops when every handle is dropped.
@@ -43,6 +46,8 @@ enum Command {
 pub struct RuntimeHandle {
     tx: mpsc::UnboundedSender<Command>,
     limits: RuntimeLimits,
+    /// The actor thread, taken by the first [`RuntimeHandle::shutdown`].
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl RuntimeHandle {
@@ -53,12 +58,30 @@ impl RuntimeHandle {
     ) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("pidroid-js".into())
             .spawn(move || actor_main(limits, host, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
         init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
-        Ok(Self { tx, limits })
+        Ok(Self {
+            tx,
+            limits,
+            thread: Arc::new(Mutex::new(Some(thread))),
+        })
+    }
+
+    /// Stops the actor for every handle and waits until its thread has exited. In-flight and
+    /// later commands get [`RuntimeError::Poisoned`]. Once this returns, the engine and the
+    /// host functions it held (and whatever they captured) have been dropped, and the actor's
+    /// blocking tasks have finished. Only the first call (from any clone) waits; later calls
+    /// return at once, even while that first wait is still in progress.
+    pub async fn shutdown(&self) {
+        let _ = self.tx.send(Command::Shutdown);
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            // A panicked actor thread has exited too; nothing else to report.
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
     }
 
     /// The limits this runtime was spawned with.
@@ -142,6 +165,9 @@ fn actor_main(
         let drive = tokio::task::spawn_local(engine.drive());
 
         while let Some(cmd) = rx.recv().await {
+            if matches!(cmd, Command::Shutdown) {
+                break;
+            }
             let engine = engine.clone();
             let poison = poison.clone();
             tokio::task::spawn_local(async move {
@@ -174,11 +200,13 @@ fn actor_main(
                             .await;
                         let _ = reply.send(res);
                     }
+                    Command::Shutdown => unreachable!("handled by the receive loop"),
                 }
             });
         }
 
-        // Every handle is gone, so nobody awaits outstanding replies.
+        // Every handle is gone or `shutdown` was called. Unfinished command tasks are dropped
+        // with the `LocalSet` below, which drops their replies (read as `Poisoned`).
         drive.abort();
         engine.shutdown().await;
     });

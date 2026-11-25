@@ -3,11 +3,20 @@
 //!
 //! The API key stays in Rust: JS sees only the `pidroid-secret:anthropic` placeholder, which
 //! [`Egress`] swaps for the key in the `x-api-key` header of requests to Anthropic.
+//!
+//! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
+//! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
+//! back any open transaction) and egress (aborting in-flight requests), builds fresh ones over
+//! the same data directory and boots again, which recovers the interrupted work as a process
+//! restart would. Calls that were in flight get [`AgentError::RuntimeRestarted`].
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use tokio::sync::RwLock;
 
 use crate::egress::{Egress, EgressConfig, SecretBinding};
 use crate::runtime::{RuntimeError, RuntimeHandle, RuntimeLimits};
@@ -24,6 +33,8 @@ pub const MODEL_ID: &str = "claude-haiku-5-5";
 pub const DB_NAME: &str = "agent.db";
 
 const MODULE: &str = "agent";
+/// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct AgentConfig {
     /// Directory holding the agent's SQLite database.
@@ -50,13 +61,41 @@ pub enum AgentError {
     OriginRewriteNotLoopback(String),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
+    /// The runtime was discarded and a fresh one booted while this call was in flight.
+    /// Interrupted work is recovered; call [`Agent::resume`] to finish it.
+    #[error("the runtime was restarted while this call was in flight")]
+    RuntimeRestarted,
+    /// A discarded runtime could not be replaced; the next call tries again.
+    #[error("runtime restart failed: {0}")]
+    RestartFailed(String),
     #[error("unexpected result from the runtime: {0}")]
     BadResult(String),
 }
 
+/// What [`Agent`] needs to build its parts again.
+struct Settings {
+    data_dir: PathBuf,
+    api_key: String,
+    anthropic_origin_rewrite: Option<String>,
+    limits: RuntimeLimits,
+}
+
+/// One runtime and the host services it uses.
+struct Parts {
+    rt: RuntimeHandle,
+    /// `None` once closed by a restart that then failed.
+    sqlite: Option<Arc<SqliteHost>>,
+    egress: Option<Arc<Egress>>,
+    /// Bumped by every restart, so concurrent failures restart only once.
+    generation: u64,
+    /// How long the restart that built these parts took (from poison to booted).
+    restart_took: Option<Duration>,
+}
+
 /// A booted harness with a root conversation on [`MODEL_ID`].
 pub struct Agent {
-    rt: RuntimeHandle,
+    settings: Settings,
+    parts: RwLock<Parts>,
 }
 
 impl Agent {
@@ -74,34 +113,17 @@ impl Agent {
                 return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
             }
         }
-        let binding = SecretBinding {
-            name: "anthropic".into(),
-            origins: vec![ANTHROPIC_ORIGIN.into()],
-            header: "x-api-key".into(),
-            prefix: String::new(),
+        let settings = Settings {
+            data_dir: cfg.data_dir,
+            api_key: cfg.api_key,
+            anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
+            limits: cfg.limits,
         };
-        let egress = Arc::new(Egress::new(EgressConfig {
-            allowed_origins: vec![ANTHROPIC_ORIGIN.into()],
-            bindings: vec![(binding, cfg.api_key)],
-            origin_rewrites: cfg
-                .anthropic_origin_rewrite
-                .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
-                .unwrap_or_default(),
-        }));
-        let mut host = egress.host_fns();
-        host.extend(Arc::new(SqliteHost::new(cfg.data_dir)).host_fns());
-
-        // `spawn` blocks until the runtime thread is up.
-        let limits = cfg.limits;
-        let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn(limits, host))
-            .await
-            .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
-        rt.load_module(MODULE, BUNDLE.to_string()).await?;
-        let agent = Self { rt };
-        agent
-            .call("boot", json!([{ "dbName": DB_NAME, "modelId": MODEL_ID }]))
-            .await?;
-        Ok(agent)
+        let parts = build_parts(&settings, 0).await?;
+        Ok(Self {
+            settings,
+            parts: RwLock::new(parts),
+        })
     }
 
     /// Submits user input (idempotent per `request_id`) and waits until it is answered.
@@ -142,10 +164,181 @@ impl Agent {
             .ok_or_else(|| AgentError::BadResult(format!("restartCount: {v}")))
     }
 
+    /// Test-only: discards the runtime by tripping its CPU budget (`while (true) {}`) and
+    /// waits until a fresh one has booted. Returns the time from the trip to the reboot
+    /// completing. Calls in flight get [`AgentError::RuntimeRestarted`].
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_poison_runtime(&self) -> Result<Duration, AgentError> {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.load_module("pidroid-debug-poison", "while (true) {}".to_string())
+                    .await
+            })
+            .await;
+        match res {
+            Err(AgentError::Runtime(RuntimeError::CpuBudgetExceeded)) => {
+                Ok(self.parts.read().await.last_restart_took())
+            }
+            Ok(()) => Err(AgentError::BadResult("busy loop returned".into())),
+            Err(e) => Err(e),
+        }
+    }
+
     async fn call(&self, export: &str, args: Value) -> Result<Value, AgentError> {
-        let out = self.rt.call(MODULE, export, args.to_string()).await?;
+        let args = args.to_string();
+        let out = self
+            .with_runtime(|rt| async move { rt.call(MODULE, export, args).await })
+            .await?;
         serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
     }
+
+    /// Runs `op` on the current runtime. If the runtime turns out poisoned (or `op` poisons
+    /// it), replaces it: the call that hit the limit gets that error, any other gets
+    /// [`AgentError::RuntimeRestarted`].
+    async fn with_runtime<T, F, Fut>(&self, op: F) -> Result<T, AgentError>
+    where
+        F: FnOnce(RuntimeHandle) -> Fut,
+        Fut: Future<Output = Result<T, RuntimeError>>,
+    {
+        // Not holding the lock while `op` runs: a restart must not wait for in-flight calls
+        // (it is what ends them).
+        let (rt, generation) = {
+            let p = self.parts.read().await;
+            (p.rt.clone(), p.generation)
+        };
+        match op(rt).await {
+            Err(
+                e @ (RuntimeError::Poisoned
+                | RuntimeError::CpuBudgetExceeded
+                | RuntimeError::HeapExhausted),
+            ) => {
+                self.restart(generation).await?;
+                Err(match e {
+                    RuntimeError::Poisoned => AgentError::RuntimeRestarted,
+                    e => e.into(),
+                })
+            }
+            res => Ok(res?),
+        }
+    }
+
+    /// Replaces the parts of `generation` (unless another caller already did): stops the old
+    /// runtime, closes its storage and egress, then builds and boots new ones.
+    async fn restart(&self, generation: u64) -> Result<(), AgentError> {
+        let mut p = self.parts.write().await;
+        if p.generation != generation {
+            return Ok(());
+        }
+        let t0 = Instant::now();
+        log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
+        close_parts(&mut p).await?;
+        let mut fresh = build_parts(&self.settings, generation + 1).await?;
+        fresh.restart_took = Some(t0.elapsed());
+        log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
+        *p = fresh;
+        Ok(())
+    }
+}
+
+impl Parts {
+    #[cfg(feature = "test-hooks")]
+    fn last_restart_took(&self) -> Duration {
+        self.restart_took.unwrap_or_default()
+    }
+}
+
+/// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle and boots
+/// the harness (which recovers any work interrupted earlier).
+async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+    let binding = SecretBinding {
+        name: "anthropic".into(),
+        origins: vec![ANTHROPIC_ORIGIN.into()],
+        header: "x-api-key".into(),
+        prefix: String::new(),
+    };
+    let egress = Arc::new(Egress::new(EgressConfig {
+        allowed_origins: vec![ANTHROPIC_ORIGIN.into()],
+        bindings: vec![(binding, settings.api_key.clone())],
+        origin_rewrites: settings
+            .anthropic_origin_rewrite
+            .clone()
+            .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
+            .unwrap_or_default(),
+    }));
+    let sqlite = Arc::new(SqliteHost::new(settings.data_dir.clone()));
+    let mut host = egress.clone().host_fns();
+    host.extend(sqlite.clone().host_fns());
+
+    // `spawn` blocks until the runtime thread is up.
+    let limits = settings.limits;
+    let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn(limits, host))
+        .await
+        .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
+    let mut parts = Parts {
+        rt,
+        sqlite: Some(sqlite),
+        egress: Some(egress),
+        generation,
+        restart_took: None,
+    };
+    let booted = async {
+        parts.rt.load_module(MODULE, BUNDLE.to_string()).await?;
+        let args = json!([{ "dbName": DB_NAME, "modelId": MODEL_ID }]).to_string();
+        parts.rt.call(MODULE, "boot", args).await?;
+        Ok::<_, RuntimeError>(())
+    }
+    .await;
+    if let Err(e) = booted {
+        // Close what was opened, so a retry does not race these connections.
+        let _ = close_parts(&mut parts).await;
+        return Err(e.into());
+    }
+    Ok(parts)
+}
+
+/// Stops the runtime and waits until its storage and egress are closed: open transactions
+/// rolled back, in-flight requests aborted, connections closed. Fails if they stay in use.
+async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
+    tokio::time::timeout(SHUTDOWN_TIMEOUT, p.rt.shutdown())
+        .await
+        .map_err(|_| {
+            AgentError::RestartFailed(format!(
+                "runtime thread did not exit within {SHUTDOWN_TIMEOUT:?}"
+            ))
+        })?;
+    // The runtime thread has exited, so its host functions (the only other owners) are gone.
+    if let Some(sqlite) = p.sqlite.take() {
+        match Arc::try_unwrap(sqlite) {
+            // Dropping it closes every connection (SQLite rolls back an open transaction).
+            Ok(sqlite) => drop(sqlite),
+            Err(sqlite) => {
+                p.sqlite = Some(sqlite);
+                return Err(AgentError::RestartFailed("storage is still in use".into()));
+            }
+        }
+    }
+    if let Some(egress) = p.egress.take() {
+        match Arc::try_unwrap(egress) {
+            Ok(egress) => {
+                tokio::time::timeout(
+                    SHUTDOWN_TIMEOUT,
+                    tokio::task::spawn_blocking(move || egress.shutdown()),
+                )
+                .await
+                .map_err(|_| {
+                    AgentError::RestartFailed(format!(
+                        "egress did not stop within {SHUTDOWN_TIMEOUT:?}"
+                    ))
+                })?
+                .map_err(|e| AgentError::RestartFailed(format!("egress shutdown: {e}")))?;
+            }
+            Err(egress) => {
+                p.egress = Some(egress);
+                return Err(AgentError::RestartFailed("egress is still in use".into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `origin` is an `http`/`https` URL on `127.0.0.1`, `::1` or `localhost`.

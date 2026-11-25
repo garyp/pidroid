@@ -121,7 +121,9 @@ pub struct Egress {
     inner: Arc<Inner>,
     io: tokio::runtime::Handle,
     /// Dropping it stops the I/O thread (and its runtime, connections and tasks).
-    _stop: oneshot::Sender<()>,
+    stop: oneshot::Sender<()>,
+    /// The I/O thread, joined by [`Egress::shutdown`].
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl Egress {
@@ -182,7 +184,7 @@ impl Egress {
 
         let (stop, stopped) = oneshot::channel::<()>();
         let (handle_tx, handle_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("pidroid-egress".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
@@ -208,8 +210,19 @@ impl Egress {
                 next_id: AtomicU64::new(1),
             }),
             io,
-            _stop: stop,
+            stop,
+            thread,
         }
+    }
+
+    /// Stops the I/O thread and blocks until it has exited: in-flight requests are aborted and
+    /// every connection is closed by then. (Dropping the `Egress` stops it too, without
+    /// waiting.) Must not be called from an async context: it blocks.
+    pub fn shutdown(self) {
+        let Self { stop, thread, .. } = self;
+        drop(stop);
+        // A panicked I/O thread has exited too.
+        let _ = thread.join();
     }
 
     /// `fetch_open`, `fetch_read` and `fetch_abort`.
