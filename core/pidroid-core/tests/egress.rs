@@ -1,8 +1,10 @@
-//! Allowlist-backed `fetch` with header-only secret binding (Task 6).
+//! Allowlist-backed `fetch` with header-only secret binding (Task 6) and egress hardening
+//! (Phase 1a Task 5: SSRF filter, header timeout, abort before headers).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pidroid_core::egress::{Egress, EgressConfig, SecretBinding};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
@@ -25,15 +27,34 @@ fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, Stri
     )
 }
 
+fn config(allowed: &[&str]) -> EgressConfig {
+    EgressConfig {
+        allowed_origins: allowed.iter().map(|s| s.to_string()).collect(),
+        ..EgressConfig::default()
+    }
+}
+
 fn host(
     allowed: &[&str],
     bindings: Vec<(SecretBinding, String)>,
     rewrites: Vec<(String, String)>,
 ) -> HashMap<String, HostFn> {
     Arc::new(Egress::new(EgressConfig {
-        allowed_origins: allowed.iter().map(|s| s.to_string()).collect(),
         bindings,
         origin_rewrites: rewrites,
+        ..config(allowed)
+    }))
+    .host_fns()
+}
+
+/// Host functions with `dns_overrides`.
+fn host_dns(allowed: &[&str], dns: &[(&str, &str)]) -> HashMap<String, HostFn> {
+    Arc::new(Egress::new(EgressConfig {
+        dns_overrides: dns
+            .iter()
+            .map(|(h, ip)| (h.to_string(), ip.parse::<IpAddr>().unwrap()))
+            .collect(),
+        ..config(allowed)
     }))
     .host_fns()
 }
@@ -445,4 +466,232 @@ async fn aborted_signal_rejects_before_sending() {
     .await;
     assert_eq!(v["name"], json!("AbortError"));
     assert!(server.requests().is_empty());
+}
+
+// ---- Phase 1a Task 5: egress hardening ----
+
+/// The port of a `http://127.0.0.1:<port>` origin.
+fn port(origin: &str) -> u16 {
+    origin.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn ssrf_hostname_to_loopback_blocked() {
+    let server = ScriptedServer::start(vec![ok_route("/r")]).await;
+    let p = port(&server.origin());
+    let o = format!("http://rebind.test:{p}");
+    let v = run(
+        host_dns(&[&o], &[("rebind.test", "127.0.0.1")]),
+        &o,
+        &catching(r#"await fetch(origin + "/r")"#),
+    )
+    .await;
+    assert_refused(&v, "SsrfBlocked");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn ssrf_localhost_loopback_only() {
+    let server = ScriptedServer::start(vec![ok_route("/l")]).await;
+    let p = port(&server.origin());
+    let o = format!("http://localhost:{p}");
+    let v = run(
+        host_dns(&[&o], &[]),
+        &o,
+        r#"const res = await fetch(origin + "/l"); return await res.text();"#,
+    )
+    .await;
+    assert_eq!(v, json!("ok"));
+    let v = run(
+        host_dns(&[&o], &[("localhost", "10.0.0.1")]),
+        &o,
+        &catching(r#"await fetch(origin + "/l")"#),
+    )
+    .await;
+    assert_refused(&v, "SsrfBlocked");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn ssrf_ip_literal_allowed() {
+    let server = ScriptedServer::start(vec![ok_route("/i")]).await;
+    let o = server.origin();
+    assert!(o.starts_with("http://127.0.0.1:"), "{o}");
+    let v = run(
+        host_dns(&[&o], &[]),
+        &o,
+        r#"const res = await fetch(origin + "/i"); return await res.text();"#,
+    )
+    .await;
+    assert_eq!(v, json!("ok"));
+}
+
+#[tokio::test]
+async fn ssrf_unallowed_literal_blocked() {
+    let second = ScriptedServer::start(vec![ok_route("/")]).await;
+    let p2 = port(&second.origin());
+    let first = ScriptedServer::start(vec![(
+        "/start",
+        vec![vec![Step::Redirect(302, format!("http://127.0.0.2:{p2}/"))]],
+    )])
+    .await;
+    let a = first.origin();
+    let allowed_name = format!("http://rebind.test:{p2}");
+    let v = run(
+        host_dns(&[&a, &allowed_name], &[]),
+        &a,
+        &catching(r#"await fetch(origin + "/start")"#),
+    )
+    .await;
+    assert_refused(&v, "OriginNotAllowed");
+    assert!(second.requests().is_empty());
+}
+
+#[tokio::test]
+async fn ssrf_redirect_to_private_blocked() {
+    let second = ScriptedServer::start(vec![ok_route("/")]).await;
+    let p2 = port(&second.origin());
+    let b = format!("http://rebind.test:{p2}");
+    let first =
+        ScriptedServer::start(vec![("/start", vec![vec![Step::Redirect(302, b.clone())]])]).await;
+    let a = first.origin();
+    let v = run(
+        host_dns(&[&a, &b], &[("rebind.test", "127.0.0.1")]),
+        &a,
+        &catching(r#"await fetch(origin + "/start")"#),
+    )
+    .await;
+    assert_refused(&v, "SsrfBlocked");
+    assert_eq!(first.requests().len(), 1);
+    assert!(second.requests().is_empty());
+}
+
+/// A server that accepts one connection, never answers, and reports how long after the
+/// accept the client closed it (`None` if it stayed open for `stall`).
+async fn stalled_server(
+    stall: Duration,
+) -> (String, tokio::sync::oneshot::Receiver<Option<Duration>>) {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let accepted = Instant::now();
+        let mut buf = [0u8; 4096];
+        let closed = tokio::time::timeout(stall, async {
+            while stream.read(&mut buf).await.map(|n| n > 0).unwrap_or(false) {}
+        })
+        .await
+        .ok()
+        .map(|()| accepted.elapsed());
+        let _ = tx.send(closed);
+    });
+    (origin, rx)
+}
+
+#[tokio::test]
+async fn abort_before_headers_cancels() {
+    let (o, closed) = stalled_server(Duration::from_secs(20)).await;
+    // Keep the egress alive after the call returns, so only a cancel closes the connection.
+    let egress = Arc::new(Egress::new(config(&[&o])));
+    let v = run(
+        egress.clone().host_fns(),
+        &o,
+        r#"const ac = new AbortController();
+           let aborted = 0;
+           setTimeout(() => { aborted = Date.now(); ac.abort(); }, 100);
+           try {
+             await fetch(origin + "/slow", { signal: ac.signal });
+             return { name: "none" };
+           } catch (e) {
+             return { name: e.name, ms: Date.now() - aborted };
+           }"#,
+    )
+    .await;
+    assert_eq!(v["name"], json!("AbortError"), "{v}");
+    assert!(v["ms"].as_u64().unwrap() < 500, "{v}");
+    let closed = closed.await.unwrap();
+    assert!(
+        closed.is_some_and(|d| d < Duration::from_secs(5)),
+        "server saw the connection open for {closed:?}"
+    );
+    drop(egress);
+}
+
+#[tokio::test]
+async fn header_timeout() {
+    let (o, _closed) = stalled_server(Duration::from_secs(20)).await;
+    let v = run(
+        Arc::new(Egress::new(EgressConfig {
+            header_timeout: Duration::from_millis(200),
+            ..config(&[&o])
+        }))
+        .host_fns(),
+        &o,
+        r#"const t0 = Date.now();
+           try {
+             await fetch(origin + "/slow");
+             return { ok: true };
+           } catch (e) {
+             return { message: String(e.message), ms: Date.now() - t0 };
+           }"#,
+    )
+    .await;
+    assert_refused(&v, "Network");
+    assert!(v["message"].as_str().unwrap().contains("timed out"), "{v}");
+    // 200 ms timeout; a generous bound well below the 20 s stall.
+    assert!(v["ms"].as_u64().unwrap() < 3000, "{v}");
+}
+
+#[tokio::test]
+async fn placeholder_in_location_refused() {
+    let second = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let p2 = port(&second.origin());
+    let first = ScriptedServer::start(vec![(
+        "/start",
+        vec![vec![Step::Redirect(
+            302,
+            format!("http://127.0.0.1:{p2}/x?k=pidroid-secret:anthropic"),
+        )]],
+    )])
+    .await;
+    let a = first.origin();
+    // The target is not even allowed: the Location is refused before the next hop is built.
+    let v = run(
+        host(&[&a], vec![binding(&[&a], "x-api-key", "")], vec![]),
+        &a,
+        &catching(
+            r#"await fetch(origin + "/start", { headers: { "x-api-key": "pidroid-secret:anthropic" } })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "PlaceholderMisuse");
+    assert!(second.requests().is_empty());
+}
+
+#[tokio::test]
+async fn header_names_redacted() {
+    let server = ScriptedServer::start(vec![(
+        "/n",
+        vec![vec![
+            Step::Header("test-key", "1".into()),
+            Step::Chunk(b"ok".to_vec()),
+            Step::End,
+        ]],
+    )])
+    .await;
+    let o = server.origin();
+    let v = run(
+        host(&[&o], vec![binding(&[&o], "x-api-key", "")], vec![]),
+        &o,
+        r#"const res = await fetch(origin + "/n");
+           return [...res.headers];"#,
+    )
+    .await;
+    assert!(!v.to_string().contains(SECRET), "secret reached JS: {v}");
+    assert!(
+        v.as_array().unwrap().iter().any(|h| h[1] == json!("1")),
+        "{v}"
+    );
 }

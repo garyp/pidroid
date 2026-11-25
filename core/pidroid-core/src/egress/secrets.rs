@@ -171,6 +171,14 @@ pub fn check_and_substitute(
     Ok(())
 }
 
+/// Refuses a redirect `Location` that holds a placeholder, before the next hop is built.
+pub(super) fn check_location(location: &[u8]) -> Result<(), EgressError> {
+    match placeholder_in(location) {
+        Some(p) => Err(misuse(p, "is not allowed in a redirect location")),
+        None => Ok(()),
+    }
+}
+
 /// `scheme://host[:port]` of an `http`/`https` origin string, default port dropped.
 pub(super) fn normalize_origin(s: &str) -> Option<String> {
     origin_of(&Url::parse(s).ok()?)

@@ -1284,6 +1284,10 @@
   const fetchAbort = (id) => {
     hostCall("fetch_abort", { id }).catch(() => {});
   };
+  // Cancels a fetch_open still waiting for its response headers.
+  const fetchAbortPending = (requestId) => {
+    hostCall("fetch_abort", { requestId }).catch(() => {});
+  };
   // A body nobody reads to the end or cancels is released when it is collected.
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
@@ -1298,6 +1302,7 @@
       let id = null;
       let controller = null;
       const token = {};
+      const requestId = crypto.randomUUID();
       const finish = () => {
         state = "done";
         signal?.removeEventListener("abort", onAbort);
@@ -1305,8 +1310,9 @@
       };
       const onAbort = () => {
         if (state === "pending") {
-          // fetch_open is still in flight; its result is released when it arrives.
+          // fetch_open is still in flight: cancel it (a result that arrives anyway is released).
           state = "done";
+          fetchAbortPending(requestId);
           reject(signal.reason);
         } else if (state === "open") {
           finish();
@@ -1320,6 +1326,7 @@
         url: req.url,
         headers: req.headers[kHeaderList],
         body: body === null ? null : { $b64: toB64(body) },
+        requestId,
       }).then(
         (r) => {
           id = r.id;

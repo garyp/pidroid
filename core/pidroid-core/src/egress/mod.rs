@@ -9,17 +9,22 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$b64} \| null}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$b64} \| null, requestId}` | `{id, status, statusText, url, headers: [[name, value]]}` |
 //! | `fetch_read` | `{id}` | `{done, chunk: {$b64} \| null}` |
-//! | `fetch_abort` | `{id}` | `{}` |
+//! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
+//!
+//! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
+//! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
 //!
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
 
 mod secrets;
+mod ssrf;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +39,7 @@ use url::Url;
 pub use secrets::{
     check_and_substitute, PreparedHeader, PreparedRequest, SecretBinding, PLACEHOLDER_MARKER,
 };
+pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::boundary;
 use crate::runtime::HostFn;
@@ -42,6 +48,9 @@ use crate::runtime::HostFn;
 const MAX_REDIRECTS: usize = 10;
 /// Replaces a secret value in any string headed for JS.
 const REDACTED: &str = "[redacted]";
+/// Replaces a secret value in a response header name; a valid header-name token, so JS's
+/// `Headers` accepts the result.
+const REDACTED_NAME: &str = "redacted";
 /// Request headers Rust controls itself; JS-supplied ones are dropped (fetch's forbidden
 /// request headers that matter for the wire format and routing). `accept-encoding` is among
 /// them because the client does not decompress, so JS must never ask for an encoding.
@@ -79,6 +88,8 @@ pub enum EgressError {
     BadHandle(String),
     #[error("Aborted: {0}")]
     Aborted(String),
+    #[error("SsrfBlocked: {0}")]
+    SsrfBlocked(String),
 }
 
 pub struct EgressConfig {
@@ -90,6 +101,23 @@ pub struct EgressConfig {
     /// Test-only: real origin -> mock origin, applied at connect time after every policy
     /// check. Ignored (with an error log) unless built with the `test-hooks` feature.
     pub origin_rewrites: Vec<(String, String)>,
+    /// Test-only: host -> address, answered by the SSRF resolver instead of a real lookup.
+    /// Ignored (with an error log) unless built with the `test-hooks` feature.
+    pub dns_overrides: Vec<(String, IpAddr)>,
+    /// How long one hop may wait for its response headers.
+    pub header_timeout: Duration,
+}
+
+impl Default for EgressConfig {
+    fn default() -> Self {
+        Self {
+            allowed_origins: Vec::new(),
+            bindings: Vec::new(),
+            origin_rewrites: Vec::new(),
+            dns_overrides: Vec::new(),
+            header_timeout: Duration::from_secs(60),
+        }
+    }
 }
 
 /// `scheme://host[:port]` of an `http`/`https` URL (default port dropped), else `None`.
@@ -106,6 +134,10 @@ struct Inner {
     /// error messages returned to JS.
     secrets: Vec<String>,
     client: reqwest::Client,
+    header_timeout: Duration,
+    /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
+    /// the flag to cancel one.
+    pending: Mutex<HashMap<String, watch::Sender<bool>>>,
     bodies: Mutex<HashMap<u64, Arc<OpenBody>>>,
     next_id: AtomicU64,
 }
@@ -154,6 +186,7 @@ impl Egress {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(Duration::from_secs(30))
+            .dns_resolver(ssrf::SsrfResolver::new(cfg.dns_overrides))
             .build()
             .expect("egress HTTP client");
 
@@ -206,6 +239,8 @@ impl Egress {
                 rewrites,
                 secrets,
                 client,
+                header_timeout: cfg.header_timeout,
+                pending: Mutex::new(HashMap::new()),
                 bodies: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
             }),
@@ -301,7 +336,15 @@ fn latin1(bytes: &[u8]) -> String {
 }
 
 /// A reqwest error and its causes, without the URL (it may be a rewritten mock origin).
+/// A resolver refusal anywhere in the chain is reported as `SsrfBlocked`.
 fn network(e: reqwest::Error) -> EgressError {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+    while let Some(s) = cur {
+        if let Some(b) = s.downcast_ref::<SsrfBlockedError>() {
+            return EgressError::SsrfBlocked(b.to_string());
+        }
+        cur = s.source();
+    }
     let e = e.without_url();
     let mut msg = e.to_string();
     let mut cur = std::error::Error::source(&e);
@@ -316,10 +359,15 @@ fn network(e: reqwest::Error) -> EgressError {
 impl Inner {
     /// Replaces every secret value in `s`.
     fn redact(&self, s: &str) -> String {
+        self.redact_with(s, REDACTED)
+    }
+
+    /// Replaces every secret value in `s` with `marker`.
+    fn redact_with(&self, s: &str, marker: &str) -> String {
         let mut out = s.to_string();
         for secret in &self.secrets {
             if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), REDACTED);
+                out = out.replace(secret.as_str(), marker);
             }
         }
         out
@@ -335,6 +383,28 @@ impl Inner {
                 url.scheme()
             ))),
         }
+    }
+
+    /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
+    /// address is allowed only as an authorized origin's own literal or a test-only rewrite
+    /// target.
+    fn check_literal(&self, connect: &Url, origin: &str) -> Result<(), EgressError> {
+        let ip: IpAddr = match connect.host() {
+            Some(url::Host::Ipv4(a)) => a.into(),
+            Some(url::Host::Ipv6(a)) => a.into(),
+            _ => return Ok(()),
+        };
+        let authorized = || {
+            self.rewrites.contains_key(origin)
+                || origin_of(connect).is_some_and(|o| self.allowed.contains(&o))
+        };
+        if !is_blocked(ip) || authorized() {
+            return Ok(());
+        }
+        Err(EgressError::SsrfBlocked(format!(
+            "{} -> {ip}",
+            connect.host_str().unwrap_or_default()
+        )))
     }
 
     /// The URL actually connected to: `url` with a test-only origin rewrite applied.
@@ -379,6 +449,12 @@ impl Inner {
             headers,
             body,
         };
+        // Registered before the first await, so a `fetch_abort` sent after this call finds it.
+        let cancel = match args.get("requestId").and_then(Value::as_str) {
+            Some(rid) => Some(PendingGuard::register(&self, rid)?),
+            None => None,
+        };
+        let mut cancelled = cancel.as_ref().map(|g| g.rx.clone());
 
         let mut origin = self.check_origin(&req.url)?;
         check_and_substitute(&mut req, &self.bindings)?;
@@ -390,7 +466,7 @@ impl Inner {
 
         let mut redirects = 0;
         let resp = loop {
-            let resp = self.send(&req, &origin).await?;
+            let resp = self.send(&req, &origin, cancelled.as_mut()).await?;
             let status = resp.status();
             let location = resp.headers().get(LOCATION).cloned();
             let Some(location) = location.filter(|_| status.is_redirection()) else {
@@ -406,6 +482,7 @@ impl Inner {
                 )));
             }
             redirects += 1;
+            secrets::check_location(location.as_bytes())?;
             let location = location
                 .to_str()
                 .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
@@ -416,13 +493,19 @@ impl Inner {
             origin = self.redirect_hop(&mut req, status, next)?;
         };
 
+        drop(cancel);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let status = resp.status();
         // A server may echo a secret back; JS must not see it.
         let headers: Vec<Value> = resp
             .headers()
             .iter()
-            .map(|(k, v)| json!([k.as_str(), self.redact(&latin1(v.as_bytes()))]))
+            .map(|(k, v)| {
+                json!([
+                    self.redact_with(k.as_str(), REDACTED_NAME),
+                    self.redact(&latin1(v.as_bytes()))
+                ])
+            })
             .collect();
         let result = json!({
             "id": id,
@@ -472,17 +555,20 @@ impl Inner {
         Ok(origin)
     }
 
-    /// Sends one hop. Only reached after the origin and placeholder checks for this hop.
+    /// Sends one hop and waits for its response headers, at most `header_timeout` and until
+    /// `cancelled` turns `true`. Only reached after the origin and placeholder checks for this
+    /// hop.
     async fn send(
         &self,
         req: &PreparedRequest,
         origin: &str,
+        cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<reqwest::Response, EgressError> {
         let method = Method::from_bytes(req.method.as_bytes())
             .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
-        let mut rb = self
-            .client
-            .request(method, self.connect_url(&req.url, origin));
+        let connect = self.connect_url(&req.url, origin);
+        self.check_literal(&connect, origin)?;
+        let mut rb = self.client.request(method, connect);
         for h in &req.headers {
             let name = HeaderName::from_bytes(h.name.as_bytes())
                 .map_err(|_| EgressError::Network(format!("invalid header name {:?}", h.name)))?;
@@ -495,7 +581,22 @@ impl Inner {
         if let Some(body) = &req.body {
             rb = rb.body(body.clone());
         }
-        rb.send().await.map_err(network)
+        let cancel = async {
+            match cancelled {
+                Some(rx) => {
+                    let _ = rx.wait_for(|c| *c).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        // Dropping the send future on timeout or cancel closes its connection.
+        tokio::select! {
+            r = tokio::time::timeout(self.header_timeout, rb.send()) => match r {
+                Ok(r) => r.map_err(network),
+                Err(_) => Err(EgressError::Network("response headers timed out".into())),
+            },
+            _ = cancel => Err(EgressError::Aborted("fetch was aborted".into())),
+        }
     }
 
     async fn read(self: Arc<Self>, args: Value) -> Result<Value, EgressError> {
@@ -542,6 +643,12 @@ impl Inner {
     }
 
     async fn abort(self: Arc<Self>, args: Value) -> Result<Value, EgressError> {
+        if let Some(rid) = args.get("requestId").and_then(Value::as_str) {
+            if let Some(cancel) = self.pending.lock().unwrap().get(rid) {
+                cancel.send_replace(true);
+            }
+            return Ok(json!({}));
+        }
         let id = id_arg(&args)?;
         let body = self.bodies.lock().unwrap().remove(&id);
         if let Some(body) = body {
@@ -552,5 +659,86 @@ impl Inner {
             }
         }
         Ok(json!({}))
+    }
+}
+
+/// A `requestId` entry in [`Inner::pending`], removed when `fetch_open` finishes or is
+/// dropped.
+struct PendingGuard {
+    inner: Arc<Inner>,
+    request_id: String,
+    rx: watch::Receiver<bool>,
+}
+
+impl PendingGuard {
+    fn register(inner: &Arc<Inner>, request_id: &str) -> Result<Self, EgressError> {
+        let mut pending = inner.pending.lock().unwrap();
+        if pending.contains_key(request_id) {
+            return Err(EgressError::BadHandle(format!(
+                "requestId {request_id:?} is already in use"
+            )));
+        }
+        let (tx, rx) = watch::channel(false);
+        pending.insert(request_id.to_string(), tx);
+        Ok(Self {
+            inner: inner.clone(),
+            request_id: request_id.to_string(),
+            rx,
+        })
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.inner.pending.lock().unwrap().remove(&self.request_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(url: &str) -> PreparedRequest {
+        PreparedRequest {
+            method: "GET".into(),
+            url: Url::parse(url).unwrap(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// `send` checks an IP-literal connect host itself, since reqwest never resolves it.
+    /// Calls `send` directly, past the origin check, as a broker grant (Task 12b) will.
+    #[tokio::test]
+    async fn send_checks_ip_literals() {
+        let egress = Egress::new(EgressConfig {
+            allowed_origins: vec!["http://127.0.0.1:9".into()],
+            origin_rewrites: vec![("https://rewritten.test".into(), "http://127.0.0.3:9".into())],
+            ..EgressConfig::default()
+        });
+        let inner = egress.inner.clone();
+        // A blocked literal that is not an authorized origin: refused before connecting.
+        for (url, origin) in [
+            ("http://127.0.0.2:9/x", "http://127.0.0.2:9"),
+            ("http://10.0.0.1/x", "http://10.0.0.1"),
+            ("http://[::ffff:192.168.0.1]/", "http://[::ffff:c0a8:1]"),
+        ] {
+            let err = inner.send(&req(url), origin, None).await.unwrap_err();
+            assert!(
+                matches!(&err, EgressError::SsrfBlocked(m) if m.contains(" -> ")),
+                "{url}: {err}"
+            );
+        }
+        // The authorized origin's own literal and a rewrite target pass the check (the
+        // connection then fails: nothing listens on port 9).
+        for (url, origin) in [
+            ("http://127.0.0.1:9/x", "http://127.0.0.1:9"),
+            ("https://rewritten.test/x", "https://rewritten.test"),
+        ] {
+            let err = inner.send(&req(url), origin, None).await.unwrap_err();
+            assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
+        }
+        drop(inner);
+        egress.shutdown();
     }
 }

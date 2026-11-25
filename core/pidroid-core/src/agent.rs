@@ -442,6 +442,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .clone()
             .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
             .unwrap_or_default(),
+        ..EgressConfig::default()
     }));
     // Each runtime gets a fresh budget, shared with its storage's blocking closures.
     let cpu = CpuAccount::new(&settings.limits);
