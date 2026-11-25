@@ -1,0 +1,637 @@
+//! The capability broker: grants, scopes, checks and approvals (Phase 1a Task 8, spec §7.3).
+
+use std::path::Path;
+use std::sync::{Arc, Barrier};
+
+use pidroid_core::broker::capability::{
+    Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
+};
+use pidroid_core::broker::{
+    local_day, ApprovalAnswer, ApprovalChannel, Broker, CapabilityError, Clock, GateVerdict,
+    GrantScope, GrantSpec, ManualClock, Target,
+};
+use pidroid_core::policy::{NoticeKind, PolicyStore};
+use proptest::prelude::*;
+
+/// 2026-11-25T12:00:00Z.
+const NOON: u64 = 1_795_608_000_000;
+const MIN: u64 = 60_000;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Arc<PolicyStore>,
+    clock: Arc<ManualClock>,
+    broker: Arc<Broker>,
+}
+
+fn open(path: &Path, clock: Arc<ManualClock>) -> (Arc<PolicyStore>, Arc<Broker>) {
+    let store = PolicyStore::open(path).unwrap();
+    let broker = Broker::new(store.clone(), Defaults::default(), clock);
+    (store, broker)
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(NOON));
+    let (store, broker) = open(&dir.path().join("policy.db"), clock.clone());
+    Fixture {
+        dir,
+        store,
+        clock,
+        broker,
+    }
+}
+
+fn fs(mount: Mount, op: FsOp, path: &str) -> CapabilityRequest {
+    CapabilityRequest {
+        capability: Capability::Fs { mount, op },
+        params: Params::Fs { path: path.into() },
+    }
+}
+
+fn files_write(path: &str) -> CapabilityRequest {
+    fs(Mount::Files, FsOp::Write, path)
+}
+
+fn net_origin(origin: &str) -> CapabilityRequest {
+    CapabilityRequest {
+        capability: Capability::Net {
+            origin: origin.into(),
+        },
+        params: Params::None,
+    }
+}
+
+fn net_url(origin: &str, url: &str) -> CapabilityRequest {
+    CapabilityRequest {
+        capability: Capability::Net {
+            origin: origin.into(),
+        },
+        params: Params::Net {
+            method: "GET".into(),
+            url: url.into(),
+        },
+    }
+}
+
+/// Gates `req` for `task` and answers the approval it creates.
+fn approve(b: &Broker, task: &str, req: &CapabilityRequest, answer: ApprovalAnswer) {
+    let GateVerdict::Ask { approval_id } = b
+        .gate(task, "write", std::slice::from_ref(req), None, false)
+        .unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    b.answer(&approval_id, answer).unwrap();
+}
+
+fn capability_notices(store: &PolicyStore) -> usize {
+    store
+        .notices()
+        .unwrap()
+        .iter()
+        .filter(|n| n.kind == NoticeKind::CapabilityRequired)
+        .count()
+}
+
+#[test]
+fn defaults_apply_without_grants() {
+    let f = fixture();
+    let b = &f.broker;
+    assert_eq!(
+        b.check(&fs(Mount::Workspace, FsOp::Write, "/workspace/a")),
+        Mode::Allow
+    );
+    assert_eq!(
+        b.check(&fs(Mount::Files, FsOp::Read, "/files/a")),
+        Mode::Allow
+    );
+    assert_eq!(b.check(&files_write("/files/a")), Mode::Ask);
+    assert_eq!(b.check(&net_origin("https://a.example")), Mode::Ask);
+}
+
+#[test]
+fn once_consumed_by_first_host_call() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Allow(GrantScope::Once));
+    assert_eq!(b.check(&req), Mode::Allow);
+    assert_eq!(b.check(&req), Mode::Allow, "check consumes nothing");
+    let auth = b.authorize(&req, None).unwrap();
+    assert!(auth.grant_id.is_some());
+    assert!(matches!(
+        b.authorize(&req, None),
+        Err(CapabilityError::Required(_))
+    ));
+    assert_eq!(b.check(&req), Mode::Ask);
+}
+
+#[test]
+fn once_grant_consumed_by_exactly_one_racer() {
+    let f = fixture();
+    let req = files_write("/files/race.md");
+    approve(
+        &f.broker,
+        "t1",
+        &req,
+        ApprovalAnswer::Allow(GrantScope::Once),
+    );
+    let barrier = Arc::new(Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let (b, req, barrier) = (f.broker.clone(), req.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                b.authorize(&req, None).is_ok()
+            })
+        })
+        .collect();
+    let ok = handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(ok, 1);
+}
+
+#[test]
+fn one_hour_expires() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Allow(GrantScope::OneHour));
+    f.clock.advance_ms(59 * MIN);
+    assert_eq!(b.check(&req), Mode::Allow);
+    assert!(b.authorize(&req, None).is_ok());
+    assert!(b.authorize(&req, None).is_ok(), "1 h is not consumed");
+    f.clock.advance_ms(2 * MIN);
+    assert_eq!(b.check(&req), Mode::Ask);
+}
+
+#[test]
+fn once_covers_redirect_hops() {
+    let f = fixture();
+    let b = &f.broker;
+    let origin = "https://a.example";
+    approve(
+        b,
+        "t1",
+        &net_origin(origin),
+        ApprovalAnswer::Allow(GrantScope::Once),
+    );
+    let first = net_url(origin, "https://a.example/start");
+    let auth = b.authorize(&first, None).unwrap();
+    let hop = net_url(origin, "https://a.example/next");
+    assert!(b.covered_by(&auth, &hop));
+    assert!(!b.covered_by(&auth, &net_url("https://b.example", "https://b.example/x")));
+    assert!(matches!(
+        b.authorize(&hop, None),
+        Err(CapabilityError::Required(_))
+    ));
+}
+
+#[test]
+fn always_survives_reopen() {
+    let f = fixture();
+    let req = files_write("/files/a.md");
+    approve(
+        &f.broker,
+        "t1",
+        &req,
+        ApprovalAnswer::Allow(GrantScope::Always),
+    );
+    let path = f.dir.path().join("policy.db");
+    let clock = f.clock.clone();
+    drop(f.broker);
+    drop(f.store);
+    let (_store, broker) = open(&path, clock);
+    assert_eq!(broker.check(&req), Mode::Allow);
+    assert!(broker.authorize(&req, None).is_ok());
+    assert!(broker.authorize(&req, None).is_ok());
+}
+
+#[test]
+fn exact_grant_does_not_widen() {
+    let f = fixture();
+    let b = &f.broker;
+    let admin = b.admin();
+    let cap = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    admin
+        .set(GrantSpec {
+            capability: cap.clone(),
+            target: Target::Exact(Params::Fs {
+                path: "/files/a.md".into(),
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&files_write("/files/a.md")), Mode::Allow);
+    assert_eq!(b.check(&files_write("/files/b.md")), Mode::Ask);
+    admin
+        .set(GrantSpec {
+            capability: cap,
+            target: Target::FsPrefix("/files/a".into()),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&files_write("/files/a")), Mode::Allow);
+    assert_eq!(b.check(&files_write("/files/a/x")), Mode::Allow);
+    assert_eq!(b.check(&files_write("/files/ab")), Mode::Ask);
+}
+
+#[test]
+fn capability_wide_deny_beats_exact_allow() {
+    let f = fixture();
+    let b = &f.broker;
+    let cap = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    let admin = b.admin();
+    admin
+        .set(GrantSpec {
+            capability: cap.clone(),
+            target: Target::Exact(Params::Fs {
+                path: "/files/a.md".into(),
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    admin
+        .set(GrantSpec {
+            capability: cap,
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&files_write("/files/a.md")), Mode::Deny);
+    assert!(matches!(
+        b.authorize(&files_write("/files/a.md"), None),
+        Err(CapabilityError::Denied(_))
+    ));
+}
+
+#[test]
+fn exact_ask_under_capability_wide_allow_asks() {
+    let f = fixture();
+    let b = &f.broker;
+    let cap = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    let admin = b.admin();
+    admin
+        .set(GrantSpec {
+            capability: cap.clone(),
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    admin
+        .set(GrantSpec {
+            capability: cap,
+            target: Target::Exact(Params::Fs {
+                path: "/files/a.md".into(),
+            }),
+            mode: Mode::Ask,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&files_write("/files/a.md")), Mode::Ask);
+    assert_eq!(b.check(&files_write("/files/b.md")), Mode::Allow);
+}
+
+#[test]
+fn gate_idempotent_and_attempts() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    let reqs = std::slice::from_ref(&req);
+    let first = b.gate("t1", "write", reqs, None, false).unwrap();
+    let again = b.gate("t1", "write", reqs, None, false).unwrap();
+    let GateVerdict::Ask { approval_id: id1 } = first else {
+        panic!("expected Ask, got {first:?}");
+    };
+    assert_eq!(
+        again,
+        GateVerdict::Ask {
+            approval_id: id1.clone()
+        }
+    );
+    assert!(id1.0.starts_with("apr_") && id1.0.len() == 20, "{}", id1.0);
+    assert_eq!(b.pending().unwrap().len(), 1);
+    b.answer(&id1, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    assert_eq!(
+        b.gate("t1", "write", reqs, None, false).unwrap(),
+        GateVerdict::Allow
+    );
+    b.authorize(&req, None).unwrap();
+    let GateVerdict::Ask { approval_id: id2 } = b.gate("t1", "write", reqs, None, false).unwrap()
+    else {
+        panic!("expected a new Ask");
+    };
+    assert_ne!(id1, id2);
+}
+
+#[test]
+fn gate_creates_one_approval_per_unallowed_request() {
+    let f = fixture();
+    let b = &f.broker;
+    let reqs = [
+        fs(Mount::Workspace, FsOp::Write, "/workspace/x"),
+        files_write("/files/a.md"),
+        files_write("/files/b.md"),
+    ];
+    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None, false).unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    let pending = b.pending().unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].id, approval_id);
+    assert_eq!(pending[0].request, reqs[1]);
+    b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    let GateVerdict::Ask { approval_id: next } = b.gate("t1", "write", &reqs, None, false).unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    assert_eq!(next, pending[1].id);
+}
+
+#[test]
+fn deny_once_blocks_without_reask() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Once));
+    assert!(b.admin().list().unwrap().is_empty());
+    let reqs = std::slice::from_ref(&req);
+    assert_eq!(
+        b.gate("t1", "write", reqs, None, false).unwrap(),
+        GateVerdict::Deny {
+            capability: "fs:/files:write".into()
+        }
+    );
+    assert!(b.pending().unwrap().is_empty());
+    assert!(matches!(
+        b.gate("t2", "write", reqs, None, false).unwrap(),
+        GateVerdict::Ask { .. }
+    ));
+}
+
+#[test]
+fn deny_always_mints_deny_grant() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Always));
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].mode, Mode::Deny);
+    assert_eq!(b.check(&req), Mode::Deny);
+}
+
+#[test]
+fn nested_never_parks() {
+    let f = fixture();
+    let b = &f.broker;
+    let reqs = [files_write("/files/a.md")];
+    for _ in 0..2 {
+        assert_eq!(
+            b.gate("t1", "write", &reqs, None, true).unwrap(),
+            GateVerdict::Required {
+                capability: "fs:/files:write".into()
+            }
+        );
+    }
+    assert!(b.pending().unwrap().is_empty());
+    assert_eq!(capability_notices(&f.store), 1);
+}
+
+#[test]
+fn authorize_refusal_notices() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = net_url("https://a.example", "https://a.example/x");
+    for _ in 0..2 {
+        assert!(matches!(
+            b.authorize(&req, Some("demo")),
+            Err(CapabilityError::Required(_))
+        ));
+    }
+    assert_eq!(capability_notices(&f.store), 1);
+    // The next local day notices again.
+    f.clock.advance_ms(24 * 60 * MIN);
+    assert!(b.authorize(&req, None).is_err());
+    assert_eq!(capability_notices(&f.store), 2);
+}
+
+#[test]
+fn unknown_denied() {
+    let f = fixture();
+    let req = fs(Mount::Extensions, FsOp::Write, "/extensions/x");
+    let err = f.broker.authorize(&req, None).unwrap_err();
+    assert!(matches!(err, CapabilityError::Denied(_)));
+    assert!(
+        err.to_string()
+            .starts_with("CapabilityDenied: fs:/extensions:write"),
+        "{err}"
+    );
+}
+
+#[test]
+fn pending_capped() {
+    let f = fixture();
+    let b = &f.broker;
+    let reqs = [files_write("/files/a.md")];
+    for i in 0..100 {
+        let v = b
+            .gate(&format!("t{i}"), "write", &reqs, None, false)
+            .unwrap();
+        assert!(matches!(v, GateVerdict::Ask { .. }));
+    }
+    assert_eq!(
+        b.gate("t100", "write", &reqs, None, false).unwrap(),
+        GateVerdict::Required {
+            capability: "fs:/files:write".into()
+        }
+    );
+    assert_eq!(b.pending().unwrap().len(), 100);
+    assert_eq!(capability_notices(&f.store), 1);
+}
+
+#[test]
+fn agent_says_is_cut() {
+    let f = fixture();
+    let b = &f.broker;
+    let says = "é".repeat(600);
+    b.gate(
+        "t1",
+        "write",
+        &[files_write("/files/a.md")],
+        Some(says),
+        false,
+    )
+    .unwrap();
+    let p = &b.pending().unwrap()[0];
+    assert_eq!(p.agent_says.as_ref().unwrap().chars().count(), 500);
+    assert_eq!(p.tool, "write");
+    assert_eq!(p.task_id, "t1");
+    assert_eq!(p.created_ms, NOON);
+    assert_eq!(p.description, "Write files at /files/a.md");
+}
+
+#[test]
+fn answers_are_delivered_once_and_not_twice() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &[req], None, false).unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    let answered = b
+        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    assert!(answered.allow);
+    assert_eq!(answered.task_id, "t1");
+    assert!(matches!(
+        b.answer(&approval_id, ApprovalAnswer::Deny(GrantScope::Once)),
+        Err(pidroid_core::broker::BrokerError::AlreadyAnswered(_))
+    ));
+    assert!(matches!(
+        b.answer(
+            &pidroid_core::broker::ApprovalId("apr_0000000000000000".into()),
+            ApprovalAnswer::Deny(GrantScope::Once)
+        ),
+        Err(pidroid_core::broker::BrokerError::UnknownApproval(_))
+    ));
+    assert_eq!(b.undelivered().unwrap(), vec![answered]);
+    b.mark_delivered(&approval_id).unwrap();
+    assert!(b.undelivered().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn offline_channel_answers() {
+    let f = fixture();
+    let channel = ApprovalChannel::offline(f.broker.clone());
+    let req = files_write("/files/a.md");
+    f.broker
+        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .unwrap();
+    let pending = channel.pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    channel
+        .answer(&pending[0].id, ApprovalAnswer::Allow(GrantScope::Always))
+        .await
+        .unwrap();
+    assert_eq!(f.broker.check(&req), Mode::Allow);
+}
+
+#[test]
+fn revoke_removes_grant() {
+    let f = fixture();
+    let b = &f.broker;
+    let admin = b.admin();
+    let id = admin
+        .set(GrantSpec {
+            capability: Capability::Net {
+                origin: "https://a.example".into(),
+            },
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&net_origin("https://a.example")), Mode::Allow);
+    admin.revoke(id).unwrap();
+    assert_eq!(b.check(&net_origin("https://a.example")), Mode::Ask);
+    assert!(f
+        .store
+        .audit_tail(10)
+        .unwrap()
+        .iter()
+        .any(|r| r.kind == "GrantRevoked"));
+}
+
+#[test]
+fn audit_written() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &files_write("/files/a.md"),
+        ApprovalAnswer::Allow(GrantScope::Once),
+    );
+    let _ = b.authorize(&net_origin("https://a.example"), None);
+    b.admin()
+        .set(GrantSpec {
+            capability: Capability::Surface,
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    let kinds: Vec<String> = f
+        .store
+        .audit_tail(100)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.kind)
+        .collect();
+    for k in [
+        "ApprovalRequested",
+        "ApprovalAnswered",
+        "CapabilityRequired",
+        "GrantSet",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "{k} missing from {kinds:?}");
+    }
+}
+
+#[test]
+fn local_day_uses_offset() {
+    // 2026-11-25T23:30:00Z.
+    let clock = ManualClock::new(1_795_649_400_000);
+    assert_eq!(local_day(&clock), "2026-11-25");
+    clock.set_offset_secs(3_600);
+    assert_eq!(local_day(&clock), "2026-11-26");
+    clock.set_offset_secs(-24 * 3_600);
+    assert_eq!(local_day(&clock), "2026-11-24");
+    clock.set_ms(0);
+    clock.set_offset_secs(0);
+    assert_eq!(local_day(&clock), "1970-01-01");
+    clock.set_ms(951_782_400_000); // 2000-02-29T00:00:00Z
+    assert_eq!(local_day(&clock), "2000-02-29");
+}
+
+#[test]
+fn system_clock_is_sane() {
+    let c = pidroid_core::broker::SystemClock;
+    let now = c.now_ms();
+    assert!(now > NOON - 365 * 24 * 60 * MIN);
+    assert!(c.local_offset_secs(now).abs() <= 14 * 3_600);
+}
+
+proptest! {
+    #[test]
+    fn prop_prefix_never_covers_sibling(s in "[a-zA-Z0-9._-]{1,20}", t in "[^/\u{0}][^\u{0}]{0,20}") {
+        let target = Target::FsPrefix(format!("/files/{s}"));
+        let sibling = Params::Fs { path: format!("/files/{s}{t}") };
+        let child = Params::Fs { path: format!("/files/{s}/{t}") };
+        prop_assert!(!target.covers(&sibling), "covers sibling {:?}", sibling);
+        prop_assert!(target.covers(&child), "misses child {:?}", child);
+    }
+}

@@ -1,0 +1,353 @@
+//! Grants: what they cover, how they are stored, and which one decides a request
+//! (Global Constraints, "Grant scopes" and "Precedence").
+
+use std::sync::Arc;
+
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+
+use super::capability::{
+    parse_capability, Capability, CapabilityRequest, Mode, Params, ParsedCapability,
+};
+use super::{ApprovalId, Broker};
+use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
+
+/// How long a [`GrantScope::OneHour`] grant lasts.
+const ONE_HOUR_MS: u64 = 3_600_000;
+
+/// What a grant's capability covers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// Every use of the capability.
+    Any,
+    /// `fs` paths equal to this one or below it (segment-wise: `/files/a` covers `/files/a/x`,
+    /// never `/files/ab`).
+    FsPrefix(String),
+    /// Exactly these parameters.
+    Exact(Params),
+}
+
+impl Target {
+    /// Whether this target covers a use with `params`.
+    pub fn covers(&self, params: &Params) -> bool {
+        match (self, params) {
+            (Self::Any, _) => true,
+            (Self::FsPrefix(prefix), Params::Fs { path }) => {
+                let prefix = prefix.trim_end_matches('/');
+                path.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }
+            (Self::FsPrefix(_), _) => false,
+            (Self::Exact(p), params) => p == params,
+        }
+    }
+
+    /// Higher is more specific.
+    fn specificity(&self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::FsPrefix(_) => 1,
+            Self::Exact(_) => 2,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Any => json!({"kind": "any"}),
+            Self::FsPrefix(path) => json!({"kind": "prefix", "path": path}),
+            Self::Exact(p) => json!({"kind": "exact", "params": params_json(p)}),
+        }
+    }
+
+    fn from_json(v: &Value) -> Result<Self, PolicyError> {
+        match v["kind"].as_str() {
+            Some("any") => Ok(Self::Any),
+            Some("prefix") => Ok(Self::FsPrefix(str_field(v, "path")?)),
+            Some("exact") => Ok(Self::Exact(params_from_json(&v["params"])?)),
+            _ => Err(corrupt(format!("bad grant target {v}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantScope {
+    /// Consumed by the first host call it authorizes.
+    Once,
+    /// Valid for an hour from creation.
+    OneHour,
+    Always,
+}
+
+impl GrantScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::OneHour => "1h",
+            Self::Always => "always",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Result<Self, PolicyError> {
+        [Self::Once, Self::OneHour, Self::Always]
+            .into_iter()
+            .find(|g| g.as_str() == s)
+            .ok_or_else(|| corrupt(format!("unknown grant scope {s:?}")))
+    }
+}
+
+/// A stored grant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grant {
+    pub id: i64,
+    pub capability: Capability,
+    pub target: Target,
+    pub mode: Mode,
+    pub scope: GrantScope,
+    pub created_ms: u64,
+    pub expires_ms: Option<u64>,
+    pub consumed: bool,
+    /// The approval whose answer minted it; `None` when set from Settings.
+    pub approval: Option<ApprovalId>,
+}
+
+/// A grant to add.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrantSpec {
+    pub capability: Capability,
+    pub target: Target,
+    pub mode: Mode,
+    pub scope: GrantScope,
+}
+
+pub(crate) fn mode_str(m: Mode) -> &'static str {
+    match m {
+        Mode::Allow => "allow",
+        Mode::Ask => "ask",
+        Mode::Deny => "deny",
+    }
+}
+
+fn parse_mode(s: &str) -> Result<Mode, PolicyError> {
+    [Mode::Allow, Mode::Ask, Mode::Deny]
+        .into_iter()
+        .find(|m| mode_str(*m) == s)
+        .ok_or_else(|| corrupt(format!("unknown grant mode {s:?}")))
+}
+
+fn corrupt(msg: String) -> PolicyError {
+    PolicyError::Corrupt(msg)
+}
+
+fn str_field(v: &Value, name: &str) -> Result<String, PolicyError> {
+    v[name]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| corrupt(format!("missing {name} in {v}")))
+}
+
+fn params_json(p: &Params) -> Value {
+    match p {
+        Params::None => json!({"kind": "none"}),
+        Params::Fs { path } => json!({"kind": "fs", "path": path}),
+        Params::Net { method, url } => json!({"kind": "net", "method": method, "url": url}),
+        Params::Device { args } => json!({"kind": "device", "args": args}),
+    }
+}
+
+fn params_from_json(v: &Value) -> Result<Params, PolicyError> {
+    match v["kind"].as_str() {
+        Some("none") => Ok(Params::None),
+        Some("fs") => Ok(Params::Fs {
+            path: str_field(v, "path")?,
+        }),
+        Some("net") => Ok(Params::Net {
+            method: str_field(v, "method")?,
+            url: str_field(v, "url")?,
+        }),
+        Some("device") if v["args"].is_object() => Ok(Params::Device {
+            args: v["args"].clone(),
+        }),
+        _ => Err(corrupt(format!("bad params {v}"))),
+    }
+}
+
+fn capability_from_str(s: &str) -> Result<Capability, PolicyError> {
+    match parse_capability(s) {
+        Ok(ParsedCapability::Capability(c)) => Ok(c),
+        _ => Err(corrupt(format!("bad stored capability {s:?}"))),
+    }
+}
+
+/// The canonical JSON of a request: object keys sorted (serde_json's map is a `BTreeMap`).
+pub(crate) fn request_json(req: &CapabilityRequest) -> String {
+    json!({"capability": req.capability.to_string(), "params": params_json(&req.params)})
+        .to_string()
+}
+
+pub(crate) fn request_from_json(s: &str) -> Result<CapabilityRequest, PolicyError> {
+    let v: Value =
+        serde_json::from_str(s).map_err(|e| corrupt(format!("bad request JSON: {e}")))?;
+    Ok(CapabilityRequest {
+        capability: capability_from_str(&str_field(&v, "capability")?)?,
+        params: params_from_json(&v["params"])?,
+    })
+}
+
+pub(crate) fn insert_grant(
+    c: &Connection,
+    spec: &GrantSpec,
+    now_ms: u64,
+    approval: Option<&ApprovalId>,
+) -> Result<i64, PolicyError> {
+    let expires = (spec.scope == GrantScope::OneHour).then(|| now_ms + ONE_HOUR_MS);
+    c.execute(
+        "INSERT INTO grants(capability, target_json, mode, scope, created_ms, expires_ms, approval) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            spec.capability.to_string(),
+            spec.target.to_json().to_string(),
+            mode_str(spec.mode),
+            spec.scope.as_str(),
+            now_ms as i64,
+            expires.map(|e| e as i64),
+            approval.map(|a| a.0.as_str()),
+        ],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+const GRANT_COLUMNS: &str =
+    "id, capability, target_json, mode, scope, created_ms, expires_ms, consumed, approval";
+
+type GrantRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    bool,
+    Option<String>,
+);
+
+fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GrantRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    ))
+}
+
+fn grant_from_row(row: GrantRow) -> Result<Grant, PolicyError> {
+    let (id, cap, target, mode, scope, created, expires, consumed, approval) = row;
+    let target: Value =
+        serde_json::from_str(&target).map_err(|e| corrupt(format!("bad target JSON: {e}")))?;
+    Ok(Grant {
+        id,
+        capability: capability_from_str(&cap)?,
+        target: Target::from_json(&target)?,
+        mode: parse_mode(&mode)?,
+        scope: GrantScope::parse(&scope)?,
+        created_ms: created as u64,
+        expires_ms: expires.map(|e| e as u64),
+        consumed,
+        approval: approval.map(ApprovalId),
+    })
+}
+
+fn query_grants(
+    c: &Connection,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Grant>, PolicyError> {
+    let mut stmt = c.prepare_cached(&format!("SELECT {GRANT_COLUMNS} FROM grants {filter}"))?;
+    let rows = stmt.query_map(args, read_row)?;
+    rows.map(|r| grant_from_row(r?)).collect()
+}
+
+/// The unconsumed, unexpired grants for `cap`.
+pub(crate) fn live_grants(
+    c: &Connection,
+    cap: &Capability,
+    now_ms: u64,
+) -> Result<Vec<Grant>, PolicyError> {
+    query_grants(
+        c,
+        "WHERE capability = ?1 AND consumed = 0 AND (expires_ms IS NULL OR expires_ms > ?2)",
+        params![cap.to_string(), now_ms as i64],
+    )
+}
+
+pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, PolicyError> {
+    Ok(query_grants(c, "WHERE id = ?1", [id])?.into_iter().next())
+}
+
+/// Precedence: any applicable deny wins; otherwise the most specific applicable grant
+/// (newest on a tie); otherwise `None`, and the default decides.
+pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
+    let applicable = || {
+        grants
+            .iter()
+            .filter(|g| g.capability == req.capability && g.target.covers(&req.params))
+    };
+    applicable()
+        .find(|g| g.mode == Mode::Deny)
+        .or_else(|| applicable().max_by_key(|g| (g.target.specificity(), g.id)))
+}
+
+/// Grant management for the trusted UI only (spec §7.3: changing grants is core-only).
+pub struct GrantAdmin {
+    pub(crate) broker: Arc<Broker>,
+}
+
+impl GrantAdmin {
+    /// Every stored grant, consumed and expired ones included, oldest first.
+    pub fn list(&self) -> Result<Vec<Grant>, PolicyError> {
+        self.broker
+            .policy
+            .with_tx(|tx| query_grants(tx, "ORDER BY id", []))
+    }
+
+    /// Adds a grant and returns its id.
+    pub fn set(&self, spec: GrantSpec) -> Result<i64, PolicyError> {
+        let now = self.broker.clock.now_ms();
+        let id = self
+            .broker
+            .policy
+            .with_tx(|tx| insert_grant(tx, &spec, now, None))?;
+        self.broker.policy.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::GrantSet {
+                capability: spec.capability.to_string(),
+                mode: mode_str(spec.mode).into(),
+                scope: spec.scope.as_str().into(),
+            },
+        });
+        Ok(id)
+    }
+
+    /// Removes grant `id`. Revoking an unknown id does nothing.
+    pub fn revoke(&self, id: i64) -> Result<(), PolicyError> {
+        let removed = self.broker.policy.with_tx(|tx| {
+            let g = grant_by_id(tx, id)?;
+            tx.execute("DELETE FROM grants WHERE id = ?1", [id])?;
+            Ok(g)
+        })?;
+        if let Some(g) = removed {
+            self.broker.policy.record(AuditEvent {
+                ext: None,
+                kind: AuditKind::GrantRevoked {
+                    capability: g.capability.to_string(),
+                },
+            });
+        }
+        Ok(())
+    }
+}

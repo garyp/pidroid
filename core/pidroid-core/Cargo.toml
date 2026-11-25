@@ -73,3 +73,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "policy"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "broker"
+required-features = ["test-hooks"]

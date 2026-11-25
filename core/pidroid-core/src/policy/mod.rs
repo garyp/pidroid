@@ -217,7 +217,6 @@ impl PolicyStore {
     }
 
     /// Runs `f` in one transaction, committed only if `f` returns `Ok`.
-    #[allow(dead_code)] // used by the broker, secrets and export (Tasks 7, 12a, 17)
     pub(crate) fn with_tx<T>(
         &self,
         f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, PolicyError>,

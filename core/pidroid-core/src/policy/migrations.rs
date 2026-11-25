@@ -37,6 +37,37 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         value_json TEXT NOT NULL
     );
     "#,
+    // 2: the broker's grants and approvals (Task 8).
+    r#"
+    CREATE TABLE grants (
+        id INTEGER PRIMARY KEY,
+        capability TEXT NOT NULL,
+        target_json TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        expires_ms INTEGER,
+        consumed INTEGER NOT NULL DEFAULT 0,
+        approval TEXT
+    );
+    CREATE INDEX grants_capability ON grants(capability);
+
+    CREATE TABLE approvals (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        created_ms INTEGER NOT NULL,
+        agent_says TEXT,
+        answer TEXT,
+        scope TEXT,
+        answered_ms INTEGER,
+        delivered INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
+    CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;
+    "#,
 ];
 
 /// Brings `c` up to the latest schema, one transaction per migration. A database from a newer
