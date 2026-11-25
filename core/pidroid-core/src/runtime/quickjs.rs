@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rquickjs::function::{Rest, This};
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
-    AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module, Object,
+    qjs, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module, Object,
     Persistent, Promise, TypedArray, Value,
 };
 
@@ -74,12 +74,14 @@ pub(super) struct Engine {
     ctx: AsyncContext,
     rt: AsyncRuntime,
     slice: SliceClock,
+    heap_bytes: usize,
 }
 
 impl Engine {
     /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
-    /// that stops JS once the current slice exceeds `limits.cpu_slice`, or as soon as JS runs
-    /// again after `poisoned` is set.
+    /// that stops JS once the current slice exceeds `limits.cpu_slice` (setting `poisoned`
+    /// itself, so a trip inside a job run by [`Engine::drive`] poisons too), and stops it
+    /// as soon as JS runs again after `poisoned` is set.
     pub(super) async fn new(
         limits: RuntimeLimits,
         host: HashMap<String, HostFn>,
@@ -90,7 +92,16 @@ impl Engine {
         let slice = SliceClock::new();
         let watchdog = slice.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
-            poisoned.load(Ordering::Relaxed) || watchdog.elapsed() > limits.cpu_slice
+            if poisoned.load(Ordering::Relaxed) {
+                return true;
+            }
+            // Only the watchdog raises the (uncatchable) interrupt, so tripping it always
+            // leaves JS state killed midway.
+            let tripped = watchdog.elapsed() > limits.cpu_slice;
+            if tripped {
+                poisoned.store(true, Ordering::Relaxed);
+            }
+            tripped
         })))
         .await;
         let ctx = AsyncContext::full(&rt)
@@ -106,7 +117,32 @@ impl Engine {
             ctx,
             rt,
             slice,
+            heap_bytes: limits.heap_bytes,
         })
+    }
+
+    /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it.
+    /// QuickJS's "out of memory" is a catchable `InternalError` and can also be raised inside
+    /// a job run by [`Engine::drive`], so the actor checks this around every command instead
+    /// of relying on the error reaching a command result. The check is a single probe
+    /// allocation through QuickJS's accounting (O(1)); `memory_usage()` walks the whole heap.
+    pub(super) async fn heap_at_cap(&self) -> bool {
+        let probe = (self.heap_bytes / 16).max(1);
+        self.ctx
+            .with(move |ctx| {
+                // SAFETY: we hold the runtime lock inside `with`; the probe is freed at once
+                // and never touched.
+                unsafe {
+                    let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+                    let ptr = qjs::js_malloc_rt(rt, probe as _);
+                    if ptr.is_null() {
+                        return true;
+                    }
+                    qjs::js_free_rt(rt, ptr);
+                    false
+                }
+            })
+            .await
     }
 
     /// Future that drives spawned JS futures (host promises, later timers) between calls.

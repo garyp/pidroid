@@ -2,11 +2,14 @@
 //! `LocalSet` and the QuickJS [`Engine`]. Commands arrive over an mpsc channel and each one
 //! runs as its own local task, so several calls can be in flight at once.
 //!
-//! Once a command fails with `HeapExhausted` or `CpuBudgetExceeded`, or a command task panics,
-//! the actor is poisoned: every later command, and every call still in flight, returns
+//! The actor is poisoned when the CPU watchdog trips (in a command or in a job run by the
+//! drive future), when the heap is found at its cap around a command (a caught or detached
+//! OOM), when a command fails with `HeapExhausted`, or when a command task panics. The first
+//! command to observe a limit error reports it; every other later or in-flight command returns
 //! [`RuntimeError::Poisoned`]. Callers must spawn a new runtime. A dead actor thread reads as
 //! `Poisoned` too.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
@@ -129,22 +132,28 @@ fn actor_main(
             }
         };
         let _ = init_tx.send(Ok(()));
+        let poison = Rc::new(Poison {
+            poisoned,
+            reported: Cell::new(false),
+        });
 
         // Keeps host futures (and, from Task 4, timers) progressing while no call is running.
         let drive = tokio::task::spawn_local(engine.drive());
 
         while let Some(cmd) = rx.recv().await {
             let engine = engine.clone();
-            let poisoned = poisoned.clone();
+            let poison = poison.clone();
             tokio::task::spawn_local(async move {
-                let _guard = PoisonOnPanic(poisoned.clone());
+                let _guard = PoisonOnPanic(poison.poisoned.clone());
                 match cmd {
                     Command::Load {
                         name,
                         source,
                         reply,
                     } => {
-                        let res = guarded(&poisoned, engine.load_module(name, source)).await;
+                        let res = poison
+                            .guard(&engine, engine.load_module(name, source))
+                            .await;
                         let _ = reply.send(res);
                     }
                     Command::Call {
@@ -153,8 +162,9 @@ fn actor_main(
                         args_json,
                         reply,
                     } => {
-                        let res =
-                            guarded(&poisoned, engine.call(&module, &export, args_json)).await;
+                        let res = poison
+                            .guard(&engine, engine.call(&module, &export, args_json))
+                            .await;
                         let _ = reply.send(res);
                     }
                 }
@@ -170,27 +180,56 @@ fn actor_main(
     drop(local);
 }
 
-/// Runs `op` unless the actor is poisoned, and poisons it when `op` hits a runtime limit.
-/// A command that finishes after the actor was poisoned (while it was in flight) reports
-/// `Poisoned`, whatever it returned.
-async fn guarded<T>(
-    poisoned: &AtomicBool,
-    op: impl Future<Output = Result<T, RuntimeError>>,
-) -> Result<T, RuntimeError> {
-    if poisoned.load(Ordering::Relaxed) {
-        return Err(RuntimeError::Poisoned);
+/// The actor's poisoned state.
+struct Poison {
+    /// Shared with the engine's interrupt handler, which sets it when the watchdog trips.
+    poisoned: Arc<AtomicBool>,
+    /// Whether a command has already reported the limit error that poisoned the actor.
+    reported: Cell<bool>,
+}
+
+impl Poison {
+    fn is_set(&self) -> bool {
+        self.poisoned.load(Ordering::Relaxed)
     }
-    let res = op.await;
-    if poisoned.load(Ordering::Relaxed) {
-        return Err(RuntimeError::Poisoned);
+
+    fn set(&self) {
+        self.poisoned.store(true, Ordering::Relaxed);
     }
-    if matches!(
-        res,
-        Err(RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)
-    ) {
-        poisoned.store(true, Ordering::Relaxed);
+
+    /// Runs `op` unless the actor is poisoned (or the heap is already at its cap), and poisons
+    /// it when `op` hits a limit or leaves the heap at its cap. The first command to see a
+    /// limit error gets it; any other command finishing after the poisoning gets `Poisoned`.
+    async fn guard<T>(
+        &self,
+        engine: &Engine,
+        op: impl Future<Output = Result<T, RuntimeError>>,
+    ) -> Result<T, RuntimeError> {
+        if self.is_set() || engine.heap_at_cap().await {
+            self.set();
+            return Err(RuntimeError::Poisoned);
+        }
+        let mut res = op.await;
+        let limit_hit = |r: &Result<T, RuntimeError>| {
+            matches!(
+                r,
+                Err(RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)
+            )
+        };
+        if !limit_hit(&res) && engine.heap_at_cap().await {
+            res = Err(RuntimeError::HeapExhausted);
+        }
+        if limit_hit(&res) {
+            self.set();
+            if !self.reported.replace(true) {
+                return res;
+            }
+        }
+        if self.is_set() {
+            return Err(RuntimeError::Poisoned);
+        }
+        res
     }
-    res
 }
 
 /// Poisons the actor if a command task unwinds: the engine may be left inconsistent.

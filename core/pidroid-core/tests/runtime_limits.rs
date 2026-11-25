@@ -141,10 +141,12 @@ async fn in_flight_call_poisoned_by_limit() {
 #[tokio::test]
 async fn actor_death_is_poisoned() {
     // A panicking host function takes the actor's call task down with it.
-    let default_hook = std::panic::take_hook();
+    let default_hook: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+        Arc::from(std::panic::take_hook());
+    let chained = default_hook.clone();
     std::panic::set_hook(Box::new(move |info| {
         if info.payload().downcast_ref::<&str>() != Some(&"deliberate test panic") {
-            default_hook(info);
+            chained(info);
         }
     }));
     let boom: HostFn = Arc::new(|_s: String| panic!("deliberate test panic"));
@@ -159,6 +161,56 @@ async fn actor_death_is_poisoned() {
     .unwrap();
     let err = rt.call("m", "f", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
+    let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+    std::panic::set_hook(Box::new(move |info| default_hook(info)));
+}
+
+#[tokio::test]
+async fn detached_busy_job_poisons() {
+    // The busy loop is a promise job run by the drive future after a host promise resolves,
+    // not part of any command's result (the same path Task 4's timer callbacks take).
+    let sleep: HostFn = Arc::new(|s: String| {
+        async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Ok(s)
+        }
+        .boxed()
+    });
+    let host = HashMap::from([("sleep".to_string(), sleep)]);
+    let rt = RuntimeHandle::spawn(limits(256 * MIB, 200), host).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function start(){ __host.sleep("null").then(() => { while(true){} }); return 1 }
+           export function ok(){ return 1 }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rt.call("m", "start", "[]".into()).await.unwrap(), "1");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let err = within(rt.call("m", "ok", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+}
+
+#[tokio::test]
+async fn caught_oom_poisons() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function grow(){
+             globalThis.keep = [];
+             try {
+               for (let i = 0; ; i++) keep.push(String(i).padEnd(1024 * 1024, "x"));
+             } catch (e) { return "caught" }
+           }
+           export function ok(){ return 1 }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("m", "grow", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::HeapExhausted);
     let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
 }
