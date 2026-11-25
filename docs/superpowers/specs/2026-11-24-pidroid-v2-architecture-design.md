@@ -40,10 +40,9 @@ PiDroid v2 is a personal AI assistant for Android. It is aimed at power users: p
 
 **This design covers the agent foundation and its extension model.** It does not plan specific abilities. Knowledge management, tasks, finances and phone integrations are examples only (OD-6), used to test the extension model.
 
-The app extends itself in two ways (OD-7):
+The app extends itself through **on-device extensions** (OD-7): the agent writes standard Pi Durable extensions in TypeScript (OD-21), which take effect without a rebuild.
 
-- **On-device extensions.** The agent writes standard Pi Durable extensions in TypeScript (OD-21). They take effect without a rebuild.
-- **Repository changes.** Low-level work (new native capability; Rust, Kotlin or Dart changes) is ordinary development of the PiDroid repository, shipped as a new release (OD-26). It is not an app feature and is outside this design.
+Low-level work (new native capability; Rust, Kotlin or Dart changes) is ordinary development of the PiDroid repository, shipped as a new release (OD-26). It is not an app feature and is outside this design.
 
 ## 3. Glossary
 
@@ -229,7 +228,7 @@ These are guidelines, revisable during implementation (OD-18).
 1. The user submits in the composer. The UI gateway passes the input to the Rust core, which submits it to the harness in the agent runtime.
 2. Durable commits the input and starts a generation. The runtime-side provider wrapper sends the model request through the model gateway (budgets) and Rust egress, where the provider auth header is injected.
 3. The model's tool calls run as Durable tasks. Each one's capabilities are checked by Rust ([§7.3](#73-security-boundary-and-capability-broker)); `ask` approvals appear on the trusted card and are answered on the approval channel.
-4. The agent's A2UI output (Express blocks in the assistant message) and tool results (`output` plus `details`) are committed to the transcript. The conversation view renders them from the transcript ([§7.6](#76-ui-flutter)). Only surfaces pinned to Home are written to `surfaces.db`, through `surface:write`.
+4. Tool results, including the a2ui built-in's `render_ui` calls, are committed to the transcript as `output` plus `details`. The conversation view renders them from the transcript ([§7.6](#76-ui-flutter)). Home surfaces live in `surfaces.db` (pins come from the trusted UI; extension data refreshes use `surface:write`).
 
 **Background wake:**
 
@@ -351,6 +350,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `device:share`, `device:intents.open` | ask |
 | `device:notify.post` | allow |
 | `model:<provider>` | allow for the configured provider |
+| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only |
 
 The following are **core-only**: install or enable extensions, create pins, and change grants or secrets. They change only through the trusted UI.
 
@@ -388,7 +388,7 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 - **Storage:** SQLite (`policy.db`), encrypted with an AES key held in Android Keystore (StrongBox where available).
 - **One generic mechanism for every provider; no Rust code per provider.** Each secret is stored with a **binding**: the origins it may be sent to, the header name, and a prefix (e.g. `x-api-key`, or `Authorization: Bearer`). Presets come from pi-ai's API type (Anthropic-style, OpenAI-compatible, Google), so any pi-ai provider of those types works by configuration.
 - **Placeholders:** the runtime only sees typed placeholders (e.g. `pidroid-secret:anthropic`). Rust substitutes a placeholder **only in its binding's header, toward its binding's origins.** A placeholder found anywhere else (body, URL, another header) is refused and audited.
-- **OAuth:** subscription logins use standard OAuth2 in Rust/Kotlin. Token refresh is a generic OAuth2 refresh in Rust, driven by data (token endpoint, client id), so tokens never enter the runtime.
+- **OAuth (Later):** v1 uses API keys and static tokens only (OD-30). When subscription logins or MCP OAuth arrive, they run in Rust/Kotlin with a generic, data-driven OAuth2 refresh, so tokens never enter the runtime ([§12](#12-later)).
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
 - **v1 provider:** one provider with an **API key** (OD-30); proposed as Anthropic. Subscription OAuth logins come later, through the generic OAuth2 refresh.
 - The same binding mechanism serves MCP servers and, later, extensions' third-party credentials.
@@ -426,7 +426,7 @@ An append-only table, viewable in Settings → Activity, records:
 - **Home surfaces:**
   - Stored as **structure** (A2UI components) plus **data** (A2UI data model).
   - Home renders from `surfaces.db` before the agent runtime starts.
-  - Pinning a conversation surface to Home copies its current structure and data here.
+  - Pinning a conversation surface to Home is a trusted-UI action: the UI sends the surface's current structure and data straight to Rust, which stores it here. `surface:write` is only for extensions refreshing pinned data.
   - Extensions refresh data with A2UI data-model updates, without a model. Structural regeneration goes through the model queue.
 - **VFS mounts** (canonicalization ported from the current `fs_bridge.rs`):
   - `/files`: user documents and skills, exportable;
@@ -444,12 +444,11 @@ An append-only table, viewable in Settings → Activity, records:
 
 ### 7.5 Models
 
-- **Model gateway.** Every model request, including compaction and `pidroid:model` calls from extensions, goes through one runtime-side pi-ai provider wrapper and a Rust queue.
-  - **Concurrency:** the gateway imposes none for cloud models; pi-ai and the providers handle rate limits, and Durable retries failed attempts. On-device engines (Phase 3) run one request at a time, foreground first, with no preemption.
-  - **Budgets**:
-    - a user-set daily token/spend budget, enforced by Rust from usage it parses in provider responses (falling back to a request count);
-    - an Inbox alert at 80%.
-  - **Routing hook:** on-device routing (Phase 3) and later privacy labels attach at the gateway. v1 needs no conversation tag; per-request model choice is part of each pi-ai request.
+- **Model gateway (v1, kept small).** pi-ai makes the provider requests; the gateway is Rust egress plus one cap:
+  - **Cap enforced in Rust:** a user-set daily limit on requests and bytes to any origin bound to a model-provider secret, whatever JS path sends them. At the cap, those requests are refused and the Inbox says so; the user can raise or lift the cap. An Inbox alert fires at 80%.
+  - **Spend shown, not enforced:** tokens and cost come from Durable's own usage records (`pi.usage`), shown in Settings as advisory.
+  - **No queue and no per-provider usage parsing in v1.** pi-ai and the providers handle rate limits, and Durable retries failed attempts.
+  - **Phase 3 adds** the one-at-a-time queue for on-device engines (foreground first, no preemption) and model routing ([§11](#11-phasing)).
 - **v1:** one cloud provider via pi-ai and the Rust egress layer, with its credential injected through the generic binding ([§7.3](#73-security-boundary-and-capability-broker)). Other pi-ai providers of the supported API types can be added by configuration.
 - **On-device (Phase 3; OD-11, OD-12):**
   - **Engines** implement `ModelEngine`, ported from the llama.cpp branch's `LocalLlmEngine` trait. One generative model is loaded at a time.
@@ -478,18 +477,19 @@ An append-only table, viewable in Settings → Activity, records:
   - **Home:** pinned surfaces.
   - **Inbox:** approvals, agent questions, finished background work, failures and budget alerts. Notifications deep-link here.
   - **Conversations:** a searchable list; each conversation shows its turns (likely a chat transcript) with surfaces inline and tool activity collapsible.
-- **Conversation rendering is native Flutter code, not A2UI.** The Rust core streams Durable's conversation observations (`watch()` / `ConversationTranscript`) through the UI gateway. The conversation view renders user and assistant messages as Markdown, streams text as it arrives, shows tool activity as collapsible rows and approvals as the trusted card. Only A2UI content inside a turn is rendered by `a2ui_flutter`.
+- **Conversation rendering is native Flutter code, not A2UI.** Once the agent runtime is up, the Rust core streams Durable's conversation observations (`watch()`, and `entries()` for older history) through the UI gateway. Conversations are shown after the runtime starts; only Home renders before it. The view renders user and assistant messages as Markdown, streams text as it arrives, shows tool calls as rows, and approvals as the trusted card. A2UI content inside a turn is rendered by `a2ui_flutter`.
 - **Everything in a conversation renders from the transcript, live and after reload, through the same code path** (OD-31). This follows pi-coding-agent's own pattern ([tool-rendering research](../../../egm-review/context/research-tool-rendering-history.md)):
-  - **Per tool call, the transcript stores only data:** the arguments, the model-facing `output`, and Pi Durable's UI-only **`details`** channel (small JSON, persisted, never sent to the model). No rendered UI is stored, and none is repeated per call.
-  - **Tool templates.** An extension may declare, per tool, an **A2UI template**: catalog components bound to paths in `details` (and `args`), plus display hints (display name, icon from a fixed set, a one-line summary template). Templates live in the extension's `package.json` (`pidroid.tools`) and are stored once per extension version. They are validated against the catalog at install time.
-  - **Rendering is a pure function** of (template, args, `details`, output, status). No JavaScript runs to render, so old conversations render before the agent runtime starts.
+  - **Per tool call, the transcript stores only data:** the arguments, the model-facing `output`, and Pi Durable's UI-only **`details`** channel (JSON, persisted, never sent to the model). No rendered UI is stored per call. `details` is capped in size by Rust, and live updates to it are throttled before reaching the UI.
+  - **Version stamp:** the extension loader wraps each extension's tools so their `details` carry `{ext, ver}` (extension name and version). Rendering is not a security boundary, so a stamp written in the runtime is good enough.
+  - **Tool views.** An extension may declare, per tool name, a **tool view**: an A2UI component tree bound to paths in `details` and `args`, plus display hints (display name, icon from a fixed set, a one-line summary pattern). Views live in `package.json` under `pidroid.toolViews` and are stored once per extension version, validated against the catalog at install time. A built-in may declare views for tools it does not own (e.g. upstream read/write/edit, codemode); a view declared by the tool's own extension wins.
+  - **Rendering is a pure function** of (view, args, `details`, output, status): no extension code runs to draw a row. The view is taken from the extension version in the row's stamp; every installed version is kept.
   - **Live updates:** a running tool updates `details` with Durable's `api.details()`, and the row re-renders.
-  - **Schema drift:** `details` carries a small template version (`v`). Every extension version is kept, so a row uses the template of the version that produced it.
-  - **Fallback:** with no template (an MCP tool, or a removed extension), the row shows the tool name, a one-line argument summary, status, and the text output, with the raw `details` collapsed.
-  - **Interaction:** template actions send A2UI `action` events to the agent. They are enabled only while the tool's extension is loaded; otherwise they are shown disabled.
-  - **Model-generated surfaces:** the model's Express blocks are part of the assistant message, so the a2ui extension's output is recompiled from the transcript on load, with the same pure renderer.
+  - **Fallback:** with no view (an MCP tool, or a version whose sources were removed), the row shows the tool name, a one-line argument summary, status, and the text output, with the raw `details` collapsed.
+  - **Interaction:** view actions send A2UI `action` events to the agent. They are enabled only while the stamped extension is loaded; otherwise they are shown disabled.
+  - **Inline surface state is ephemeral.** Edits a user makes in an inline surface (form fields, toggles) are not stored; on reload the surface shows the stored data again. State that must last goes through an `action` (a new turn), a pin to Home, or extension storage (`db:`).
+  - **Model-generated UI** goes through the a2ui built-in's **`render_ui`** tool: the model passes Express as the tool's argument, the extension compiles and validates it, and stores the resulting A2UI **wire messages** in that call's `details`. The UI renders a surface by replaying the wire messages of its `render_ui` calls in transcript order; it never recompiles Express. Failed attempts that the repair loop rejected carry no wire messages and are skipped.
   - **Approvals** waiting on a tool call show the trusted approval card inline.
-  - **Composer:** on every screen. Text, voice, attachments, share-in and a visible model picker.
+  - **Composer:** on every screen. Text (including the system keyboard's dictation), attachments, share-in and a visible model picker.
   - **Settings:** models, extensions (enable, declared capabilities, versions, rollback), grants and activity, budgets, accounts, export/restore.
 - **Rendering:**
   - `a2ui_core` + `a2ui_flutter` (not `genui`), with the Basic Catalog plus a small PiDroid catalog (e.g. Markdown, FileCard) that grows as abilities need it.
@@ -497,16 +497,16 @@ An append-only table, viewable in Settings → Activity, records:
   - Surfaces use A2UI's own `_template` and macros.
 - **Agent side: A2UI is a built-in Pi Durable extension** (OD-24), with no special host path:
   - a prompt section **generated by the `@a2ui/agent` SDK from the catalog**, so the catalog is the single source of what the model may use;
-  - parsing of the model's `<a2ui>` Express blocks with the SDK's streaming parser, for validation and repair. The blocks stay in the assistant message, which is what the conversation view renders;
-  - the SDK's validate-and-repair loop returns errors to the model;
+  - a **`render_ui` tool** whose argument is Express (or direct JSON); the SDK compiles and validates it, and the compiled wire messages go into the call's `details` ([conversation rendering above](#76-ui-flutter));
+  - the SDK's validate-and-repair loop returns errors to the model as the tool's error output;
   - Express is the default format for cloud models; the SDK's Node `fs`/`path` imports are replaced at bundle time.
 
 ### 7.7 Extensions and skills
 
 - **Extensions are standard Pi Durable extensions (OD-21).** An extension is a directory with a standard **`package.json`** (OD-23):
-  - `name`, `version`, `description`, `type: "module"`, and `exports`;
-  - Pi's own package convention: a `"pi"` key listing `extensions` (and optionally `skills`) by path, as pi-coding-agent's packages do ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)); Pi packages are listed in `peerDependencies`;
-  - a **`"pidroid"` key** for PiDroid-specific metadata: declared capabilities (with concrete parameters where known), settings schema and test entry.
+  - required: `name`, `version`, and a **`"pidroid"` key** with `extensions` (entry paths of Pi Durable extensions), declared capabilities (with concrete parameters where known), `toolViews`, and `test` (the test entry);
+  - optional and ignored by the loader: `description`, `type`, `exports`, `dependencies`.
+  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. When importing a Pi package (a follow-up), PiDroid reads only its `pi.skills` ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
 
   The code is multi-file TypeScript (ES modules) that calls `defineExtension` from `@earendil-works/pi-durable`. It may import `pidroid:*` host modules, `@a2ui/agent`, vendored packages and its own files.
 
@@ -515,8 +515,8 @@ An append-only table, viewable in Settings → Activity, records:
   - `pidroid:*` modules (per-extension instances; [§7.2](#72-agent-runtime-js-host)) cover device, surfaces, extension databases and model calls;
   - Durable's `ExecutionEnv` covers files;
   - global `fetch` covers the network.
-- **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix C](#appendix-c-pi-coding-agent-features-and-built-in-extensions).
-  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search`, compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`, image fitting.
+- **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions).
+  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search`, compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
   - **v1 built-ins (PiDroid-written):**
     - **a2ui:** catalog-generated prompt section, Express parsing, surface writes;
     - **fs-search:** grep, find and ls over the Rust filesystem;
@@ -524,10 +524,10 @@ An append-only table, viewable in Settings → Activity, records:
     - **conversation-meta:** title (auto-named), timestamps, pinned, and the conversation list;
     - **user-instructions:** a prompt section from a user-editable instructions document (replaces AGENTS.md/SYSTEM.md);
     - **skills:** the agentskills.io index section, `read_skill` tool and explicit invocation;
-    - **mcp-http:** MCP over Streamable HTTP (stdio is impossible on Android), built on pi-mcp's primitives, with server credentials and MCP OAuth in Rust;
-    - **attachments:** image and file attachments from the composer, fitted with upstream `fitImage()`;
+    - **mcp-http:** MCP over Streamable HTTP (stdio is impossible on Android), built on pi-mcp's primitives. Servers use static tokens through the generic secret binding (MCP OAuth is Later). Each MCP tool is its own capability, `mcp:<server>/<tool>`, defaulting to `ask` unless the server annotates the tool read-only;
+    - **attachments:** image and file attachments from the composer. Large images are resized by Android's image APIs in the Kotlin layer before submission, so the runtime needs no image processor;
     - **device:** intents, share and notifications via `pidroid:device`;
-    - **model policy** and `request_grant`.
+    - **`request_grant`** (an ordinary tool on the single approval path).
   - **Follow-up built-ins** are listed in [§11](#11-phasing).
 - **Version changes.** On start-up, the Rust core compares the stored versions of the bundled Durable and `pidroid:*` modules with the running ones. If either differs, it re-runs every installed extension's tests against the real bundled Durable (only `pidroid:*` mocked) and disables any that fail, with an Inbox notice. Extensions waiting for their re-test stay unregistered; `resume()` is not blocked. This limits the impact of Durable API changes on on-device extensions, which CI never rebuilds. For a disabled extension, the Inbox offers to abort its blocked tasks so their conversations can continue.
 - **Skills** are agentskills.io `SKILL.md` directories under `/files/skills`.
@@ -579,9 +579,7 @@ Each Kotlin adapter is a provider behind `device_call`. Its schema lives in the 
 4. On approval, Rust copies the extension to `/extensions/<name>/<version>`, pins its hash, and hot-loads it.
 5. Rust snapshots and hashes the draft before showing the card, then installs exactly that snapshot. Every version is kept, and rollback is one tap. A task that faults repeatedly shows in the Inbox, where the user can disable its extension.
 
-#### Repository changes
-
-Low-level changes (new Rust capabilities or engines, Kotlin providers, Dart catalog components, agent-runtime changes, anything in the TCB) are ordinary development of the PiDroid repository, released through GitHub and Obtainium (OD-26). The app has no special feature for them.
+Changes outside extensions (Rust, Kotlin, Dart catalog components, the agent runtime, the TCB) are ordinary development; see [§2](#2-intent).
 
 ### 7.11 Observability
 
@@ -681,12 +679,15 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
   - **MLC:** GPU only (OpenCL/Vulkan), no Tensor NPU path, and no proven tool-calling path for our models.
   - **AICore:** foreground only.
 
+### Smaller owner decisions
+
+- **Extension metadata in `package.json` under a `"pidroid"` key** (OD-23) rather than a separate `pidroid.extension.json`, and not under Pi's `"pi"` key, whose `extensions` mean pi-coding-agent extensions.
+- **Provider credentials: one generic header binding with presets per API type** (OD-25) rather than a Rust adapter per provider: no Rust changes to add a provider; request-signing providers are not covered.
+- **A2UI as a built-in extension** (OD-24) rather than host code, with model-generated UI as a `render_ui` tool so it renders like any tool.
+
 ### Smaller calls (proposals)
 
 - **Transpiler: oxc** (smaller dependency tree, a single-purpose transformer API; no benchmark run). swc was rejected for its larger dependency tree; no functional or performance comparison was made.
-- **Extension metadata in `package.json`** (Pi's `"pi"` key plus a `"pidroid"` key, OD-23) rather than a separate `pidroid.extension.json`: standard tooling, and Pi's existing package convention.
-- **Provider credentials: one generic header binding with presets per API type** (OD-25) rather than a Rust adapter per provider: no Rust changes to add a provider; request-signing providers are not covered.
-- **A2UI as a built-in extension** (OD-24) rather than host code: no special path, and the catalog-generated prompt stays in sync with the renderer.
 - **Durable storage: SQLite core.** The JSONL core keeps the whole history in memory (per the Durable README), which suits short-lived agents, not a long-running assistant.
 - **Foreground-service type: `specialUse`.** `dataSync` has a daily time limit.
 - **Secrets: Keystore-wrapped SQLite.** Stronghold needed a vendored patch for a concurrency deadlock, and its Argon2 KDF cost about 30 s per save on the emulator.
@@ -716,7 +717,8 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 | Install control and pins can be bypassed by a compromised runtime (`eval` + registry) | Security | Accepted: integrity controls, not a security boundary; Rust grants still apply |
 | Power loss can lose the newest commit (`synchronous=NORMAL`) and repeat a side effect | Data | Accepted. Side-effecting built-ins are not `replay: "safe"`, and external effects carry idempotency keys where the service supports them; revisit `FULL` if it matters |
 | Approval from the lock screen | Security | Notification actions require device unlock |
-| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Rust-enforced daily budget and 80% alert; overshoot by requests already in flight accepted |
+| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Rust-enforced daily request and byte cap on every request to a model-provider origin, whatever JS path sends it; 80% alert; spend shown from Durable usage |
+| An MCP server's tools all share one origin | Security | One capability per MCP tool (`mcp:<server>/<tool>`), `ask` unless annotated read-only |
 | `storage_failed` | Reliability | Reopen with backoff (3 attempts), then a terminal state with an Inbox notice and export |
 | A task keeps crashing or restarting | Reliability | Durable's `restartLimit` faults it; Inbox shows it with Retry; the user can disable its extension |
 | A disabled extension leaves tasks blocked | Reliability | Inbox action aborts its blocked tasks |
@@ -768,7 +770,7 @@ QuickJS, on a Pixel 10 Pro.
 
 | Gate | Fallback |
 |---|---|
-| Durable's storage and env conformance suites pass on the Rust adapters | Fix the adapters |
+| Durable's storage conformance suite passes on the Rust SQLite facade (env conformance moves to Phase 1, with the full `ExecutionEnv`) | Fix the adapters |
 | A cloud turn completes, and completes again after a mid-turn kill | Fix the adapters |
 | Bundled Pi, pi-ai and A2UI SDK code works without `Intl` failures | Polyfill, otherwise V8 |
 
@@ -778,11 +780,12 @@ QuickJS, on a Pixel 10 Pro.
 
 - The Rust core, with the message-only `AgentRuntime`.
 - Durable on locked-down Rust SQLite.
+- The full `ExecutionEnv` over the VFS, passing Durable's env conformance suite (moved from spike 0.1).
 - The broker: grants with default modes, approvals, the trusted approval UI, audit.
 - Egress with header-only, origin-bound secrets and the SSRF filter.
 - The foreground service with its grace window, and the two-path waker.
 - One cloud provider, through the gateway with budgets.
-- The Flutter shell: Home surfaces (structure + data) and the conversation view, rendering from the transcript with generic tool rows and tool templates.
+- The Flutter shell: Home surfaces (structure + data) and the conversation view, rendering from the transcript with generic tool rows and tool views.
 - `pidroid:*` host modules and the v1 built-in extensions except skills and mcp-http ([§7.7](#77-extensions-and-skills)).
 - Export/restore.
 - The adversarial tests for the SQL authorizer and placeholders.
@@ -813,16 +816,13 @@ After the spikes, Phase 3 delivers the passing engine(s), the catalog and downlo
 
 ### Follow-up built-ins (any time after Phase 2)
 
-From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-features-and-built-in-extensions)):
+From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions)):
 
 - prompt templates as quick actions;
 - a virtual-model router in the gateway (cloud/on-device routing, useful from Phase 3);
-- a custom-provider settings UI (pi-ai providers by configuration);
+- a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension);
 - Markdown export of a conversation;
-- subagents and plan mode;
-- importing Pi packages (honoring the `"pi"` manifest's skills);
-- web search and todo lists (new, not lost features);
-- MCP over a pipe transport, if a remote host is ever available.
+- importing Pi packages (their `pi.skills` only).
 
 ### Phase 4: release readiness
 
@@ -845,11 +845,13 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
 - **Surface freshness ("as of") and install-card surface previews,** in the visual-design pass.
 - **The AG-UI transport,** if the agent ever runs off device.
 - **Multi-device sync,** at the extension-data layer.
+- **OAuth:** provider subscription logins and MCP OAuth (discovery, dynamic client registration, PKCE), in Rust.
+- **Subagents and plan mode; web search and todo lists; MCP over a pipe transport,** if a need appears.
 - **More device providers:** calendar, contacts, location, notification listener.
 
 ## 13. Decision index
 
-**Owner decisions:** OD-1 to OD-31, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
+**Owner decisions:** OD-1 to OD-33, in the [record](../decisions/2026-11-24-pidroid-v2-owner-decisions.md).
 
 **Proposed by the design author:**
 
@@ -872,7 +874,9 @@ From the pi-coding-agent comparison ([Appendix C](#appendix-c-pi-coding-agent-fe
 - **Storage:**
   - Keystore-wrapped secrets;
   - Home surfaces cached as structure + data in a Rust table;
-  - tool templates in `package.json` (`pidroid.tools`), rendered from transcript `details`;
+  - tool views in `package.json` (`pidroid.toolViews`), rendered from transcript `details`, with the `{ext, ver}` stamp;
+  - model-generated UI as the `render_ui` tool, with wire messages in `details`;
+  - a Rust request/byte cap for model-provider origins;
   - the VFS layout;
   - export encryption and restore.
 - **Models:**
@@ -898,13 +902,12 @@ The requirements are fixed by this document; the implementation plan settles the
 - Exact crates: wasmi vs Pulley (only if codemode falls back to option A), `llrt_modules` vs PiDroid's own shims, JSON-Schema code generators, the encryption library.
 - The codemode default for local models (Phase 3).
 - Visual design details.
-- Usage parsing per provider for budgets, and the fallback request cap.
+- The default request and byte cap values.
 - The CPU budget and heap cap values for the agent runtime and sandbox.
 - The SQLite pragma allowlist (derived from what Durable issues), a progress handler for long queries, and per-database size quotas.
 - The wakelock cap value.
 - The codemode relay between the sandbox and agent runtimes, and the replay port for option B.
 - The `restartLimit` value.
-- How pi-ai's own OAuth refresh is disabled in the runtime.
 - The Node shims pi-mcp needs on QuickJS (`Buffer`, `createHash`, stubbed stdio and loopback-server imports).
 
 ### Open questions
@@ -977,7 +980,7 @@ Port these as code, moved into the new architecture rather than wired back throu
 - the pi-coding-agent integration;
 - the JS-side permission gate.
 
-## Appendix C: pi-coding-agent features and built-in extensions
+## Appendix B: pi-coding-agent features and built-in extensions
 
 Summary of the [full comparison](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md) of pi-coding-agent 1.6.0 against pi-durable 1.6.0. pi-durable is a library: it has no slash commands, resource discovery, settings files, auth store or UI.
 
@@ -1006,7 +1009,7 @@ Summary of the [full comparison](../../../egm-review/context/research-pi-coding-
 | Pi packages | No | Follow-up import of skills |
 | themes, keybindings, TUI, print/JSON/RPC modes, share, cache warming, labels, project trust, self-update | No | Skip |
 
-## Appendix B: Sources
+## Appendix C: Sources
 
 - **Pi Durable:** [README copy](../../../egm-review/context/pi-durable-README.md); upstream [earendil-works/pi](https://github.com/earendil-works/pi).
 - **pi-codemode:** [README copy](../../../egm-review/context/pi-codemode-README.md).
