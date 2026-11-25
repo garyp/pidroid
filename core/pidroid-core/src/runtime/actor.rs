@@ -10,7 +10,6 @@
 //! `Poisoned` too.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
 use super::quickjs::Engine;
-use super::{HostFn, RuntimeError, RuntimeLimits};
+use super::{AgentRuntime, HostTable, RuntimeError, RuntimeLimits, Trust};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 
@@ -52,10 +51,7 @@ pub struct RuntimeHandle {
 
 impl RuntimeHandle {
     /// Starts the actor thread and waits until the runtime and host functions are set up.
-    pub fn spawn(
-        limits: RuntimeLimits,
-        host: HashMap<String, HostFn>,
-    ) -> Result<Self, RuntimeError> {
+    pub fn spawn(limits: RuntimeLimits, host: HostTable) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -126,9 +122,39 @@ impl RuntimeHandle {
     }
 }
 
+// Task 3 gives `Trust::Bundled` loads a longer CPU slice; until then trust changes nothing.
+#[async_trait::async_trait]
+impl AgentRuntime for RuntimeHandle {
+    async fn load_module(
+        &self,
+        name: &str,
+        source: String,
+        _trust: Trust,
+    ) -> Result<(), RuntimeError> {
+        RuntimeHandle::load_module(self, name, source).await
+    }
+
+    async fn call(
+        &self,
+        module: &str,
+        export: &str,
+        args_json: String,
+    ) -> Result<String, RuntimeError> {
+        RuntimeHandle::call(self, module, export, args_json).await
+    }
+
+    async fn shutdown(&self) {
+        RuntimeHandle::shutdown(self).await
+    }
+
+    fn limits(&self) -> RuntimeLimits {
+        RuntimeHandle::limits(self)
+    }
+}
+
 fn actor_main(
     limits: RuntimeLimits,
-    host: HashMap<String, HostFn>,
+    host: HostTable,
     mut rx: mpsc::UnboundedReceiver<Command>,
     init_tx: std::sync::mpsc::Sender<Result<(), RuntimeError>>,
 ) {

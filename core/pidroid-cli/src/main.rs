@@ -15,7 +15,6 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pidroid_core::agent::{Agent, AgentConfig};
-use pidroid_core::runtime::RuntimeLimits;
 
 const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume)";
 
@@ -82,15 +81,10 @@ async fn run(args: Args) -> Result<(), String> {
     let api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
     // Fast retries only when talking to a test server.
     let retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
-    let agent = Agent::start(AgentConfig {
-        data_dir: args.data,
-        api_key,
-        anthropic_origin_rewrite: args.origin_rewrite,
-        limits: RuntimeLimits::default(),
-        retry_base_delay_ms,
-    })
-    .await
-    .map_err(|e| format!("start: {e}"))?;
+    let mut cfg = AgentConfig::new(args.data, api_key);
+    cfg.anthropic_origin_rewrite = args.origin_rewrite;
+    cfg.retry_base_delay_ms = retry_base_delay_ms;
+    let agent = Agent::start(cfg).await.map_err(|e| format!("start: {e}"))?;
     match &args.command {
         Command::Turn { text, request_id } => agent
             .submit(text, request_id)
@@ -105,7 +99,7 @@ async fn run(args: Args) -> Result<(), String> {
     for (role, text) in transcript {
         println!("{}", serde_json::json!({ "role": role, "text": text }));
     }
-    Ok(())
+    agent.close().await.map_err(|e| format!("close: {e}"))
 }
 
 fn main() -> ExitCode {

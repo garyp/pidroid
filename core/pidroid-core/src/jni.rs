@@ -117,14 +117,11 @@ async fn within<T>(
 }
 
 fn config(dir: &Path, mock_origin: &Option<String>, api_key: &str) -> AgentConfig {
-    AgentConfig {
-        data_dir: dir.to_path_buf(),
-        api_key: api_key.to_string(),
-        anthropic_origin_rewrite: mock_origin.clone(),
-        limits: RuntimeLimits::default(),
-        // Fast retries only against the in-app mock; real runs keep Durable's default.
-        retry_base_delay_ms: mock_origin.is_some().then_some(100),
-    }
+    let mut cfg = AgentConfig::new(dir.to_path_buf(), api_key.to_string());
+    cfg.anthropic_origin_rewrite = mock_origin.clone();
+    // Fast retries only against the in-app mock; real runs keep Durable's default.
+    cfg.retry_base_delay_ms = mock_origin.is_some().then_some(100);
+    cfg
 }
 
 /// Cold boots, then turns in one conversation, then (against the mock only) a turn whose

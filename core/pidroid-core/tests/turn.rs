@@ -1,7 +1,10 @@
 //! A headless Anthropic turn through Pi Durable, against a mocked SSE server (Task 8).
 
+mod common;
+
 use std::time::{Duration, Instant};
 
+use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, AgentError};
 use pidroid_core::runtime::RuntimeLimits;
 use test_support::{ScriptedServer, Step};
@@ -24,13 +27,9 @@ async fn hello_server() -> ScriptedServer {
 }
 
 fn config(dir: &std::path::Path, server: &ScriptedServer, api_key: &str) -> AgentConfig {
-    AgentConfig {
-        data_dir: dir.to_path_buf(),
-        api_key: api_key.into(),
-        anthropic_origin_rewrite: Some(server.origin()),
-        limits: RuntimeLimits::default(),
-        retry_base_delay_ms: Some(100),
-    }
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.api_key = api_key.into();
+    cfg
 }
 
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -127,14 +126,9 @@ async fn non_loopback_rewrite_refused() {
         "https://10.0.0.1:8443",
         "http://127.0.0.2",
     ] {
-        let res = Agent::start(AgentConfig {
-            data_dir: dir.path().to_path_buf(),
-            api_key: "test-key".into(),
-            anthropic_origin_rewrite: Some(target.into()),
-            limits: RuntimeLimits::default(),
-            retry_base_delay_ms: None,
-        })
-        .await;
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), "test-key".into());
+        cfg.anthropic_origin_rewrite = Some(target.into());
+        let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteNotLoopback(_))),
             "{target}: {:?}",
@@ -142,14 +136,9 @@ async fn non_loopback_rewrite_refused() {
         );
     }
     for target in ["http://localhost:1", "http://[::1]:1"] {
-        let res = Agent::start(AgentConfig {
-            data_dir: dir.path().to_path_buf(),
-            api_key: "".into(),
-            anthropic_origin_rewrite: Some(target.into()),
-            limits: RuntimeLimits::default(),
-            retry_base_delay_ms: None,
-        })
-        .await;
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), "".into());
+        cfg.anthropic_origin_rewrite = Some(target.into());
+        let res = Agent::start(cfg).await;
         // Accepted as loopback, so only the (earlier) empty-key check refuses it.
         assert!(matches!(res, Err(AgentError::MissingApiKey)), "{target}");
     }

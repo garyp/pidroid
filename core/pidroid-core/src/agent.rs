@@ -9,17 +9,23 @@
 //! back any open transaction) and egress (aborting in-flight requests), builds fresh ones over
 //! the same data directory and boots again, which recovers the interrupted work as a process
 //! restart would. Calls that were in flight get [`AgentError::RuntimeRestarted`].
+//!
+//! The agent holds its [`DataDir`] (and with it the directory's lock) until [`Agent::close`]
+//! or drop, so a second agent cannot open the same directory meanwhile.
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
+use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{Egress, EgressConfig, SecretBinding};
-use crate::runtime::{RuntimeError, RuntimeHandle, RuntimeLimits};
+use crate::runtime::{
+    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
+};
 use crate::storage::SqliteHost;
 
 /// The agent bundle, embedded at build time (`build.rs` checks it exists).
@@ -29,8 +35,8 @@ pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 pub const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
 /// Model of the root conversation.
 pub const MODEL_ID: &str = "claude-haiku-5-5";
-/// Database file inside `AgentConfig::data_dir`.
-pub const DB_NAME: &str = "agent.db";
+/// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
+pub const HARNESS_DB: &str = "harness.db";
 
 const MODULE: &str = "agent";
 /// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
@@ -39,7 +45,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct AgentConfig {
-    /// Directory holding the agent's SQLite database.
+    /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
     pub data_dir: PathBuf,
     /// Anthropic API key; never enters JS.
     pub api_key: String,
@@ -50,6 +56,23 @@ pub struct AgentConfig {
     /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
     /// a small value so retried 429/529 responses do not slow them down.
     pub retry_base_delay_ms: Option<u32>,
+    /// Makes the agent's runtimes (one at start, one after each discard).
+    pub runtime_factory: Arc<dyn RuntimeFactory>,
+}
+
+impl AgentConfig {
+    /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
+    /// and QuickJS runtimes.
+    pub fn new(data_dir: PathBuf, api_key: String) -> Self {
+        Self {
+            data_dir,
+            api_key,
+            anthropic_origin_rewrite: None,
+            limits: RuntimeLimits::default(),
+            retry_base_delay_ms: None,
+            runtime_factory: Arc::new(QuickJsFactory),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -75,20 +98,43 @@ pub enum AgentError {
     RestartFailed(String),
     #[error("unexpected result from the runtime: {0}")]
     BadResult(String),
+    /// Another agent (in this process or another) has the data directory open.
+    #[error("data directory is locked")]
+    DataDirLocked,
+    #[error("io: {0}")]
+    Io(String),
+}
+
+impl From<DataDirError> for AgentError {
+    fn from(e: DataDirError) -> Self {
+        match e {
+            DataDirError::Locked => Self::DataDirLocked,
+            DataDirError::Io(e) => Self::Io(e),
+        }
+    }
 }
 
 /// What [`Agent`] needs to build its parts again.
 struct Settings {
-    data_dir: PathBuf,
+    /// Where the SQLite facade keeps its databases ([`DataDir::db_dir`]).
+    db_dir: PathBuf,
+    /// The open data directory, holding its lock; taken (released) by [`Agent::close`].
+    /// Restart tasks share these settings, so the lock outlives a dropped agent until any
+    /// restart still running over the directory has finished.
+    data_dir: Mutex<Option<DataDir>>,
     api_key: String,
     anthropic_origin_rewrite: Option<String>,
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
+    runtime_factory: Arc<dyn RuntimeFactory>,
 }
 
 /// One runtime and the host services it uses.
 struct Parts {
-    rt: RuntimeHandle,
+    rt: Arc<dyn AgentRuntime>,
+    /// The host functions `rt` was spawned with (emptied by [`close_parts`], since they own
+    /// `sqlite` and `egress`).
+    host: HostTable,
     /// `None` once closed by a restart that then failed.
     sqlite: Option<Arc<SqliteHost>>,
     egress: Option<Arc<Egress>>,
@@ -120,12 +166,15 @@ impl Agent {
                 return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
             }
         }
+        let data_dir = DataDir::open(cfg.data_dir)?;
         let settings = Settings {
-            data_dir: cfg.data_dir,
+            db_dir: data_dir.db_dir(),
+            data_dir: Mutex::new(Some(data_dir)),
             api_key: cfg.api_key,
             anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
+            runtime_factory: cfg.runtime_factory,
         };
         let parts = build_parts(&settings, 0).await?;
         Ok(Self {
@@ -172,6 +221,88 @@ impl Agent {
             .ok_or_else(|| AgentError::BadResult(format!("restartCount: {v}")))
     }
 
+    /// Closes the agent: closes the harness and its storage in JS, stops the runtime, closes
+    /// the host services (rolling back any open transaction, aborting in-flight requests),
+    /// then releases the data directory, which another agent can open at once.
+    ///
+    /// Waits for a runtime restart in progress first. The directory is released even when a
+    /// step fails; the first failure is returned.
+    pub async fn close(self) -> Result<(), AgentError> {
+        let mut p = self.parts.write().await;
+        let closed = match tokio::time::timeout(
+            SHUTDOWN_TIMEOUT,
+            p.rt.call(MODULE, "close", "[]".to_string()),
+        )
+        .await
+        {
+            Ok(res) => res.map(drop).map_err(AgentError::from),
+            Err(_) => Err(AgentError::RestartFailed(format!(
+                "harness did not close within {SHUTDOWN_TIMEOUT:?}"
+            ))),
+        };
+        let parts_closed = close_parts(&mut p).await;
+        drop(p);
+        let data_dir = self
+            .settings
+            .data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(data_dir);
+        closed.and(parts_closed)
+    }
+
+    /// Test-only: runs `body` as the body of an `async function` in a fresh module (loaded
+    /// [`Trust::Untrusted`]) on the live runtime and returns its boundary-encoded result.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_eval(&self, body: &str) -> Result<String, AgentError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "pidroid-debug-eval-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let source = format!("export async function run() {{\n{body}\n}}\n");
+        self.with_runtime(|rt| async move {
+            rt.load_module(&name, source, Trust::Untrusted).await?;
+            rt.call(&name, "run", "[]".to_string()).await
+        })
+        .await
+    }
+
+    /// Test-only: calls host function `name` of the current runtime's table with `args_json`,
+    /// as JS would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_call(&self, name: &str, args_json: &str) -> Result<String, String> {
+        let f = self.parts.read().await.host.get(name).cloned();
+        match f {
+            Some(f) => f(args_json.to_string()).await,
+            None => Err(format!("no host function {name}")),
+        }
+    }
+
+    /// Test-only: loads ES module `source` as `name` ([`Trust::Untrusted`]) on the live runtime.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_load_module(&self, name: &str, source: &str) -> Result<(), AgentError> {
+        let source = source.to_string();
+        self.with_runtime(|rt| async move { rt.load_module(name, source, Trust::Untrusted).await })
+            .await
+    }
+
+    /// Test-only: calls export `export` of module `module` with the boundary-encoded argument
+    /// array `args_json`, and returns the boundary-encoded result.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_call(
+        &self,
+        module: &str,
+        export: &str,
+        args_json: &str,
+    ) -> Result<String, AgentError> {
+        let args = args_json.to_string();
+        self.with_runtime(|rt| async move { rt.call(module, export, args).await })
+            .await
+    }
+
     /// Test-only: discards the runtime by tripping its CPU budget (`while (true) {}`) and
     /// waits until a fresh one has booted. Returns the time from the trip to the reboot
     /// completing. Calls in flight get [`AgentError::RuntimeRestarted`].
@@ -179,8 +310,12 @@ impl Agent {
     pub async fn debug_poison_runtime(&self) -> Result<Duration, AgentError> {
         let res = self
             .with_runtime(|rt| async move {
-                rt.load_module("pidroid-debug-poison", "while (true) {}".to_string())
-                    .await
+                rt.load_module(
+                    "pidroid-debug-poison",
+                    "while (true) {}".to_string(),
+                    Trust::Untrusted,
+                )
+                .await
             })
             .await;
         match res {
@@ -205,7 +340,7 @@ impl Agent {
     /// [`AgentError::RuntimeRestarted`].
     async fn with_runtime<T, F, Fut>(&self, op: F) -> Result<T, AgentError>
     where
-        F: FnOnce(RuntimeHandle) -> Fut,
+        F: FnOnce(Arc<dyn AgentRuntime>) -> Fut,
         Fut: Future<Output = Result<T, RuntimeError>>,
     {
         // Not holding the lock while `op` runs: a restart must not wait for in-flight calls
@@ -287,18 +422,21 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
             .unwrap_or_default(),
     }));
-    let sqlite = Arc::new(SqliteHost::new(settings.data_dir.clone()));
+    let sqlite = Arc::new(SqliteHost::new(settings.db_dir.clone()));
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
-    let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn(limits, host))
+    let factory = settings.runtime_factory.clone();
+    let table = host.clone();
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
     let mut parts = Parts {
         rt,
+        host,
         sqlite: Some(sqlite),
         egress: Some(egress),
         generation,
@@ -306,8 +444,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     };
     let rt = parts.rt.clone();
     let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
-        rt.load_module(MODULE, BUNDLE.to_string()).await?;
-        let mut cfg = json!({ "dbName": DB_NAME, "modelId": MODEL_ID });
+        rt.load_module(MODULE, BUNDLE.to_string(), Trust::Bundled)
+            .await?;
+        let mut cfg = json!({ "dbName": HARNESS_DB, "modelId": MODEL_ID });
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
         }
@@ -339,7 +478,9 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
                 "runtime thread did not exit within {SHUTDOWN_TIMEOUT:?}"
             ))
         })?;
-    // The runtime thread has exited, so its host functions (the only other owners) are gone.
+    // The runtime has exited, so its host functions are gone; this copy of them is the only
+    // other owner of storage and egress.
+    p.host.clear();
     if let Some(sqlite) = p.sqlite.take() {
         match Arc::try_unwrap(sqlite) {
             // Dropping it closes every connection (SQLite rolls back an open transaction).
@@ -396,14 +537,9 @@ mod tests {
     #[tokio::test]
     async fn origin_rewrite_refused_without_test_hooks() {
         let dir = std::env::temp_dir().join("pidroid-agent-no-test-hooks");
-        let res = Agent::start(AgentConfig {
-            data_dir: dir,
-            api_key: "test-key".into(),
-            anthropic_origin_rewrite: Some("http://127.0.0.1:9".into()),
-            limits: RuntimeLimits::default(),
-            retry_base_delay_ms: None,
-        })
-        .await;
+        let mut cfg = AgentConfig::new(dir, "test-key".into());
+        cfg.anthropic_origin_rewrite = Some("http://127.0.0.1:9".into());
+        let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteUnsupported)),
             "{:?}",

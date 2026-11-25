@@ -109,3 +109,11 @@ export async function restartCount(): Promise<number> {
   for (const r of reports) if (r.kind === "task_interrupted") n = Math.max(n, r.restarts);
   return n;
 }
+
+/** Closes the harness and with it its storage. Later calls fail with "not booted"; a no-op when not booted. */
+export async function close(): Promise<void> {
+  const h = harness;
+  harness = undefined;
+  root = undefined;
+  if (h) await h.close(BACKGROUND_CONTEXT);
+}

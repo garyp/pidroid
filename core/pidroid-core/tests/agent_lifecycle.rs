@@ -1,0 +1,193 @@
+//! Agent lifecycle: the runtime factory, the data-directory lock and layout, `close` and the
+//! test hooks (Task 2).
+
+mod common;
+
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::test_config;
+use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::runtime::{
+    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeHandle,
+    RuntimeLimits,
+};
+use test_support::{ScriptedServer, Step};
+
+const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
+
+fn hello_script() -> Vec<Step> {
+    let mut steps: Vec<Step> = FIXTURE
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+async fn hello_server() -> ScriptedServer {
+    ScriptedServer::start(vec![("/v1/messages", vec![hello_script()])]).await
+}
+
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+/// No request reaches it; for agents that never make a model call.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+#[test]
+fn runtime_handle_is_agent_runtime() {
+    fn _f(_: &dyn AgentRuntime) {}
+    fn _g(h: &RuntimeHandle) {
+        _f(h)
+    }
+}
+
+struct CountingFactory {
+    inner: QuickJsFactory,
+    spawns: Arc<AtomicUsize>,
+}
+
+impl RuntimeFactory for CountingFactory {
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        self.spawns.fetch_add(1, Ordering::SeqCst);
+        self.inner.spawn(limits, host)
+    }
+}
+
+#[tokio::test]
+async fn agent_uses_factory() {
+    let dir = tempfile::tempdir().unwrap();
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.runtime_factory = Arc::new(CountingFactory {
+        inner: QuickJsFactory,
+        spawns: spawns.clone(),
+    });
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    assert_eq!(spawns.load(Ordering::SeqCst), 1);
+    within("poison", agent.debug_poison_runtime())
+        .await
+        .unwrap();
+    assert_eq!(spawns.load(Ordering::SeqCst), 2);
+    within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(spawns.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn second_start_same_dir_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    let res = within(
+        "second start",
+        Agent::start(test_config(dir.path(), NO_SERVER)),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AgentError::DataDirLocked)),
+        "{:?}",
+        res.err()
+    );
+    // The refused start left the running agent alone.
+    within("transcript", agent.transcript()).await.unwrap();
+}
+
+#[tokio::test]
+async fn close_then_reopen() {
+    let server = hello_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within(
+        "start",
+        Agent::start(test_config(dir.path(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    let before = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(before.len(), 2, "{before:?}");
+    within("close", agent.close()).await.unwrap();
+
+    let agent = within(
+        "reopen",
+        Agent::start(test_config(dir.path(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    let after = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(after, before);
+    within("close 2", agent.close()).await.unwrap();
+    assert_eq!(server.requests().len(), 1, "one model request");
+}
+
+#[tokio::test]
+async fn layout_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    let root = dir.path();
+    assert!(root.join("LOCK").is_file());
+    assert!(root.join("db/harness.db").is_file());
+    for d in [
+        "db/ext",
+        "policy",
+        "vfs/files",
+        "vfs/inbox",
+        "vfs/workspace",
+        "vfs/extensions",
+    ] {
+        assert!(root.join(d).is_dir(), "{d} missing");
+    }
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn debug_hooks_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    assert_eq!(agent.debug_eval("return 1 + 1").await.unwrap(), "2");
+    let err = agent
+        .debug_host_call("sql_open", r#"{"name":"../x.db"}"#)
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("BadHandle:"), "{err}");
+}
+
+#[tokio::test]
+async fn debug_load_module_and_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    agent
+        .debug_load_module("probe", "export async function add(a, b) { return a + b; }")
+        .await
+        .unwrap();
+    assert_eq!(
+        agent.debug_call("probe", "add", "[2, 3]").await.unwrap(),
+        "5"
+    );
+    // The agent's own module is callable too.
+    assert_eq!(
+        agent.debug_call("agent", "transcript", "[]").await.unwrap(),
+        "[]"
+    );
+    let res = agent.debug_call("probe", "missing", "[]").await;
+    assert!(
+        matches!(res, Err(AgentError::Runtime(RuntimeError::Js(_)))),
+        "{res:?}"
+    );
+}

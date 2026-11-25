@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod boundary;
+pub mod datadir;
 pub mod egress;
 #[cfg(target_os = "android")]
 mod jni;
