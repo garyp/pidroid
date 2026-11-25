@@ -60,10 +60,28 @@ impl Fixture {
         .await
     }
 
+    /// The whole file at `path`, through a binary reader.
     async fn read(&self, path: &str) -> Result<Vec<u8>, (String, String)> {
-        self.call("vfs_read", json!({ "path": path }))
-            .await
-            .map(|v| decode_bytes(&v).unwrap())
+        let id = self
+            .call("vfs_open_reader", json!({"path": path, "noFollow": false}))
+            .await?["id"]
+            .clone();
+        let mut out = Vec::new();
+        loop {
+            let got = self
+                .call(
+                    "vfs_reader_read",
+                    json!({"id": id, "offset": out.len(), "length": 1 << 20}),
+                )
+                .await?;
+            let got = decode_bytes(&got).unwrap();
+            if got.is_empty() {
+                break;
+            }
+            out.extend(got);
+        }
+        self.call("vfs_reader_close", json!({ "id": id })).await?;
+        Ok(out)
     }
 }
 
@@ -557,7 +575,7 @@ async fn sparse(f: &Fixture, size: u64) {
 }
 
 #[tokio::test]
-async fn reader_read_is_capped_at_16_mib() {
+async fn reader_read_is_capped_at_1_mib() {
     let f = Fixture::new().await;
     sparse(&f, 1 << 40).await;
     let id = f
@@ -575,16 +593,7 @@ async fn reader_read_is_capped_at_16_mib() {
         )
         .await
         .unwrap();
-    assert_eq!(decode_bytes(&got).unwrap().len(), 16 << 20);
-}
-
-#[tokio::test]
-async fn read_refuses_files_over_64_mib() {
-    let f = Fixture::new().await;
-    sparse(&f, (64 << 20) + 1).await;
-    assert_err(f.read("/workspace/big").await, "invalid", "");
-    sparse(&f, 64 << 20).await;
-    assert_eq!(f.read("/workspace/big").await.unwrap().len(), 64 << 20);
+    assert_eq!(decode_bytes(&got).unwrap().len(), 1 << 20);
 }
 
 #[tokio::test]
@@ -731,6 +740,44 @@ async fn list_files_needs_read_and_a_mount() {
     assert_err(list_files(&f, "/").await, "not_supported", "");
     assert_eq!(
         list_files(&f, "/inbox").await.unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn list_files_refuses_a_deny_grant_below() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.vfs_dir().join("files/private")).unwrap();
+    std::fs::write(f.vfs_dir().join("files/private/secret"), b"s").unwrap();
+    std::fs::write(f.vfs_dir().join("files/open"), b"o").unwrap();
+    assert_eq!(
+        list_files(&f, "/files").await.unwrap(),
+        ["f open", "d private", "f private/secret"]
+    );
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Read,
+            },
+            target: prefix("/files/private"),
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_err(
+        list_files(&f, "/files").await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    assert_err(
+        list_files(&f, "/files/private").await,
+        "permission_denied",
+        "",
+    );
+    assert_eq!(
+        list_files(&f, "/workspace").await.unwrap(),
         Vec::<String>::new()
     );
 }

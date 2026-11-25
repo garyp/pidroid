@@ -32,12 +32,13 @@ import { hostCall } from "./host.ts";
 /** Bytes per `vfs_reader_read` of the text, line and scan readers. */
 const CHUNK = 64 * 1024;
 /**
- * Most bytes one host call carries. Base64 decoding in JS costs about 0.1–0.2 s of CPU per MiB, and only a
- * fresh 2 s CPU slice starts after each host call, so larger transfers are split.
+ * Most bytes one host call carries (Rust's `vfs_reader_read` returns at most this too). Base64 decoding in JS
+ * costs about 0.1 s of CPU per MiB, and only a fresh 2 s CPU slice starts after each host call, so larger
+ * transfers are split.
  */
 const CALL_BYTES = 1 << 20;
-/** Largest file `readBinaryFile` and `readTextFile` return whole, as Rust's `vfs_read`. */
-const MAX_WHOLE_READ = 64 << 20;
+/** Largest file `readBinaryFile` and `readTextFile` return whole; larger ones need a binary reader. */
+const MAX_WHOLE_READ = 16 << 20;
 
 type HostResult<T> = { ok: true; value: T } | { ok: false; error: { code: FileErrorCode; message: string } };
 
@@ -101,7 +102,7 @@ class Handle {
   }
 
   /**
-   * Up to `length` bytes at `offset`: Rust returns at most 16 MiB per call and may return fewer, so this reads
+   * Up to `length` bytes at `offset`: Rust returns at most 1 MiB per call and may return fewer, so this reads
    * until it has `length` bytes or reaches the end of the file (ruling V4), asking for `CALL_BYTES` at a time.
    */
   async read(offset: number, length: number, context: Context): Promise<Result<Uint8Array, FileError>> {
@@ -315,18 +316,33 @@ export class VfsExecutionEnv implements ExecutionEnv {
     }
   }
 
-  /** Through a binary reader, so no single host call carries more than `CALL_BYTES`. */
+  /**
+   * Through a binary reader, so no single host call carries more than `CALL_BYTES`. The size of the opened file
+   * is checked before any byte is read and fills one buffer; a file that grows meanwhile is read up to that size.
+   */
   async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
-    const handle = await openHandle(this.resolve(path), false, context);
-    if (!handle.ok) return handle;
+    const opened = await openHandle(this.resolve(path), false, context);
+    if (!opened.ok) return opened;
+    const handle = opened.value;
     try {
-      const bytes = await handle.value.read(0, MAX_WHOLE_READ + 1, context);
-      if (bytes.ok && bytes.value.length > MAX_WHOLE_READ) {
-        return err(new FileError("invalid", `whole-file reads are limited to ${MAX_WHOLE_READ} bytes (use a binary reader)`, handle.value.path));
+      const info = await vfs<FileInfo>("vfs_reader_info", { id: handle.id }, context, handle.path);
+      if (!info.ok) return info;
+      const size = info.value.size;
+      if (size > MAX_WHOLE_READ) {
+        return err(new FileError("invalid", `${handle.path}: file is ${size} bytes; whole-file reads are limited to ${MAX_WHOLE_READ} (use a binary reader)`, handle.path));
       }
-      return bytes;
+      const bytes = new Uint8Array(size);
+      let at = 0;
+      while (at < size) {
+        const got = await vfs<Uint8Array>("vfs_reader_read", { id: handle.id, offset: at, length: Math.min(size - at, CALL_BYTES) }, context, handle.path);
+        if (!got.ok) return got;
+        if (got.value.length === 0) break;
+        bytes.set(got.value, at);
+        at += got.value.length;
+      }
+      return ok(at === size ? bytes : bytes.subarray(0, at));
     } finally {
-      await handle.value.close();
+      await handle.close();
     }
   }
 

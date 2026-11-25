@@ -281,3 +281,9 @@ export async function probeReaderRead(path: string, offset: number, length: numb
     await reader.value.close(BACKGROUND_CONTEXT);
   }
 }
+
+/** The byte count `readBinaryFile(path)` returns, or its error code. */
+export async function probeReadBinaryFile(path: string): Promise<number | string> {
+  const bytes = await new VfsExecutionEnv("/workspace").readBinaryFile(path, BACKGROUND_CONTEXT);
+  return bytes.ok ? bytes.value.length : bytes.error.code;
+}

@@ -138,13 +138,12 @@ async fn exec_unavailable() {
     assert_eq!(code, r#""shell_unavailable""#);
 }
 
-/// Rust returns at most 16 MiB per `vfs_reader_read`; the JS reader reads on to the requested
-/// length or the end of the file (ruling V4), in host calls small enough that decoding each fits
-/// a CPU slice.
+/// Rust returns at most 1 MiB per `vfs_reader_read`, so decoding each call fits a CPU slice; the
+/// JS reader reads on to the requested length or the end of the file (ruling V4).
 #[tokio::test]
 async fn binary_reader_reads_past_the_per_call_cap() {
     let (dir, agent) = agent_with_bundle().await;
-    let size: u64 = (16 << 20) + 5;
+    let size: u64 = (3 << 20) + 5;
     let file = std::fs::File::create(dir.path().join("vfs/workspace/big.bin")).unwrap();
     file.set_len(size).unwrap();
     let read = |offset: u64, length: u64| {
@@ -159,4 +158,28 @@ async fn binary_reader_reads_past_the_per_call_cap() {
     };
     assert_eq!(read(0, size).await, size.to_string());
     assert_eq!(read(1, size + 100).await, (size - 1).to_string());
+}
+
+/// `readBinaryFile` (and `readTextFile` over it) refuses a file over 16 MiB before reading it.
+#[tokio::test]
+async fn whole_file_reads_are_capped_at_16_mib() {
+    let (dir, agent) = agent_with_bundle().await;
+    let read = |size: u64| {
+        let path = dir.path().join("vfs/workspace/big.bin");
+        let agent = &agent;
+        async move {
+            std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+            agent
+                .debug_call(
+                    "conformance",
+                    "probeReadBinaryFile",
+                    r#"["/workspace/big.bin"]"#,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(read((16 << 20) + 1).await, r#""invalid""#);
+    assert_eq!(read(16 << 20).await, (16u64 << 20).to_string());
+    assert_eq!(read(0).await, "0");
 }

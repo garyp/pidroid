@@ -71,11 +71,19 @@ fn matcher(root: &Path, p: &Path) -> Gitignore {
     b.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
+/// `true` if `p` is a directory itself, not a symlink to one.
+fn plain_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
 fn frame(dir: &Path) -> Frame {
     let git = std::fs::symlink_metadata(dir.join(".git")).ok();
-    // A `.git` file points elsewhere (`gitdir:`); its exclude file is not read.
+    // A `.git` file points elsewhere (`gitdir:`), and a symlinked `.git` or `.git/info` leads
+    // out of the VFS: their exclude file is not read.
     let exclude = match &git {
-        Some(m) if m.is_dir() => matcher(dir, &dir.join(".git/info/exclude")),
+        Some(m) if m.is_dir() && plain_dir(&dir.join(".git/info")) => {
+            matcher(dir, &dir.join(".git/info/exclude"))
+        }
         _ => Gitignore::empty(),
     };
     Frame {
@@ -231,7 +239,11 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             "listFiles of / is not supported; list a mount",
         ));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    // A deny or ask grant below the listed directory refuses the whole listing, checked before
+    // `authorize` so a refusal spends no `Once` grant.
+    let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
+    vfs.check_below(&r, FsOp::Read)?;
+    vfs.authorize(&r, FsOp::Read)?;
     let meta = std::fs::symlink_metadata(&r.disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     if !meta.is_dir() {
         return Err(FsError::new(

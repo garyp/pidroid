@@ -12,13 +12,11 @@ use serde_json::{json, Value};
 
 use super::path::{normalize_lexical, MOUNTS};
 use super::{bool_arg, file_info, is_dir, str_arg, uint_arg, FsError, Resolved, Vfs};
-use crate::boundary::{decode_bytes, encode_bytes};
+use crate::boundary::decode_bytes;
 use crate::broker::capability::FsOp;
 
 /// Where `vfs_temp` creates its files and directories.
 const TEMP_DIR: &str = "/workspace/.tmp";
-/// Largest file `vfs_read` returns whole; larger ones are read through a binary reader.
-const MAX_READ_BYTES: u64 = 64 << 20;
 
 /// Opens `p` with `opts` and `O_NOFOLLOW`; a symlink there is `permission_denied`.
 pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Result<File, FsError> {
@@ -78,30 +76,6 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
-}
-
-pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
-    let file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
-    let size = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?.len();
-    if size > MAX_READ_BYTES {
-        return Err(FsError::invalid(format!(
-            "{}: file is {size} bytes; whole-file reads are limited to {MAX_READ_BYTES} \
-             (use a binary reader)",
-            r.vfs
-        )));
-    }
-    // Bounded even if the file grows meanwhile.
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_READ_BYTES + 1), &mut buf)
-        .map_err(|e| FsError::io(&r.vfs, &e))?;
-    if buf.len() as u64 > MAX_READ_BYTES {
-        return Err(FsError::invalid(format!(
-            "{}: file grew past {MAX_READ_BYTES} bytes while being read",
-            r.vfs
-        )));
-    }
-    Ok(encode_bytes(&buf))
 }
 
 pub(super) fn write(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {

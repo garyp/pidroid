@@ -8,7 +8,7 @@
 //!
 //! | Function | Capability |
 //! |---|---|
-//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_read`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader` | `fs:<m>:read` |
+//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader` | `fs:<m>:read` |
 //! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
 //! | `vfs_temp` | `fs:/workspace:write` |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close` | none (by handle) |
@@ -141,7 +141,6 @@ impl Vfs {
         add("vfs_info", ops::info);
         add("vfs_list", ops::list);
         add("vfs_list_files", list::list_files);
-        add("vfs_read", ops::read);
         add("vfs_write", ops::write);
         add("vfs_truncate", ops::truncate);
         add("vfs_flush", ops::flush);

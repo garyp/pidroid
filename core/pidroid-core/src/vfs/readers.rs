@@ -14,8 +14,9 @@ use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLE
 use crate::boundary::encode_bytes;
 use crate::broker::capability::FsOp;
 
-/// Most bytes one `vfs_reader_read` returns.
-const MAX_READ_CHUNK: u64 = 16 << 20;
+/// Most bytes one `vfs_reader_read` returns: JS decodes the base64 of each call within one CPU
+/// slice, so this bounds that work. Files are read whole only through readers.
+const MAX_READ_CHUNK: u64 = 1 << 20;
 
 /// An open regular file and the VFS path it was opened at.
 pub(crate) struct Reader {
