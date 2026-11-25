@@ -29,8 +29,9 @@ use crate::shims::{install_shims, ResumeHook};
 /// - host-promise resolution, in [`host_function`] just before the promise settles;
 /// - timer firing, through the [`ResumeHook`] the timer native calls just before its promise
 ///   settles;
-/// - `fetch_read` resolution (Task 6) must call [`SliceClock::start`] the same way before
-///   resuming JS.
+/// - `fetch_read` resolution: `fetch_read` is an ordinary host function
+///   (`crate::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
+///   starts the slice before each body chunk is handed to JS.
 ///
 /// The interrupt handler installed by [`Engine::new`] reads it.
 #[derive(Clone)]

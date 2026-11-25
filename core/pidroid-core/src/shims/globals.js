@@ -669,6 +669,699 @@
     return JSON.parse(json, cloneReviver).v;
   });
 
+  // ---- ReadableStream (minimal: default reader, async iteration, cancel, tee) ----
+
+  const kRead = Symbol("read");
+  const kCancel = Symbol("cancel");
+  const kLock = Symbol("lock");
+  const kUnlock = Symbol("unlock");
+  const kDisturbed = Symbol("disturbed");
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    // Nobody may be watching `reader.closed`; keep its rejection from being reported.
+    promise.catch(() => {});
+    return { promise, resolve, reject };
+  };
+
+  class ReadableStream {
+    #state = "readable"; // "closed" | "errored"
+    #storedError;
+    #queue = [];
+    #readRequests = [];
+    #closed = null; // the locking reader's `closed` deferred
+    #locked = false;
+    #source;
+    #controller;
+    #hwm;
+    #started = false;
+    #pulling = false;
+    #pullAgain = false;
+    #closeRequested = false;
+    constructor(source = {}, strategy = {}) {
+      source = source ?? {};
+      this[kDisturbed] = false;
+      this.#source = source;
+      const hwm = strategy?.highWaterMark ?? 1;
+      if (!(hwm >= 0)) throw new RangeError("ReadableStream: invalid highWaterMark");
+      this.#hwm = hwm;
+      const stream = this;
+      this.#controller = {
+        get desiredSize() {
+          return stream.#desiredSize();
+        },
+        enqueue: (chunk) => this.#enqueue(chunk),
+        close: () => this.#close(),
+        error: (e) => this.#error(e),
+      };
+      const started = typeof source.start === "function" ? source.start.call(source, this.#controller) : undefined;
+      Promise.resolve(started).then(
+        () => {
+          this.#started = true;
+          this.#pullIfNeeded();
+        },
+        (e) => this.#error(e),
+      );
+    }
+    #desiredSize() {
+      if (this.#state === "errored") return null;
+      if (this.#state === "closed") return 0;
+      return this.#hwm - this.#queue.length;
+    }
+    #enqueue(chunk) {
+      if (this.#closeRequested || this.#state !== "readable") throw new TypeError("ReadableStream: cannot enqueue after close");
+      const req = this.#readRequests.shift();
+      if (req !== undefined) req.resolve({ value: chunk, done: false });
+      else this.#queue.push(chunk);
+      this.#pullIfNeeded();
+    }
+    #close() {
+      if (this.#closeRequested || this.#state !== "readable") throw new TypeError("ReadableStream: already closed");
+      this.#closeRequested = true;
+      if (this.#queue.length === 0) this.#finishClose();
+    }
+    #finishClose() {
+      this.#state = "closed";
+      for (const r of this.#readRequests.splice(0)) r.resolve({ value: undefined, done: true });
+      this.#closed?.resolve();
+    }
+    #error(e) {
+      if (this.#state !== "readable") return;
+      this.#state = "errored";
+      this.#storedError = e;
+      this.#queue = [];
+      for (const r of this.#readRequests.splice(0)) r.reject(e);
+      this.#closed?.reject(e);
+    }
+    #pullIfNeeded() {
+      if (!this.#started || this.#state !== "readable" || this.#closeRequested) return;
+      if (this.#readRequests.length === 0 && this.#desiredSize() <= 0) return;
+      if (typeof this.#source.pull !== "function") return;
+      if (this.#pulling) {
+        this.#pullAgain = true;
+        return;
+      }
+      this.#pulling = true;
+      let p;
+      try {
+        p = Promise.resolve(this.#source.pull.call(this.#source, this.#controller));
+      } catch (e) {
+        p = Promise.reject(e);
+      }
+      p.then(
+        () => {
+          this.#pulling = false;
+          if (this.#pullAgain) {
+            this.#pullAgain = false;
+            this.#pullIfNeeded();
+          }
+        },
+        (e) => this.#error(e),
+      );
+    }
+    [kRead]() {
+      this[kDisturbed] = true;
+      if (this.#queue.length > 0) {
+        const value = this.#queue.shift();
+        if (this.#closeRequested && this.#queue.length === 0) this.#finishClose();
+        else this.#pullIfNeeded();
+        return Promise.resolve({ value, done: false });
+      }
+      if (this.#state === "closed") return Promise.resolve({ value: undefined, done: true });
+      if (this.#state === "errored") return Promise.reject(this.#storedError);
+      return new Promise((resolve, reject) => {
+        this.#readRequests.push({ resolve, reject });
+        this.#pullIfNeeded();
+      });
+    }
+    [kCancel](reason) {
+      this[kDisturbed] = true;
+      if (this.#state === "closed") return Promise.resolve();
+      if (this.#state === "errored") return Promise.reject(this.#storedError);
+      this.#queue = [];
+      this.#finishClose();
+      try {
+        const cancel = this.#source.cancel;
+        return Promise.resolve(typeof cancel === "function" ? cancel.call(this.#source, reason) : undefined).then(() => undefined);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    }
+    [kLock]() {
+      if (this.#locked) throw new TypeError("ReadableStream is locked");
+      this.#locked = true;
+      this.#closed = deferred();
+      if (this.#state === "closed") this.#closed.resolve();
+      if (this.#state === "errored") this.#closed.reject(this.#storedError);
+      return this.#closed.promise;
+    }
+    [kUnlock]() {
+      const released = new TypeError("Reader was released");
+      for (const r of this.#readRequests.splice(0)) r.reject(released);
+      this.#closed?.reject(released);
+      this.#closed = null;
+      this.#locked = false;
+    }
+    get locked() {
+      return this.#locked;
+    }
+    cancel(reason) {
+      if (this.#locked) return Promise.reject(new TypeError("ReadableStream is locked"));
+      return this[kCancel](reason);
+    }
+    getReader(options) {
+      if (options?.mode !== undefined) throw new TypeError(`ReadableStream: reader mode "${options.mode}" is not supported`);
+      return new ReadableStreamDefaultReader(this);
+    }
+    tee() {
+      const reader = this.getReader();
+      const branches = [null, null];
+      const cancelled = [false, false];
+      const reasons = [undefined, undefined];
+      let reading = false;
+      let cancelDone;
+      const cancelPromise = new Promise((r) => (cancelDone = r));
+      const pull = async () => {
+        if (reading) return;
+        reading = true;
+        try {
+          const { done, value } = await reader.read();
+          for (let i = 0; i < 2; i++) {
+            if (cancelled[i]) continue;
+            if (done) branches[i].close();
+            else branches[i].enqueue(value);
+          }
+        } catch (e) {
+          branches[0].error(e);
+          branches[1].error(e);
+        } finally {
+          reading = false;
+        }
+      };
+      const make = (i) =>
+        new ReadableStream({
+          start(c) {
+            branches[i] = c;
+          },
+          pull,
+          cancel(reason) {
+            cancelled[i] = true;
+            reasons[i] = reason;
+            if (cancelled[0] && cancelled[1]) reader.cancel(reasons).then(cancelDone, cancelDone);
+            return cancelPromise;
+          },
+        });
+      return [make(0), make(1)];
+    }
+    values(options) {
+      const reader = this.getReader();
+      const preventCancel = !!options?.preventCancel;
+      let finished = false;
+      return {
+        next() {
+          if (finished) return Promise.resolve({ value: undefined, done: true });
+          return reader.read().then(
+            (r) => {
+              if (r.done) {
+                finished = true;
+                reader.releaseLock();
+              }
+              return r;
+            },
+            (e) => {
+              finished = true;
+              reader.releaseLock();
+              throw e;
+            },
+          );
+        },
+        async return(value) {
+          if (!finished) {
+            finished = true;
+            const cancelled = preventCancel ? undefined : reader.cancel(value);
+            reader.releaseLock();
+            await cancelled;
+          }
+          return { value, done: true };
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+    }
+    [Symbol.asyncIterator](options) {
+      return this.values(options);
+    }
+    get [Symbol.toStringTag]() {
+      return "ReadableStream";
+    }
+  }
+  define("ReadableStream", ReadableStream);
+
+  class ReadableStreamDefaultReader {
+    #stream;
+    #closed;
+    constructor(stream) {
+      if (!(stream instanceof ReadableStream)) throw new TypeError("ReadableStreamDefaultReader: not a ReadableStream");
+      this.#closed = stream[kLock]();
+      this.#stream = stream;
+    }
+    get closed() {
+      return this.#closed;
+    }
+    read() {
+      if (this.#stream === null) return Promise.reject(new TypeError("Reader was released"));
+      return this.#stream[kRead]();
+    }
+    cancel(reason) {
+      if (this.#stream === null) return Promise.reject(new TypeError("Reader was released"));
+      return this.#stream[kCancel](reason);
+    }
+    releaseLock() {
+      if (this.#stream === null) return;
+      this.#stream[kUnlock]();
+      this.#stream = null;
+    }
+  }
+  define("ReadableStreamDefaultReader", ReadableStreamDefaultReader);
+
+  // ---- Headers ----
+
+  const tokenRe = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  const headerName = (n) => {
+    n = String(n);
+    if (!tokenRe.test(n)) throw new TypeError(`Invalid header name: "${n}"`);
+    return n.toLowerCase();
+  };
+  const headerValue = (v) => {
+    v = String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+    if (/[\0\r\n]/.test(v)) throw new TypeError("Invalid header value");
+    return v;
+  };
+  const kHeaderList = Symbol("headerList");
+  class Headers {
+    constructor(init) {
+      this[kHeaderList] = [];
+      if (init == null) return;
+      if (init instanceof Headers) {
+        for (const [k, v] of init[kHeaderList]) this[kHeaderList].push([k, v]);
+      } else if (typeof init !== "object") {
+        throw new TypeError("Headers: init must be an object or iterable");
+      } else if (typeof init[Symbol.iterator] === "function") {
+        for (const pair of init) {
+          const p = [...pair];
+          if (p.length !== 2) throw new TypeError("Headers: each pair must have two items");
+          this.append(p[0], p[1]);
+        }
+      } else {
+        for (const k of Object.keys(init)) this.append(k, init[k]);
+      }
+    }
+    append(name, value) {
+      this[kHeaderList].push([headerName(name), headerValue(value)]);
+    }
+    delete(name) {
+      name = headerName(name);
+      this[kHeaderList] = this[kHeaderList].filter(([k]) => k !== name);
+    }
+    get(name) {
+      name = headerName(name);
+      const vs = this[kHeaderList].filter(([k]) => k === name).map(([, v]) => v);
+      return vs.length === 0 ? null : vs.join(", ");
+    }
+    getSetCookie() {
+      return this[kHeaderList].filter(([k]) => k === "set-cookie").map(([, v]) => v);
+    }
+    has(name) {
+      name = headerName(name);
+      return this[kHeaderList].some(([k]) => k === name);
+    }
+    set(name, value) {
+      name = headerName(name);
+      value = headerValue(value);
+      const i = this[kHeaderList].findIndex(([k]) => k === name);
+      if (i < 0) this[kHeaderList].push([name, value]);
+      else {
+        this[kHeaderList][i] = [name, value];
+        this[kHeaderList] = this[kHeaderList].filter(([k], j) => j <= i || k !== name);
+      }
+    }
+    *entries() {
+      const names = [...new Set(this[kHeaderList].map(([k]) => k))].sort();
+      for (const n of names) {
+        if (n === "set-cookie") for (const v of this.getSetCookie()) yield [n, v];
+        else yield [n, this.get(n)];
+      }
+    }
+    *keys() {
+      for (const [k] of this.entries()) yield k;
+    }
+    *values() {
+      for (const [, v] of this.entries()) yield v;
+    }
+    forEach(cb, thisArg) {
+      for (const [k, v] of this.entries()) cb.call(thisArg, v, k, this);
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+    get [Symbol.toStringTag]() {
+      return "Headers";
+    }
+  }
+  define("Headers", Headers);
+
+  // ---- Request, Response (bodies are bytes or a ReadableStream; no Blob/FormData) ----
+
+  const kSetBody = Symbol("setBody");
+  const kConsume = Symbol("consume");
+  const kCloneBody = Symbol("cloneBody");
+  /** `{ src, type }` for a body init: src is null, a Uint8Array or a ReadableStream. */
+  const extractBody = (body) => {
+    if (body == null) return { src: null, type: null };
+    if (typeof body === "string") return { src: new TextEncoder().encode(body), type: "text/plain;charset=UTF-8" };
+    if (body instanceof URLSearchParams) {
+      return { src: new TextEncoder().encode(body.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
+    }
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: toBytes(body).slice(), type: null };
+    if (body instanceof ReadableStream) return { src: body, type: null };
+    throw new TypeError("Unsupported body type (Blob and FormData are not available)");
+  };
+  const readAll = async (stream) => {
+    const reader = stream.getReader();
+    const parts = [];
+    let n = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const bytes = value instanceof Uint8Array ? value : toBytes(value, "body chunk");
+        parts.push(bytes);
+        n += bytes.length;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const out = new Uint8Array(n);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  };
+
+  class BodyBase {
+    #src = null;
+    #stream = null;
+    #used = false;
+    [kSetBody](src) {
+      this.#src = src;
+      this.#stream = src instanceof ReadableStream ? src : null;
+    }
+    get body() {
+      if (this.#src === null) return null;
+      if (this.#stream === null) {
+        const bytes = this.#src;
+        this.#stream = new ReadableStream({
+          start(c) {
+            if (bytes.length > 0) c.enqueue(bytes.slice());
+            c.close();
+          },
+        });
+      }
+      return this.#stream;
+    }
+    get bodyUsed() {
+      return this.#used || (this.#stream !== null && this.#stream[kDisturbed]);
+    }
+    async [kConsume]() {
+      if (this.bodyUsed) throw new TypeError("Body has already been consumed");
+      if (this.#stream?.locked) throw new TypeError("Body is locked");
+      this.#used = true;
+      if (this.#src === null) return new Uint8Array(0);
+      if (this.#stream === null) return this.#src.slice();
+      return readAll(this.#stream);
+    }
+    /** A body source for a clone; a stream body is teed and this side keeps one branch. */
+    [kCloneBody]() {
+      if (this.bodyUsed || this.#stream?.locked) throw new TypeError("Body has already been consumed");
+      if (this.#src === null || this.#stream === null) return this.#src;
+      const [a, b] = this.#stream.tee();
+      this.#src = this.#stream = a;
+      return b;
+    }
+    async arrayBuffer() {
+      return (await this[kConsume]()).buffer;
+    }
+    async bytes() {
+      return this[kConsume]();
+    }
+    async text() {
+      return new TextDecoder().decode(await this[kConsume]());
+    }
+    async json() {
+      return JSON.parse(await this.text());
+    }
+  }
+
+  const httpMethods = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"]);
+  const normMethod = (m) => {
+    m = String(m);
+    if (!tokenRe.test(m)) throw new TypeError(`Invalid method: "${m}"`);
+    const up = m.toUpperCase();
+    if (up === "CONNECT" || up === "TRACE" || up === "TRACK") throw new TypeError(`Forbidden method: ${m}`);
+    return httpMethods.has(up) ? up : m;
+  };
+  const kSignal = Symbol("signal");
+  class Request extends BodyBase {
+    #method = "GET";
+    #url;
+    #headers;
+    #redirect = "follow";
+    #defaultSignal = null;
+    constructor(input, init) {
+      super();
+      init = init ?? {};
+      let src = null;
+      this[kSignal] = null;
+      if (input instanceof Request) {
+        this.#url = input.url;
+        this.#method = input.method;
+        this.#headers = new Headers(input.headers);
+        this.#redirect = input.redirect;
+        this[kSignal] = input[kSignal];
+        if (init.body === undefined) src = input[kCloneBody]();
+      } else {
+        this.#url = new URL(String(input)).href;
+        this.#headers = new Headers();
+      }
+      if (init.method !== undefined) this.#method = normMethod(init.method);
+      if (init.headers !== undefined) this.#headers = new Headers(init.headers);
+      if ("signal" in init) this[kSignal] = init.signal ?? null;
+      if (init.redirect !== undefined) {
+        if (init.redirect !== "follow") throw new TypeError(`Request: redirect mode "${init.redirect}" is not supported`);
+        this.#redirect = "follow";
+      }
+      if (init.body != null) {
+        const { src: s, type } = extractBody(init.body);
+        src = s;
+        if (type !== null && !this.#headers.has("content-type")) this.#headers.set("content-type", type);
+      }
+      if (src !== null && (this.#method === "GET" || this.#method === "HEAD")) {
+        throw new TypeError("Request with GET/HEAD method cannot have body");
+      }
+      this[kSetBody](src);
+    }
+    get method() { return this.#method; }
+    get url() { return this.#url; }
+    get headers() { return this.#headers; }
+    get redirect() { return this.#redirect; }
+    get signal() {
+      if (this[kSignal] !== null) return this[kSignal];
+      return (this.#defaultSignal ??= new AbortController().signal);
+    }
+    clone() {
+      const r = new Request(this, { body: null });
+      r[kSetBody](this[kCloneBody]());
+      return r;
+    }
+    get [Symbol.toStringTag]() { return "Request"; }
+  }
+  define("Request", Request);
+
+  const nullBodyStatus = new Set([101, 103, 204, 205, 304]);
+  const kMake = Symbol("make");
+  class Response extends BodyBase {
+    #status = 200;
+    #statusText = "";
+    #headers;
+    #url = "";
+    #redirected = false;
+    #type = "default";
+    constructor(body = null, init) {
+      super();
+      init = init ?? {};
+      const status = init.status ?? 200;
+      if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError(`Response: invalid status ${status}`);
+      this.#status = status;
+      this.#statusText = String(init.statusText ?? "");
+      this.#headers = new Headers(init.headers);
+      if (body != null) {
+        if (nullBodyStatus.has(status)) throw new TypeError(`Response with status ${status} cannot have a body`);
+        const { src, type } = extractBody(body);
+        if (type !== null && !this.#headers.has("content-type")) this.#headers.set("content-type", type);
+        this[kSetBody](src);
+      }
+    }
+    static [kMake](status, statusText, headers, url, redirected, stream) {
+      const r = new Response(null);
+      r.#status = status;
+      r.#statusText = statusText;
+      r.#headers = headers;
+      r.#url = url;
+      r.#redirected = redirected;
+      r.#type = "basic";
+      r[kSetBody](stream);
+      return r;
+    }
+    static json(data, init) {
+      const text = JSON.stringify(data);
+      if (text === undefined) throw new TypeError("Response.json: value is not JSON-serializable");
+      const r = new Response(text, init);
+      r.headers.set("content-type", "application/json");
+      return r;
+    }
+    static error() {
+      const r = Response[kMake](0, "", new Headers(), "", false, null);
+      r.#type = "error";
+      return r;
+    }
+    get status() { return this.#status; }
+    get statusText() { return this.#statusText; }
+    get ok() { return this.#status >= 200 && this.#status <= 299; }
+    get headers() { return this.#headers; }
+    get url() { return this.#url; }
+    get redirected() { return this.#redirected; }
+    get type() { return this.#type; }
+    clone() {
+      const r = Response[kMake](this.#status, this.#statusText, new Headers(this.#headers), this.#url, this.#redirected, null);
+      r.#type = this.#type;
+      r[kSetBody](this[kCloneBody]());
+      return r;
+    }
+    get [Symbol.toStringTag]() { return "Response"; }
+  }
+  define("Response", Response);
+
+  // ---- fetch (over the egress host functions; Rust enforces every policy) ----
+
+  const host = G.__host ?? {};
+  const hostCall = async (name, arg) => {
+    const f = host[name];
+    if (typeof f !== "function") throw new TypeError(`fetch is unavailable: no ${name} host function`);
+    return JSON.parse(await f(JSON.stringify(arg)));
+  };
+  const fetchAbort = (id) => {
+    hostCall("fetch_abort", { id }).catch(() => {});
+  };
+  // A body nobody reads to the end or cancels is released when it is collected.
+  const unreadBodies = new FinalizationRegistry(fetchAbort);
+
+  async function fetch(input, init) {
+    const req = new Request(input, init);
+    const signal = req[kSignal];
+    signal?.throwIfAborted();
+    const body = req.body === null ? null : await req[kConsume]();
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      let state = "pending"; // "open" once the response arrived, "done" once finished
+      let id = null;
+      let controller = null;
+      const token = {};
+      const finish = () => {
+        state = "done";
+        signal?.removeEventListener("abort", onAbort);
+        unreadBodies.unregister(token);
+      };
+      const onAbort = () => {
+        if (state === "pending") {
+          // fetch_open is still in flight; its result is released when it arrives.
+          state = "done";
+          reject(signal.reason);
+        } else if (state === "open") {
+          finish();
+          fetchAbort(id);
+          controller.error(signal.reason);
+        }
+      };
+      signal?.addEventListener("abort", onAbort);
+      hostCall("fetch_open", {
+        method: req.method,
+        url: req.url,
+        headers: req.headers[kHeaderList],
+        body: body === null ? null : { $b64: toB64(body) },
+      }).then(
+        (r) => {
+          id = r.id;
+          if (state === "done") {
+            fetchAbort(id);
+            return;
+          }
+          state = "open";
+          const stream = new ReadableStream(
+            {
+              start(c) {
+                controller = c;
+              },
+              async pull(c) {
+                for (;;) {
+                  let res;
+                  try {
+                    res = await hostCall("fetch_read", { id });
+                  } catch (e) {
+                    if (state !== "open") return;
+                    finish();
+                    throw e;
+                  }
+                  if (state !== "open") return;
+                  if (res.done) {
+                    finish();
+                    c.close();
+                    return;
+                  }
+                  const bytes = fromB64(res.chunk.$b64);
+                  if (bytes.length > 0) {
+                    c.enqueue(bytes);
+                    return;
+                  }
+                }
+              },
+              cancel() {
+                if (state !== "open") return;
+                finish();
+                fetchAbort(id);
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          unreadBodies.register(stream, id, token);
+          resolve(Response[kMake](r.status, r.statusText, new Headers(r.headers), r.url, r.url !== req.url, stream));
+        },
+        (e) => {
+          if (state !== "pending") return;
+          state = "done";
+          signal?.removeEventListener("abort", onAbort);
+          reject(e);
+        },
+      );
+    });
+  }
+  define("fetch", fetch);
+
   // ---- process ----
 
   // pi-ai reads process.env lazily; an empty object keeps those reads from throwing.

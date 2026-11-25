@@ -22,8 +22,17 @@ log = { workspace = true }
 url = { workspace = true }
 sha2 = { workspace = true }
 getrandom = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
+bytes = { workspace = true }
 
 [dev-dependencies]
+test-support = { path = "../test-support" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }
+
+[[test]]
+name = "egress"
+required-features = ["test-hooks"]
