@@ -11,7 +11,7 @@ The steps below are the ones that worked on Linux x86_64. Run every command from
 | Rust | 1.97.0 |
 | JDK | 17 or newer (21 used) |
 | Android cmdline-tools | `commandlinetools-linux-16111833` |
-| Platform | `platforms;android-37.2` (compileSdk 37.2; minSdk and targetSdk 37) |
+| Platform | `platforms;android-37.2` (compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
 | build-tools | 37.0.0 |
 | NDK | r30, `ndk;30.0.16248370` |
 | cargo-ndk | 4.1.2 |

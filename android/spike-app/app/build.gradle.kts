@@ -66,7 +66,7 @@ android {
 
     defaultConfig {
         applicationId = "app.pidroid.spike"
-        minSdk = 37
+        minSdk = 36 // run.cloud emulators run Android 16 (API 36); owner decision 2026-11-25
         targetSdk = 37
         versionCode = 1
         versionName = "0.0.0-spike"
