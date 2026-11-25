@@ -8,7 +8,8 @@
     "build:conformance": "node build.mjs --conformance",
     "intl-audit": "node scripts/intl-audit.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\"",
+    "gen:types": "node scripts/gen-types.mjs"
   },
   "dependencies": {
     "@a2ui/agent": "0.2.1",
@@ -18,6 +19,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
+    "json-schema-to-typescript": "16.0.0",
     "typescript": "6.0.3"
   }
 }

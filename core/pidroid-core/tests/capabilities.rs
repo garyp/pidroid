@@ -1,0 +1,289 @@
+//! The capability schema, its generated wire types, parsing and default modes (spec §6.3, §7.3).
+
+use std::path::{Path, PathBuf};
+
+use pidroid_core::broker::capability::{
+    card_description, default_mode, parse_capability, Capability, CapabilityRequest, Defaults,
+    DeviceOp, FsOp, Mode, Mount, ParsedCapability,
+};
+use pidroid_core::broker::wire;
+use proptest::prelude::*;
+
+fn defaults() -> Defaults {
+    Defaults {
+        model_providers: vec!["anthropic".into()],
+        read_only_mcp_tools: vec![("github".into(), "search_issues".into())],
+    }
+}
+
+fn fs(mount: Mount, op: FsOp) -> Capability {
+    Capability::Fs { mount, op }
+}
+
+#[test]
+fn default_modes_match_spec() {
+    use Mode::*;
+    let d = defaults();
+    let mode = |c: Capability| default_mode(&c, &d);
+    // fs:/workspace:{read,write}: allow
+    assert_eq!(mode(fs(Mount::Workspace, FsOp::Read)), Allow);
+    assert_eq!(mode(fs(Mount::Workspace, FsOp::Write)), Allow);
+    // fs:/files:read / fs:/files:write: allow / ask
+    assert_eq!(mode(fs(Mount::Files, FsOp::Read)), Allow);
+    assert_eq!(mode(fs(Mount::Files, FsOp::Write)), Ask);
+    // fs:/inbox:read: allow
+    assert_eq!(mode(fs(Mount::Inbox, FsOp::Read)), Allow);
+    // net:<origin>: ask on first use
+    assert_eq!(
+        mode(Capability::Net {
+            origin: "https://a.example".into()
+        }),
+        Ask
+    );
+    // secret:<name>:inject: allow (origins are enforced by the placeholder rule)
+    assert_eq!(
+        mode(Capability::Secret {
+            name: "anthropic".into()
+        }),
+        Allow
+    );
+    // db:<namespace>: allow
+    assert_eq!(
+        mode(Capability::Db {
+            namespace: "notes".into()
+        }),
+        Allow
+    );
+    // surface:write: allow
+    assert_eq!(mode(Capability::Surface), Allow);
+    // device:share, device:intents.open: ask; device:notify.post: allow
+    assert_eq!(
+        mode(Capability::Device {
+            op: DeviceOp::Share
+        }),
+        Ask
+    );
+    assert_eq!(
+        mode(Capability::Device {
+            op: DeviceOp::IntentsOpen
+        }),
+        Ask
+    );
+    assert_eq!(
+        mode(Capability::Device {
+            op: DeviceOp::NotifyPost
+        }),
+        Allow
+    );
+    // model:<provider>: allow for the configured provider
+    assert_eq!(
+        mode(Capability::Model {
+            provider: "anthropic".into()
+        }),
+        Allow
+    );
+    // mcp:<server>/<tool>: ask, unless annotated read-only
+    let mcp = |s: &str, t: &str| Capability::Mcp {
+        server: s.into(),
+        tool: t.into(),
+    };
+    assert_eq!(mode(mcp("github", "create_issue")), Ask);
+    assert_eq!(mode(mcp("github", "search_issues")), Allow);
+    // Not in the table: deny.
+    assert_eq!(mode(fs(Mount::Inbox, FsOp::Write)), Deny);
+    assert_eq!(mode(fs(Mount::Extensions, FsOp::Read)), Deny);
+    assert_eq!(mode(fs(Mount::Extensions, FsOp::Write)), Deny);
+    assert_eq!(
+        mode(Capability::Model {
+            provider: "openai".into()
+        }),
+        Deny
+    );
+}
+
+fn examples(dir: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../schema/examples")
+        .join(dir);
+    let mut out: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    out.sort();
+    assert!(!out.is_empty(), "no examples in {}", dir.display());
+    out
+}
+
+fn load(path: &Path) -> Result<CapabilityRequest, String> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let w: wire::CapabilityRequest = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    CapabilityRequest::try_from(w).map_err(|e| e.to_string())
+}
+
+#[test]
+fn examples_roundtrip() {
+    for p in examples("valid") {
+        let req = load(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let card = card_description(&req);
+        assert!(
+            !card.contains('{'),
+            "{}: unfilled template {card:?}",
+            p.display()
+        );
+    }
+    for p in examples("invalid") {
+        assert!(load(&p).is_err(), "{} was accepted", p.display());
+    }
+}
+
+#[test]
+fn conversion_normalizes() {
+    let req = |json: &str| {
+        let w: wire::CapabilityRequest = serde_json::from_str(json).unwrap();
+        CapabilityRequest::try_from(w).unwrap()
+    };
+    let r =
+        req(r#"{"kind":"fs","mount":"/workspace","op":"read","path":"/workspace//a/./b/../c"}"#);
+    assert_eq!(r.capability, fs(Mount::Workspace, FsOp::Read));
+    assert_eq!(
+        r.params,
+        pidroid_core::broker::capability::Params::Fs {
+            path: "/workspace/a/c".into()
+        }
+    );
+    let r = req(
+        r#"{"kind":"net","origin":"HTTPS://A.Example:443","method":"post","url":"https://a.example/v1?q=1"}"#,
+    );
+    assert_eq!(
+        r.capability,
+        Capability::Net {
+            origin: "https://a.example".into()
+        }
+    );
+    assert_eq!(
+        r.params,
+        pidroid_core::broker::capability::Params::Net {
+            method: "POST".into(),
+            url: "https://a.example/v1?q=1".into()
+        }
+    );
+    let r = req(r#"{"kind":"device","op":"intents.open"}"#);
+    assert_eq!(
+        r.capability,
+        Capability::Device {
+            op: DeviceOp::IntentsOpen
+        }
+    );
+}
+
+fn one_of_each() -> Vec<Capability> {
+    vec![
+        fs(Mount::Files, FsOp::Write),
+        fs(Mount::Workspace, FsOp::Read),
+        Capability::Net {
+            origin: "https://a.example".into(),
+        },
+        Capability::Net {
+            origin: "http://localhost:8080".into(),
+        },
+        Capability::Secret {
+            name: "anthropic".into(),
+        },
+        Capability::Db {
+            namespace: "notes".into(),
+        },
+        Capability::Surface,
+        Capability::Device {
+            op: DeviceOp::IntentsOpen,
+        },
+        Capability::Model {
+            provider: "anthropic".into(),
+        },
+        Capability::Mcp {
+            server: "srv".into(),
+            tool: "tool".into(),
+        },
+    ]
+}
+
+#[test]
+fn display_parse_roundtrip() {
+    let shown: Vec<String> = one_of_each().iter().map(|c| c.to_string()).collect();
+    assert_eq!(
+        shown,
+        [
+            "fs:/files:write",
+            "fs:/workspace:read",
+            "net:https://a.example",
+            "net:http://localhost:8080",
+            "secret:anthropic:inject",
+            "db:notes",
+            "surface:write",
+            "device:intents.open",
+            "model:anthropic",
+            "mcp:srv/tool",
+        ]
+    );
+    for c in one_of_each() {
+        match parse_capability(&c.to_string()) {
+            Ok(ParsedCapability::Capability(p)) => assert_eq!(p, c),
+            other => panic!("{c}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        parse_capability("core:grants"),
+        Ok(ParsedCapability::CoreOnly(s)) if s == "core:grants"
+    ));
+    for bad in [
+        "",
+        "core:",
+        "fs:/shared:read",
+        "fs:/files:delete",
+        "net:ftp://a.example",
+        "net:https://a.example/path",
+        "secret:anthropic",
+        "secret::inject",
+        "db:",
+        "surface:read",
+        "device:vibrate",
+        "mcp:srv",
+        "mcp:/tool",
+        "camera:front",
+    ] {
+        assert!(parse_capability(bad).is_err(), "{bad:?} parsed");
+    }
+}
+
+#[test]
+fn card_text() {
+    let w: wire::CapabilityRequest =
+        serde_json::from_str(r#"{"kind":"fs","mount":"/files","op":"write","path":"/files/a.md"}"#)
+            .unwrap();
+    let req = CapabilityRequest::try_from(w).unwrap();
+    assert_eq!(card_description(&req), "Write files at /files/a.md");
+}
+
+proptest! {
+    #[test]
+    fn prop_display_parse(
+        https in any::<bool>(),
+        labels in prop::collection::vec("[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?", 1..4),
+        port in prop::option::of(1u16..),
+        namespace in "[A-Za-z0-9._-]{1,64}",
+    ) {
+        let scheme = if https { "https" } else { "http" };
+        let default_port = if https { 443 } else { 80 };
+        let host = format!("{}.example", labels.join("."));
+        let origin = match port {
+            Some(p) if p != default_port => format!("{scheme}://{host}:{p}"),
+            _ => format!("{scheme}://{host}"),
+        };
+        for c in [Capability::Net { origin }, Capability::Db { namespace }] {
+            match parse_capability(&c.to_string()) {
+                Ok(ParsedCapability::Capability(p)) => prop_assert_eq!(p, c),
+                other => prop_assert!(false, "{}: {:?}", c, other),
+            }
+        }
+    }
+}

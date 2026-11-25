@@ -1,0 +1,516 @@
+//! Capabilities: their names, the requests that carry them, and their default modes
+//! (spec §6.3, §7.3).
+//!
+//! A capability's string form (`fs:/files:write`, `net:https://a.example`, …) is what grants
+//! and audit rows store. A [`CapabilityRequest`] is a capability plus the parameters of one
+//! use, converted from the schema's [`wire`] types after validation and normalization.
+
+use std::fmt;
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+use super::wire;
+
+/// The schema, for the approval-card templates (its variants' descriptions).
+const SCHEMA: &str = include_str!("../../../schema/capabilities.schema.json");
+
+/// The reserved prefix of core-only names, which are never grantable.
+const CORE_PREFIX: &str = "core:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mount {
+    Files,
+    Inbox,
+    Workspace,
+    Extensions,
+}
+
+impl Mount {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Files => "/files",
+            Self::Inbox => "/inbox",
+            Self::Workspace => "/workspace",
+            Self::Extensions => "/extensions",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Files, Self::Inbox, Self::Workspace, Self::Extensions]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FsOp {
+    Read,
+    Write,
+}
+
+impl FsOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Read, Self::Write]
+            .into_iter()
+            .find(|o| o.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceOp {
+    Share,
+    IntentsOpen,
+    NotifyPost,
+}
+
+impl DeviceOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Share => "share",
+            Self::IntentsOpen => "intents.open",
+            Self::NotifyPost => "notify.post",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Share, Self::IntentsOpen, Self::NotifyPost]
+            .into_iter()
+            .find(|o| o.as_str() == s)
+    }
+}
+
+/// A grantable capability. Its fields are validated: names are [identifiers](is_identifier)
+/// and a `net` origin is in normalized form, so [`Display`](fmt::Display) and
+/// [`parse_capability`] round-trip.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Capability {
+    Fs { mount: Mount, op: FsOp },
+    Net { origin: String },
+    Secret { name: String },
+    Db { namespace: String },
+    Surface,
+    Device { op: DeviceOp },
+    Model { provider: String },
+    Mcp { server: String, tool: String },
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fs { mount, op } => write!(f, "fs:{}:{}", mount.as_str(), op.as_str()),
+            Self::Net { origin } => write!(f, "net:{origin}"),
+            Self::Secret { name } => write!(f, "secret:{name}:inject"),
+            Self::Db { namespace } => write!(f, "db:{namespace}"),
+            Self::Surface => f.write_str("surface:write"),
+            Self::Device { op } => write!(f, "device:{}", op.as_str()),
+            Self::Model { provider } => write!(f, "model:{provider}"),
+            Self::Mcp { server, tool } => write!(f, "mcp:{server}/{tool}"),
+        }
+    }
+}
+
+/// A parsed capability name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedCapability {
+    Capability(Capability),
+    /// A reserved `core:` name (`core:grants`, …), held whole. Never grantable.
+    CoreOnly(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid capability: {0}")]
+pub struct CapabilityParseError(pub String);
+
+fn err(msg: impl Into<String>) -> CapabilityParseError {
+    CapabilityParseError(msg.into())
+}
+
+/// The rule for secret names, db namespaces, model providers and MCP server and tool names:
+/// 1–128 bytes of `[A-Za-z0-9._-]`. It keeps capability strings unambiguous (no `:` or `/`).
+fn is_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn identifier(what: &str, s: &str) -> Result<String, CapabilityParseError> {
+    if is_identifier(s) {
+        Ok(s.to_owned())
+    } else {
+        Err(err(format!(
+            "{what} {s:?} must be 1-128 characters of [A-Za-z0-9._-]"
+        )))
+    }
+}
+
+/// Normalizes an `http`/`https` origin (lowercase, default port dropped). Anything with a
+/// path, query, fragment or credentials is not an origin.
+fn normalize_origin(s: &str) -> Result<String, CapabilityParseError> {
+    let bad = || err(format!("{s:?} is not an http(s) origin"));
+    let url = url::Url::parse(s).map_err(|_| bad())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || s.ends_with('/')
+    {
+        return Err(bad());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// Parses a capability name: the inverse of [`Capability`]'s `Display`, plus `core:` names.
+pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseError> {
+    if let Some(rest) = s.strip_prefix(CORE_PREFIX) {
+        return if is_identifier(rest) {
+            Ok(ParsedCapability::CoreOnly(s.to_owned()))
+        } else {
+            Err(err(format!("bad core name {s:?}")))
+        };
+    }
+    let (kind, rest) = s
+        .split_once(':')
+        .ok_or_else(|| err(format!("{s:?} has no kind")))?;
+    let cap = match kind {
+        "fs" => {
+            let (mount, op) = rest
+                .rsplit_once(':')
+                .ok_or_else(|| err(format!("bad fs capability {s:?}")))?;
+            Capability::Fs {
+                mount: Mount::parse(mount)
+                    .ok_or_else(|| err(format!("unknown mount {mount:?}")))?,
+                op: FsOp::parse(op).ok_or_else(|| err(format!("unknown fs op {op:?}")))?,
+            }
+        }
+        "net" => {
+            let origin = normalize_origin(rest)?;
+            Capability::Net { origin }
+        }
+        "secret" => {
+            let name = rest
+                .strip_suffix(":inject")
+                .ok_or_else(|| err(format!("{s:?} must end in :inject")))?;
+            Capability::Secret {
+                name: identifier("secret name", name)?,
+            }
+        }
+        "db" => Capability::Db {
+            namespace: identifier("db namespace", rest)?,
+        },
+        "surface" if rest == "write" => Capability::Surface,
+        "device" => Capability::Device {
+            op: DeviceOp::parse(rest).ok_or_else(|| err(format!("unknown device op {rest:?}")))?,
+        },
+        "model" => Capability::Model {
+            provider: identifier("model provider", rest)?,
+        },
+        "mcp" => {
+            let (server, tool) = rest
+                .split_once('/')
+                .ok_or_else(|| err(format!("{s:?} must be mcp:<server>/<tool>")))?;
+            Capability::Mcp {
+                server: identifier("MCP server", server)?,
+                tool: identifier("MCP tool", tool)?,
+            }
+        }
+        _ => return Err(err(format!("unknown capability {s:?}"))),
+    };
+    Ok(ParsedCapability::Capability(cap))
+}
+
+/// The parameters of one use of a capability.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Params {
+    None,
+    /// The normalized path, inside the capability's mount.
+    Fs {
+        path: String,
+    },
+    /// The uppercased method (default `GET`) and the normalized URL (default the origin).
+    Net {
+        method: String,
+        url: String,
+    },
+    /// The action's arguments (an object; empty when absent).
+    Device {
+        args: Value,
+    },
+}
+
+/// A validated request: a capability and the parameters of one use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapabilityRequest {
+    pub capability: Capability,
+    pub params: Params,
+}
+
+/// Resolves `.` and `..` lexically and collapses repeated `/`. The path must be absolute,
+/// without NUL, and must not climb above `/`.
+fn normalize_path(path: &str) -> Result<String, CapabilityParseError> {
+    if !path.starts_with('/') || path.contains('\0') {
+        return Err(err(format!("path {path:?} must be absolute")));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts
+                    .pop()
+                    .ok_or_else(|| err(format!("path {path:?} climbs above /")))?;
+            }
+            seg => parts.push(seg),
+        }
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
+    type Error = CapabilityParseError;
+
+    fn try_from(w: wire::CapabilityRequest) -> Result<Self, Self::Error> {
+        use wire::CapabilityRequest as W;
+        let (capability, params) = match w {
+            W::Fs { mount, op, path } => {
+                let mount = match mount {
+                    wire::Mount::Files => Mount::Files,
+                    wire::Mount::Inbox => Mount::Inbox,
+                    wire::Mount::Workspace => Mount::Workspace,
+                    wire::Mount::Extensions => Mount::Extensions,
+                };
+                let op = match op {
+                    wire::FsOp::Read => FsOp::Read,
+                    wire::FsOp::Write => FsOp::Write,
+                };
+                let path = normalize_path(&path)?;
+                let m = mount.as_str();
+                if !(path == m || path.strip_prefix(m).is_some_and(|r| r.starts_with('/'))) {
+                    return Err(err(format!("path {path:?} is outside {m}")));
+                }
+                (Capability::Fs { mount, op }, Params::Fs { path })
+            }
+            W::Net {
+                origin,
+                method,
+                url,
+            } => {
+                let origin = normalize_origin(&origin)?;
+                let method = match method {
+                    Some(m) if m.bytes().all(|b| b.is_ascii_alphabetic()) => m.to_ascii_uppercase(),
+                    Some(m) => return Err(err(format!("bad HTTP method {:?}", *m))),
+                    None => "GET".to_owned(),
+                };
+                let url = match url {
+                    Some(u) => {
+                        let parsed = url::Url::parse(&u)
+                            .map_err(|e| err(format!("bad URL {:?}: {e}", *u)))?;
+                        if parsed.origin().ascii_serialization() != origin {
+                            return Err(err(format!("URL {:?} is not on {origin}", *u)));
+                        }
+                        parsed.to_string()
+                    }
+                    None => format!("{origin}/"),
+                };
+                (Capability::Net { origin }, Params::Net { method, url })
+            }
+            W::Secret { name } => (
+                Capability::Secret {
+                    name: identifier("secret name", &name)?,
+                },
+                Params::None,
+            ),
+            W::Db { namespace } => (
+                Capability::Db {
+                    namespace: identifier("db namespace", &namespace)?,
+                },
+                Params::None,
+            ),
+            W::Surface => (Capability::Surface, Params::None),
+            W::Device { op, args } => {
+                let op = match op {
+                    wire::DeviceOp::Share => DeviceOp::Share,
+                    wire::DeviceOp::IntentsOpen => DeviceOp::IntentsOpen,
+                    wire::DeviceOp::NotifyPost => DeviceOp::NotifyPost,
+                };
+                (
+                    Capability::Device { op },
+                    Params::Device {
+                        args: Value::Object(args),
+                    },
+                )
+            }
+            W::Model { provider } => (
+                Capability::Model {
+                    provider: identifier("model provider", &provider)?,
+                },
+                Params::None,
+            ),
+            W::Mcp { server, tool } => (
+                Capability::Mcp {
+                    server: identifier("MCP server", &server)?,
+                    tool: identifier("MCP tool", &tool)?,
+                },
+                Params::None,
+            ),
+        };
+        Ok(Self { capability, params })
+    }
+}
+
+/// How a capability is decided when no grant applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// The configuration the default modes depend on.
+#[derive(Debug, Clone, Default)]
+pub struct Defaults {
+    /// Configured model providers; `model:<provider>` is allowed for these only.
+    pub model_providers: Vec<String>,
+    /// `(server, tool)` pairs whose server annotates the tool read-only.
+    pub read_only_mcp_tools: Vec<(String, String)>,
+}
+
+/// The spec §7.3 default for a capability. Anything not in the table is denied.
+pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
+    use Mode::*;
+    match cap {
+        Capability::Fs { mount, op } => match (mount, op) {
+            (Mount::Workspace, _) | (Mount::Files, FsOp::Read) | (Mount::Inbox, FsOp::Read) => {
+                Allow
+            }
+            (Mount::Files, FsOp::Write) => Ask,
+            (Mount::Inbox, FsOp::Write) | (Mount::Extensions, _) => Deny,
+        },
+        Capability::Net { .. } => Ask,
+        // Toward the secret's own origins only; the placeholder rule enforces that.
+        Capability::Secret { .. } => Allow,
+        Capability::Db { .. } => Allow,
+        Capability::Surface => Allow,
+        Capability::Device {
+            op: DeviceOp::Share | DeviceOp::IntentsOpen,
+        } => Ask,
+        Capability::Device {
+            op: DeviceOp::NotifyPost,
+        } => Allow,
+        Capability::Model { provider } if d.model_providers.contains(provider) => Allow,
+        Capability::Model { .. } => Deny,
+        Capability::Mcp { server, tool }
+            if d.read_only_mcp_tools
+                .iter()
+                .any(|(s, t)| s == server && t == tool) =>
+        {
+            Allow
+        }
+        Capability::Mcp { .. } => Ask,
+    }
+}
+
+/// The card templates by `kind`, read from the schema's variant descriptions.
+fn templates() -> &'static [(String, String)] {
+    static T: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    T.get_or_init(|| {
+        let schema: Value = serde_json::from_str(SCHEMA).expect("capability schema is JSON");
+        schema["definitions"]["CapabilityRequest"]["oneOf"]
+            .as_array()
+            .expect("CapabilityRequest is a oneOf")
+            .iter()
+            .map(|v| {
+                let kind = v["properties"]["kind"]["const"]
+                    .as_str()
+                    .expect("variant has a const kind");
+                let desc = v["description"]
+                    .as_str()
+                    .expect("variant has a description");
+                (kind.to_owned(), desc.to_owned())
+            })
+            .collect()
+    })
+}
+
+/// The approval-card text: the variant's schema template with each `{field}` filled in,
+/// first letter capitalized.
+pub fn card_description(req: &CapabilityRequest) -> String {
+    let (kind, fields): (&str, Vec<(&str, &str)>) = match (&req.capability, &req.params) {
+        (Capability::Fs { mount, op }, params) => {
+            let path = match params {
+                Params::Fs { path } => path.as_str(),
+                _ => mount.as_str(),
+            };
+            (
+                "fs",
+                vec![
+                    ("mount", mount.as_str()),
+                    ("op", op.as_str()),
+                    ("path", path),
+                ],
+            )
+        }
+        (Capability::Net { origin }, params) => {
+            let mut f = vec![("origin", origin.as_str())];
+            if let Params::Net { method, url } = params {
+                f.extend([("method", method.as_str()), ("url", url.as_str())]);
+            }
+            ("net", f)
+        }
+        (Capability::Secret { name }, _) => ("secret", vec![("name", name.as_str())]),
+        (Capability::Db { namespace }, _) => ("db", vec![("namespace", namespace.as_str())]),
+        (Capability::Surface, _) => ("surface", vec![]),
+        (Capability::Device { op }, _) => ("device", vec![("op", op.as_str())]),
+        (Capability::Model { provider }, _) => ("model", vec![("provider", provider.as_str())]),
+        (Capability::Mcp { server, tool }, _) => (
+            "mcp",
+            vec![("server", server.as_str()), ("tool", tool.as_str())],
+        ),
+    };
+    let template = templates()
+        .iter()
+        .find(|(k, _)| k == kind)
+        .map(|(_, t)| t.as_str())
+        .expect("every kind has a template");
+    // One pass, so a value is never itself searched for placeholders.
+    let mut text = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        text.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let field = after.find('}').and_then(|close| {
+            let name = &after[..close];
+            fields
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v, close))
+        });
+        match field {
+            Some((value, close)) => {
+                text.push_str(value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                text.push('{');
+                rest = after;
+            }
+        }
+    }
+    text.push_str(rest);
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
