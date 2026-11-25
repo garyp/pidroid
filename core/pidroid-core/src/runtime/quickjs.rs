@@ -5,8 +5,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rquickjs::function::{Rest, This};
 use rquickjs::promise::MaybePromise;
@@ -15,21 +16,46 @@ use rquickjs::{
     Persistent, Promise, TypedArray, Value,
 };
 
-use super::{HostFn, RuntimeError};
+use super::{HostFn, RuntimeError, RuntimeLimits};
 use crate::boundary::{self, B64_TAG, BIGINT_TAG};
 
-/// Start of the current CPU slice. The slice is restarted every time Rust hands control to JS
-/// (call / module load entry, host-promise resolution). Task 3's interrupt handler reads it.
+/// Start of the current CPU slice, as nanoseconds since `base`.
+///
+/// A slice starts every time Rust hands control to JS, before any JS runs, so time spent
+/// awaiting the host never counts. Reset points:
+/// - [`Engine::load_module`] (declaration and module evaluation) and [`Engine::call`];
+/// - host-promise resolution, in [`host_function`] just before the promise settles;
+/// - timer callbacks (Task 4) and `fetch_read` resolution (Task 6) must call
+///   [`SliceClock::start`] the same way before resuming JS.
+///
+/// The interrupt handler installed by [`Engine::new`] reads it.
 #[derive(Clone)]
-pub(super) struct SliceClock(Arc<Mutex<Instant>>);
+pub(super) struct SliceClock {
+    base: Instant,
+    start_ns: Arc<AtomicU64>,
+}
 
 impl SliceClock {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
+        Self {
+            base: Instant::now(),
+            start_ns: Arc::new(AtomicU64::new(0)),
+        }
     }
 
+    fn now_ns(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Starts a new slice now.
     pub(super) fn start(&self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+        self.start_ns.store(self.now_ns(), Ordering::Relaxed);
+    }
+
+    /// Time spent in the current slice.
+    fn elapsed(&self) -> Duration {
+        let start = self.start_ns.load(Ordering::Relaxed);
+        Duration::from_nanos(self.now_ns().saturating_sub(start))
     }
 }
 
@@ -51,12 +77,25 @@ pub(super) struct Engine {
 }
 
 impl Engine {
-    pub(super) async fn new(host: HashMap<String, HostFn>) -> Result<Self, RuntimeError> {
+    /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
+    /// that stops JS once the current slice exceeds `limits.cpu_slice`, or as soon as JS runs
+    /// again after `poisoned` is set.
+    pub(super) async fn new(
+        limits: RuntimeLimits,
+        host: HashMap<String, HostFn>,
+        poisoned: Arc<AtomicBool>,
+    ) -> Result<Self, RuntimeError> {
         let rt = AsyncRuntime::new().map_err(|e| RuntimeError::Js(e.to_string()))?;
+        rt.set_memory_limit(limits.heap_bytes).await;
+        let slice = SliceClock::new();
+        let watchdog = slice.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            poisoned.load(Ordering::Relaxed) || watchdog.elapsed() > limits.cpu_slice
+        })))
+        .await;
         let ctx = AsyncContext::full(&rt)
             .await
             .map_err(|e| RuntimeError::Js(e.to_string()))?;
-        let slice = SliceClock::new();
         let host_slice = slice.clone();
         ctx.with(move |ctx| -> Result<(), RuntimeError> {
             install_host(&ctx, host, host_slice).map_err(|e| js_error(&ctx, e))
@@ -258,8 +297,18 @@ fn replace<'js>(ctx: &Ctx<'js>, raw: Value<'js>, v: Value<'js>) -> rquickjs::Res
     Ok(v)
 }
 
-/// Converts an rquickjs error into `RuntimeError::Js`, taking the pending exception if any.
+/// QuickJS's uncatchable exception raised when the interrupt handler returns `true`.
+const INTERRUPTED: &str = "InternalError: interrupted";
+/// QuickJS's exception for an allocation that would exceed the memory limit.
+const OUT_OF_MEMORY: &str = "InternalError: out of memory";
+
+/// Converts an rquickjs error into a [`RuntimeError`], taking the pending exception if any.
+/// QuickJS's "interrupted" and "out of memory" `InternalError`s map to `CpuBudgetExceeded`
+/// and `HeapExhausted`; everything else is `Js`.
 fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> RuntimeError {
+    if matches!(e, rquickjs::Error::Allocation) {
+        return RuntimeError::HeapExhausted;
+    }
     if !e.is_exception() {
         return RuntimeError::Js(e.to_string());
     }
@@ -268,5 +317,9 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> RuntimeError {
         Ok(s) => s.0,
         Err(_) => "<unprintable exception>".to_string(),
     };
-    RuntimeError::Js(text)
+    match text.as_str() {
+        INTERRUPTED => RuntimeError::CpuBudgetExceeded,
+        OUT_OF_MEMORY => RuntimeError::HeapExhausted,
+        _ => RuntimeError::Js(text),
+    }
 }

@@ -1,9 +1,17 @@
 //! The runtime actor: a dedicated OS thread owning a current-thread tokio runtime, a
 //! `LocalSet` and the QuickJS [`Engine`]. Commands arrive over an mpsc channel and each one
 //! runs as its own local task, so several calls can be in flight at once.
+//!
+//! Once a command fails with `HeapExhausted` or `CpuBudgetExceeded`, or a command task panics,
+//! the actor is poisoned: every later command, and every call still in flight, returns
+//! [`RuntimeError::Poisoned`]. Callers must spawn a new runtime. A dead actor thread reads as
+//! `Poisoned` too.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
@@ -44,11 +52,9 @@ impl RuntimeHandle {
         let (init_tx, init_rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("pidroid-js".into())
-            .spawn(move || actor_main(host, rx, init_tx))
+            .spawn(move || actor_main(limits, host, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
-        init_rx
-            .recv()
-            .map_err(|_| RuntimeError::Js("runtime thread exited during startup".into()))??;
+        init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
         Ok(Self { tx, limits })
     }
 
@@ -86,21 +92,22 @@ impl RuntimeHandle {
 
     async fn request<T>(&self, cmd: impl FnOnce(Reply<T>) -> Command) -> Result<T, RuntimeError> {
         let (reply, rx) = oneshot::channel();
+        // A closed channel or a dropped reply means the actor thread or command task died.
         self.tx
             .send(cmd(reply))
-            .map_err(|_| RuntimeError::Js("runtime thread has stopped".into()))?;
-        rx.await
-            .map_err(|_| RuntimeError::Js("runtime dropped the request".into()))?
+            .map_err(|_| RuntimeError::Poisoned)?;
+        rx.await.map_err(|_| RuntimeError::Poisoned)?
     }
 }
 
 fn actor_main(
+    limits: RuntimeLimits,
     host: HashMap<String, HostFn>,
     mut rx: mpsc::UnboundedReceiver<Command>,
     init_tx: std::sync::mpsc::Sender<Result<(), RuntimeError>>,
 ) {
     let tokio_rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
     {
         Ok(rt) => rt,
@@ -113,7 +120,8 @@ fn actor_main(
     };
     let local = LocalSet::new();
     local.block_on(&tokio_rt, async move {
-        let engine = match Engine::new(host).await {
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let engine = match Engine::new(limits, host, poisoned.clone()).await {
             Ok(engine) => Rc::new(engine),
             Err(e) => {
                 let _ = init_tx.send(Err(e));
@@ -127,14 +135,17 @@ fn actor_main(
 
         while let Some(cmd) = rx.recv().await {
             let engine = engine.clone();
+            let poisoned = poisoned.clone();
             tokio::task::spawn_local(async move {
+                let _guard = PoisonOnPanic(poisoned.clone());
                 match cmd {
                     Command::Load {
                         name,
                         source,
                         reply,
                     } => {
-                        let _ = reply.send(engine.load_module(name, source).await);
+                        let res = guarded(&poisoned, engine.load_module(name, source)).await;
+                        let _ = reply.send(res);
                     }
                     Command::Call {
                         module,
@@ -142,7 +153,9 @@ fn actor_main(
                         args_json,
                         reply,
                     } => {
-                        let _ = reply.send(engine.call(&module, &export, args_json).await);
+                        let res =
+                            guarded(&poisoned, engine.call(&module, &export, args_json)).await;
+                        let _ = reply.send(res);
                     }
                 }
             });
@@ -155,4 +168,38 @@ fn actor_main(
     // Dropping the LocalSet drops any unfinished tasks (and their engine references)
     // before the tokio runtime goes away.
     drop(local);
+}
+
+/// Runs `op` unless the actor is poisoned, and poisons it when `op` hits a runtime limit.
+/// A command that finishes after the actor was poisoned (while it was in flight) reports
+/// `Poisoned`, whatever it returned.
+async fn guarded<T>(
+    poisoned: &AtomicBool,
+    op: impl Future<Output = Result<T, RuntimeError>>,
+) -> Result<T, RuntimeError> {
+    if poisoned.load(Ordering::Relaxed) {
+        return Err(RuntimeError::Poisoned);
+    }
+    let res = op.await;
+    if poisoned.load(Ordering::Relaxed) {
+        return Err(RuntimeError::Poisoned);
+    }
+    if matches!(
+        res,
+        Err(RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)
+    ) {
+        poisoned.store(true, Ordering::Relaxed);
+    }
+    res
+}
+
+/// Poisons the actor if a command task unwinds: the engine may be left inconsistent.
+struct PoisonOnPanic(Arc<AtomicBool>);
+
+impl Drop for PoisonOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
 }
