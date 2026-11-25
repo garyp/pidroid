@@ -1,6 +1,7 @@
-//! Wire types generated from `core/schema/capabilities.schema.json` (spec §6.3).
+//! Wire types generated from `core/schema/capabilities.schema.json` (spec §6.3) by
+//! `build.rs` with typify.
 //!
 //! Deserialize untrusted requests into these, then convert with
-//! [`TryFrom`](super::CapabilityRequest) into the validated domain types.
+//! [`TryFrom`](super::capability::CapabilityRequest) into the validated domain types.
 
-typify::import_types!(schema = "../schema/capabilities.schema.json");
+include!(concat!(env!("OUT_DIR"), "/wire.rs"));

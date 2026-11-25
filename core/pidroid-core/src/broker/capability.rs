@@ -152,21 +152,38 @@ fn identifier(what: &str, s: &str) -> Result<String, CapabilityParseError> {
     }
 }
 
-/// Normalizes an `http`/`https` origin (lowercase, default port dropped). Anything with a
-/// path, query, fragment or credentials is not an origin.
+/// Refuses control characters: the URL parser would silently drop some (tab, newline), and
+/// values reach the trusted card text.
+fn no_control_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
+    if s.chars().any(char::is_control) {
+        Err(err(format!("{what} {s:?} contains a control character")))
+    } else {
+        Ok(s)
+    }
+}
+
+/// Parses an `http`/`https` URL without credentials or a trailing-dot host.
+fn parse_http_url(what: &str, s: &str) -> Result<url::Url, CapabilityParseError> {
+    let bad = |why: &str| err(format!("{what} {s:?} {why}"));
+    let url = url::Url::parse(no_control_chars(what, s)?).map_err(|e| bad(&e.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad("is not http(s)"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(bad("has credentials"));
+    }
+    if url.host_str().is_none_or(|h| h.ends_with('.')) {
+        return Err(bad("has no host or a trailing-dot host"));
+    }
+    Ok(url)
+}
+
+/// Canonicalizes an `http`/`https` origin (lowercase, default port dropped, no trailing `/`).
+/// A path must normalize to `/`; a query or fragment is refused.
 fn normalize_origin(s: &str) -> Result<String, CapabilityParseError> {
-    let bad = || err(format!("{s:?} is not an http(s) origin"));
-    let url = url::Url::parse(s).map_err(|_| bad())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || s.ends_with('/')
-    {
-        return Err(bad());
+    let url = parse_http_url("origin", s)?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(err(format!("{s:?} is not an origin")));
     }
     Ok(url.origin().ascii_serialization())
 }
@@ -194,10 +211,11 @@ pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseErro
                 op: FsOp::parse(op).ok_or_else(|| err(format!("unknown fs op {op:?}")))?,
             }
         }
-        "net" => {
-            let origin = normalize_origin(rest)?;
-            Capability::Net { origin }
-        }
+        // Stored names are canonical; anything else is not a name this code wrote.
+        "net" if normalize_origin(rest)? == rest => Capability::Net {
+            origin: rest.to_owned(),
+        },
+        "net" => return Err(err(format!("origin {rest:?} is not canonical"))),
         "secret" => {
             let name = rest
                 .strip_suffix(":inject")
@@ -238,7 +256,8 @@ pub enum Params {
     Fs {
         path: String,
     },
-    /// The uppercased method (default `GET`) and the normalized URL (default the origin).
+    /// A declared URL (normalized, on the origin) and its uppercased method (default `GET`).
+    /// A `net` request without a URL has [`Params::None`]: origin scope.
     Net {
         method: String,
         url: String,
@@ -259,7 +278,8 @@ pub struct CapabilityRequest {
 /// Resolves `.` and `..` lexically and collapses repeated `/`. The path must be absolute,
 /// without NUL, and must not climb above `/`.
 fn normalize_path(path: &str) -> Result<String, CapabilityParseError> {
-    if !path.starts_with('/') || path.contains('\0') {
+    no_control_chars("path", path)?;
+    if !path.starts_with('/') {
         return Err(err(format!("path {path:?} must be absolute")));
     }
     let mut parts: Vec<&str> = Vec::new();
@@ -307,23 +327,30 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 url,
             } => {
                 let origin = normalize_origin(&origin)?;
-                let method = match method {
-                    Some(m) if m.bytes().all(|b| b.is_ascii_alphabetic()) => m.to_ascii_uppercase(),
-                    Some(m) => return Err(err(format!("bad HTTP method {:?}", *m))),
-                    None => "GET".to_owned(),
-                };
-                let url = match url {
-                    Some(u) => {
-                        let parsed = url::Url::parse(&u)
-                            .map_err(|e| err(format!("bad URL {:?}: {e}", *u)))?;
+                // Spec §7.3 step 4: parameters are matched only when declared; without a URL
+                // the request is decided at origin scope.
+                let params = match (url, method) {
+                    (None, None) => Params::None,
+                    (None, Some(_)) => return Err(err("a net method needs a url")),
+                    (Some(u), method) => {
+                        let method = match method {
+                            Some(m) if m.bytes().all(|b| b.is_ascii_alphabetic()) => {
+                                m.to_ascii_uppercase()
+                            }
+                            Some(m) => return Err(err(format!("bad HTTP method {:?}", *m))),
+                            None => "GET".to_owned(),
+                        };
+                        let parsed = parse_http_url("url", &u)?;
                         if parsed.origin().ascii_serialization() != origin {
                             return Err(err(format!("URL {:?} is not on {origin}", *u)));
                         }
-                        parsed.to_string()
+                        Params::Net {
+                            method,
+                            url: parsed.to_string(),
+                        }
                     }
-                    None => format!("{origin}/"),
                 };
-                (Capability::Net { origin }, Params::Net { method, url })
+                (Capability::Net { origin }, params)
             }
             W::Secret { name } => (
                 Capability::Secret {

@@ -1,5 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Name every enum as a shared definition (as Mount, FsOp and DeviceOp are). typify names an inline enum after its parent and property, so two variants with an inline `op` collide, and it silently gives both the first variant's values.",
   "description": "A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value.",
   "$ref": "#/definitions/CapabilityRequest",
   "definitions": {

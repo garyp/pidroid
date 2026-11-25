@@ -287,3 +287,78 @@ proptest! {
         }
     }
 }
+
+fn convert(json: &str) -> Result<CapabilityRequest, String> {
+    let w: wire::CapabilityRequest = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    CapabilityRequest::try_from(w).map_err(|e| e.to_string())
+}
+
+/// Spec §7.3 step 4: a `net` request without a URL declares no parameters, so it is decided
+/// at origin scope, never as a `GET /`.
+#[test]
+fn net_without_url_is_origin_scope() {
+    use pidroid_core::broker::capability::Params;
+    let r = convert(r#"{"kind":"net","origin":"https://a.example"}"#).unwrap();
+    assert_eq!(r.params, Params::None);
+    let r = convert(r#"{"kind":"net","origin":"https://a.example","url":"https://a.example/"}"#)
+        .unwrap();
+    assert_eq!(
+        r.params,
+        Params::Net {
+            method: "GET".into(),
+            url: "https://a.example/".into()
+        }
+    );
+    assert_eq!(card_description(&r), "Connect to https://a.example");
+    // A method needs a URL to apply to.
+    assert!(convert(r#"{"kind":"net","origin":"https://a.example","method":"POST"}"#).is_err());
+}
+
+#[test]
+fn origins_canonicalize_on_conversion_but_parse_only_canonical() {
+    for o in [
+        "https://a.example/",
+        "HTTPS://A.Example:443",
+        "https://a.example/.",
+    ] {
+        let r = convert(&format!(r#"{{"kind":"net","origin":"{o}"}}"#)).unwrap();
+        assert_eq!(
+            r.capability,
+            Capability::Net {
+                origin: "https://a.example".into()
+            },
+            "{o}"
+        );
+    }
+    for bad in [
+        "net:https://a.example/",
+        "net:HTTPS://a.example",
+        "net:https://A.example",
+        "net:https://a.example:443",
+        "net:https://a.example.",
+    ] {
+        assert!(parse_capability(bad).is_err(), "{bad:?} parsed");
+    }
+}
+
+#[test]
+fn conversion_refuses_trailing_dot_userinfo_and_control_chars() {
+    for json in [
+        r#"{"kind":"net","origin":"https://a.example."}"#,
+        r#"{"kind":"net","origin":"https://a.example","url":"https://u:p@a.example/x"}"#,
+        r#"{"kind":"net","origin":"https://a.example","url":"https://a.example/x\ty"}"#,
+        r#"{"kind":"net","origin":"https://a.exa\nmple"}"#,
+        r#"{"kind":"fs","mount":"/files","op":"read","path":"/files/a\u001b[2Jb"}"#,
+        r#"{"kind":"fs","mount":"/files","op":"read","path":"/files/a\u0000b"}"#,
+    ] {
+        assert!(convert(json).is_err(), "{json} was accepted");
+    }
+}
+
+/// Known leniency: typify makes `surface` a unit variant, and serde ignores extra fields on
+/// it although the schema forbids them. Harmless: `surface` carries no parameters.
+#[test]
+fn surface_extra_fields_are_ignored() {
+    let r = convert(r#"{"kind":"surface","extra":true}"#).unwrap();
+    assert_eq!(r.capability, Capability::Surface);
+}
