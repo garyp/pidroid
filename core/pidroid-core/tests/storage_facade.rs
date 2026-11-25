@@ -1,0 +1,261 @@
+//! The locked-down SQLite host facade (Task 7, Review Focus 1).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use pidroid_core::runtime::HostFn;
+use pidroid_core::storage::SqliteHost;
+use serde_json::{json, Value};
+
+struct Db {
+    host: Arc<SqliteHost>,
+    fns: HashMap<String, HostFn>,
+    dir: tempfile::TempDir,
+}
+
+impl Db {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Arc::new(SqliteHost::new(dir.path().to_path_buf()));
+        let fns = host.clone().host_fns();
+        Self { host, fns, dir }
+    }
+
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        let f = self
+            .fns
+            .get(name)
+            .unwrap_or_else(|| panic!("no host fn {name}"));
+        f(args.to_string())
+            .await
+            .map(|s| serde_json::from_str(&s).unwrap())
+    }
+
+    async fn open(&self, name: &str) -> Value {
+        self.call("sql_open", json!({"name": name})).await.unwrap()["handle"].clone()
+    }
+
+    fn path(&self, file: &str) -> std::path::PathBuf {
+        self.dir.path().join(file)
+    }
+}
+
+fn assert_code(res: Result<Value, String>, code: &str) {
+    match res {
+        Err(msg) => assert!(
+            msg.starts_with(&format!("{code}:")),
+            "expected {code}, got {msg}"
+        ),
+        Ok(v) => panic!("expected {code}, got Ok({v})"),
+    }
+}
+
+fn exists(p: &Path) -> bool {
+    p.exists()
+}
+
+#[tokio::test]
+async fn attach_denied() {
+    let db = Db::new();
+    let h = db.open("a.db").await;
+    let res = db
+        .call(
+            "sql_exec",
+            json!({"handle": h, "sql": "ATTACH DATABASE 'x.db' AS x"}),
+        )
+        .await;
+    assert_code(res, "SqlDenied");
+    // Relative to the process cwd as well as the host directory.
+    assert!(!exists(&db.path("x.db")));
+    assert!(!exists(Path::new("x.db")));
+}
+
+#[tokio::test]
+async fn vacuum_into_denied() {
+    let db = Db::new();
+    let h = db.open("a.db").await;
+    db.call(
+        "sql_exec",
+        json!({"handle": h, "sql": "CREATE TABLE t(x); INSERT INTO t VALUES (1)"}),
+    )
+    .await
+    .unwrap();
+    let res = db
+        .call(
+            "sql_exec",
+            json!({"handle": h, "sql": "VACUUM INTO 'y.db'"}),
+        )
+        .await;
+    assert_code(res, "SqlDenied");
+    assert!(!exists(&db.path("y.db")));
+    assert!(!exists(Path::new("y.db")));
+}
+
+#[tokio::test]
+async fn load_extension_denied() {
+    let db = Db::new();
+    let h = db.open("a.db").await;
+    let res = db
+        .call(
+            "sql_all",
+            json!({"handle": h, "sql": "SELECT load_extension('z')", "params": []}),
+        )
+        .await;
+    assert_code(res, "SqlDenied");
+}
+
+#[tokio::test]
+async fn pragma_rules() {
+    let db = Db::new();
+    let h = db.open("a.db").await;
+    assert_code(
+        db.call(
+            "sql_exec",
+            json!({"handle": h, "sql": "PRAGMA journal_mode=DELETE"}),
+        )
+        .await,
+        "SqlDenied",
+    );
+    db.call(
+        "sql_exec",
+        json!({"handle": h, "sql": "PRAGMA user_version=3"}),
+    )
+    .await
+    .unwrap();
+    let v = db
+        .call(
+            "sql_get",
+            json!({"handle": h, "sql": "PRAGMA user_version", "params": []}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v, json!({"row": {"user_version": 3}}));
+}
+
+#[tokio::test]
+async fn wal_normal_set() {
+    let db = Db::new();
+    let h = db.open("w.db").await;
+    let direct = rusqlite::Connection::open(db.path("w.db")).unwrap();
+    let mode: String = direct
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    // 1 = NORMAL. Read on the host's own connection: synchronous is per connection.
+    assert_eq!(
+        db.host.synchronous_for_test(h.as_u64().unwrap()).unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn name_validated() {
+    let db = Db::new();
+    for name in ["../x.db", "x", "X.db", "a/b.db", "", ".db"] {
+        assert_code(
+            db.call("sql_open", json!({"name": name})).await,
+            "BadHandle",
+        );
+    }
+    assert!(!exists(&db.dir.path().join("../x.db")));
+    assert_code(
+        db.call("sql_exec", json!({"handle": 999, "sql": "SELECT 1"}))
+            .await,
+        "BadHandle",
+    );
+}
+
+#[tokio::test]
+async fn values_roundtrip() {
+    let db = Db::new();
+    let h = db.open("v.db").await;
+    db.call(
+        "sql_exec",
+        json!({"handle": h, "sql": "CREATE TABLE t(i, b, n, s, f)"}),
+    )
+    .await
+    .unwrap();
+    let big = (1i64 << 60).to_string();
+    let changes = db
+        .call(
+            "sql_run_counted",
+            json!({"handle": h, "sql": "INSERT INTO t VALUES (?, ?, ?, ?, ?)",
+                   "params": [{"$bigint": big}, {"$b64": "AP8="}, null, "é", 1.5]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changes, json!({"changes": 1}));
+    let rows = db
+        .call(
+            "sql_all",
+            json!({"handle": h, "sql": "SELECT * FROM t", "params": []}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows,
+        json!({"rows": [{"i": {"$bigint": big}, "b": {"$b64": "AP8="}, "n": null, "s": "é", "f": 1.5}]})
+    );
+    // Safe integers stay plain numbers.
+    let row = db
+        .call(
+            "sql_get",
+            json!({"handle": h, "sql": "SELECT ? AS x", "params": [9007199254740991i64]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(row, json!({"row": {"x": 9007199254740991i64}}));
+    let none = db
+        .call(
+            "sql_get",
+            json!({"handle": h, "sql": "SELECT 1 WHERE 0", "params": []}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(none, json!({"row": null}));
+}
+
+#[tokio::test]
+async fn transactions_and_close() {
+    let db = Db::new();
+    let h = db.open("t.db").await;
+    db.call("sql_exec", json!({"handle": h, "sql": "CREATE TABLE t(x)"}))
+        .await
+        .unwrap();
+    db.call("sql_begin", json!({"handle": h})).await.unwrap();
+    db.call(
+        "sql_run",
+        json!({"handle": h, "sql": "INSERT INTO t VALUES (?)", "params": [1]}),
+    )
+    .await
+    .unwrap();
+    db.call("sql_rollback", json!({"handle": h})).await.unwrap();
+    db.call("sql_begin", json!({"handle": h})).await.unwrap();
+    db.call(
+        "sql_run",
+        json!({"handle": h, "sql": "INSERT INTO t VALUES (?)", "params": [2]}),
+    )
+    .await
+    .unwrap();
+    db.call("sql_commit", json!({"handle": h})).await.unwrap();
+    let rows = db
+        .call(
+            "sql_all",
+            json!({"handle": h, "sql": "SELECT x FROM t", "params": []}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows, json!({"rows": [{"x": 2}]}));
+    assert_code(
+        db.call("sql_exec", json!({"handle": h, "sql": "SELEC"}))
+            .await,
+        "SqlError",
+    );
+    db.call("sql_close", json!({"handle": h})).await.unwrap();
+    assert_code(
+        db.call("sql_exec", json!({"handle": h, "sql": "SELECT 1"}))
+            .await,
+        "BadHandle",
+    );
+}

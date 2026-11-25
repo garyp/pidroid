@@ -26,13 +26,20 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 bytes = { workspace = true }
+rusqlite = { workspace = true }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
 tokio = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
 
 [[test]]
 name = "egress"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "storage_facade"
 required-features = ["test-hooks"]

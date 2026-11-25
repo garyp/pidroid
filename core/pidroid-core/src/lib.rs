@@ -4,3 +4,4 @@ pub mod boundary;
 pub mod egress;
 pub mod runtime;
 pub mod shims;
+pub mod storage;

@@ -17,7 +17,11 @@ const shims = Object.fromEntries(
 
 fs.mkdirSync("dist", { recursive: true });
 const result = await build({
-  entryPoints: conformance ? ["src/entry.ts", "src/conformance.ts"] : ["src/entry.ts"],
+  // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
+  ...(conformance
+    ? { stdin: { contents: 'export * from "./src/entry.ts";\nexport * from "./src/conformance.ts";\n', resolveDir: ".", sourcefile: "conformance-entry.ts", loader: "ts" } }
+    : { entryPoints: ["src/entry.ts"] }),
+  outfile: `dist/${name}.mjs`,
   bundle: true,
   format: "esm",
   platform: "neutral",
@@ -25,8 +29,5 @@ const result = await build({
   conditions: ["import", "default"],
   metafile: true,
   alias: shims,
-  ...(conformance
-    ? { outdir: "dist", entryNames: "[name]" }
-    : { outfile: `dist/${name}.mjs` }),
 });
 fs.writeFileSync(`dist/${name}.meta.json`, JSON.stringify(result.metafile));

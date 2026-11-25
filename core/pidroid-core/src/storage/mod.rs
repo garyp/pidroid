@@ -1,0 +1,423 @@
+//! Locked-down SQLite for the agent runtime's Durable storage.
+//!
+//! JS never names a path: it opens a database by a plain file name inside the host's
+//! directory and gets a numeric handle back. Each connection is configured first
+//! (`journal_mode=WAL`, `synchronous=NORMAL`, no attached databases, length limits) and only
+//! then gets the [`authorizer`], which denies `ATTACH`/`DETACH` (and so `VACUUM INTO`),
+//! `load_extension` and every pragma outside a short allowlist.
+//!
+//! Host functions (see [`SqliteHost::host_fns`]):
+//!
+//! | Function | Arguments | Result |
+//! |---|---|---|
+//! | `sql_open` | `{name}` | `{handle}` |
+//! | `sql_exec` | `{handle, sql}` | `{}` |
+//! | `sql_run` | `{handle, sql, params}` | `{}` |
+//! | `sql_run_counted` | `{handle, sql, params}` | `{changes}` |
+//! | `sql_get` | `{handle, sql, params}` | `{row \| null}` |
+//! | `sql_all` | `{handle, sql, params}` | `{rows}` |
+//! | `sql_begin` | `{handle}` | `{}` (`BEGIN IMMEDIATE`) |
+//! | `sql_commit` | `{handle}` | `{}` |
+//! | `sql_rollback` | `{handle}` | `{}` |
+//! | `sql_close` | `{handle}` | `{}` |
+//!
+//! Rows are objects keyed by column name. Values use the boundary encoding: integers outside
+//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool.
+
+mod authorizer;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use futures::FutureExt;
+use rusqlite::limits::Limit;
+use rusqlite::types::{Value as SqlValue, ValueRef};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
+use serde_json::{json, Map, Value};
+
+use crate::boundary;
+use crate::runtime::HostFn;
+
+/// Longest SQL statement text.
+const MAX_SQL_LENGTH: i32 = 1024 * 1024;
+/// Longest string or blob value.
+const MAX_VALUE_LENGTH: i32 = 16 * 1024 * 1024;
+/// How long a statement waits for another connection's lock on the same file.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Prepared statements cached per connection (as chord's Node adapter does).
+const STATEMENT_CACHE: usize = 256;
+/// Largest integer magnitude JS numbers hold exactly; larger ones cross as `$bigint`.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageError {
+    #[error("SqlDenied: {0}")]
+    SqlDenied(String),
+    #[error("SqlError: {0}")]
+    SqlError(String),
+    #[error("BadHandle: {0}")]
+    BadHandle(String),
+}
+
+impl From<rusqlite::Error> for StorageError {
+    fn from(e: rusqlite::Error) -> Self {
+        // The authorizer's denial surfaces as SQLITE_AUTH from prepare.
+        if e.sqlite_error_code() == Some(ErrorCode::AuthorizationForStatementDenied) {
+            StorageError::SqlDenied(e.to_string())
+        } else {
+            StorageError::SqlError(e.to_string())
+        }
+    }
+}
+
+/// One open database: its connection and the flag its authorizer raises on a denial.
+struct Db {
+    conn: Connection,
+    denied: Arc<AtomicBool>,
+}
+
+type Conn = Arc<Mutex<Db>>;
+
+/// Opens databases in one directory and serves the `sql_*` host functions over them.
+pub struct SqliteHost {
+    dir: PathBuf,
+    conns: Mutex<HashMap<u64, Conn>>,
+    next_handle: AtomicU64,
+}
+
+impl SqliteHost {
+    /// A host whose databases are files directly inside `dir` (created on first open).
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            conns: Mutex::new(HashMap::new()),
+            next_handle: AtomicU64::new(1),
+        }
+    }
+
+    /// The `sql_*` host functions.
+    pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
+        let mut m: HashMap<String, HostFn> = HashMap::new();
+        m.insert("sql_open".into(), self.host_fn(|h, a| h.open(&a)));
+        m.insert(
+            "sql_exec".into(),
+            self.host_fn(|h, a| {
+                let sql = str_arg(&a, "sql")?;
+                h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
+            }),
+        );
+        m.insert(
+            "sql_run".into(),
+            self.host_fn(|h, a| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+                h.with_conn(&a, |c| run(c, sql, params).map(|_| json!({})))
+            }),
+        );
+        m.insert(
+            "sql_run_counted".into(),
+            self.host_fn(|h, a| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+                h.with_conn(&a, |c| {
+                    run(c, sql, params)?;
+                    Ok(json!({ "changes": c.changes() }))
+                })
+            }),
+        );
+        m.insert(
+            "sql_get".into(),
+            self.host_fn(|h, a| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+                h.with_conn(&a, |c| {
+                    let row = query(c, sql, params, Some(1))?.pop();
+                    Ok(json!({ "row": row.unwrap_or(Value::Null) }))
+                })
+            }),
+        );
+        m.insert(
+            "sql_all".into(),
+            self.host_fn(|h, a| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+                h.with_conn(&a, |c| Ok(json!({ "rows": query(c, sql, params, None)? })))
+            }),
+        );
+        for (name, sql) in [
+            ("sql_begin", "BEGIN IMMEDIATE"),
+            ("sql_commit", "COMMIT"),
+            ("sql_rollback", "ROLLBACK"),
+        ] {
+            m.insert(
+                name.into(),
+                self.host_fn(move |h, a| {
+                    h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
+                }),
+            );
+        }
+        m.insert("sql_close".into(), self.host_fn(|h, a| h.close(&a)));
+        m
+    }
+
+    /// Test-only: the live `synchronous` setting of `handle`'s connection (1 = NORMAL), read
+    /// with the authorizer lifted for the query (it denies that pragma to JS).
+    #[cfg(feature = "test-hooks")]
+    pub fn synchronous_for_test(&self, handle: u64) -> Result<i64, StorageError> {
+        let conn = self.conn(handle)?;
+        let mut db = lock(&conn);
+        let denied = db.denied.clone();
+        let c = &mut db.conn;
+        c.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> _>)?;
+        let res = c.query_row("PRAGMA synchronous", [], |r| r.get(0));
+        c.authorizer(Some(authorizer::authorizer(denied)))?;
+        Ok(res?)
+    }
+
+    /// Wraps `op` as a host function run on the blocking pool.
+    fn host_fn<F>(self: &Arc<Self>, op: F) -> HostFn
+    where
+        F: Fn(&SqliteHost, Value) -> Result<Value, StorageError> + Send + Sync + 'static,
+    {
+        let host = self.clone();
+        let op = Arc::new(op);
+        Arc::new(move |json: String| {
+            let host = host.clone();
+            let op = op.clone();
+            async move {
+                let task = tokio::task::spawn_blocking(move || {
+                    let args: Value = serde_json::from_str(&json).map_err(|e| {
+                        StorageError::SqlError(format!("bad host-call arguments: {e}"))
+                    })?;
+                    op(&host, args)
+                });
+                match task.await {
+                    Ok(res) => res.map(|v| v.to_string()).map_err(|e| e.to_string()),
+                    Err(e) => {
+                        Err(StorageError::SqlError(format!("sqlite task failed: {e}")).to_string())
+                    }
+                }
+            }
+            .boxed()
+        })
+    }
+
+    fn open(&self, args: &Value) -> Result<Value, StorageError> {
+        let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+        if !valid_name(name) {
+            return Err(StorageError::BadHandle(format!(
+                "invalid database name {name:?}"
+            )));
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| {
+            StorageError::SqlError(format!("cannot create database directory: {e}"))
+        })?;
+        let conn = open_locked_down(&self.dir.join(name))?;
+        let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        self.conns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(handle, Arc::new(Mutex::new(conn)));
+        Ok(json!({ "handle": handle }))
+    }
+
+    fn close(&self, args: &Value) -> Result<Value, StorageError> {
+        let handle = handle_arg(args)?;
+        let conn = self
+            .conns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&handle)
+            .ok_or_else(|| unknown_handle(handle))?;
+        // Waits for a statement still running on it; the file closes with the last reference.
+        drop(lock(&conn));
+        Ok(json!({}))
+    }
+
+    fn conn(&self, handle: u64) -> Result<Conn, StorageError> {
+        self.conns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&handle)
+            .cloned()
+            .ok_or_else(|| unknown_handle(handle))
+    }
+
+    fn with_conn(
+        &self,
+        args: &Value,
+        op: impl FnOnce(&Connection) -> Result<Value, rusqlite::Error>,
+    ) -> Result<Value, StorageError> {
+        let conn = self.conn(handle_arg(args)?)?;
+        let db = lock(&conn);
+        db.denied.store(false, Ordering::Relaxed);
+        op(&db.conn).map_err(|e| {
+            // A denied function reports SQLITE_ERROR, not SQLITE_AUTH; the flag catches it.
+            if db.denied.load(Ordering::Relaxed) {
+                StorageError::SqlDenied(e.to_string())
+            } else {
+                e.into()
+            }
+        })
+    }
+}
+
+/// Opens `path` and configures it before installing the authorizer.
+fn open_locked_down(path: &std::path::Path) -> Result<Db, StorageError> {
+    let mut c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mode: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StorageError::SqlError(format!(
+            "could not enable WAL (journal_mode is {mode})"
+        )));
+    }
+    c.execute_batch("PRAGMA synchronous=NORMAL")?;
+    c.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    c.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_LENGTH)?;
+    c.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_LENGTH)?;
+    c.busy_timeout(BUSY_TIMEOUT)?;
+    c.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+    let denied = Arc::new(AtomicBool::new(false));
+    c.authorizer(Some(authorizer::authorizer(denied.clone())))?;
+    Ok(Db { conn: c, denied })
+}
+
+/// `^[a-z0-9_-]{1,64}\.db$`
+fn valid_name(name: &str) -> bool {
+    name.strip_suffix(".db").is_some_and(|stem| {
+        (1..=64).contains(&stem.len())
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    })
+}
+
+fn lock(conn: &Conn) -> MutexGuard<'_, Db> {
+    // A panic mid-statement leaves SQLite itself consistent; keep serving the connection.
+    conn.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn unknown_handle(handle: u64) -> StorageError {
+    StorageError::BadHandle(format!("no open database {handle}"))
+}
+
+fn handle_arg(args: &Value) -> Result<u64, StorageError> {
+    args.get("handle")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| StorageError::BadHandle("missing database handle".into()))
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, StorageError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| StorageError::SqlError(format!("bad host-call arguments: missing {key}")))
+}
+
+/// Positional bindings from boundary-encoded JSON. A missing `params` means none.
+fn params_arg(args: &Value) -> Result<Vec<SqlValue>, StorageError> {
+    let Some(params) = args.get("params") else {
+        return Ok(Vec::new());
+    };
+    let list = params.as_array().ok_or_else(|| {
+        StorageError::SqlError("bad host-call arguments: params is not an array".into())
+    })?;
+    list.iter().map(to_sql).collect()
+}
+
+fn to_sql(v: &Value) -> Result<SqlValue, StorageError> {
+    let bad = || StorageError::SqlError(format!("unsupported SQLite value {v}"));
+    Ok(match v {
+        Value::Null => SqlValue::Null,
+        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => SqlValue::Integer(i),
+            None => SqlValue::Real(n.as_f64().ok_or_else(bad)?),
+        },
+        Value::String(s) => SqlValue::Text(s.clone()),
+        Value::Object(_) => {
+            if let Some(bytes) = boundary::decode_bytes(v) {
+                SqlValue::Blob(bytes)
+            } else if let Some(i) = boundary::decode_bigint_i128(v) {
+                SqlValue::Integer(i64::try_from(i).map_err(|_| {
+                    StorageError::SqlError(format!("bigint {i} does not fit SQLite INTEGER"))
+                })?)
+            } else {
+                return Err(bad());
+            }
+        }
+        Value::Array(_) => return Err(bad()),
+    })
+}
+
+fn to_json(v: ValueRef<'_>) -> Value {
+    match v {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) => json!(i),
+        ValueRef::Integer(i) => boundary::encode_bigint(i.to_string()),
+        // SQLite stores no NaN; infinities have no JSON form and become null.
+        ValueRef::Real(f) => json!(f),
+        ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => boundary::encode_bytes(b),
+    }
+}
+
+/// Runs one statement to completion, discarding any rows (as `node:sqlite`'s `run` does).
+fn run(c: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<(), rusqlite::Error> {
+    let mut stmt = c.prepare_cached(sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    while rows.next()?.is_some() {}
+    Ok(())
+}
+
+/// Runs one statement and returns up to `limit` rows as objects keyed by column name.
+fn query(
+    c: &Connection,
+    sql: &str,
+    params: Vec<SqlValue>,
+    limit: Option<usize>,
+) -> Result<Vec<Value>, rusqlite::Error> {
+    let mut stmt = c.prepare_cached(sql)?;
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut out = Vec::new();
+    while limit.is_none_or(|n| out.len() < n) {
+        let Some(row) = rows.next()? else { break };
+        let mut obj = Map::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            obj.insert(name.clone(), to_json(row.get_ref(i)?));
+        }
+        out.push(Value::Object(obj));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+
+    #[test]
+    fn names() {
+        for ok in ["a.db", "case-1_x.db", &format!("{}.db", "a".repeat(64))] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".db",
+            "A.db",
+            "a.DB",
+            "a",
+            "../a.db",
+            "a/b.db",
+            "a.db.db",
+            "a b.db",
+            "é.db",
+            &format!("{}.db", "a".repeat(65)),
+        ] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+}
