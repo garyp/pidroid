@@ -16,6 +16,9 @@
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
 //! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
 //!
+//! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
+//! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
+//!
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
 
@@ -42,6 +45,7 @@ pub use secrets::{
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::boundary;
+use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::HostFn;
 
 /// Most redirects followed for one `fetch`.
@@ -77,16 +81,17 @@ const BODY_HEADERS: &[&str] = &[
 pub enum EgressError {
     #[error("OriginNotAllowed: {0}")]
     OriginNotAllowed(String),
-    #[error("PlaceholderMisuse: {0}")]
-    PlaceholderMisuse(String),
+    /// A placeholder outside its one allowed place; `place` says where it was found.
+    #[error("PlaceholderMisuse: {detail}")]
+    PlaceholderMisuse { place: String, detail: String },
     #[error("Network: {0}")]
     Network(String),
     #[error("BadHandle: {0}")]
     BadHandle(String),
     #[error("Aborted: {0}")]
     Aborted(String),
-    #[error("SsrfBlocked: {0}")]
-    SsrfBlocked(String),
+    #[error("SsrfBlocked: {host} -> {ip}")]
+    SsrfBlocked { host: String, ip: IpAddr },
 }
 
 pub struct EgressConfig {
@@ -103,16 +108,20 @@ pub struct EgressConfig {
     pub dns_overrides: Vec<(String, IpAddr)>,
     /// How long one hop may wait for its response headers.
     pub header_timeout: Duration,
+    /// Where egress, placeholder refusals and SSRF blocks are recorded.
+    pub audit: Arc<dyn AuditSink>,
 }
 
-impl Default for EgressConfig {
-    fn default() -> Self {
+impl EgressConfig {
+    /// A config that allows nothing and audits to `audit`, with a 60 s header timeout.
+    pub fn new(audit: Arc<dyn AuditSink>) -> Self {
         Self {
             allowed_origins: Vec::new(),
             bindings: Vec::new(),
             origin_rewrites: Vec::new(),
             dns_overrides: Vec::new(),
             header_timeout: Duration::from_secs(60),
+            audit,
         }
     }
 }
@@ -132,6 +141,7 @@ struct Inner {
     secrets: Vec<String>,
     client: reqwest::Client,
     header_timeout: Duration,
+    audit: Arc<dyn AuditSink>,
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -237,6 +247,7 @@ impl Egress {
                 secrets,
                 client,
                 header_timeout: cfg.header_timeout,
+                audit: cfg.audit,
                 pending: Mutex::new(HashMap::new()),
                 bodies: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
@@ -358,7 +369,10 @@ fn network(e: reqwest::Error) -> EgressError {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     while let Some(s) = cur {
         if let Some(b) = s.downcast_ref::<SsrfBlockedError>() {
-            return EgressError::SsrfBlocked(b.to_string());
+            return EgressError::SsrfBlocked {
+                host: b.host.clone(),
+                ip: b.ip,
+            };
         }
         cur = s.source();
     }
@@ -374,6 +388,21 @@ fn network(e: reqwest::Error) -> EgressError {
 }
 
 impl Inner {
+    fn audit(&self, kind: AuditKind) {
+        self.audit.record(AuditEvent { ext: None, kind });
+    }
+
+    /// Audits a placeholder refusal for a request to `origin`; passes `e` through.
+    fn audit_refusal(&self, origin: &str, e: EgressError) -> EgressError {
+        if let EgressError::PlaceholderMisuse { place, .. } = &e {
+            self.audit(AuditKind::PlaceholderRefused {
+                origin: origin.to_string(),
+                place: place.clone(),
+            });
+        }
+        e
+    }
+
     /// Replaces every secret value in `s`.
     fn redact(&self, s: &str) -> String {
         let mut out = s.to_string();
@@ -421,10 +450,10 @@ impl Inner {
         if !is_blocked(ip) || authorized() {
             return Ok(());
         }
-        Err(EgressError::SsrfBlocked(format!(
-            "{} -> {ip}",
-            connect.host_str().unwrap_or_default()
-        )))
+        Err(EgressError::SsrfBlocked {
+            host: connect.host_str().unwrap_or_default().to_string(),
+            ip,
+        })
     }
 
     /// The URL actually connected to: `url` with a test-only origin rewrite applied.
@@ -477,7 +506,8 @@ impl Inner {
         let mut cancelled = cancel.as_ref().map(|g| g.rx.clone());
 
         let mut origin = self.check_origin(&req.url)?;
-        check_and_substitute(&mut req, &self.bindings)?;
+        check_and_substitute(&mut req, &self.bindings)
+            .map_err(|e| self.audit_refusal(&origin, e))?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -502,7 +532,8 @@ impl Inner {
                 )));
             }
             redirects += 1;
-            secrets::check_location(location.as_bytes())?;
+            secrets::check_location(location.as_bytes())
+                .map_err(|e| self.audit_refusal(&origin, e))?;
             let location = location
                 .to_str()
                 .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
@@ -567,14 +598,37 @@ impl Inner {
             Some(origins) => origins.contains(&origin),
             None => true,
         });
-        check_and_substitute(req, &self.bindings)?;
+        check_and_substitute(req, &self.bindings).map_err(|e| self.audit_refusal(&origin, e))?;
         Ok(origin)
     }
 
     /// Sends one hop and waits for its response headers, at most `header_timeout` and until
     /// `cancelled` turns `true`. Only reached after the origin and placeholder checks for this
-    /// hop.
+    /// hop. Audits the hop as `Egress` (status `None` if no headers arrived), or as
+    /// `SsrfBlocked` if the filter stopped it before connecting.
     async fn send(
+        &self,
+        req: &PreparedRequest,
+        origin: &str,
+        cancelled: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<reqwest::Response, EgressError> {
+        let res = self.send_unaudited(req, origin, cancelled).await;
+        self.audit(match &res {
+            Err(EgressError::SsrfBlocked { host, ip }) => AuditKind::SsrfBlocked {
+                host: host.clone(),
+                ip: ip.to_string(),
+            },
+            res => AuditKind::Egress {
+                method: req.method.clone(),
+                origin: origin.to_string(),
+                status: res.as_ref().ok().map(|r| r.status().as_u16()),
+                bytes_out: req.body.as_ref().map_or(0, |b| b.len() as u64),
+            },
+        });
+        res
+    }
+
+    async fn send_unaudited(
         &self,
         req: &PreparedRequest,
         origin: &str,
@@ -733,7 +787,7 @@ mod tests {
                 ("https://rewritten.test".into(), "http://127.0.0.1:7".into()),
                 ("https://far.test".into(), "http://10.0.0.1:7".into()),
             ],
-            ..EgressConfig::default()
+            ..EgressConfig::new(Arc::new(crate::policy::RecordingSink::default()))
         });
         let inner = egress.inner.clone();
         // A blocked literal that is not an authorized origin: refused before connecting.
@@ -744,7 +798,7 @@ mod tests {
         ] {
             let err = inner.send(&req(url), origin, None).await.unwrap_err();
             assert!(
-                matches!(&err, EgressError::SsrfBlocked(m) if m.contains(" -> ")),
+                matches!(&err, EgressError::SsrfBlocked { .. }) && err.to_string().contains(" -> "),
                 "{url}: {err}"
             );
         }

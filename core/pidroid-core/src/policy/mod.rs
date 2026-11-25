@@ -1,0 +1,269 @@
+//! `policy.db`: the trusted store for grants, the audit log and notices (spec §7.3, §7.4).
+//!
+//! Only Rust uses it. It lives at [`DataDir::policy_db`](crate::datadir::DataDir::policy_db),
+//! outside every facade's directory, has no authorizer, and the storage facade refuses its
+//! name. The `audit` table is append-only: triggers abort every `UPDATE` and `DELETE`.
+//!
+//! Calls are synchronous and short. They are Rust-initiated, so they are not charged to any
+//! runtime's [`CpuAccount`](crate::runtime::CpuAccount); an audit recorded from inside a
+//! facade call is charged with that call, as part of its blocking closure.
+
+mod audit;
+mod migrations;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection};
+use serde_json::Value;
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub use audit::RecordingSink;
+pub use audit::{AuditEvent, AuditKind, AuditSink};
+
+/// How long a statement waits for another connection's lock (an export snapshot, say).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum PolicyError {
+    #[error("policy storage: {0}")]
+    Sqlite(String),
+    #[error("policy data corrupt: {0}")]
+    Corrupt(String),
+}
+
+impl From<rusqlite::Error> for PolicyError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e.to_string())
+    }
+}
+
+/// One stored audit row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRecord {
+    pub id: i64,
+    pub at_ms: u64,
+    pub ext: Option<String>,
+    /// The [`AuditKind`] variant name.
+    pub kind: String,
+    /// The variant's fields as an object.
+    pub detail: Value,
+}
+
+/// What a notice in the Inbox is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    CapabilityRequired,
+    BudgetWarning,
+    BudgetCap,
+    StorageTerminal,
+}
+
+impl NoticeKind {
+    const ALL: [NoticeKind; 4] = [
+        Self::CapabilityRequired,
+        Self::BudgetWarning,
+        Self::BudgetCap,
+        Self::StorageTerminal,
+    ];
+
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CapabilityRequired => "CapabilityRequired",
+            Self::BudgetWarning => "BudgetWarning",
+            Self::BudgetCap => "BudgetCap",
+            Self::StorageTerminal => "StorageTerminal",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self, PolicyError> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or_else(|| PolicyError::Corrupt(format!("unknown notice kind {s:?}")))
+    }
+}
+
+/// An undismissed notice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub id: i64,
+    pub at_ms: u64,
+    pub kind: NoticeKind,
+    pub detail: Value,
+}
+
+pub struct PolicyStore {
+    conn: Mutex<Connection>,
+}
+
+impl PolicyStore {
+    /// Opens (creating it and its directory if needed) the policy database at `path` in WAL
+    /// mode and brings its schema up to date.
+    pub fn open(path: &Path) -> Result<Arc<Self>, PolicyError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| PolicyError::Sqlite(format!("cannot create {dir:?}: {e}")))?;
+        }
+        let mut c = Connection::open(path)?;
+        let mode: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(PolicyError::Sqlite(format!(
+                "could not enable WAL (journal_mode is {mode})"
+            )));
+        }
+        c.execute_batch("PRAGMA synchronous=NORMAL")?;
+        c.busy_timeout(BUSY_TIMEOUT)?;
+        migrations::migrate(&mut c)?;
+        Ok(Arc::new(Self {
+            conn: Mutex::new(c),
+        }))
+    }
+
+    /// The newest `limit` audit rows, newest first.
+    pub fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
+        let c = self.lock();
+        let mut stmt = c.prepare_cached(
+            "SELECT id, at_ms, ext, kind, detail_json FROM audit ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, at_ms, ext, kind, detail) = row?;
+            Ok(AuditRecord {
+                id,
+                at_ms: at_ms as u64,
+                ext,
+                kind,
+                detail: parse_json(&detail)?,
+            })
+        })
+        .collect()
+    }
+
+    /// Adds a notice and returns its id.
+    pub fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
+        let c = self.lock();
+        c.execute(
+            "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) VALUES (?1, ?2, NULL, ?3)",
+            params![now_ms(), kind.as_str(), detail.to_string()],
+        )?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// Adds a notice unless one of the same `kind` and `key` was already added on
+    /// `local_day` (the caller's local calendar date, e.g. `"2026-11-25"`), dismissed or not.
+    /// Returns the new notice's id, or `None` if it was a duplicate.
+    pub fn add_notice_once_per_day(
+        &self,
+        kind: NoticeKind,
+        key: &str,
+        local_day: &str,
+        detail: Value,
+    ) -> Result<Option<i64>, PolicyError> {
+        // JSON-encoded, so no choice of `key` can collide with another kind or day.
+        let dedupe =
+            serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize");
+        let c = self.lock();
+        let added = c.execute(
+            "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![now_ms(), kind.as_str(), dedupe, detail.to_string()],
+        )?;
+        Ok((added == 1).then(|| c.last_insert_rowid()))
+    }
+
+    /// Undismissed notices, newest first.
+    pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
+        let c = self.lock();
+        let mut stmt = c.prepare_cached(
+            "SELECT id, at_ms, kind, detail_json FROM notices WHERE dismissed = 0 \
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, at_ms, kind, detail) = row?;
+            Ok(Notice {
+                id,
+                at_ms: at_ms as u64,
+                kind: NoticeKind::parse(&kind)?,
+                detail: parse_json(&detail)?,
+            })
+        })
+        .collect()
+    }
+
+    /// Dismisses notice `id`. Dismissing an unknown or already dismissed notice does nothing.
+    pub fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError> {
+        self.lock()
+            .execute("UPDATE notices SET dismissed = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Runs `f` in one transaction, committed only if `f` returns `Ok`.
+    #[allow(dead_code)] // used by the broker, secrets and export (Tasks 7, 12a, 17)
+    pub(crate) fn with_tx<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, PolicyError>,
+    ) -> Result<T, PolicyError> {
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Test-only: runs `sql` on the store's own connection and returns the changed row count.
+    #[cfg(feature = "test-hooks")]
+    pub fn execute_for_test(&self, sql: &str) -> Result<usize, PolicyError> {
+        Ok(self.lock().execute(sql, [])?)
+    }
+
+    fn insert_audit(&self, event: &AuditEvent) -> Result<(), PolicyError> {
+        let (kind, detail) = event.kind.split();
+        self.lock().execute(
+            "INSERT INTO audit(at_ms, ext, kind, detail_json) VALUES (?1, ?2, ?3, ?4)",
+            params![now_ms(), event.ext, kind, detail.to_string()],
+        )?;
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic mid-statement leaves SQLite itself consistent; keep serving the connection.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl AuditSink for PolicyStore {
+    fn record(&self, event: AuditEvent) {
+        if let Err(e) = self.insert_audit(&event) {
+            log::error!(target: "pidroid::policy", "audit record lost ({:?}): {e}", event.kind.split().0);
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn parse_json(s: &str) -> Result<Value, PolicyError> {
+    serde_json::from_str(s).map_err(|e| PolicyError::Corrupt(format!("bad detail JSON: {e}")))
+}

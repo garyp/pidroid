@@ -62,3 +62,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "agent_lifecycle"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "policy"
+required-features = ["test-hooks"]

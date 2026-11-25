@@ -24,6 +24,9 @@
 //! Rows are objects keyed by column name. Values use the boundary encoding: integers outside
 //! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool,
 //! and its thread CPU is charged to the runtime's [`CpuAccount`] (ruling R-c).
+//!
+//! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
+//! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
 
 mod authorizer;
 
@@ -41,6 +44,7 @@ use serde_json::{json, Map, Value};
 
 use crate::boundary;
 use crate::datadir::DataDir;
+use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{CpuAccount, HostFn};
 
 /// Longest SQL statement text.
@@ -49,6 +53,8 @@ const MAX_SQL_LENGTH: i32 = 1024 * 1024;
 const MAX_VALUE_LENGTH: i32 = 16 * 1024 * 1024;
 /// How long a statement waits for another connection's lock on the same file.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The policy database's file name, which no facade may open.
+const RESERVED_NAME: &str = "policy.db";
 /// Prepared statements cached per connection (as chord's Node adapter does).
 const STATEMENT_CACHE: usize = 256;
 /// Largest integer magnitude JS numbers hold exactly; larger ones cross as `$bigint`.
@@ -75,8 +81,10 @@ impl From<rusqlite::Error> for StorageError {
     }
 }
 
-/// One open database: its connection and the flag its authorizer raises on a denial.
+/// One open database: its file name, connection and the flag its authorizer raises on a
+/// denial.
 struct Db {
+    name: String,
     conn: Connection,
     denied: Arc<AtomicBool>,
 }
@@ -90,6 +98,8 @@ pub struct SqliteHost {
     next_handle: AtomicU64,
     /// The cumulative CPU budget of the runtime these host functions serve.
     cpu: CpuAccount,
+    /// Where denials are recorded.
+    audit: Arc<dyn AuditSink>,
     /// The data directory's lock, held until the last owner of these connections is gone.
     /// Declared last so it is dropped after `conns`.
     _data_dir: Option<Arc<DataDir>>,
@@ -97,13 +107,14 @@ pub struct SqliteHost {
 
 impl SqliteHost {
     /// A host whose databases are files directly inside `dir` (created on first open). Every
-    /// call's blocking closure is charged to `cpu`.
-    pub fn new(dir: PathBuf, cpu: CpuAccount) -> Self {
+    /// call's blocking closure is charged to `cpu`; denials are recorded in `audit`.
+    pub fn new(dir: PathBuf, cpu: CpuAccount, audit: Arc<dyn AuditSink>) -> Self {
         Self {
             dir,
             conns: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             cpu,
+            audit,
             _data_dir: None,
         }
     }
@@ -111,10 +122,10 @@ impl SqliteHost {
     /// A host over `data_dir`'s database directory ([`DataDir::db_dir`]) that keeps the data
     /// directory (and its lock) open while it lives, so the lock cannot be released while any
     /// connection, or a host function that could open one, is still alive.
-    pub fn in_data_dir(data_dir: Arc<DataDir>, cpu: CpuAccount) -> Self {
+    pub fn in_data_dir(data_dir: Arc<DataDir>, cpu: CpuAccount, audit: Arc<dyn AuditSink>) -> Self {
         Self {
             _data_dir: Some(data_dir.clone()),
-            ..Self::new(data_dir.db_dir(), cpu)
+            ..Self::new(data_dir.db_dir(), cpu, audit)
         }
     }
 
@@ -224,7 +235,7 @@ impl SqliteHost {
 
     fn open(&self, args: &Value) -> Result<Value, StorageError> {
         let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
-        if !valid_name(name) {
+        if !valid_name(name) || name == RESERVED_NAME {
             return Err(StorageError::BadHandle(format!(
                 "invalid database name {name:?}"
             )));
@@ -232,7 +243,7 @@ impl SqliteHost {
         std::fs::create_dir_all(&self.dir).map_err(|e| {
             StorageError::SqlError(format!("cannot create database directory: {e}"))
         })?;
-        let conn = open_locked_down(&self.dir.join(name))?;
+        let conn = open_locked_down(&self.dir.join(name), name)?;
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         self.conns
             .lock()
@@ -271,19 +282,29 @@ impl SqliteHost {
         let conn = self.conn(handle_arg(args)?)?;
         let db = lock(&conn);
         db.denied.store(false, Ordering::Relaxed);
-        op(&db.conn).map_err(|e| {
+        let res = op(&db.conn).map_err(|e| {
             // A denied function reports SQLITE_ERROR, not SQLITE_AUTH; the flag catches it.
             if db.denied.load(Ordering::Relaxed) {
                 StorageError::SqlDenied(e.to_string())
             } else {
                 e.into()
             }
-        })
+        });
+        if let Err(StorageError::SqlDenied(detail)) = &res {
+            self.audit.record(AuditEvent {
+                ext: None,
+                kind: AuditKind::SqlDenied {
+                    db: db.name.clone(),
+                    detail: detail.clone(),
+                },
+            });
+        }
+        res
     }
 }
 
 /// Opens `path` and configures it before installing the authorizer.
-fn open_locked_down(path: &std::path::Path) -> Result<Db, StorageError> {
+fn open_locked_down(path: &std::path::Path, name: &str) -> Result<Db, StorageError> {
     let mut c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -304,7 +325,11 @@ fn open_locked_down(path: &std::path::Path) -> Result<Db, StorageError> {
     c.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     let denied = Arc::new(AtomicBool::new(false));
     c.authorizer(Some(authorizer::authorizer(denied.clone())))?;
-    Ok(Db { conn: c, denied })
+    Ok(Db {
+        name: name.to_string(),
+        conn: c,
+        denied,
+    })
 }
 
 /// `^[a-z0-9_-]{1,64}\.db$`

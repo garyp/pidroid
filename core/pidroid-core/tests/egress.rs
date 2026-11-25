@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pidroid_core::egress::{Egress, EgressConfig, SecretBinding};
+use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -28,9 +29,13 @@ fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, Stri
 }
 
 fn config(allowed: &[&str]) -> EgressConfig {
+    audited(allowed, Arc::new(RecordingSink::default()))
+}
+
+fn audited(allowed: &[&str], audit: Arc<RecordingSink>) -> EgressConfig {
     EgressConfig {
         allowed_origins: allowed.iter().map(|s| s.to_string()).collect(),
-        ..EgressConfig::default()
+        ..EgressConfig::new(audit)
     }
 }
 
@@ -729,4 +734,87 @@ async fn header_names_redacted_mixed_case_secret() {
         "secret reached JS: {v}"
     );
     assert!(seen.contains("x-kept"), "{v}");
+}
+
+// ---- Phase 1a Task 6: egress audit ----
+
+#[tokio::test]
+async fn egress_audited() {
+    let server = ScriptedServer::start(vec![ok_route("/a")]).await;
+    let o = server.origin();
+    let audit = Arc::new(RecordingSink::default());
+    let v = run(
+        Arc::new(Egress::new(audited(&[&o], audit.clone()))).host_fns(),
+        &o,
+        r#"const res = await fetch(origin + "/a", { method: "POST", body: "hello" });
+           return await res.text();"#,
+    )
+    .await;
+    assert_eq!(v, json!("ok"));
+    let events = audit.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0].kind,
+        AuditKind::Egress {
+            method: "POST".into(),
+            origin: o.clone(),
+            status: Some(200),
+            bytes_out: 5,
+        }
+    );
+}
+
+#[tokio::test]
+async fn refusal_audited() {
+    let server = ScriptedServer::start(vec![ok_route("/b")]).await;
+    let o = server.origin();
+    let audit = Arc::new(RecordingSink::default());
+    let v = run(
+        Arc::new(Egress::new(EgressConfig {
+            bindings: vec![binding(&[&o], "x-api-key", "")],
+            ..audited(&[&o], audit.clone())
+        }))
+        .host_fns(),
+        &o,
+        &catching(
+            r#"await fetch(origin + "/b", { method: "POST", headers: { "x-api-key": "pidroid-secret:anthropic" }, body: JSON.stringify({ k: "pidroid-secret:anthropic" }) })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "PlaceholderMisuse");
+    let events = audit.events.lock().unwrap().clone();
+    assert_eq!(
+        events.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
+        vec![AuditKind::PlaceholderRefused {
+            origin: o.clone(),
+            place: "body".into(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn ssrf_block_audited() {
+    let server = ScriptedServer::start(vec![ok_route("/r")]).await;
+    let p = port(&server.origin());
+    let o = format!("http://rebind.test:{p}");
+    let audit = Arc::new(RecordingSink::default());
+    let v = run(
+        Arc::new(Egress::new(EgressConfig {
+            dns_overrides: vec![("rebind.test".into(), "127.0.0.1".parse().unwrap())],
+            ..audited(&[&o], audit.clone())
+        }))
+        .host_fns(),
+        &o,
+        &catching(r#"await fetch(origin + "/r")"#),
+    )
+    .await;
+    assert_refused(&v, "SsrfBlocked");
+    let events = audit.events.lock().unwrap().clone();
+    assert_eq!(
+        events.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(),
+        vec![AuditKind::SsrfBlocked {
+            host: "rebind.test".into(),
+            ip: "127.0.0.1".into(),
+        }]
+    );
 }

@@ -98,8 +98,13 @@ fn placeholder_in(hay: &[u8]) -> Option<String> {
     Some(format!("{PLACEHOLDER_MARKER}{name}"))
 }
 
-fn misuse(placeholder: String, where_: impl fmt::Display) -> EgressError {
-    EgressError::PlaceholderMisuse(format!("{placeholder} {where_}"))
+/// A refusal for a placeholder found at `place` (`"body"`, `"url"`, `"header:<name>"`,
+/// `"location"` or `"method"`).
+fn misuse(placeholder: String, place: impl Into<String>, where_: impl fmt::Display) -> EgressError {
+    EgressError::PlaceholderMisuse {
+        place: place.into(),
+        detail: format!("{placeholder} {where_}"),
+    }
 }
 
 /// Applies the placeholder rule to `req` for its current origin, substituting bound header
@@ -112,18 +117,22 @@ pub fn check_and_substitute(
     bindings: &[(SecretBinding, String)],
 ) -> Result<(), EgressError> {
     if let Some(p) = placeholder_in(req.method.as_bytes()) {
-        return Err(misuse(p, "is not allowed in the request method"));
+        return Err(misuse(p, "method", "is not allowed in the request method"));
     }
     if let Some(p) = placeholder_in(req.url.as_str().as_bytes()) {
-        return Err(misuse(p, "is not allowed in the request URL"));
+        return Err(misuse(p, "url", "is not allowed in the request URL"));
     }
     if let Some(p) = req.body.as_deref().and_then(placeholder_in) {
-        return Err(misuse(p, "is not allowed in the request body"));
+        return Err(misuse(p, "body", "is not allowed in the request body"));
     }
     let origin = origin_of(&req.url);
     for h in &mut req.headers {
         if let Some(p) = placeholder_in(h.name.as_bytes()) {
-            return Err(misuse(p, "is not allowed in a header name"));
+            return Err(misuse(
+                p,
+                format!("header:{}", h.name),
+                "is not allowed in a header name",
+            ));
         }
         if h.secret_origins.is_some() {
             continue;
@@ -141,6 +150,7 @@ pub fn check_and_substitute(
         if candidates.is_empty() {
             return Err(misuse(
                 p,
+                format!("header:{}", h.name),
                 format_args!(
                     "is only allowed as the whole value of its bound header, not in header \"{}\"",
                     h.name
@@ -159,6 +169,7 @@ pub fn check_and_substitute(
         let Some((b, secret, origins)) = bound else {
             return Err(misuse(
                 p,
+                format!("header:{}", h.name),
                 format_args!(
                     "is not bound to origin {}",
                     origin.as_deref().unwrap_or("null")
@@ -174,7 +185,11 @@ pub fn check_and_substitute(
 /// Refuses a redirect `Location` that holds a placeholder, before the next hop is built.
 pub(super) fn check_location(location: &[u8]) -> Result<(), EgressError> {
     match placeholder_in(location) {
-        Some(p) => Err(misuse(p, "is not allowed in a redirect location")),
+        Some(p) => Err(misuse(
+            p,
+            "location",
+            "is not allowed in a redirect location",
+        )),
         None => Ok(()),
     }
 }

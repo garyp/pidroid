@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{CpuAccount, HostFn, RuntimeLimits};
 use pidroid_core::storage::SqliteHost;
 use serde_json::{json, Value};
@@ -12,17 +13,25 @@ struct Db {
     host: Arc<SqliteHost>,
     fns: HashMap<String, HostFn>,
     dir: tempfile::TempDir,
+    audit: Arc<RecordingSink>,
 }
 
 impl Db {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(RecordingSink::default());
         let host = Arc::new(SqliteHost::new(
             dir.path().to_path_buf(),
             CpuAccount::new(&RuntimeLimits::default()),
+            audit.clone(),
         ));
         let fns = host.clone().host_fns();
-        Self { host, fns, dir }
+        Self {
+            host,
+            fns,
+            dir,
+            audit,
+        }
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -261,4 +270,40 @@ async fn transactions_and_close() {
             .await,
         "BadHandle",
     );
+}
+
+// ---- Phase 1a Task 6: audit and the reserved policy name ----
+
+#[tokio::test]
+async fn denials_audited() {
+    let db = Db::new();
+    let h = db.open("a.db").await;
+    db.call("sql_exec", json!({"handle": h, "sql": "CREATE TABLE t(x)"}))
+        .await
+        .unwrap();
+    assert!(db.audit.events.lock().unwrap().is_empty());
+    let res = db
+        .call(
+            "sql_exec",
+            json!({"handle": h, "sql": "ATTACH DATABASE 'x.db' AS x"}),
+        )
+        .await;
+    assert_code(res, "SqlDenied");
+    let events = db.audit.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].ext, None);
+    assert!(
+        matches!(&events[0].kind, AuditKind::SqlDenied { db, .. } if db == "a.db"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn policy_name_reserved() {
+    let db = Db::new();
+    assert_code(
+        db.call("sql_open", json!({"name": "policy.db"})).await,
+        "BadHandle",
+    );
+    assert!(!exists(&db.path("policy.db")));
 }

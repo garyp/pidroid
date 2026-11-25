@@ -14,6 +14,9 @@
 //! any [`SqliteHost`] over it lives: every storage owner holds an `Arc` of it, so the lock is
 //! released only once the last connection owner is gone (after [`Agent::close`], a drop or a
 //! failed start), never while an old runtime can still write.
+//!
+//! The agent opens the trusted [`PolicyStore`] (`policy/policy.db`) once at start; storage and
+//! egress of every runtime record their audit events there.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -25,6 +28,7 @@ use tokio::sync::RwLock;
 
 use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, SecretBinding};
+use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{
     AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
@@ -106,6 +110,9 @@ pub enum AgentError {
     DataDirLocked,
     #[error("io: {0}")]
     Io(String),
+    /// `policy.db` could not be opened.
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
     /// [`Agent::close`]: the harness did not close in time.
     #[error("close timed out: {0}")]
     CloseTimeout(String),
@@ -124,6 +131,9 @@ impl From<DataDirError> for AgentError {
 struct Settings {
     /// The open data directory. Each [`SqliteHost`] holds a clone too, so its lock outlives
     /// the agent until the last storage owner (an old runtime's host functions) is gone.
+    /// The trusted policy store; the audit sink of every runtime's storage and egress.
+    /// Declared before `data_dir`, so it closes before the lock can be released.
+    policy: Arc<PolicyStore>,
     data_dir: Arc<DataDir>,
     api_key: String,
     anthropic_origin_rewrite: Option<String>,
@@ -169,8 +179,11 @@ impl Agent {
                 return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
             }
         }
+        let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
+        let policy = PolicyStore::open(&data_dir.policy_db())?;
         let settings = Settings {
-            data_dir: Arc::new(DataDir::open(cfg.data_dir)?),
+            policy,
+            data_dir,
             api_key: cfg.api_key,
             anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
             limits: cfg.limits,
@@ -442,13 +455,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .clone()
             .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
             .unwrap_or_default(),
-        ..EgressConfig::default()
+        ..EgressConfig::new(settings.policy.clone())
     }));
     // Each runtime gets a fresh budget, shared with its storage's blocking closures.
     let cpu = CpuAccount::new(&settings.limits);
     let sqlite = Arc::new(SqliteHost::in_data_dir(
         settings.data_dir.clone(),
         cpu.clone(),
+        settings.policy.clone(),
     ));
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());

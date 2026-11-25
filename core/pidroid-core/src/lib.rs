@@ -6,6 +6,7 @@ pub mod datadir;
 pub mod egress;
 #[cfg(target_os = "android")]
 mod jni;
+pub mod policy;
 pub mod runtime;
 pub mod shims;
 pub mod storage;

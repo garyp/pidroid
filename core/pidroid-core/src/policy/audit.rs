@@ -1,0 +1,114 @@
+//! Audit events and the sinks that record them.
+//!
+//! Recording never fails the caller: the action being audited has already happened (or been
+//! refused), so a storage error is logged and the event dropped.
+
+use serde::Serialize;
+use serde_json::Value;
+
+/// One audited action. `ext` names the extension behind it, `None` for the core and the
+/// harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEvent {
+    pub ext: Option<String>,
+    pub kind: AuditKind,
+}
+
+/// What happened. Stored as the variant name (`kind`) and its fields as a JSON object
+/// (`detail`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum AuditKind {
+    SqlDenied {
+        db: String,
+        detail: String,
+    },
+    /// One request hop; `status` is `None` when no response headers arrived.
+    Egress {
+        method: String,
+        origin: String,
+        status: Option<u16>,
+        bytes_out: u64,
+    },
+    PlaceholderRefused {
+        origin: String,
+        /// `"body"`, `"url"`, `"header:<name>"`, `"location"` or `"method"`.
+        place: String,
+    },
+    SsrfBlocked {
+        host: String,
+        ip: String,
+    },
+    CapabilityRequired {
+        capability: String,
+    },
+    CapabilityDenied {
+        capability: String,
+    },
+    GrantSet {
+        capability: String,
+        mode: String,
+        scope: String,
+    },
+    GrantRevoked {
+        capability: String,
+    },
+    ApprovalRequested {
+        id: String,
+        capability: String,
+    },
+    ApprovalAnswered {
+        id: String,
+        decision: String,
+        scope: String,
+    },
+    Budget {
+        metric: String,
+        /// `"80%"` or `"cap"`.
+        level: String,
+    },
+    SecretChanged {
+        name: String,
+        removed: bool,
+    },
+    Export,
+    Restore {
+        grants_restored: u32,
+    },
+}
+
+impl AuditKind {
+    /// The stored `(kind, detail)` pair; a variant without fields has detail `{}`.
+    pub(crate) fn split(&self) -> (String, Value) {
+        let mut v = serde_json::to_value(self).expect("audit kinds serialize");
+        let kind = v["kind"].as_str().unwrap_or_default().to_string();
+        let detail = match v.get_mut("detail") {
+            Some(d) => d.take(),
+            None => Value::Object(Default::default()),
+        };
+        (kind, detail)
+    }
+}
+
+/// Where audit events go.
+pub trait AuditSink: Send + Sync {
+    /// Records `event`. Never fails the caller; an error is logged.
+    fn record(&self, event: AuditEvent);
+}
+
+/// Test-only: keeps every event in memory.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Default)]
+pub struct RecordingSink {
+    pub events: std::sync::Mutex<Vec<AuditEvent>>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl AuditSink for RecordingSink {
+    fn record(&self, event: AuditEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+    }
+}
