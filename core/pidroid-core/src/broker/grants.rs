@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::capability::{
     parse_capability, Capability, CapabilityRequest, Mode, Params, ParsedCapability,
 };
-use super::{ApprovalId, Broker};
+use super::{ApprovalId, Broker, BrokerError};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 
 /// How long a [`GrantScope::OneHour`] grant lasts.
@@ -180,17 +180,18 @@ fn capability_from_str(s: &str) -> Result<Capability, PolicyError> {
 
 /// The canonical JSON of a request: object keys sorted (serde_json's map is a `BTreeMap`).
 pub(crate) fn request_json(req: &CapabilityRequest) -> String {
-    json!({"capability": req.capability.to_string(), "params": params_json(&req.params)})
+    json!({"capability": req.capability().to_string(), "params": params_json(req.params())})
         .to_string()
 }
 
 pub(crate) fn request_from_json(s: &str) -> Result<CapabilityRequest, PolicyError> {
     let v: Value =
         serde_json::from_str(s).map_err(|e| corrupt(format!("bad request JSON: {e}")))?;
-    Ok(CapabilityRequest {
-        capability: capability_from_str(&str_field(&v, "capability")?)?,
-        params: params_from_json(&v["params"])?,
-    })
+    CapabilityRequest::new(
+        capability_from_str(&str_field(&v, "capability")?)?,
+        params_from_json(&v["params"])?,
+    )
+    .map_err(|e| corrupt(format!("stored request: {e}")))
 }
 
 pub(crate) fn insert_grant(
@@ -295,7 +296,7 @@ pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option
     let applicable = || {
         grants
             .iter()
-            .filter(|g| g.capability == req.capability && g.target.covers(&req.params))
+            .filter(|g| g.capability == *req.capability() && g.target.covers(req.params()))
     };
     applicable()
         .find(|g| g.mode == Mode::Deny)
@@ -315,8 +316,29 @@ impl GrantAdmin {
             .with_tx(|tx| query_grants(tx, "ORDER BY id", []))
     }
 
-    /// Adds a grant and returns its id.
-    pub fn set(&self, spec: GrantSpec) -> Result<i64, PolicyError> {
+    /// Adds a grant and returns its id. Refuses a non-canonical capability, an `Exact`
+    /// target whose parameters are not a valid normalized use of it, and a `Once` scope on a
+    /// deny or ask grant (only an allow is consumed).
+    pub fn set(&self, spec: GrantSpec) -> Result<i64, BrokerError> {
+        let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
+        if spec.scope == GrantScope::Once && spec.mode != Mode::Allow {
+            return invalid(format!("a {} grant cannot be once", mode_str(spec.mode)));
+        }
+        let name = spec.capability.to_string();
+        if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
+        {
+            return invalid(format!("capability {name:?} is not canonical"));
+        }
+        if let Target::Exact(p) = &spec.target {
+            match CapabilityRequest::new(spec.capability.clone(), p.clone()) {
+                Ok(r) if r.params() == p => {}
+                _ => {
+                    return invalid(format!(
+                        "parameters {p:?} are not a normalized use of {name}"
+                    ))
+                }
+            }
+        }
         let now = self.broker.clock.now_ms();
         let id = self
             .broker

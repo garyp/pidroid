@@ -43,10 +43,11 @@ fn fixture() -> Fixture {
 }
 
 fn fs(mount: Mount, op: FsOp, path: &str) -> CapabilityRequest {
-    CapabilityRequest {
-        capability: Capability::Fs { mount, op },
-        params: Params::Fs { path: path.into() },
-    }
+    CapabilityRequest::new(
+        Capability::Fs { mount, op },
+        Params::Fs { path: path.into() },
+    )
+    .unwrap()
 }
 
 fn files_write(path: &str) -> CapabilityRequest {
@@ -54,24 +55,26 @@ fn files_write(path: &str) -> CapabilityRequest {
 }
 
 fn net_origin(origin: &str) -> CapabilityRequest {
-    CapabilityRequest {
-        capability: Capability::Net {
+    CapabilityRequest::new(
+        Capability::Net {
             origin: origin.into(),
         },
-        params: Params::None,
-    }
+        Params::None,
+    )
+    .unwrap()
 }
 
 fn net_url(origin: &str, url: &str) -> CapabilityRequest {
-    CapabilityRequest {
-        capability: Capability::Net {
+    CapabilityRequest::new(
+        Capability::Net {
             origin: origin.into(),
         },
-        params: Params::Net {
+        Params::Net {
             method: "GET".into(),
             url: url.into(),
         },
-    }
+    )
+    .unwrap()
 }
 
 /// Gates `req` for `task` and answers the approval it creates.
@@ -623,6 +626,194 @@ fn system_clock_is_sane() {
     let now = c.now_ms();
     assert!(now > NOON - 365 * 24 * 60 * MIN);
     assert!(c.local_offset_secs(now).abs() <= 14 * 3_600);
+}
+
+#[test]
+fn non_normalized_requests_are_refused() {
+    let fs_write = |mount, path: &str| {
+        CapabilityRequest::new(
+            Capability::Fs {
+                mount,
+                op: FsOp::Write,
+            },
+            Params::Fs { path: path.into() },
+        )
+    };
+    // A traversal that would slip past FsPrefix("/files/a").
+    assert!(fs_write(Mount::Files, "/files/a/../../workspace/x").is_err());
+    // A path outside the capability's own mount (would get /workspace's default Allow).
+    assert!(fs_write(Mount::Workspace, "/files/secret").is_err());
+    // A URL on another origin than the capability's (would ride an Any grant on A).
+    assert!(CapabilityRequest::new(
+        Capability::Net {
+            origin: "https://a.example".into()
+        },
+        Params::Net {
+            method: "GET".into(),
+            url: "https://b.example/x".into()
+        }
+    )
+    .is_err());
+    // A non-canonical capability, and parameters of the wrong kind.
+    assert!(CapabilityRequest::new(
+        Capability::Net {
+            origin: "HTTPS://A.example".into()
+        },
+        Params::None
+    )
+    .is_err());
+    assert!(CapabilityRequest::new(
+        Capability::Surface,
+        Params::Fs {
+            path: "/files".into()
+        }
+    )
+    .is_err());
+    assert!(fs_write(Mount::Files, "relative").is_err());
+    assert!(CapabilityRequest::new(
+        Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write
+        },
+        Params::None
+    )
+    .is_err());
+    // In-mount paths are normalized, net URLs and methods too.
+    assert_eq!(
+        fs_write(Mount::Files, "/files//a/./b/../c")
+            .unwrap()
+            .params(),
+        &Params::Fs {
+            path: "/files/a/c".into()
+        }
+    );
+    let r = CapabilityRequest::new(
+        Capability::Net {
+            origin: "https://a.example".into(),
+        },
+        Params::Net {
+            method: "post".into(),
+            url: "HTTPS://A.EXAMPLE/x/../y".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        r.params(),
+        &Params::Net {
+            method: "POST".into(),
+            url: "https://a.example/y".into()
+        }
+    );
+}
+
+#[test]
+fn nested_gate_honours_deny_once() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Once));
+    assert_eq!(
+        b.gate("t1", "write", std::slice::from_ref(&req), None, true)
+            .unwrap(),
+        GateVerdict::Deny {
+            capability: "fs:/files:write".into()
+        }
+    );
+}
+
+#[test]
+fn gate_deny_is_audited_and_noticed() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Always));
+    for task in ["t1", "t2"] {
+        assert!(matches!(
+            b.gate(task, "write", std::slice::from_ref(&req), None, false)
+                .unwrap(),
+            GateVerdict::Deny { .. }
+        ));
+    }
+    assert_eq!(capability_notices(&f.store), 1);
+    let denied = f
+        .store
+        .audit_tail(100)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == "CapabilityDenied")
+        .count();
+    assert_eq!(denied, 2);
+}
+
+#[test]
+fn mark_delivered_refuses_unknown_and_unanswered() {
+    let f = fixture();
+    let b = &f.broker;
+    assert!(b
+        .mark_delivered(&pidroid_core::broker::ApprovalId(
+            "apr_0000000000000000".into()
+        ))
+        .is_err());
+    let GateVerdict::Ask { approval_id } = b
+        .gate("t1", "write", &[files_write("/files/a.md")], None, false)
+        .unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    assert!(b.mark_delivered(&approval_id).is_err());
+    b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    b.mark_delivered(&approval_id).unwrap();
+    assert!(b.undelivered().unwrap().is_empty());
+}
+
+#[test]
+fn admin_set_refuses_bad_specs() {
+    let f = fixture();
+    let admin = f.broker.admin();
+    let files = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    for mode in [Mode::Deny, Mode::Ask] {
+        assert!(admin
+            .set(GrantSpec {
+                capability: files.clone(),
+                target: Target::Any,
+                mode,
+                scope: GrantScope::Once,
+            })
+            .is_err());
+    }
+    assert!(admin
+        .set(GrantSpec {
+            capability: Capability::Net {
+                origin: "HTTPS://A.example".into()
+            },
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .is_err());
+    assert!(admin
+        .set(GrantSpec {
+            capability: files.clone(),
+            target: Target::Exact(Params::Fs {
+                path: "/workspace/x".into()
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .is_err());
+    assert!(admin.list().unwrap().is_empty());
+    assert!(admin
+        .set(GrantSpec {
+            capability: files,
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Once,
+        })
+        .is_ok());
 }
 
 proptest! {

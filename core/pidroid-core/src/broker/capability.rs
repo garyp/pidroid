@@ -268,11 +268,74 @@ pub enum Params {
     },
 }
 
-/// A validated request: a capability and the parameters of one use.
+/// A validated request: a capability and the parameters of one use. Its fields are private,
+/// so every request went through [`CapabilityRequest::new`]: the capability is canonical, an
+/// `fs` path is normalized and inside the capability's mount, and a `net` URL is normalized
+/// and on the capability's origin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapabilityRequest {
-    pub capability: Capability,
-    pub params: Params,
+    capability: Capability,
+    params: Params,
+}
+
+impl CapabilityRequest {
+    /// Validates and normalizes a request. This is the only way to build one.
+    pub fn new(capability: Capability, params: Params) -> Result<Self, CapabilityParseError> {
+        let name = capability.to_string();
+        match parse_capability(&name) {
+            Ok(ParsedCapability::Capability(c)) if c == capability => {}
+            _ => return Err(err(format!("capability {name:?} is not canonical"))),
+        }
+        let params = match (&capability, params) {
+            (Capability::Fs { mount, .. }, Params::Fs { path }) => {
+                let path = normalize_path(&path)?;
+                let m = mount.as_str();
+                if !(path == m || path.strip_prefix(m).is_some_and(|r| r.starts_with('/'))) {
+                    return Err(err(format!("path {path:?} is outside {m}")));
+                }
+                Params::Fs { path }
+            }
+            (Capability::Net { .. }, Params::None) => Params::None,
+            (Capability::Net { origin }, Params::Net { method, url }) => {
+                if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    return Err(err(format!("bad HTTP method {method:?}")));
+                }
+                let parsed = parse_http_url("url", &url)?;
+                if parsed.origin().ascii_serialization() != *origin {
+                    return Err(err(format!("URL {url:?} is not on {origin}")));
+                }
+                Params::Net {
+                    method: method.to_ascii_uppercase(),
+                    url: parsed.to_string(),
+                }
+            }
+            (Capability::Device { .. }, Params::Device { args }) if args.is_object() => {
+                Params::Device { args }
+            }
+            (
+                Capability::Secret { .. }
+                | Capability::Db { .. }
+                | Capability::Surface
+                | Capability::Model { .. }
+                | Capability::Mcp { .. },
+                Params::None,
+            ) => Params::None,
+            (_, p) => return Err(err(format!("parameters {p:?} do not fit {name}"))),
+        };
+        Ok(Self { capability, params })
+    }
+
+    pub fn capability(&self) -> &Capability {
+        &self.capability
+    }
+
+    pub fn params(&self) -> &Params {
+        &self.params
+    }
+
+    pub fn into_parts(self) -> (Capability, Params) {
+        (self.capability, self.params)
+    }
 }
 
 /// Resolves `.` and `..` lexically and collapses repeated `/`. The path must be absolute,
@@ -300,6 +363,8 @@ fn normalize_path(path: &str) -> Result<String, CapabilityParseError> {
 impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
     type Error = CapabilityParseError;
 
+    /// Maps the wire shape onto a capability and raw parameters; [`CapabilityRequest::new`]
+    /// does all validation and normalization.
     fn try_from(w: wire::CapabilityRequest) -> Result<Self, Self::Error> {
         use wire::CapabilityRequest as W;
         let (capability, params) = match w {
@@ -314,12 +379,12 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                     wire::FsOp::Read => FsOp::Read,
                     wire::FsOp::Write => FsOp::Write,
                 };
-                let path = normalize_path(&path)?;
-                let m = mount.as_str();
-                if !(path == m || path.strip_prefix(m).is_some_and(|r| r.starts_with('/'))) {
-                    return Err(err(format!("path {path:?} is outside {m}")));
-                }
-                (Capability::Fs { mount, op }, Params::Fs { path })
+                (
+                    Capability::Fs { mount, op },
+                    Params::Fs {
+                        path: path.to_string(),
+                    },
+                )
             }
             W::Net {
                 origin,
@@ -332,23 +397,10 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 let params = match (url, method) {
                     (None, None) => Params::None,
                     (None, Some(_)) => return Err(err("a net method needs a url")),
-                    (Some(u), method) => {
-                        let method = match method {
-                            Some(m) if m.bytes().all(|b| b.is_ascii_alphabetic()) => {
-                                m.to_ascii_uppercase()
-                            }
-                            Some(m) => return Err(err(format!("bad HTTP method {:?}", *m))),
-                            None => "GET".to_owned(),
-                        };
-                        let parsed = parse_http_url("url", &u)?;
-                        if parsed.origin().ascii_serialization() != origin {
-                            return Err(err(format!("URL {:?} is not on {origin}", *u)));
-                        }
-                        Params::Net {
-                            method,
-                            url: parsed.to_string(),
-                        }
-                    }
+                    (Some(u), method) => Params::Net {
+                        method: method.map_or_else(|| "GET".to_owned(), |m| m.to_string()),
+                        url: u.to_string(),
+                    },
                 };
                 (Capability::Net { origin }, params)
             }
@@ -392,7 +444,7 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 Params::None,
             ),
         };
-        Ok(Self { capability, params })
+        Self::new(capability, params)
     }
 }
 

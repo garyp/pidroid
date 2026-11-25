@@ -48,6 +48,10 @@ pub enum BrokerError {
     UnknownApproval(String),
     #[error("approval {0} already answered")]
     AlreadyAnswered(String),
+    #[error("approval {0} not answered yet")]
+    Unanswered(String),
+    #[error("invalid grant: {0}")]
+    InvalidGrant(String),
     #[error(transparent)]
     Policy(#[from] PolicyError),
 }
@@ -110,7 +114,7 @@ impl Broker {
             }
         };
         let denied = mode == Mode::Deny;
-        self.refused(&req.capability.to_string(), denied, ext);
+        self.refused(&req.capability().to_string(), denied, ext);
         let what = describe(req);
         Err(if denied {
             CapabilityError::Denied(what)
@@ -133,8 +137,8 @@ impl Broker {
                 }
                 Ok(grants::grant_by_id(tx, id)?.is_some_and(|g| {
                     g.mode == Mode::Allow
-                        && g.capability == req.capability
-                        && g.target.covers(&req.params)
+                        && g.capability == *req.capability()
+                        && g.target.covers(req.params())
                 }))
             })
             .unwrap_or_else(|e| {
@@ -154,17 +158,23 @@ impl Broker {
     }
 
     /// The mode for `req` and the grant that decided it. A default `Deny` (anything outside
-    /// the spec's table) is final: no grant opens it.
+    /// the spec's table) is final: no grant opens it. A request that does not survive
+    /// re-validation unchanged is denied (defence in depth: construction already validates).
     fn evaluate(
         &self,
         c: &Connection,
         req: &CapabilityRequest,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
-        let default = default_mode(&req.capability, &self.defaults);
+        let revalidated = CapabilityRequest::new(req.capability().clone(), req.params().clone());
+        if revalidated.ok().as_ref() != Some(req) {
+            log::error!(target: "pidroid::broker", "request not normalized; denied");
+            return Ok((Mode::Deny, None));
+        }
+        let default = default_mode(req.capability(), &self.defaults);
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
-        let live = grants::live_grants(c, &req.capability, self.clock.now_ms())?;
+        let live = grants::live_grants(c, req.capability(), self.clock.now_ms())?;
         Ok(match grants::decide(&live, req) {
             Some(g) => (g.mode, Some(g.clone())),
             None => (default, None),
@@ -200,8 +210,8 @@ impl Broker {
 
 /// `"<capability> <params>"`, or the capability alone when there are no parameters.
 fn describe(req: &CapabilityRequest) -> String {
-    let cap = req.capability.to_string();
-    match &req.params {
+    let cap = req.capability().to_string();
+    match req.params() {
         Params::None => cap,
         Params::Fs { path } => format!("{cap} {path}"),
         Params::Net { method, url } => format!("{cap} {method} {url}"),

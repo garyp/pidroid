@@ -145,9 +145,9 @@ fn conversion_normalizes() {
     };
     let r =
         req(r#"{"kind":"fs","mount":"/workspace","op":"read","path":"/workspace//a/./b/../c"}"#);
-    assert_eq!(r.capability, fs(Mount::Workspace, FsOp::Read));
+    assert_eq!(*r.capability(), fs(Mount::Workspace, FsOp::Read));
     assert_eq!(
-        r.params,
+        *r.params(),
         pidroid_core::broker::capability::Params::Fs {
             path: "/workspace/a/c".into()
         }
@@ -156,13 +156,13 @@ fn conversion_normalizes() {
         r#"{"kind":"net","origin":"HTTPS://A.Example:443","method":"post","url":"https://a.example/v1?q=1"}"#,
     );
     assert_eq!(
-        r.capability,
+        *r.capability(),
         Capability::Net {
             origin: "https://a.example".into()
         }
     );
     assert_eq!(
-        r.params,
+        *r.params(),
         pidroid_core::broker::capability::Params::Net {
             method: "POST".into(),
             url: "https://a.example/v1?q=1".into()
@@ -170,7 +170,7 @@ fn conversion_normalizes() {
     );
     let r = req(r#"{"kind":"device","op":"intents.open"}"#);
     assert_eq!(
-        r.capability,
+        *r.capability(),
         Capability::Device {
             op: DeviceOp::IntentsOpen
         }
@@ -299,11 +299,11 @@ fn convert(json: &str) -> Result<CapabilityRequest, String> {
 fn net_without_url_is_origin_scope() {
     use pidroid_core::broker::capability::Params;
     let r = convert(r#"{"kind":"net","origin":"https://a.example"}"#).unwrap();
-    assert_eq!(r.params, Params::None);
+    assert_eq!(*r.params(), Params::None);
     let r = convert(r#"{"kind":"net","origin":"https://a.example","url":"https://a.example/"}"#)
         .unwrap();
     assert_eq!(
-        r.params,
+        *r.params(),
         Params::Net {
             method: "GET".into(),
             url: "https://a.example/".into()
@@ -323,7 +323,7 @@ fn origins_canonicalize_on_conversion_but_parse_only_canonical() {
     ] {
         let r = convert(&format!(r#"{{"kind":"net","origin":"{o}"}}"#)).unwrap();
         assert_eq!(
-            r.capability,
+            *r.capability(),
             Capability::Net {
                 origin: "https://a.example".into()
             },
@@ -360,5 +360,5 @@ fn conversion_refuses_trailing_dot_userinfo_and_control_chars() {
 #[test]
 fn surface_extra_fields_are_ignored() {
     let r = convert(r#"{"kind":"surface","extra":true}"#).unwrap();
-    assert_eq!(r.capability, Capability::Surface);
+    assert_eq!(*r.capability(), Capability::Surface);
 }

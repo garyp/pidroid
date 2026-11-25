@@ -90,9 +90,10 @@ impl Broker {
     /// The `beforeTool` gate for one tool call declaring `reqs`.
     ///
     /// - `Allow` when every request is allowed now.
-    /// - `Deny` when one is denied, by a grant or by a deny answer to this task's approval.
-    /// - With `nested`, the first request not allowed gives `Required` (`Deny` if denied) and
-    ///   a notice; no approval is created.
+    /// - `Deny` when one is denied, by a grant, a default or a deny answer to this task's
+    ///   approval (nested or not). It is audited and noticed like an `authorize` refusal.
+    /// - With `nested`, the first request that asks gives `Required` and a notice; no
+    ///   approval is created.
     /// - Otherwise each request that asks gets an approval (idempotent per task, request and
     ///   attempt), and the first is returned to park on. An approval answered allow whose
     ///   grant no longer covers the request is followed by a new attempt.
@@ -111,22 +112,14 @@ impl Broker {
             // (request JSON, capability, existing pending approval or the attempt to create)
             let mut plans: Vec<(String, String, Result<ApprovalId, i64>)> = Vec::new();
             for req in reqs {
-                let capability = req.capability.to_string();
+                let capability = req.capability().to_string();
+                let denied = Outcome::Refused {
+                    capability: capability.clone(),
+                    denied: true,
+                };
                 match self.evaluate(tx, req)?.0 {
                     Mode::Allow => continue,
-                    Mode::Deny if nested => {
-                        return Ok(Outcome::Refused {
-                            capability,
-                            denied: true,
-                        })
-                    }
-                    Mode::Deny => return Ok(Outcome::Verdict(GateVerdict::Deny { capability })),
-                    Mode::Ask if nested => {
-                        return Ok(Outcome::Refused {
-                            capability,
-                            denied: false,
-                        })
-                    }
+                    Mode::Deny => return Ok(denied),
                     Mode::Ask => {}
                 }
                 let rj = request_json(req);
@@ -139,12 +132,19 @@ impl Broker {
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
+                // A deny answer to this task's approval holds for nested calls too.
+                if matches!(&newest, Some((_, _, Some(a))) if a == "deny") {
+                    return Ok(denied);
+                }
+                if nested {
+                    return Ok(Outcome::Refused {
+                        capability,
+                        denied: false,
+                    });
+                }
                 let plan = match newest {
                     None => Err(0),
                     Some((id, _, None)) => Ok(ApprovalId(id)),
-                    Some((_, _, Some(a))) if a == "deny" => {
-                        return Ok(Outcome::Verdict(GateVerdict::Deny { capability }))
-                    }
                     Some((_, attempt, Some(_))) => Err(attempt + 1),
                 };
                 plans.push((rj, capability, plan));
@@ -241,13 +241,13 @@ impl Broker {
                 params![id.0, decision, scope.as_str(), now as i64],
             )?;
             if allow || scope != GrantScope::Once {
-                let req = request_from_json(&rj)?;
-                let target = match req.params {
+                let (capability, params) = request_from_json(&rj)?.into_parts();
+                let target = match params {
                     Params::None => Target::Any,
                     p => Target::Exact(p),
                 };
                 let spec = GrantSpec {
-                    capability: req.capability,
+                    capability,
                     target,
                     mode: if allow { Mode::Allow } else { Mode::Deny },
                     scope,
@@ -323,11 +323,23 @@ impl Broker {
         })
     }
 
-    pub fn mark_delivered(&self, id: &ApprovalId) -> Result<(), PolicyError> {
+    /// Marks an answer delivered. An unknown or unanswered approval is refused.
+    pub fn mark_delivered(&self, id: &ApprovalId) -> Result<(), BrokerError> {
         self.policy.with_tx(|tx| {
-            tx.execute("UPDATE approvals SET delivered = 1 WHERE id = ?1", [&id.0])?;
-            Ok(())
-        })
+            let answer: Option<Option<String>> = tx
+                .query_row("SELECT answer FROM approvals WHERE id = ?1", [&id.0], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            Ok(match answer {
+                None => Err(BrokerError::UnknownApproval(id.0.clone())),
+                Some(None) => Err(BrokerError::Unanswered(id.0.clone())),
+                Some(Some(_)) => {
+                    tx.execute("UPDATE approvals SET delivered = 1 WHERE id = ?1", [&id.0])?;
+                    Ok(())
+                }
+            })
+        })?
     }
 }
 
