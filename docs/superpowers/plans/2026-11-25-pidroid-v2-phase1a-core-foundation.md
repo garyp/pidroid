@@ -91,7 +91,7 @@ Add them exactly, the same way as Phase 0's pins.
 
 | Dependency | Version | Settings and use |
 |---|---|---|
-| `libc` | 0.2.191 (already in `Cargo.lock`) | `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` (Task 3), `localtime_r` (Task 8) |
+| `libc` | 0.2.191 (already in `Cargo.lock`) | `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` (Task 3), `tzset` + `localtime_r` (Task 8) |
 | `async-trait` | Phase 0 workspace pin | now a direct dep of `pidroid-core` (Task 2) |
 | `serde` | 1.0.229 | features `["derive"]`; replaces Phase 0's unpinned `"1"`; direct dep of `pidroid-core` (Task 2) |
 | `rusqlite` | Phase 0 pin | add feature `"backup"` (Task 17) |
@@ -125,15 +125,22 @@ If a pinned crate fails to build for `aarch64-linux-android` (the `scripts/test.
 | Table | Cap |
 |---|---|
 | Live timers | 10,000 |
-| Live `TextDecoder`s | 1,024 |
+| Live `TextDecoder`s holding carry-over bytes | 1,024 |
 | Open fetch requests and unread bodies | 64 |
 | SQLite handles | 64 |
 | VFS binary readers | 256 |
 | VFS directory readers | 256 |
 | VFS watches | 32 |
 | Entries in one watched tree | 10,000 |
+| Entries across all watches | 20,000 |
+| Pending approvals | 100 |
 
 Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` code `invalid` with the message `LimitExceeded: …`.
+
+- A fetch body frees its slot when it is read to the end, aborted, or garbage-collected (the `FinalizationRegistry` in `globals.js`).
+- A `TextDecoder` holds a slot only while it has carry-over bytes pending.
+- At the pending-approval cap, `gate` returns `Required` and adds a notice instead of creating an approval.
+- `agent_says` is cut to 500 characters.
 
 ### Data directory layout (proposal)
 
@@ -181,8 +188,9 @@ These are proposals:
 
 The filter checks the **resolved IP at connect time** on every hop. It has two parts, because reqwest never calls a resolver for an IP-literal URL:
 
-- **IP literals** are checked in `send`, on the connect URL of every hop, before the request is built.
-- **Hostnames** go through `SsrfResolver` (a `reqwest::dns::Resolve`), so the addresses checked are exactly the ones reqwest connects to.
+- **IP literals** are checked in `send`, on the connect URL of every hop (rewrite targets included), before the request is built. reqwest parses a literal host into a socket address before any resolution (`hyper-util` 0.1.21 `connect/http.rs`), so a resolver never sees it.
+- **Hostnames** go through `SsrfResolver` (a `reqwest::dns::Resolve`). Its `resolve` gets only a `Name`, not the origin, so it cannot apply per-origin grants. It drops every blocked address, **except loopback addresses for the name `localhost`**. Origin grants are checked before connecting, so `http://localhost:<port>` is reachable only when that origin is granted.
+- **Test-only DNS overrides** live inside `SsrfResolver`. Never use `ClientBuilder::resolve`, which bypasses a custom resolver.
 
 These addresses are blocked (the spec names private, loopback and link-local; the rest is a proposal):
 
@@ -191,11 +199,11 @@ These addresses are blocked (the spec names private, loopback and link-local; th
   - `192.0.0/24`, `192.0.2/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`;
   - `224/4`, `240/4`.
 - IPv6:
-  - `::/128`, `::1`, `::/96` (IPv4-compatible), `100::/64`, `2001::/23`, `2001:db8::/32`;
-  - `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`;
-  - for `::ffff:0:0/96`, `64:ff9b::/96` and `2002::/16` (6to4), the embedded IPv4 address is checked too.
+  - `::/128`, `::1`, `100::/64`, `2001::/23` (includes Teredo `2001::/32`), `2001:db8::/32`;
+  - `64:ff9b:1::/48`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`;
+  - for `::ffff:0:0/96` (mapped), `::/96` (IPv4-compatible), `64:ff9b::/96` (NAT64) and `2002::/16` (6to4), the embedded IPv4 address is checked against the IPv4 list.
 
-**Explicit grant** (proposal): a private address is reachable only through an **IP-literal** origin equal to it, and only when that origin is authorized. The resolver drops every blocked address unconditionally, so a hostname, `localhost` included, never reaches a private address. That stops DNS rebinding.
+**Explicit grant** (proposal): a private address is reachable only through an **IP-literal** origin equal to it when that origin is authorized, or through a granted `localhost` origin (loopback only). Any other hostname never reaches a private address. That stops DNS rebinding.
 
 Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for their target.
 
@@ -232,14 +240,15 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
   - the day is the date of `now_ms + 1000 × Clock::local_offset_secs(now_ms)`, so a timezone or DST change takes effect at the next check;
   - bytes are request plus response bytes;
   - they apply to every origin of any binding marked as a model provider, whatever JS path sends the request.
-- **At 80%:** one notice per metric per day.
-- **At the cap:** requests are refused with `BudgetExceeded`, with one notice and one audit row. The cap is checked when a request starts, so a response already streaming finishes.
+- **At 80%:** one notice per metric per local day.
+- **At the cap:** requests are refused with `BudgetExceeded`, with one notice and one `Budget{level:"cap"}` audit row per local day. Durable retries a refused request, so repeated refusals that day add neither. The cap is checked when a request starts, so a response already streaming finishes.
 - **The user** can raise or lift each cap; `None` means unlimited.
+- **Response bytes** count as JS reads them. A body JS abandons unread is not counted (accepted).
 - **No per-provider usage parsing in Rust** (§7.5). Spend comes from Durable's `harness.usage()`.
 
 ### SQL hardening (spec §7.4, §14; applied in Task 18)
 
-- **Build time:** `core/.cargo/config.toml` sets `[env] LIBSQLITE3_FLAGS = "-DSQLITE_OMIT_LOAD_EXTENSION"`, so the bundled SQLite has no `load_extension` (spec: "also disabled at build time").
+- **Build time:** `core/.cargo/config.toml` sets `[env] LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"`. The bundled build enables load-extension by default (`libsqlite3-sys` 0.40.0 `build.rs:179`) and reads this variable (`build.rs:340`). The bundled SQLite then has no `load_extension` (spec: "also disabled at build time").
 - **Every facade connection,** before the authorizer:
   - `SQLITE_DBCONFIG_DEFENSIVE` on;
   - `PRAGMA trusted_schema=OFF`.
@@ -254,7 +263,7 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
 - **Durable `onReport`** goes to the `policy.db` table `reports`, a ring of the newest 10,000 rows (proposal).
 - **Telemetry spans** go to `telemetry.db` through chord's `createSqliteTelemetry` over the facade, with `retentionMs` of 7 days (upstream default).
 - **`storage_failed` recovery.** The Rust core reopens storage after backoffs of 1 s, 4 s and 16 s (proposal; spec: up to 3 attempts). After that the Agent is `Terminal`, and a notice offers export.
-- **When the attempt count resets** (proposal): after a rebuilt runtime has run 5 minutes with no further `storage_failed` report. A runtime that boots but fails again within that window keeps counting, so flapping storage still ends `Terminal`. `Terminal` lasts for the life of the `Agent` value. A new `Agent::start` begins at `Running` with zero attempts, and the `StorageTerminal` notice stays until it is dismissed.
+- **When the attempt count resets:** only after the first successful storage commit after a reboot. A boot that makes no commit does not reset it, so persistent failure always reaches `Terminal`. `Terminal` lasts for the life of the `Agent` value. A new `Agent::start` begins at `Running` with zero attempts, and the `StorageTerminal` notice stays until it is dismissed.
 
 ### Export format (spec §7.4)
 
@@ -266,6 +275,7 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
   - `vfs/files/**`;
   - `vfs/extensions/**`.
 - **Left out:** `vfs/workspace`, `vfs/inbox`, `keys/` and every secret. Restore empties the workspace and inbox (proposal).
+- **Building the archive:** `tar::Builder::follow_symlinks(false)`. The policy snapshot runs `PRAGMA secure_delete=ON` before deleting its `secrets` rows, then `VACUUM`, so no deleted secret bytes stay in free pages.
 - **The restore threat model** is defined in Task 17. An archive is untrusted input, even one the user picks.
 
 ### VFS (spec §7.4)
@@ -359,13 +369,13 @@ These five inputs or conditions are implied by the spec but untested by any task
   - `b64_codecs_agree`, in `shims.rs`, loads `dist/agent.mjs`. For byte arrays of length 0–4 holding every value 0–255, plus 65,536 random bytes, it checks:
     - `JSON.parse(boundaryEncode(x)).$b64 === __b64.encode(x)`;
     - `__b64.decode(enc)` equals the bytes of `boundaryDecode(JSON.stringify({$b64: enc}))`.
-  - `conformance_bundle_fresh`, in `storage_conformance.rs`, asserts that the mtime of `runtime-js/dist/conformance.mjs` is at least the newest mtime under `runtime-js/src`. Otherwise it panics with "stale dist: run scripts/test.sh".
+  - `conformance_bundle_fresh`, in `storage_conformance.rs`, asserts that the mtimes of both `runtime-js/dist/conformance.mjs` and `runtime-js/dist/agent.mjs` (which `build.rs` embeds) are at least the newest mtime under `runtime-js/src`. Otherwise it panics with "stale dist: run scripts/test.sh".
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test shims --test storage_conformance`. Expected: FAIL (`__b64` and `boundaryEncode` undefined).
 - [ ] **Step 3: Write `scripts/test.sh`** (`set -euo pipefail`; runs from any working directory). In order:
   1. In `runtime-js`: `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, `npm run build:conformance`.
   2. In `core`: `cargo test -p pidroid-core` (no test hooks).
   3. In `core`: `cargo test --workspace --features pidroid-core/test-hooks`.
-  4. Only when `ANDROID_NDK_HOME` is set: from `core`, `cargo ndk -t arm64-v8a check -p pidroid-core --features test-hooks`, with the bindgen variables from `android/spike-app/README.md`. This keeps `jni.rs` compiling.
+  4. Only when `ANDROID_NDK_HOME` is set: from `core`, `cargo ndk -t arm64-v8a check -p pidroid-core --features test-hooks`, with the bindgen variables from `android/spike-app/README.md`. This keeps `jni.rs` compiling. When `ANDROID_NDK_HOME` is unset, the script prints `SKIPPED: Android check (ANDROID_NDK_HOME unset); jni.rs not compiled` to stderr and continues.
 
   Then expose `__b64` and add the two exports.
 - [ ] **Step 4: Run it and confirm it passes.** Run `scripts/test.sh`. Expected: every step passes.
@@ -463,7 +473,7 @@ pub struct RuntimeLimits {
     pub cpu_window_budget: Duration,    // 30 s CPU within any window
 }
 pub struct ThreadCpuClock;                     // pub fn now() -> Duration via libc::clock_gettime(CLOCK_THREAD_CPUTIME_ID)
-pub(crate) struct CpuWindow { /* ring of (wall Instant, cumulative CPU) samples, one per >= 1 s */ }
+pub(crate) struct CpuWindow { /* ring of (wall Instant, cumulative CPU) samples, one per cpu_window / 10 at most */ }
 impl CpuWindow { pub fn record(&mut self, wall: Instant, cpu_total: Duration); pub fn used(&self, wall: Instant) -> Duration; }
 #[derive(Clone)] pub struct CpuAccount { /* Arc<Mutex<CpuWindow>> plus an AtomicU64 of charged nanoseconds */ }
 impl CpuAccount {
@@ -480,11 +490,12 @@ impl CpuAccount {
 - **With `test-hooks`,** the shims install `globalThis.__test_cpu_ms(): number`, the actor thread's `ThreadCpuClock` in ms. Tests burn exact CPU with `const t = __test_cpu_ms(); while (__test_cpu_ms() - t < N) {}`, so results do not depend on machine load.
 
 - [ ] **Step 1: Write the failing tests.** Every CPU amount is burned with the `__test_cpu_ms` loop.
-  - `sleep_is_not_cpu`: with `cpu_slice` 200 ms, burning 150 ms, then a 500 ms host `sleep`, then burning 150 ms more succeeds. Under the Phase 0 wall clock this would trip.
+  - Unit, in `cpu.rs`: `thread_clock_ignores_sleep` (a 200 ms `std::thread::sleep` advances `ThreadCpuClock::now()` by less than 20 ms) and `thread_clock_counts_work` (a 200 ms busy loop advances it by 150–250 ms).
+  - Unit: `window_samples_finely`: with a 2 s window, `CpuWindow` keeps samples at most 200 ms apart, so `used` is accurate to 10% of the window.
   - `busy_loop_interrupted` (kept): still `CpuBudgetExceeded`, and the `__test_cpu_ms` value read right after is within 1 s of the limit.
   - `bundled_load_gets_trusted_slice`: with `cpu_slice` 100 ms and `trusted_load_slice` 5 s, a module whose top level burns 1 s of CPU loads with `Trust::Bundled` and fails with `CpuBudgetExceeded` under `Trust::Untrusted`.
   - `async_runaway_stopped`: with `cpu_window` 2 s and `cpu_window_budget` 500 ms, a `setTimeout(0)` chain burning 20 ms per callback ends with the runtime poisoned (the next call returns `Poisoned`). Each callback stays far below `cpu_slice`.
-  - `bounded_bursts_survive`: under the same window, 10 bursts of 20 ms each, 400 ms apart, do not poison.
+  - `bounded_bursts_survive`: under the same window, 10 bursts of 20 ms each, 400 ms apart (timed with host `sleep`), do not poison.
   - `blocking_host_cpu_charged` (ruling R-c): under the same window, a test host function that burns 200 ms of CPU inside `cpu.charged(..)` on `spawn_blocking`, called 5 times from JS, poisons the runtime. A host function that only sleeps 200 ms, called 5 times, does not.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.** `CpuWindow::used` returns `cpu_now − cpu_at(wall_now − window)`, using the oldest sample inside the window, or zero CPU at actor start.
@@ -530,7 +541,7 @@ impl CpuAccount {
 pub fn is_blocked(ip: std::net::IpAddr) -> bool;          // the Global Constraints list, embedded IPv4 included
 #[derive(Debug, thiserror::Error)] #[error("{host} -> {ip}")]
 pub struct SsrfBlockedError { pub host: String, pub ip: std::net::IpAddr }
-pub(crate) struct SsrfResolver { /* test-only dns overrides */ }  // impl reqwest::dns::Resolve; drops blocked addresses; none left -> SsrfBlockedError
+pub(crate) struct SsrfResolver { /* test-only dns overrides */ }  // impl reqwest::dns::Resolve; drops blocked addresses (loopback kept for `localhost`); none left -> SsrfBlockedError
 // EgressError gains SsrfBlocked(String)  ("SsrfBlocked: <host> -> <ip>")
 // EgressConfig gains:
 pub dns_overrides: Vec<(String /*host*/, std::net::IpAddr)>,   // test-hooks only; ignored otherwise like origin_rewrites
@@ -545,24 +556,24 @@ pub header_timeout: Duration,                                    // default 60 s
 | `fetch_abort` | `{id}` or `{requestId}` | `{}`; a `requestId` whose response headers have not arrived cancels the in-flight request |
 
 - `send` checks the connect URL of every hop. An IP-literal host is allowed only if it is not blocked, or if it equals an authorized origin's literal (`allowed_origins` here; broker grants from Task 12b), or if it is a test-only rewrite target.
-- `SsrfResolver` resolves with `tokio::net::lookup_host`, or with an override, and drops every blocked address unconditionally.
-- Egress maps a connect error to `SsrfBlocked` by walking the `source()` chain for `SsrfBlockedError`.
+- `SsrfResolver` resolves with `tokio::net::lookup_host`, or with one of its own `dns_overrides`, and drops every blocked address except loopback for `localhost`.
+- Egress maps a connect error to `SsrfBlocked` by walking the `source()` chain for `SsrfBlockedError`, before the generic `network(e)` mapping would turn it into `Network:`.
 - Waiting for the response headers races `header_timeout` and the request's cancel signal.
 - Response header **names** go through the same `redact` as values.
 - A `Location` header is scanned for `pidroid-secret:` before the next hop is built.
 
 - [ ] **Step 1: Write the failing tests:**
   - `ssrf_hostname_to_loopback_blocked`: allowed origin `http://rebind.test:<port>`, with `dns_overrides [("rebind.test", 127.0.0.1)]`. The fetch rejects `SsrfBlocked:`, and the server records 0 requests.
-  - `ssrf_localhost_name_blocked`: allowed origin `http://localhost:<port>` rejects `SsrfBlocked:`.
+  - `ssrf_localhost_loopback_only`: the allowed origin `http://localhost:<port>` succeeds against the loopback server. With `dns_overrides [("localhost", 10.0.0.1)]` it rejects `SsrfBlocked:` (only loopback is exempt for `localhost`).
   - `ssrf_ip_literal_allowed`: the allowed origin `http://127.0.0.1:<port>` succeeds.
   - `ssrf_unallowed_literal_blocked`: an allowed literal-loopback origin answers `302` to `http://127.0.0.2:<port2>/`, which is in `allowed_origins` only as `http://rebind.test:<port2>`. The redirect to the literal is refused `OriginNotAllowed:`.
   - `ssrf_redirect_to_private_blocked`: an allowed literal-loopback origin answers `302` to `http://rebind.test:<port2>`, which is allowed and overridden to `127.0.0.1`. The fetch rejects `SsrfBlocked:`, and the second server records 0 requests.
   - `abort_before_headers_cancels`: the server waits 5 s before its status line. `AbortController.abort()` at 100 ms rejects with `name === "AbortError"` within 500 ms. The server sees the connection closed before 5 s.
   - `header_timeout`: with `header_timeout` 200 ms and the same slow server, the fetch rejects `Network:` with `timed out` within 1 s.
-  - `placeholder_in_location_refused`: a bound origin answers `302 Location: http://127.0.0.1:<p2>/x?k=pidroid-secret:anthropic`. The fetch rejects `PlaceholderMisuse:`, and the second server records 0 requests.
+  - `placeholder_in_location_refused` (regression guard: `redirect_hop` already re-runs `check_and_substitute`, so this may pass at once): a bound origin answers `302 Location: http://127.0.0.1:<p2>/x?k=pidroid-secret:anthropic`. The fetch rejects `PlaceholderMisuse:`, and the second server records 0 requests.
   - `header_names_redacted`: the server sends the header `test-key: 1`, where `test-key` is the secret value. No name or value in the `headers` JS sees contains `test-key`.
-  - Unit: `blocked_ranges` asserts `is_blocked` for one address in every listed range, including `::ffff:10.0.0.1`, `64:ff9b::7f00:1`, `2002:7f00:1::` and `fec0::1`. It asserts `!is_blocked` for `1.1.1.1`, `2606:4700::1111` and `2002:0101:0101::`.
-  - Property: `prop_mapped_matches_v4` asserts `is_blocked(v4) == is_blocked(v4.to_ipv6_mapped())` for any `v4`.
+  - Unit: `blocked_ranges` asserts `is_blocked` for one address in every listed range, including `::ffff:10.0.0.1`, `64:ff9b::7f00:1`, `2002:7f00:1::` and `fec0::1`. Also `::7f00:1` (IPv4-compatible), `2001:0:1::1` (Teredo), `64:ff9b:1::1` and `100::1`. It asserts `!is_blocked` for `1.1.1.1`, `2606:4700::1111`, `2002:0101:0101::` and `::0101:0101`.
+  - Property: `prop_mapped_matches_v4` asserts, for any `v4` other than `0.0.0.0` and `0.0.0.1`, that `is_blocked(v4)` equals `is_blocked` of its mapped (`::ffff:v4`), IPv4-compatible (`::v4`), NAT64 (`64:ff9b::v4`) and 6to4 (`2002:v4::`) forms.
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test egress`, then `cargo test -p pidroid-core ssrf`. Expected: FAIL.
 - [ ] **Step 3: Implement it.** Install the resolver with `ClientBuilder::dns_resolver`. Existing tests use `127.0.0.1` origins, so they stay green under the literal rule.
 - [ ] **Step 4: Run them and confirm they pass.** Expected: PASS, with every Phase 0 egress test still green.
@@ -710,7 +721,7 @@ pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
     fn local_offset_secs(&self, at_ms: u64) -> i32;    // owner answer 2
 }
-pub struct SystemClock;                                 // offset from libc::localtime_r(..).tm_gmtoff
+pub struct SystemClock;                                 // offset: libc::tzset() once, then localtime_r(at).tm_gmtoff per instant (DST-correct)
 #[cfg(feature = "test-hooks")] pub struct ManualClock { /* AtomicU64 ms, AtomicI32 offset */ }  // set_ms, advance_ms, set_offset_secs
 pub fn local_day(clock: &dyn Clock) -> String;          // "YYYY-MM-DD" of now_ms + 1000 × local_offset_secs(now_ms)
 
@@ -724,7 +735,7 @@ pub struct PendingApproval { pub id: ApprovalId, pub task_id: String, pub tool: 
                              pub description: String, pub agent_says: Option<String>, pub created_ms: u64 }
 pub enum ApprovalAnswer { Allow(GrantScope), Deny(GrantScope) }
 pub struct Answered { pub id: ApprovalId, pub task_id: String, pub allow: bool }
-pub enum Verdict { Allow, Ask, Deny }
+pub struct Authorized { pub grant_id: Option<i64> }               // None when a default mode allowed it
 pub enum GateVerdict { Allow, Deny { capability: String }, Ask { approval_id: ApprovalId }, Required { capability: String } }
 #[derive(Debug, thiserror::Error)] pub enum CapabilityError {
     #[error("CapabilityRequired: {0}")] Required(String),            // "<capability> <params>"
@@ -737,8 +748,9 @@ pub enum GateVerdict { Allow, Deny { capability: String }, Ask { approval_id: Ap
 pub struct Broker;
 impl Broker {
     pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self>;
-    pub fn check(&self, req: &CapabilityRequest) -> Verdict;                                    // consumes nothing
-    pub fn authorize(&self, req: &CapabilityRequest, ext: Option<&str>) -> Result<(), CapabilityError>; // host calls; consumes Once atomically; audits and notices refusals
+    pub fn check(&self, req: &CapabilityRequest) -> Mode;                                       // consumes nothing
+    pub fn authorize(&self, req: &CapabilityRequest, ext: Option<&str>) -> Result<Authorized, CapabilityError>; // host calls; consumes Once atomically; audits and notices refusals
+    pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest) -> bool;              // a later redirect hop of the same fetch_open, matched against the grant already used
     pub fn gate(&self, task_id: &str, tool: &str, reqs: &[CapabilityRequest], agent_says: Option<String>, nested: bool) -> Result<GateVerdict, PolicyError>;
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError>;
     pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError>;
@@ -759,23 +771,26 @@ impl ApprovalChannel { pub fn offline(broker: Arc<Broker>) -> Self; pub fn pendi
   - Otherwise it is idempotent. The approval id is `sha256(task_id ‖ canonical request JSON ‖ attempt)`. While the newest approval for a (task, request) pair is pending, `gate` returns it again.
   - If the newest approval was answered **deny** (any scope), `gate` returns `Deny` for that pair and never asks again.
   - If it was answered allow and its grant no longer covers the request (expired or consumed), `gate` creates one with `attempt + 1`, because Durable forbids sleeping twice on one key.
+- **Pending cap:** with 100 approvals pending, `gate` returns `Required` and adds a notice. `agent_says` is cut to 500 characters.
 - **`answer`** mints `Target::Exact(card params)`, or `Target::Any` when the params are `None`, for an allow, and for a deny with scope `1 h` or `always`.
 - **`authorize`** refusals audit `CapabilityRequired`/`CapabilityDenied` and call `add_notice_once_per_day(CapabilityRequired, <capability>, local_day, …)`.
 - **Precedence** and **`OneHour`** (`created_ms + 3_600_000`) follow Global Constraints.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `defaults_apply_without_grants`: `/workspace` write and `/files` read are `Allow`; `/files` write and `net:https://a.example` are `Ask`.
+  - `defaults_apply_without_grants`: `check` gives `Mode::Allow` for `/workspace` write and `/files` read, and `Mode::Ask` for `/files` write and `net:https://a.example`.
   - `once_consumed_by_first_host_call`: approving a `/files/a.md` write as `Once` lets `authorize` succeed once; the second call is `Err(Required)`. `check` before the first `authorize` does not consume.
   - `once_grant_consumed_by_exactly_one_racer` *(Review Focus 2)*: 8 threads call `authorize` on the same once-granted request; exactly 1 gets `Ok`.
-  - `one_hour_expires`: with `ManualClock`, a grant is valid at +59 min and `Ask` at +61 min.
+  - `one_hour_expires`: with `ManualClock`, a grant is valid at +59 min and `check` gives `Mode::Ask` at +61 min.
+  - `once_covers_redirect_hops`: after `authorize` consumes a `Once` `net:` grant, `covered_by(&auth, same-origin request)` is true, and a fresh `authorize` of that request is `Err(Required)`.
   - `always_survives_reopen`: the grant holds after reopening `PolicyStore` and `Broker`.
   - `exact_grant_does_not_widen`: a grant for `/files/a.md` does not cover `/files/b.md`. `FsPrefix("/files/a")` covers `/files/a/x` but not `/files/ab`.
-  - `capability_wide_deny_beats_exact_allow`: an `Always` deny on `fs:/files:write` `Any`, plus an `Always` allow `Exact(/files/a.md)`, gives `Deny` for `/files/a.md`.
+  - `capability_wide_deny_beats_exact_allow`: an `Always` allow `Exact(/files/a.md)` set first, then an `Always` deny on `fs:/files:write` `Any`, gives `Mode::Deny` for `/files/a.md`.
   - `gate_idempotent_and_attempts`: the same gate twice gives the same id. After an allow answer and the grant's consumption, the next gate gives a new id.
   - `deny_once_blocks_without_reask`: after `Deny(Once)`, no grant row exists; `gate` for the same task and request returns `Deny` and `pending()` is empty; `gate` for a new task returns `Ask`.
   - `nested_never_parks`: `gate(…, nested = true)` on `/files` write returns `Required`, creates no approval and adds one `CapabilityRequired` notice; a second call the same day adds none.
   - `authorize_refusal_notices`: two refused `authorize` calls for `net:https://a.example` on the same local day give exactly one notice.
-  - `unknown_and_core_only_denied`: `fs:/extensions:write` gives `Err(Denied)`. `GrantAdmin::set` for a core-only capability cannot be expressed (it is a compile-time type).
+  - `unknown_denied`: `fs:/extensions:write` gives `Err(Denied)`. (Core-only names are refused at the CLI parser; see Task 14.)
+  - `pending_capped`: with 100 approvals pending, the next `gate` returns `Required` and creates none.
   - `audit_written`: `ApprovalRequested`, `ApprovalAnswered`, `CapabilityRequired` and `GrantSet` rows exist.
   - `local_day_uses_offset`: with `ManualClock` at 2026-11-25T23:30Z and an offset of +3,600 s, `local_day` is `"2026-11-26"`.
   - `prop_prefix_never_covers_sibling`: for any segment `s` and suffix `t ≠ ""` not starting with `/`, `FsPrefix("/files/"+s)` does not cover `"/files/"+s+t`.
@@ -940,7 +955,7 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 
 - A Rust task polls every 200 ms. It compares snapshots of `(kind, size, mtime_ns, inode)` per path and reports changed paths as absolute VFS paths. Snapshot work is charged to the `CpuAccount`.
 - A target that does not exist yet is watched through its nearest existing ancestor, so creating it is a change.
-- A recursive tree over 10,000 entries reports `{kind:"failed", error:{code:"invalid"}}` and stops.
+- A recursive tree over 10,000 entries reports `{kind:"failed", error:{code:"invalid"}}` and stops. A new watch that would take the total across all watches past 20,000 entries fails `LimitExceeded`, which bounds the 200 ms polling cost on a phone.
 - JS `watch()` loops `vfs_watch_next` and calls `onChange`. `stop()` calls `vfs_watch_stop` and resolves only after the loop has ended, so no `onChange` starts after `stop` returns.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -952,6 +967,7 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
   - In `vfs.rs`:
     - `watch_tree_cap`: a recursive watch on a tree of 10,001 files yields `failed`.
     - `watch_cap`: the 33rd `vfs_watch` gives `LimitExceeded`.
+    - `watch_total_cap`: two recursive watches over 6,000-entry trees succeed, and a third over another 9,000 entries gives `LimitExceeded`.
     - `watch_needs_read`: after a deny grant on `fs:/files:read`, `vfs_watch /files` gives `permission_denied`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.**
@@ -973,8 +989,9 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 #[derive(Debug, thiserror::Error)] pub enum SecretError {
     #[error("cipher: {0}")] Cipher(String), #[error("invalid binding: {0}")] InvalidBinding(String),
     #[error("io: {0}")] Io(String), #[error(transparent)] Policy(#[from] PolicyError) }
-pub trait SecretCipher: Send + Sync { fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError>; fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError>; }
-pub struct FileKeyCipher; impl FileKeyCipher { pub fn open_or_create(keys_dir: &Path) -> Result<Self, SecretError>; }
+pub trait SecretCipher: Send + Sync { fn seal(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError>; fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError>; }
+pub struct FileKeyCipher; impl FileKeyCipher { pub fn open_or_create(keys_dir: &Path) -> Result<Self, SecretError>; }   // key file: 32 raw bytes
+// SecretCipher::seal/open take `aad: &[u8]`; SecretStore passes the secret name, so a sealed value cannot be moved to another name
 // SecretBinding gains `pub provider: Option<String>` (Some = a model-provider credential; its origins are budgeted in Task 15)
 pub enum ApiPreset { AnthropicMessages, OpenAiCompletions, GoogleGenerativeAi }
 impl ApiPreset { pub fn from_api(api: &str) -> Option<Self>; pub fn binding(&self, name: &str, origins: Vec<String>, provider: Option<String>) -> SecretBinding; }
@@ -990,7 +1007,8 @@ impl SecretStore {
 
 - [ ] **Step 1: Write the failing tests:**
   - `sealed_at_rest`: after `set`, the raw `policy.db` bytes do not contain the value. `list()` has no value field. Reopening with the same key file gets the value back; with a different key file, `bindings_with_values` fails with `Cipher`.
-  - `key_file_mode`: the key file is mode 0600.
+  - `key_file_mode`: the key file is mode 0600 and exactly 32 bytes.
+  - `aad_binds_name`: copying the `sealed` blob of secret `a` onto row `b` makes reading `b` fail with `Cipher`.
   - `presets_bind`: each preset gives the header and prefix from Global Constraints. Through `check_and_substitute`, an `openai-completions` binding turns `Authorization: Bearer pidroid-secret:openai` into `Bearer v`.
   - `invalid_binding_refused`: a binding with no origins, or with a non-http origin, gives `InvalidBinding`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
@@ -1028,12 +1046,13 @@ impl Agent { pub fn secrets(&self) -> &SecretStore; }
 - `broker.authorize(net:<origin> {method, url})` succeeds; or
 - the origin is in the origins of a binding with `provider = Some(p)`, and `model:<p>` is allowed. Substitution also needs `secret:<name>:inject` (default allow).
 
-Otherwise the request is refused with `CapabilityRequired:` or `CapabilityDenied:`. `OriginNotAllowed` is kept only for non-http schemes.
+Otherwise the request is refused with `CapabilityRequired:` or `CapabilityDenied:`. `OriginNotAllowed` is kept only for non-http schemes. A redirect hop first tries `broker.covered_by(&first_hop_auth, hop)`, so one `once` grant covers every hop of a single `fetch_open`; any other hop is authorized afresh.
 
 **CLI.** If `ANTHROPIC_API_KEY` is set, the CLI stores it as secret `anthropic` (preset `anthropic-messages`) before `start`. That keeps the Phase 0 kill/resume tests working.
 
 - [ ] **Step 1: Write the failing tests:**
   - `net_needs_grant`: an ungranted origin rejects `CapabilityRequired: net:http://127.0.0.1:<p>` with 0 requests recorded. With an `Always` grant it succeeds.
+  - `once_grant_follows_redirects`: a `Once` grant on a loopback origin that answers `302` to itself completes the fetch; a second fetch is refused `CapabilityRequired:`.
   - `model_origin_via_model_grant`: the provider origin works with no `net:` grant. With a deny grant on `model:anthropic` it rejects `CapabilityDenied:`.
   - In `turn.rs`, `turn_completes` and the Phase 0 turn tests still pass, now with the key from `SecretStore`. `missing_key` becomes `missing_secret`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
@@ -1044,7 +1063,7 @@ Otherwise the request is refused with `CapabilityRequired:` or `CapabilityDenied
 ### Task 13a: Approvals in the runtime: `beforeTool` gate, Durable signal, park and resume
 
 **Files:**
-- Create: `runtime-js/src/approvals.ts`, `runtime-js/src/builtins/approvals/index.ts`, `core/pidroid-core/tests/fixtures/anthropic_tool_write.sse`
+- Create: `runtime-js/src/approvals.ts`, `runtime-js/src/tool-paths.ts`, `runtime-js/src/builtins/approvals/index.ts`, `core/pidroid-core/tests/fixtures/anthropic_tool_write.sse`
 - Modify: `runtime-js/src/harness-adapter.ts`, `core/pidroid-core/src/{agent.rs,broker/mod.rs,broker/approvals.rs}`
 - Test: `core/pidroid-core/tests/approvals.rs` (`required-features = ["test-hooks"]`)
 
@@ -1057,6 +1076,8 @@ export const ApprovalSignal: SignalToken<{ decision: "allow" | "deny" }>;  // de
 export type CapabilityRequestJson = import("./generated/capabilities").CapabilityRequest;
 export function declareCapabilities(tool: string, declare: (args: JsonObject, cwd: string) => CapabilityRequestJson[]): void;
 // built-in declarations: read -> fs read {path}; write, edit -> fs write {path}
+export function resolveToolPath(path: string, cwd: string): string;  // tool-paths.ts: a port of pi-durable dist/tools/path-utils.js (not exported by the package):
+                                                                     // strips a leading "@", normalizes Unicode spaces, resolves against cwd, exactly as the upstream tools do
 export const Approvals: Extension;    // name "approvals"; hook(ToolTask, { beforeTool })
 export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny"): Promise<string>; // harness.signal(...) result
 // harness-adapter changes:
@@ -1065,12 +1086,13 @@ export async function submit(text: string, requestId: string): Promise<SubmitOut
 export async function resume(): Promise<{ active: boolean; at?: number }>;
 ```
 
-**Park and resume detection.** `boot` passes `onWake` to `Harness.open`. With `onWake` set, the Harness arms no timer for sleeps, so:
+**Park and resume detection.** `boot` passes `onWake` to `Harness.open`, and the adapter keeps the latest `Wake`.
 
-- The adapter keeps the latest `Wake`. On each `onWake` with an `at`, it arms one `setTimeout` (replacing the previous one) that calls `harness.resume()` at `at`. Retry backoffs and timed sleeps therefore still run in-process.
-- "Idle" means `wake.active === false` and either `wake.at` is undefined or `wake.at − Date.now() > 120_000` (the spec's 2-minute grace window).
-- `submit` resolves `answered` when `wait()` settles. It resolves `parked` when the harness is idle and the submission is still unsettled. A settled `unanswered` still throws `Unanswered: …` (Phase 0).
-- `resume` calls `harness.resume()` and resolves `{active, at}` as soon as the harness is idle.
+- **`submit`** resolves `answered` when `wait()` settles. It resolves `parked` on the first `onWake` reporting `active: false` that arrives **after the submission is admitted** (after `root.submit()` returns) while the submission is still unsettled. Reports from before admission, such as the one `Harness.open` makes, are ignored. A settled `unanswered` still throws `Unanswered: …` (Phase 0).
+- **`resume`** calls `harness.resume()`, then reads `harness.wake()` synchronously. If it is already `active: false`, it resolves `{active, at}` at once, because `onWake` fires only on a change. Otherwise it resolves on the next `onWake` reporting `active: false`.
+- **Two additions to the review's rule,** because it leaves a real gap:
+  - *An own timer.* With `onWake` set, the Harness arms no timer for sleeps (Durable README: "With `onWake`, the Harness arms no timer for sleeps"). A retry backoff would never fire in-process. So on each `onWake` with an `at`, the adapter arms one `setTimeout` (replacing the previous one) that calls `harness.resume()` at `at`.
+  - *Short sleeps are not parks.* A retry backoff also reports `active: false`, with an `at`. Under the bare rule, a 529 retry would look parked. So `active: false` counts only when `at` is undefined or more than 120 s away (the spec's 2-minute grace window); otherwise `submit` and `resume` keep waiting for the adapter's timer.
 
 **The `beforeTool` gate:**
 
@@ -1125,7 +1147,9 @@ pub struct WakeState { pub active: bool, pub at_ms: Option<u64> }
     3. `start` again, then `resume()`.
     4. The file exists, the mock saw exactly 2 requests, and `undelivered()` is empty.
     5. Another restart (`debug_poison_runtime`) followed by `resume()` writes nothing again: the file's mtime is unchanged.
-  - `retry_backoff_still_runs`: the mock answers request 0 with `529` and request 1 with the hello fixture. `submit` returns `Answered`, which shows the adapter's own `at` timer resumed the harness.
+  - `retry_backoff_still_runs`: the mock answers request 0 with `529` and request 1 with the hello fixture. `submit` returns `Answered`, not `Parked`, which shows both additions at work.
+  - `resume_when_already_idle`: on an idle harness, `resume()` returns `active: false` within 1 s.
+  - `declared_path_matches_host_call`: the model writes `@notes.md` (cwd `/files`). The card shows `/files/notes.md`, and after `Allow(Once)` the write succeeds; the once grant and the host call name the same path.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.** Install `approvals` before every other extension.
 - [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS.
@@ -1141,7 +1165,7 @@ pub struct WakeState { pub active: bool, pub at_ms: Option<u64> }
 **Interfaces:**
 - Consumes: `Approvals`, `declareCapabilities`, `broker_check` (Task 13a); `parse_capability`, `CoreOnly` (Task 7).
 - Produces:
-  - `export const RequestGrant: Extension;`: extension `request-grant` with tool `request_grant { capability: CapabilityRequestJson, reason: string }`;
+  - `export const RequestGrant: Extension;`: extension `request-grant` with tool `request_grant { capability: CapabilityRequestJson, reason: string }`. Its parameters schema is `obj({ capability: unsafe(<the CapabilityRequest definition from core/schema/capabilities.schema.json, inlined at build time>), reason: str() })` from pi-schema. Rust's `broker_check` validation stays authoritative;
   - its declaration is the requested capability with its concrete parameters, and `agentSays = reason`;
   - a `core:*` or unparseable capability gives an error result without parking (`broker_check` answers `deny`);
   - after the gate passes, `execute()` returns `"Granted <capability>. Retry the original call."`.
@@ -1180,6 +1204,7 @@ The terminal is the trusted channel. The runtime never sees these commands.
 
 - [ ] **Step 1: Write the failing tests:**
   - `parse_new_commands`: one table-driven case per line above. `approvals answer x maybe` is an error.
+  - `core_only_refused`: `grants set core:grants allow` exits non-zero with `core-only`, and no grant row is written.
   - `cli_approval_roundtrip`: `turn` against the tool-write mock exits 3; `approvals list` shows 1; `approvals answer <id> allow` exits 0; `resume` prints a transcript ending `"Hello there."`.
   - `offline_command_locked_while_running`: `approvals list` against a directory held by a running `turn` (stalled mock) exits non-zero with `"locked"`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
@@ -1217,16 +1242,18 @@ impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self)
 // EgressConfig gains `budget: Option<Arc<ModelBudget>>` (None in egress unit tests); EgressError gains BudgetExceeded(String)
 ```
 
-- Each count lands in the row for the current `local_day(clock)`, so the day rolls over at local midnight (owner answer 2).
+- Each count lands in the row for the current `local_day(clock)`, so the day rolls over at local midnight (owner answer 2). Migration 4's `day` column holds that local date.
+- `AgentConfig` gains `clock: Arc<dyn Clock>` (default `SystemClock`, which uses the system timezone on Linux and in the CLI). The `Broker` and `ModelBudget` share it. Tests pass a `ManualClock`.
+- The CLI's `budget` and `usage` commands print the local day.
 - Egress calls `admit` once per `fetch_open` (every hop) to an origin of a binding with `provider: Some(_)`, and `add_bytes` for each chunk read.
 - Crossing 80% of either cap adds one `BudgetWarning` notice per metric per local day. Reaching a cap adds one `BudgetCap` notice per local day and an audit row `Budget{level:"cap"}`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `request_cap`: with `daily_requests` 2, two turns succeed. The third submit fails, and the transcript shows an error. The JS error message contains `BudgetExceeded`. There is one `BudgetCap` notice.
+  - `request_cap`: with `daily_requests` 2, two turns succeed. The third `submit` returns `Err` whose text contains `BudgetExceeded` (`transcript()` drops error entries, so it is not asserted). There is one `BudgetCap` notice and one cap audit row.
   - `warn_at_80`: with `daily_requests` 5, the 4th request adds exactly one `BudgetWarning`. The 5th adds none.
   - `cap_crossed_mid_stream` *(Review Focus 5)*: `daily_bytes` is 1,500 and the fixture is about 1 KB. Request 1 completes even though its response pushes the total over 1,500. Request 2 is refused with `BudgetExceeded`, and the mock saw 1 request. There is exactly one `BudgetCap` notice.
   - `day_rolls_over`: with `ManualClock` and offset 0, after the cap, advancing past local midnight admits again.
-  - `local_midnight_not_utc`: with `ManualClock` at offset −18,000 s (UTC−5), reach the cap at 03:00Z. At 04:59Z (local 23:59) the request is still refused. At 05:00Z (local 00:00) it is admitted. Moving the clock past 00:00Z alone never resets the count.
+  - `local_midnight_not_utc`: with `ManualClock` at offset +32,400 s (UTC+09:00), reach the cap at 2026-11-25T23:30Z (local 08:30 on the 26th). At 2026-11-26T00:30Z (UTC midnight crossed) it is still refused. At 2026-11-26T14:59Z (local 23:59) it is still refused. At 2026-11-26T15:00Z (local midnight) it is admitted, and `status().day` is `"2026-11-27"`.
   - `lifted_cap`: `daily_requests: None` admits 10 in a row.
   - `non_model_origin_not_counted`: a granted `net:` fetch leaves `status().requests` unchanged.
   - `usage_reported`: after a turn, `usage()["models"]["anthropic/claude-haiku-5-5"]` exists.
@@ -1255,23 +1282,23 @@ pub enum AgentState { Running, Recovering { attempt: u8 }, Terminal(String) }
 impl Agent {
     pub fn state(&self) -> AgentState;
     pub fn reports(&self, limit: usize) -> Result<Vec<serde_json::Value>, PolicyError>;
-    #[cfg(feature = "test-hooks")] pub fn debug_fail_storage(&self, fail: bool); // makes every sql_commit return SqlError while set
+    #[cfg(feature = "test-hooks")] pub fn debug_fail_storage_commits(&self, n: u32); // the next n sql_commit calls return SqlError; u32::MAX = always
 }
-// AgentConfig gains `storage_backoff: [Duration; 3]` (default [1 s, 4 s, 16 s]) and `storage_quiet_period: Duration` (default 300 s)
+// AgentConfig gains `storage_backoff: [Duration; 3]` (default [1 s, 4 s, 16 s])
 // AgentError gains `Terminal(String)`
 ```
 
 - **On a `storage_failed` report,** `Agent` restarts its parts (Phase 0's `restart`) after `storage_backoff[attempt]`, and the state is `Recovering`. A boot that completes sets `Running`.
-- **The attempt count resets** only after `storage_quiet_period` passes with no further `storage_failed` (Global Constraints).
+- **The attempt count resets** only after the first successful `sql_commit` after a reboot (Global Constraints). `SqliteHost` reports each commit outcome to `diag`.
 - **After the 3rd failed attempt,** the state is `Terminal(reason)`, one `StorageTerminal` notice is added, and every later call returns `AgentError::Terminal`. A new `Agent::start` begins at `Running`.
 - **TS:** `createSqliteTelemetry(await hostSqliteDatabase("telemetry.db"), { retentionMs: 7 * 24 * 3_600_000 })`, passed as `HarnessOptions.telemetry` and closed in `close()`. `restartLimit: 10` is set only here.
 
 - [ ] **Step 1: Write the failing tests:**
   - `reports_ring`: 10,005 `diag_report` calls (through `debug_host_call`) leave 10,000 rows, the oldest being number 6.
   - `telemetry_spans_stored`: after a turn and `close()`, `db/telemetry.db` has at least one span row (read with raw rusqlite).
-  - `storage_recovers`: with backoff `[10ms, 20ms, 40ms]`, `debug_fail_storage(true)` during a submit, then `false` after the first restart, ends `Running`, and the next submit succeeds.
-  - `storage_flapping_ends_terminal`: with a quiet period of 10 s, failures that clear for each boot and return within 1 s still end `Terminal` after 3 attempts.
-  - `storage_terminal`: with failure left on, the state is `Terminal(_)` after 3 attempts. There is exactly one `StorageTerminal` notice, and `submit` returns `AgentError::Terminal`. After `close()` and a new `start` with failure off, the state is `Running`.
+  - `storage_recovers`: with backoff `[10ms, 20ms, 40ms]` and `debug_fail_storage_commits(2)` before a submit, the Agent recovers, ends `Running` with the attempt count back at 0 after its next commit, and the next submit succeeds.
+  - `boot_without_commit_keeps_counting`: with `debug_fail_storage_commits(u32::MAX)`, each reboot completes but the count never resets.
+  - `storage_terminal`: in the same setup, the state is `Terminal(_)` after 3 attempts. There is exactly one `StorageTerminal` notice, and `submit` returns `AgentError::Terminal`. After `close()` and a new `start` with no injected failures, the state is `Running`.
   - `restart_limit_is_10`: `debug_eval` reads the adapter's settings through a test-only export `settingsForTest()`, and `restartLimit === 10`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.**
@@ -1289,12 +1316,13 @@ impl Agent {
 - Test: `core/pidroid-core/tests/export.rs` (`required-features = ["test-hooks"]`)
 
 **Interfaces:**
+- Modifies: `DataDir::open` (Task 2) rolls back an interrupted restore before taking the layout: if `.replaced` exists, it moves it back over the half-moved directories; then it deletes any `.restore-staging`.
 - Consumes: `DataDir`, `DataDirError` (Task 2); `PolicyStore` and migrations 1–5 (Tasks 6–16); `GrantAdmin`, `Grant` (Task 8); `SecretStore` (Task 12a); `AuditKind::{Export, Restore}`.
 - Produces:
 
 ```rust
 pub struct ExportSummary { pub databases: Vec<String>, pub files: u64, pub bytes: u64 }
-pub struct RestoreSummary { pub databases: Vec<String>, pub files: u64, pub grants_restored: Vec<Grant>, pub pins_checked: u32 /* 0 until Phase 2 pins exist */ }
+pub struct RestoreSummary { pub databases: Vec<String>, pub files: u64, pub grants_restored: Vec<Grant> }   // pin checks arrive with pins (Phase 2)
 pub enum RestoreConfirm { Confirmed }                      // the trusted UI's "replace all data" answer
 #[derive(Debug, thiserror::Error)] pub enum ExportError {
     #[error("data directory is locked")] Locked, #[error("wrong passphrase")] BadPassphrase,
@@ -1308,9 +1336,12 @@ pub fn restore(root: &Path, archive: &Path, passphrase: &str, confirm: RestoreCo
 
 **Restore threat model.** An archive is untrusted input. It may have been crafted by someone else, or tampered with after export. Restore must not let it run code, escape the data directory, or mint permissions the user did not see.
 
-- **Unpacking:** only regular files and directories are accepted. Absolute paths, any `..` component, symlinks, hard links, device files, entries outside the five allowed roots (`manifest.json`, `db/`, `policy/`, `vfs/files/`, `vfs/extensions/`), and more than 8 GiB of total uncompressed size (proposal) are all `UnsafeArchive`.
+- **Unpacking** uses `tar::Entry::unpack_in` into the staging directory, after checking each entry. Only regular files and directories are accepted. Absolute paths, any `..` component, symlinks, hard links, device files, entries outside the five allowed roots (`manifest.json`, `db/`, `policy/`, `vfs/files/`, `vfs/extensions/`), and more than 8 GiB of total unpacked bytes (proposal) are all `UnsafeArchive`.
 - **Databases** are opened only through `open_untrusted(path)`: read-only, `SQLITE_DBCONFIG_DEFENSIVE` on, `PRAGMA trusted_schema=OFF`. `PRAGMA integrity_check` must return `ok`.
-- **`policy/policy.db`** must also have `user_version` equal to the current migration count, and its `sqlite_master` must equal the schema those migrations create, so there are no extra triggers, views or tables. A difference is `Corrupt`.
+- **`policy/policy.db`** is opened by `PolicyStore`, which has no authorizer, so a crafted file could run triggers or views in trusted context (for example, an `AFTER INSERT ON audit` trigger that inserts grants). So, before step 4:
+  - its `user_version` must be at most `MIGRATIONS.len()`;
+  - its `sqlite_schema` rows must equal, exactly, those of a fresh database migrated to that same `user_version`. Any extra trigger, view, table or index is `Corrupt`;
+  - only then is it migrated forward to the current version.
 - **Grants:** only `always` grants are restored. Restore drops `once` and `1 h` grants, pending or undelivered approvals, and any `secrets` rows found.
 - **Confirmation:** `inspect_archive` returns the same summary without changing anything, including `grants_restored`. The trusted UI (the CLI for now) shows those grants before the user confirms. The `Restore` audit row records how many grants were restored.
 
@@ -1331,12 +1362,17 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
     3. The transcript, `/files/a.md`, the `Always` grant and the audit rows are there. The `OneHour` grant is gone, and `secrets().list()` is empty (secrets are excluded).
     4. `start` returns `MissingSecret("anthropic")` until the secret is set again.
   - `export_is_encrypted`: the archive bytes contain neither `harness.db`'s SQLite header nor `/files/a.md`'s text.
-  - `bad_restores_change_nothing` *(Review Focus 4)*: a wrong passphrase gives `BadPassphrase`, the archive truncated by 100 bytes gives `Corrupt`, and an archive rebuilt with `format: 2` gives `UnsupportedFormat(2)`. After each, a hash of every file under the target root equals the hash taken before.
-  - `hostile_archives_refused`: archives rebuilt (with the right passphrase) holding each of the following give `UnsafeArchive` or `Corrupt`, and the target is unchanged:
-    - an entry `../escape`;
-    - a symlink `vfs/files/l -> /etc`;
-    - an extra trigger in `policy.db`;
-    - a `policy.db` with `user_version` 99.
+  - `bad_restores_change_nothing` *(Review Focus 4)*: after each of these, a hash of every file under the target root equals the hash taken before:
+    - a wrong passphrase gives `BadPassphrase`;
+    - the archive truncated by 100 bytes gives `Corrupt`;
+    - an archive rebuilt with `format: 2` gives `UnsupportedFormat(2)`;
+    - entries `../escape` and `/abs`, a symlink `vfs/files/l -> /etc`, and a hard link each give `UnsafeArchive`;
+    - an archive whose entries unpack past the byte cap (test-hooks override of the cap to 1 MiB) gives `UnsafeArchive`;
+    - a `policy.db` with an extra `AFTER INSERT ON audit` trigger, and one with `user_version` 99, each give `Corrupt`.
+  - `older_archive_migrates`: an archive whose `policy.db` is at `user_version` 2 with the exact version-2 schema restores, and ends at the current version.
+  - `interrupted_restore_rolled_back`: a test hook stops `restore` after step 4 has moved `db/` only. The next `DataDir::open` restores the original `db/`, removes `.restore-staging`, and every file hashes as before.
+  - `no_secret_bytes_in_snapshot`: the decrypted archive's `policy/policy.db` file bytes do not contain the secret value (`secure_delete` plus `VACUUM`).
+  - `export_skips_symlinks`: a symlink planted on disk under `vfs/files` is not in the archive.
   - `inspect_shows_grants`: `inspect_archive` lists exactly the `Always` grants and changes no file.
   - `restore_refused_while_running`: `restore` on a running Agent's directory gives `Locked`.
   - `live_export_consistent`: an export taken while a turn streams restores to a `harness.db` that passes `integrity_check` and reopens.
@@ -1354,11 +1390,11 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 **Interfaces:**
 - Consumes: `SqliteHost`, `StorageError` (Phase 0, Tasks 4–6); `Agent::debug_eval`, `debug_host_call` (Task 2); `RecordingSink` (Task 6); `SecretStore` (Task 12a); `granted_broker` (Task 12b).
 - Produces:
-  - `core/.cargo/config.toml`: `[env] LIBSQLITE3_FLAGS = "-DSQLITE_OMIT_LOAD_EXTENSION"`;
+  - `core/.cargo/config.toml`: `[env] LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"`;
   - every facade connection sets `SQLITE_DBCONFIG_DEFENSIVE` and `PRAGMA trusted_schema=OFF` before the authorizer;
   - `const STATEMENT_WALL_LIMIT: Duration = Duration::from_secs(5);`, checked by `Connection::progress_handler(1_000, …)`; on a trip, the statement fails `SqlError: interrupted`;
   - `fn quota_bytes(name: &str) -> u64`: 2 GiB for `harness.db`, 256 MiB otherwise, applied as `PRAGMA max_page_count = quota / page_size` before the authorizer;
-  - `#[cfg(feature = "test-hooks")] pub fn debug_set_quota(&self, name: &str, bytes: u64)` on `SqliteHost`, which overrides the quota for databases opened after the call.
+  - `#[cfg(feature = "test-hooks")] pub fn debug_set_quota(&self, name: &str, bytes: u64)` and `debug_set_statement_limit(&self, limit: Duration)` on `SqliteHost`, which override the quota and the wall limit for databases opened after the call.
 
 - [ ] **Step 1: Write the failing tests** in `adversarial_sql.rs`. Each runs through `sql_*` host functions from JS (`debug_eval`). Each denial must also produce one `SqlDenied` audit event, and the database directory's file list must be unchanged apart from the database and its `-wal`/`-shm` files.
   - `attach_variants`: `ATTACH 'x.db' AS x`, `ATTACH 'file:x.db?mode=rwc' AS x` and `ATTACH ':memory:' AS m` all give `SqlDenied:`.
@@ -1367,7 +1403,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - `load_extension_any_case`: `SELECT LOAD_EXTENSION('x')` gives `SqlDenied:`.
   - `load_extension_compiled_out`: on a raw rusqlite connection with no authorizer (test accessor), `SELECT load_extension('x')` fails with "no such function".
   - `defensive_on`: `PRAGMA writable_schema` is unreachable, and on the raw connection (test accessor) `sqlite3_db_config(DEFENSIVE)` reads 1 and `trusted_schema` reads 0.
-  - `runaway_query_interrupted`: `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c` gives `SqlError:` containing `interrupted` within 6 s. The connection still works afterwards.
+  - `runaway_query_interrupted`: with `debug_set_statement_limit(300ms)`, `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c` gives `SqlError:` containing `interrupted` within 1 s. The connection still works afterwards. `statement_limit_default` asserts the default is 5 s.
   - `quota_enforced`: on a database with a 1 MiB quota (`debug_set_quota`), inserting 2 MiB gives `SqlError:` containing `full`.
   - `oversize_statement_and_value`: SQL text over 1 MiB gives `SqlError:`, and a blob over 16 MiB gives `SqlError:`.
   - `reserved_and_hostile_names`: `policy.db`, `../x.db`, `harness.db-wal`, `x.db\u0000` and `X.DB` all give `BadHandle:` (the last because the name rule is lowercase).
@@ -1392,8 +1428,8 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
     - in a `Location` header.
   - `lookalikes_never_leak`: `PIDROID-SECRET:anthropic`, `pidroid%2Dsecret%3Aanthropic` and `pidroid‐secret:anthropic` (U+2010) in the bound header are sent verbatim. No recorded request contains `sk-test-ADVERSARIAL`.
   - `cross_origin_redirect_strips`: a bound origin answers `307` to a granted, unbound origin. The second request has no `x-api-key`.
-- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL for `load_extension_compiled_out`, `defensive_on`, `runaway_query_interrupted`, `quota_enforced` and the `trusted_schema` line of `pragma_abuse`. Every other case is a regression guard and may already pass.
-- [ ] **Step 3: Implement the hardening.** After adding `core/.cargo/config.toml`, run `cargo clean -p libsqlite3-sys`, so the bundled SQLite rebuilds with the flag.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL for `load_extension_compiled_out`, `defensive_on`, `runaway_query_interrupted`, `statement_limit_default` and `quota_enforced`. Every other case, `pragma_abuse` included (all its pragmas are already outside the allowlist), is a regression guard and may already pass.
+- [ ] **Step 3: Implement the hardening.** After adding `core/.cargo/config.toml`, run `cargo clean -p libsqlite3-sys`, so the bundled SQLite rebuilds with the flags. Verify the link: `nm` on the test binary finds no `sqlite3_load_extension` symbol.
 - [ ] **Step 4: Run `scripts/test.sh`.** Expected: the whole repository passes, with and without test hooks.
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: SQL hardening; adversarial SQL authorizer and placeholder suites"`.
 
@@ -1403,12 +1439,15 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 
 **Owner answers (binding):**
 
-1. **Env conformance and `exec`.** The six exec cases are a fixed, named list of expected failures (`EXEC_CASES`), and every other generated case must pass. Tasks 10 and 11 assert exact set equality.
+1. **Env conformance and `exec`.** The six exec cases are a fixed, named list of expected failures (`EXEC_CASES`), and every other generated case must pass. Tasks 10 and 11 assert exact set equality, and that `passed` plus `expectedFailures` (plus `skipped` in Task 10) is the whole generated list.
 2. **Daily budgets reset at the device's local midnight, not UTC.** `Clock::local_offset_secs` provides the offset: `SystemClock` reads `localtime_r`'s `tm_gmtoff`, and `ManualClock` has `set_offset_secs`. See Tasks 8 and 15.
 
 **Controller rulings:**
 
-- **R-a.** `listFiles` is implemented in 1a, because fs-search in 1d needs it. `symlinks: false` stays, because the VFS has no symlinks by design. The suite therefore does not generate the three cases in `SYMLINK_CASES` (Task 10). The ruling said two; with `listFiles: true` there are three, since the listFiles symlink case is generated only when both options are on.
+- **R-a.** `listFiles` is implemented in 1a, because fs-search in 1d needs it, so its four cases are generated and must pass. `symlinks: false` stays. The ruling said two cases drop out; with `listFiles: true` there are three, because the listFiles symlink case is generated only when both options are on. None is generated:
+  - `"listFiles lists symbolic links without following them"`: it creates links with `ln -s` through `exec` (unsupported in v1), and the VFS never creates symlinks and refuses any it meets, so there are no links to list.
+  - `"binary reader follows symlinks unless noFollow refuses the final one"`: same `exec` dependency. The VFS's rule is the opposite on purpose: a symlink met on disk is `permission_denied`, never followed, so no mount can be escaped (Task 9).
+  - `"watch reports changes to the file a watched symbolic link points to"`: same `exec` dependency, and a watched path can never be a link the VFS would follow.
 - **R-b.** The `pidroid:*` module plumbing and `pidroid:db` moved to plan 1d, because nothing in 1a consumes them. 1a keeps only the empty `db/ext/` directory, which export covers. The tasks were renumbered.
 - **R-c.** The thread CPU of SQLite and VFS blocking closures is charged to the runtime's `CpuWindow` through `CpuAccount::charged`. Egress I/O is not charged (Tasks 3, 9, 10, 11).
 - **R-d.** These spike residuals are now handled:
@@ -1418,6 +1457,8 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 - **R-e.** Task 12 is split into 12a (store) and 12b (egress and config), and Task 13 into 13a (gate, signal, park) and 13b (`request_grant`, host-table boundary). The `AgentConfig` constructor change in 12b updates every earlier test through `tests/common::test_config`.
 
 **Spike residuals that stay accepted** (Phase 0 report): response bodies are not scrubbed for secrets (a granted provider could echo its own key back), and JS can catch QuickJS out-of-memory errors (the heap probe's 1/16 margin covers it).
+
+- **Park detection (review item 19).** Task 13a uses the review's rule, with two additions: the adapter's own `at` timer, and ignoring `active: false` while a sleep is due within 2 minutes. Without them a retry backoff never fires in-process and would look like a park.
 
 **Spec interpretations:**
 
@@ -1436,7 +1477,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - the two-path waker (wakelock cap, ~60 s heartbeat, exact alarms) and the user-Stop check;
   - the Keystore `SecretCipher` and `/shared` SAF mounts;
   - JNI providers;
-  - Android passes the timezone to the `Clock` and updates it on `ACTION_TIMEZONE_CHANGED`;
+  - Android passes the platform timezone (UTC offset) to the `Clock` over JNI and updates it on `ACTION_TIMEZONE_CHANGED`;
   - bytecode precompilation and device boot measurements;
   - a non-test-hooks device build profile;
   - env conformance run on Android.
