@@ -113,32 +113,29 @@ If a pinned crate fails to build for `aarch64-linux-android` (the `scripts/test.
 | Agent heap cap | 256 MiB | Phase 0 |
 | CPU slice | 2 s of **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID`) per slice; slices start where Phase 0 starts them | Phase 0 value; clock change from the Phase 0 report |
 | Trusted bundle-load slice | 20 s of thread CPU time, only for `load_module` with `Trust::Bundled` (the embedded `agent.mjs`) | (proposal): about 10× the 1.8 s unoptimised parse |
-| Cumulative budget | at most 30 s of runtime CPU in any rolling 60 s window | (proposal) |
+| Cumulative budget (leaky bucket) | the bucket drains at `cpu_window_budget / cpu_window` = 30 s per 60 s (50% sustained) and trips above 30 s (the largest burst) | (proposal); mechanism ruling S1 |
 | `settings.restartLimit` | 10 (set and tested in Task 16 only) | spec §7.1 "e.g. 10"; spike: a runtime discard counts like a process death |
 
 - **What counts toward the cumulative budget** (ruling R-c): the actor thread's CPU, **plus** the thread CPU (a `CLOCK_THREAD_CPUTIME_ID` delta) of every SQLite and VFS blocking closure run for the runtime's host calls. Egress I/O is not charged.
 - A trip of any limit is `CpuBudgetExceeded`, and the runtime is discarded and rebooted as in Phase 0.
-- The cumulative budget covers async runaway. Rust cannot attribute CPU to a turn or a task without trusting JS, so the budget bounds the whole runtime over a window (proposal; spike "Async runaway").
+- The cumulative budget covers async runaway. Rust cannot attribute CPU to a turn or a task without trusting JS, so the budget bounds the whole runtime (proposal; spike "Async runaway"). It is a leaky bucket: every charge and every interrupt check first drains `elapsed × cpu_window_budget / cpu_window`, then adds the new CPU, and trips when the level exceeds `cpu_window_budget`.
 
 ### Native table caps (proposal; spike "Uncapped native tables")
 
 | Table | Cap |
 |---|---|
 | Live timers | 10,000 |
-| Live `TextDecoder`s holding carry-over bytes | 1,024 |
 | Open fetch requests and unread bodies | 64 |
 | SQLite handles | 64 |
-| VFS binary readers | 256 |
-| VFS directory readers | 256 |
-| VFS watches | 32 |
-| Entries in one watched tree | 10,000 |
+| VFS handles (binary readers and watches, shared) | 256 |
 | Entries across all watches | 20,000 |
 | Pending approvals | 100 |
 
 Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` code `invalid` with the message `LimitExceeded: …`.
 
 - A fetch body frees its slot when it is read to the end, aborted, or garbage-collected (the `FinalizationRegistry` in `globals.js`).
-- A `TextDecoder` holds a slot only while it has carry-over bytes pending.
+- `TextDecoder` has no Rust table: its carry-over bytes (at most 3) live on the JS object, inside the capped heap (ruling S3).
+- Directory readers have no Rust table: they are built in JS on `vfs_list` (ruling S2).
 - At the pending-approval cap, `gate` returns `Required` and adds a notice instead of creating an approval.
 - `agent_says` is cut to 500 characters.
 
@@ -322,7 +319,7 @@ These five inputs or conditions are implied by the spec but untested by any task
 | `schema/capabilities.schema.json` | the one capability schema (Task 7) |
 | `schema/examples/{valid,invalid}/*.json` | capability requests (Task 7) |
 | `pidroid-core/src/runtime/mod.rs` | `AgentRuntime`, `RuntimeFactory`, `Trust`, `HostTable`, `RuntimeLimits`, `CpuAccount` |
-| `pidroid-core/src/runtime/cpu.rs` | `ThreadCpuClock`, `CpuWindow`, `CpuAccount` (Task 3) |
+| `pidroid-core/src/runtime/cpu.rs` | `ThreadCpuClock`, `CpuAccount` (Task 3) |
 | `pidroid-core/src/datadir.rs` | `DataDir` (Task 2) |
 | `pidroid-core/src/policy/{mod.rs,audit.rs,migrations.rs}` | `PolicyStore`, audit, notices (Task 6) |
 | `pidroid-core/src/broker/{mod.rs,capability.rs,wire.rs,grants.rs,approvals.rs,clock.rs}` | Tasks 7, 8 |
@@ -469,56 +466,55 @@ pub struct RuntimeLimits {
     pub heap_bytes: usize,              // 256 MiB
     pub cpu_slice: Duration,            // 2 s thread CPU
     pub trusted_load_slice: Duration,   // 20 s thread CPU
-    pub cpu_window: Duration,           // 60 s wall
-    pub cpu_window_budget: Duration,    // 30 s CPU within any window
+    pub cpu_window: Duration,           // 60 s wall: the drain-rate denominator
+    pub cpu_window_budget: Duration,    // 30 s CPU: the bucket's capacity; drains budget/window per wall second
 }
 pub struct ThreadCpuClock;                     // pub fn now() -> Duration via libc::clock_gettime(CLOCK_THREAD_CPUTIME_ID)
-pub(crate) struct CpuWindow { /* ring of (wall Instant, cumulative CPU) samples, one per cpu_window / 10 at most */ }
-impl CpuWindow { pub fn record(&mut self, wall: Instant, cpu_total: Duration); pub fn used(&self, wall: Instant) -> Duration; }
-#[derive(Clone)] pub struct CpuAccount { /* Arc<Mutex<CpuWindow>> plus an AtomicU64 of charged nanoseconds */ }
+#[derive(Clone)] pub struct CpuAccount { /* Arc<Mutex<Bucket { level: Duration, last: Instant }>> */ }
 impl CpuAccount {
     pub fn new(limits: &RuntimeLimits) -> Self;
-    pub fn charged<T>(&self, f: impl FnOnce() -> T) -> T;   // runs f; adds f's ThreadCpuClock delta, measured on the calling thread
+    pub fn charge(&self, cpu: Duration) -> bool;            // drain, add, return true when the level exceeds cpu_window_budget
+    pub fn charged<T>(&self, f: impl FnOnce() -> T) -> T;   // runs f; charges f's ThreadCpuClock delta, measured on the calling thread
 }
 // RuntimeFactory::spawn becomes spawn(&self, limits: RuntimeLimits, host: HostTable, cpu: CpuAccount)
 // SqliteHost::new gains `cpu: CpuAccount`; every spawn_blocking closure runs inside `cpu.charged(..)`
 ```
 
 - `SliceClock` stores thread-CPU timestamps instead of `Instant`s.
-- The interrupt handler runs on the actor thread, so it reads the current thread's CPU clock. It trips the window budget when the actor's CPU plus the account's charged CPU within the window exceeds `cpu_window_budget`.
+- The interrupt handler runs on the actor thread, so it reads the current thread's CPU clock. It charges the actor's CPU since its previous check to the same `CpuAccount` that blocking closures charge, and trips when `charge` returns true. A trip from a blocking closure's charge is seen at the next interrupt check, or at the next slice start.
 - A `Trust::Bundled` load sets that slice's limit to `trusted_load_slice`. The limit goes back to `cpu_slice` at the next slice start.
 - **With `test-hooks`,** the shims install `globalThis.__test_cpu_ms(): number`, the actor thread's `ThreadCpuClock` in ms. Tests burn exact CPU with `const t = __test_cpu_ms(); while (__test_cpu_ms() - t < N) {}`, so results do not depend on machine load.
 
 - [ ] **Step 1: Write the failing tests.** Every CPU amount is burned with the `__test_cpu_ms` loop.
   - Unit, in `cpu.rs`: `thread_clock_ignores_sleep` (a 200 ms `std::thread::sleep` advances `ThreadCpuClock::now()` by less than 20 ms) and `thread_clock_counts_work` (a 200 ms busy loop advances it by 150–250 ms).
-  - Unit: `window_samples_finely`: with a 2 s window, `CpuWindow` keeps samples at most 200 ms apart, so `used` is accurate to 10% of the window.
+  - Unit: `bucket_drains_and_trips`: with window 2 s and budget 500 ms, `charge(400ms)` is false; after 1 s of wall time (drained 250 ms), `charge(300ms)` is false (level 450 ms); an immediate `charge(100ms)` is true.
   - `busy_loop_interrupted` (kept): still `CpuBudgetExceeded`, and the `__test_cpu_ms` value read right after is within 1 s of the limit.
   - `bundled_load_gets_trusted_slice`: with `cpu_slice` 100 ms and `trusted_load_slice` 5 s, a module whose top level burns 1 s of CPU loads with `Trust::Bundled` and fails with `CpuBudgetExceeded` under `Trust::Untrusted`.
-  - `async_runaway_stopped`: with `cpu_window` 2 s and `cpu_window_budget` 500 ms, a `setTimeout(0)` chain burning 20 ms per callback ends with the runtime poisoned (the next call returns `Poisoned`). Each callback stays far below `cpu_slice`.
-  - `bounded_bursts_survive`: under the same window, 10 bursts of 20 ms each, 400 ms apart (timed with host `sleep`), do not poison.
-  - `blocking_host_cpu_charged` (ruling R-c): under the same window, a test host function that burns 200 ms of CPU inside `cpu.charged(..)` on `spawn_blocking`, called 5 times from JS, poisons the runtime. A host function that only sleeps 200 ms, called 5 times, does not.
+  - `async_runaway_stopped`: with `cpu_window` 2 s and `cpu_window_budget` 500 ms (draining 250 ms per second), a `setTimeout(0)` chain burning 20 ms per callback poisons the runtime within about 1 s (the next call returns `Poisoned`). Each callback stays far below `cpu_slice`.
+  - `bounded_bursts_survive`: under the same limits, 10 bursts of 20 ms each, 400 ms apart (timed with host `sleep`), do not poison.
+  - `blocking_host_cpu_charged` (ruling R-c): under the same limits, a test host function that burns 200 ms of CPU inside `cpu.charged(..)` on `spawn_blocking`, called 5 times from JS, poisons the runtime. A host function that only sleeps 200 ms, called 5 times, does not.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 3: Implement it.** `CpuWindow::used` returns `cpu_now − cpu_at(wall_now − window)`, using the oldest sample inside the window, or zero CPU at actor start.
+- [ ] **Step 3: Implement it.** The bucket drains with `level = level.saturating_sub(elapsed × budget / window)` before every charge.
 - [ ] **Step 4: Run them and confirm they pass,** then run `scripts/test.sh`. Expected: PASS.
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: thread-CPU watchdog, trusted bundle slice and cumulative CPU budget"`.
 
 ### Task 4: Caps on native tables
 
 **Files:**
-- Modify: `core/pidroid-core/src/shims/natives.rs` (timers, decoders), `egress/mod.rs` (requests and bodies), `storage/mod.rs` (handles)
+- Modify: `core/pidroid-core/src/shims/{natives.rs,globals.js}` (timer cap; stateless UTF-8 decode), `egress/mod.rs` (requests and bodies), `storage/mod.rs` (handles)
 - Test: `core/pidroid-core/tests/native_caps.rs` (`required-features = ["test-hooks"]`)
 
 **Interfaces:**
 - Consumes: Phase 0's natives, `Egress`, `SqliteHost`; `StorageError` and `EgressError` (Phase 0).
 - Produces:
-  - `pub const MAX_TIMERS: usize = 10_000;` and `MAX_DECODERS: usize = 1_024;` in `shims`; `MAX_OPEN_REQUESTS: usize = 64;` in `egress` (in-flight requests plus open bodies); `MAX_SQL_HANDLES: usize = 64;` in `storage`;
-  - `StorageError::LimitExceeded(String)` and `EgressError::LimitExceeded(String)`, both displayed `LimitExceeded: …`.
-- Timer and decoder overflow throws a JS `RangeError` whose message starts `LimitExceeded:`. The request and handle caps reject the host call with `LimitExceeded:`.
-- Freeing an entry (a timer fires or is cleared, a decoder is GC'd or flushed with `stream:false`, a body is read to `done` or aborted, a handle is closed) frees its slot.
+  - `pub const MAX_TIMERS: usize = 10_000;` in `shims`; `MAX_OPEN_REQUESTS: usize = 64;` in `egress` (in-flight requests plus open bodies); `MAX_SQL_HANDLES: usize = 64;` in `storage`;
+  - `StorageError::LimitExceeded(String)` and `EgressError::LimitExceeded(String)`, both displayed `LimitExceeded: …`;
+  - `__native.utf8Decode(b64: string, stream: boolean): [string, string]`: stateless; returns the text and the base64 of the trailing incomplete bytes. Phase 0's `utf8DecoderNew`, `utf8DecoderFree`, the `Decoders` table and its `FinalizationRegistry` entry go. `TextDecoder` keeps its carry-over in a private `Uint8Array` field and prepends it to the next input (ruling S3).
+- Timer overflow throws a JS `RangeError` whose message starts `LimitExceeded:`. The request and handle caps reject the host call with `LimitExceeded:`.
+- Freeing an entry (a timer fires or is cleared, a body is read to `done`, aborted or garbage-collected, a handle is closed) frees its slot.
 
 - [ ] **Step 1: Write the failing tests:**
   - `timers_capped`: 10,000 `setTimeout(f, 60_000)` succeed, and the next one throws `LimitExceeded`. After clearing one, a new one succeeds.
-  - `decoders_capped`: 1,024 streaming decoders fed `[0xF0]` succeed, and the 1,025th throws.
   - `bodies_capped`: `ScriptedServer` answers 65 fetches, all left unread. The 65th `fetch_open` rejects `LimitExceeded:`. After reading one body to the end, the next succeeds.
   - `sql_handles_capped`: 64 `sql_open` calls succeed, and the 65th rejects `LimitExceeded:`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
@@ -839,10 +835,10 @@ Every host function takes absolute VFS paths, because JS resolves `cwd` first. E
 | `vfs_temp` | `{kind:"dir"\|"file", prefix, suffix}` | VFS path under `/workspace/.tmp/` | `fs:/workspace:write` |
 | `vfs_open_reader` | `{path, noFollow}` | `{id}`; holds an open `File` | read |
 | `vfs_reader_info` / `vfs_reader_read` / `vfs_reader_close` | `{id}` / `{id, offset, length}` / `{id}` | `FileInfo` / `{$b64}` / `{}` | none (by handle) |
-| `vfs_open_dir` | `{path}` | `{id}` | read |
-| `vfs_dir_next` / `vfs_dir_close` | `{id, max}` / `{id}` | `{entries, done}` / `{}` | none |
 
-- At `/`, `vfs_list` and `vfs_open_dir` list the four mounts as synthetic directories.
+- At `/`, `vfs_list` lists the four mounts as synthetic directories.
+- There is no directory-reader table: `openDirReader` is built in JS on `vfs_info` and `vfs_list` (Task 10; ruling S2).
+- Binary readers and watches (Task 11) share one handle table capped at 256 (`pub const MAX_VFS_HANDLES: usize = 256;`). The binary-reader table stays because conformance needs a reader that keeps its file across a rename.
 - A missing capability gives code `permission_denied` with message `CapabilityRequired: <cap> <path>` or `CapabilityDenied: …`.
 - Invalid offsets and lengths, and use after close, give `invalid`. Durable's conformance pins these codes.
 - Errors from the host OS map to `not_found`, `is_directory`, `not_directory` or `unknown`.
@@ -858,10 +854,11 @@ Every host function takes absolute VFS paths, because JS resolves `cwd` first. E
     - NFC `é` and NFD `é` create two distinct files;
     - a symlink planted on disk at `vfs/files/out -> /etc` gives `permission_denied` for `vfs_read /files/out/passwd`.
   - `root_lists_mounts`: `vfs_list /` gives the four mount names, as directories.
+  - `vfs_handles_capped`: 256 `vfs_open_reader` calls succeed, and the 257th gives `LimitExceeded`; closing one frees a slot.
   - `reader_survives_rename`: open a reader on `/workspace/a`, rename it to `b`, write a new `a`, and the reader still reads the old bytes.
   - `prop_resolve_stays_in_mount` (proptest over segments drawn from `{"a","..",".","", "é","x/y"}`): every `Ok` result of `validated_path` starts with its mount root.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 3: Implement it.** Blocking I/O runs on `spawn_blocking` inside `cpu.charged`. Reader and directory tables use the Task 4 cap pattern.
+- [ ] **Step 3: Implement it.** Blocking I/O runs on `spawn_blocking` inside `cpu.charged`. The shared handle table uses the Task 4 cap pattern.
 - [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: VFS with mounts, canonical paths and fs grants"`.
 
@@ -905,6 +902,7 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 ```
 
 - **Before every host call,** an aborted `context.abortSignal` gives `aborted`.
+- **`openDirReader`** is built in JS (ruling S2): it calls `vfs_info` (which does the read check and returns `not_found` or `not_directory`) and returns an object whose first `next()` calls `vfs_list` once, then pages the result in JS. `close()` sets a flag, so a later `next()` gives `invalid`. Listing at the first `next`, not at open, is what passes "directory reader skips entries removed during enumeration".
 - **Text, line and scan readers** are built in JS over `vfs_reader_read` in 64 KiB chunks. `scanLines` uses `LineScanner` from `@earendil-works/pi-durable/env`.
 - **`runEnvConformance`** uses `createEnvConformance({ assertions, withEnv, symlinks: false, listFiles: true })`:
   - `withEnv` makes a fresh `/workspace/.conformance/<uuid>` as `cwd`, runs `use`, then removes the directory;
@@ -944,7 +942,7 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 - Test: `core/pidroid-core/tests/env_conformance.rs`, `core/pidroid-core/tests/vfs.rs`
 
 **Interfaces:**
-- Consumes: `Vfs`, `FsError`, `normalize` (Task 9); `runEnvConformance` (Task 10); the Task 4 cap pattern.
+- Consumes: `Vfs`, `FsError`, `normalize`, the shared handle table and `MAX_VFS_HANDLES` (Task 9); `runEnvConformance` (Task 10).
 - Produces:
 
 | Function | Args | Result |
@@ -955,7 +953,8 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 
 - A Rust task polls every 200 ms. It compares snapshots of `(kind, size, mtime_ns, inode)` per path and reports changed paths as absolute VFS paths. Snapshot work is charged to the `CpuAccount`.
 - A target that does not exist yet is watched through its nearest existing ancestor, so creating it is a change.
-- A recursive tree over 10,000 entries reports `{kind:"failed", error:{code:"invalid"}}` and stops. A new watch that would take the total across all watches past 20,000 entries fails `LimitExceeded`, which bounds the 200 ms polling cost on a phone.
+- Watches take slots in Task 9's shared handle table (256).
+- One entry cap of 20,000 applies across all watches, wherever a snapshot is taken (ruling S4). At creation, a watch that would pass it fails `LimitExceeded`. On a later poll, a watch whose tree grew past the remaining room reports `{kind:"failed", error:{code:"invalid"}}` and stops. This bounds the 200 ms polling cost on a phone.
 - JS `watch()` loops `vfs_watch_next` and calls `onChange`. `stop()` calls `vfs_watch_stop` and resolves only after the loop has ended, so no `onChange` starts after `stop` returns.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -965,9 +964,8 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
     - the set of `passed` equals `generated − EXEC_CASES`;
     - `skipped` is empty.
   - In `vfs.rs`:
-    - `watch_tree_cap`: a recursive watch on a tree of 10,001 files yields `failed`.
-    - `watch_cap`: the 33rd `vfs_watch` gives `LimitExceeded`.
-    - `watch_total_cap`: two recursive watches over 6,000-entry trees succeed, and a third over another 9,000 entries gives `LimitExceeded`.
+    - `watch_handles_capped`: with 250 readers open, 6 watches succeed and the 7th gives `LimitExceeded`.
+    - `watch_entries_capped`: (creation) two recursive watches over 9,000-entry trees succeed, and a third over another 3,000 entries gives `LimitExceeded`; (growth) adding 2,500 files under the first tree makes that watch report `failed` and stop.
     - `watch_needs_read`: after a deny grant on `fs:/files:read`, `vfs_watch /files` gives `permission_denied`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.**
@@ -1194,11 +1192,13 @@ pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] turn <text
 pidroid-cli --data <dir> [--origin-rewrite <url>] resume                           # delivers undelivered answers, runs until idle
 pidroid-cli --data <dir> approvals list                                            # JSON lines: id, capability, params, description, agentSays
 pidroid-cli --data <dir> approvals answer <id> (allow|deny) [--scope once|1h|always]   # default once
-pidroid-cli --data <dir> grants (list | set <capability> (allow|ask|deny) [--path P|--url U --method M] [--scope …] | revoke <id>)
+pidroid-cli --data <dir> grants (list | set <capability> (allow|ask|deny) [--path P] [--scope …] | revoke <id>)   # exact net targets are minted only by approvals
 pidroid-cli --data <dir> secrets (list | set <name> --preset <api> --origin <o> [--provider <p>] | remove <name>)   # value from stdin
 pidroid-cli --data <dir> audit [--limit N]
 pidroid-cli --data <dir> notices
 ```
+
+`secrets set`/`remove` stay, so other providers and bindings can be configured from the terminal before plan 1c. Budget limits are not settable from the CLI (ruling S6); Task 15 adds read-only `budget` and `usage`.
 
 The terminal is the trusted channel. The runtime never sees these commands.
 
@@ -1218,12 +1218,12 @@ The terminal is the trusted channel. The runtime never sees these commands.
 - Create: `core/pidroid-core/src/gateway.rs`
 - Modify:
   - `egress/mod.rs` (admits and counts model-origin requests);
-  - `policy/migrations.rs` (migration 4: `budget_usage(day PRIMARY KEY, requests, bytes, warned_requests, warned_bytes, capped)`);
-  - `agent.rs`, `runtime-js/src/harness-adapter.ts` (adds `usage`), `pidroid-cli/src/main.rs` (`budget` and `usage` commands).
+  - `policy/migrations.rs` (migration 4: `budget_usage(day PRIMARY KEY, requests, bytes)`);
+  - `agent.rs`, `runtime-js/src/harness-adapter.ts` (adds `usage`), `pidroid-cli/src/main.rs` (read-only `budget` and `usage` commands).
 - Test: `core/pidroid-core/tests/gateway.rs` (`required-features = ["test-hooks"]`)
 
 **Interfaces:**
-- Consumes: `Clock`, `ManualClock`, `local_day` (Task 8); `PolicyStore`, `NoticeKind`, `AuditKind::Budget` (Task 6); `SecretBinding::provider` (Task 12a); the egress origin rule (Task 12b).
+- Consumes: `Clock`, `ManualClock`, `local_day` (Task 8); `PolicyStore`, `add_notice_once_per_day`, `NoticeKind`, `AuditKind::Budget` (Task 6); `SecretBinding::provider` (Task 12a); the egress origin rule (Task 12b).
 - Produces:
 
 ```rust
@@ -1236,7 +1236,7 @@ impl ModelBudget {
     pub fn admit(&self, bytes_out: u64) -> Result<(), BudgetError>;   // refuses at/over either cap; counts the request and bytes_out
     pub fn add_bytes(&self, n: u64);                                    // response bytes as they stream
     pub fn status(&self) -> BudgetStatus;
-    pub fn set_limits(&self, l: BudgetLimits) -> Result<(), PolicyError>; // trusted UI only; stored in settings
+    pub fn set_limits(&self, l: BudgetLimits) -> Result<(), PolicyError>; // trusted UI only (1c); stored in settings; not exposed by the CLI
 }
 impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self) -> Result<serde_json::Value, AgentError>; } // harness.usage()
 // EgressConfig gains `budget: Option<Arc<ModelBudget>>` (None in egress unit tests); EgressError gains BudgetExceeded(String)
@@ -1246,7 +1246,7 @@ impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self)
 - `AgentConfig` gains `clock: Arc<dyn Clock>` (default `SystemClock`, which uses the system timezone on Linux and in the CLI). The `Broker` and `ModelBudget` share it. Tests pass a `ManualClock`.
 - The CLI's `budget` and `usage` commands print the local day.
 - Egress calls `admit` once per `fetch_open` (every hop) to an origin of a binding with `provider: Some(_)`, and `add_bytes` for each chunk read.
-- Crossing 80% of either cap adds one `BudgetWarning` notice per metric per local day. Reaching a cap adds one `BudgetCap` notice per local day and an audit row `Budget{level:"cap"}`.
+- Crossing 80% of either cap calls `add_notice_once_per_day(BudgetWarning, "<metric>", day, …)`. Reaching a cap calls `add_notice_once_per_day(BudgetCap, "cap", day, …)`, and the `Budget{level:"cap"}` audit row is written only when that call returns `Some` (ruling S5).
 
 - [ ] **Step 1: Write the failing tests:**
   - `request_cap`: with `daily_requests` 2, two turns succeed. The third `submit` returns `Err` whose text contains `BudgetExceeded` (`transcript()` drops error entries, so it is not asserted). There is one `BudgetCap` notice and one cap audit row.
@@ -1336,7 +1336,7 @@ pub fn restore(root: &Path, archive: &Path, passphrase: &str, confirm: RestoreCo
 
 **Restore threat model.** An archive is untrusted input. It may have been crafted by someone else, or tampered with after export. Restore must not let it run code, escape the data directory, or mint permissions the user did not see.
 
-- **Unpacking** uses `tar::Entry::unpack_in` into the staging directory, after checking each entry. Only regular files and directories are accepted. Absolute paths, any `..` component, symlinks, hard links, device files, entries outside the five allowed roots (`manifest.json`, `db/`, `policy/`, `vfs/files/`, `vfs/extensions/`), and more than 8 GiB of total unpacked bytes (proposal) are all `UnsafeArchive`.
+- **Unpacking** uses `tar::Entry::unpack_in` into the staging directory, after checking each entry. Only regular files and directories are accepted. Absolute paths, any `..` component, symlinks, hard links, device files, entries outside the five allowed roots (`manifest.json`, `db/`, `policy/`, `vfs/files/`, `vfs/extensions/`) are all `UnsafeArchive`. There is no separate size cap (ruling S7): with only regular files and directories accepted, and neither `age` nor `tar` compressing, every unpacked byte is a byte present in the decrypted stream, so the unpacked size is at most the archive's size, a file the user already holds; a truncated stream is `Corrupt`. A one-line comment at the entry-type check says the cap must come back if compression is ever added to the format.
 - **Databases** are opened only through `open_untrusted(path)`: read-only, `SQLITE_DBCONFIG_DEFENSIVE` on, `PRAGMA trusted_schema=OFF`. `PRAGMA integrity_check` must return `ok`.
 - **`policy/policy.db`** is opened by `PolicyStore`, which has no authorizer, so a crafted file could run triggers or views in trusted context (for example, an `AFTER INSERT ON audit` trigger that inserts grants). So, before step 4:
   - its `user_version` must be at most `MIGRATIONS.len()`;
@@ -1367,7 +1367,6 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
     - the archive truncated by 100 bytes gives `Corrupt`;
     - an archive rebuilt with `format: 2` gives `UnsupportedFormat(2)`;
     - entries `../escape` and `/abs`, a symlink `vfs/files/l -> /etc`, and a hard link each give `UnsafeArchive`;
-    - an archive whose entries unpack past the byte cap (test-hooks override of the cap to 1 MiB) gives `UnsafeArchive`;
     - a `policy.db` with an extra `AFTER INSERT ON audit` trigger, and one with `user_version` 99, each give `Corrupt`.
   - `older_archive_migrates`: an archive whose `policy.db` is at `user_version` 2 with the exact version-2 schema restores, and ends at the current version.
   - `interrupted_restore_rolled_back`: a test hook stops `restore` after step 4 has moved `db/` only. The next `DataDir::open` restores the original `db/`, removes `.restore-staging`, and every file hashes as before.
@@ -1449,12 +1448,23 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - `"binary reader follows symlinks unless noFollow refuses the final one"`: same `exec` dependency. The VFS's rule is the opposite on purpose: a symlink met on disk is `permission_denied`, never followed, so no mount can be escaped (Task 9).
   - `"watch reports changes to the file a watched symbolic link points to"`: same `exec` dependency, and a watched path can never be a link the VFS would follow.
 - **R-b.** The `pidroid:*` module plumbing and `pidroid:db` moved to plan 1d, because nothing in 1a consumes them. 1a keeps only the empty `db/ext/` directory, which export covers. The tasks were renumbered.
-- **R-c.** The thread CPU of SQLite and VFS blocking closures is charged to the runtime's `CpuWindow` through `CpuAccount::charged`. Egress I/O is not charged (Tasks 3, 9, 10, 11).
+- **R-c.** The thread CPU of SQLite and VFS blocking closures is charged to the runtime's cumulative budget through `CpuAccount::charged`. Egress I/O is not charged (Tasks 3, 9, 10, 11).
 - **R-d.** These spike residuals are now handled:
   - abort-before-headers cancellation and a 60 s response-header timeout (proposal) are in Task 5;
   - the Ruling 9 `Intl`-polyfill revisit is in plan 1d;
   - the non-test-hooks device build profile and env conformance on Android are in plan 1b.
 - **R-e.** Task 12 is split into 12a (store) and 12b (egress and config), and Task 13 into 13a (gate, signal, park) and 13b (`request_grant`, host-table boundary). The `AgentConfig` constructor change in 12b updates every earlier test through `tests/common::test_config`.
+
+**Simplification rulings** (owner asked for the simpler version of each feature where it does not compromise the core goals):
+
+- **S1 (Task 3).** A leaky bucket in `CpuAccount` replaces the rolling-window sample ring. The thread-CPU clock, the trusted bundle-load slice and the R-c charging of SQLite and VFS blocking CPU stay.
+- **S2 (Tasks 9, 10).** The directory reader is built in JS on `vfs_info` and `vfs_list`. The Rust directory-reader table and its three host functions are gone. The binary-reader table stays, because the rename conformance case needs it.
+- **S3 (Task 4).** `TextDecoder` keeps its carry-over bytes on the JS object. The Rust decoder table, its cap and its test are gone.
+- **S4 (Tasks 9, 11).** The VFS has two caps: one handle cap of 256 shared by binary readers and watches, and one 20,000-entry cap across all watches.
+- **S5 (Task 15).** Budget notices reuse Task 6's `add_notice_once_per_day`, keyed by local day. The three dedupe columns are gone.
+- **S6 (Task 14).** The CLI drops exact `--url`/`--method` grant flags and the setting of budget limits. `secrets set`/`remove` stay, so other providers can be configured from the terminal before plan 1c.
+- **S7 (Task 17).** The 8 GiB unpack cap and its test hook are gone. Unpacked size is bounded by the archive size, because only regular files and directories are accepted and nothing is compressed.
+- **Rejected (review #3, Task 8).** Grant precedence stays specificity-based. A user-set exact `ask` under a capability-wide `allow` must still ask; user control over approvals is a core goal.
 
 **Spike residuals that stay accepted** (Phase 0 report): response bodies are not scrubbed for secrets (a granted provider could echo its own key back), and JS can catch QuickJS out-of-memory errors (the heap probe's 1/16 margin covers it).
 
