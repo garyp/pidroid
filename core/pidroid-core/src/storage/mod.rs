@@ -39,6 +39,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde_json::{json, Map, Value};
 
 use crate::boundary;
+use crate::datadir::DataDir;
 use crate::runtime::HostFn;
 
 /// Longest SQL statement text.
@@ -86,6 +87,9 @@ pub struct SqliteHost {
     dir: PathBuf,
     conns: Mutex<HashMap<u64, Conn>>,
     next_handle: AtomicU64,
+    /// The data directory's lock, held until the last owner of these connections is gone.
+    /// Declared last so it is dropped after `conns`.
+    _data_dir: Option<Arc<DataDir>>,
 }
 
 impl SqliteHost {
@@ -95,6 +99,17 @@ impl SqliteHost {
             dir,
             conns: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
+            _data_dir: None,
+        }
+    }
+
+    /// A host over `data_dir`'s database directory ([`DataDir::db_dir`]) that keeps the data
+    /// directory (and its lock) open while it lives, so the lock cannot be released while any
+    /// connection, or a host function that could open one, is still alive.
+    pub fn in_data_dir(data_dir: Arc<DataDir>) -> Self {
+        Self {
+            _data_dir: Some(data_dir.clone()),
+            ..Self::new(data_dir.db_dir())
         }
     }
 

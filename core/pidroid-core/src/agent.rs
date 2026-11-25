@@ -10,12 +10,14 @@
 //! the same data directory and boots again, which recovers the interrupted work as a process
 //! restart would. Calls that were in flight get [`AgentError::RuntimeRestarted`].
 //!
-//! The agent holds its [`DataDir`] (and with it the directory's lock) until [`Agent::close`]
-//! or drop, so a second agent cannot open the same directory meanwhile.
+//! The agent's [`DataDir`] (and with it the directory's lock) stays open while the agent or
+//! any [`SqliteHost`] over it lives: every storage owner holds an `Arc` of it, so the lock is
+//! released only once the last connection owner is gone (after [`Agent::close`], a drop or a
+//! failed start), never while an old runtime can still write.
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -103,6 +105,9 @@ pub enum AgentError {
     DataDirLocked,
     #[error("io: {0}")]
     Io(String),
+    /// [`Agent::close`]: the harness did not close in time.
+    #[error("close timed out: {0}")]
+    CloseTimeout(String),
 }
 
 impl From<DataDirError> for AgentError {
@@ -116,12 +121,9 @@ impl From<DataDirError> for AgentError {
 
 /// What [`Agent`] needs to build its parts again.
 struct Settings {
-    /// Where the SQLite facade keeps its databases ([`DataDir::db_dir`]).
-    db_dir: PathBuf,
-    /// The open data directory, holding its lock; taken (released) by [`Agent::close`].
-    /// Restart tasks share these settings, so the lock outlives a dropped agent until any
-    /// restart still running over the directory has finished.
-    data_dir: Mutex<Option<DataDir>>,
+    /// The open data directory. Each [`SqliteHost`] holds a clone too, so its lock outlives
+    /// the agent until the last storage owner (an old runtime's host functions) is gone.
+    data_dir: Arc<DataDir>,
     api_key: String,
     anthropic_origin_rewrite: Option<String>,
     limits: RuntimeLimits,
@@ -166,10 +168,8 @@ impl Agent {
                 return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
             }
         }
-        let data_dir = DataDir::open(cfg.data_dir)?;
         let settings = Settings {
-            db_dir: data_dir.db_dir(),
-            data_dir: Mutex::new(Some(data_dir)),
+            data_dir: Arc::new(DataDir::open(cfg.data_dir)?),
             api_key: cfg.api_key,
             anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
             limits: cfg.limits,
@@ -223,32 +223,34 @@ impl Agent {
 
     /// Closes the agent: closes the harness and its storage in JS, stops the runtime, closes
     /// the host services (rolling back any open transaction, aborting in-flight requests),
-    /// then releases the data directory, which another agent can open at once.
+    /// then releases the data directory. On `Ok` another agent can open it at once.
     ///
-    /// Waits for a runtime restart in progress first. The directory is released even when a
-    /// step fails; the first failure is returned.
+    /// Waits for a runtime restart in progress first. A runtime already discarded (poisoned,
+    /// or closed by a failed restart) has no harness left to close. Every step runs even when
+    /// an earlier one fails, and the first failure is returned; storage still in use then
+    /// keeps the directory locked until its last owner is gone.
     pub async fn close(self) -> Result<(), AgentError> {
         let mut p = self.parts.write().await;
-        let closed = match tokio::time::timeout(
-            SHUTDOWN_TIMEOUT,
-            p.rt.call(MODULE, "close", "[]".to_string()),
-        )
-        .await
-        {
-            Ok(res) => res.map(drop).map_err(AgentError::from),
-            Err(_) => Err(AgentError::RestartFailed(format!(
-                "harness did not close within {SHUTDOWN_TIMEOUT:?}"
-            ))),
+        let closed = if p.sqlite.is_none() {
+            Ok(())
+        } else {
+            match tokio::time::timeout(
+                SHUTDOWN_TIMEOUT,
+                p.rt.call(MODULE, "close", "[]".to_string()),
+            )
+            .await
+            {
+                Ok(Ok(_) | Err(RuntimeError::Poisoned)) => Ok(()),
+                Ok(Err(e)) => Err(e.into()),
+                Err(_) => Err(AgentError::CloseTimeout(format!(
+                    "harness did not close within {SHUTDOWN_TIMEOUT:?}"
+                ))),
+            }
         };
         let parts_closed = close_parts(&mut p).await;
         drop(p);
-        let data_dir = self
-            .settings
-            .data_dir
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        drop(data_dir);
+        // Dropping `self` drops the settings' `DataDir`; with storage closed it was the last.
+        drop(self);
         closed.and(parts_closed)
     }
 
@@ -274,11 +276,19 @@ impl Agent {
     /// as JS would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
     #[cfg(feature = "test-hooks")]
     pub async fn debug_host_call(&self, name: &str, args_json: &str) -> Result<String, String> {
-        let f = self.parts.read().await.host.get(name).cloned();
-        match f {
+        // Held for the call, so a restart cannot close this storage under it.
+        let p = self.parts.read().await;
+        match p.host.get(name) {
             Some(f) => f(args_json.to_string()).await,
             None => Err(format!("no host function {name}")),
         }
+    }
+
+    /// Test-only: a clone of host function `name` of the current runtime. While it lives, the
+    /// storage or egress it belongs to (and, for `sql_*`, the data-directory lock) stays open.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_fn(&self, name: &str) -> Option<crate::runtime::HostFn> {
+        self.parts.read().await.host.get(name).cloned()
     }
 
     /// Test-only: loads ES module `source` as `name` ([`Trust::Untrusted`]) on the live runtime.
@@ -378,23 +388,33 @@ impl Agent {
         }
         let settings = self.settings.clone();
         let task = tokio::spawn(async move {
-            let t0 = Instant::now();
-            log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
-            close_parts(&mut p).await?;
-            let mut fresh = build_parts(&settings, generation + 1)
-                .await
-                .map_err(|e| match e {
-                    e @ AgentError::RestartFailed(_) => e,
-                    e => AgentError::RestartFailed(e.to_string()),
-                })?;
-            fresh.restart_took = Some(t0.elapsed());
-            log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
-            *p = fresh;
-            Ok(())
+            let res = rebuild(&mut p, &settings, generation).await;
+            // Settings first: once the write lock is released, `close` may find itself the
+            // last owner of the data directory.
+            drop(settings);
+            drop(p);
+            res
         });
         task.await
             .map_err(|e| AgentError::RestartFailed(format!("restart task failed: {e}")))?
     }
+}
+
+/// Closes `p` and replaces it with freshly built and booted parts.
+async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<(), AgentError> {
+    let t0 = Instant::now();
+    log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
+    close_parts(p).await?;
+    let mut fresh = build_parts(settings, generation + 1)
+        .await
+        .map_err(|e| match e {
+            e @ AgentError::RestartFailed(_) => e,
+            e => AgentError::RestartFailed(e.to_string()),
+        })?;
+    fresh.restart_took = Some(t0.elapsed());
+    log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
+    *p = fresh;
+    Ok(())
 }
 
 impl Parts {
@@ -422,7 +442,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
             .unwrap_or_default(),
     }));
-    let sqlite = Arc::new(SqliteHost::new(settings.db_dir.clone()));
+    let sqlite = Arc::new(SqliteHost::in_data_dir(settings.data_dir.clone()));
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
 

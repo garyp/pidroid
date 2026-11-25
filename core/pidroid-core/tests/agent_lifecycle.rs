@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::runtime::{
     AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeHandle,
     RuntimeLimits,
@@ -190,4 +191,103 @@ async fn debug_load_module_and_call() {
         matches!(res, Err(AgentError::Runtime(RuntimeError::Js(_)))),
         "{res:?}"
     );
+}
+
+/// Opens the data directory, retrying while an old runtime's thread finishes exiting.
+async fn open_when_released(dir: &std::path::Path) -> DataDir {
+    within("lock release", async {
+        loop {
+            match DataDir::open(dir.to_path_buf()) {
+                Ok(d) => return d,
+                Err(DataDirError::Locked) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn lock_held_until_storage_closed() {
+    // close(): storage still owned by a cloned host function.
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    let held = agent.debug_host_fn("sql_open").await.expect("sql_open");
+    let res = within("close", agent.close()).await;
+    assert!(
+        matches!(&res, Err(AgentError::RestartFailed(m)) if m.contains("storage is still in use")),
+        "{res:?}"
+    );
+    assert!(matches!(
+        DataDir::open(dir.path().to_path_buf()),
+        Err(DataDirError::Locked)
+    ));
+    drop(held);
+    DataDir::open(dir.path().to_path_buf()).expect("released with the last storage owner");
+
+    // drop(Agent): the same, and the old runtime's thread may hold it a moment longer.
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    let held = agent.debug_host_fn("sql_exec").await.expect("sql_exec");
+    drop(agent);
+    assert!(matches!(
+        DataDir::open(dir.path().to_path_buf()),
+        Err(DataDirError::Locked)
+    ));
+    drop(held);
+    open_when_released(dir.path()).await;
+}
+
+/// Spawns once, then fails: a poisoned runtime cannot be replaced.
+struct OneRuntimeFactory {
+    spawns: AtomicUsize,
+}
+
+impl RuntimeFactory for OneRuntimeFactory {
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        if self.spawns.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Err(RuntimeError::Js("no more runtimes".into()));
+        }
+        QuickJsFactory.spawn(limits, host)
+    }
+}
+
+#[tokio::test]
+async fn close_after_failed_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.runtime_factory = Arc::new(OneRuntimeFactory {
+        spawns: AtomicUsize::new(0),
+    });
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    let res = within("poison", agent.debug_poison_runtime()).await;
+    assert!(matches!(res, Err(AgentError::RestartFailed(_))), "{res:?}");
+    within("close", agent.close()).await.unwrap();
+    let agent = within("reopen", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    within("transcript", agent.transcript()).await.unwrap();
+    within("close 2", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn close_poisoned_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(test_config(dir.path(), NO_SERVER)))
+        .await
+        .unwrap();
+    // A trip of the CPU slice restarts the runtime; the fresh one closes normally.
+    within("poison", agent.debug_poison_runtime())
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+    DataDir::open(dir.path().to_path_buf()).expect("released by close");
 }

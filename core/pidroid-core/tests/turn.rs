@@ -192,10 +192,18 @@ async fn restart_count_after_drop_mid_turn() {
     let _ = turn.await;
     drop(agent);
 
-    let agent = within(
-        "start 2",
-        Agent::start(config(dir.path(), &server, "test-key")),
-    )
+    // The dropped runtime's thread holds the data-directory lock until it has exited, as a
+    // killed process holds it until it is gone; start again once it is released.
+    let agent = within("start 2", async {
+        loop {
+            match Agent::start(config(dir.path(), &server, "test-key")).await {
+                Err(AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res,
+            }
+        }
+    })
     .await
     .unwrap();
     let restarts = agent.restart_count().await.unwrap();
