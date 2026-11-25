@@ -28,8 +28,9 @@ pub struct FileKeyCipher {
 
 impl FileKeyCipher {
     /// Opens `<keys_dir>/secret.key`, or creates the directory (0700) and a fresh random key
-    /// (0600) if there is none. A key file that is not exactly 32 bytes is refused, never
-    /// replaced: replacing it would lose every sealed secret.
+    /// (0600) if there is none. An empty key file (left by a crash before its write) is
+    /// replaced. Any other length than 32 bytes is refused, never replaced: replacing it could
+    /// lose every sealed secret.
     pub fn open_or_create(keys_dir: &Path) -> Result<Self, SecretError> {
         let io =
             |what: &Path, e: std::io::Error| SecretError::Io(format!("{}: {e}", what.display()));
@@ -40,37 +41,49 @@ impl FileKeyCipher {
             .map_err(|e| io(keys_dir, e))?;
         let path = keys_dir.join(KEY_FILE);
         let mut key = [0u8; KEY_LEN];
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                getrandom::fill(&mut key)
-                    .map_err(|e| SecretError::Cipher(format!("random: {e}")))?;
-                let written = f.write_all(&key).and_then(|()| f.sync_all());
-                if let Err(e) = written {
-                    // Never leave a short key file behind: the next open would refuse it.
-                    let _ = std::fs::remove_file(&path);
-                    return Err(io(&path, e));
+        let mut replaced_empty = false;
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    getrandom::fill(&mut key)
+                        .map_err(|e| SecretError::Cipher(format!("random: {e}")))?;
+                    let written = f.write_all(&key).and_then(|()| f.sync_all());
+                    if let Err(e) = written {
+                        // Never leave a short key file behind: the next open would refuse it.
+                        let _ = std::fs::remove_file(&path);
+                        return Err(io(&path, e));
+                    }
+                    break;
                 }
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                let mut bytes = Vec::with_capacity(KEY_LEN + 1);
-                std::fs::File::open(&path)
-                    .and_then(|f| f.take(KEY_LEN as u64 + 1).read_to_end(&mut bytes))
-                    .map_err(|e| io(&path, e))?;
-                if bytes.len() != KEY_LEN {
-                    return Err(SecretError::Cipher(format!(
-                        "{}: key file must be exactly {KEY_LEN} bytes",
-                        path.display()
-                    )));
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    let mut bytes = Vec::with_capacity(KEY_LEN + 1);
+                    std::fs::File::open(&path)
+                        .and_then(|f| f.take(KEY_LEN as u64 + 1).read_to_end(&mut bytes))
+                        .map_err(|e| io(&path, e))?;
+                    if bytes.is_empty() && !replaced_empty {
+                        // A crash between creating and writing the file: nothing was ever
+                        // sealed with it, so it is safe to replace.
+                        std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+                        replaced_empty = true;
+                        continue;
+                    }
+                    if bytes.len() != KEY_LEN {
+                        return Err(SecretError::Cipher(format!(
+                            "{}: key file must be exactly {KEY_LEN} bytes",
+                            path.display()
+                        )));
+                    }
+                    key.copy_from_slice(&bytes);
+                    bytes.fill(0);
+                    break;
                 }
-                key.copy_from_slice(&bytes);
-                bytes.fill(0);
+                Err(e) => return Err(io(&path, e)),
             }
-            Err(e) => return Err(io(&path, e)),
         }
         let aead = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
         key.fill(0);

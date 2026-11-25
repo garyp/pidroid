@@ -95,6 +95,12 @@ fn key_file_mode() {
         Err(SecretError::Cipher(_))
     ));
     assert_eq!(std::fs::read(&file).unwrap(), vec![7u8; 31]);
+    // An empty key file (a crash between create and write) sealed nothing: it is replaced.
+    std::fs::write(&file, []).unwrap();
+    FileKeyCipher::open_or_create(&keys).unwrap();
+    let meta = std::fs::metadata(&file).unwrap();
+    assert_eq!(meta.len(), 32);
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
 }
 
 #[test]
@@ -116,17 +122,26 @@ fn aad_binds_name() {
     ));
 }
 
+/// The sealed blob of the only stored secret, read through a separate connection.
+fn sealed_blob(root: &Path) -> Vec<u8> {
+    rusqlite::Connection::open(root.join("policy/policy.db"))
+        .unwrap()
+        .query_row("SELECT sealed FROM secrets", [], |r| r.get(0))
+        .unwrap()
+}
+
 #[test]
 fn remove_secure_deletes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (policy, store) = store_at(root, "keys");
     store.set(binding("anthropic"), VALUE).unwrap();
-    let sealed: Vec<u8> = rusqlite::Connection::open(root.join("policy/policy.db"))
-        .unwrap()
-        .query_row("SELECT sealed FROM secrets", [], |r| r.get(0))
-        .unwrap();
+    let sealed = sealed_blob(root);
+    // The nonce prefix is random, so it identifies this sealed value on disk.
+    assert!(contains(&db_bytes(root), &sealed[..16]));
     store.remove("anthropic").unwrap();
+    // While the store is still open: neither policy.db nor its WAL holds the sealed bytes.
+    assert!(!contains(&db_bytes(root), &sealed[..16]));
     assert!(store.list().unwrap().is_empty());
     let tail = policy.audit_tail(1).unwrap();
     assert_eq!(
@@ -134,8 +149,41 @@ fn remove_secure_deletes() {
         serde_json::json!({"name": "anthropic", "removed": true})
     );
     drop((policy, store));
-    // Closing checkpoints the WAL; the freed cell was zeroed, so no sealed byte remains.
     assert!(!contains(&db_bytes(root), &sealed[..16]));
+}
+
+#[test]
+fn replace_scrubs_old_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("anthropic"), VALUE).unwrap();
+    let old = sealed_blob(root);
+    store.set(binding("anthropic"), "test-replacement").unwrap();
+    let new = sealed_blob(root);
+    assert_ne!(old, new);
+    let bytes = db_bytes(root);
+    assert!(!contains(&bytes, &old[..16]));
+    assert!(contains(&bytes, &new[..16]));
+}
+
+#[test]
+fn origins_stored_normalized() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    let b = ApiPreset::AnthropicMessages.binding(
+        "n",
+        vec!["HTTPS://userinfo-x:pw-x@API.Example.com:443/some/path".into()],
+        None,
+    );
+    store.set(b, VALUE).unwrap();
+    assert_eq!(
+        store.list().unwrap()[0].origins,
+        vec!["https://api.example.com".to_string()]
+    );
+    let bytes = db_bytes(root);
+    assert!(!contains(&bytes, b"userinfo-x") && !contains(&bytes, b"pw-x"));
 }
 
 #[test]

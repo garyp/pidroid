@@ -5,8 +5,9 @@
 //!
 //! Each row of table `secrets` holds the [`SecretBinding`] as JSON and the value sealed by a
 //! [`SecretCipher`] with the secret's name as associated data, so a sealed value copied onto
-//! another row does not open. Rows are written and deleted with `PRAGMA secure_delete=ON`, so
-//! freed cells are zeroed rather than left in free pages.
+//! another row does not open. `policy.db` runs with `PRAGMA secure_delete=ON`, so freed cells
+//! are zeroed, and a removed or replaced secret is followed by a `wal_checkpoint(TRUNCATE)`, so
+//! neither the old database page nor an old WAL frame keeps its sealed bytes.
 
 mod cipher;
 mod presets;
@@ -58,34 +59,57 @@ impl SecretStore {
 
     /// Stores (or replaces) secret `binding.name` with `value`, and audits `SecretChanged`.
     /// Errors never contain `value`.
-    pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError> {
+    pub fn set(&self, mut binding: SecretBinding, value: &str) -> Result<(), SecretError> {
         validate(&binding, value)?;
+        // Stored as bare origins: no userinfo, path or default port reaches policy.db.
+        binding.origins = binding
+            .origins
+            .iter()
+            .filter_map(|o| normalized_origin(o))
+            .collect();
         let json = serde_json::to_string(&binding).expect("bindings serialize");
         let sealed = self
             .cipher
             .seal(value.as_bytes(), binding.name.as_bytes())?;
-        self.policy.with_tx(|tx| {
-            tx.pragma_update(None, "secure_delete", true)?;
+        let replaced = self.policy.with_tx(|tx| {
+            let replaced = tx
+                .prepare_cached("SELECT 1 FROM secrets WHERE name = ?1")?
+                .exists([&binding.name])?;
             tx.execute(
                 "INSERT INTO secrets(name, binding_json, sealed) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(name) DO UPDATE SET binding_json = ?2, sealed = ?3",
                 params![binding.name, json, sealed],
             )?;
-            Ok(())
+            Ok(replaced)
         })?;
-        self.audit(binding.name, false);
+        self.audit(binding.name.clone(), false);
+        if replaced {
+            self.scrub(&binding.name)?;
+        }
         Ok(())
     }
 
-    /// Deletes secret `name` (secure-deleted) and audits `SecretChanged`. Removing a name that
-    /// is not stored does nothing.
+    /// Deletes secret `name` (its bytes scrubbed from disk) and audits `SecretChanged`.
+    /// Removing a name that is not stored does nothing.
     pub fn remove(&self, name: &str) -> Result<(), SecretError> {
-        let removed = self.policy.with_tx(|tx| {
-            tx.pragma_update(None, "secure_delete", true)?;
-            Ok(tx.execute("DELETE FROM secrets WHERE name = ?1", [name])?)
-        })?;
+        let removed = self
+            .policy
+            .with_tx(|tx| Ok(tx.execute("DELETE FROM secrets WHERE name = ?1", [name])?))?;
         if removed > 0 {
             self.audit(name.to_string(), true);
+            self.scrub(name)?;
+        }
+        Ok(())
+    }
+
+    /// Checkpoints and truncates the WAL after an old sealed value of `name` was freed.
+    fn scrub(&self, name: &str) -> Result<(), SecretError> {
+        if !self.policy.checkpoint_truncate()? {
+            log::warn!(
+                target: "pidroid::secrets",
+                "WAL checkpoint after changing secret {name:?} was blocked by a reader; \
+                 old sealed bytes stay in the WAL until the next checkpoint"
+            );
         }
         Ok(())
     }
@@ -176,7 +200,7 @@ fn validate(b: &SecretBinding, value: &str) -> Result<(), SecretError> {
         return invalid(format!("secret {:?} has no origins", b.name));
     }
     for o in &b.origins {
-        if Url::parse(o).ok().as_ref().and_then(origin_of).is_none() {
+        if normalized_origin(o).is_none() {
             return invalid(format!("origin {o:?} is not an http(s) origin"));
         }
     }
@@ -193,4 +217,9 @@ fn validate(b: &SecretBinding, value: &str) -> Result<(), SecretError> {
         ));
     }
     Ok(())
+}
+
+/// `scheme://host[:port]` of an http(s) origin string, default port dropped.
+fn normalized_origin(o: &str) -> Option<String> {
+    origin_of(&Url::parse(o).ok()?)
 }
