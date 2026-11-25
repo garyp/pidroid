@@ -914,7 +914,7 @@ The requirements are fixed by this document; the implementation plan settles the
 
 | Question | Owner | Resolve by |
 |---|---|---|
-| Does a runtime discard-and-reopen count toward Durable's `restartLimit` the way a process death does? | Implementer | Spike 0.1 |
+| Answered by spike 0.1 (`RESTART_PROBE=1` in every run): a runtime discard-and-reopen counts toward Durable's `restartLimit` exactly like a process death, so the `restartLimit` value must budget for both. See `docs/superpowers/spikes/2026-11-24-spike-0.1-js-host.md`. | Implementer | Resolved (spike 0.1) |
 
 ## Appendix A: Porting from the current PiDroid
 
