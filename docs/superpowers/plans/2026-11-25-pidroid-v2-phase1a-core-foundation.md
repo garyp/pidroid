@@ -61,7 +61,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
   Rust: every crate in Phase 0's table at its Phase 0 version, except `serde`, which this plan pins (below). Commit `package-lock.json` and `Cargo.lock`.
 - **No JS test framework.** Durable's conformance cases take a plain assertions object. `runtime-js/src/conformance.ts` already has one.
-- **Boundary encoding.** Each host call takes and returns one JSON string. Bytes cross as `{"$b64"}`, `bigint` as `{"$bigint"}`, and `undefined` is dropped.
+- **Boundary encoding** (Revision 1, ruling O5; replaces Phase 0's `$b64`). Each host call, and each `AgentRuntime::call`, takes and returns one message: a JSON string plus an ordered list of raw byte buffers (`Message { json, bufs }`). In the JSON, bytes appear as `{"$buf": <index>}`, `bigint` as `{"$bigint"}`, and `undefined` is dropped. No base64 crosses the boundary.
 - **Host errors.** A failed host call rejects with `Error("<Code>: <detail>")`, and tests match on `<Code>`. Phase 0's codes are `OriginNotAllowed`, `PlaceholderMisuse`, `Network`, `SqlDenied`, `SqlError`, `BadHandle` and `Aborted`. This plan adds:
   - `CapabilityRequired`
   - `CapabilityDenied`
@@ -101,6 +101,7 @@ Add them exactly, the same way as Phase 0's pins.
 | `ignore` | 0.4.35 | `listFiles` gitignore semantics (Task 10) |
 | `typify` | 0.10.1 | default features (`import_types!` macro); Rust half of spec §14 "JSON-Schema code generators" (Task 7) |
 | `proptest` | 1.12.0 | dev only; the property tests of spec §10 |
+| `notify` | 9.0.0 (latest stable, 2026-11-21; MSRV 1.91) | `default-features = false`; inotify watching of the app-private mounts (Revision 1, R6) |
 | `@earendil-works/pi-schema` | 1.6.0 | direct runtime-js dep for `defineSignal` schemas (already transitive) |
 | `json-schema-to-typescript` | 16.0.0 | runtime-js dev dep; TS half of the code generators (Task 7) |
 
@@ -113,29 +114,33 @@ If a pinned crate fails to build for `aarch64-linux-android` (the `scripts/test.
 | Agent heap cap | 256 MiB | Phase 0 |
 | CPU slice | 2 s of **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID`) per slice; slices start where Phase 0 starts them | Phase 0 value; clock change from the Phase 0 report |
 | Trusted bundle-load slice | 20 s of thread CPU time, only for `load_module` with `Trust::Bundled` (the embedded `agent.mjs`) | (proposal): about 10× the 1.8 s unoptimised parse |
-| Cumulative budget (leaky bucket) | the bucket drains at `cpu_window_budget / cpu_window` = 30 s per 60 s (50% sustained) and trips above 30 s (the largest burst) | (proposal); mechanism ruling S1 |
 | `settings.restartLimit` | 10 (set and tested in Task 16 only) | spec §7.1 "e.g. 10"; spike: a runtime discard counts like a process death |
 
-- **What counts toward the cumulative budget** (ruling R-c): the actor thread's CPU, **plus** the thread CPU (a `CLOCK_THREAD_CPUTIME_ID` delta) of every SQLite and VFS blocking closure run for the runtime's host calls. Egress I/O is not charged.
-- A trip of any limit is `CpuBudgetExceeded`, and the runtime is discarded and rebooted as in Phase 0.
-- The cumulative budget covers async runaway. Rust cannot attribute CPU to a turn or a task without trusting JS, so the budget bounds the whole runtime (proposal; spike "Async runaway"). It is a leaky bucket: every charge and every interrupt check first drains `elapsed × cpu_window_budget / cpu_window`, then adds the new CPU, and trips when the level exceeds `cpu_window_budget`.
+- A trip of either limit is `CpuBudgetExceeded`, and the runtime is discarded and rebooted as in Phase 0. After a trip no JS runs and no host function is called, and a trip inside an awaited continuation still ends its command (Task 3 fixes, kept).
+- **There is no cumulative CPU budget** (Revision 1, ruling O2). The per-slice watchdog is the only CPU limit, and the CPU of SQLite, VFS and egress work on the blocking pool is not charged to the runtime. Async runaway (many short slices) is not bounded by Rust; it stays an accepted residual.
 
-### Native table caps (proposal; spike "Uncapped native tables")
+### Caps (proposal)
 
 | Table | Cap |
 |---|---|
-| Live timers | 10,000 |
-| Open fetch requests and unread bodies | 64 |
-| SQLite handles | 64 |
 | VFS handles (binary readers and watches, shared) | 256 |
 | Entries across all watches | 20,000 |
 | Pending approvals | 100 |
 
-Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` code `invalid` with the message `LimitExceeded: …`.
+Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` code `invalid` with the message `LimitExceeded: …`. Timers, fetch requests and SQLite handles have no Rust caps (Task 4 dropped, ruling O2).
 
-- A fetch body frees its slot when it is read to the end, aborted, or garbage-collected (the `FinalizationRegistry` in `globals.js`).
-- `TextDecoder` has no Rust table: its carry-over bytes (at most 3) live on the JS object, inside the capped heap (ruling S3).
 - Directory readers have no Rust table: they are built in JS on `vfs_list` (ruling S2).
+
+**Per-call byte caps** (Revision 1, ruling O5). Each byte buffer crosses once and is copied once, into memory QuickJS allocates and counts against the heap cap. 32 MiB keeps one buffer plus its decoded UTF-16 text (at most 64 MiB) well under the 256 MiB heap.
+
+| What | Cap | Over the cap |
+|---|---|---|
+| Bytes attached to one message, either direction (`MAX_CALL_BYTES`) | 32 MiB in total | the host call rejects `LimitExceeded: …` without running the host function |
+| One `writeFile`/`appendFile` (one `vfs_write`, one authorization) | 32 MiB | `FileError` `invalid`, `LimitExceeded: …` |
+| One `vfs_reader_read` | 32 MiB | clamped (a short read; the JS reader reads on, ruling V4) |
+| Whole-file `readBinaryFile`/`readTextFile` | 32 MiB | `FileError` `invalid` (use a binary reader) |
+| One fetch request body | 32 MiB | `fetch` rejects `LimitExceeded: …` |
+| One SQLite string or blob value | 16 MiB (Phase 0, unchanged) | `SqlError: …` |
 - At the pending-approval cap, `gate` returns `Required` and adds a notice instead of creating an approval.
 - `agent_says` is cut to 500 characters.
 
@@ -149,6 +154,7 @@ Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` 
 <data>/policy/policy.db         Rust only; no facade can name it
 <data>/vfs/{files,inbox,workspace,extensions}/
 <data>/keys/secret.key          Linux FileKeyCipher only (Task 12a); Android Keystore is plan 1b
+<data>/keys/secrets.sealed     every secret, one sealed file (Revision 1, R3); never exported
 ```
 
 ### Capabilities (spec §7.3, table copied verbatim)
@@ -172,13 +178,11 @@ These are proposals:
 - **Anything not in the table is denied.** That includes `fs:/inbox:write`, all of `fs:/extensions:*` and `model:` for a provider that is not configured.
 - **Core-only names are never grantable.** They use the reserved prefix `core:` (`core:extensions`, `core:pins`, `core:grants`, `core:secrets`). The capability parser returns `CoreOnly` for them.
 - **Grant scopes** are `once` (consumed by the first matching host call), `1 h` (spec §3 "e.g. 1 h") and `always`.
-- **Precedence:**
-  - Any applicable, unexpired **deny** grant wins, at whatever specificity. A capability-wide deny beats an exact allow.
-  - Otherwise, the most specific allow or ask grant decides: exact parameters, then a path prefix, then capability-wide.
-  - With no applicable grant, the default decides.
+- **Grant targets** (Revision 1, ruling O3). An **allow** grant targets the whole capability (`Any`), a folder (`FsPrefix`, which covers the whole subtree) or one use (`Exact`: the unit an approval card mints, such as one file write). A **deny** or **ask** grant is always capability-wide (`Any`). There are no deny or ask grants below an allowed folder.
+- **Precedence** (one line): a live capability-wide deny wins; otherwise any live allow grant covering the request allows (a lasting one is used before a `once` one); otherwise a capability-wide ask asks; otherwise the default decides. A default of Deny is final.
 - **A "deny" answer:**
   - with scope `once`, it mints no grant; the gate answers Deny for that task and request from then on, and never asks again for them;
-  - with scope `1 h` or `always`, it mints a deny grant.
+  - with scope `1 h` or `always`, it mints a capability-wide deny grant: for `net:<origin>` that is "never contact this origin"; for `fs:` it is the whole mount and operation.
 - **Refusals reach the Inbox.** Every `CapabilityRequired` or `CapabilityDenied` refusal from `Broker::authorize` (host calls, background work, hooks) adds a `CapabilityRequired` notice, one per capability per local day (spec §7.3 step 7).
 
 ### Egress SSRF filter (spec §7.3, "Network egress")
@@ -213,8 +217,10 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
 
 ### Secrets and providers (spec §7.3, OD-25, OD-30)
 
-- **Storage:** secrets live in `policy.db` table `secrets`, sealed by a `SecretCipher`:
-  - on Linux and in tests, `FileKeyCipher`: AES-256-GCM with a 12-byte random nonce prefix, and a key file at mode 0600 (proposal);
+- **Storage** (Revision 1, ruling O7): every secret lives in one file, `<data>/keys/secrets.sealed`, not in `policy.db`:
+  - the file is JSON `{"format":1,"secrets":{"<name>":"<entry>"}}`; each entry is the standard base64 of `SecretCipher::seal(JSON {binding, value}, aad = name)`, so the secret name stays in the AAD and the binding (origins, header) is authenticated with the value;
+  - each change rewrites the whole file atomically: write `secrets.sealed.tmp` (mode 0600), fsync it, rename it over `secrets.sealed`, then fsync `keys/`;
+  - on Linux and in tests the cipher is `FileKeyCipher`: AES-256-GCM with a 12-byte random nonce prefix, and a key file at mode 0600 (proposal);
   - on Android, the Keystore cipher is plan 1b.
 - **Presets** (OD-25). These are pi-ai `KnownApi` names, checked in `pi-ai/dist/types.d.ts`:
 
@@ -268,11 +274,11 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
 - **Contents:**
   - `manifest.json`: `{"format":1,"createdMs":…,"pidroidCore":"<crate version>"}`;
   - a snapshot of every `db/**.db`, made with the SQLite backup API;
-  - `policy/policy.db`, with the snapshot's `secrets` rows deleted;
+  - a snapshot of `policy/policy.db` (it holds no secrets since Revision 1);
   - `vfs/files/**`;
   - `vfs/extensions/**`.
-- **Left out:** `vfs/workspace`, `vfs/inbox`, `keys/` and every secret. Restore empties the workspace and inbox (proposal).
-- **Building the archive:** `tar::Builder::follow_symlinks(false)`. The policy snapshot runs `PRAGMA secure_delete=ON` before deleting its `secrets` rows, then `VACUUM`, so no deleted secret bytes stay in free pages.
+- **Left out:** `vfs/workspace`, `vfs/inbox` and `keys/`, which holds the key file and `secrets.sealed`, so no secret is exported. Restore empties the workspace and inbox and keeps the target's own `keys/` (proposal).
+- **Building the archive:** `tar::Builder::follow_symlinks(false)`.
 - **The restore threat model** is defined in Task 17. An archive is untrusted input, even one the user picks.
 
 ### VFS (spec §7.4)
@@ -292,7 +298,7 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
   - temporary files go under `/workspace/.tmp/`;
   - `exec` returns `ExecutionError` code `shell_unavailable` (spec: "`exec` is unsupported in v1");
   - `listFiles` is implemented (ruling R-a);
-  - `watch` polls every 200 ms with `mode: "polling"` (proposal).
+  - `watch` (Revision 1, ruling O6) uses OS events (`notify`, inotify on Linux and Android) and reports `mode: "native"`. On each event batch it re-scans only the directories the events name and diffs against the snapshot. It polls every 200 ms with `mode: "polling"` only where native watching is unavailable or a watch limit is hit.
 
 ## Review Focus
 
@@ -318,14 +324,14 @@ These five inputs or conditions are implied by the spec but untested by any task
 | `.cargo/config.toml` | `LIBSQLITE3_FLAGS` (Task 18) |
 | `schema/capabilities.schema.json` | the one capability schema (Task 7) |
 | `schema/examples/{valid,invalid}/*.json` | capability requests (Task 7) |
-| `pidroid-core/src/runtime/mod.rs` | `AgentRuntime`, `RuntimeFactory`, `Trust`, `HostTable`, `RuntimeLimits`, `CpuAccount` |
-| `pidroid-core/src/runtime/cpu.rs` | `ThreadCpuClock`, `CpuAccount` (Task 3) |
+| `pidroid-core/src/runtime/mod.rs` | `AgentRuntime`, `RuntimeFactory`, `Trust`, `HostTable`, `RuntimeLimits`, `Message` (R5) |
+| `pidroid-core/src/runtime/cpu.rs` | `ThreadCpuClock` (Task 3; `CpuAccount` removed in R1) |
 | `pidroid-core/src/datadir.rs` | `DataDir` (Task 2) |
 | `pidroid-core/src/policy/{mod.rs,audit.rs,migrations.rs}` | `PolicyStore`, audit, notices (Task 6) |
 | `pidroid-core/src/broker/{mod.rs,capability.rs,wire.rs,grants.rs,approvals.rs,clock.rs}` | Tasks 7, 8 |
 | `pidroid-core/src/vfs/{mod.rs,path.rs,ops.rs,readers.rs,list.rs,watch.rs}` | Tasks 9, 10, 11 |
 | `pidroid-core/src/egress/ssrf.rs` | Task 5 |
-| `pidroid-core/src/secrets/{mod.rs,cipher.rs,presets.rs}` | Task 12a |
+| `pidroid-core/src/secrets/{mod.rs,cipher.rs,presets.rs}` | Task 12a; `secrets/file.rs` (sealed file, R3) |
 | `pidroid-core/src/gateway.rs` | `ModelBudget` (Task 15) |
 | `pidroid-core/src/diag.rs` | report ring, `storage_failed` policy (Task 16) |
 | `pidroid-core/src/export.rs` | Task 17 |
@@ -349,6 +355,8 @@ These five inputs or conditions are implied by the spec but untested by any task
 ---
 
 ### Task 1: One test entry point, the cross-codec test and the stale-bundle check
+
+> Built. Revision 1: R5 removes `__b64` and replaces `b64_codecs_agree` with `buf_codecs_agree`.
 
 **Files:**
 - Create: `scripts/test.sh`
@@ -379,6 +387,8 @@ These five inputs or conditions are implied by the spec but untested by any task
 - [ ] **Step 5: Commit.** Run `git add scripts core runtime-js && git commit -m "test: single test entry point, cross-codec and stale-bundle checks"`.
 
 ### Task 2: `AgentRuntime` trait, `DataDir` lock, `Agent::close()` and test hooks
+
+> Built. Revision 1: R1 drops the `cpu` parameter of `RuntimeFactory::spawn`; R5 changes `call` and `HostFn` to `Message`.
 
 **Files:**
 - Create: `core/pidroid-core/src/datadir.rs`, `core/pidroid-core/tests/common/mod.rs`
@@ -447,6 +457,8 @@ pub fn test_config(dir: &Path, mock_origin: &str) -> AgentConfig;   // every int
 
 ### Task 3: Thread-CPU watchdog, trusted load slice and cumulative CPU budget
 
+> Built. Revision 1: R1 removes the cumulative budget (`CpuAccount`, R-c charging) and its tests; the watchdog, load slice and trip fixes stay.
+
 **Files:**
 - Create: `core/pidroid-core/src/runtime/cpu.rs`
 - Modify:
@@ -500,6 +512,8 @@ impl CpuAccount {
 
 ### Task 4: Caps on native tables
 
+> **Dropped** (ruling O2). Not built and not planned for Phase 1.
+
 **Files:**
 - Modify: `core/pidroid-core/src/shims/{natives.rs,globals.js}` (timer cap; stateless UTF-8 decode), `egress/mod.rs` (requests and bodies), `storage/mod.rs` (handles)
 - Test: `core/pidroid-core/tests/native_caps.rs` (`required-features = ["test-hooks"]`)
@@ -523,6 +537,8 @@ impl CpuAccount {
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: cap native runtime tables"`.
 
 ### Task 5: Egress hardening: SSRF filter, timeouts, abort before headers, header-name redaction, placeholder in `Location`
+
+> Built.
 
 **Files:**
 - Create: `core/pidroid-core/src/egress/ssrf.rs`
@@ -576,6 +592,8 @@ pub header_timeout: Duration,                                    // default 60 s
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: SSRF filter, header timeout, abort before headers; redact header names; refuse placeholder in Location"`.
 
 ### Task 6: `policy.db`, audit and notices
+
+> Built.
 
 **Files:**
 - Create: `core/pidroid-core/src/policy/{mod.rs,audit.rs,migrations.rs}`
@@ -635,6 +653,8 @@ pub struct Notice { pub id: i64, pub at_ms: u64, pub kind: NoticeKind, pub detai
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: policy.db with append-only audit and notices"`.
 
 ### Task 7: Capability schema, generated types, parsing and defaults
+
+> Built.
 
 **Files:**
 - Create:
@@ -702,6 +722,8 @@ pub fn card_description(req: &CapabilityRequest) -> String;   // from the schema
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: capability schema, generated types and default grant modes"`.
 
 ### Task 8: Grants, checks and approvals in the broker
+
+> Built. Revision 1: R2 restricts deny and ask grants to `Any` and replaces specificity precedence; R4 adds a reason to `GateVerdict::Deny`.
 
 **Files:**
 - Create: `core/pidroid-core/src/broker/{grants.rs,approvals.rs,clock.rs}`
@@ -797,6 +819,8 @@ impl ApprovalChannel { pub fn offline(broker: Arc<Broker>) -> Self; pub fn pendi
 
 ### Task 9: VFS in Rust (mounts, canonicalization, file operations, fs grants)
 
+> Built (`vfs_read` was later removed, ruling V6). Revision 1: R1 drops CPU charging, R2 removes `check_below`, R5 moves bytes to buffers.
+
 **Files:**
 - Create: `core/pidroid-core/src/vfs/{mod.rs,path.rs,ops.rs,readers.rs}`
 - Modify: `agent.rs` (wires `Vfs` host functions)
@@ -863,6 +887,8 @@ Every host function takes absolute VFS paths, because JS resolves `cwd` first. E
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: VFS with mounts, canonical paths and fs grants"`.
 
 ### Task 10: `ExecutionEnv` over the VFS, `listFiles`, and Durable's env conformance in QuickJS
+
+> Built. Revision 1: R2 removes the `listFiles` below-check; R5 removes `CALL_BYTES` chunking.
 
 **Files:**
 - Create: `runtime-js/src/vfs-env.ts`, `runtime-js/src/builtins/fs-tools/index.ts`, `core/pidroid-core/src/vfs/list.rs`
@@ -936,6 +962,8 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 
 ### Task 11: VFS watch (polling) and the watch conformance cases
 
+> Built. Revision 1: R2 removes the below-checks; R6 makes native watching the default.
+
 **Files:**
 - Create: `core/pidroid-core/src/vfs/watch.rs`
 - Modify: `vfs/mod.rs`, `runtime-js/src/vfs-env.ts`
@@ -973,6 +1001,8 @@ export async function runEnvConformance(options: { watch: boolean }): Promise<{
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: polling VFS watch passing Durable watch conformance"`.
 
 ### Task 12a: Secret store, cipher and binding presets
+
+> Built. Revision 1: R3 moves secrets from the `secrets` table to `keys/secrets.sealed`.
 
 **Files:**
 - Create: `core/pidroid-core/src/secrets/{mod.rs,cipher.rs,presets.rs}`
@@ -1015,6 +1045,8 @@ impl SecretStore {
 - [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: sealed secret store with generic binding presets"`.
 
 ### Task 12b: Grant-checked egress and provider configuration
+
+> Built.
 
 **Files:**
 - Modify: `egress/mod.rs`, `agent.rs`, `jni.rs`, `tests/common/mod.rs`, `pidroid-cli/src/main.rs`, `runtime-js/src/harness-adapter.ts` (`BootConfig` gains `provider`, `apiKeyEnv`, `placeholder`)
@@ -1059,6 +1091,8 @@ Otherwise the request is refused with `CapabilityRequired:` or `CapabilityDenied
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: grant-checked egress and provider configuration"`.
 
 ### Task 13a: Approvals in the runtime: `beforeTool` gate, Durable signal, park and resume
+
+> Built. Revision 1: R4 applies the review fixes; R5 fixes the truncating `Allow(Once)` write.
 
 **Files:**
 - Create: `runtime-js/src/approvals.ts`, `runtime-js/src/tool-paths.ts`, `runtime-js/src/builtins/approvals/index.ts`, `core/pidroid-core/tests/fixtures/anthropic_tool_write.sse`
@@ -1155,6 +1189,8 @@ pub struct WakeState { pub active: bool, pub at_ms: Option<u64> }
 
 ### Task 13b: The `request_grant` built-in and the host-table boundary
 
+> **On hold** (ruling O4) until the capability-system design discussion. Do not build it from this text.
+
 **Files:**
 - Create: `runtime-js/src/builtins/request-grant/index.ts`, `core/pidroid-core/tests/fixtures/host_table.txt`
 - Modify: `runtime-js/src/harness-adapter.ts` (installs `request-grant`), `runtime-js/src/approvals.ts` (its declaration)
@@ -1178,6 +1214,8 @@ pub struct WakeState { pub active: bool, pub at_ms: Option<u64> }
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: request_grant built-in; pin the host-function table"`.
 
 ### Task 14: CLI stand-in for the trusted UI
+
+> **On hold** (ruling O4) until the capability-system design discussion. When it resumes, ruling O3 applies: `grants set` takes `--path` only with `allow`; `ask` and `deny` are capability-wide.
 
 **Files:**
 - Modify: `core/pidroid-cli/src/main.rs`
@@ -1218,7 +1256,7 @@ The terminal is the trusted channel. The runtime never sees these commands.
 - Create: `core/pidroid-core/src/gateway.rs`
 - Modify:
   - `egress/mod.rs` (admits and counts model-origin requests);
-  - `policy/migrations.rs` (migration 4: `budget_usage(day PRIMARY KEY, requests, bytes)`);
+  - `policy/migrations.rs` (migration 6: `budget_usage(day PRIMARY KEY, requests, bytes)`; Revision 1's R2 and R3 own migrations 4 and 5);
   - `agent.rs`, `runtime-js/src/harness-adapter.ts` (adds `usage`), `pidroid-cli/src/main.rs` (read-only `budget` and `usage` commands).
 - Test: `core/pidroid-core/tests/gateway.rs` (`required-features = ["test-hooks"]`)
 
@@ -1242,10 +1280,10 @@ impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self)
 // EgressConfig gains `budget: Option<Arc<ModelBudget>>` (None in egress unit tests); EgressError gains BudgetExceeded(String)
 ```
 
-- Each count lands in the row for the current `local_day(clock)`, so the day rolls over at local midnight (owner answer 2). Migration 4's `day` column holds that local date.
+- Each count lands in the row for the current `local_day(clock)`, so the day rolls over at local midnight (owner answer 2). Migration 6's `day` column holds that local date.
 - `AgentConfig` gains `clock: Arc<dyn Clock>` (default `SystemClock`, which uses the system timezone on Linux and in the CLI). The `Broker` and `ModelBudget` share it. Tests pass a `ManualClock`.
 - The CLI's `budget` and `usage` commands print the local day.
-- Egress calls `admit` once per `fetch_open` (every hop) to an origin of a binding with `provider: Some(_)`, and `add_bytes` for each chunk read.
+- Egress calls `admit` once per `fetch_open` (every hop) to an origin of a binding with `provider: Some(_)`, and `add_bytes` with the length of each chunk buffer `fetch_read` returns.
 - Crossing 80% of either cap calls `add_notice_once_per_day(BudgetWarning, "<metric>", day, …)`. Reaching a cap calls `add_notice_once_per_day(BudgetCap, "cap", day, …)`, and the `Budget{level:"cap"}` audit row is written only when that call returns `Some` (ruling S5).
 
 - [ ] **Step 1: Write the failing tests:**
@@ -1269,7 +1307,7 @@ impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self)
 - Modify:
   - `runtime-js/src/harness-adapter.ts` (`onReport` forwards to the host; `telemetry` from `createSqliteTelemetry`; `settings.restartLimit: 10`);
   - `agent.rs`;
-  - `policy/migrations.rs` (migration 5: `reports(id INTEGER PRIMARY KEY, at_ms, kind, json)`).
+  - `policy/migrations.rs` (migration 7: `reports(id INTEGER PRIMARY KEY, at_ms, kind, json)`).
 - Test: `core/pidroid-core/tests/diag.rs` (`required-features = ["test-hooks"]`)
 
 **Interfaces:**
@@ -1277,7 +1315,8 @@ impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self)
 - Produces:
 
 ```rust
-// host fn diag_report {report}: appends to `reports`, then deletes rows with id <= max(id) - 10_000
+// host fn diag_report {report} (a JSON-only host fn, `json_host_fn` from R5): appends to `reports`, then deletes rows with id <= max(id) - 10_000
+// if Task 13b has landed by then, add diag_report to its fixtures/host_table.txt; while 13b is on hold there is no such file
 pub enum AgentState { Running, Recovering { attempt: u8 }, Terminal(String) }
 impl Agent {
     pub fn state(&self) -> AgentState;
@@ -1317,7 +1356,7 @@ impl Agent {
 
 **Interfaces:**
 - Modifies: `DataDir::open` (Task 2) rolls back an interrupted restore before taking the layout: if `.replaced` exists, it moves it back over the half-moved directories; then it deletes any `.restore-staging`.
-- Consumes: `DataDir`, `DataDirError` (Task 2); `PolicyStore` and migrations 1–5 (Tasks 6–16); `GrantAdmin`, `Grant` (Task 8); `SecretStore` (Task 12a); `AuditKind::{Export, Restore}`.
+- Consumes: `DataDir`, `DataDirError` (Task 2); `PolicyStore` and migrations 1–7 (Tasks 6–8, R2, R3, Tasks 15–16); `GrantAdmin`, `Grant` (Task 8); `SecretStore` over `DataDir::secrets_file()` (R3); `AuditKind::{Export, Restore}`.
 - Produces:
 
 ```rust
@@ -1342,7 +1381,7 @@ pub fn restore(root: &Path, archive: &Path, passphrase: &str, confirm: RestoreCo
   - its `user_version` must be at most `MIGRATIONS.len()`;
   - its `sqlite_schema` rows must equal, exactly, those of a fresh database migrated to that same `user_version`. Any extra trigger, view, table or index is `Corrupt`;
   - only then is it migrated forward to the current version.
-- **Grants:** only `always` grants are restored. Restore drops `once` and `1 h` grants, pending or undelivered approvals, and any `secrets` rows found.
+- **Grants:** only `always` grants are restored. Restore drops `once` and `1 h` grants and pending or undelivered approvals. An archive from before migration 5 loses its `secrets` table (and any narrow deny or ask grant, migration 4) when it is migrated forward.
 - **Confirmation:** `inspect_archive` returns the same summary without changing anything, including `grants_restored`. The trusted UI (the CLI for now) shows those grants before the user confirms. The `Restore` audit row records how many grants were restored.
 
 **Restore steps:**
@@ -1350,7 +1389,7 @@ pub fn restore(root: &Path, archive: &Path, passphrase: &str, confirm: RestoreCo
 1. Take the lock. If an Agent holds it, fail with `Locked` (spec: the runtime is stopped).
 2. Decrypt and unpack into `<root>/.restore-staging`, applying the unpacking rules.
 3. Check the manifest `format == 1`, then run the database checks and filter the grants in the staged `policy.db`.
-4. Move the current `db/`, `policy/`, `vfs/files` and `vfs/extensions` to `<root>/.replaced`, and move the staged ones in. Empty `vfs/workspace` and `vfs/inbox`.
+4. Move the current `db/`, `policy/`, `vfs/files` and `vfs/extensions` to `<root>/.replaced`, and move the staged ones in. Empty `vfs/workspace` and `vfs/inbox`. `keys/` (the device's key and sealed secrets) is never touched.
 5. Delete `.replaced`.
 
 Any failure before step 4 leaves the data untouched. A failure during step 4 moves `.replaced` back.
@@ -1359,7 +1398,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - `roundtrip`:
     1. Do a turn, write `/files/a.md`, set an `Always` grant, a `OneHour` grant and a secret, then export.
     2. Restore into a new directory.
-    3. The transcript, `/files/a.md`, the `Always` grant and the audit rows are there. The `OneHour` grant is gone, and `secrets().list()` is empty (secrets are excluded).
+    3. The transcript, `/files/a.md`, the `Always` grant and the audit rows are there. The `OneHour` grant is gone, `secrets().list()` is empty, and the new directory has no `keys/secrets.sealed` (secrets are excluded).
     4. `start` returns `MissingSecret("anthropic")` until the secret is set again.
   - `export_is_encrypted`: the archive bytes contain neither `harness.db`'s SQLite header nor `/files/a.md`'s text.
   - `bad_restores_change_nothing` *(Review Focus 4)*: after each of these, a hash of every file under the target root equals the hash taken before:
@@ -1370,7 +1409,8 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
     - a `policy.db` with an extra `AFTER INSERT ON audit` trigger, and one with `user_version` 99, each give `Corrupt`.
   - `older_archive_migrates`: an archive whose `policy.db` is at `user_version` 2 with the exact version-2 schema restores, and ends at the current version.
   - `interrupted_restore_rolled_back`: a test hook stops `restore` after step 4 has moved `db/` only. The next `DataDir::open` restores the original `db/`, removes `.restore-staging`, and every file hashes as before.
-  - `no_secret_bytes_in_snapshot`: the decrypted archive's `policy/policy.db` file bytes do not contain the secret value (`secure_delete` plus `VACUUM`).
+  - `no_secrets_in_archive`: the decrypted tar has no entry under `keys/`, its bytes contain neither the secret value nor any 16-byte window of `keys/secrets.sealed`, and its `policy/policy.db` has no `secrets` table.
+  - `restore_keeps_device_secrets`: restoring over a directory that holds secret `anthropic` leaves `secrets().list()` with that binding and `keys/secrets.sealed` byte-identical.
   - `export_skips_symlinks`: a symlink planted on disk under `vfs/files` is not in the archive.
   - `inspect_shows_grants`: `inspect_archive` lists exactly the `Always` grants and changes no file.
   - `restore_refused_while_running`: `restore` on a running Agent's directory gives `Locked`.
@@ -1387,7 +1427,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 - Modify: `core/pidroid-core/src/storage/{mod.rs,authorizer.rs}` (defensive config, `trusted_schema`, progress handler, `max_page_count` quotas)
 
 **Interfaces:**
-- Consumes: `SqliteHost`, `StorageError` (Phase 0, Tasks 4–6); `Agent::debug_eval`, `debug_host_call` (Task 2); `RecordingSink` (Task 6); `SecretStore` (Task 12a); `granted_broker` (Task 12b).
+- Consumes: `SqliteHost`, `StorageError` (Phase 0, Task 6, R1); `Agent::debug_eval` (Task 2), `debug_host_call(name, Message)` (R5); `RecordingSink` (Task 6); `SecretStore` (R3); `granted_broker` (Task 12b); `MAX_CALL_BYTES` (R5).
 - Produces:
   - `core/.cargo/config.toml`: `[env] LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"`;
   - every facade connection sets `SQLITE_DBCONFIG_DEFENSIVE` and `PRAGMA trusted_schema=OFF` before the authorizer;
@@ -1404,19 +1444,19 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - `defensive_on`: `PRAGMA writable_schema` is unreachable, and on the raw connection (test accessor) `sqlite3_db_config(DEFENSIVE)` reads 1 and `trusted_schema` reads 0.
   - `runaway_query_interrupted`: with `debug_set_statement_limit(300ms)`, `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c` gives `SqlError:` containing `interrupted` within 1 s. The connection still works afterwards. `statement_limit_default` asserts the default is 5 s.
   - `quota_enforced`: on a database with a 1 MiB quota (`debug_set_quota`), inserting 2 MiB gives `SqlError:` containing `full`.
-  - `oversize_statement_and_value`: SQL text over 1 MiB gives `SqlError:`, and a blob over 16 MiB gives `SqlError:`.
+  - `oversize_statement_and_value`: SQL text over 1 MiB gives `SqlError:`, and a 17 MiB blob (one attached buffer, under `MAX_CALL_BYTES`) gives `SqlError:`. A 33 MiB buffer rejects `LimitExceeded:` before SQLite sees it, and no row is written.
   - `reserved_and_hostile_names`: `policy.db`, `../x.db`, `harness.db-wal`, `x.db\u0000` and `X.DB` all give `BadHandle:` (the last because the name rule is lowercase).
   - `prop_no_new_files` (proptest, 64 cases): statements built from the tokens `ATTACH`, `DETACH`, `VACUUM`, `INTO`, `PRAGMA`, `writable_schema`, `journal_mode`, `'a.db'`, `'file:b.db?mode=rwc'`, `AS`, `x`, `;` and `=1` never add a file to the directory.
 
   In `adversarial_secrets.rs`, the secret value is `sk-test-ADVERSARIAL` and is bound to `anthropic`:
   - `hostile_script_cannot_read_secret`. Through `debug_eval`, the script:
     - deep-walks `globalThis`;
-    - calls every `__host.*` function with `"{}"`, `"null"` and a 1 MiB string;
+    - calls every `__host.*` function with `("{}", [])`, `("null", [])`, a 1 MiB string, a 1 MiB attached buffer, a `{"$buf": 7}` tag with no buffer, and a non-`Uint8Array` in the buffer list (refused `TypeError`);
     - reads `process.env`, and calls `sql_open` on `policy.db` and `../policy/policy.db`;
-    - calls `vfs_read` on `/../policy/policy.db`, `/extensions/x`, and `/files/../../keys/secret.key`;
+    - opens a binary reader (`vfs_open_reader`, then `vfs_reader_read`) on `/../policy/policy.db`, `/extensions/x`, `/files/../../keys/secret.key` and `/files/../../keys/secrets.sealed`;
     - fetches the bound origin with the placeholder in a body.
 
-    Every string collected (results, error messages, property names) contains neither `sk-test-ADVERSARIAL` nor any 16-byte window of the key file.
+    Every string and buffer collected (results, error messages, property names) contains neither `sk-test-ADVERSARIAL` nor any 16-byte window of the key file or of `secrets.sealed`. Payloads are raw bytes and plain strings, never base64: the boundary has no base64 (R5).
   - `placeholder_everywhere_refused`: each of these is refused `PlaceholderMisuse:` with 0 requests recorded:
     - the placeholder in a body;
     - in a URL path, query, fragment or userinfo;
@@ -1441,6 +1481,16 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 1. **Env conformance and `exec`.** The six exec cases are a fixed, named list of expected failures (`EXEC_CASES`), and every other generated case must pass. Tasks 10 and 11 assert exact set equality, and that `passed` plus `expectedFailures` (plus `skipped` in Task 10) is the whole generated list.
 2. **Daily budgets reset at the device's local midnight, not UTC.** `Clock::local_offset_secs` provides the offset: `SystemClock` reads `localtime_r`'s `tm_gmtoff`, and `ManualClock` has `set_offset_secs`. See Tasks 8 and 15.
 
+**Owner decisions of 2026-11-25 (binding; implemented by [Revision 1](#revision-1-2026-11-25-owner-decisions-o2o7)):**
+
+- **O1.** *Superseded by O2.* Task 4 was deferred to Phase 2.
+- **O2.** Task 4 is dropped. The cumulative CPU budget (`CpuAccount`, the leaky bucket, `cpu_window`/`cpu_window_budget`) and the SQLite and VFS CPU charging (R-c) are removed. The per-slice thread-CPU watchdog, the trusted load slice, the heap cap and Task 3's trip fixes stay. Spec §7.1 "CPU budget" now means the per-slice budget only.
+- **O3.** A folder grant covers its whole subtree. Deny and ask grants are capability-wide only, so there are no deny or ask grants below an allowed folder, and `check_below`/`has_restrictive_grant_below` are gone (V2, V5 and the below-check half of W2 are void). The per-mount defaults and capability-wide deny stay. `Exact` stays as the target of allow grants that approval cards mint, because one approved write is the approval unit. Precedence is in Global Constraints.
+- **O4.** Folder-level path grants stay as they are, and no new permission features are added. Tasks 13b and 14 are on hold until a capability-system design discussion.
+- **O5.** Host calls carry raw bytes next to the JSON (`Message { json, bufs }`), with no base64. This extends spec §6.3's "serialized message protocol, no shared objects" to "JSON plus attached byte buffers", which V8 can also implement. The 1 MiB per-call chunking goes (V1 and V6 numbers superseded; caps in Global Constraints), so one `Allow(Once)` grant covers one whole write (13a review, Important 2).
+- **O6.** VFS watching uses OS events (`notify`; inotify on Linux and Android) for the app-private mounts, re-scanning only the directories events name. Polling (W1) remains only as the fallback.
+- **O7.** Secrets live in one sealed, atomically replaced file, `keys/secrets.sealed`, not in a `policy.db` table (spec §7.3 "secrets live in `policy.db`" is overridden). `secure_delete` and `checkpoint_truncate` go: nothing else needs them. `EgressSecrets` live refresh (E1), `AgentSecrets` and the presets stay.
+
 **Controller rulings:**
 
 - **R-a.** `listFiles` is implemented in 1a, because fs-search in 1d needs it, so its four cases are generated and must pass. `symlinks: false` stays. The ruling said two cases drop out; with `listFiles: true` there are three, because the listFiles symlink case is generated only when both options are on. None is generated:
@@ -1448,7 +1498,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
   - `"binary reader follows symlinks unless noFollow refuses the final one"`: same `exec` dependency. The VFS's rule is the opposite on purpose: a symlink met on disk is `permission_denied`, never followed, so no mount can be escaped (Task 9).
   - `"watch reports changes to the file a watched symbolic link points to"`: same `exec` dependency, and a watched path can never be a link the VFS would follow.
 - **R-b.** The `pidroid:*` module plumbing and `pidroid:db` moved to plan 1d, because nothing in 1a consumes them. 1a keeps only the empty `db/ext/` directory, which export covers. The tasks were renumbered.
-- **R-c.** The thread CPU of SQLite and VFS blocking closures is charged to the runtime's cumulative budget through `CpuAccount::charged`. Egress I/O is not charged (Tasks 3, 9, 10, 11).
+- **R-c.** *Superseded by O2.* The thread CPU of SQLite and VFS blocking closures was charged to the runtime's cumulative budget through `CpuAccount::charged` (Tasks 3, 9, 10, 11).
 - **R-d.** These spike residuals are now handled:
   - abort-before-headers cancellation and a 60 s response-header timeout (proposal) are in Task 5;
   - the Ruling 9 `Intl`-polyfill revisit is in plan 1d;
@@ -1457,26 +1507,367 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 
 **Simplification rulings** (owner asked for the simpler version of each feature where it does not compromise the core goals):
 
-- **S1 (Task 3).** A leaky bucket in `CpuAccount` replaces the rolling-window sample ring. The thread-CPU clock, the trusted bundle-load slice and the R-c charging of SQLite and VFS blocking CPU stay.
+- **S1 (Task 3).** *Superseded by O2.* A leaky bucket in `CpuAccount` replaced the rolling-window sample ring.
 - **S2 (Tasks 9, 10).** The directory reader is built in JS on `vfs_info` and `vfs_list`. The Rust directory-reader table and its three host functions are gone. The binary-reader table stays, because the rename conformance case needs it.
-- **S3 (Task 4).** `TextDecoder` keeps its carry-over bytes on the JS object. The Rust decoder table, its cap and its test are gone.
+- **S3 (Task 4).** *Void: Task 4 is dropped (O2).* `TextDecoder` keeps Phase 0's Rust decoder table.
 - **S4 (Tasks 9, 11).** The VFS has two caps: one handle cap of 256 shared by binary readers and watches, and one 20,000-entry cap across all watches.
 - **S5 (Task 15).** Budget notices reuse Task 6's `add_notice_once_per_day`, keyed by local day. The three dedupe columns are gone.
 - **S6 (Task 14).** The CLI drops exact `--url`/`--method` grant flags and the setting of budget limits. `secrets set`/`remove` stay, so other providers can be configured from the terminal before plan 1c.
 - **S7 (Task 17).** The 8 GiB unpack cap and its test hook are gone. Unpacked size is bounded by the archive size, because only regular files and directories are accepted and nothing is compressed.
-- **Rejected (review #3, Task 8).** Grant precedence stays specificity-based. A user-set exact `ask` under a capability-wide `allow` must still ask; user control over approvals is a core goal.
+- **Rejected (review #3, Task 8).** *Overruled by O3.* Grant precedence was kept specificity-based, so an exact `ask` under a wider `allow` still asked.
 
-**Spike residuals that stay accepted** (Phase 0 report): response bodies are not scrubbed for secrets (a granted provider could echo its own key back), and JS can catch QuickJS out-of-memory errors (the heap probe's 1/16 margin covers it).
+**Spike residuals that stay accepted** (Phase 0 report): response bodies are not scrubbed for secrets (a granted provider could echo its own key back), and JS can catch QuickJS out-of-memory errors (the heap probe's 1/16 margin covers it). Since O2 these are also accepted for Phase 1: async runaway is not bounded by a cumulative budget, and timers, fetch requests and SQLite handles have no Rust caps (revisit with extensions in Phase 2). Since O7: a replaced or removed secret's old sealed bytes may remain in freed disk blocks; they are AES-GCM ciphertext under a key kept outside the file.
 
 - **Park detection (review item 19).** Task 13a uses the review's rule, with two additions: the adapter's own `at` timer, and ignoring `active: false` while a sleep is due within 2 minutes. Without them a retry backoff never fires in-process and would look like a park.
 
 **Spec interpretations:**
 
 - **"Usage parsing."** Spec §7.5 rules out per-provider usage parsing in Rust for v1. Spend is read from Durable's `harness.usage()` (Task 15). Rust enforces only request and byte caps.
-- **Once-per-host-call.** A `once` grant is consumed by the first matching host call. Durable's `write` and `edit` each make exactly one `writeFile`, so one approval covers one tool call.
+- **Once-per-host-call.** A `once` grant is consumed by the first matching host call. Durable's `write` and `edit` each make exactly one `writeFile`, and since R5 one `writeFile` is one host call at any size up to 32 MiB, so one approval covers one tool call.
 - **Tool capability declarations** are a JS-side map (`declareCapabilities`) for the built-in and upstream tools in 1a. Declarations in `package.json`'s `pidroid` field arrive with the extension loader (Phase 2). Rust re-checks every host call, so a wrong declaration can only cause a refusal, never a grant.
 - **The `fs-tools` extension** (upstream `read`/`write`/`edit`, spec §7.7 "used from upstream as-is") is installed in 1a. The approval and env tests need real tool calls. The rest of the built-ins are plan 1d.
 - **Notices** are a Rust table and API only. The Inbox UI is plan 1c.
+
+---
+
+## Revision 1 (2026-11-25): owner decisions O2–O7
+
+Tasks 1–3 and 5–13a are built (HEAD `bab8462`). Task 4 is dropped. Tasks 13b and 14 are on hold (O4). These rework tasks apply owner decisions O2–O7 (see [Rulings](#rulings-and-spec-interpretations)) and the Task 13a review to the code as built. Run them in order, before Task 15. Each one ends with `scripts/test.sh` passing on its own. Removals come first.
+
+| Task | Decision | What changes |
+|---|---|---|
+| R1 | O2 | the cumulative CPU budget and blocking-CPU charging are removed |
+| R2 | O3 | folder grants cover the subtree; no deny or ask grants below them |
+| R3 | O7 | secrets move to one sealed file |
+| R4 | 13a review | `submit` while parked, a fail-closed gate, deny reasons |
+| R5 | O5 | the message protocol carries raw byte buffers; no base64, no 1 MiB chunking |
+| R6 | O6 | native VFS watching with `notify`; polling only as the fallback |
+
+Ruling P10 (mechanical edits outside a task's Files list) applies to every R task.
+
+### Task R1: Remove the cumulative CPU budget (O2)
+
+**Files:**
+- Modify:
+  - `core/pidroid-core/src/runtime/{mod.rs,cpu.rs,quickjs.rs,actor.rs}`;
+  - `storage/mod.rs`, `vfs/{mod.rs,watch.rs}`, `agent.rs`, `jni.rs`;
+  - `policy/mod.rs` (a doc comment names `CpuAccount`).
+- Test: `core/pidroid-core/tests/runtime_limits.rs`, `tests/agent_lifecycle.rs`, `tests/storage_facade.rs`, `tests/storage_conformance.rs`
+
+**Interfaces:**
+- Consumes: `SliceClock`, `Tripwire`, `ThreadCpuClock` (Task 3).
+- Produces:
+
+```rust
+pub struct RuntimeLimits { pub heap_bytes: usize, pub cpu_slice: Duration, pub trusted_load_slice: Duration } // cpu_window, cpu_window_budget gone
+pub use cpu::ThreadCpuClock;                                   // CpuAccount, Bucket, charged, spawn_blocking gone
+pub trait RuntimeFactory: Send + Sync {
+    fn spawn(&self, limits: RuntimeLimits, host: HostTable) -> Result<Arc<dyn AgentRuntime>, RuntimeError>; // no `cpu`
+}
+impl RuntimeHandle { pub fn spawn(limits: RuntimeLimits, host: HostTable) -> Result<Self, RuntimeError>; } // spawn_with_cpu gone
+impl SqliteHost { pub fn new(dir: PathBuf, audit: Arc<dyn AuditSink>) -> Self;
+                  pub fn in_data_dir(data_dir: Arc<DataDir>, audit: Arc<dyn AuditSink>) -> Self; }
+impl Vfs { pub fn new(root: PathBuf, broker: Arc<Broker>) -> Arc<Self>;
+           pub fn in_data_dir(data_dir: Arc<DataDir>, broker: Arc<Broker>) -> Arc<Self>; }
+```
+
+- `SliceClock` keeps `start_ns`, `limit_ns`, `slice_ns`, `trusted_ns` and `trip`, and loses `charged_ns`, `cpu` and `charge()`:
+  - `start()` resets the slice and returns `is_poisoned()`;
+  - `check()` trips when the slice's thread CPU exceeds its limit;
+  - `refuses_host_call()` is `is_poisoned()`.
+- Blocking work in storage, VFS and watch uses `tokio::task::spawn_blocking` directly.
+
+- [ ] **Step 1: Rewrite the one test that tripped through the budget, and delete the budget tests.**
+  - `no_host_call_after_trip` keeps its two scenarios and its assertions. The trip now comes from the slice: with `cpu_slice` 100 ms, a `setTimeout(0)` callback burns CPU without end (`__test_cpu_ms` loop, test hooks) while `__host.sleep` (200 ms) is pending.
+    - `guarded`: the call returns `Err(CpuBudgetExceeded)`, `count` ran 0 times, and the next call is `Poisoned`.
+    - `.then` handlers: `handled()` returns `"1"`, `count` ran 0 times after 1.5 s, the next call is `CpuBudgetExceeded`, and the one after is `Poisoned`.
+  - Delete `async_runaway_stopped`, `bounded_bursts_survive` and `blocking_host_cpu_charged`, with their helpers `bucket_limits`, `burn_thread_cpu`, `blocking_host`, `five_blocking_calls` and `burn_and_count`. In `cpu.rs`, delete `bucket_drains_and_trips` and `charged_counts_a_panicking_closure`.
+  - These are kept unchanged: `busy_loop_interrupted`, `busy_loop_cannot_catch_interrupt`, `bundled_load_gets_trusted_slice`, `busy_continuation_reports_limit`, `flush_shares_the_command_slice`, the heap tests and the three thread-clock tests.
+  - Write the tests against the new API: `runtime_limits.rs`'s `limits()` builds `RuntimeLimits { heap_bytes, cpu_slice, trusted_load_slice }` with no `..Default::default()`, and the `RuntimeFactory` impls in `agent_lifecycle.rs` take `(limits, host)`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test runtime_limits --test agent_lifecycle`. Expected: FAIL to compile (missing fields `cpu_window`, `cpu_window_budget`; `spawn` takes 3 arguments). `no_host_call_after_trip` is a regression guard once it compiles.
+- [ ] **Step 3: Remove `CpuAccount`, the two `RuntimeLimits` fields and the `cpu` parameters,** as in the Interfaces block. Update every call site, the test factories in `agent_lifecycle.rs`, and the `SqliteHost::new` calls in `storage_facade.rs`, `storage_conformance.rs` and `jni.rs`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS. Run `grep -rn "CpuAccount\|cpu_window\|spawn_with_cpu\|charged(" core/pidroid-core`. Expected: no match.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "refactor: drop the cumulative CPU budget; keep the per-slice watchdog (O2)"`.
+
+### Task R2: Folder grants cover the subtree (O3)
+
+**Files:**
+- Modify:
+  - `core/pidroid-core/src/broker/{mod.rs,grants.rs,approvals.rs}`;
+  - `policy/migrations.rs` (migration 4);
+  - `vfs/{mod.rs,ops.rs,list.rs,watch.rs}`.
+- Test: `core/pidroid-core/tests/broker.rs`, `tests/vfs.rs`, `tests/policy.rs`
+
+**Interfaces:**
+- Consumes: `Target`, `Grant`, `GrantSpec`, `GrantAdmin`, `decide`, `Broker::answer` (Task 8); `Vfs::authorize`, `recheck` (Tasks 9, 11).
+- Produces:
+  - **Removed:** `Broker::has_restrictive_grant_below` and `Vfs::check_below`, with their call sites in `ops::rename`, `ops::remove`, `list::list_files`, `watch::targets` and `watch::recheck`; also `Target::specificity`.
+  - `Target` keeps `Any | FsPrefix(String) | Exact(Params)`.
+  - `GrantAdmin::set` returns `Err(BrokerError::InvalidGrant("a deny or ask grant must be capability-wide"))` for `mode` Ask or Deny with any target other than `Any`.
+  - `Broker::answer` with `Deny(OneHour | Always)` mints `Target::Any` (it minted `Exact(card params)`). `Allow(_)` still mints `Exact(card params)`, or `Any` when the params are `None`.
+  - `decide(grants, req)` follows the Global Constraints precedence. Among covering allow grants it picks a non-`Once` one first, then the newest.
+  - Migration 4: `DELETE FROM grants WHERE mode <> 'allow' AND json_extract(target_json, '$.kind') <> 'any';`
+  - `recheck` (W2) keeps its non-consuming `Broker::check` of each target and its `authorize` on refusal. Only the below-check goes.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `broker.rs`:
+    - `folder_allow_covers_subtree`: an `Always` allow `FsPrefix("/files/proj")` on `fs:/files:write` gives `Mode::Allow` for `/files/proj/a/b.md` and `Mode::Ask` for `/files/projx`.
+    - `allow_beats_capability_wide_ask`: an `Always` ask `Any` on `fs:/workspace:write` plus an `Always` allow `FsPrefix("/workspace/ok")` gives `Allow` under `/workspace/ok` and `Ask` for `/workspace/other`.
+    - `lasting_allow_used_before_once`: an `Always` allow `FsPrefix("/files")` and a `Once` allow `Exact(/files/a.md)`. Two `authorize` calls for `/files/a.md` both succeed, and the once grant's `consumed` is still false.
+    - `deny_always_mints_deny_grant` (changed): the minted grant's target is `Target::Any`.
+    - `admin_set_refuses_bad_specs` (extended): deny `FsPrefix("/files/a")`, ask `Exact(/files/a.md)` and deny `Exact(net …)` each give `InvalidGrant`.
+    - Delete `restrictive_grant_below` and `exact_ask_under_capability_wide_allow_asks`. `capability_wide_deny_beats_exact_allow` stays.
+  - `policy.rs`: `migration_prunes_narrow_restrictive_grants`. A `policy.db` at `user_version` 3 holds an exact deny, a prefix ask, an `Any` deny and an exact allow. After `PolicyStore::open`, `user_version` is 4 and only the `Any` deny and the exact allow remain.
+  - `vfs.rs`:
+    - `folder_grant_covers_rename_and_remove`: with an allow `FsPrefix("/files/proj")` on `fs:/files:write`, `vfs_rename /files/proj/d → /files/proj/e` and `vfs_remove /files/proj/e {recursive:true}` succeed with files inside.
+    - `watch_stops_after_a_later_deny` (changed): the later deny is capability-wide on `fs:/files:read`, and the test writes a file after setting it. The next `vfs_watch_next` gives a `failed` change with `permission_denied`, then `{stopped:true}`.
+    - `watch_needs_read` (changed): keep only the capability-wide deny case.
+    - Delete `parent_rename_or_remove_cannot_bypass_grants_below` and `list_files_refuses_a_deny_grant_below`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test broker --test policy --test vfs`. Expected: FAIL.
+- [ ] **Step 3: Implement it** as in the Interfaces block.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS, with env conformance unchanged. Run `grep -rn "check_below\|restrictive_grant\|specificity" core/pidroid-core/src`. Expected: no match.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "refactor: folder grants cover the subtree; deny and ask grants are capability-wide (O3)"`.
+
+### Task R3: Secrets in one sealed file (O7)
+
+**Files:**
+- Create: `core/pidroid-core/src/secrets/file.rs`
+- Modify:
+  - `secrets/mod.rs`, `datadir.rs`;
+  - `policy/{mod.rs,migrations.rs}` (migration 5; `secure_delete` and `checkpoint_truncate` removed);
+  - `agent.rs` (`start`, `store_provider_key`), `pidroid-core/Cargo.toml` (`base64` stays: the file format uses it).
+- Test: `core/pidroid-core/tests/secrets.rs`, `tests/policy.rs`, `tests/common/mod.rs`
+
+**Interfaces:**
+- Consumes: `SecretCipher`, `FileKeyCipher`, `SecretBinding`, `ApiPreset`, `validate`, `normalized_origin` (Task 12a); `AuditSink`, `AuditKind::SecretChanged` (Task 6); `EgressSecrets::replace_with`, `AgentSecrets` (Task 12b, E1).
+- Produces:
+
+```rust
+pub const SECRETS_FILE: &str = "secrets.sealed";
+impl DataDir { pub fn secrets_file(&self) -> PathBuf; }                  // keys_dir().join(SECRETS_FILE)
+impl SecretStore {
+    pub fn open(path: PathBuf, cipher: Arc<dyn SecretCipher>, audit: Arc<dyn AuditSink>) -> Self; // replaces new(policy, cipher); a missing file holds no secrets
+    // set, remove, list, bindings_with_values (and the test accessor) keep their signatures; list() now needs the key
+}
+// secrets/file.rs
+pub(crate) fn read_entries(path: &Path) -> Result<BTreeMap<String, String /* base64 entry */>, SecretError>;   // missing file -> empty
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SecretError>;
+```
+
+- **File format** (Global Constraints, Secrets): `{"format":1,"secrets":{name: base64(seal(JSON {binding, value}, aad = name))}}`. A `format` other than 1, or an entry whose decrypted binding names another secret, is `SecretError::Cipher`.
+- **`write_atomic`:** create `<path>.tmp` with `O_CREAT|O_TRUNC|O_NOFOLLOW` at mode 0600, `write_all`, `sync_all`, `rename` over `path`, then `File::open(parent)?.sync_all()`.
+- **Concurrency:** `SecretStore` serializes read-modify-write with a `Mutex<()>`. Only one process holds the data directory.
+- **Migration 5:** `DROP TABLE IF EXISTS secrets;`. Existing development secrets are not carried over: set them again.
+- **`PolicyStore::open`** no longer sets `secure_delete`; `checkpoint_truncate` is deleted.
+- **The Agent** opens the store with `SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone())`. `store_provider_key` does the same.
+
+- [ ] **Step 1: Write the failing tests** (`secrets.rs`; `store_at` now opens `SecretStore::open(root/keys/secrets.sealed, …)`):
+  - `sealed_at_rest` (rewritten): after `set`, the bytes of `secrets.sealed` contain neither the value nor the binding's origin. `list()` has no value field. Reopening with the same key file gets the value back; with a different key file, `bindings_with_values` fails with `Cipher`.
+  - `secrets_file_mode`: `secrets.sealed` is mode 0600, and no `secrets.sealed.tmp` remains after `set`.
+  - `aad_binds_name` (rewritten): copying secret `a`'s entry string under key `b` in the JSON makes `bindings_with_values` fail with `Cipher`.
+  - `stale_temp_ignored`: a garbage `secrets.sealed.tmp` planted before `set` changes nothing that `list()` returns, and is gone after `set`.
+  - `remove_and_replace`: after `set(a, v1)` and then `set(a, v2)`, `bindings_with_values` gives `v2`. After `remove("a")`, `list()` is empty and the file holds no entry for `a`. Removing a missing name does nothing. Both changes audit `SecretChanged`. This replaces `remove_secure_deletes` and `replace_scrubs_old_value`.
+  - Kept: `key_file_mode`, `origins_stored_normalized`, `presets_bind`, `invalid_binding_refused`.
+  - `policy.rs`: `migration_drops_secrets_table`. A `policy.db` at `user_version` 4 with a `secrets` table is at 5 after `open`, has no `secrets` table, and has `PRAGMA secure_delete` = 0.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test secrets --test policy`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** `tests/common::test_config` keeps storing the test key through `store_provider_key`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS, including Task 12b's live-refresh tests (`AgentSecrets::set`/`remove` reach the running egress) and the CLI kill/resume tests.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "refactor: secrets in one atomically replaced sealed file; drop the secrets table (O7)"`.
+
+### Task R4: Task 13a review fixes: submit while parked, fail-closed gate, deny reasons
+
+**Files:**
+- Modify: `runtime-js/src/harness-adapter.ts` (`submit`), `runtime-js/src/builtins/approvals/index.ts`, `core/pidroid-core/src/broker/approvals.rs`
+- Test: `core/pidroid-core/tests/approvals.rs`, `tests/broker.rs`
+
+**Interfaces:**
+- Consumes: `Broker::gate`, `GateVerdict`, `check_json` (Task 8, 13a); `isParked`, `submit` (Task 13a).
+- Produces:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyReason { Default, Grant, Answer }      // as_str: "default" | "grant" | "answer"
+pub enum GateVerdict { Allow, Deny { capability: String, reason: DenyReason }, Ask { approval_id: ApprovalId }, Required { capability: String } }
+// broker_check wire: {"verdict":"deny","capability":…,"reason":"default"|"grant"|"answer"}
+```
+
+- **Which reason:** `Default` when `evaluate` returns Deny with no grant; `Grant` when a deny grant decided it; `Answer` when this task's newest approval for the request was answered deny.
+- **The gate's block text, per reason:**
+  - `answer`: `CapabilityDenied: Denied by the user: <cap>` (unchanged);
+  - `grant`: `CapabilityDenied: Blocked by a permission setting: <cap>`;
+  - `default`: `CapabilityDenied: Not allowed: <cap>`.
+- **Fail closed:** the gate's `switch` gets `default: return { block: "CapabilityDenied: unknown gate verdict" }`. The `deny` case does the same for an unknown `reason`.
+- **`submit`:** right after `root.submit()` resolves (admission), it returns `{ status: "parked" }` if `isParked(harness.wake())`. `wake()` is synchronous: an idle Harness that admits input reports `active: true`, but input queued behind a parked turn leaves it parked.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `approvals.rs`, `submit_while_parked_returns_parked`. The mock serves `anthropic_tool_write.sse`, then `anthropic_hello.sse` twice.
+    1. `submit("write it","r1")` returns `Parked`.
+    2. `submit("again","r2")` returns `Parked` within 5 s.
+    3. After `answer(id, Allow(Once))` and `resume()`, the transcript holds user lines `"write it"` and `"again"` in order, and ends with `"Hello there."`.
+  - `broker.rs`, `deny_reasons`:
+    - `fs:/extensions:write` gives `Deny { reason: Default }`;
+    - after an `Always` deny `Any` on `fs:/files:write`, `/files/a` gives `Grant`;
+    - for a new task, after `Deny(Once)` on its approval, the next gate gives `Answer`.
+  - `deny_blocks` stays green, still expecting `Denied by the user: fs:/files:write`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm run build && cd ../core && cargo test -p pidroid-core --features test-hooks --test approvals --test broker`. Expected: FAIL (step 2 of `submit_while_parked_returns_parked` times out; `deny_reasons` does not compile).
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS, including `turn_completes` and `ask_parks_then_allow_once_runs`. That shows an idle Harness is not reported parked.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "fix: submit returns parked behind a parked turn; fail-closed gate; deny reasons"`.
+
+### Task R5: The message protocol carries raw byte buffers (O5)
+
+This task is the largest. The codec changes in one place, so every byte path moves in the same commit.
+
+**Files:**
+- Modify:
+  - `core/pidroid-core/src/runtime/{mod.rs,quickjs.rs,actor.rs}` (the `Message` type and the bridge), `boundary.rs`;
+  - `shims/{natives.rs,globals.js}` (natives take and return `Uint8Array`; fetch bodies as buffers; `__b64` goes);
+  - `storage/mod.rs`, `egress/mod.rs`, `vfs/{mod.rs,ops.rs,readers.rs,watch.rs}`, `broker/approvals.rs`, `agent.rs`, `jni.rs`;
+  - `runtime-js/src/{boundary.ts,host.ts,vfs-env.ts,conformance.ts}`;
+  - `runtime-js/test/{boundary,host,storage}.test.mjs`.
+- Test: `core/pidroid-core/tests/runtime_basic.rs`, `tests/shims.rs`, `tests/vfs.rs`, `tests/env_conformance.rs`, `tests/storage_facade.rs`, `tests/egress.rs`, `tests/approvals.rs`, `tests/agent_lifecycle.rs`
+
+**Interfaces:**
+- Consumes: `AgentRuntime`, `HostFn`, `HostTable` (Task 2); `SliceClock::refuses_host_call` (R1); `decode_json`/`encode_json`/`revive`/`replace` (Phase 0 `quickjs.rs`); `vfs_write`, `vfs_reader_read` (Task 9).
+- Produces (Rust):
+
+```rust
+// runtime/mod.rs
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message { pub json: String, pub bufs: Vec<Vec<u8>> }
+impl Message { pub fn json(json: impl Into<String>) -> Self; }            // no buffers
+pub const MAX_CALL_BYTES: usize = 32 << 20;                               // total of `bufs`, each direction
+pub type HostFn = Arc<dyn Fn(Message) -> BoxFuture<'static, Result<Message, String>> + Send + Sync>;
+pub fn json_host_fn<F, Fut>(f: F) -> HostFn
+where F: Fn(String) -> Fut + Send + Sync + 'static, Fut: Future<Output = Result<String, String>> + Send + 'static;
+    // for host fns that carry no bytes; a message with buffers is refused "BadHandle: <no buffers expected>"
+// AgentRuntime::call(&self, module: &str, export: &str, args: Message) -> Result<Message, RuntimeError>
+// boundary.rs: B64_TAG, b64_encode, b64_decode, encode_bytes, decode_bytes are removed
+pub const BUF_TAG: &str = "$buf";
+pub fn attach(bufs: &mut Vec<Vec<u8>>, bytes: Vec<u8>) -> serde_json::Value;          // {"$buf": bufs.len() before the push}
+pub fn take_buf(bufs: &mut [Vec<u8>], v: &serde_json::Value) -> Option<Vec<u8>>;      // a valid, untaken index; mem::take
+// Agent (test hooks)
+pub async fn debug_host_call(&self, name: &str, msg: Message) -> Result<Message, String>;
+// debug_eval / debug_call keep JSON strings; a result carrying buffers is Err(AgentError::Runtime(Js("result carries buffers")))
+```
+
+- Produces (JS):
+
+```ts
+// globalThis.__host.<name>(json: string, bufs: Uint8Array[]): Promise<[string, Uint8Array[]]>
+export function encode(value: unknown): [string, Uint8Array[]];   // Uint8Array (any view) or ArrayBuffer -> {"$buf": i}; bigint -> {"$bigint"}
+export function decode(json: string, bufs: Uint8Array[]): any;   // {"$buf": i} -> bufs[i]
+// natives: utf8Encode(s): Uint8Array; utf8Decode(id, bytes: Uint8Array, stream): string;
+//          randomFill(n): Uint8Array; sha(alg, data: Uint8Array): Uint8Array
+```
+
+**Tag rule (both codecs).** An object is a buffer tag only if it has exactly the one key `$buf`, its value is an integer index into `bufs`, and no earlier tag in the same message took that index. Anything else stays a plain object. `$bigint` is unchanged.
+
+**The bridge (`quickjs.rs`):**
+
+- **JS → Rust.** The host function takes `(json: String, bufs: Opt<Array>)`. Every element must be a `Uint8Array`, or the call throws `TypeError`. Their bytes are copied out (`TypedArray::<u8>::as_bytes()` then `to_vec()`) before any JS runs. A total over `MAX_CALL_BYTES` throws `Error("LimitExceeded: …")`, and the host function is not called.
+- **Rust → JS.** The promise resolves with `[json, Uint8Array[]]`. Each buffer is made with `TypedArray::<u8>::new_copy`: one copy, into memory QuickJS allocates and counts against the heap cap. Never use `TypedArray::new` or `ArrayBuffer::new` here: they adopt the Rust `Vec` outside the memory limit. That includes Phase 0's `revive`. A host result over `MAX_CALL_BYTES` rejects `LimitExceeded: …`.
+- **`AgentRuntime::call`.** `decode_json` revives `$buf` from `args.bufs`, and `encode_json` collects result buffers the same way.
+
+**Byte paths.** Each is one message: no chunking, no base64.
+
+| Path | Message |
+|---|---|
+| `vfs_write` | `{path, data: {"$buf":0}, append}`. One call per `writeFile`/`appendFile`. `VfsExecutionEnv` refuses content over `MAX_CALL_BYTES` with `FileError("invalid", "LimitExceeded: …")` before calling. |
+| `vfs_reader_read` | returns `{"$buf":0}`; `MAX_READ_CHUNK` becomes `MAX_CALL_BYTES` (clamped) |
+| `readBinaryFile`/`readTextFile` | `MAX_WHOLE_READ` is 32 MiB. One reader read normally; the loop stays for short reads. `CALL_BYTES` is deleted. Text, line and scan readers keep their 64 KiB `CHUNK`. |
+| `fetch_open` | `body: {"$buf":0}` or `null` |
+| `fetch_read` | `{done:false, chunk:{"$buf":0}}` |
+| `sql_run`, `sql_run_counted`, `sql_get`, `sql_all` | blob params are `{"$buf":i}`; blob values in rows are attached buffers |
+
+Every other host function is wrapped with `json_host_fn`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `runtime_basic.rs`:
+    - `host_call_carries_buffers`: raw `__host.echo('{"a":{"$buf":0},"b":[{"$buf":1}]}', [u8, u8.subarray(1, 3)])`, where `u8` holds 0..=255. The echo host function sees `bufs == [0..=255, [1, 2]]` and returns them reversed. JS gets `[json, bufs]`, where `bufs` are two `Uint8Array`s holding `[1, 2]` and 0..=255.
+    - `buffer_tag_edge_cases`: `{"$buf":5}` with one buffer, `{"$buf":0,"x":1}`, `{"$buf":"0"}`, and a second `{"$buf":0}` in one message each decode as plain objects, in Rust (`take_buf`) and in JS (`decode`).
+    - `call_bytes_capped`: exactly `MAX_CALL_BYTES` attached passes. One byte more rejects `LimitExceeded:`, and the host function's call counter stays 0.
+    - `result_buffers_count_against_heap`: with `heap_bytes` 16 MiB, a host function returning one 24 MiB buffer to JS that keeps it gives `Err(RuntimeError::HeapExhausted)`.
+    - `call_args_and_results_carry_buffers`: `call("m", "tail", Message { json: r#"[{"$buf":0}]"#, bufs: vec![vec![1,2,3]] })` on `export const tail = b => b.subarray(1)` returns json `{"$buf":0}` with `bufs == [[2,3]]`.
+  - `shims.rs`: `b64_codecs_agree` becomes `buf_codecs_agree`. It loads `dist/agent.mjs` and sends `{a: Uint8Array 0..=255, b: [new ArrayBuffer(3), u8.subarray(1, 3)], n: 2n ** 70n}` through an echo host function with the bundle's `boundaryEncode`. The echo sees 3 buffers, and `boundaryDecode` of the reply deep-equals the input, compared byte by byte (every buffer comes back a `Uint8Array`), with `n === 2n ** 70n`. Add the assertion `typeof globalThis.__b64 === "undefined"`. The existing TextEncoder, TextDecoder, `crypto.getRandomValues` and `crypto.subtle.digest` tests stay green.
+  - `env_conformance.rs`:
+    - `once_grant_covers_a_large_write` (13a review, Important 2). Through a new conformance export `probeWriteFile(path: string, size: number): Promise<string>` (writes `size` bytes `i & 255` with `VfsExecutionEnv.writeFile`; returns `"ok"` or `"<code>: <message>"`), with `GrantAdmin::set(allow Exact(/files/big.bin) Once)` on `fs:/files:write`:
+      1. `probeWriteFile("/files/big.bin", 8 << 20)` is `"ok"`;
+      2. the file on disk is exactly 8 MiB and every byte matches;
+      3. a second call returns a string starting `permission_denied: CapabilityRequired`.
+    - `oversize_write_refused`: `probeWriteFile("/workspace/x", (32 << 20) + 1)` starts with `invalid: LimitExceeded`, and no file exists.
+    - `binary_reader_reads_past_the_per_call_cap`: the file is `(32 << 20) + 5` bytes.
+  - `vfs.rs`: the `write` and `read` helpers use `Message` buffers. `reader_read_is_capped_at_1_mib` becomes `reader_read_is_capped_at_call_bytes` (a 40 MiB sparse file; a 40 MiB read returns 32 MiB).
+  - `storage_facade.rs`: `blob_roundtrip` (new): a 1 MiB blob param comes back byte-identical as an attached buffer. Storage conformance stays green.
+  - `egress.rs`: `large_body_roundtrip`: a 5 MiB request body reaches the server byte-identical, and a 5 MiB response body reads back byte-identical.
+  - `runtime-js/test/boundary.test.mjs` and `host.test.mjs`: `encode` collects buffers in first-seen order, and `decode(...encode(v))` round-trips.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test runtime_basic --test shims`. Expected: FAIL to compile (`Message` undefined).
+- [ ] **Step 3: Implement it.** Do the type and bridge first, then each byte path in the table, then `json_host_fn` for the rest. Update `jni.rs` and the test-local host functions in `runtime_limits.rs` and `agent_lifecycle.rs`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS, with storage and env conformance unchanged. Run `grep -rn 'b64' core/pidroid-core/src runtime-js/src`. Expected: no match outside `secrets/` (the sealed file format uses base64).
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: host calls carry raw byte buffers; no base64, no 1 MiB chunking (O5)"`.
+
+### Task R6: Native VFS watching with `notify` (O6)
+
+**Files:**
+- Modify:
+  - `core/pidroid-core/src/vfs/{mod.rs,watch.rs}`;
+  - `agent.rs` (`AgentConfig::debug_watch_polling`, test hooks);
+  - `runtime-js/src/vfs-env.ts` (`VfsWatcher.mode` from the reply);
+  - `core/Cargo.toml`, `pidroid-core/Cargo.toml` (`notify`).
+- Test: `core/pidroid-core/tests/vfs.rs`, `tests/env_conformance.rs`, unit tests in `vfs/watch.rs`
+
+**Interfaces:**
+- Consumes: `Snapshot`, `Stat`, `snapshot`, `walk`, `diff`, `recheck`, `remove`, `MAX_WATCH_ENTRIES`, the shared handle table (Tasks 9, 11, R2).
+- Produces:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchBackend { #[default] Native, Polling }
+impl Vfs { pub fn new(root: PathBuf, broker: Arc<Broker>, backend: WatchBackend) -> Arc<Self>; /* in_data_dir likewise */ }
+// AgentConfig (test-hooks): pub debug_watch_polling: bool   -> WatchBackend::Polling
+// vfs_watch value: {id, mode: "native" | "polling"}
+// watch.rs
+struct Watch { /* + */ watcher: Mutex<Option<notify::RecommendedWatcher>>, dirty: Mutex<Dirty>, /* existing fields */ }
+struct Dirty { dirs: HashSet<String /* VFS dir */>, all: bool }
+fn rescan(old: &Snapshot, targets: &[Target], dirty: &Dirty, limit: usize) -> Result<Snapshot, TooMany>;
+fn is_limit_error(e: &notify::Error) -> bool;   // ErrorKind::MaxFilesWatch, or Io with ENOSPC / EMFILE
+```
+
+**Native mode:**
+
+- **Starting.** `vfs_watch` creates one `notify::recommended_watcher` per watch. It watches each existing target (`RecursiveMode::Recursive` when the target is recursive), and for a missing target its nearest existing ancestor (`NonRecursive`).
+- **Events.** The event handler runs on notify's thread and never touches the snapshot. It maps each event path to the VFS path of its parent directory, adds that to `dirty.dirs`, and calls `wake.notify_one()`. An event with `need_rescan()`, an event in a missing target's ancestor, or any `Err` sets `dirty.all`.
+- **`vfs_watch_next`.** It waits on `wake` (no timer, so no idle CPU), then 50 ms more to batch events (Durable's own debounce). It takes `dirty`, runs `recheck` for every target (W2: before reporting any change), then `rescan` (or a full `snapshot` when `dirty.all`), applies the entry cap as before, and diffs. An empty diff waits again.
+- **Fallback.** If creating the watcher or adding any path fails, the watch runs Task 11's 200 ms polling loop and reports `mode: "polling"`. So does `WatchBackend::Polling`. A limit error from the event handler later switches that watch to polling. Its `mode` was reported at creation and is not reported again (accepted).
+- **Stopping.** `remove` (stop, failure, cap) takes and drops the watcher, which ends its inotify watches.
+
+**`rescan`.** This algorithm is not determined by the signature:
+
+```text
+new = old.clone()
+for each dirty VFS dir D inside some target T (outermost first):
+  re-stat D: gone or not a directory -> drop D and every entry below D; continue
+  list D's direct entries (T's exclusions apply):
+    an entry in old but not listed -> drop it and every entry below it
+    each listed entry -> record its Stat; if it is a directory, T is recursive, and it is
+      new or its inode changed -> drop the old entries below it and walk() it
+unchanged subdirectories keep their entries: their own inotify watches report their changes
+```
+
+- [ ] **Step 1: Write the failing tests.**
+  - Unit, in `watch.rs`:
+    - `rescan_reads_only_dirty_dirs`: tree `t/{a,b}`. After snapshotting, add `t/a/x` and `t/b/y` on disk. `rescan` with dirty `{t/a}` finds `t/a/x` but not `t/b/y`.
+    - `rescan_handles_replaced_and_removed_dirs`: `t/a` is replaced by a new directory (new inode) that holds `z`, and `t/b` is removed. `rescan` with dirty `{t}` contains `t/a/z` and nothing under `t/b`.
+    - `limit_errors_detected`: `is_limit_error` is true for `ErrorKind::MaxFilesWatch` and for `Io` errors with `ENOSPC` and `EMFILE`, and false for `PathNotFound`.
+  - `vfs.rs`:
+    - `watch_mode_native`: `vfs_watch /workspace/d` (recursive) returns `mode: "native"`. A file created with `std::fs` at `/workspace/d/e/f.txt` (`e` new) is reported by `vfs_watch_next` within 2 s, with a path covering it.
+    - `watch_mode_polling_fallback`: with `debug_watch_polling: true`, `mode` is `"polling"` and the same change is reported.
+    - Kept green: `watch_handles_capped`, `watch_entries_capped` (its growth half now triggered by events), `watch_needs_read`, `watch_stops_after_a_later_deny`, and `watch_under_a_once_grant_ends_on_its_first_poll`, renamed `…_on_its_first_wake` (a write after the first answer wakes it).
+  - `env_conformance.rs`: the watch conformance test runs twice with exact set equality, once with the default config (native) and once with `debug_watch_polling: true`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test vfs --test env_conformance`, then `cargo test -p pidroid-core rescan`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** Add `notify = { version = "=9.0.0", default-features = false }` to the workspace and to `pidroid-core`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh` with `ANDROID_NDK_HOME` set, so the NDK step checks `notify` for `aarch64-linux-android`. Expected: PASS. If no NDK is available, run `rustup target add aarch64-linux-android && cd core && cargo check -p notify --target aarch64-linux-android` instead. `notify` and `inotify` are pure Rust, so this needs no NDK. Expected: PASS. Record in the commit message which check ran. If 9.0.0 fails, use the nearest version that builds (8.2.2) and record it (Global Constraints rule).
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: native VFS watching via notify; re-scan only the directories events name (O6)"`.
 
 ---
 
