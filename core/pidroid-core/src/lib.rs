@@ -11,6 +11,7 @@ pub mod policy;
 pub mod runtime;
 pub mod shims;
 pub mod storage;
+pub mod vfs;
 
 /// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
 #[cfg(target_os = "android")]

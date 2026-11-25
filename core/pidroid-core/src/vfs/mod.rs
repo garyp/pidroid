@@ -1,0 +1,265 @@
+//! The VFS (spec §7.4): four mounts under `<data>/vfs/`, canonical paths and fs grants.
+//!
+//! Every host function takes absolute VFS paths (JS resolves `cwd` first) and returns Durable's
+//! `Result` shape: `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}`, with
+//! `code` a Durable `FileErrorCode`. Each call checks its capability with
+//! [`Broker::authorize`] and runs its blocking work through [`CpuAccount::spawn_blocking`]
+//! (ruling R-c), so its thread CPU is charged to the runtime.
+//!
+//! | Function | Capability |
+//! |---|---|
+//! | `vfs_info`, `vfs_list`, `vfs_read`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader` | `fs:<m>:read` |
+//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
+//! | `vfs_temp` | `fs:/workspace:write` |
+//! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close` | none (by handle) |
+//!
+//! `vfs_mkdir` of an existing directory with `recursive` needs only read. At `/`, `vfs_list`
+//! lists the four mounts as synthetic directories.
+
+mod ops;
+mod path;
+mod readers;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::FutureExt;
+use serde_json::{json, Value};
+
+use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
+use crate::broker::Broker;
+use crate::runtime::{CpuAccount, HostFn, HostTable};
+
+pub(crate) use path::{normalize, validated_path};
+use readers::Handles;
+
+/// The shared cap of VFS handles: binary readers and (Task 11) watches together.
+pub const MAX_VFS_HANDLES: usize = 256;
+
+/// A failed VFS call: `code` is a Durable `FileErrorCode`.
+#[derive(Debug, Clone)]
+pub struct FsError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl FsError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+        Self::new("invalid", message)
+    }
+
+    pub(crate) fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new("permission_denied", message)
+    }
+
+    /// Maps a host OS error on `what` (a VFS path) to `not_found`, `is_directory`,
+    /// `not_directory` or `unknown`.
+    pub(crate) fn io(what: &str, e: &std::io::Error) -> Self {
+        use std::io::ErrorKind as K;
+        let code = match e.kind() {
+            K::NotFound => "not_found",
+            K::IsADirectory => "is_directory",
+            K::NotADirectory => "not_directory",
+            _ => match e.raw_os_error() {
+                // A file in the middle of a path, or a directory that should be empty.
+                Some(libc::ENOTDIR) => "not_directory",
+                Some(libc::EISDIR) => "is_directory",
+                _ => "unknown",
+            },
+        };
+        Self::new(code, format!("{what}: {e}"))
+    }
+}
+
+/// A resolved VFS path: its mount, normalized VFS path and on-disk path.
+pub(crate) struct Resolved {
+    pub mount: Mount,
+    pub vfs: String,
+    pub disk: PathBuf,
+}
+
+impl Resolved {
+    /// Whether this is the mount's root directory.
+    pub fn is_mount_root(&self) -> bool {
+        self.vfs == self.mount.as_str()
+    }
+}
+
+pub struct Vfs {
+    /// `<data>/vfs`, parent of the mount directories.
+    root: PathBuf,
+    broker: Arc<Broker>,
+    cpu: CpuAccount,
+    handles: Mutex<Handles>,
+}
+
+impl Vfs {
+    /// A VFS over the mount directories under `root`, creating any that are missing.
+    pub fn new(root: PathBuf, broker: Arc<Broker>, cpu: CpuAccount) -> Arc<Self> {
+        for m in path::MOUNTS {
+            let dir = root.join(&m.as_str()[1..]);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                log::error!(target: "pidroid::vfs", "cannot create {}: {e}", dir.display());
+            }
+        }
+        Arc::new(Self {
+            root,
+            broker,
+            cpu,
+            handles: Mutex::new(Handles::default()),
+        })
+    }
+
+    /// The `vfs_*` host functions.
+    pub fn host_fns(self: Arc<Self>) -> HostTable {
+        let mut t = HostTable::new();
+        let mut add = |name: &str, op: fn(&Vfs, &Value) -> Result<Value, FsError>| {
+            t.insert(name.to_string(), self.host_fn(op));
+        };
+        add("vfs_info", ops::info);
+        add("vfs_list", ops::list);
+        add("vfs_read", ops::read);
+        add("vfs_write", ops::write);
+        add("vfs_truncate", ops::truncate);
+        add("vfs_flush", ops::flush);
+        add("vfs_rename", ops::rename);
+        add("vfs_mkdir", ops::mkdir);
+        add("vfs_remove", ops::remove);
+        add("vfs_canonical", ops::canonical);
+        add("vfs_exists", ops::exists);
+        add("vfs_temp", ops::temp);
+        add("vfs_open_reader", readers::open);
+        add("vfs_reader_info", readers::info);
+        add("vfs_reader_read", readers::read);
+        add("vfs_reader_close", readers::close);
+        t
+    }
+
+    /// Wraps `op` as a host function run on the blocking pool, charging its thread CPU.
+    fn host_fn(self: &Arc<Self>, op: fn(&Vfs, &Value) -> Result<Value, FsError>) -> HostFn {
+        let vfs = self.clone();
+        Arc::new(move |json: String| {
+            let vfs = vfs.clone();
+            async move {
+                let task = vfs.cpu.clone().spawn_blocking(move || {
+                    let args: Value = serde_json::from_str(&json)
+                        .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")))?;
+                    op(&vfs, &args)
+                });
+                let res = task.await.unwrap_or_else(|e| {
+                    Err(FsError::new("unknown", format!("vfs task failed: {e}")))
+                });
+                Ok(match res {
+                    Ok(value) => json!({ "ok": true, "value": value }),
+                    Err(e) => {
+                        json!({ "ok": false, "error": { "code": e.code, "message": e.message } })
+                    }
+                }
+                .to_string())
+            }
+            .boxed()
+        })
+    }
+
+    /// Resolves `vfs_path` (normalized, symlinks refused) and authorizes `op` on it.
+    pub(crate) fn resolve(&self, vfs_path: &str, op: FsOp) -> Result<Resolved, FsError> {
+        let r = self.resolve_unchecked(vfs_path)?;
+        self.authorize(&r, op)?;
+        Ok(r)
+    }
+
+    /// Resolves `vfs_path` without a capability check.
+    pub(crate) fn resolve_unchecked(&self, vfs_path: &str) -> Result<Resolved, FsError> {
+        let (mount, vfs) = normalize(vfs_path)?;
+        let rel = vfs[mount.as_str().len()..].trim_start_matches('/');
+        let disk = validated_path(&self.mount_root(mount), rel)?;
+        Ok(Resolved { mount, vfs, disk })
+    }
+
+    /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`].
+    pub(crate) fn authorize(&self, r: &Resolved, op: FsOp) -> Result<(), FsError> {
+        let req = CapabilityRequest::new(
+            Capability::Fs { mount: r.mount, op },
+            Params::Fs {
+                path: r.vfs.clone(),
+            },
+        )
+        .map_err(|e| FsError::invalid(e.to_string()))?;
+        self.broker
+            .authorize(&req, None)
+            .map(|_| ())
+            .map_err(|e| FsError::permission_denied(e.to_string()))
+    }
+
+    fn mount_root(&self, m: Mount) -> PathBuf {
+        self.root.join(&m.as_str()[1..])
+    }
+
+    pub(crate) fn handles(&self) -> std::sync::MutexGuard<'_, Handles> {
+        self.handles.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The string argument `name`.
+pub(crate) fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, FsError> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| FsError::invalid(format!("missing string argument {name:?}")))
+}
+
+/// The optional boolean argument `name` (default false).
+pub(crate) fn bool_arg(args: &Value, name: &str) -> bool {
+    args.get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The argument `name` as a non-negative safe integer.
+pub(crate) fn uint_arg(args: &Value, name: &str) -> Result<u64, FsError> {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    args.get(name)
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= MAX_SAFE_INTEGER)
+        .ok_or_else(|| FsError::invalid(format!("{name} must be a non-negative safe integer")))
+}
+
+/// `FileInfo` (`name, path, kind, size, mtimeMs`) of `vfs` from `meta` (not followed).
+pub(crate) fn file_info(vfs: &str, meta: &std::fs::Metadata) -> Result<Value, FsError> {
+    let ft = meta.file_type();
+    let kind = if ft.is_file() {
+        "file"
+    } else if ft.is_dir() {
+        "directory"
+    } else if ft.is_symlink() {
+        "symlink"
+    } else {
+        return Err(FsError::invalid(format!("{vfs}: unsupported file type")));
+    };
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    Ok(json!({
+        "name": vfs_name(vfs),
+        "path": vfs,
+        "kind": kind,
+        "size": meta.len(),
+        "mtimeMs": mtime_ms,
+    }))
+}
+
+/// The last segment of a VFS path (`""` for the root).
+pub(crate) fn vfs_name(vfs: &str) -> &str {
+    vfs.rsplit('/').next().unwrap_or_default()
+}
+
+/// `true` if `p` is a path to a directory on disk (not followed).
+pub(crate) fn is_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}

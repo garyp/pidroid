@@ -1,0 +1,530 @@
+//! The VFS: mounts, path rules, file operations and fs grants (Phase 1a Task 9, spec §7.4).
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::test_config;
+use pidroid_core::agent::Agent;
+use pidroid_core::boundary::{decode_bytes, encode_bytes};
+use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
+use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use serde_json::{json, Value};
+
+/// No request reaches it; these agents never make a model call.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    agent: Agent,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = Agent::start(test_config(dir.path(), NO_SERVER))
+            .await
+            .unwrap();
+        Self { dir, agent }
+    }
+
+    /// The on-disk directory of the VFS root.
+    fn vfs_dir(&self) -> PathBuf {
+        self.dir.path().join("vfs")
+    }
+
+    /// Calls `name` and returns Durable's `Result` shape: `Ok(value)` or `Err((code, message))`.
+    async fn call(&self, name: &str, args: Value) -> Result<Value, (String, String)> {
+        let out = self
+            .agent
+            .debug_host_call(name, &args.to_string())
+            .await
+            .unwrap_or_else(|e| panic!("{name} rejected: {e}"));
+        let v: Value = serde_json::from_str(&out).unwrap();
+        if v["ok"] == json!(true) {
+            Ok(v["value"].clone())
+        } else {
+            let e = &v["error"];
+            Err((
+                e["code"].as_str().unwrap().to_string(),
+                e["message"].as_str().unwrap().to_string(),
+            ))
+        }
+    }
+
+    async fn write(&self, path: &str, data: &[u8]) -> Result<Value, (String, String)> {
+        self.call(
+            "vfs_write",
+            json!({"path": path, "data": encode_bytes(data), "append": false}),
+        )
+        .await
+    }
+
+    async fn read(&self, path: &str) -> Result<Vec<u8>, (String, String)> {
+        self.call("vfs_read", json!({ "path": path }))
+            .await
+            .map(|v| decode_bytes(&v).unwrap())
+    }
+}
+
+#[track_caller]
+fn assert_err<T: std::fmt::Debug>(res: Result<T, (String, String)>, code: &str, prefix: &str) {
+    match res {
+        Err((c, m)) => assert!(
+            c == code && m.starts_with(prefix),
+            "expected {code} {prefix:?}…, got {c} {m:?}"
+        ),
+        Ok(v) => panic!("expected {code}, got Ok({v:?})"),
+    }
+}
+
+#[tokio::test]
+async fn files_write_asks_workspace_allows() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"x").await.unwrap();
+    assert_err(
+        f.write("/files/a", b"x").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/files:write",
+    );
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            target: Target::Exact(Params::Fs {
+                path: "/files/a".into(),
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    f.write("/files/a", b"granted").await.unwrap();
+    assert_eq!(f.read("/files/a").await.unwrap(), b"granted");
+    // The grant is exact: a sibling still asks.
+    assert_err(
+        f.write("/files/b", b"x").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/files:write",
+    );
+}
+
+#[tokio::test]
+async fn extensions_and_inbox_write_denied() {
+    let f = Fixture::new().await;
+    for path in ["/extensions/a", "/inbox/a"] {
+        assert_err(
+            f.write(path, b"x").await,
+            "permission_denied",
+            "CapabilityDenied",
+        );
+    }
+    // Reading the inbox is allowed; the extensions mount is denied entirely.
+    assert_err(f.read("/inbox/missing").await, "not_found", "");
+    assert_err(
+        f.read("/extensions/a").await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+}
+
+#[tokio::test]
+async fn awkward_paths() {
+    let f = Fixture::new().await;
+    for path in ["/files/../policy", "/../x", "relative", ""] {
+        assert_err(f.read(path).await, "invalid", "");
+    }
+    // `/files//a/` is `/files/a`.
+    std::fs::write(f.vfs_dir().join("files/a"), b"on disk").unwrap();
+    assert_eq!(
+        f.call("vfs_canonical", json!({"path": "/files//a/"}))
+            .await
+            .unwrap(),
+        json!("/files/a")
+    );
+    assert_eq!(
+        f.call("vfs_info", json!({"path": "/files/./x/../a"}))
+            .await
+            .unwrap()["path"],
+        json!("/files/a")
+    );
+    assert_err(f.write("/workspace/a\0b", b"x").await, "invalid", "");
+    let long = format!("/workspace/{}", "a".repeat(256));
+    assert_err(f.write(&long, b"x").await, "invalid", "");
+    let ok = format!("/workspace/{}", "a".repeat(255));
+    f.write(&ok, b"x").await.unwrap();
+    let too_long = format!("/workspace/{}", "a/".repeat(2100));
+    assert_err(f.write(&too_long, b"x").await, "invalid", "");
+
+    // Byte-exact names: NFC and NFD `é` are two files.
+    f.write("/workspace/\u{e9}", b"nfc").await.unwrap();
+    f.write("/workspace/e\u{301}", b"nfd").await.unwrap();
+    assert_eq!(f.read("/workspace/\u{e9}").await.unwrap(), b"nfc");
+    assert_eq!(f.read("/workspace/e\u{301}").await.unwrap(), b"nfd");
+    let names = names(
+        &f.call("vfs_list", json!({"path": "/workspace"}))
+            .await
+            .unwrap(),
+    );
+    assert!(names.contains(&"\u{e9}".to_string()), "{names:?}");
+    assert!(names.contains(&"e\u{301}".to_string()), "{names:?}");
+
+    // A symlink planted on disk is refused, wherever it is met.
+    std::os::unix::fs::symlink("/etc", f.vfs_dir().join("files/out")).unwrap();
+    assert_err(f.read("/files/out/passwd").await, "permission_denied", "");
+    assert_err(
+        f.call("vfs_info", json!({"path": "/files/out"})).await,
+        "permission_denied",
+        "",
+    );
+    std::os::unix::fs::symlink("/etc/passwd", f.vfs_dir().join("workspace/pw")).unwrap();
+    assert_err(f.read("/workspace/pw").await, "permission_denied", "");
+    assert_err(
+        f.write("/workspace/pw", b"x").await,
+        "permission_denied",
+        "",
+    );
+    assert_err(
+        f.call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/pw", "noFollow": false}),
+        )
+        .await,
+        "permission_denied",
+        "",
+    );
+}
+
+fn names(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn root_lists_mounts() {
+    let f = Fixture::new().await;
+    let list = f.call("vfs_list", json!({"path": "/"})).await.unwrap();
+    let mut got: Vec<(String, String, String)> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().into(),
+                e["path"].as_str().unwrap().into(),
+                e["kind"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    got.sort();
+    let mut want: Vec<(String, String, String)> = ["extensions", "files", "inbox", "workspace"]
+        .iter()
+        .map(|m| (m.to_string(), format!("/{m}"), "directory".to_string()))
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(
+        f.call("vfs_info", json!({"path": "/"})).await.unwrap()["kind"],
+        json!("directory")
+    );
+    assert_eq!(
+        f.call("vfs_exists", json!({"path": "/"})).await.unwrap(),
+        json!(true)
+    );
+}
+
+#[tokio::test]
+async fn file_operations() {
+    let f = Fixture::new().await;
+    // Writes create parent directories; append extends.
+    f.write("/workspace/d/e/f.txt", b"hello").await.unwrap();
+    f.call(
+        "vfs_write",
+        json!({"path": "/workspace/d/e/f.txt", "data": encode_bytes(b" world"), "append": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        f.read("/workspace/d/e/f.txt").await.unwrap(),
+        b"hello world"
+    );
+    let info = f
+        .call("vfs_info", json!({"path": "/workspace/d/e/f.txt"}))
+        .await
+        .unwrap();
+    assert_eq!(info["name"], json!("f.txt"));
+    assert_eq!(info["kind"], json!("file"));
+    assert_eq!(info["size"], json!(11));
+    assert!(info["mtimeMs"].as_f64().unwrap() > 0.0);
+    assert_err(f.read("/workspace/d").await, "is_directory", "");
+    assert_err(f.read("/workspace/nope").await, "not_found", "");
+    assert_err(
+        f.call("vfs_list", json!({"path": "/workspace/d/e/f.txt"}))
+            .await,
+        "not_directory",
+        "",
+    );
+
+    // Truncate and flush.
+    f.call(
+        "vfs_truncate",
+        json!({"path": "/workspace/d/e/f.txt", "size": 5}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.read("/workspace/d/e/f.txt").await.unwrap(), b"hello");
+    assert_err(
+        f.call(
+            "vfs_truncate",
+            json!({"path": "/workspace/d/e/f.txt", "size": -1}),
+        )
+        .await,
+        "invalid",
+        "",
+    );
+    f.call("vfs_flush", json!({"path": "/workspace/d/e/f.txt"}))
+        .await
+        .unwrap();
+    assert_err(
+        f.call("vfs_flush", json!({"path": "/workspace/d"})).await,
+        "is_directory",
+        "",
+    );
+
+    // Exists, mkdir, remove.
+    let exists = |p: &str| f.call("vfs_exists", json!({ "path": p }));
+    assert_eq!(exists("/workspace/d").await.unwrap(), json!(true));
+    assert_eq!(exists("/workspace/zz").await.unwrap(), json!(false));
+    f.call(
+        "vfs_mkdir",
+        json!({"path": "/workspace/m/n", "recursive": true}),
+    )
+    .await
+    .unwrap();
+    f.call(
+        "vfs_mkdir",
+        json!({"path": "/workspace/m/n", "recursive": true}),
+    )
+    .await
+    .unwrap();
+    assert_err(
+        f.call(
+            "vfs_mkdir",
+            json!({"path": "/workspace/p/q", "recursive": false}),
+        )
+        .await,
+        "not_found",
+        "",
+    );
+    // An existing directory with `recursive` needs only read: /files is readable.
+    f.call("vfs_mkdir", json!({"path": "/files", "recursive": true}))
+        .await
+        .unwrap();
+    assert_err(
+        f.call(
+            "vfs_mkdir",
+            json!({"path": "/files/new", "recursive": true}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityRequired",
+    );
+    assert_err(
+        f.call(
+            "vfs_remove",
+            json!({"path": "/workspace/d", "recursive": false, "force": false}),
+        )
+        .await,
+        "is_directory",
+        "",
+    );
+    f.call(
+        "vfs_remove",
+        json!({"path": "/workspace/d", "recursive": true, "force": false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(exists("/workspace/d").await.unwrap(), json!(false));
+    assert_err(
+        f.call(
+            "vfs_remove",
+            json!({"path": "/workspace/d", "recursive": false, "force": false}),
+        )
+        .await,
+        "not_found",
+        "",
+    );
+    f.call(
+        "vfs_remove",
+        json!({"path": "/workspace/d", "recursive": false, "force": true}),
+    )
+    .await
+    .unwrap();
+    // A mount root cannot be removed or renamed.
+    assert_err(
+        f.call(
+            "vfs_remove",
+            json!({"path": "/workspace", "recursive": true, "force": true}),
+        )
+        .await,
+        "permission_denied",
+        "",
+    );
+    assert!(f.vfs_dir().join("workspace").is_dir());
+
+    // Rename needs write on both sides.
+    f.write("/workspace/r", b"r").await.unwrap();
+    assert_err(
+        f.call(
+            "vfs_rename",
+            json!({"from": "/workspace/r", "to": "/files/r"}),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityRequired: fs:/files:write",
+    );
+    f.call(
+        "vfs_rename",
+        json!({"from": "/workspace/r", "to": "/workspace/s"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.read("/workspace/s").await.unwrap(), b"r");
+
+    // Temp files and directories land under /workspace/.tmp/.
+    let file = f
+        .call(
+            "vfs_temp",
+            json!({"kind": "file", "prefix": "p-", "suffix": ".txt"}),
+        )
+        .await
+        .unwrap();
+    let file = file.as_str().unwrap();
+    assert!(
+        file.starts_with("/workspace/.tmp/p-") && file.ends_with(".txt"),
+        "{file}"
+    );
+    assert_eq!(f.read(file).await.unwrap(), b"");
+    let dir = f
+        .call("vfs_temp", json!({"kind": "dir", "prefix": "d-"}))
+        .await
+        .unwrap();
+    let dir = dir.as_str().unwrap();
+    assert!(dir.starts_with("/workspace/.tmp/d-"), "{dir}");
+    assert_eq!(
+        f.call("vfs_info", json!({ "path": dir })).await.unwrap()["kind"],
+        json!("directory")
+    );
+    assert_err(
+        f.call("vfs_temp", json!({"kind": "file", "prefix": "../x"}))
+            .await,
+        "invalid",
+        "",
+    );
+}
+
+#[tokio::test]
+async fn vfs_handles_capped() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"abc").await.unwrap();
+    let open = || {
+        f.call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/a", "noFollow": false}),
+        )
+    };
+    let mut ids = Vec::new();
+    for _ in 0..256 {
+        ids.push(open().await.unwrap()["id"].clone());
+    }
+    assert_err(open().await, "invalid", "LimitExceeded");
+    f.call("vfs_reader_close", json!({"id": ids[0]}))
+        .await
+        .unwrap();
+    open().await.unwrap();
+    assert_err(open().await, "invalid", "LimitExceeded");
+}
+
+#[tokio::test]
+async fn reader_reads_ranges_and_refuses_misuse() {
+    let f = Fixture::new().await;
+    f.write("/workspace/data.txt", b"hello world")
+        .await
+        .unwrap();
+    let id = f
+        .call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/data.txt", "noFollow": true}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    let read = |offset: Value, length: Value| {
+        f.call(
+            "vfs_reader_read",
+            json!({"id": id, "offset": offset, "length": length}),
+        )
+    };
+    let bytes = |v: Value| decode_bytes(&v).unwrap();
+    assert_eq!(bytes(read(json!(0), json!(5)).await.unwrap()), b"hello");
+    assert_eq!(bytes(read(json!(6), json!(100)).await.unwrap()), b"world");
+    assert_eq!(bytes(read(json!(50), json!(1)).await.unwrap()), b"");
+    assert_err(read(json!(-1), json!(1)).await, "invalid", "");
+    assert_err(read(json!(0), json!(1.5)).await, "invalid", "");
+    let info = f
+        .call("vfs_reader_info", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(info["name"], json!("data.txt"));
+    assert_eq!(info["size"], json!(11));
+    f.call("vfs_reader_close", json!({ "id": id }))
+        .await
+        .unwrap();
+    f.call("vfs_reader_close", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_err(read(json!(0), json!(1)).await, "invalid", "");
+    assert_err(
+        f.call("vfs_reader_info", json!({ "id": id })).await,
+        "invalid",
+        "",
+    );
+    // Directories and missing files are refused.
+    let open = |p: &str| f.call("vfs_open_reader", json!({"path": p, "noFollow": false}));
+    assert_err(open("/workspace").await, "is_directory", "");
+    assert_err(open("/workspace/missing").await, "not_found", "");
+}
+
+#[tokio::test]
+async fn reader_survives_rename() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"one").await.unwrap();
+    let id = f
+        .call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/a", "noFollow": false}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    f.call(
+        "vfs_rename",
+        json!({"from": "/workspace/a", "to": "/workspace/b"}),
+    )
+    .await
+    .unwrap();
+    f.write("/workspace/a", b"two").await.unwrap();
+    let got = f
+        .call(
+            "vfs_reader_read",
+            json!({"id": id, "offset": 0, "length": 10}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(decode_bytes(&got).unwrap(), b"one");
+}

@@ -1,0 +1,108 @@
+//! The VFS handle table: binary readers now, watches in Task 11, sharing one cap of
+//! [`MAX_VFS_HANDLES`]. A reader holds its open [`File`], so it keeps reading the file it opened
+//! even after its path is renamed or replaced.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::ops::open_nofollow;
+use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
+use crate::boundary::encode_bytes;
+use crate::broker::capability::FsOp;
+
+/// An open regular file and the VFS path it was opened at.
+pub(crate) struct Reader {
+    file: Arc<File>,
+    vfs: String,
+}
+
+pub(crate) enum Handle {
+    Reader(Reader),
+}
+
+#[derive(Default)]
+pub(crate) struct Handles {
+    next: u64,
+    map: HashMap<u64, Handle>,
+}
+
+impl Handles {
+    /// Adds `h` and returns its id; at the cap, `invalid` with `LimitExceeded`.
+    pub(crate) fn insert(&mut self, h: Handle) -> Result<u64, FsError> {
+        if self.map.len() >= MAX_VFS_HANDLES {
+            return Err(FsError::invalid(format!(
+                "LimitExceeded: at most {MAX_VFS_HANDLES} VFS handles may be open"
+            )));
+        }
+        self.next += 1;
+        self.map.insert(self.next, h);
+        Ok(self.next)
+    }
+
+    /// The open file and VFS path of reader `id`; `invalid` once it is closed.
+    fn reader(&self, id: u64) -> Result<(Arc<File>, String), FsError> {
+        match self.map.get(&id) {
+            Some(Handle::Reader(r)) => Ok((r.file.clone(), r.vfs.clone())),
+            None => Err(FsError::invalid(format!("reader {id} is closed"))),
+        }
+    }
+}
+
+pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    // Every symlink is refused, so `noFollow` (refuse a final symlink) always holds.
+    let _no_follow = bool_arg(args, "noFollow");
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
+    let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
+    if meta.is_dir() {
+        return Err(FsError::new(
+            "is_directory",
+            format!("{}: is a directory", r.vfs),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(FsError::invalid(format!("{}: not a regular file", r.vfs)));
+    }
+    let id = vfs.handles().insert(Handle::Reader(Reader {
+        file: Arc::new(file),
+        vfs: r.vfs,
+    }))?;
+    Ok(json!({ "id": id }))
+}
+
+pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let (file, path) = vfs.handles().reader(uint_arg(args, "id")?)?;
+    let meta = file.metadata().map_err(|e| FsError::io(&path, &e))?;
+    file_info(&path, &meta)
+}
+
+pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let id = uint_arg(args, "id")?;
+    let (offset, length) = (uint_arg(args, "offset")?, uint_arg(args, "length")?);
+    // Not holding the table lock while reading.
+    let (file, path) = vfs.handles().reader(id)?;
+    let size = file.metadata().map_err(|e| FsError::io(&path, &e))?.len();
+    let want = length.min(size.saturating_sub(offset));
+    let mut buf = vec![0u8; usize::try_from(want).unwrap_or(usize::MAX)];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read_at(&mut buf[filled..], offset + filled as u64) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(FsError::io(&path, &e)),
+        }
+    }
+    buf.truncate(filled);
+    Ok(encode_bytes(&buf))
+}
+
+pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    // Closing twice is fine.
+    vfs.handles().map.remove(&uint_arg(args, "id")?);
+    Ok(json!({}))
+}

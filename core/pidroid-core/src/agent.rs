@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
+use crate::broker::capability::Defaults;
+use crate::broker::{Broker, GrantAdmin, SystemClock};
 use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, SecretBinding};
 use crate::policy::{PolicyError, PolicyStore};
@@ -34,6 +36,7 @@ use crate::runtime::{
     RuntimeLimits, Trust,
 };
 use crate::storage::SqliteHost;
+use crate::vfs::Vfs;
 
 /// The agent bundle, embedded at build time (`build.rs` checks it exists).
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
@@ -42,6 +45,8 @@ pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 pub const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
 /// Model of the root conversation.
 pub const MODEL_ID: &str = "claude-haiku-5-5";
+/// The configured model provider (`model:<provider>` is allowed for it only).
+pub const PROVIDER: &str = "anthropic";
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
 pub const HARNESS_DB: &str = "harness.db";
 
@@ -134,6 +139,8 @@ struct Settings {
     /// The trusted policy store; the audit sink of every runtime's storage and egress.
     /// Declared before `data_dir`, so it closes before the lock can be released.
     policy: Arc<PolicyStore>,
+    /// The capability broker over `policy`; shared by every runtime's host functions.
+    broker: Arc<Broker>,
     data_dir: Arc<DataDir>,
     api_key: String,
     anthropic_origin_rewrite: Option<String>,
@@ -181,8 +188,14 @@ impl Agent {
         }
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         let policy = PolicyStore::open(&data_dir.policy_db())?;
+        let defaults = Defaults {
+            model_providers: vec![PROVIDER.into()],
+            ..Defaults::default()
+        };
+        let broker = Broker::new(policy.clone(), defaults, Arc::new(SystemClock));
         let settings = Settings {
             policy,
+            broker,
             data_dir,
             api_key: cfg.api_key,
             anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
@@ -195,6 +208,11 @@ impl Agent {
             settings: Arc::new(settings),
             parts: Arc::new(RwLock::new(parts)),
         })
+    }
+
+    /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
+    pub fn grants(&self) -> GrantAdmin {
+        self.settings.broker.admin()
     }
 
     /// Submits user input (idempotent per `request_id`) and waits until it is answered.
@@ -464,8 +482,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         cpu.clone(),
         settings.policy.clone(),
     ));
+    let vfs = Vfs::new(
+        settings.data_dir.vfs_root(),
+        settings.broker.clone(),
+        cpu.clone(),
+    );
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
+    host.extend(vfs.host_fns());
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
