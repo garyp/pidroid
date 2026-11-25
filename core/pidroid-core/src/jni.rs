@@ -122,6 +122,8 @@ fn config(dir: &Path, mock_origin: &Option<String>, api_key: &str) -> AgentConfi
         api_key: api_key.to_string(),
         anthropic_origin_rewrite: mock_origin.clone(),
         limits: RuntimeLimits::default(),
+        // Fast retries only against the in-app mock; real runs keep Durable's default.
+        retry_base_delay_ms: mock_origin.is_some().then_some(100),
     }
 }
 

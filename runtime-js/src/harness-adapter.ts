@@ -8,7 +8,8 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostSqliteDatabase } from "./storage.ts";
 
-export type BootConfig = { dbName: string; modelId: string };
+/** `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value); unset keeps its default. */
+export type BootConfig = { dbName: string; modelId: string; retryBaseDelayMs?: number };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 const PLACEHOLDER = "pidroid-secret:anthropic";
@@ -45,7 +46,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
     {
       models,
       registry: createRegistry(),
-      settings: { retry: { baseDelayMs: 100 } },
+      settings: cfg.retryBaseDelayMs === undefined ? {} : { retry: { baseDelayMs: cfg.retryBaseDelayMs } },
       onReport: r => {
         reports.push(r);
       },

@@ -8,6 +8,7 @@ The steps below are the ones that worked on Linux x86_64. Run every command from
 
 | Item | Version |
 |---|---|
+| Rust | 1.97.0 |
 | JDK | 17 or newer (21 used) |
 | Android cmdline-tools | `commandlinetools-linux-16111833` |
 | Platform | `platforms;android-37.0` |
@@ -17,7 +18,7 @@ The steps below are the ones that worked on Linux x86_64. Run every command from
 | Gradle | 8.14.3 (wrapper committed) |
 | AGP | 8.13.2 |
 
-Install the SDK and NDK:
+Install the SDK and NDK. This is the standard install sequence for the versions above, not a recorded transcript of the commands run:
 
 ```sh
 export ANDROID_HOME=/opt/android-sdk
@@ -85,6 +86,7 @@ adb logcat -s PidroidSpike pidroid
 ```
 
 - Kotlin logs use tag `PidroidSpike`, and Rust logs use tag `pidroid`.
+- Watch for `CpuBudgetExceeded` during boot; report it if it appears.
 - The run is finished when `PidroidSpike: done` appears. It takes about a minute or more.
 - Lines to capture:
   - `start:`

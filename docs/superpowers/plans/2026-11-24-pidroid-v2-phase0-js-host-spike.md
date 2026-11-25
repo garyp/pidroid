@@ -159,7 +159,7 @@ The project owner decides on narrow misses.
 ## Review Focus
 
 1. **SQL tries to reach another file** (`ATTACH`, `VACUUM INTO`, `load_extension`). It is refused with `SqlDenied`, and no other file is created. *Tests in Task 7.*
-2. **The placeholder shows up in the wrong place:** in a body, in a URL, toward an unbound origin, or after a redirect to an unbound origin. Nothing is sent, and the error is `PlaceholderMisuse`. *Tests in Tasks 6 and 8.*
+2. **The placeholder shows up in the wrong place:** in a body, in a URL, or toward an unbound origin. Nothing is sent, and the error is `PlaceholderMisuse`. On a redirect to an origin outside the binding, the substituted credential header is stripped and the request continues; it is sent only if that origin is allowlisted. *Tests in Tasks 6 and 8.*
 3. **The process is killed mid-stream.** After `resume`, the transcript has exactly one user entry and one non-aborted assistant entry. *Test in Task 9.*
 4. **A runaway script** (a busy loop or heap growth). It ends with `CpuBudgetExceeded` or `HeapExhausted` within 1 s of the limit. The host stays alive, and later calls return `Poisoned`. *Test in Task 3.*
 5. **Multi-byte UTF-8 or binary data split across chunk boundaries.** It arrives intact through `fetch`. *Test in Task 6.*

@@ -29,6 +29,7 @@ fn config(dir: &std::path::Path, server: &ScriptedServer, api_key: &str) -> Agen
         api_key: api_key.into(),
         anthropic_origin_rewrite: Some(server.origin()),
         limits: RuntimeLimits::default(),
+        retry_base_delay_ms: Some(100),
     }
 }
 
@@ -131,6 +132,7 @@ async fn non_loopback_rewrite_refused() {
             api_key: "test-key".into(),
             anthropic_origin_rewrite: Some(target.into()),
             limits: RuntimeLimits::default(),
+            retry_base_delay_ms: None,
         })
         .await;
         assert!(
@@ -145,6 +147,7 @@ async fn non_loopback_rewrite_refused() {
             api_key: "".into(),
             anthropic_origin_rewrite: Some(target.into()),
             limits: RuntimeLimits::default(),
+            retry_base_delay_ms: None,
         })
         .await;
         // Accepted as loopback, so only the (earlier) empty-key check refuses it.

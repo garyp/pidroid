@@ -47,6 +47,9 @@ pub struct AgentConfig {
     /// feature; without it `start` fails with [`AgentError::OriginRewriteUnsupported`].
     pub anthropic_origin_rewrite: Option<String>,
     pub limits: RuntimeLimits,
+    /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
+    /// a small value so retried 429/529 responses do not slow them down.
+    pub retry_base_delay_ms: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +83,7 @@ struct Settings {
     api_key: String,
     anthropic_origin_rewrite: Option<String>,
     limits: RuntimeLimits,
+    retry_base_delay_ms: Option<u32>,
 }
 
 /// One runtime and the host services it uses.
@@ -121,6 +125,7 @@ impl Agent {
             api_key: cfg.api_key,
             anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
             limits: cfg.limits,
+            retry_base_delay_ms: cfg.retry_base_delay_ms,
         };
         let parts = build_parts(&settings, 0).await?;
         Ok(Self {
@@ -288,6 +293,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
+    let retry_base_delay_ms = settings.retry_base_delay_ms;
     let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn(limits, host))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
@@ -301,7 +307,11 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let rt = parts.rt.clone();
     let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
         rt.load_module(MODULE, BUNDLE.to_string()).await?;
-        let args = json!([{ "dbName": DB_NAME, "modelId": MODEL_ID }]).to_string();
+        let mut cfg = json!({ "dbName": DB_NAME, "modelId": MODEL_ID });
+        if let Some(ms) = retry_base_delay_ms {
+            cfg["retryBaseDelayMs"] = json!(ms);
+        }
+        let args = json!([cfg]).to_string();
         rt.call(MODULE, "boot", args).await?;
         Ok::<_, AgentError>(())
     })
@@ -391,6 +401,7 @@ mod tests {
             api_key: "test-key".into(),
             anthropic_origin_rewrite: Some("http://127.0.0.1:9".into()),
             limits: RuntimeLimits::default(),
+            retry_base_delay_ms: None,
         })
         .await;
         assert!(

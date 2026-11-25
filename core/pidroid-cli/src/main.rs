@@ -80,11 +80,14 @@ fn default_request_id() -> String {
 
 async fn run(args: Args) -> Result<(), String> {
     let api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    // Fast retries only when talking to a test server.
+    let retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
     let agent = Agent::start(AgentConfig {
         data_dir: args.data,
         api_key,
         anthropic_origin_rewrite: args.origin_rewrite,
         limits: RuntimeLimits::default(),
+        retry_base_delay_ms,
     })
     .await
     .map_err(|e| format!("start: {e}"))?;
