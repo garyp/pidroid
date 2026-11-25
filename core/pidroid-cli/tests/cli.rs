@@ -87,7 +87,7 @@ async fn missing_key_fails() {
     let out = cli("", args).await;
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no Anthropic API key"),
+        String::from_utf8_lossy(&out.stderr).contains("no stored secret \"anthropic\""),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

@@ -1,11 +1,17 @@
-//! Allowlist-backed `fetch` with header-only secret binding (Task 6) and egress hardening
-//! (Phase 1a Task 5: SSRF filter, header timeout, abort before headers).
+//! Grant-checked `fetch` with header-only secret binding (Task 6), egress hardening
+//! (Phase 1a Task 5: SSRF filter, header timeout, abort before headers) and broker grants
+//! (Phase 1a Task 12b).
+
+mod common;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::{grant, granted_broker, net};
+use pidroid_core::broker::capability::{Capability, Mode};
+use pidroid_core::broker::{Broker, GrantScope};
 use pidroid_core::egress::{Egress, EgressConfig, SecretBinding};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
@@ -34,10 +40,21 @@ fn config(allowed: &[&str]) -> EgressConfig {
 }
 
 fn audited(allowed: &[&str], audit: Arc<RecordingSink>) -> EgressConfig {
-    EgressConfig {
-        allowed_origins: allowed.iter().map(|s| s.to_string()).collect(),
-        ..EgressConfig::new(audit)
-    }
+    EgressConfig::new(audit, granted_broker(allowed))
+}
+
+/// Host functions over `broker`.
+fn host_broker(
+    broker: Arc<Broker>,
+    bindings: Vec<(SecretBinding, String)>,
+    rewrites: Vec<(String, String)>,
+) -> HashMap<String, HostFn> {
+    Arc::new(Egress::new(EgressConfig {
+        bindings,
+        origin_rewrites: rewrites,
+        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker)
+    }))
+    .host_fns()
 }
 
 fn host(
@@ -372,7 +389,14 @@ async fn redirect_to_disallowed_origin_refused() {
         &catching(r#"await fetch(origin + "/start")"#),
     )
     .await;
-    assert_refused(&v, "OriginNotAllowed");
+    assert_refused(&v, "CapabilityRequired");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("CapabilityRequired: net:http://127.0.0.1:1 "),
+        "{v}"
+    );
 }
 
 #[tokio::test]
@@ -424,8 +448,16 @@ async fn origin_not_allowed() {
         &catching(r#"await fetch(origin + "/o")"#),
     )
     .await;
-    assert_refused(&v, "OriginNotAllowed");
+    assert_refused(&v, "CapabilityRequired");
     assert!(server.requests().is_empty());
+    // Only non-http schemes keep `OriginNotAllowed`.
+    let v = run(
+        host(&["https://example.com"], vec![], vec![]),
+        &o,
+        &catching(r#"await fetch("ftp://example.com/x")"#),
+    )
+    .await;
+    assert_refused(&v, "OriginNotAllowed");
 }
 
 #[tokio::test]
@@ -549,7 +581,8 @@ async fn ssrf_unallowed_literal_blocked() {
         &catching(r#"await fetch(origin + "/start")"#),
     )
     .await;
-    assert_refused(&v, "OriginNotAllowed");
+    // The literal hop has no grant of its own: refused before any connect.
+    assert_refused(&v, "CapabilityRequired");
     assert!(second.requests().is_empty());
 }
 
@@ -818,4 +851,148 @@ async fn ssrf_block_audited() {
             ip: "127.0.0.1".into(),
         }]
     );
+}
+
+// ---- Phase 1a Task 12b: broker grants ----
+
+#[tokio::test]
+async fn net_needs_grant() {
+    let server = ScriptedServer::start(vec![ok_route("/g"), ok_route("/g2")]).await;
+    let o = server.origin();
+    let broker = granted_broker(&[]);
+    let v = run(
+        host_broker(broker.clone(), vec![], vec![]),
+        &o,
+        &catching(r#"await fetch(origin + "/g")"#),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("CapabilityRequired: net:{o}")),
+        "{v}"
+    );
+    assert!(server.requests().is_empty());
+
+    grant(&broker, net(&o), Mode::Allow, GrantScope::Always);
+    let v = run(
+        host_broker(broker, vec![], vec![]),
+        &o,
+        r#"const res = await fetch(origin + "/g2"); return await res.text();"#,
+    )
+    .await;
+    assert_eq!(v, json!("ok"));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn once_grant_follows_redirects() {
+    let server = ScriptedServer::start(vec![
+        ("/start", vec![vec![Step::Redirect(302, "/mid".into())]]),
+        ("/mid", vec![vec![Step::Redirect(302, "/land".into())]]),
+        ok_route("/land"),
+    ])
+    .await;
+    let o = server.origin();
+    let broker = granted_broker(&[]);
+    grant(&broker, net(&o), Mode::Allow, GrantScope::Once);
+    let v = run(
+        host_broker(broker, vec![], vec![]),
+        &o,
+        r#"const res = await fetch(origin + "/start");
+           const first = { url: res.url, text: await res.text() };
+           try {
+             await fetch(origin + "/land");
+             return { first, second: "ok" };
+           } catch (e) {
+             return { first, second: String(e.message) };
+           }"#,
+    )
+    .await;
+    assert_eq!(
+        v["first"],
+        json!({"url": format!("{o}/land"), "text": "ok"})
+    );
+    let second = v["second"].as_str().unwrap();
+    assert!(second.starts_with("CapabilityRequired:"), "{v}");
+    let paths: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/start", "/mid", "/land"]);
+}
+
+#[tokio::test]
+async fn model_origin_via_model_grant() {
+    let server = ScriptedServer::start(vec![ok_route("/v1/messages")]).await;
+    let o = server.origin();
+    let mut b = binding(&[ANTHROPIC], "x-api-key", "");
+    b.0.provider = Some("anthropic".into());
+    let fetch = r#"const res = await fetch("https://api.anthropic.com/v1/messages", {
+                     method: "POST",
+                     headers: { "x-api-key": "pidroid-secret:anthropic" },
+                     body: "{}",
+                   });
+                   return await res.text();"#;
+
+    // No `net:` grant: the provider origin is reached through `model:anthropic` (default allow).
+    let broker = granted_broker(&[]);
+    let v = run(
+        host_broker(
+            broker.clone(),
+            vec![b.clone()],
+            vec![(ANTHROPIC.into(), o.clone())],
+        ),
+        &o,
+        fetch,
+    )
+    .await;
+    assert_eq!(v, json!("ok"));
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0]
+        .headers
+        .contains(&("x-api-key".into(), SECRET.into())));
+
+    // A deny grant on `model:anthropic` refuses it.
+    grant(
+        &broker,
+        Capability::Model {
+            provider: "anthropic".into(),
+        },
+        Mode::Deny,
+        GrantScope::Always,
+    );
+    let v = run(
+        host_broker(broker, vec![b], vec![(ANTHROPIC.into(), o.clone())]),
+        &o,
+        &catching(&format!("await (async () => {{ {fetch} }})()")),
+    )
+    .await;
+    assert_refused(&v, "CapabilityDenied");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn secret_inject_denied() {
+    let server = ScriptedServer::start(vec![ok_route("/s")]).await;
+    let o = server.origin();
+    let broker = granted_broker(&[&o]);
+    grant(
+        &broker,
+        Capability::Secret {
+            name: "anthropic".into(),
+        },
+        Mode::Deny,
+        GrantScope::Always,
+    );
+    let v = run(
+        host_broker(broker, vec![binding(&[&o], "x-api-key", "")], vec![]),
+        &o,
+        &catching(
+            r#"await fetch(origin + "/s", { headers: { "x-api-key": "pidroid-secret:anthropic" } })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "CapabilityDenied");
+    assert!(server.requests().is_empty());
 }

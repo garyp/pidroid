@@ -5,16 +5,20 @@
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] resume
 //! ```
 //!
-//! The Anthropic key comes from `ANTHROPIC_API_KEY`. Both commands print the transcript as JSON
-//! lines (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for
-//! `https://api.anthropic.com` to another origin (a mock); it needs a build with the
+//! The Anthropic key is the secret `anthropic` sealed in `<dir>/policy/policy.db` (key file
+//! `<dir>/keys/secret.key`). When `ANTHROPIC_API_KEY` is set and not empty, it is imported as
+//! that secret before the agent starts. Both commands print the transcript as JSON lines
+//! (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for
+//! `https://api.anthropic.com` to another origin (a loopback mock); it needs a build with the
 //! `test-hooks` feature and is refused otherwise.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pidroid_core::agent::{Agent, AgentConfig};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig};
+use pidroid_core::secrets::FileKeyCipher;
 
 const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume)";
 
@@ -78,12 +82,19 @@ fn default_request_id() -> String {
 }
 
 async fn run(args: Args) -> Result<(), String> {
-    let api_key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+    let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"))
+        .map_err(|e| format!("key file: {e}"))?;
+    let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
+    let key = std::env::var(&cfg.provider.api_key_env).unwrap_or_default();
+    if !key.is_empty() {
+        store_provider_key(&cfg.data_dir, cfg.cipher.clone(), &cfg.provider, &key)
+            .map_err(|e| format!("storing {}: {e}", cfg.provider.api_key_env))?;
+    }
     // Fast retries only when talking to a test server.
-    let retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
-    let mut cfg = AgentConfig::new(args.data, api_key);
-    cfg.anthropic_origin_rewrite = args.origin_rewrite;
-    cfg.retry_base_delay_ms = retry_base_delay_ms;
+    cfg.retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
+    if let Some(to) = args.origin_rewrite {
+        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to)];
+    }
     let agent = Agent::start(cfg).await.map_err(|e| format!("start: {e}"))?;
     match &args.command {
         Command::Turn { text, request_id } => agent

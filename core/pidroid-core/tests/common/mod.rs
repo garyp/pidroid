@@ -3,15 +3,79 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::sync::Arc;
 
-use pidroid_core::agent::AgentConfig;
+use pidroid_core::agent::{store_provider_key, AgentConfig, AgentError, ProviderConfig};
+use pidroid_core::broker::capability::{Capability, Defaults, Mode};
+use pidroid_core::broker::{Broker, GrantScope, GrantSpec, SystemClock, Target};
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::secrets::{FileKeyCipher, SecretCipher};
+
+/// The dummy provider key every agent test stores.
+pub const TEST_KEY: &str = "test-key";
+
+/// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
+pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
+    Arc::new(FileKeyCipher::open_or_create(&dir.join("keys")).unwrap())
+}
 
 /// The config every integration test boots an [`pidroid_core::agent::Agent`] with: data under
-/// `dir`, a dummy key, requests for the Anthropic origin rewritten to `mock_origin` (a loopback
-/// mock) and fast retries.
+/// `dir`, the dummy key [`TEST_KEY`] stored as the provider's secret under a `FileKeyCipher`
+/// in `dir`, requests for the provider origin rewritten to `mock_origin` (a loopback mock) and
+/// fast retries.
+///
+/// The key is stored while no agent holds `dir`; if one does, the start this config is for
+/// fails with `DataDirLocked` anyway, so the store is skipped.
 pub fn test_config(dir: &Path, mock_origin: &str) -> AgentConfig {
-    let mut cfg = AgentConfig::new(dir.to_path_buf(), "test-key".into());
-    cfg.anthropic_origin_rewrite = Some(mock_origin.to_string());
+    let cfg = config_without_key(dir, mock_origin);
+    match store_provider_key(dir, cfg.cipher.clone(), &cfg.provider, TEST_KEY) {
+        Ok(()) | Err(AgentError::DataDirLocked) => {}
+        Err(e) => panic!("storing the test key: {e}"),
+    }
+    cfg
+}
+
+/// [`test_config`] without storing a key.
+pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
+    let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));
+    cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, mock_origin.to_string())];
     cfg.retry_base_delay_ms = Some(100);
     cfg
+}
+
+/// A broker over a fresh `policy.db` (in a temporary directory that is never removed, so it
+/// outlives the broker) with `anthropic` as the configured model provider and an `Always`
+/// allow grant of `net:<origin>` for each of `origins`.
+pub fn granted_broker(origins: &[&str]) -> Arc<Broker> {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let policy = PolicyStore::open(&dir.join("policy.db")).unwrap();
+    let defaults = Defaults {
+        model_providers: vec!["anthropic".into()],
+        ..Defaults::default()
+    };
+    let broker = Broker::new(policy, defaults, Arc::new(SystemClock));
+    for o in origins {
+        grant(&broker, net(o), Mode::Allow, GrantScope::Always);
+    }
+    broker
+}
+
+/// `net:<origin>`; `origin` must already be canonical (`scheme://host[:port]`).
+pub fn net(origin: &str) -> Capability {
+    Capability::Net {
+        origin: origin.to_string(),
+    }
+}
+
+/// Adds a capability-wide grant of `capability` to `broker`.
+pub fn grant(broker: &Arc<Broker>, capability: Capability, mode: Mode, scope: GrantScope) -> i64 {
+    broker
+        .admin()
+        .set(GrantSpec {
+            capability,
+            target: Target::Any,
+            mode,
+            scope,
+        })
+        .unwrap()
 }

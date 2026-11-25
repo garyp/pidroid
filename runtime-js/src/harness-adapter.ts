@@ -1,6 +1,6 @@
-// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on Anthropic,
-// working in the VFS (`/workspace`) with the `fs-tools` extension.
-// The API key never enters JS: auth resolves to the placeholder, which Rust egress swaps in `x-api-key`.
+// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
+// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `fs-tools` extension.
+// The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 import { AssistantEntry, Harness, UserEntry, createRegistry } from "@earendil-works/pi-durable";
 import type { Conversation, Cursor, EntryRecord, Report } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -11,11 +11,20 @@ import { hostSqliteDatabase } from "./storage.ts";
 import { vfsEnv } from "./vfs-env.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 
-/** `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value); unset keeps its default. */
-export type BootConfig = { dbName: string; modelId: string; retryBaseDelayMs?: number };
+/**
+ * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
+ * `placeholder` (`pidroid-secret:<provider>`). `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a
+ * small value); unset keeps its default.
+ */
+export type BootConfig = {
+  dbName: string;
+  modelId: string;
+  provider: string;
+  apiKeyEnv: string;
+  placeholder: string;
+  retryBaseDelayMs?: number;
+};
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
-
-const PLACEHOLDER = "pidroid-secret:anthropic";
 
 let harness: Harness | undefined;
 let root: Conversation | undefined;
@@ -36,9 +45,11 @@ function booted(): { harness: Harness; root: Conversation } {
 
 export async function boot(cfg: BootConfig): Promise<void> {
   if (harness) throw new Error("already booted");
+  // v1 bundles the Anthropic provider only (OD-30).
+  if (cfg.provider !== "anthropic") throw new Error(`unsupported provider ${cfg.provider}`);
   const models = createModels({
     authContext: {
-      env: async n => (n === "ANTHROPIC_API_KEY" ? PLACEHOLDER : undefined),
+      env: async n => (n === cfg.apiKeyEnv ? cfg.placeholder : undefined),
       fileExists: async () => false,
     },
   });
@@ -63,7 +74,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   root = await h.root(BACKGROUND_CONTEXT, {
-    agent: { model: { provider: "anthropic", modelId: cfg.modelId }, cwd: "/workspace" },
+    agent: { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: "/workspace" },
   });
   harness = h;
 }

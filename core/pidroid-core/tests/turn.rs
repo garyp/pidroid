@@ -4,9 +4,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::test_config;
-use pidroid_core::agent::{Agent, AgentConfig, AgentError};
+use common::{config_without_key, test_cipher, test_config, TEST_KEY};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
 use pidroid_core::runtime::RuntimeLimits;
+use pidroid_core::secrets::SecretError;
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -26,10 +27,9 @@ async fn hello_server() -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![hello_script()])]).await
 }
 
-fn config(dir: &std::path::Path, server: &ScriptedServer, api_key: &str) -> AgentConfig {
-    let mut cfg = test_config(dir, &server.origin());
-    cfg.api_key = api_key.into();
-    cfg
+/// [`test_config`]: the key comes from the `SecretStore`, stored as [`TEST_KEY`].
+fn config(dir: &std::path::Path, server: &ScriptedServer) -> AgentConfig {
+    test_config(dir, &server.origin())
 }
 
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -49,12 +49,9 @@ async fn turn_completes() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
     let t0 = Instant::now();
-    let agent = within(
-        "start",
-        Agent::start(config(dir.path(), &server, "test-key")),
-    )
-    .await
-    .unwrap();
+    let agent = within("start", Agent::start(config(dir.path(), &server)))
+        .await
+        .unwrap();
     let booted = t0.elapsed();
     let t1 = Instant::now();
     within("submit", agent.submit("hello", "r1")).await.unwrap();
@@ -75,19 +72,16 @@ async fn turn_completes() {
         .filter(|(k, _)| k == "x-api-key")
         .map(|(_, v)| v.as_str())
         .collect();
-    assert_eq!(key, vec!["test-key"]);
+    assert_eq!(key, vec![TEST_KEY]);
 }
 
 #[tokio::test]
 async fn submit_idempotent() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
-    let agent = within(
-        "start",
-        Agent::start(config(dir.path(), &server, "test-key")),
-    )
-    .await
-    .unwrap();
+    let agent = within("start", Agent::start(config(dir.path(), &server)))
+        .await
+        .unwrap();
     within("submit 1", agent.submit("hello", "r1"))
         .await
         .unwrap();
@@ -106,12 +100,12 @@ async fn submit_idempotent() {
 }
 
 #[tokio::test]
-async fn missing_key() {
+async fn missing_secret() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
-    let res = Agent::start(config(dir.path(), &server, "")).await;
+    let res = Agent::start(config_without_key(dir.path(), &server.origin())).await;
     assert!(
-        matches!(res, Err(AgentError::MissingApiKey)),
+        matches!(&res, Err(AgentError::MissingSecret(name)) if name == "anthropic"),
         "{:?}",
         res.err()
     );
@@ -126,8 +120,8 @@ async fn non_loopback_rewrite_refused() {
         "https://10.0.0.1:8443",
         "http://127.0.0.2",
     ] {
-        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), "test-key".into());
-        cfg.anthropic_origin_rewrite = Some(target.into());
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
+        cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, target.into())];
         let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteNotLoopback(_))),
@@ -136,11 +130,11 @@ async fn non_loopback_rewrite_refused() {
         );
     }
     for target in ["http://localhost:1", "http://[::1]:1"] {
-        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), "".into());
-        cfg.anthropic_origin_rewrite = Some(target.into());
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
+        cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, target.into())];
         let res = Agent::start(cfg).await;
-        // Accepted as loopback, so only the (earlier) empty-key check refuses it.
-        assert!(matches!(res, Err(AgentError::MissingApiKey)), "{target}");
+        // Accepted as loopback, so only the (later) missing-secret check refuses it.
+        assert!(matches!(res, Err(AgentError::MissingSecret(_))), "{target}");
     }
 }
 
@@ -148,9 +142,18 @@ async fn non_loopback_rewrite_refused() {
 async fn whitespace_key_is_missing() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
-    let res = Agent::start(config(dir.path(), &server, " \t\n")).await;
+    let cfg = config_without_key(dir.path(), &server.origin());
+    // A key with a line break is no header value: the store refuses it.
+    let res = store_provider_key(dir.path(), cfg.cipher.clone(), &cfg.provider, " \t\n");
     assert!(
-        matches!(res, Err(AgentError::MissingApiKey)),
+        matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
+        "{res:?}"
+    );
+    // A blank one is stored, but start treats it as missing.
+    store_provider_key(dir.path(), cfg.cipher.clone(), &cfg.provider, "  ").unwrap();
+    let res = Agent::start(cfg).await;
+    assert!(
+        matches!(res, Err(AgentError::MissingSecret(_))),
         "{:?}",
         res.err()
     );
@@ -170,12 +173,9 @@ async fn restart_count_after_drop_mid_turn() {
     let dir = tempfile::tempdir().unwrap();
 
     let agent = std::sync::Arc::new(
-        within(
-            "start 1",
-            Agent::start(config(dir.path(), &server, "test-key")),
-        )
-        .await
-        .unwrap(),
+        within("start 1", Agent::start(config(dir.path(), &server)))
+            .await
+            .unwrap(),
     );
     assert_eq!(agent.restart_count().await.unwrap(), 0);
     let a = agent.clone();
@@ -196,7 +196,7 @@ async fn restart_count_after_drop_mid_turn() {
     // killed process holds it until it is gone; start again once it is released.
     let agent = within("start 2", async {
         loop {
-            match Agent::start(config(dir.path(), &server, "test-key")).await {
+            match Agent::start(config(dir.path(), &server)).await {
                 Err(AgentError::DataDirLocked) => {
                     tokio::time::sleep(Duration::from_millis(20)).await
                 }
@@ -232,12 +232,9 @@ async fn runtime_restart_counts() {
     let dir = tempfile::tempdir().unwrap();
 
     let agent = std::sync::Arc::new(
-        within(
-            "start",
-            Agent::start(config(dir.path(), &server, "test-key")),
-        )
-        .await
-        .unwrap(),
+        within("start", Agent::start(config(dir.path(), &server)))
+            .await
+            .unwrap(),
     );
     let a = agent.clone();
     let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
@@ -294,12 +291,9 @@ async fn restart_survives_cancelled_caller() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, hello_script()])]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = std::sync::Arc::new(
-        within(
-            "start",
-            Agent::start(config(dir.path(), &server, "test-key")),
-        )
-        .await
-        .unwrap(),
+        within("start", Agent::start(config(dir.path(), &server)))
+            .await
+            .unwrap(),
     );
     let a = agent.clone();
     let turn = tokio::spawn(async move { a.submit("hello", "r1").await });

@@ -120,8 +120,6 @@ impl SecretStore {
     }
 
     /// Every binding with its opened value, for egress.
-    // Egress reads it from Task 12b on; until then only the test hook does.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError> {
         self.rows()?
             .into_iter()

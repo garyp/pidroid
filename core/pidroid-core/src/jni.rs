@@ -14,7 +14,7 @@ use ::jni::refs::Reference;
 use ::jni::EnvUnowned;
 use serde_json::{json, Value};
 
-use crate::agent::{Agent, AgentConfig, AgentError};
+use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError};
 use crate::runtime::{RuntimeHandle, RuntimeLimits};
 use crate::storage::SqliteHost;
 
@@ -116,12 +116,26 @@ async fn within<T>(
     }
 }
 
-fn config(dir: &Path, mock_origin: &Option<String>, api_key: &str) -> AgentConfig {
-    let mut cfg = AgentConfig::new(dir.to_path_buf(), api_key.to_string());
-    cfg.anthropic_origin_rewrite = mock_origin.clone();
+/// Stores `api_key` as the provider's secret in `dir` (sealed by a `FileKeyCipher` in
+/// `<dir>/keys`: ruling P6, until plan 1b's Keystore cipher) and starts an agent there.
+async fn start(
+    dir: &Path,
+    mock_origin: &Option<String>,
+    api_key: &str,
+) -> Result<Agent, AgentError> {
+    let cipher = Arc::new(crate::secrets::FileKeyCipher::open_or_create(
+        &dir.join("keys"),
+    )?);
+    let mut cfg = AgentConfig::new(dir.to_path_buf(), cipher);
+    if !api_key.is_empty() {
+        store_provider_key(dir, cfg.cipher.clone(), &cfg.provider, api_key)?;
+    }
+    if let Some(to) = mock_origin {
+        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+    }
     // Fast retries only against the in-app mock; real runs keep Durable's default.
     cfg.retry_base_delay_ms = mock_origin.is_some().then_some(100);
-    cfg
+    Agent::start(cfg).await
 }
 
 /// Cold boots, then turns in one conversation, then (against the mock only) a turn whose
@@ -141,7 +155,7 @@ async fn run_spike(data_dir: &Path, mock_origin: Option<String>, api_key: String
             continue;
         }
         let t0 = Instant::now();
-        match within("start", Agent::start(config(&dir, &mock_origin, &api_key))).await {
+        match within("start", start(&dir, &mock_origin, &api_key)).await {
             Ok(agent) => {
                 let took = t0.elapsed();
                 log::info!("cold boot {i}: {took:?}");
@@ -201,7 +215,7 @@ async fn run_turns(
 ) -> Result<(Vec<f64>, bool, Option<String>), String> {
     let dir = data_dir.join("turns");
     fresh_dir(&dir)?;
-    let agent = within("start", Agent::start(config(&dir, mock_origin, api_key))).await?;
+    let agent = within("start", start(&dir, mock_origin, api_key)).await?;
     let mut times = Vec::new();
     for i in 0..turns {
         let t0 = Instant::now();
@@ -256,7 +270,7 @@ async fn kill_resume(
 ) -> Result<Value, String> {
     let dir = data_dir.join("kill-resume");
     fresh_dir(&dir)?;
-    let agent = Arc::new(within("start", Agent::start(config(&dir, mock_origin, api_key))).await?);
+    let agent = Arc::new(within("start", start(&dir, mock_origin, api_key)).await?);
     let a = agent.clone();
     let turn = tokio::spawn(async move { a.submit(STALL_MARKER, "kill-resume-1").await });
     tokio::time::sleep(STALL_LEAD).await;

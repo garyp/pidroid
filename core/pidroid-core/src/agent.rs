@@ -1,8 +1,13 @@
 //! The headless agent: one runtime running the Pi harness bundle (`runtime-js/dist/agent.mjs`),
-//! with egress to Anthropic and SQLite storage under a data directory.
+//! with grant-checked egress and SQLite storage under a data directory.
 //!
-//! The API key stays in Rust: JS sees only the `pidroid-secret:anthropic` placeholder, which
-//! [`Egress`] swaps for the key in the `x-api-key` header of requests to Anthropic.
+//! The model provider is a [`ProviderConfig`] (v1: Anthropic). Its API key is the secret named
+//! after the provider in the sealed [`SecretStore`] (store it with [`store_provider_key`]
+//! before [`Agent::start`]); JS sees only the `pidroid-secret:<provider>` placeholder, which
+//! [`Egress`] swaps for the key in the provider's header. The provider's origin is reached
+//! through `model:<provider>` (allowed for the configured provider); every other origin needs
+//! a `net:` grant. Egress reads the secrets when a runtime is built, so a secret changed
+//! through [`Agent::secrets`] applies from the next runtime restart.
 //!
 //! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
 //! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
@@ -19,7 +24,7 @@
 //! egress of every runtime record their audit events there.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,18 +40,13 @@ use crate::runtime::{
     AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
 };
+use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::vfs::Vfs;
 
 /// The agent bundle, embedded at build time (`build.rs` checks it exists).
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 
-/// Origin of the Anthropic API, the only origin the agent may reach.
-pub const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
-/// Model of the root conversation.
-pub const MODEL_ID: &str = "claude-haiku-5-5";
-/// The configured model provider (`model:<provider>` is allowed for it only).
-pub const PROVIDER: &str = "anthropic";
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
 pub const HARNESS_DB: &str = "harness.db";
 
@@ -56,14 +56,73 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The model provider of the root conversation (OD-30).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderConfig {
+    /// The pi-ai provider name; also the name of its key's secret and of `model:<provider>`.
+    pub provider: String,
+    /// The pi-ai API (`KnownApi`), which picks the key's header ([`ApiPreset`]).
+    pub api: String,
+    /// The provider's API origin.
+    pub origin: String,
+    /// Model of the root conversation.
+    pub model_id: String,
+    /// The environment name pi-ai reads the key from; JS answers it with the placeholder.
+    pub api_key_env: String,
+}
+
+impl ProviderConfig {
+    /// The v1 provider: Anthropic Messages on `claude-haiku-5-5`.
+    pub fn anthropic() -> Self {
+        Self {
+            provider: "anthropic".into(),
+            api: "anthropic-messages".into(),
+            origin: "https://api.anthropic.com".into(),
+            model_id: "claude-haiku-5-5".into(),
+            api_key_env: "ANTHROPIC_API_KEY".into(),
+        }
+    }
+
+    /// The binding of the provider's key: secret `provider` in its API's header, sent to
+    /// `origin` only, marked as this provider's.
+    pub fn binding(&self) -> Result<SecretBinding, AgentError> {
+        let preset = ApiPreset::from_api(&self.api)
+            .ok_or_else(|| AgentError::UnknownApi(self.api.clone()))?;
+        Ok(preset.binding(
+            &self.provider,
+            vec![self.origin.clone()],
+            Some(self.provider.clone()),
+        ))
+    }
+}
+
+/// Stores `key` as `provider`'s secret in the data directory `data_dir`, sealed by `cipher`.
+/// Takes the directory's lock, so it runs before [`Agent::start`] (or while no agent has
+/// `data_dir` open) and fails with [`AgentError::DataDirLocked`] otherwise.
+pub fn store_provider_key(
+    data_dir: &Path,
+    cipher: Arc<dyn SecretCipher>,
+    provider: &ProviderConfig,
+    key: &str,
+) -> Result<(), AgentError> {
+    let binding = provider.binding()?;
+    let dir = DataDir::open(data_dir.to_path_buf())?;
+    let policy = PolicyStore::open(&dir.policy_db())?;
+    SecretStore::new(policy, cipher).set(binding, key)?;
+    Ok(())
+}
+
 pub struct AgentConfig {
     /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
     pub data_dir: PathBuf,
-    /// Anthropic API key; never enters JS.
-    pub api_key: String,
-    /// Test-only: where requests to [`ANTHROPIC_ORIGIN`] really go. Needs the `test-hooks`
-    /// feature; without it `start` fails with [`AgentError::OriginRewriteUnsupported`].
-    pub anthropic_origin_rewrite: Option<String>,
+    /// The model provider; its key is the stored secret named `provider.provider`.
+    pub provider: ProviderConfig,
+    /// Opens the sealed secrets in `policy.db`.
+    pub cipher: Arc<dyn SecretCipher>,
+    /// Test-only: `(real origin, loopback origin)` pairs; requests for the real origin really
+    /// go to the loopback one, after every policy check. Needs the `test-hooks` feature;
+    /// without it `start` fails with [`AgentError::OriginRewriteUnsupported`].
+    pub origin_rewrites: Vec<(String, String)>,
     pub limits: RuntimeLimits,
     /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
     /// a small value so retried 429/529 responses do not slow them down.
@@ -73,13 +132,14 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
-    /// and QuickJS runtimes.
-    pub fn new(data_dir: PathBuf, api_key: String) -> Self {
+    /// A config with the defaults: the Anthropic provider, no origin rewrite, default
+    /// limits, Durable's retry backoff and QuickJS runtimes.
+    pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
         Self {
             data_dir,
-            api_key,
-            anthropic_origin_rewrite: None,
+            provider: ProviderConfig::anthropic(),
+            cipher,
+            origin_rewrites: Vec::new(),
             limits: RuntimeLimits::default(),
             retry_base_delay_ms: None,
             runtime_factory: Arc::new(QuickJsFactory),
@@ -89,8 +149,14 @@ impl AgentConfig {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    #[error("no Anthropic API key")]
-    MissingApiKey,
+    /// No stored secret (or a blank one) is named after the model provider.
+    #[error("no stored secret {0:?} for the model provider")]
+    MissingSecret(String),
+    /// The provider's API has no binding preset.
+    #[error("no key binding preset for API {0:?}")]
+    UnknownApi(String),
+    #[error(transparent)]
+    Secret(#[from] SecretError),
     /// An origin rewrite was asked for, but this build lacks the `test-hooks` feature, so the
     /// request would silently go to the real origin instead.
     #[error("origin rewrites need a build with the test-hooks feature")]
@@ -141,9 +207,11 @@ struct Settings {
     policy: Arc<PolicyStore>,
     /// The capability broker over `policy`; shared by every runtime's host functions.
     broker: Arc<Broker>,
+    /// The sealed secrets in `policy`; egress reads them at every part build.
+    secrets: SecretStore,
     data_dir: Arc<DataDir>,
-    api_key: String,
-    anthropic_origin_rewrite: Option<String>,
+    provider: ProviderConfig,
+    origin_rewrites: Vec<(String, String)>,
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
     runtime_factory: Arc<dyn RuntimeFactory>,
@@ -164,7 +232,7 @@ struct Parts {
     restart_took: Option<Duration>,
 }
 
-/// A booted harness with a root conversation on [`MODEL_ID`].
+/// A booted harness with a root conversation on the provider's model.
 pub struct Agent {
     settings: Arc<Settings>,
     /// In an `Arc` so a restart task can own the write guard (see [`Agent::restart`]).
@@ -175,30 +243,40 @@ impl Agent {
     /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
     /// interrupted in an earlier process).
     pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
-        if cfg.api_key.trim().is_empty() {
-            return Err(AgentError::MissingApiKey);
-        }
-        if cfg.anthropic_origin_rewrite.is_some() && !cfg!(feature = "test-hooks") {
+        if !cfg.origin_rewrites.is_empty() && !cfg!(feature = "test-hooks") {
             return Err(AgentError::OriginRewriteUnsupported);
         }
-        if let Some(to) = &cfg.anthropic_origin_rewrite {
-            if !is_loopback_origin(to) {
-                return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
-            }
+        if let Some((_, to)) = cfg
+            .origin_rewrites
+            .iter()
+            .find(|(_, to)| !is_loopback_origin(to))
+        {
+            return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
+        cfg.provider.binding()?;
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         let policy = PolicyStore::open(&data_dir.policy_db())?;
+        let secrets = SecretStore::new(policy.clone(), cfg.cipher);
+        let name = &cfg.provider.provider;
+        let has_key = secrets
+            .bindings_with_values()?
+            .iter()
+            .any(|(b, v)| b.name == *name && !v.trim().is_empty());
+        if !has_key {
+            return Err(AgentError::MissingSecret(name.clone()));
+        }
         let defaults = Defaults {
-            model_providers: vec![PROVIDER.into()],
+            model_providers: vec![name.clone()],
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, Arc::new(SystemClock));
         let settings = Settings {
             policy,
             broker,
+            secrets,
             data_dir,
-            api_key: cfg.api_key,
-            anthropic_origin_rewrite: cfg.anthropic_origin_rewrite,
+            provider: cfg.provider,
+            origin_rewrites: cfg.origin_rewrites,
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
             runtime_factory: cfg.runtime_factory,
@@ -213,6 +291,12 @@ impl Agent {
     /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
     pub fn grants(&self) -> GrantAdmin {
         self.settings.broker.admin()
+    }
+
+    /// The sealed secrets (core-only, like grants). Egress picks up a change at the next
+    /// runtime restart.
+    pub fn secrets(&self) -> &SecretStore {
+        &self.settings.secrets
     }
 
     /// Submits user input (idempotent per `request_id`) and waits until it is answered.
@@ -459,22 +543,10 @@ impl Parts {
 /// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle and boots
 /// the harness (which recovers any work interrupted earlier).
 async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
-    let binding = SecretBinding {
-        name: "anthropic".into(),
-        origins: vec![ANTHROPIC_ORIGIN.into()],
-        header: "x-api-key".into(),
-        prefix: String::new(),
-        provider: Some("anthropic".into()),
-    };
     let egress = Arc::new(Egress::new(EgressConfig {
-        allowed_origins: vec![ANTHROPIC_ORIGIN.into()],
-        bindings: vec![(binding, settings.api_key.clone())],
-        origin_rewrites: settings
-            .anthropic_origin_rewrite
-            .clone()
-            .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
-            .unwrap_or_default(),
-        ..EgressConfig::new(settings.policy.clone())
+        bindings: settings.secrets.bindings_with_values()?,
+        origin_rewrites: settings.origin_rewrites.clone(),
+        ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     // Each runtime gets a fresh budget, shared with its storage's blocking closures.
     let cpu = CpuAccount::new(&settings.limits);
@@ -495,6 +567,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
+    let provider = settings.provider.clone();
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, cpu))
@@ -512,7 +585,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
         rt.load_module(MODULE, BUNDLE.to_string(), Trust::Bundled)
             .await?;
-        let mut cfg = json!({ "dbName": HARNESS_DB, "modelId": MODEL_ID });
+        let placeholder = provider.binding()?.placeholder();
+        let mut cfg = json!({
+            "dbName": HARNESS_DB,
+            "modelId": provider.model_id,
+            "provider": provider.provider,
+            "apiKeyEnv": provider.api_key_env,
+            "placeholder": placeholder,
+        });
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
         }
@@ -587,9 +667,13 @@ mod tests {
 
     #[tokio::test]
     async fn origin_rewrite_refused_without_test_hooks() {
-        let dir = std::env::temp_dir().join("pidroid-agent-no-test-hooks");
-        let mut cfg = AgentConfig::new(dir, "test-key".into());
-        cfg.anthropic_origin_rewrite = Some("http://127.0.0.1:9".into());
+        let dir = tempfile::tempdir().unwrap();
+        let cipher = crate::secrets::FileKeyCipher::open_or_create(&dir.path().join("keys"));
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), Arc::new(cipher.unwrap()));
+        cfg.origin_rewrites = vec![(
+            ProviderConfig::anthropic().origin,
+            "http://127.0.0.1:9".into(),
+        )];
         let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteUnsupported)),
