@@ -2,397 +2,675 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Prove that Pi Durable runs inside a QuickJS runtime owned by a Rust core, on Linux and on a Pixel 10 Pro. Measure the result against the spike 0.1 gates, and leave behind the code the Phase 1 foundation builds on.
+**Goal:** Prove that Pi Durable runs inside a QuickJS-ng runtime owned by a Rust core, on Linux and on a Pixel 10 Pro, and measure it against spike 0.1's gates. The code written here becomes the base of Phase 1.
 
 **Architecture:**
 
-- A Rust workspace (`core/`) holds:
-  - `pidroid-core`, a library containing:
-    - an `AgentRuntime` trait;
-    - its QuickJS implementation (`rquickjs`);
-    - Web API shims written in Rust;
-    - a minimal broker-backed `fetch`;
-    - a locked-down SQLite facade;
-    - a VFS-backed `ExecutionEnv`.
-  - `pidroid-cli`, a binary that drives a headless agent turn.
-- A TypeScript package (`runtime-js/`) is bundled at build time into one ESM file. It contains Pi Durable, pi-ai and PiDroid's `harness-adapter`, with Node built-ins aliased to shims.
-- On Android, a minimal Kotlin app loads the same core over JNI to take the device measurements.
+- `core/` is a Rust workspace:
+  - `pidroid-core`: the agent runtime (a QuickJS-ng actor on its own thread), Web API shims, allowlist-backed `fetch` with secret binding, a locked-down SQLite facade, and `Agent`, which boots the JS bundle;
+  - `pidroid-cli`: a headless driver;
+  - `test-support`: a scriptable streaming HTTP server for tests.
+- `runtime-js/` is bundled by esbuild into one ESM file. It contains Pi Durable, pi-ai, `@a2ui/agent` (bundled only for the `Intl` audit) and PiDroid's `harness-adapter`, with Node built-ins aliased to shims.
+- `android/spike-app/` is a minimal Kotlin app that loads `pidroid-core` over JNI for on-device runs.
 
-**Tech Stack:**
+**Tech stack:**
 
-- Rust (stable): `rquickjs` 0.14, `rusqlite` 0.43 (bundled SQLite), `reqwest` (rustls), `tokio`, `wiremock` (tests).
-- TypeScript: `esbuild` (bundling); `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `@earendil-works/pi-codemode` 1.6.0.
-- Android: `cargo-ndk`, Kotlin.
+- Rust 1.92 (stable). All crate versions and features are under Global Constraints.
+- Node 22 and npm, used only for building the bundle.
+- Android NDK r29, Gradle 9, AGP 9, Kotlin 2.4.
 
-**Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Sections used:
+**Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Read §6.3, §7.2, §7.3 (Secrets, Network egress), §7.4, §11 "Phase 0" and §14.
 
-- §6.3 (interfaces), §7.2 (agent runtime), §7.3 (secrets, egress), §7.4 (storage);
-- §11, "Phase 0";
-- §14 (open questions).
-
-**Owner decisions:** [`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`](../decisions/2026-11-24-pidroid-v2-owner-decisions.md). This plan relies on OD-13, OD-18, OD-20, OD-25 and OD-30.
+**Owner decisions:** [`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`](../decisions/2026-11-24-pidroid-v2-owner-decisions.md): OD-5, OD-13, OD-18, OD-20, OD-25, OD-30, OD-32.
 
 ## Global Constraints
 
-- **Pins:** `@earendil-works/pi-durable`, `@earendil-works/pi-ai` and `@earendil-works/pi-codemode` are pinned to exactly `1.6.0`, with no `^` or `~`.
-- **No Node at runtime:**
-  - The bundle must contain no `node:` imports and no `require(` calls.
-  - Node built-ins are aliased to PiDroid shims at bundle time (spec §7.2).
-- **Untrusted runtime:**
-  - The agent runtime is untrusted (OD-13).
-  - Every host function receives only JSON-serializable arguments; no shared objects cross the boundary (spec §6.3 `AgentRuntime`).
-- **Secrets:**
-  - Secrets never enter JS. The runtime sees only placeholders of the form `pidroid-secret:<name>`.
-  - Rust substitutes a placeholder only in its binding's header, toward its binding's origins (spec §7.3).
-  - A placeholder found anywhere else is refused.
-- **v1 provider:** Anthropic, with an API key (OD-30). For the binding, the header is `x-api-key`, with no prefix, and the origin is `https://api.anthropic.com`.
-- **SQLite:**
-  - WAL, `synchronous=NORMAL`.
-  - Each facade connection opens exactly one file.
-  - The authorizer denies `ATTACH`, `DETACH`, `VACUUM INTO` and `load_extension`, and every pragma not on the allowlist (spec §7.4).
-- **Performance guidelines** (OD-18, not hard gates): Rust core plus agent runtime ready within 300 ms on a Pixel 10 Pro; in-process runtime overhead per turn under 50 ms, excluding model time.
-- **Devices:** Pixel 10 Pro or newer, on the latest Android only (OD-5).
+### JS dependencies
+
+Pin these exactly, with no `^` or `~`:
+
+- `@earendil-works/pi-durable` 1.6.0
+- `@earendil-works/pi-ai` 1.6.0
+- `@earendil-works/chord` 1.6.0
+- `@a2ui/agent` 0.2.1
+
+Dev dependencies, also exact: `esbuild` 0.28.2, `typescript` 6.0.3.
+
+Do not add a test framework. Durable's conformance cases take a plain assertions object.
+
+Commit `runtime-js/package-lock.json`.
+
+### Rust dependencies
+
+Use `core/Cargo.toml` `[workspace.dependencies]` with exact versions, and commit `Cargo.lock`.
+
+| Crate | Version | Settings |
+|---|---|---|
+| `rquickjs` | 0.14.0 | features `["parallel", "futures", "loader", "macro"]`. **Do not** enable `allocator`/`rust-alloc`, because they disable `set_memory_limit`. |
+| `rusqlite` | 0.43.0 | features `["bundled", "hooks", "limits"]` |
+| `reqwest` | 0.13.5 | `default-features = false`, features `["rustls-no-provider", "stream", "http2"]` |
+| `rustls` | 0.23.46 | features `["ring"]`. Install the ring provider at startup. This avoids aws-lc-rs and its cmake requirement on Android. |
+| `tokio` | 1.54.1 | features `["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"]` |
+| `async-trait` | 0.1.92 | |
+| `thiserror` | 2.0.21 | |
+| `futures` | 0.3.34 | |
+| `serde` | 1 | `derive` |
+| `serde_json` | 1.0.154 | |
+| `sha2` | 0.11.1 | |
+| `getrandom` | 0.4.3 | |
+| `uuid` | 1.29.3 | `v4` |
+| `url` | 2.5.9 | |
+| `base64` | 0.23.1 | |
+| `bytes` | 1.12.2 | |
+| `jni` | 0.22.4 | Android only |
+| `hyper` | 1.13.0 | `test-support` only |
+| `http-body-util` | 0.1.5 | `test-support` only |
+
+### Boundary encoding
+
+Every host call takes and returns one JSON string. Values JSON can't hold directly are encoded as tagged objects:
+
+- bytes: `{"$b64":"<base64>"}`;
+- `bigint`: `{"$bigint":"<decimal>"}`;
+- `undefined`: dropped.
+
+`runtime-js/src/boundary.ts` (Task 2) is the only JS module that encodes or decodes these. `pidroid-core/src/boundary.rs` is its Rust counterpart.
+
+### Host errors
+
+A failed host call rejects in JS with an `Error` whose `message` is `"<Code>: <detail>"`. Tests match on `<Code>` only. Codes:
+
+- `OriginNotAllowed`
+- `PlaceholderMisuse`
+- `Network`
+- `SqlDenied`
+- `SqlError`
+- `BadHandle`
+- `Aborted`
+
+### Secrets
+
+Secrets never enter JS. The runtime sees only the placeholder `pidroid-secret:anthropic` (OD-30, spec §7.3).
+
+Rust substitutes `<prefix><value>` for the placeholder **only** when all of these hold:
+
+- the header name matches `binding.header` (case-insensitive);
+- the header value equals `<prefix>pidroid-secret:<name>`;
+- the request origin is in `binding.origins`.
+
+The substring `pidroid-secret:` anywhere else (method, URL, any other header, body) refuses the request with `PlaceholderMisuse` before any byte is sent.
+
+Anthropic binding: header `x-api-key`, prefix `""`, origin `https://api.anthropic.com`.
+
+### SQLite
+
+- Before the authorizer is installed, set `PRAGMA journal_mode=WAL` and `PRAGMA synchronous=NORMAL`, and set `Limit::SQLITE_LIMIT_ATTACHED` to 0.
+- The authorizer then denies:
+  - `Attach` and `Detach` (this also blocks `VACUUM INTO`);
+  - any `Function` named `load_extension`;
+  - every `Pragma` except `user_version` (read or write), `table_info`, `index_list`, `index_info` and `foreign_key_list`.
+- Raise the allowlist only from pragmas the storage conformance run actually issues. Record each addition in the spike report.
+- Statement length is capped at 1 MiB (`SQLITE_LIMIT_SQL_LENGTH`), and blob or string values at 16 MiB (`SQLITE_LIMIT_LENGTH`).
+
+### Runtime limits
+
+- Agent runtime heap cap: 256 MiB.
+- CPU budget: 2 s per **slice**. A slice starts whenever Rust hands control to JS:
+  - a `call`;
+  - a host-promise resolution;
+  - a timer callback;
+  - a `fetch_read` resolution.
+
+  Time the runtime spends awaiting the host does not count.
+
+### Deferred to Phase 1
+
+Name these deferrals in the spike report:
+
+- the capability broker and approvals;
+- SSRF filtering on resolved IPs;
+- audit logging;
+- the full `ExecutionEnv` and env conformance (OD-32);
+- bytecode precompilation (boot is measured from source; spec §7.2);
+- the `restartLimit` value (spec §14).
+
+### Performance guidelines
+
+These are guidelines under OD-18, not gates:
+
+- boot within 300 ms;
+- in-process runtime overhead per turn under 50 ms, excluding model time.
+
+The project owner decides on narrow misses.
 
 ## Review Focus
 
-1. **SQL from JS tries `ATTACH` or `VACUUM INTO` another file.** The facade must refuse it and leave other files untouched. Test: Task 6.
-2. **A placeholder appears in a request body or URL, or goes to an unbound origin.** The request must be refused before any bytes are sent. Test: Task 5.
-3. **The process is killed while a model response is streaming.** After restart the turn completes once, with no duplicated assistant entry. Test: Task 9.
-4. **A runaway script (an infinite loop or heap growth).** The runtime is interrupted, with an error naming the cause; the host must not hang or abort. Test: Task 3.
-5. **A response with binary or chunked data and multi-byte UTF-8 split across chunks.** It must stream through `fetch` intact. Test: Task 5.
+1. **SQL tries to reach another file** (`ATTACH`, `VACUUM INTO`, `load_extension`). It is refused with `SqlDenied`, and no other file is created. *Tests in Task 7.*
+2. **The placeholder shows up in the wrong place:** in a body, in a URL, toward an unbound origin, or after a redirect to an unbound origin. Nothing is sent, and the error is `PlaceholderMisuse`. *Tests in Tasks 6 and 8.*
+3. **The process is killed mid-stream.** After `resume`, the transcript has exactly one user entry and one non-aborted assistant entry. *Test in Task 9.*
+4. **A runaway script** (a busy loop or heap growth). It ends with `CpuBudgetExceeded` or `HeapExhausted` within 1 s of the limit. The host stays alive, and later calls return `Poisoned`. *Test in Task 3.*
+5. **Multi-byte UTF-8 or binary data split across chunk boundaries.** It arrives intact through `fetch`. *Test in Task 6.*
 
 ---
 
 ## File structure
 
-```text
-core/
-  Cargo.toml                      # workspace
-  crates/pidroid-core/
-    Cargo.toml
-    src/lib.rs                    # re-exports
-    src/runtime/mod.rs            # AgentRuntime trait, RuntimeError, RuntimeLimits
-    src/runtime/quickjs.rs        # QuickJsRuntime
-    src/runtime/host.rs           # host-function registry (JSON in/out, async)
-    src/shims/mod.rs              # installs all Web API shims
-    src/shims/{timers,encoding,url,abort,crypto,clone}.rs
-    src/egress/mod.rs             # Egress: fetch backend, origin allowlist
-    src/egress/secrets.rs         # SecretBinding, placeholder substitution
-    src/shims/fetch.rs            # JS fetch/Response/ReadableStream over Egress
-    src/storage/facade.rs         # SqliteFacade + authorizer
-    src/vfs/mod.rs                # Vfs (single mount, canonicalization)
-    src/agent.rs                  # Agent: boots bundle, open/submit/resume
-    tests/*.rs                    # integration tests
-  crates/pidroid-cli/src/main.rs
-runtime-js/
-  package.json                    # exact pins
-  build.mjs                       # esbuild bundle → dist/agent.mjs
-  src/harness-adapter.ts          # the app's only Durable call site
-  src/storage.ts                  # SqliteDatabase over host functions
-  src/env.ts                      # ExecutionEnv over host functions
-  src/node-shims/*.ts             # aliases for node:* imports
-  src/test-runner.ts              # minimal describe/it + @vitest/expect, for conformance
-android/spike-app/                # minimal Kotlin app, JNI into pidroid-core
-docs/superpowers/spikes/2026-11-24-spike-0.1-js-host.md   # results
-```
+**Repository root:**
+
+| Path | Contents |
+|---|---|
+| `.gitignore` | (modify) add `core/target/`, `runtime-js/node_modules/`, `runtime-js/dist/`, `android/spike-app/app/build/`, `android/spike-app/.gradle/` |
+
+**`core/`:**
+
+| Path | Contents |
+|---|---|
+| `Cargo.toml` | workspace with `[workspace.dependencies]` |
+| `Cargo.lock` | |
+| `crates/test-support/Cargo.toml` | |
+| `crates/test-support/src/lib.rs` | `ScriptedServer` (Task 5) |
+| `crates/pidroid-core/Cargo.toml` | `crate-type = ["rlib", "cdylib"]` |
+| `crates/pidroid-core/build.rs` | checks that `runtime-js/dist/*.mjs` exists, with a clear error |
+| `crates/pidroid-core/src/lib.rs` | modules; `pub use` of the public API |
+| `crates/pidroid-core/src/boundary.rs` | JSON tagged-value helpers |
+| `crates/pidroid-core/src/runtime/mod.rs` | `AgentRuntime`, `RuntimeError`, `RuntimeLimits`, `HostFn` |
+| `crates/pidroid-core/src/runtime/actor.rs` | `RuntimeHandle` (dedicated thread, command channel) |
+| `crates/pidroid-core/src/runtime/quickjs.rs` | `QuickJsRuntime` |
+| `crates/pidroid-core/src/shims/mod.rs` | `install_shims` |
+| `crates/pidroid-core/src/shims/globals.js` | JS half of the shims |
+| `crates/pidroid-core/src/shims/natives.rs` | Rust half of the shims |
+| `crates/pidroid-core/src/egress/mod.rs` | `Egress`, `EgressConfig`, `host_fns` |
+| `crates/pidroid-core/src/egress/secrets.rs` | `SecretBinding`, placeholder scanning and substitution |
+| `crates/pidroid-core/src/storage/mod.rs` | `SqliteHost`, `host_fns` |
+| `crates/pidroid-core/src/storage/authorizer.rs` | the authorizer |
+| `crates/pidroid-core/src/agent.rs` | `Agent` |
+| `crates/pidroid-core/src/jni.rs` | `#[cfg(target_os = "android")]` |
+| `crates/pidroid-core/tests/` | `runtime_basic.rs`, `runtime_limits.rs`, `shims.rs`, `egress.rs`, `storage_facade.rs`, `storage_conformance.rs`, `turn.rs`, `intl.rs` |
+| `crates/pidroid-core/tests/fixtures/anthropic_hello.sse` | |
+| `crates/pidroid-cli/Cargo.toml` | |
+| `crates/pidroid-cli/src/main.rs` | |
+| `crates/pidroid-cli/tests/kill_resume.rs` | |
+
+**`runtime-js/`:**
+
+| Path | Contents |
+|---|---|
+| `package.json` | scripts: `build`, `build:conformance`, `typecheck`, `test`, `intl-audit` |
+| `package-lock.json` | |
+| `tsconfig.json` | `strict`, `noEmit`, `module`/`moduleResolution` `bundler` |
+| `build.mjs` | `node build.mjs [--conformance]` |
+| `src/boundary.ts` | `encode(v): string`, `decode<T>(s): T` |
+| `src/host.ts` | `hostCall<T>(name, args): Promise<T>` over `globalThis.__host` |
+| `src/storage.ts` | `hostSqliteDatabase(name): Promise<SqliteDatabase>` |
+| `src/harness-adapter.ts` | `boot`, `submit`, `resume`, `transcript`, `restartCount` |
+| `src/conformance.ts` | `runStorageConformance()` (conformance bundle only) |
+| `src/intl-polyfill.ts` | installed first, only if Task 10 needs it |
+| `src/node-shims/*.ts` | one file per aliased built-in, listed in Task 1 Step 3 |
+| `src/entry.ts` | imports everything and re-exports the `harness-adapter` API |
+| `scripts/intl-audit.mjs` | |
+| `test/bundle.test.mjs` | `node --test` |
+
+**`android/spike-app/`:**
+
+| Path | Contents |
+|---|---|
+| `settings.gradle.kts`, `build.gradle.kts` | |
+| `app/build.gradle.kts` | `minSdk` and `targetSdk` are the latest released API level; `ndkVersion` is r29 |
+| `app/src/main/AndroidManifest.xml` | `INTERNET` permission |
+| `app/src/main/java/app/pidroid/spike/MainActivity.kt` | |
+| `app/src/main/java/app/pidroid/spike/Native.kt` | |
+| `app/src/main/assets/` | `anthropic_hello.sse`, `agent.mjs` and `conformance.mjs`, copied by a Gradle task from `runtime-js/dist` and `core/.../fixtures` |
+
+**`docs/superpowers/spikes/2026-11-24-spike-0.1-js-host.md`** — the spike report.
 
 ---
 
-### Task 1: Workspace scaffold and the JS bundle
+### Task 1: Workspace and Node-free bundle
 
 **Files:**
-- Create: `core/Cargo.toml`, `core/crates/pidroid-core/{Cargo.toml,src/lib.rs}`, `core/crates/pidroid-cli/{Cargo.toml,src/main.rs}`
-- Create: `runtime-js/package.json`, `runtime-js/build.mjs`, `runtime-js/src/harness-adapter.ts`, `runtime-js/src/node-shims/*.ts`
-- Create: `.gitignore` entries `core/target/`, `runtime-js/node_modules/`, `runtime-js/dist/`
-- Test: `runtime-js/test/bundle.test.mjs`
+- Create: everything under `core/` listed in the file structure, as empty or stub files only where later tasks fill them in
+- Create: `runtime-js/{package.json,package-lock.json,tsconfig.json,build.mjs,src/entry.ts,src/harness-adapter.ts,src/node-shims/*.ts,test/bundle.test.mjs}`
+- Modify: `.gitignore`
 
 **Interfaces:**
-- Produces: `runtime-js/dist/agent.mjs`, a single ESM file that exports `boot(config: BootConfig): Promise<void>`. `BootConfig` is defined in Task 8. Here, `boot` is a stub that returns.
-- Produces: `npm run build` (from `runtime-js/`), which writes `dist/agent.mjs`.
+- Produces: `runtime-js/dist/agent.mjs` (from `npm run build`) and `runtime-js/dist/conformance.mjs` (from `npm run build:conformance`, which adds `src/conformance.ts` to the entry).
+- `src/entry.ts` imports, so they are really bundled:
+  - `Harness`, `createRegistry` and `AssistantEntry` from `@earendil-works/pi-durable`;
+  - `SqliteStorage` from `@earendil-works/pi-durable/storage/sqlite`;
+  - `createModels` from `@earendil-works/pi-ai/models`;
+  - `anthropicProvider` from `@earendil-works/pi-ai/providers/anthropic`;
+  - `BACKGROUND_CONTEXT` from `@earendil-works/chord/context`;
+  - the `@a2ui/agent` root.
 
-- [ ] **Step 1: Write the failing test.** `runtime-js/test/bundle.test.mjs` uses `node:test`. It reads `dist/agent.mjs` and asserts:
+  `harness-adapter.ts` exports stubs with the Task 8 signatures, so the bundle has its final shape.
+
+- [ ] **Step 1: Write the failing test.** `test/bundle.test.mjs` reads esbuild's metafile, `dist/agent.meta.json`, and asserts:
 
   ```js
-  assert.ok(!/from\s+["']node:/.test(src), "no node: imports");
-  assert.ok(!/\brequire\(/.test(src), "no require()");
+  const inputs = Object.keys(meta.inputs);
+  const externals = Object.values(meta.outputs).flatMap(o => o.imports).filter(i => i.external);
+  assert.deepEqual(externals, [], "no external (unbundled) imports");
+  assert.ok(!inputs.some(p => /^node:|^(fs|path|os|crypto|child_process|http|https|net|stream|url|util|zlib|buffer|events)$/.test(p)), "no Node built-ins reached as inputs");
+  const src = fs.readFileSync("dist/agent.mjs", "utf8");
+  assert.ok(!/\brequire\(/.test(src));
   assert.match(src, /export\s*\{[^}]*\bboot\b/);
   ```
 
-- [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm test`. Expected: FAIL (ENOENT, `dist/agent.mjs` missing).
-- [ ] **Step 3: Implement the build in `build.mjs`.**
-  - esbuild settings: `bundle`, `format: "esm"`, `platform: "neutral"`, `mainFields: ["module","main"]`, `conditions: ["import","default"]`.
-  - Alias every `node:*` and bare Node built-in that the dependency graph imports to `src/node-shims/<name>.ts`. To find them, run esbuild with `logLevel: "error"` and read the unresolved list.
-  - Each shim throws `new Error("node:<name> unavailable in PiDroid")` from any function the bundle actually calls at module load. Functions not called at load are exported but throw only when called.
-  - Install exact pins (Global Constraints) plus `esbuild` and `@vitest/expect` as devDependencies.
-- [ ] **Step 4: Run it and confirm it passes.** Run `npm run build && npm test`. Expected: PASS.
-- [ ] **Step 5: Create the Rust workspace and check it builds.** Create the workspace with the two crates (lib plus bin, empty `main`), then run `cd core && cargo build`. Expected: OK.
-- [ ] **Step 6: Commit.** Run `git add core runtime-js .gitignore && git commit -m "feat: workspace scaffold and Node-free JS bundle"`.
+- [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm ci && npm test`. Expected: FAIL (`dist/agent.meta.json` missing).
+- [ ] **Step 3: Write `build.mjs`.**
+  - esbuild options: `bundle: true`, `format: "esm"`, `platform: "neutral"`, `mainFields: ["module", "main"]`, `conditions: ["import", "default"]`, `metafile: true`, `outfile: "dist/agent.mjs"` (or `dist/conformance.mjs`).
+  - Write the metafile to `dist/<name>.meta.json`.
+  - Alias every Node built-in that esbuild reports as unresolved to `src/node-shims/<name>.ts`. To find them, run the build once without aliases and read the errors. Record the final list in a comment at the top of `build.mjs`.
+  - **Shim rule:** a function the bundle calls while modules load must be a harmless no-op. Every other export throws `new Error("node:<name> unavailable in PiDroid")` when called.
+  - Scripts:
+    - `"build": "node build.mjs"`
+    - `"build:conformance": "node build.mjs --conformance"`
+    - `"typecheck": "tsc --noEmit"`
+    - `"test": "node --test test/"`
+- [ ] **Step 4: Run it and confirm it passes.** Run `npm run typecheck && npm run build && npm test`. Expected: PASS.
+- [ ] **Step 5: Build the workspace.** Run `cd core && cargo build --workspace`. Expected: OK.
+- [ ] **Step 6: Commit.** Run `git add .gitignore core runtime-js && git commit -m "feat: workspace and Node-free Pi bundle"`.
 
-### Task 2: `AgentRuntime` trait and QuickJS runtime with host functions
+### Task 2: Runtime actor with async host functions
 
 **Files:**
-- Create: `core/crates/pidroid-core/src/runtime/{mod.rs,quickjs.rs,host.rs}`
+- Create: `core/crates/pidroid-core/src/{boundary.rs,runtime/mod.rs,runtime/actor.rs,runtime/quickjs.rs}`, `runtime-js/src/{boundary.ts,host.ts}`
+- Modify: `core/crates/pidroid-core/src/lib.rs`
 - Test: `core/crates/pidroid-core/tests/runtime_basic.rs`
 
 **Interfaces:**
-- Produces:
-  ```rust
-  pub struct RuntimeLimits { pub heap_bytes: usize, pub cpu_budget: std::time::Duration }
-  pub enum RuntimeError { HeapExhausted, CpuBudgetExceeded, Js(String), Host(String) }
-  #[async_trait] pub trait AgentRuntime: Send {
-      async fn load_module(&mut self, name: &str, source: &str) -> Result<(), RuntimeError>;
-      async fn call(&mut self, module: &str, export: &str, args_json: &str) -> Result<String, RuntimeError>; // JSON in/out, awaits returned promise
-  }
-  pub type HostFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
-  pub struct QuickJsRuntime; impl QuickJsRuntime {
-      pub fn new(limits: RuntimeLimits, host: HashMap<String, HostFn>) -> Result<Self, RuntimeError>;
-  }
-  ```
-- Host functions are exposed to JS as `globalThis.__host.<name>(json: string): Promise<string>`. Rejections carry the host error string.
+
+```rust
+pub struct RuntimeLimits { pub heap_bytes: usize, pub cpu_slice: std::time::Duration }
+impl Default for RuntimeLimits { /* 256 MiB, 2 s */ }
+#[derive(Debug, thiserror::Error)] pub enum RuntimeError { HeapExhausted, CpuBudgetExceeded, Poisoned, Js(String) }
+pub type HostFn = Arc<dyn Fn(String) -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+pub struct RuntimeHandle { /* Sender<Command> */ }
+impl RuntimeHandle {
+    pub fn spawn(limits: RuntimeLimits, host: HashMap<String, HostFn>) -> Result<Self, RuntimeError>;
+    pub async fn load_module(&self, name: &str, source: String) -> Result<(), RuntimeError>;
+    pub async fn call(&self, module: &str, export: &str, args_json: String) -> Result<String, RuntimeError>;
+}
+```
+
+- `spawn` starts a dedicated OS thread that owns a current-thread tokio runtime, an `rquickjs::AsyncRuntime` and an `AsyncContext::full`.
+- On that thread, `tokio::spawn(rt.drive())` keeps timers and host futures progressing between calls.
+- Commands arrive over an `mpsc` channel.
+- JS sees host functions as `globalThis.__host.<name>(json: string): Promise<string>`.
+- `host.ts` exports `hostCall<T>(name: string, args: unknown): Promise<T>`, which uses `boundary.encode` and `boundary.decode`.
+- A host `Err(msg)` rejects with `new Error(msg)`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `call_returns_json`: load `export async function f(a){ return {x: a.n + 1} }`, then `call("m","f","{\"n\":1}")` returns `{"x":2}`.
-  - `host_fn_roundtrip`: register `echo`, which returns its input. JS `await __host.echo(JSON.stringify({a:1}))` comes back intact.
-  - `host_fn_error_rejects`: a host function returns `Err("nope")`. JS sees a rejection whose message contains `"nope"`.
-- [ ] **Step 2: Run them and confirm they fail.** Run `cargo test -p pidroid-core --test runtime_basic`. Expected: FAIL (doesn't compile).
-- [ ] **Step 3: Implement `QuickJsRuntime`.**
-  - Use `rquickjs::AsyncRuntime` and `AsyncContext`, with the module loaded via `Module::declare`.
-  - Host functions become `Async` closures that return promises, resolved when the Rust future completes.
-- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: AgentRuntime trait and QuickJS runtime with async host functions"`.
+  - `call_returns_json`: loading `export async function f(a){ return {x: a.n + 1} }` and calling `call("m","f","{\"n\":1}")` gives `{"x":2}`.
+  - `host_fn_roundtrip_bytes_and_bigint`: a host `echo` returns its input unchanged. In JS, `decode(await __host.echo(encode({b: new Uint8Array([0,255]), n: 2n**60n})))` deep-equals the input.
+  - `host_fn_error_rejects`: a host function returning `Err("SqlError: x")` rejects in JS with message `"SqlError: x"`.
+  - `timers_progress_between_calls`: one call schedules `setTimeout(() => globalThis.done = true, 50)` and returns. After 200 ms, a second call returns `globalThis.done === true`. This checks that the runtime is driven between calls. It needs the timer shim from Task 4, so mark it `#[ignore]` until Task 4 and remove the `#[ignore]` there.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cargo test -p pidroid-core --test runtime_basic`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement it.** `boundary.rs` handles `$b64` and `$bigint` with `serde_json::Value`. In JS, `boundary.ts` walks values and swaps in `Uint8Array` and `bigint`.
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS (one test ignored).
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: QuickJS runtime actor with async JSON host calls"`.
 
-### Task 3: Heap cap and CPU watchdog
+### Task 3: Heap cap and CPU slice watchdog
 
 **Files:**
-- Modify: `core/crates/pidroid-core/src/runtime/quickjs.rs`
+- Modify: `core/crates/pidroid-core/src/runtime/{quickjs.rs,actor.rs}`
 - Test: `core/crates/pidroid-core/tests/runtime_limits.rs`
 
 **Interfaces:**
-- Consumes: `RuntimeLimits` and `RuntimeError` (Task 2).
-- Produces: `call` returns `Err(RuntimeError::HeapExhausted)` or `Err(RuntimeError::CpuBudgetExceeded)`. After either error, the runtime must be dropped. Callers recreate it (spec §7.2, Watchdog).
+- `QuickJsRuntime` keeps an `Arc<AtomicU64>` slice-start timestamp. Every Rust→JS entry point resets it:
+  - `call`;
+  - host-promise resolution, done in the `HostFn` wrapper just before resolving;
+  - timer callbacks;
+  - `fetch_read` resolution.
+- `set_interrupt_handler` returns `true` once `now − slice_start > cpu_slice`.
+- After `HeapExhausted` or `CpuBudgetExceeded`, the actor sets a poisoned flag, and every later command returns `Err(RuntimeError::Poisoned)`. Callers must spawn a new runtime.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `infinite_loop_is_interrupted`: limits `cpu_budget = 200ms`. Calling `while(true){}` returns `CpuBudgetExceeded` within 1 s.
-  - `heap_growth_is_capped`: limits `heap_bytes = 16 MiB`. A loop pushing 1 MiB strings returns `HeapExhausted`, and the test process stays alive.
-  - `async_wait_does_not_consume_budget`: a 500 ms host-function `sleep` with a 200 ms budget succeeds. Only time spent executing JS counts.
+  - `busy_loop_interrupted`: with `cpu_slice = 200ms`, `while(true){}` returns `CpuBudgetExceeded` within 1 s.
+  - `heap_growth_capped`: with `heap_bytes = 32 MiB`, pushing 1 MiB strings in a loop returns `HeapExhausted`. The test process stays alive.
+  - `host_wait_not_counted`: a host `sleep` of 500 ms under a 200 ms slice budget succeeds.
+  - `poisoned_after_limit`: after `busy_loop_interrupted`, the next `call` returns `Poisoned`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 3: Implement the limits.**
-  - Heap: `Runtime::set_memory_limit`.
-  - CPU: `set_interrupt_handler`, which checks an `Instant` reset whenever control enters JS. Map QuickJS's "out of memory" and "interrupted" exceptions to the two variants.
+- [ ] **Step 3: Implement it.** Use `AsyncRuntime::set_memory_limit(heap_bytes).await` and `set_interrupt_handler(...)`. Map the QuickJS exceptions to variants: an "out of memory" `InternalError` becomes `HeapExhausted`, and "interrupted" becomes `CpuBudgetExceeded`.
 - [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: runtime heap cap and CPU watchdog"`.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: runtime heap cap and per-slice CPU watchdog"`.
 
-### Task 4: Web API shims (non-network)
+### Task 4: Web API globals
 
 **Files:**
-- Create: `core/crates/pidroid-core/src/shims/{mod.rs,timers.rs,encoding.rs,url.rs,abort.rs,crypto.rs,clone.rs}`
+- Create: `core/crates/pidroid-core/src/shims/{mod.rs,globals.js,natives.rs}`
+- Modify: `runtime/quickjs.rs` (calls `install_shims` before any module loads)
 - Test: `core/crates/pidroid-core/tests/shims.rs`
 
 **Interfaces:**
-- Produces: `pub fn install_shims(ctx: &rquickjs::Ctx) -> rquickjs::Result<()>`, called by `QuickJsRuntime::new`.
+- `pub async fn install_shims<'js>(ctx: &rquickjs::Ctx<'js>) -> rquickjs::Result<()>`
+- The shims are PiDroid's own. `llrt_modules` is not used: its only release depends on rquickjs ^0.11.
+- `globals.js` defines the JS classes and calls natives exposed as `__native.*`:
+  - `__native.now()`
+  - `__native.randomFill(n)`
+  - `__native.sha(alg, b64)` for SHA-1, SHA-256, SHA-384 and SHA-512
+  - `__native.utf8Encode(s)` and `__native.utf8Decode(b64, stream)`
+  - `__native.setTimer(ms)` and `__native.clearTimer(id)`
+  - `__native.log(level, msg)`
+- Globals provided:
+  - `console` (log, info, warn, error and debug, routed to Rust `log`);
+  - `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`;
+  - `TextEncoder`, and `TextDecoder` with `{stream}`;
+  - `URL` and `URLSearchParams` (natives backed by the `url` crate);
+  - `Event`, `EventTarget`, `DOMException`;
+  - `AbortController` and `AbortSignal`, including `AbortSignal.timeout` and `AbortSignal.any`;
+  - `performance.now`;
+  - `atob` and `btoa`;
+  - `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle.digest`;
+  - `structuredClone` (via a JSON-plus-tagged-values round trip, with `Date`, `Map`, `Set`, typed arrays and `ArrayBuffer` supported);
+  - `globalThis.process = { env: {} }`. pi-ai reads `process.env` lazily, and an empty object keeps that from throwing.
 
-- [ ] **Step 1: Write the failing tests.** Each one is a JS snippet run through `call`:
-  - `timers`: `await new Promise(r => setTimeout(r, 20))` resolves. `clearTimeout` prevents the callback from running. `setInterval` fires at least twice in 70 ms at a 20 ms interval.
-  - `encoding`: `new TextDecoder().decode(new TextEncoder().encode("héllo 🙂"))` equals the input. A decoder with `{stream:true}` reassembles a 4-byte emoji split across two chunks.
-  - `url`: `new URL("../b?x=1#h", "https://a.example/p/q").href` is `"https://a.example/b?x=1#h"`. `URLSearchParams` round-trips.
-  - `abort`: an `AbortController` signal fires `abort` listeners, and `signal.aborted` is `true`.
-  - `crypto`:
-    - `crypto.randomUUID()` matches `/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/`;
-    - `getRandomValues(new Uint8Array(16))` is not all zero;
-    - `subtle.digest("SHA-256", enc("abc"))` hex equals `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`.
-  - `clone`: `structuredClone({a:[1,{b:2}], d: new Date(0)})` deep-equals the input and is not the same object. `queueMicrotask` runs before a resolved `setTimeout(0)`.
+- [ ] **Step 1: Write the failing tests.** Each runs a JS snippet through `call`:
+  - **Timers:** `setTimeout` resolves after about 20 ms; `clearTimeout` cancels; `setInterval` at 20 ms fires at least twice in 70 ms. Remove the `#[ignore]` on Task 2's `timers_progress_between_calls`.
+  - **Encoding:** `"héllo 🙂"` round-trips. A streaming decoder fed `[0xF0, 0x9F]` then `[0x99, 0x82]` yields `"🙂"`.
+  - **URL:** `new URL("../b?x=1#h", "https://a.example/p/q").href === "https://a.example/b?x=1#h"`, and `URLSearchParams` round-trips.
+  - **Abort:** an `abort` listener fires; `AbortSignal.timeout(20)` aborts with `reason.name === "TimeoutError"`; `AbortSignal.any([a, b])` aborts when `b` does.
+  - **Crypto:**
+    - `randomUUID()` matches `/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/`;
+    - `getRandomValues` fills 16 bytes that are not all zero;
+    - the hex of `subtle.digest("SHA-256", new TextEncoder().encode("abc"))` is `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`.
+  - **Clone and microtasks:** `structuredClone({a:[1,{b:2}], d:new Date(0), m:new Map([[1,2]])})` deep-equals the input and is not the same object. `queueMicrotask` runs before a `setTimeout(…, 0)` callback.
+  - **Base64:** `atob(btoa("hi")) === "hi"`.
+  - **Discovery:** `bundle_boots_without_reference_errors` loads `dist/agent.mjs`. Import must not throw any `ReferenceError`. On failure, the test prints the missing global's name; add that shim and rerun.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 3: Implement the shims.** Use `llrt_modules` where it compiles cleanly for `aarch64-linux-android`; otherwise write them in Rust. Exclude all `llrt_modules` networking (spec §7.2).
-- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: Web API shims for the agent runtime"`.
+- [ ] **Step 3: Implement the shims.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS, with no ignored tests.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: Web API globals for the agent runtime"`.
 
-### Task 5: Broker-backed `fetch` with generic secret binding
+### Task 5: Scripted streaming test server
 
 **Files:**
-- Create: `core/crates/pidroid-core/src/egress/{mod.rs,secrets.rs}`, `core/crates/pidroid-core/src/shims/fetch.rs`
-- Test: `core/crates/pidroid-core/tests/egress.rs`
+- Create: `core/crates/test-support/{Cargo.toml,src/lib.rs}`
+- Test: `core/crates/test-support/src/lib.rs` (`#[cfg(test)]`)
 
 **Interfaces:**
-- Produces:
-  ```rust
-  pub struct SecretBinding { pub name: String, pub origins: Vec<String>, pub header: String, pub prefix: String }
-  pub struct Egress; impl Egress {
-      pub fn new(allowed_origins: Vec<String>, bindings: Vec<(SecretBinding, String /*value*/)>) -> Self;
-  }
-  pub enum EgressError { OriginNotAllowed(String), PlaceholderMisuse(String), Network(String) }
-  ```
-- Produces the JS side: `fetch`, `Headers`, `Request`, `Response` (`.text()`, `.json()`, `.arrayBuffer()`, `.body` as a `ReadableStream<Uint8Array>`) and `ReadableStream`. These are backed by host functions `fetch_open`, `fetch_read` and `fetch_abort`, using pull-based streaming.
-- Phase 0 grant model: a static origin allowlist. The full broker arrives in Phase 1.
 
-- [ ] **Step 1: Write the failing tests.** Use a `wiremock` server; the mock server's origin is added to the allowlist and bindings.
-  - `fetch_json_ok`: GET returns `{"ok":true}`, and JS `res.json()` matches.
-  - `stream_chunks_intact`: the server sends 3 chunks, with a 4-byte UTF-8 emoji split across chunk boundaries plus 1 KiB of binary `0..=255`. JS reassembles the bytes exactly. *(Review Focus 5.)*
-  - `placeholder_in_header_substituted`: the request has header `x-api-key: pidroid-secret:anthropic`, and the mock asserts it received the real value `test-key`.
-  - `placeholder_in_body_refused`: the body contains `pidroid-secret:anthropic`. The result is `PlaceholderMisuse`, and the mock received 0 requests. *(Review Focus 2.)*
-  - `placeholder_in_url_refused`: same as above, but in the query string.
-  - `placeholder_to_unbound_origin_refused`: the correct header, sent to a second, allowed origin that is not in the binding, is refused.
-  - `origin_not_allowed`: fetching an unlisted origin rejects with an error containing `OriginNotAllowed`.
-  - `abort_cancels`: an aborted signal rejects with `AbortError`.
-- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 3: Implement it.**
-  - Use `reqwest` with rustls and a manual redirect policy that re-checks the allowlist on every hop.
-  - Scan the method, URL, every header and the whole body for `pidroid-secret:` before sending.
-  - Substitute the placeholder only when the header name equals `binding.header` and the origin is in `binding.origins`. Otherwise return `PlaceholderMisuse`.
-- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: broker-backed fetch with generic header secret binding"`.
+```rust
+pub enum Step { Status(u16), Header(&'static str, String), Chunk(Vec<u8>), Sleep(std::time::Duration), Redirect(u16, String), End }
+pub struct ScriptedServer;
+impl ScriptedServer {
+    pub async fn start(routes: Vec<(&'static str /*path*/, Vec<Vec<Step>> /* script per request number */)>) -> Self;
+    pub fn origin(&self) -> String;            // e.g. "http://127.0.0.1:PORT"
+    pub fn requests(&self) -> Vec<Recorded>;   // method, path, headers (lowercased names), body bytes
+}
+```
 
-### Task 6: Locked-down SQLite facade and Durable storage conformance
+- The server is built on `hyper` 1 with HTTP/1.1 chunked transfer encoding.
+- Each `Chunk` is written and flushed on its own, so chunk boundaries are exactly as scripted.
+- The request with index `n` (0-based) on a path runs `scripts[min(n, len-1)]`.
+
+- [ ] **Step 1: Write the failing test.** `chunks_and_pauses_are_exact` scripts `Chunk(b"ab")`, then `Sleep(300ms)`, then `Chunk(b"cd")`, then `End`. A raw `tokio` TCP client reads `"ab"` within 100 ms and `"cd"` no earlier than 300 ms later.
+- [ ] **Step 2: Run it and confirm it fails.** Run `cargo test -p test-support`. Expected: FAIL.
+- [ ] **Step 3: Implement the server.**
+- [ ] **Step 4: Run it and confirm it passes.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "test: scripted chunked HTTP server"`.
+
+### Task 6: Allowlist-backed `fetch` with secret binding
 
 **Files:**
-- Create: `core/crates/pidroid-core/src/storage/facade.rs`, `runtime-js/src/storage.ts`, `runtime-js/src/test-runner.ts`
-- Test: `core/crates/pidroid-core/tests/storage_facade.rs`, `core/crates/pidroid-core/tests/storage_conformance.rs`
+- Create: `core/crates/pidroid-core/src/egress/{mod.rs,secrets.rs}`
+- Modify: `shims/globals.js` (adds the `fetch`, `Headers`, `Request`, `Response` and `ReadableStream` classes) and `shims/mod.rs`
+- Test: `core/crates/pidroid-core/tests/egress.rs` (dev-dependency `test-support`)
 
 **Interfaces:**
-- Produces in Rust: `pub struct SqliteFacade; impl SqliteFacade { pub fn open(path: &Path) -> Result<Self, String>; pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn>; }`. The host functions are `sql_exec`, `sql_run`, `sql_get`, `sql_all`, `sql_begin`, `sql_commit`, `sql_rollback` and `sql_close`. Arguments are JSON `{sql, params, tx?}`.
-- Produces in TS: `export function hostSqliteDatabase(): SqliteDatabase`, implementing Durable's facade interface (`exec/run/get/all/transaction/close`).
-  - `transaction(cb)` queues every other call until `cb` settles, per the Durable README's "Storage" section.
-- Produces in TS: `export async function runSuite(register: (api: {describe, it, expect}) => void): Promise<{passed: number, failed: {name: string, error: string}[]}>`.
 
-- [ ] **Step 1: Write the failing tests (Rust).**
-  - `attach_denied`: `sql_exec("ATTACH DATABASE 'other.db' AS o")` returns an error containing `not authorized`, and `other.db` does not exist afterwards. *(Review Focus 1.)*
-  - `vacuum_into_denied`: `VACUUM INTO '/tmp/x.db'` is denied, and the file is not created.
-  - `pragma_allowlist`: `PRAGMA journal_mode=DELETE` is denied. `PRAGMA user_version` and `PRAGMA table_info(t)` are allowed.
-  - `load_extension_denied`: `SELECT load_extension('x')` is denied.
-  - `wal_normal`: after `open`, `PRAGMA journal_mode` is `wal` and `PRAGMA synchronous` is `1`.
-- [ ] **Step 2: Write the failing conformance test.** `storage_conformance.rs` boots the bundle with the facade's host functions. It calls a bundle export, `runStorageConformance()`, which runs Durable's `registerStorageConformance` via `runSuite`, and asserts that `failed` is empty.
-- [ ] **Step 3: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 4: Implement the facade.**
-  - Use `rusqlite` with the `bundled` feature and `Connection::authorizer`. Build the pragma allowlist from the pragmas the conformance run actually issues: log denials, then add only what Durable needs.
-  - Write `runSuite` as a small describe/it runner over `@vitest/expect`.
-  - Export `runStorageConformance` from the bundle's test entry (`runtime-js/src/conformance.ts`), included only when building with `--conformance`.
+```rust
+pub struct SecretBinding { pub name: String, pub origins: Vec<String>, pub header: String, pub prefix: String }
+pub struct EgressConfig {
+    pub allowed_origins: Vec<String>,                 // normalized "scheme://host[:port]", default ports dropped
+    pub bindings: Vec<(SecretBinding, String /*secret value*/)>,
+    pub origin_rewrites: Vec<(String, String)>,       // test-only: real origin -> mock origin, applied after all checks
+}
+pub struct Egress; impl Egress { pub fn new(cfg: EgressConfig) -> Self; pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn>; }
+```
+
+Host functions:
+
+| Function | Arguments | Result |
+|---|---|---|
+| `fetch_open` | `{method, url, headers: [[name, value]], body: {$b64} \| null}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+| `fetch_read` | `{id}` | `{done, chunk: {$b64} \| null}` |
+| `fetch_abort` | `{id}` | `{}` |
+
+Behavior:
+
+- **Response body:** `Response.body` is a `ReadableStream<Uint8Array>` that pulls with `fetch_read`.
+- **Abort:** `fetch` honors `signal`, rejecting with a `DOMException` named `"AbortError"` and calling `fetch_abort`.
+- **Redirects:** `reqwest` runs with `redirect::Policy::none()`. Rust follows up to 10 redirects itself. On every hop it re-checks the allowlist, re-scans for placeholders, and **removes any header that carried a substituted secret** when the hop's origin is not in that binding's origins.
+- **Origin rewrites** apply only at connect time, so every policy check sees the real origin.
+- **Proxy:** the client uses `.no_proxy()`. In Phase 0, requests reach only mock servers or, on device, the real API directly.
+
+- [ ] **Step 1: Write the failing tests.** All use `ScriptedServer`:
+  - `json_ok`: GET returns `{"ok":true}`, and `res.json()` matches.
+  - `chunks_intact` *(Review Focus 5)*: script `Chunk([0xF0,0x9F])`, then `Chunk([0x99,0x82])`, then `Chunk((0u8..=255).collect())`. The JS concatenation of `body` reads equals all 260 bytes. `new TextDecoder().decode(first4)` is `"🙂"`.
+  - `header_substituted`: JS sends `X-Api-Key: pidroid-secret:anthropic` to an origin bound to `anthropic`. The recorded header `x-api-key` equals `test-key`.
+  - `prefix_applied`: a binding with `header: "authorization"`, `prefix: "Bearer "`; JS sends `Authorization: Bearer pidroid-secret:anthropic`, and the recorded value is `Bearer test-key`.
+  - `placeholder_in_body_refused`, `placeholder_in_url_refused` and `placeholder_to_unbound_origin_refused` *(Review Focus 2)*: each rejects with a message starting `PlaceholderMisuse:`, and `requests()` is empty.
+  - `redirect_strips_secret` *(Review Focus 2)*: a bound origin answers `302` to a second origin that is allowed but not bound. The recorded request at the second origin has no `x-api-key`.
+  - `origin_not_allowed`: rejects with `OriginNotAllowed:`.
+  - `abort_cancels`: `AbortController.abort()` mid-stream rejects with `name === "AbortError"`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** `secrets.rs` exports `fn check_and_substitute(req: &mut PreparedRequest, bindings: &[(SecretBinding, String)]) -> Result<(), EgressError>`, which applies the Global Constraints rule exactly.
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: allowlist-backed fetch with header-only secret binding"`.
+
+### Task 7: Locked-down SQLite and Durable storage conformance
+
+**Files:**
+- Create: `core/crates/pidroid-core/src/storage/{mod.rs,authorizer.rs}`, `runtime-js/src/{storage.ts,conformance.ts}`
+- Test: `core/crates/pidroid-core/tests/{storage_facade.rs,storage_conformance.rs}`
+
+**Interfaces:**
+- Rust: `pub struct SqliteHost; impl SqliteHost { pub fn new(dir: PathBuf) -> Self; pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn>; }`
+  - Each handle is a `rusqlite::Connection` behind a `Mutex`, used through `tokio::task::spawn_blocking`.
+  - Rows go to JS as objects keyed by column name. Values use the boundary encoding: `INTEGER` outside ±2^53 becomes `$bigint`, and `BLOB` becomes `$b64`.
+
+Host functions:
+
+| Function | Arguments | Result |
+|---|---|---|
+| `sql_open` | `{name}` | `{handle}`. `name` matches `^[a-z0-9_-]{1,64}\.db$` and becomes a file in `dir`. |
+| `sql_exec` | `{handle, sql}` | `{}` |
+| `sql_run` | `{handle, sql, params}` | `{}` |
+| `sql_run_counted` | `{handle, sql, params}` | `{changes}` |
+| `sql_get` | `{handle, sql, params}` | `{row \| null}` |
+| `sql_all` | `{handle, sql, params}` | `{rows}` |
+| `sql_begin` | `{handle}` | `{}` |
+| `sql_commit` | `{handle}` | `{}` |
+| `sql_rollback` | `{handle}` | `{}` |
+| `sql_close` | `{handle}` | `{}` |
+
+- TS: `export async function hostSqliteDatabase(name: string): Promise<SqliteDatabase>` (type from `@earendil-works/chord/sqlite`).
+  - `transaction(cb)` takes an internal queue lock, runs `sql_begin`, calls `cb` with a `SqliteExecutor` bound to the same handle, then runs `sql_commit`, or `sql_rollback` if `cb` rejects.
+  - If rollback fails, it rejects with `AggregateError([cbError, rollbackError])`.
+  - Other calls wait for the lock.
+- TS: `export async function runStorageConformance(): Promise<{passed: number; failed: {name: string; error: string}[]}>`, in `conformance.ts`.
+  - It uses `createStorageConformance` from `@earendil-works/pi-durable/testing`.
+  - `assertions` is a hand-written object with `ok`, `strictEqual`, `deepEqual`, `partialDeepEqual`, `greaterThan` and `rejects`.
+  - `withStorage = async use => { const db = await hostSqliteDatabase(\`case-${crypto.randomUUID()}.db\`); const s = await SqliteStorage.open(db); try { await use(s); } finally { await s.close(BACKGROUND_CONTEXT).catch(() => {}); } }`
+  - It runs each case's `run()` sequentially. A case whose `timeoutMs` is set is raced against a timer for that long.
+
+- [ ] **Step 1: Write the failing facade tests** *(Review Focus 1)*:
+  - `attach_denied`: `ATTACH DATABASE 'x.db' AS x` gives `SqlDenied:`, and `x.db` does not exist.
+  - `vacuum_into_denied`: `VACUUM INTO 'y.db'` gives `SqlDenied:`, and `y.db` does not exist.
+  - `load_extension_denied`: `SELECT load_extension('z')` gives `SqlDenied:`.
+  - `pragma_rules`: `PRAGMA journal_mode=DELETE` gives `SqlDenied:`; `PRAGMA user_version` and `PRAGMA user_version=3` succeed.
+  - `wal_normal_set`: after `sql_open`, a direct `rusqlite` check of the same file reads `journal_mode` `wal`. `synchronous` is checked on the connection inside `SqliteHost`, before the authorizer, through a test-only accessor.
+  - `name_validated`: `sql_open {name:"../x.db"}` gives `BadHandle:`.
+  - `values_roundtrip`: inserting and selecting `2^60` (bigint), a blob `[0,255]`, `null` and `"é"` returns them unchanged.
+- [ ] **Step 2: Write the failing conformance test.** `storage_conformance.rs` loads `dist/conformance.mjs` into a `RuntimeHandle` along with `SqliteHost` host functions over a temp dir, calls `runStorageConformance`, and asserts that `failed` is empty, printing each failure.
+- [ ] **Step 3: Run them and confirm they fail.** Run `cd runtime-js && npm run build:conformance && cd ../core && cargo test -p pidroid-core --test storage_facade --test storage_conformance`. Expected: FAIL.
+- [ ] **Step 4: Implement it.** If conformance needs a denied pragma, add it to the allowlist, comment why, and record it for the report.
 - [ ] **Step 5: Run them and confirm they pass.** Expected: PASS, with no conformance failures.
-- [ ] **Step 6: Commit.** Run `git commit -am "feat: locked-down SQLite facade passing Durable storage conformance"`.
+- [ ] **Step 6: Commit.** Run `git add core runtime-js && git commit -m "feat: locked-down SQLite facade passing Durable storage conformance"`.
 
-### Task 7: VFS-backed `ExecutionEnv` and env conformance
-
-**Files:**
-- Create: `core/crates/pidroid-core/src/vfs/mod.rs`, `runtime-js/src/env.ts`
-- Test: `core/crates/pidroid-core/tests/vfs.rs`, `core/crates/pidroid-core/tests/env_conformance.rs`
-
-**Interfaces:**
-- Produces in Rust: `pub struct Vfs; impl Vfs { pub fn new(root: PathBuf) -> Self; pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn>; }`. The host functions are `fs_read`, `fs_write`, `fs_stat`, `fs_list` and `fs_delete`, and they take virtual paths (`/workspace/...`).
-- Produces in TS: `export function hostExecutionEnv(): ExecutionEnv`. `exec` throws `"exec unsupported"` (spec §7.4).
-
-- [ ] **Step 1: Write the failing tests:**
-  - `dotdot_rejected`: `fs_read("/workspace/../etc/passwd")` is rejected.
-  - `symlink_escape_rejected`: a symlink inside the root pointing outside it is rejected on read.
-  - `roundtrip`: write then read returns the same bytes.
-- [ ] **Step 2: Write the failing conformance test.** `env_conformance.rs` runs Durable's `registerEnvConformance` against `hostExecutionEnv()`. Tests that require `exec` are expected to fail, and the test records exactly that set.
-- [ ] **Step 3: Run them and confirm they fail.** Expected: FAIL.
-- [ ] **Step 4: Implement the VFS.** Port the canonicalization logic from the current app's `src-tauri/src/fs_bridge.rs` on `main`: reject `..`, canonicalize, then check with `starts_with`, then re-check the symlink leaf.
-- [ ] **Step 5: Run them and confirm they pass.** Expected: PASS. The only conformance failures are the `exec`-dependent cases.
-- [ ] **Step 6: Commit.** Run `git commit -am "feat: VFS-backed ExecutionEnv passing Durable env conformance"`.
-
-### Task 8: Headless cloud turn through Pi Durable
+### Task 8: Headless Anthropic turn
 
 **Files:**
-- Create: `core/crates/pidroid-core/src/agent.rs`, `runtime-js/src/harness-adapter.ts` (replacing the stub), `core/crates/pidroid-cli/src/main.rs`
-- Create: `core/crates/pidroid-core/tests/fixtures/anthropic_stream.sse` (a recorded SSE response with one text answer)
+- Create: `core/crates/pidroid-core/src/agent.rs`, `core/crates/pidroid-core/tests/fixtures/anthropic_hello.sse`
+- Modify: `runtime-js/src/harness-adapter.ts`, `core/crates/pidroid-cli/src/main.rs`
 - Test: `core/crates/pidroid-core/tests/turn.rs`
 
-**Interfaces:**
-- Consumes: Tasks 2–7.
-- Produces in TS:
-  ```ts
-  type BootConfig = { model: { provider: "anthropic"; id: string; baseUrl: string }; apiKeyPlaceholder: "pidroid-secret:anthropic" };
-  export async function boot(cfg: BootConfig): Promise<void>;            // Harness.open over hostSqliteDatabase(), root conversation
-  export async function submit(text: string, requestId: string): Promise<{ entries: { role: string; text: string }[] }>;
-  export async function resume(): Promise<void>;                          // harness.resume() + wait for idle
-  export async function transcript(): Promise<{ role: string; text: string }[]>;
-  ```
-- Produces in Rust: `pub struct Agent; impl Agent { pub async fn start(data_dir: &Path, anthropic_base_url: &str, api_key: String) -> Result<Self, RuntimeError>; pub async fn submit(&mut self, text: &str, request_id: &str) -> Result<Vec<(String,String)>, RuntimeError>; pub async fn resume(&mut self) -> Result<(), RuntimeError>; pub async fn transcript(&mut self) -> Result<Vec<(String,String)>, RuntimeError>; }`
-- Produces the CLI: `pidroid-cli --data <dir> --base-url <url> turn "<text>"`. The API key comes from the environment variable `ANTHROPIC_API_KEY`. The CLI prints the transcript as JSON lines.
+**Interfaces (TS, in `harness-adapter.ts`):**
+
+```ts
+export type BootConfig = { dbName: string; modelId: string };   // modelId "claude-haiku-5-5"
+export async function boot(cfg: BootConfig): Promise<void>;
+export async function submit(text: string, requestId: string): Promise<void>;   // root.submit({type:"input", content, requestId}) then wait()
+export async function resume(): Promise<void>;                                  // harness.resume(); await harness.waitForIdle(ctx)
+export async function transcript(): Promise<{ role: "user" | "assistant"; text: string }[]>;
+export async function restartCount(): Promise<number>;                          // max TaskRecord.restarts over generation tasks of the root conversation
+```
+
+**What `boot` does:**
+
+```ts
+const models = createModels({ authContext: { env: async n => (n === "ANTHROPIC_API_KEY" ? "pidroid-secret:anthropic" : undefined), fileExists: async () => false } });
+models.setProvider(anthropicProvider());
+const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
+harness = await Harness.open(storage, { models, registry: createRegistry(), settings: { retry: { baseDelayMs: 100 } } }, BACKGROUND_CONTEXT);
+root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: "anthropic", modelId: cfg.modelId } } });
+```
+
+- The placeholder doesn't contain `sk-ant-oat`, so pi-ai treats it as an API key and sends it as `x-api-key`. This was checked in pi-ai's `api/anthropic-messages.js`.
+- `transcript()` pages `root.entries(...)` and keeps user entries plus assistant entries whose pi-ai `stopReason` is neither `"aborted"` nor `"error"`. It concatenates text blocks.
+
+**Interfaces (Rust):**
+
+```rust
+pub struct AgentConfig { pub data_dir: PathBuf, pub api_key: String, pub anthropic_origin_rewrite: Option<String>, pub limits: RuntimeLimits }
+pub struct Agent; impl Agent {
+    pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError>;   // AgentError::MissingApiKey if api_key is empty
+    pub async fn submit(&self, text: &str, request_id: &str) -> Result<(), AgentError>;
+    pub async fn resume(&self) -> Result<(), AgentError>;
+    pub async fn transcript(&self) -> Result<Vec<(String, String)>, AgentError>;
+    pub async fn restart_count(&self) -> Result<u32, AgentError>;
+}
+```
+
+- `start` wires up:
+  - `Egress` with `allowed_origins ["https://api.anthropic.com"]` and the Anthropic binding;
+  - `origin_rewrites [("https://api.anthropic.com", rewrite)]` when `anthropic_origin_rewrite` is set;
+  - `SqliteHost` on `data_dir`;
+  - the bundle `dist/agent.mjs`, loaded with `include_str!` through `build.rs`. `build.rs` fails with "run `npm run build` in runtime-js first" if the file is missing.
+- CLI: `pidroid-cli --data <dir> [--origin-rewrite <url>] turn <text>` and `pidroid-cli --data <dir> [--origin-rewrite <url>] resume`. The key comes from `ANTHROPIC_API_KEY`. Both commands print `transcript()` as JSON lines.
+
+**Fixture `anthropic_hello.sse`:** these Anthropic Messages streaming events, in order, each written as `event: <type>\ndata: <json>\n\n`:
+
+1. `message_start`: id `msg_1`, model `claude-haiku-5-5`, usage `input_tokens 10`.
+2. `content_block_start`: index 0, type `text`.
+3. Two `content_block_delta` events with text deltas `"Hello"` and `" there."`.
+4. `content_block_stop`.
+5. `message_delta`: `stop_reason "end_turn"`, `output_tokens 3`.
+6. `message_stop`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `cloud_turn_completes`: a wiremock server serves `fixtures/anthropic_stream.sse` at `/v1/messages` and asserts that header `x-api-key` equals `test-key`. `Agent::submit("hello","r1")` returns entries ending with an assistant entry whose text equals the fixture's text.
-  - `submission_idempotent`: submitting `"hello"` with `requestId "r1"` twice produces exactly one user entry.
-  - `missing_api_key_errors`: `Agent::start` with an empty key fails with an error containing `ANTHROPIC_API_KEY`.
+  - `turn_completes`: `ScriptedServer` serves the fixture on `/v1/messages`, split into one `Chunk` per event. `submit("hello","r1")` succeeds. `transcript()` equals `[("user","hello"),("assistant","Hello there.")]`. The recorded `x-api-key` equals `test-key`.
+  - `submit_idempotent`: submitting `"hello"` with `requestId "r1"` twice yields one user entry.
+  - `missing_key`: `Agent::start` with `api_key ""` returns `MissingApiKey`.
 - [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
 - [ ] **Step 3: Implement it.**
-  - `harness-adapter.ts` uses `Harness.open(storage, { models, registry }, context)`, with models from pi-ai `createModels()` and the Anthropic provider configured with `apiKey: cfg.apiKeyPlaceholder` and `baseUrl`.
-  - `Agent::start` wires up:
-    - the `SqliteFacade` at `<data>/harness.db`;
-    - the `Vfs` at `<data>/vfs`;
-    - `Egress` with the allowlist `[base_url origin]` and the binding `{name:"anthropic", origins:[base_url origin], header:"x-api-key", prefix:""}`.
 - [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: headless cloud turn through Pi Durable in the Rust-owned runtime"`.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: headless Anthropic turn through Pi Durable"`.
 
 ### Task 9: Kill mid-stream and resume
 
 **Files:**
-- Test: `core/crates/pidroid-core/tests/kill_resume.rs`
-- Modify: `core/crates/pidroid-cli/src/main.rs` (add a `resume` subcommand)
+- Create: `core/crates/pidroid-cli/tests/kill_resume.rs`
+- Modify: `core/crates/pidroid-core/src/agent.rs` (adds the test hook below)
 
 **Interfaces:**
-- Consumes: the `Agent` and the CLI (Task 8).
-- Produces the CLI: `pidroid-cli --data <dir> --base-url <url> resume`. It resumes, waits for the agent to go idle, and prints the transcript.
+- `Agent::debug_poison_runtime(&self)` is compiled only under `cfg(any(test, feature = "test-hooks"))`. It forces `CpuBudgetExceeded` by running `while(true){}`. `Agent` then respawns the runtime and reboots the bundle over the same `data_dir`.
 
-- [ ] **Step 1: Write the failing test.** `killed_mid_stream_resumes_once` *(Review Focus 3)*:
-  1. Wiremock serves the SSE with a 2 s delay after the first event on the first request, and serves it in full on later requests.
-  2. The test spawns `pidroid-cli turn "hello"`, waits until the mock has received 1 request, then `SIGKILL`s the process.
-  3. It runs `pidroid-cli resume`.
-  4. It asserts that the transcript has exactly one user entry and exactly one assistant entry, whose text equals the fixture's text.
-- [ ] **Step 2: Run it and confirm it fails.** Expected: FAIL.
-- [ ] **Step 3: Implement the `resume` subcommand** calling `Agent::resume`.
-- [ ] **Step 4: Run it and confirm it passes.** Expected: PASS.
-- [ ] **Step 5: Answer the open question (spec §14).** Add `runtime_restart_counts`: start an agent, drop the runtime mid-turn by triggering `CpuBudgetExceeded` through a test hook, reopen, and record whether Durable's restart count for the task went up. Assert nothing yet; print the result for the spike report.
-- [ ] **Step 6: Commit.** Run `git commit -am "test: kill mid-stream and resume completes once"`.
+- [ ] **Step 1: Write the failing test** `killed_mid_stream_resumes_once` *(Review Focus 3)*:
+  1. `ScriptedServer` script for request 0: the first two events, then `Sleep(10s)`. Script for request 1 onward: the full fixture.
+  2. Spawn `env!("CARGO_BIN_EXE_pidroid-cli")` with `ANTHROPIC_API_KEY=test-key`, `turn hello`.
+  3. Wait until `requests().len() == 1` **and** 1.5 s have passed. That is longer than Durable's 1000 ms `persistWithinMs`, so the partial stream is committed.
+  4. `SIGKILL` the child.
+  5. Run `pidroid-cli resume`, with a 60 s timeout.
+  6. Assert the transcript is exactly `[("user","hello"),("assistant","Hello there.")]`.
+- [ ] **Step 2: Write the restart probe** `runtime_restart_counts`, in `core/crates/pidroid-core/tests/turn.rs`:
+  1. Start a turn against a script that stalls.
+  2. Call `debug_poison_runtime`.
+  3. After the reboot, call `resume()` and read `restart_count()`.
+  4. Print `RESTART_PROBE=<n>` without asserting on it. This answers the open question in spec §14.
+- [ ] **Step 3: Run them and confirm the kill test fails.** Expected: FAIL (`resume` not implemented).
+- [ ] **Step 4: Implement it.**
+- [ ] **Step 5: Run them and confirm they pass.** Expected: PASS. Record the printed `RESTART_PROBE` value.
+- [ ] **Step 6: Commit.** Run `git add core && git commit -m "test: kill mid-stream and resume; restart-count probe"`.
 
-### Task 10: `Intl` audit of the bundled code
+### Task 10: `Intl` audit
 
 **Files:**
-- Create: `runtime-js/scripts/intl-audit.mjs`
-- Test: `core/crates/pidroid-core/tests/intl.rs`
+- Create: `runtime-js/scripts/intl-audit.mjs`, `core/crates/pidroid-core/tests/intl.rs`, and `runtime-js/src/intl-polyfill.ts` only if needed
+- Modify: `runtime-js/package.json` (adds `"intl-audit": "node scripts/intl-audit.mjs"`) and `src/entry.ts` (imports the polyfill first, only if one was created)
 
 **Interfaces:**
-- Produces: `npm run intl-audit`, which prints every `Intl.` member referenced in `dist/agent.mjs`, with counts.
+- `npm run intl-audit` writes `dist/intl-usage.json`: `{ "members": { "<name>": <count> } }`. It counts:
+  - `Intl.<Member>` and `Intl[`;
+  - `.toLocaleString(`, `.toLocaleDateString(`, `.toLocaleTimeString(`, `.localeCompare(`, `.toLocaleUpperCase(`, `.toLocaleLowerCase(`;
+  - `new Intl.`.
 
-- [ ] **Step 1: Write the failing test.** `intl_paths_work`: for each `Intl` member that the audit lists, run a smoke call in the runtime (e.g. `new Intl.NumberFormat("en-US").format(1234.5)`). Assert that it either returns a string, or that a polyfill has been registered for it.
-- [ ] **Step 2: Run the audit and the test.** Expected: FAIL for any member with neither support nor a polyfill.
-- [ ] **Step 3: Add polyfills.** Install minimal polyfills in `runtime-js/src/node-shims/intl.ts` for the members that are actually used. If a member can't reasonably be polyfilled, record it for the spike report: this is the V8 trigger (spec §11).
-- [ ] **Step 4: Run it and confirm it passes.** Expected: PASS, or a documented V8 trigger.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: Intl audit and polyfills for the bundled runtime"`.
+  It covers `dist/agent.mjs`, which includes pi-durable, pi-ai and `@a2ui/agent`.
 
-### Task 11: Android build and device measurements
+- [ ] **Step 1: Write the failing test.** `intl_members_work` reads `dist/intl-usage.json`. For each member, it runs one smoke call in a fresh runtime with the bundle loaded:
+  - `new Intl.NumberFormat("en-US").format(1234.5)`
+  - `new Date(0).toLocaleString("en-US")`
+  - `"a".localeCompare("b")`
+  - and so on, one per member.
+
+  Each must return a non-empty string or number without throwing.
+- [ ] **Step 2: Run the audit and the test.** Expected: FAIL for any unsupported member.
+- [ ] **Step 3: Write `src/intl-polyfill.ts`** for each failing member, with minimal en-US-only implementations, imported first in `entry.ts`.
+  - The **V8 trigger** is a member whose polyfill must cover locales other than en-US, or that is larger than 50 KB minified. Record it instead of polyfilling it.
+- [ ] **Step 4: Run it and confirm it passes.** Expected: PASS, or a recorded V8 trigger.
+- [ ] **Step 5: Commit.** Run `git add runtime-js core && git commit -m "feat: Intl audit and en-US polyfills"`.
+
+### Task 11: Android build and on-device runs
 
 **Files:**
-- Create: `android/spike-app/` (one Activity; Gradle; `jniLibs` from `cargo ndk`)
-- Create: `core/crates/pidroid-core/src/jni.rs` (behind `#[cfg(target_os = "android")]`)
+- Create: `android/spike-app/**` (as listed) and `core/crates/pidroid-core/src/jni.rs`
+- Modify: `core/crates/pidroid-core/src/lib.rs` (adds `#[cfg(target_os = "android")] mod jni;`)
 
 **Interfaces:**
-- Consumes: the `Agent` (Task 8).
-- Produces the JNI entry point `Java_app_pidroid_spike_Native_runSpike(env, _, dataDir: JString, baseUrl: JString, apiKey: JString) -> jstring`. It returns JSON: `{ "bootMs": number, "turnOverheadMs": number[], "turnOk": boolean }`.
-  - `bootMs` is the time from the call until `Agent::start` returns.
-  - `turnOverheadMs` is the wall time of each of 10 turns against a local mock server, minus the mock's own response time.
+- JNI functions on Kotlin `app.pidroid.spike.Native`. Each owns a multi-thread tokio runtime created once in a `OnceLock`:
+  - `external fun runSpike(dataDir: String, mockOrigin: String?, apiKey: String): String`. It returns JSON `{bootMs: number[], turnOverheadMs: number[], turnOk: boolean, killResumeOk: boolean}`.
+  - `external fun runStorageConformance(dataDir: String): String`. It returns the JSON from `runStorageConformance`.
+- `bootMs` comes from 5 **cold** boots. Each one creates a new `Agent` and measures until `start` returns, with nothing cached between boots.
+- `turnOverheadMs` comes from 10 turns in one conversation against the in-app mock. For each: total wall time minus the mock's script time, where script time is the fixture with zero sleeps, timed by the mock itself.
+- `killResumeOk` is an in-process variant: the runtime is poisoned mid-turn via `debug_poison_runtime` (built with feature `test-hooks`), then the turn is resumed.
+- `MainActivity` runs both functions on a background thread and logs each result to logcat with tag `PidroidSpike`.
+- The in-app mock is a minimal HTTP/1.1 server on `127.0.0.1` in Kotlin, using `java.net.ServerSocket`, with no dependency. It serves `assets/anthropic_hello.sse` one event per flush.
 
-- [ ] **Step 1: Cross-compile.** Run `cargo ndk -t arm64-v8a -o android/spike-app/app/src/main/jniLibs build --release -p pidroid-core`. Expected: `libpidroid_core.so` is produced.
-- [ ] **Step 2: Add the mock server.** The app runs an in-process HTTP server (`NanoHTTPD`) that serves the Task 8 SSE fixture on `127.0.0.1`, so overhead is measured without network variance.
-- [ ] **Step 3: Run on the project owner's Pixel 10 Pro.** Expected: `turnOk` is `true`.
-- [ ] **Step 4: Run the functional gate on an emulator.** Use the latest system image; this confirms that `turnOk` holds off the owner's device too.
-- [ ] **Step 5: Commit.** Run `git commit -am "feat: Android spike app with boot and turn-overhead measurement"`.
+- [ ] **Step 1: Cross-compile.** Run `cargo ndk -t arm64-v8a -t x86_64 -o android/spike-app/app/src/main/jniLibs build --release -p pidroid-core --features test-hooks`. Expected: `libpidroid_core.so` for both ABIs.
+- [ ] **Step 2: Build and install on an emulator.** Use an x86_64 image at the latest API level: run `./gradlew installDebug`, launch the app, then `adb logcat -s PidroidSpike`. Expected: `turnOk` and `killResumeOk` are `true`, and conformance has no failures.
+- [ ] **Step 3 (owner-run): Run on a Pixel 10 Pro.** Install the same APK and capture the logcat lines. Expected: the same functional results, plus the boot and overhead numbers.
+- [ ] **Step 4 (owner-run, optional): Make one real cloud turn.** Call `runSpike` with `mockOrigin = null` and a real API key. Expected: `turnOk`.
+- [ ] **Step 5: Commit.** Run `git add android core && git commit -m "feat: Android spike app and on-device runs"`.
 
-### Task 12: Spike report and decision
+### Task 12: Spike report
 
 **Files:**
 - Create: `docs/superpowers/spikes/2026-11-24-spike-0.1-js-host.md`
+- Modify: `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (§14 open-questions table)
 
-- [ ] **Step 1: Write the report.** Use a table with one row per gate from spec §11, Phase 0:
-  - conformance (Tasks 6–7);
-  - kill and resume (Task 9);
-  - `Intl` (Task 10).
-
-  Then add the performance guidelines (Task 11): boot ms against 300, and the median and p95 turn overhead against 50.
-
-  Then record:
-  - the `restartLimit` finding (Task 9, Step 5);
-  - the decision: **QuickJS confirmed**, or **V8 fallback triggered**, with the triggering gate named.
-- [ ] **Step 2: Record the open question.** Add the `restartLimit` result to the design doc's §14 open-questions table.
-- [ ] **Step 3: Commit.** Run `git commit -am "docs: spike 0.1 report and engine decision"`.
+- [ ] **Step 1: Write the report.** Include:
+  - a table with one row per §11 Phase 0 gate (storage conformance; turn plus kill/resume; `Intl`), giving the Linux result, emulator result, device result and the fallback taken;
+  - the performance guidelines: boot median and max against 300 ms, and turn-overhead median and max against 50 ms, measured from source with no bytecode. Note any miss as **for the project owner to decide** (OD-18);
+  - the pragma allowlist additions;
+  - the `RESTART_PROBE` value;
+  - the Deferred to Phase 1 list (Global Constraints);
+  - **the decision:**
+    - **QuickJS-ng confirmed**;
+    - or **V8 fallback triggered**, which happens only on the `Intl` trigger from Task 10;
+    - or **adapter fixes needed** (name the failing gate).
+- [ ] **Step 2: Update spec §14.** Replace the `restartLimit` open question with the probe result.
+- [ ] **Step 3: Commit.** Run `git add docs && git commit -m "docs: spike 0.1 report and engine decision"`.
 
 ---
 
@@ -402,9 +680,10 @@ These are written after this spike's report:
 
 - **Phase 1 (foundation):**
   - the broker and approvals;
-  - surfaces and the Flutter shell;
+  - the full `ExecutionEnv` and env conformance;
+  - the Flutter shell;
   - the foreground service and waker;
   - the v1 built-ins.
-- **Phase 2 (extensions and code execution).**
-- **Phase 3 (on-device models).**
-- **Phase 4 (release readiness).**
+- **Phase 2:** extensions and code execution.
+- **Phase 3:** on-device models.
+- **Phase 4:** release readiness.
