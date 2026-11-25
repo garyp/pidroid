@@ -11,12 +11,13 @@ The steps below are the ones that worked on Linux x86_64. Run every command from
 | Rust | 1.97.0 |
 | JDK | 17 or newer (21 used) |
 | Android cmdline-tools | `commandlinetools-linux-16111833` |
-| Platform | `platforms;android-37.0` |
+| Platform | `platforms;android-37.2` (compileSdk 37.2; minSdk and targetSdk 37) |
 | build-tools | 37.0.0 |
-| NDK | r29, `ndk;29.0.14206865` |
+| NDK | r30, `ndk;30.0.16248370` |
 | cargo-ndk | 4.1.2 |
-| Gradle | 8.14.3 (wrapper committed) |
-| AGP | 8.13.2 |
+| Gradle | 9.9.2 (wrapper committed, distribution SHA-256 pinned) |
+| AGP | 9.5.2 |
+| Kotlin Gradle plugin | 2.4.21 (AGP 9 built-in Kotlin; pinned from the root `build.gradle.kts`) |
 
 Install the SDK and NDK. This is the standard install sequence for the versions above, not a recorded transcript of the commands run:
 
@@ -28,7 +29,7 @@ unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
 mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-  "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;29.0.14206865"
+  "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
 ```
 
 Install the Rust targets and cargo-ndk:
@@ -54,13 +55,17 @@ cd ..
 
 - Run this from `core/`. cargo-ndk 4.1.2 ignores `--manifest-path`.
 - `LIBCLANG_PATH` is required. On Android, rquickjs generates its bindings with `bindgen`, because rquickjs-sys 0.14.0 ships none for Android.
+- The two `BINDGEN_EXTRA_CLANG_ARGS_<triple>` variables are required with NDK r30. Its `sys/cdefs.h` stops with "Unversioned target triples are not supported!", and cargo-ndk 4.1.2 leaves bindgen on the unversioned `--target=<triple>`. The dashed names take precedence over the ones cargo-ndk sets, so they must repeat its `--sysroot` and `-I` flags. API 21 matches cargo-ndk's default platform.
 
 ```sh
-export ANDROID_NDK_HOME=/opt/android-sdk/ndk/29.0.14206865
+export ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370
 export LIBCLANG_PATH=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib
+SYSROOT=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot
 cd core
-cargo ndk -t arm64-v8a -t x86_64 -o ../android/spike-app/app/src/main/jniLibs \
-  build --release -p pidroid-core --features test-hooks
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+    "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk -t arm64-v8a -t x86_64 -o ../android/spike-app/app/src/main/jniLibs \
+    build --release -p pidroid-core --features test-hooks
 cd ..
 ```
 
@@ -76,7 +81,7 @@ ANDROID_HOME=/opt/android-sdk ./gradlew installDebug    # build and install on t
 
 - The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 - To install a prebuilt APK, run `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
-- AGP 8.13 warns about API 37, and D8 warns too. `gradle.properties` sets `android.suppressUnsupportedCompileSdk=37,37.0`, and the build succeeds.
+- The build runs without warnings; no compatibility flags are set in `gradle.properties`.
 
 ## 5. Run with the mock (default)
 
