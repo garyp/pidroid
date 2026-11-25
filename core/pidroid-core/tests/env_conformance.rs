@@ -1,5 +1,5 @@
 //! Pi Durable's own `ExecutionEnv` conformance suite, run inside the Agent's runtime against
-//! `VfsExecutionEnv` over the Rust VFS (Task 10).
+//! `VfsExecutionEnv` over the Rust VFS (Tasks 10 and 11).
 
 mod common;
 
@@ -68,7 +68,7 @@ async fn durable_env_conformance() {
     let (_dir, agent) = agent_with_bundle().await;
     let out = tokio::time::timeout(
         Duration::from_secs(600),
-        agent.debug_call("conformance", "runEnvConformance", r#"[{"watch":false}]"#),
+        agent.debug_call("conformance", "runEnvConformance", r#"[{"watch":true}]"#),
     )
     .await
     .expect("env conformance did not finish within 600 s")
@@ -96,27 +96,19 @@ async fn durable_env_conformance() {
         failed.len()
     );
 
+    // Exact set equality (owner answer 1): every generated case but exec passes, the watch
+    // cases included, and nothing is skipped.
     let exec = set(&EXEC_CASES);
-    let watch: BTreeSet<String> = generated
-        .iter()
-        .filter(|n| n.starts_with("watch "))
-        .cloned()
-        .collect();
     assert_eq!(
         expected_failures, exec,
         "expected failures are the exec cases"
     );
-    let want_passed: BTreeSet<String> = generated
-        .iter()
-        .filter(|n| !exec.contains(*n) && !watch.contains(*n))
-        .cloned()
-        .collect();
+    let want_passed: BTreeSet<String> = generated.difference(&exec).cloned().collect();
     assert_eq!(passed, want_passed, "every other generated case passes");
-    assert_eq!(skipped, watch, "the watch cases are skipped (Task 11)");
-    assert_eq!(
-        passed.len() + expected_failures.len() + skipped.len(),
-        generated.len()
-    );
+    assert!(skipped.is_empty(), "skipped: {skipped:?}");
+    assert_eq!(passed.len() + expected_failures.len(), generated.len());
+    let watch = passed.iter().filter(|n| n.starts_with("watch ")).count();
+    assert_eq!(watch, 8, "Durable's eight watch cases pass");
 
     for name in SYMLINK_CASES {
         assert!(!generated.contains(name), "{name:?} was generated");

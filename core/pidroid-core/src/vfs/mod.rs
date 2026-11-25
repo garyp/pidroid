@@ -8,10 +8,10 @@
 //!
 //! | Function | Capability |
 //! |---|---|
-//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader` | `fs:<m>:read` |
+//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
 //! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
 //! | `vfs_temp` | `fs:/workspace:write` |
-//! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close` | none (by handle) |
+//! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
 //! `vfs_mkdir` of an existing directory with `recursive` needs only read. At `/`, `vfs_list`
 //! lists the four mounts as synthetic directories; `vfs_list_files` there is `not_supported`.
@@ -20,6 +20,7 @@ mod list;
 mod ops;
 mod path;
 mod readers;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,8 +35,9 @@ use crate::runtime::{CpuAccount, HostFn, HostTable};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
+pub use watch::MAX_WATCH_ENTRIES;
 
-/// The shared cap of VFS handles: binary readers and (Task 11) watches together.
+/// The shared cap of VFS handles: binary readers and watches together.
 pub const MAX_VFS_HANDLES: usize = 256;
 
 /// A failed VFS call: `code` is a Durable `FileErrorCode`.
@@ -154,6 +156,9 @@ impl Vfs {
         add("vfs_reader_info", readers::info);
         add("vfs_reader_read", readers::read);
         add("vfs_reader_close", readers::close);
+        add("vfs_watch", watch::watch);
+        add("vfs_watch_stop", watch::stop);
+        t.insert("vfs_watch_next".to_string(), watch::next_fn(self.clone()));
         t
     }
 

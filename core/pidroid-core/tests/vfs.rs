@@ -781,3 +781,166 @@ async fn list_files_refuses_a_deny_grant_below() {
         Vec::<String>::new()
     );
 }
+
+/// Starts a watch over `targets` and returns its id.
+async fn watch(f: &Fixture, targets: Value) -> Result<Value, (String, String)> {
+    let v = f.call("vfs_watch", json!({ "targets": targets })).await?;
+    assert_eq!(v["mode"], "polling");
+    Ok(v["id"].clone())
+}
+
+/// `files` empty files in a new directory `dir` (on disk, under the VFS root).
+fn tree(f: &Fixture, dir: &str, files: usize) {
+    let d = f.vfs_dir().join(dir);
+    std::fs::create_dir_all(&d).unwrap();
+    for i in 0..files {
+        std::fs::File::create(d.join(format!("f{i}"))).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn watch_handles_capped() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"abc").await.unwrap();
+    for _ in 0..250 {
+        f.call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/a", "noFollow": false}),
+        )
+        .await
+        .unwrap();
+    }
+    let target = json!([{ "path": "/workspace/a" }]);
+    let mut ids = Vec::new();
+    for _ in 0..6 {
+        ids.push(watch(&f, target.clone()).await.unwrap());
+    }
+    assert_err(watch(&f, target.clone()).await, "invalid", "LimitExceeded");
+    // Stopping frees the slot; stopping twice is fine.
+    for _ in 0..2 {
+        f.call("vfs_watch_stop", json!({ "id": ids[0] }))
+            .await
+            .unwrap();
+    }
+    watch(&f, target.clone()).await.unwrap();
+}
+
+#[tokio::test]
+async fn watch_entries_capped() {
+    let f = Fixture::new().await;
+    tree(&f, "workspace/one", 9_000);
+    tree(&f, "workspace/two", 9_000);
+    tree(&f, "workspace/three", 3_000);
+    let rec = |p: &str| json!([{ "path": p, "recursive": true }]);
+    let one = watch(&f, rec("/workspace/one")).await.unwrap();
+    watch(&f, rec("/workspace/two")).await.unwrap();
+    assert_err(
+        watch(&f, rec("/workspace/three")).await,
+        "invalid",
+        "LimitExceeded",
+    );
+    tree(&f, "workspace/one/more", 2_500);
+    let next = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        f.call("vfs_watch_next", json!({ "id": one })),
+    )
+    .await
+    .expect("vfs_watch_next did not answer within 60 s")
+    .unwrap();
+    let changes = next["changes"].as_array().unwrap();
+    let last = changes.last().unwrap();
+    assert_eq!(last["kind"], "failed", "{next}");
+    assert_eq!(last["error"]["code"], "invalid");
+    assert!(
+        last["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("LimitExceeded"),
+        "{last}"
+    );
+    // The failed watch stopped and gave its entries back.
+    assert_eq!(
+        f.call("vfs_watch_next", json!({ "id": one }))
+            .await
+            .unwrap(),
+        json!({ "stopped": true })
+    );
+    watch(&f, rec("/workspace/three")).await.unwrap();
+}
+
+#[tokio::test]
+async fn watch_reports_changes_and_stops() {
+    let f = Fixture::new().await;
+    let id = watch(&f, json!([{ "path": "/workspace/d/x" }]))
+        .await
+        .unwrap();
+    f.write("/workspace/d/x", b"1").await.unwrap();
+    let next = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        f.call("vfs_watch_next", json!({ "id": id })),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        next,
+        json!({"changes": [{"kind": "paths", "paths": ["/workspace/d/x"]}]})
+    );
+    // A pending `vfs_watch_next` answers `stopped` once the watch is stopped.
+    let pending = f.call("vfs_watch_next", json!({ "id": id }));
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        f.call("vfs_watch_stop", json!({ "id": id })).await.unwrap();
+    };
+    let (next, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::join!(pending, stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(next.unwrap(), json!({ "stopped": true }));
+}
+
+#[tokio::test]
+async fn watch_needs_read() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.vfs_dir().join("files/private")).unwrap();
+    watch(&f, json!([{ "path": "/files", "recursive": true }]))
+        .await
+        .unwrap();
+    let read_grant = |target| GrantSpec {
+        capability: Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Read,
+        },
+        target,
+        mode: Mode::Deny,
+        scope: GrantScope::Always,
+    };
+    // A deny grant below the watched directory refuses it (a watch reads the whole tree).
+    f.agent
+        .grants()
+        .set(read_grant(prefix("/files/private")))
+        .unwrap();
+    assert_err(
+        watch(&f, json!([{ "path": "/files" }])).await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    watch(&f, json!([{ "path": "/workspace" }])).await.unwrap();
+    f.agent.grants().set(read_grant(Target::Any)).unwrap();
+    assert_err(
+        watch(&f, json!([{ "path": "/files" }])).await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    // One refused target refuses the whole watch.
+    assert_err(
+        watch(
+            &f,
+            json!([{ "path": "/workspace" }, { "path": "/files/x" }]),
+        )
+        .await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+}

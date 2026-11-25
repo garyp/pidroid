@@ -1,7 +1,7 @@
 // Durable's ExecutionEnv over the Rust VFS (core/pidroid-core/src/vfs): every file operation is a
 // `vfs_*` host call on an absolute VFS path, answering Durable's `Result` shape with a
 // `FileErrorCode`. Readers of text, lines and directories are built here; `exec` is unsupported
-// in v1 and `watch` arrives with Task 11.
+// in v1, and `watch` polls in Rust (`VfsWatcher`).
 import type { Context } from "@earendil-works/chord/context";
 import {
   ExecutionError,
@@ -265,6 +265,68 @@ class VfsDirReader implements DirReader {
   }
 }
 
+type WireChange = { kind: "paths"; paths: string[] } | { kind: "overflow" } | { kind: "failed"; error: { code: FileErrorCode; message: string } };
+
+/**
+ * Loops `vfs_watch_next` (which polls in Rust every 200 ms) and reports each change. `stop` ends the watch in Rust
+ * and resolves only once the loop has ended, so no `onChange` call starts after it.
+ */
+class VfsWatcher implements FileWatcher {
+  readonly mode = "polling";
+  private stopped = false;
+  private readonly loop: Promise<void>;
+
+  constructor(
+    private readonly id: number,
+    private readonly onChange: (change: FileChange) => void,
+  ) {
+    this.loop = this.run();
+  }
+
+  private async run(): Promise<void> {
+    while (!this.stopped) {
+      let next: HostResult<{ changes?: WireChange[]; stopped?: boolean }>;
+      try {
+        next = await hostCall<typeof next>("vfs_watch_next", { id: this.id });
+      } catch (e) {
+        next = { ok: false, error: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
+      }
+      if (!next.ok) {
+        // The watch cannot go on: report it, and end it in Rust too.
+        this.report({ kind: "failed", error: new FileError(next.error.code, next.error.message) });
+        await hostCall("vfs_watch_stop", { id: this.id }).catch(() => {});
+        return;
+      }
+      if (next.value.stopped) return;
+      for (const change of next.value.changes ?? []) {
+        if (change.kind === "failed") {
+          // Rust has already ended the watch; nothing follows a failure.
+          this.report({ kind: "failed", error: new FileError(change.error.code, change.error.message) });
+          return;
+        }
+        this.report(change);
+      }
+    }
+  }
+
+  private report(change: FileChange): void {
+    if (this.stopped) return;
+    try {
+      this.onChange(change);
+    } catch {
+      // A throwing callback does not end the watch.
+    }
+  }
+
+  async stop(_context: Context): Promise<void> {
+    if (!this.stopped) {
+      this.stopped = true;
+      await hostCall("vfs_watch_stop", { id: this.id }).catch(() => {});
+    }
+    await this.loop;
+  }
+}
+
 export class VfsExecutionEnv implements ExecutionEnv {
   readonly id = "pidroid-vfs";
   cwd: string;
@@ -421,8 +483,11 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return ok(new VfsDirReader(info.value.path));
   }
 
-  async watch(_targets: readonly WatchTarget[], _onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
-    return aborted(context) ?? err(new FileError("not_supported", "watch is not supported yet"));
+  /** A polling watcher (`vfs_watch`): coverage starts with Rust's first snapshot, taken before this resolves. */
+  async watch(targets: readonly WatchTarget[], onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
+    const resolved = targets.map(t => ({ path: this.resolve(t.path), recursive: t.recursive === true, exclude: t.exclude }));
+    const started = await vfs<{ id: number; mode: "polling" }>("vfs_watch", { targets: resolved }, context);
+    return started.ok ? ok(new VfsWatcher(started.value.id, onChange)) : started;
   }
 
   async canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {

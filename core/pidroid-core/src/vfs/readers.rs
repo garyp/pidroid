@@ -1,4 +1,4 @@
-//! The VFS handle table: binary readers now, watches in Task 11, sharing one cap of
+//! The VFS handle table: binary readers and watches ([`super::watch`]), sharing one cap of
 //! [`MAX_VFS_HANDLES`]. A reader holds its open [`File`], so it keeps reading the file it opened
 //! even after its path is renamed or replaced.
 
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
+use super::watch::Watch;
 use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
 use crate::boundary::encode_bytes;
 use crate::broker::capability::FsOp;
@@ -26,12 +27,15 @@ pub(crate) struct Reader {
 
 pub(crate) enum Handle {
     Reader(Reader),
+    Watch(Arc<Watch>),
 }
 
 #[derive(Default)]
 pub(crate) struct Handles {
     next: u64,
-    map: HashMap<u64, Handle>,
+    pub(super) map: HashMap<u64, Handle>,
+    /// Snapshot entries held by all watches together (at most `MAX_WATCH_ENTRIES`).
+    pub(super) watch_entries: usize,
 }
 
 impl Handles {
@@ -51,7 +55,7 @@ impl Handles {
     fn reader(&self, id: u64) -> Result<(Arc<File>, String), FsError> {
         match self.map.get(&id) {
             Some(Handle::Reader(r)) => Ok((r.file.clone(), r.vfs.clone())),
-            None => Err(FsError::invalid(format!("reader {id} is closed"))),
+            _ => Err(FsError::invalid(format!("reader {id} is closed"))),
         }
     }
 }
@@ -107,7 +111,11 @@ pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 }
 
 pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    // Closing twice is fine.
-    vfs.handles().map.remove(&uint_arg(args, "id")?);
+    // Closing twice is fine; a watch id is left alone (`vfs_watch_stop` ends a watch).
+    let id = uint_arg(args, "id")?;
+    let mut handles = vfs.handles();
+    if matches!(handles.map.get(&id), Some(Handle::Reader(_))) {
+        handles.map.remove(&id);
+    }
     Ok(json!({}))
 }
