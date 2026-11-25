@@ -14,6 +14,9 @@ use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLE
 use crate::boundary::encode_bytes;
 use crate::broker::capability::FsOp;
 
+/// Most bytes one `vfs_reader_read` returns.
+const MAX_READ_CHUNK: u64 = 16 << 20;
+
 /// An open regular file and the VFS path it was opened at.
 pub(crate) struct Reader {
     file: Arc<File>,
@@ -86,7 +89,8 @@ pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Not holding the table lock while reading.
     let (file, path) = vfs.handles().reader(id)?;
     let size = file.metadata().map_err(|e| FsError::io(&path, &e))?.len();
-    let want = length.min(size.saturating_sub(offset));
+    // A short read is fine: callers read again for the rest.
+    let want = length.min(MAX_READ_CHUNK).min(size.saturating_sub(offset));
     let mut buf = vec![0u8; usize::try_from(want).unwrap_or(usize::MAX)];
     let mut filled = 0;
     while filled < buf.len() {

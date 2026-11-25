@@ -17,6 +17,8 @@ use crate::broker::capability::FsOp;
 
 /// Where `vfs_temp` creates its files and directories.
 const TEMP_DIR: &str = "/workspace/.tmp";
+/// Largest file `vfs_read` returns whole; larger ones are read through a binary reader.
+const MAX_READ_BYTES: u64 = 64 << 20;
 
 /// Opens `p` with `opts` and `O_NOFOLLOW`; a symlink there is `permission_denied`.
 pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Result<File, FsError> {
@@ -80,9 +82,25 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 
 pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
-    let mut file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
+    let file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
+    let size = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?.len();
+    if size > MAX_READ_BYTES {
+        return Err(FsError::invalid(format!(
+            "{}: file is {size} bytes; whole-file reads are limited to {MAX_READ_BYTES} \
+             (use a binary reader)",
+            r.vfs
+        )));
+    }
+    // Bounded even if the file grows meanwhile.
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut buf).map_err(|e| FsError::io(&r.vfs, &e))?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_READ_BYTES + 1), &mut buf)
+        .map_err(|e| FsError::io(&r.vfs, &e))?;
+    if buf.len() as u64 > MAX_READ_BYTES {
+        return Err(FsError::invalid(format!(
+            "{}: file grew past {MAX_READ_BYTES} bytes while being read",
+            r.vfs
+        )));
+    }
     Ok(encode_bytes(&buf))
 }
 
@@ -136,10 +154,15 @@ fn refuse_mount_root(r: &Resolved) -> Result<(), FsError> {
 }
 
 pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let from = vfs.resolve(str_arg(args, "from")?, FsOp::Write)?;
-    let to = vfs.resolve(str_arg(args, "to")?, FsOp::Write)?;
+    // Every check that can refuse without spending a `Once` grant comes first, and `to`
+    // is authorized before `from`.
+    let from = vfs.resolve_unchecked(str_arg(args, "from")?)?;
+    let to = vfs.resolve_unchecked(str_arg(args, "to")?)?;
     refuse_mount_root(&from)?;
     refuse_mount_root(&to)?;
+    vfs.check_below(&from, FsOp::Write)?;
+    vfs.authorize(&to, FsOp::Write)?;
+    vfs.authorize(&from, FsOp::Write)?;
     std::fs::rename(&from.disk, &to.disk).map_err(|e| FsError::io(&from.vfs, &e))?;
     Ok(json!({}))
 }
@@ -163,8 +186,12 @@ pub(super) fn mkdir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 
 pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let (recursive, force) = (bool_arg(args, "recursive"), bool_arg(args, "force"));
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write)?;
+    let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
     refuse_mount_root(&r)?;
+    if recursive {
+        vfs.check_below(&r, FsOp::Write)?;
+    }
+    vfs.authorize(&r, FsOp::Write)?;
     let meta = match lstat(&r) {
         Ok(meta) => meta,
         Err(e) if force && e.code == "not_found" => return Ok(json!({})),

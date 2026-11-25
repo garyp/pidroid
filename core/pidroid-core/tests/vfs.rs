@@ -74,7 +74,7 @@ fn assert_err<T: std::fmt::Debug>(res: Result<T, (String, String)>, code: &str, 
             c == code && m.starts_with(prefix),
             "expected {code} {prefix:?}…, got {c} {m:?}"
         ),
-        Ok(v) => panic!("expected {code}, got Ok({v:?})"),
+        Ok(v) => panic!("expected {code}, got Ok({:.200})", format!("{v:?}")),
     }
 }
 
@@ -527,4 +527,165 @@ async fn reader_survives_rename() {
         .await
         .unwrap();
     assert_eq!(decode_bytes(&got).unwrap(), b"one");
+}
+
+fn files_write_grant(target: Target, mode: Mode, scope: GrantScope) -> GrantSpec {
+    GrantSpec {
+        capability: Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write,
+        },
+        target,
+        mode,
+        scope,
+    }
+}
+
+fn prefix(p: &str) -> Target {
+    Target::FsPrefix(p.into())
+}
+
+/// A sparse `/workspace/big` of `size` bytes, made through the VFS.
+async fn sparse(f: &Fixture, size: u64) {
+    f.write("/workspace/big", b"").await.unwrap();
+    f.call(
+        "vfs_truncate",
+        json!({"path": "/workspace/big", "size": size}),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reader_read_is_capped_at_16_mib() {
+    let f = Fixture::new().await;
+    sparse(&f, 1 << 40).await;
+    let id = f
+        .call(
+            "vfs_open_reader",
+            json!({"path": "/workspace/big", "noFollow": false}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    let got = f
+        .call(
+            "vfs_reader_read",
+            json!({"id": id, "offset": 0, "length": 1u64 << 40}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(decode_bytes(&got).unwrap().len(), 16 << 20);
+}
+
+#[tokio::test]
+async fn read_refuses_files_over_64_mib() {
+    let f = Fixture::new().await;
+    sparse(&f, (64 << 20) + 1).await;
+    assert_err(f.read("/workspace/big").await, "invalid", "");
+    sparse(&f, 64 << 20).await;
+    assert_eq!(f.read("/workspace/big").await.unwrap().len(), 64 << 20);
+}
+
+#[tokio::test]
+async fn parent_rename_or_remove_cannot_bypass_grants_below() {
+    let f = Fixture::new().await;
+    let g = f.agent.grants();
+    g.set(files_write_grant(
+        prefix("/files/a"),
+        Mode::Allow,
+        GrantScope::Always,
+    ))
+    .unwrap();
+    g.set(files_write_grant(
+        prefix("/files/a/private"),
+        Mode::Deny,
+        GrantScope::Always,
+    ))
+    .unwrap();
+    std::fs::create_dir_all(f.vfs_dir().join("files/a/private")).unwrap();
+    std::fs::write(f.vfs_dir().join("files/a/private/secret"), b"s").unwrap();
+    let rename = |from: &str, to: &str| f.call("vfs_rename", json!({"from": from, "to": to}));
+    let remove = |p: &str| {
+        f.call(
+            "vfs_remove",
+            json!({"path": p, "recursive": true, "force": false}),
+        )
+    };
+    assert_err(
+        rename("/files/a", "/workspace/a").await,
+        "permission_denied",
+        "CapabilityDenied: fs:/files:write /files/a",
+    );
+    assert_err(
+        remove("/files/a").await,
+        "permission_denied",
+        "CapabilityDenied: fs:/files:write /files/a",
+    );
+    assert!(f.vfs_dir().join("files/a/private/secret").is_file());
+
+    // An ask below gives CapabilityRequired.
+    g.set(files_write_grant(
+        prefix("/files/b"),
+        Mode::Allow,
+        GrantScope::Always,
+    ))
+    .unwrap();
+    g.set(files_write_grant(
+        prefix("/files/b/x"),
+        Mode::Ask,
+        GrantScope::Always,
+    ))
+    .unwrap();
+    std::fs::create_dir_all(f.vfs_dir().join("files/b/x")).unwrap();
+    assert_err(
+        remove("/files/b").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/files:write /files/b",
+    );
+    // A sibling grant with a shared name prefix is not below; files are unaffected.
+    std::fs::create_dir_all(f.vfs_dir().join("files/a2")).unwrap();
+    g.set(files_write_grant(
+        prefix("/files/a2"),
+        Mode::Allow,
+        GrantScope::Always,
+    ))
+    .unwrap();
+    rename("/files/a2", "/workspace/a2").await.unwrap();
+    f.write("/files/a/f", b"x").await.unwrap();
+    rename("/files/a/f", "/workspace/f").await.unwrap();
+}
+
+#[tokio::test]
+async fn refused_calls_do_not_spend_once_grants() {
+    let f = Fixture::new().await;
+    f.agent
+        .grants()
+        .set(files_write_grant(
+            Target::Any,
+            Mode::Allow,
+            GrantScope::Once,
+        ))
+        .unwrap();
+    std::fs::write(f.vfs_dir().join("files/x"), b"x").unwrap();
+    // The mount root is refused before anything is authorized.
+    assert_err(
+        f.call("vfs_rename", json!({"from": "/files/x", "to": "/files"}))
+            .await,
+        "permission_denied",
+        "",
+    );
+    // `to` is authorized first, so an unwritable destination spends nothing.
+    assert_err(
+        f.call("vfs_rename", json!({"from": "/files/x", "to": "/inbox/x"}))
+            .await,
+        "permission_denied",
+        "CapabilityDenied",
+    );
+    f.write("/files/y", b"y").await.unwrap();
+    assert_err(
+        f.write("/files/z", b"z").await,
+        "permission_denied",
+        "CapabilityRequired",
+    );
 }

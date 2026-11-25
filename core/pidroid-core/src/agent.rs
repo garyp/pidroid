@@ -482,8 +482,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         cpu.clone(),
         settings.policy.clone(),
     ));
-    let vfs = Vfs::new(
-        settings.data_dir.vfs_root(),
+    let vfs = Vfs::in_data_dir(
+        settings.data_dir.clone(),
         settings.broker.clone(),
         cpu.clone(),
     );

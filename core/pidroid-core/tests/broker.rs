@@ -826,3 +826,58 @@ proptest! {
         prop_assert!(target.covers(&child), "misses child {:?}", child);
     }
 }
+
+#[test]
+fn restrictive_grant_below() {
+    let f = fixture();
+    let b = &f.broker;
+    let admin = b.admin();
+    let cap = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    let grant = |target: Target, mode: Mode, scope: GrantScope| {
+        admin
+            .set(GrantSpec {
+                capability: cap.clone(),
+                target,
+                mode,
+                scope,
+            })
+            .unwrap()
+    };
+    let below = |dir: &str| b.has_restrictive_grant_below(&cap, dir);
+    grant(
+        Target::FsPrefix("/files/a".into()),
+        Mode::Allow,
+        GrantScope::Always,
+    );
+    assert_eq!(below("/files/a"), None, "an allow is not restrictive");
+    grant(
+        Target::Exact(Params::Fs {
+            path: "/files/a/b/c".into(),
+        }),
+        Mode::Ask,
+        GrantScope::Always,
+    );
+    assert_eq!(below("/files/a"), Some(Mode::Ask));
+    assert_eq!(below("/files"), Some(Mode::Ask));
+    assert_eq!(below("/files/a/b/c"), None, "strictly below only");
+    assert_eq!(below("/files/a/bb"), None);
+    let deny = grant(
+        Target::FsPrefix("/files/a/d".into()),
+        Mode::Deny,
+        GrantScope::OneHour,
+    );
+    assert_eq!(below("/files/a"), Some(Mode::Deny), "deny beats ask");
+    // Expired grants do not count.
+    f.clock.advance_ms(61 * MIN);
+    assert_eq!(below("/files/a"), Some(Mode::Ask));
+    admin.revoke(deny).unwrap();
+    // Other capabilities are not consulted.
+    let read = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Read,
+    };
+    assert_eq!(b.has_restrictive_grant_below(&read, "/files"), None);
+}

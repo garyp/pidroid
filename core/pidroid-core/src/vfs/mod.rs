@@ -26,8 +26,9 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use serde_json::{json, Value};
 
-use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
+use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mode, Mount, Params};
 use crate::broker::Broker;
+use crate::datadir::DataDir;
 use crate::runtime::{CpuAccount, HostFn, HostTable};
 
 pub(crate) use path::{normalize, validated_path};
@@ -98,6 +99,9 @@ pub struct Vfs {
     broker: Arc<Broker>,
     cpu: CpuAccount,
     handles: Mutex<Handles>,
+    /// The data directory's lock, held until the last owner of this VFS (an in-flight
+    /// blocking closure included) is gone.
+    _data_dir: Option<Arc<DataDir>>,
 }
 
 impl Vfs {
@@ -114,7 +118,17 @@ impl Vfs {
             broker,
             cpu,
             handles: Mutex::new(Handles::default()),
+            _data_dir: None,
         })
+    }
+
+    /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) that keeps the data directory
+    /// (and its lock) open while it lives.
+    pub fn in_data_dir(data_dir: Arc<DataDir>, broker: Arc<Broker>, cpu: CpuAccount) -> Arc<Self> {
+        let vfs = Self::new(data_dir.vfs_root(), broker, cpu);
+        let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
+        vfs._data_dir = Some(data_dir);
+        Arc::new(vfs)
     }
 
     /// The `vfs_*` host functions.
@@ -196,6 +210,26 @@ impl Vfs {
             .authorize(&req, None)
             .map(|_| ())
             .map_err(|e| FsError::permission_denied(e.to_string()))
+    }
+
+    /// For a call that moves or removes directory `r` as a whole: refuses it when a deny
+    /// (`CapabilityDenied`) or ask (`CapabilityRequired`) grant of `fs:<m>:<op>` covers a path
+    /// strictly below it, which the call would otherwise reach unchecked. Does nothing when
+    /// `r` is not a directory.
+    pub(crate) fn check_below(&self, r: &Resolved, op: FsOp) -> Result<(), FsError> {
+        if !is_dir(&r.disk) {
+            return Ok(());
+        }
+        let cap = Capability::Fs { mount: r.mount, op };
+        let refusal = match self.broker.has_restrictive_grant_below(&cap, &r.vfs) {
+            None => return Ok(()),
+            Some(Mode::Deny) => "CapabilityDenied",
+            Some(_) => "CapabilityRequired",
+        };
+        Err(FsError::permission_denied(format!(
+            "{refusal}: {cap} {} (a grant below it)",
+            r.vfs
+        )))
     }
 
     fn mount_root(&self, m: Mount) -> PathBuf {
