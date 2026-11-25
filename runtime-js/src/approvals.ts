@@ -1,0 +1,63 @@
+// Approvals in the runtime (spec §7.3): tools declare the capabilities a call uses, the `approvals` extension's
+// `beforeTool` gate (builtins/approvals) asks Rust's broker about them, and a call that needs the user parks on
+// `ApprovalSignal` until Rust delivers the answer with `deliverApproval`. Rust is the only security boundary: every host
+// call is authorized again there, and the signal's value only wakes the call.
+import type { Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
+import type { JsonObject } from "@earendil-works/pi-ai";
+import { defineSignal } from "@earendil-works/pi-durable";
+import { lit, obj, union } from "@earendil-works/pi-schema";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { CapabilityRequest } from "./generated/capabilities";
+import { resolveToolPath } from "./tool-paths.ts";
+
+export type CapabilityRequestJson = CapabilityRequest;
+
+/** The user's answer to approval `<key>`; Rust's broker decides, so the value only wakes the parked call. */
+export const ApprovalSignal = defineSignal({
+  name: "pidroid.approval",
+  version: 1,
+  schema: obj({ decision: union([lit("allow"), lit("deny")]) }),
+});
+
+type Declare = (args: JsonObject, cwd: string) => CapabilityRequestJson[];
+const declarations = new Map<string, Declare>();
+
+/** Declares what calls of `tool` use; the gate asks the broker about these before the call runs. */
+export function declareCapabilities(tool: string, declare: Declare): void {
+  declarations.set(tool, declare);
+}
+
+/** The declaration of `tool`, if any. */
+export function declarationOf(tool: string): Declare | undefined {
+  return declarations.get(tool);
+}
+
+const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions"] as const;
+
+/** `fs:<mount>:<op>` for the call's `path` argument, resolved as the upstream tool resolves it. */
+function fsPath(op: "read" | "write"): Declare {
+  return (args, cwd) => {
+    if (typeof args.path !== "string") return [];
+    const path = resolveToolPath(args.path, cwd);
+    const mount = MOUNTS.find(m => path === m || path.startsWith(`${m}/`));
+    // Outside every mount the host call fails on its own.
+    return mount ? [{ kind: "fs", mount, op, path }] : [];
+  };
+}
+
+declareCapabilities("read", fsPath("read"));
+declareCapabilities("write", fsPath("write"));
+declareCapabilities("edit", fsPath("write"));
+
+let harness: Harness | undefined;
+
+/** Called by the adapter at boot and close: the Harness `deliverApproval` signals. */
+export function bindHarness(h: Harness | undefined): void {
+  harness = h;
+}
+
+/** Delivers the answer to approval `approvalId` to its parked task `taskId`; Rust marks it delivered from the result. */
+export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny"): Promise<SignalResult> {
+  if (!harness) throw new Error("not booted");
+  return harness.signal(Number(taskId) as TaskId, ApprovalSignal, approvalId, { decision }, BACKGROUND_CONTEXT);
+}

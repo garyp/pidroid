@@ -31,11 +31,13 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
+use futures::FutureExt;
+
 use crate::broker::capability::Defaults;
-use crate::broker::{Broker, GrantAdmin, SystemClock};
+use crate::broker::{Answered, ApprovalChannel, Broker, Deliver, GrantAdmin, SystemClock};
 use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
-use crate::policy::{PolicyError, PolicyStore};
+use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
     AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
@@ -159,6 +161,10 @@ pub struct AgentConfig {
     pub retry_base_delay_ms: Option<u32>,
     /// Makes the agent's runtimes (one at start, one after each discard).
     pub runtime_factory: Arc<dyn RuntimeFactory>,
+    /// Test-only: the root conversation's working directory (default `/workspace`). Takes
+    /// effect when the root conversation is created, so only on a fresh data directory.
+    #[cfg(feature = "test-hooks")]
+    pub debug_cwd: Option<String>,
 }
 
 impl AgentConfig {
@@ -173,8 +179,28 @@ impl AgentConfig {
             limits: RuntimeLimits::default(),
             retry_base_delay_ms: None,
             runtime_factory: Arc::new(QuickJsFactory),
+            #[cfg(feature = "test-hooks")]
+            debug_cwd: None,
         }
     }
+}
+
+/// How [`Agent::submit`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitOutcome {
+    /// The submission settled with an answer.
+    Answered,
+    /// The turn is parked: nothing can run until a signal arrives (an approval answer) or a
+    /// sleep more than 2 minutes away comes due. Answer it, then [`Agent::resume`].
+    Parked,
+}
+
+/// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
+/// earliest sleep (epoch ms), if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeState {
+    pub active: bool,
+    pub at_ms: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -248,6 +274,8 @@ struct Settings {
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
     runtime_factory: Arc<dyn RuntimeFactory>,
+    /// The root conversation's working directory; `None` keeps the runtime's default.
+    cwd: Option<String>,
 }
 
 /// One runtime and the host services it uses.
@@ -314,6 +342,10 @@ impl Agent {
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
             runtime_factory: cfg.runtime_factory,
+            #[cfg(feature = "test-hooks")]
+            cwd: cfg.debug_cwd,
+            #[cfg(not(feature = "test-hooks"))]
+            cwd: None,
         };
         let parts = build_parts(&settings, 0).await?;
         Ok(Self {
@@ -327,6 +359,29 @@ impl Agent {
         self.settings.broker.admin()
     }
 
+    /// The trusted approval channel: each answer is recorded, then delivered to its parked
+    /// task on the live runtime (an answer not delivered is delivered at the next boot).
+    pub fn approvals(&self) -> ApprovalChannel {
+        let parts = self.parts.clone();
+        let broker = self.settings.broker.clone();
+        let deliver: Deliver = Arc::new(move |a: Answered| {
+            let parts = parts.clone();
+            let broker = broker.clone();
+            async move {
+                // Not holding the lock while delivering, so a restart is not held up.
+                let rt = parts.read().await.rt.clone();
+                deliver_answer(&rt, &broker, &a).await;
+            }
+            .boxed()
+        });
+        ApprovalChannel::with_delivery(self.settings.broker.clone(), deliver)
+    }
+
+    /// The Inbox notices (refusals, budgets), oldest first.
+    pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
+        self.settings.policy.notices()
+    }
+
     /// The sealed secrets (core-only, like grants). A change applies to egress from its next
     /// hop.
     pub fn secrets(&self) -> AgentSecrets<'_> {
@@ -336,16 +391,28 @@ impl Agent {
         }
     }
 
-    /// Submits user input (idempotent per `request_id`) and waits until it is answered.
-    pub async fn submit(&self, text: &str, request_id: &str) -> Result<(), AgentError> {
-        self.call("submit", json!([text, request_id])).await?;
-        Ok(())
+    /// Submits user input (idempotent per `request_id`) and waits until it is answered or
+    /// parks (see [`SubmitOutcome::Parked`]).
+    pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AgentError> {
+        let v = self.call("submit", json!([text, request_id])).await?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            _ => Err(AgentError::BadResult(format!("submit: {v}"))),
+        }
     }
 
-    /// Resumes scheduling and waits until the harness is idle.
-    pub async fn resume(&self) -> Result<(), AgentError> {
-        self.call("resume", json!([])).await?;
-        Ok(())
+    /// Resumes scheduling and waits until nothing can run: the harness is idle, or every
+    /// task left waits for a signal or a sleep more than 2 minutes away.
+    pub async fn resume(&self) -> Result<WakeState, AgentError> {
+        let v = self.call("resume", json!([])).await?;
+        let active = v["active"]
+            .as_bool()
+            .ok_or_else(|| AgentError::BadResult(format!("resume: {v}")))?;
+        Ok(WakeState {
+            active,
+            at_ms: v["at"].as_f64().map(|at| at.max(0.0) as u64),
+        })
     }
 
     /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry.
@@ -601,11 +668,13 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.host_fns());
+    host.extend(settings.broker.host_fns());
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
+    let cwd = settings.cwd.clone();
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, cpu))
@@ -634,6 +703,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
         }
+        if let Some(cwd) = cwd {
+            cfg["cwd"] = json!(cwd);
+        }
         let args = json!([cfg]).to_string();
         rt.call(MODULE, "boot", args).await?;
         Ok::<_, AgentError>(())
@@ -649,7 +721,37 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         let _ = close_parts(&mut parts).await;
         return Err(e);
     }
+    // Answers recorded while no runtime ran (or whose delivery failed).
+    match settings.broker.undelivered() {
+        Ok(answers) => {
+            for a in answers {
+                deliver_answer(&parts.rt, &settings.broker, &a).await;
+            }
+        }
+        Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
+    }
     Ok(parts)
+}
+
+/// Delivers answer `a` to its task as the approval signal, and marks it delivered unless the
+/// signal was refused as `invalid` or the call failed (then the next boot tries again).
+async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
+    let decision = if a.allow { "allow" } else { "deny" };
+    let args = json!([a.task_id, a.id.0, decision]).to_string();
+    let res = rt.call(MODULE, "deliverApproval", args).await;
+    let result = res
+        .map_err(|e| e.to_string())
+        .and_then(|out| serde_json::from_str::<String>(&out).map_err(|e| e.to_string()));
+    match result.as_deref() {
+        Ok("delivered" | "duplicate" | "closed" | "not_found") => {
+            if let Err(e) = broker.mark_delivered(&a.id) {
+                log::error!(target: "pidroid::agent", "marking {} delivered: {e}", a.id.0);
+            }
+        }
+        other => {
+            log::warn!(target: "pidroid::agent", "approval {} not delivered: {other:?}", a.id.0)
+        }
+    }
 }
 
 /// Stops the runtime and waits until its storage and egress are closed: open transactions

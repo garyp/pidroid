@@ -100,8 +100,13 @@ async fn run(args: Args) -> Result<(), String> {
         Command::Turn { text, request_id } => agent
             .submit(text, request_id)
             .await
+            .map(|_| ())
             .map_err(|e| format!("turn: {e}"))?,
-        Command::Resume => agent.resume().await.map_err(|e| format!("resume: {e}"))?,
+        Command::Resume => agent
+            .resume()
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("resume: {e}"))?,
     }
     let transcript = agent
         .transcript()

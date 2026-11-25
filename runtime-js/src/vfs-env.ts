@@ -72,6 +72,11 @@ function normalize(path: string): string {
   return absolute ? `/${joined}` : joined || ".";
 }
 
+/** `path` made absolute against `cwd` and normalized: `VfsExecutionEnv.absolutePath`. */
+export function resolveVfsPath(path: string, cwd: string): string {
+  return normalize(path.startsWith("/") ? path : `${cwd}/${path}`);
+}
+
 const encoder = new TextEncoder();
 
 function bytesOf(content: string | Uint8Array): Uint8Array {
@@ -338,7 +343,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 
   private resolve(path: string): string {
-    return normalize(path.startsWith("/") ? path : `${this.cwd}/${path}`);
+    return resolveVfsPath(path, this.cwd);
   }
 
   async absolutePath(path: string, _context: Context): Promise<Result<string, FileError>> {
@@ -542,7 +547,10 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 }
 
+/** A conversation's working directory when its agent sets none. */
+export const DEFAULT_CWD = "/workspace";
+
 /** `HarnessOptions.env`: an environment at the conversation's `cwd`, default `/workspace`. */
 export function vfsEnv(target: { cwd?: string | null }): VfsExecutionEnv {
-  return new VfsExecutionEnv(target.cwd ?? "/workspace");
+  return new VfsExecutionEnv(target.cwd ?? DEFAULT_CWD);
 }

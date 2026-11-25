@@ -1,15 +1,21 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
-// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `fs-tools` extension.
+// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals` and `fs-tools` extensions.
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
-import { AssistantEntry, Harness, UserEntry, createRegistry } from "@earendil-works/pi-durable";
-import type { Conversation, Cursor, EntryRecord, Report } from "@earendil-works/pi-durable";
+//
+// Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
+// latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
+// within the grace window means nothing can run until a signal (an approval answer) arrives: the turn is parked.
+import { AssistantEntry, Harness, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
+import type { Conversation, Cursor, EntryRecord, Report, Wake } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import { hostSqliteDatabase } from "./storage.ts";
 import { vfsEnv } from "./vfs-env.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
+import { Approvals } from "./builtins/approvals/index.ts";
+import { bindHarness } from "./approvals.ts";
 
 /**
  * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
@@ -23,7 +29,10 @@ export type BootConfig = {
   apiKeyEnv: string;
   placeholder: string;
   retryBaseDelayMs?: number;
+  /** Test-only (Rust `AgentConfig::debug_cwd`): the root conversation's working directory; default `/workspace`. */
+  cwd?: string;
 };
+export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
@@ -31,6 +40,48 @@ let root: Conversation | undefined;
 const reports: Report[] = [];
 /** Highest `restarts` among the live task records right after `Harness.open` recovered them. */
 let bootRestarts = 0;
+
+/** A sleep due within this long is not a park: the adapter's timer resumes it (spec §7.3, the 2-minute grace). */
+const GRACE_MS = 120_000;
+/** The timer armed for the latest `onWake` value's `at`. */
+let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+/** Called with every `onWake` value, after the timer is armed. */
+const wakeListeners = new Set<(wake: Wake) => void>();
+
+function isParked(wake: Wake): boolean {
+  return !wake.active && (wake.at === undefined || wake.at - Date.now() > GRACE_MS);
+}
+
+/** Arms one timer (replacing the last) that resumes the Harness at `at`; early firings arm it again. */
+function armWakeTimer(at: number | undefined): void {
+  if (wakeTimer !== undefined) clearTimeout(wakeTimer);
+  wakeTimer = undefined;
+  if (at === undefined) return;
+  wakeTimer = setTimeout(() => {
+    wakeTimer = undefined;
+    if (Date.now() < at) return armWakeTimer(at);
+    harness?.resume();
+  }, Math.max(0, at - Date.now()));
+}
+
+function onWake(wake: Wake): void {
+  armWakeTimer(wake.at);
+  for (const listener of [...wakeListeners]) listener(wake);
+}
+
+/** Resolves with the next `onWake` value that is a park. */
+function nextPark(): { promise: Promise<Wake>; cancel: () => void } {
+  let listener: (wake: Wake) => void = () => {};
+  const promise = new Promise<Wake>(resolve => {
+    listener = wake => {
+      if (!isParked(wake)) return;
+      wakeListeners.delete(listener);
+      resolve(wake);
+    };
+    wakeListeners.add(listener);
+  });
+  return { promise, cancel: () => wakeListeners.delete(listener) };
+}
 
 /** Highest `restarts` among live task records (`Harness.inspect`: reads only, runs nothing). */
 async function liveRestarts(h: Harness): Promise<number> {
@@ -55,6 +106,8 @@ export async function boot(cfg: BootConfig): Promise<void> {
   });
   models.setProvider(anthropicProvider());
   const registry = createRegistry();
+  // First, so no other extension's hook sees a call before the gate does.
+  registry.install(Approvals);
   registry.install(FsTools);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const h = await Harness.open(
@@ -67,6 +120,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
       onReport: r => {
         reports.push(r);
       },
+      onWake,
     },
     BACKGROUND_CONTEXT,
   );
@@ -74,22 +128,52 @@ export async function boot(cfg: BootConfig): Promise<void> {
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   root = await h.root(BACKGROUND_CONTEXT, {
-    agent: { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: "/workspace" },
+    agent: { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: cfg.cwd ?? "/workspace" },
   });
   harness = h;
+  bindHarness(h);
 }
 
-export async function submit(text: string, requestId: string): Promise<void> {
+/**
+ * Submits user input (idempotent per `requestId`): `answered` once it settles, `parked` at the first park reported
+ * after it was admitted while it is still unsettled. An unanswered submission throws `Unanswered: …`.
+ */
+export async function submit(text: string, requestId: string): Promise<SubmitOutcome> {
   const { root } = booted();
   const submission = await root.submit({ type: "input", content: text, requestId }, BACKGROUND_CONTEXT);
-  const settled = await submission.wait(BACKGROUND_CONTEXT);
-  if (settled.status === "unanswered") throw new Error(`Unanswered: ${settled.reason}`);
+  // Admitted: only reports from now on count.
+  const park = nextPark();
+  // Cancelled once parked, so the wait does not linger.
+  const wait = withCancel(BACKGROUND_CONTEXT);
+  try {
+    const outcome = await Promise.race([
+      submission.wait(wait.context).then(settled => ({ settled })),
+      park.promise.then(() => ({ parked: true as const })),
+    ]);
+    if ("parked" in outcome) return { status: "parked" };
+    if (outcome.settled.status === "unanswered") throw new Error(`Unanswered: ${outcome.settled.reason}`);
+    return { status: "answered" };
+  } finally {
+    park.cancel();
+    wait.cancel();
+  }
 }
 
-export async function resume(): Promise<void> {
+/**
+ * Enables scheduling and resolves once nothing can run: the Harness is idle or parked. `onWake` reports changes only,
+ * so the current value is checked first.
+ */
+export async function resume(): Promise<Wake> {
   const { harness } = booted();
   harness.resume();
-  await harness.waitForIdle(BACKGROUND_CONTEXT);
+  const now = harness.wake();
+  if (isParked(now)) return now;
+  const park = nextPark();
+  try {
+    return await park.promise;
+  } finally {
+    park.cancel();
+  }
 }
 
 function textOf(entry: EntryRecord): string {
@@ -122,6 +206,30 @@ export async function transcript(): Promise<TranscriptLine[]> {
   return out;
 }
 
+/** Test-only: the text of every tool result in the root conversation, oldest first. */
+export async function debugToolResults(): Promise<string[]> {
+  const { root } = booted();
+  const out: string[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await root.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) {
+      if (!ToolResultEntry.is(e)) continue;
+      for (const m of e.model ?? []) {
+        if (m.role === "toolResult") out.push(m.content.map(b => (b.type === "text" ? b.text : "")).join(""));
+      }
+    }
+    cursor = page.next;
+  } while (cursor);
+  return out;
+}
+
+/** Test-only: aborts the root conversation's work, as a user cancelling the turn. */
+export async function debugAbort(): Promise<void> {
+  const { root } = booted();
+  await root.abort(BACKGROUND_CONTEXT);
+}
+
 export async function restartCount(): Promise<number> {
   const { harness } = booted();
   let n = Math.max(bootRestarts, await liveRestarts(harness));
@@ -134,5 +242,7 @@ export async function close(): Promise<void> {
   const h = harness;
   harness = undefined;
   root = undefined;
+  bindHarness(undefined);
+  armWakeTimer(undefined);
   if (h) await h.close(BACKGROUND_CONTEXT);
 }

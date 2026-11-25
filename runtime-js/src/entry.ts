@@ -6,7 +6,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
-export { boot, submit, resume, transcript, restartCount, close } from "./harness-adapter.ts";
+export { boot, submit, resume, transcript, restartCount, close, debugToolResults, debugAbort } from "./harness-adapter.ts";
+export { deliverApproval } from "./approvals.ts";
 export { encode as boundaryEncode, decode as boundaryDecode } from "./boundary.ts";
 export * as a2ui from "@a2ui/agent";
 

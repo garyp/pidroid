@@ -1,0 +1,418 @@
+//! Approvals in the runtime: the `beforeTool` gate, its Durable signal, and parking and
+//! resuming a turn that waits on approval (Phase 1a Task 13a, spec §7.3).
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::test_config;
+use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
+use pidroid_core::boundary::encode_bytes;
+use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mount, Params};
+use pidroid_core::broker::{
+    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, PendingApproval, SystemClock,
+};
+use pidroid_core::policy::PolicyStore;
+use serde_json::{json, Value};
+use test_support::{ScriptedServer, Step};
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
+const TOOL_WRITE_REL: &str = include_str!("fixtures/anthropic_tool_write_rel.sse");
+
+/// A fixture as one `Chunk` per SSE event, then `End`.
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+/// Request 0 gets `first`, every later request the hello fixture.
+async fn server(first: &str) -> ScriptedServer {
+    ScriptedServer::start(vec![("/v1/messages", vec![script(first), script(HELLO)])]).await
+}
+
+async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+async fn start(dir: &Path, server: &ScriptedServer) -> Agent {
+    within("start", Agent::start(test_config(dir, &server.origin())))
+        .await
+        .unwrap()
+}
+
+/// Starts again once the previous agent's lock is released.
+async fn restart(dir: &Path, cfg: impl Fn() -> AgentConfig) -> Agent {
+    within("start again", async {
+        loop {
+            match Agent::start(cfg()).await {
+                Err(pidroid_core::agent::AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res.unwrap_or_else(|e| panic!("start {}: {e}", dir.display())),
+            }
+        }
+    })
+    .await
+}
+
+fn notes(dir: &Path) -> PathBuf {
+    dir.join("vfs/files/notes.md")
+}
+
+/// The one pending approval, checked to be the card for writing `/files/notes.md`.
+fn the_card(pending: &[PendingApproval]) -> PendingApproval {
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    let p = pending[0].clone();
+    assert_eq!(
+        p.request.capability(),
+        &Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write
+        }
+    );
+    assert_eq!(p.request.capability().to_string(), "fs:/files:write");
+    assert_eq!(
+        p.request.params(),
+        &Params::Fs {
+            path: "/files/notes.md".into()
+        }
+    );
+    assert_eq!(p.description, "Write files at /files/notes.md");
+    assert_eq!(p.tool, "write");
+    p
+}
+
+/// The text of every tool result in the root conversation (test-only adapter export).
+async fn tool_results(agent: &Agent) -> Vec<String> {
+    let out = agent
+        .debug_call("agent", "debugToolResults", "[]")
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+fn assistant_last(transcript: &[(String, String)]) -> &str {
+    let (role, text) = transcript.last().expect("a transcript");
+    assert_eq!(role, "assistant");
+    text
+}
+
+/// A broker over the data directory's `policy.db`, as an offline CLI opens it.
+fn offline_broker(dir: &Path) -> Arc<Broker> {
+    let store = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
+    let defaults = Defaults {
+        model_providers: vec!["anthropic".into()],
+        ..Defaults::default()
+    };
+    Broker::new(store, defaults, Arc::new(SystemClock))
+}
+
+#[tokio::test]
+async fn ask_parks_then_allow_once_runs() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent.approvals().pending().unwrap());
+    assert!(!notes(dir.path()).exists());
+
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    let transcript = agent.transcript().await.unwrap();
+    assert_eq!(assistant_last(&transcript), "Hello there.");
+    assert!(agent.approvals().pending().unwrap().is_empty());
+
+    // The once grant is spent.
+    let out = agent
+        .debug_host_call(
+            "vfs_write",
+            &json!({"path": "/files/notes.md", "data": encode_bytes(b"x"), "append": false})
+                .to_string(),
+        )
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let msg = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(msg.starts_with("CapabilityRequired"), "{v}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+}
+
+#[tokio::test]
+async fn deny_blocks() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent.approvals().pending().unwrap());
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+
+    assert!(!notes(dir.path()).exists());
+    let results = tool_results(&agent).await;
+    assert!(
+        results
+            .iter()
+            .any(|t| t.contains("Denied by the user: fs:/files:write")),
+        "{results:?}"
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let transcript = agent.transcript().await.unwrap();
+    assert_eq!(assistant_last(&transcript), "Hello there.");
+}
+
+/// Review Focus 1: an answer recorded while no agent runs reaches the parked task at the next
+/// boot, exactly once.
+#[tokio::test]
+async fn answer_while_stopped_delivered_on_boot() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let origin = server.origin();
+    let cfg = || test_config(dir.path(), &origin);
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    within("close", agent.close()).await.unwrap();
+
+    {
+        let channel = ApprovalChannel::offline(offline_broker(dir.path()));
+        let card = the_card(&channel.pending().unwrap());
+        channel
+            .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+    }
+
+    let agent = restart(dir.path(), cfg).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    assert_eq!(server.requests().len(), 2);
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    let mtime = std::fs::metadata(notes(dir.path()))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    within("poison", agent.debug_poison_runtime())
+        .await
+        .unwrap();
+    let wake = within("resume 2", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    let mtime2 = std::fs::metadata(notes(dir.path()))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(mtime, mtime2, "nothing written again");
+    assert_eq!(server.requests().len(), 2);
+}
+
+/// A 529 retry sleeps with a deadline under the 2-minute grace window: not a park, and the
+/// adapter's own timer runs the retry.
+#[tokio::test]
+async fn retry_backoff_still_runs() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            vec![
+                Step::Status(529),
+                Step::Header("content-type", "application/json".into()),
+                Step::Chunk(
+                    br#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+                        .to_vec(),
+                ),
+                Step::End,
+            ],
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    assert_eq!(server.requests().len(), 2);
+    let transcript = agent.transcript().await.unwrap();
+    assert_eq!(assistant_last(&transcript), "Hello there.");
+}
+
+#[tokio::test]
+async fn resume_when_already_idle() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let t0 = Instant::now();
+    let wake = tokio::time::timeout(Duration::from_secs(1), agent.resume())
+        .await
+        .expect("resume on an idle harness returns within 1 s")
+        .unwrap();
+    assert!(!wake.active, "{wake:?}");
+    eprintln!("idle resume took {:?}", t0.elapsed());
+}
+
+/// The model names `@notes.md` with cwd `/files`: the card and the host call name the same
+/// path, so the once grant the answer mints is the one the write spends.
+#[tokio::test]
+async fn declared_path_matches_host_call() {
+    let server = server(TOOL_WRITE_REL).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_cwd = Some("/files".into());
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent.approvals().pending().unwrap());
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    let results = tool_results(&agent).await;
+    assert!(
+        results.iter().any(|t| t.contains("Successfully wrote")),
+        "{results:?}"
+    );
+}
+
+/// B2: an approval whose task ends (here: the turn is aborted) stops being pending.
+#[tokio::test]
+async fn task_end_cancels_pending() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    the_card(&agent.approvals().pending().unwrap());
+
+    agent.debug_call("agent", "debugAbort", "[]").await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(!notes(dir.path()).exists());
+    // Cancelled, not answered: nothing is left to deliver.
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+}
+
+/// B2: a bulk dismiss denies every pending approval once and wakes the parked calls, so stale
+/// approvals cannot fill the cap.
+#[tokio::test]
+async fn dismiss_all_denies_pending() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    the_card(&agent.approvals().pending().unwrap());
+
+    assert_eq!(agent.approvals().dismiss_all().await.unwrap(), 1);
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert!(!notes(dir.path()).exists());
+    let results = tool_results(&agent).await;
+    assert!(
+        results.iter().any(|t| t.contains("CapabilityDenied")),
+        "{results:?}"
+    );
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+}
+
+async fn broker_check(agent: &Agent, args: Value) -> Value {
+    let out = agent
+        .debug_host_call("broker_check", &args.to_string())
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+/// P5: an invalid declared request is refused as `CapabilityDenied` and creates no approval;
+/// a nested call that would ask gets `required` (B1), also with no approval.
+#[tokio::test]
+async fn broker_check_invalid_and_nested() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let write = json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"});
+
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "core"}], "nested": false}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "fs", "mount": "/files", "op": "write", "path": "../a"}], "nested": false}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "invalid", "{v}");
+
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "write", "requests": [write], "nested": true}),
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"verdict": "required", "capability": "fs:/files:write"})
+    );
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "write", "requests": [{"kind": "fs", "mount": "/inbox", "op": "write", "path": "/inbox/a"}], "nested": false}),
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"verdict": "deny", "capability": "fs:/inbox:write"})
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "write", "requests": [write], "nested": false, "agentSays": "please"}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(v["approvalId"], pending[0].id.0.as_str());
+    assert_eq!(pending[0].agent_says.as_deref(), Some("please"));
+}

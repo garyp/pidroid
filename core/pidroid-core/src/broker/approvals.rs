@@ -3,13 +3,17 @@
 
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
+use futures::FutureExt;
 use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::capability::{card_description, CapabilityRequest, Mode, Params};
 use super::grants::{insert_grant, request_from_json, request_json};
-use super::{Broker, BrokerError, GrantScope, GrantSpec, Target};
+use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
+use crate::runtime::{HostFn, HostTable};
 
 /// At this many pending approvals, `gate` refuses instead of asking (Global Constraints).
 const MAX_PENDING: i64 = 100;
@@ -343,23 +347,161 @@ impl Broker {
     }
 }
 
-/// The trusted UI→core approval channel. Offline, it records answers; Task 13a adds
-/// delivery to a running runtime.
+/// Delivers an answer to its parked task on the live runtime (and marks it delivered).
+pub(crate) type Deliver = Arc<dyn Fn(Answered) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// The trusted UI→core approval channel. Offline, it records answers, which the next boot
+/// delivers; [`ApprovalChannel::with_delivery`] (from `Agent::approvals`) also delivers each
+/// answer to the running runtime at once.
 #[derive(Clone)]
 pub struct ApprovalChannel {
     broker: Arc<Broker>,
+    deliver: Option<Deliver>,
 }
 
 impl ApprovalChannel {
     pub fn offline(broker: Arc<Broker>) -> Self {
-        Self { broker }
+        Self {
+            broker,
+            deliver: None,
+        }
+    }
+
+    pub(crate) fn with_delivery(broker: Arc<Broker>, deliver: Deliver) -> Self {
+        Self {
+            broker,
+            deliver: Some(deliver),
+        }
     }
 
     pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError> {
         self.broker.pending()
     }
 
+    /// Records the answer, then delivers it when this channel has a live runtime. A failed
+    /// delivery is retried at the next boot.
     pub async fn answer(&self, id: &ApprovalId, a: ApprovalAnswer) -> Result<(), BrokerError> {
-        self.broker.answer(id, a).map(|_| ())
+        let answered = self.broker.answer(id, a)?;
+        if let Some(deliver) = &self.deliver {
+            deliver(answered).await;
+        }
+        Ok(())
+    }
+
+    /// Bulk dismiss: answers every pending approval `Deny(Once)`, so each parked call wakes
+    /// and is blocked. Returns how many it dismissed.
+    pub async fn dismiss_all(&self) -> Result<usize, BrokerError> {
+        let mut n = 0;
+        for p in self.broker.pending()? {
+            match self
+                .answer(&p.id, ApprovalAnswer::Deny(GrantScope::Once))
+                .await
+            {
+                Ok(()) => n += 1,
+                // Answered meanwhile (another channel, or its task ended).
+                Err(BrokerError::AlreadyAnswered(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// `broker_check` arguments, from the runtime's `beforeTool` gate.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckArgs {
+    task_id: String,
+    tool: String,
+    requests: Vec<Value>,
+    agent_says: Option<String>,
+    #[serde(default)]
+    nested: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskEndedArgs {
+    task_id: String,
+}
+
+impl Broker {
+    /// Cancels the pending approvals of `task_id`, whose task ended: they leave the pending
+    /// list (and its cap) and are never delivered. Returns how many it cancelled.
+    pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
+        let now = self.clock.now_ms();
+        self.policy.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
+                 WHERE task_id = ?1 AND answer IS NULL",
+                params![task_id, now as i64],
+            )?)
+        })
+    }
+
+    /// The `broker_check` verdict as JSON: `allow`, `deny` or `required` (with the capability),
+    /// `ask` (with the approval id), or `invalid` (with why) for a request that does not
+    /// validate, which creates no approval.
+    fn check_json(&self, json: &str) -> Result<Value, String> {
+        let args: CheckArgs = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
+        let mut reqs = Vec::with_capacity(args.requests.len());
+        for r in args.requests {
+            let parsed = serde_json::from_value::<wire::CapabilityRequest>(r)
+                .map_err(|e| e.to_string())
+                .and_then(|w| CapabilityRequest::try_from(w).map_err(|e| e.to_string()));
+            match parsed {
+                Ok(req) => reqs.push(req),
+                Err(detail) => {
+                    return Ok(json!({
+                        "verdict": "invalid",
+                        "detail": format!("invalid capability request: {detail}"),
+                    }))
+                }
+            }
+        }
+        let verdict = self
+            .gate(
+                &args.task_id,
+                &args.tool,
+                &reqs,
+                args.agent_says,
+                args.nested,
+            )
+            .map_err(|e| format!("CapabilityDenied: {e}"))?;
+        Ok(match verdict {
+            GateVerdict::Allow => json!({ "verdict": "allow" }),
+            GateVerdict::Deny { capability } => {
+                json!({ "verdict": "deny", "capability": capability })
+            }
+            GateVerdict::Ask { approval_id } => {
+                json!({ "verdict": "ask", "approvalId": approval_id.0 })
+            }
+            GateVerdict::Required { capability } => {
+                json!({ "verdict": "required", "capability": capability })
+            }
+        })
+    }
+
+    /// The approval host functions: `broker_check` (the `beforeTool` gate) and
+    /// `broker_task_ended` (a gated tool task wrote its result; see [`Broker::cancel_task`]).
+    pub(crate) fn host_fns(self: &Arc<Self>) -> HostTable {
+        let mut t = HostTable::new();
+        let b = self.clone();
+        let check: HostFn = Arc::new(move |json: String| {
+            let res = b.check_json(&json).map(|v| v.to_string());
+            async move { res }.boxed()
+        });
+        t.insert("broker_check".into(), check);
+        let b = self.clone();
+        let ended: HostFn = Arc::new(move |json: String| {
+            let res = serde_json::from_str::<TaskEndedArgs>(&json)
+                .map_err(|e| format!("BadHandle: bad broker_task_ended arguments: {e}"))
+                .and_then(|a| b.cancel_task(&a.task_id).map_err(|e| e.to_string()))
+                .map(|n| n.to_string());
+            async move { res }.boxed()
+        });
+        t.insert("broker_task_ended".into(), ended);
+        t
     }
 }

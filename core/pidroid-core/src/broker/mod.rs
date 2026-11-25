@@ -15,6 +15,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use serde_json::json;
 
+pub(crate) use approvals::Deliver;
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, GateVerdict, PendingApproval,
 };
