@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use pidroid_core::runtime::HostFn;
+use pidroid_core::runtime::{CpuAccount, HostFn, RuntimeLimits};
 use pidroid_core::storage::SqliteHost;
 use serde_json::{json, Value};
 
@@ -17,7 +17,10 @@ struct Db {
 impl Db {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let host = Arc::new(SqliteHost::new(dir.path().to_path_buf()));
+        let host = Arc::new(SqliteHost::new(
+            dir.path().to_path_buf(),
+            CpuAccount::new(&RuntimeLimits::default()),
+        ));
         let fns = host.clone().host_fns();
         Self { host, fns, dir }
     }

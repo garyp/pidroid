@@ -911,6 +911,7 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "jni",
+ "libc",
  "log",
  "reqwest",
  "rquickjs",

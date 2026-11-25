@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
 use super::quickjs::Engine;
-use super::{AgentRuntime, HostTable, RuntimeError, RuntimeLimits, Trust};
+use super::{AgentRuntime, CpuAccount, HostTable, RuntimeError, RuntimeLimits, Trust};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 
@@ -28,6 +28,7 @@ enum Command {
     Load {
         name: String,
         source: String,
+        trust: Trust,
         reply: Reply<()>,
     },
     Call {
@@ -50,13 +51,24 @@ pub struct RuntimeHandle {
 }
 
 impl RuntimeHandle {
-    /// Starts the actor thread and waits until the runtime and host functions are set up.
+    /// Starts the actor thread and waits until the runtime and host functions are set up,
+    /// with a fresh cumulative budget ([`CpuAccount::new`]) that only the actor charges.
     pub fn spawn(limits: RuntimeLimits, host: HostTable) -> Result<Self, RuntimeError> {
+        Self::spawn_with_cpu(limits, host, CpuAccount::new(&limits))
+    }
+
+    /// Like [`RuntimeHandle::spawn`], charging the actor's CPU to `cpu`, the account the
+    /// blocking closures of `host` charge too.
+    pub fn spawn_with_cpu(
+        limits: RuntimeLimits,
+        host: HostTable,
+        cpu: CpuAccount,
+    ) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("pidroid-js".into())
-            .spawn(move || actor_main(limits, host, rx, init_tx))
+            .spawn(move || actor_main(limits, host, cpu, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
         init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
         Ok(Self {
@@ -85,11 +97,24 @@ impl RuntimeHandle {
         self.limits
     }
 
-    /// Declares and evaluates an ES module (awaiting top-level await) under `name`.
+    /// Declares and evaluates an ES module (awaiting top-level await) under `name`, as
+    /// [`Trust::Untrusted`].
     pub async fn load_module(&self, name: &str, source: String) -> Result<(), RuntimeError> {
+        self.load_module_with(name, source, Trust::Untrusted).await
+    }
+
+    /// Declares and evaluates an ES module under `name`. A [`Trust::Bundled`] load's slice
+    /// gets [`RuntimeLimits::trusted_load_slice`] instead of [`RuntimeLimits::cpu_slice`].
+    pub async fn load_module_with(
+        &self,
+        name: &str,
+        source: String,
+        trust: Trust,
+    ) -> Result<(), RuntimeError> {
         self.request(|reply| Command::Load {
             name: name.to_string(),
             source,
+            trust,
             reply,
         })
         .await
@@ -122,16 +147,15 @@ impl RuntimeHandle {
     }
 }
 
-// Task 3 gives `Trust::Bundled` loads a longer CPU slice; until then trust changes nothing.
 #[async_trait::async_trait]
 impl AgentRuntime for RuntimeHandle {
     async fn load_module(
         &self,
         name: &str,
         source: String,
-        _trust: Trust,
+        trust: Trust,
     ) -> Result<(), RuntimeError> {
-        RuntimeHandle::load_module(self, name, source).await
+        RuntimeHandle::load_module_with(self, name, source, trust).await
     }
 
     async fn call(
@@ -155,6 +179,7 @@ impl AgentRuntime for RuntimeHandle {
 fn actor_main(
     limits: RuntimeLimits,
     host: HostTable,
+    cpu: CpuAccount,
     mut rx: mpsc::UnboundedReceiver<Command>,
     init_tx: std::sync::mpsc::Sender<Result<(), RuntimeError>>,
 ) {
@@ -173,7 +198,7 @@ fn actor_main(
     let local = LocalSet::new();
     local.block_on(&tokio_rt, async move {
         let poisoned = Arc::new(AtomicBool::new(false));
-        let engine = match Engine::new(limits, host, poisoned.clone()).await {
+        let engine = match Engine::new(limits, host, cpu, poisoned.clone()).await {
             Ok(engine) => Rc::new(engine),
             Err(e) => {
                 let _ = init_tx.send(Err(e));
@@ -202,11 +227,14 @@ fn actor_main(
                     Command::Load {
                         name,
                         source,
+                        trust,
                         reply,
                     } => {
                         let res = poison
                             .guard(&engine, async {
-                                engine.settle(engine.load_module(name, source).await).await
+                                engine
+                                    .settle(engine.load_module(name, source, trust).await)
+                                    .await
                             })
                             .await;
                         let _ = reply.send(res);

@@ -302,12 +302,13 @@ async fn kill_resume(
 async fn run_conformance(data_dir: &Path, source: String) -> Result<String, String> {
     let dir = data_dir.join("conformance");
     fresh_dir(&dir)?;
-    let host = Arc::new(SqliteHost::new(dir)).host_fns();
-    let rt =
-        tokio::task::spawn_blocking(move || RuntimeHandle::spawn(RuntimeLimits::default(), host))
-            .await
-            .map_err(|e| format!("runtime start: {e}"))?
-            .map_err(|e| format!("runtime start: {e}"))?;
+    let limits = RuntimeLimits::default();
+    let cpu = crate::runtime::CpuAccount::new(&limits);
+    let host = Arc::new(SqliteHost::new(dir, cpu.clone())).host_fns();
+    let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn_with_cpu(limits, host, cpu))
+        .await
+        .map_err(|e| format!("runtime start: {e}"))?
+        .map_err(|e| format!("runtime start: {e}"))?;
     let t0 = Instant::now();
     let res = async {
         rt.load_module("conformance", source)

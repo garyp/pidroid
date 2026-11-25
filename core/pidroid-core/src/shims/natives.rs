@@ -49,6 +49,13 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     install_utf8(ctx, &n)?;
     install_timers(ctx, &n)?;
     install_url(ctx, &n)?;
+    #[cfg(feature = "test-hooks")]
+    ctx.globals().set(
+        "__test_cpu_ms",
+        Function::new(ctx.clone(), || {
+            crate::runtime::ThreadCpuClock::now().as_secs_f64() * 1000.0
+        })?,
+    )?;
     ctx.globals().set("__native", n)
 }
 

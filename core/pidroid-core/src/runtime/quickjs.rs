@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rquickjs::function::{Rest, This};
 use rquickjs::promise::MaybePromise;
@@ -16,14 +16,19 @@ use rquickjs::{
     Persistent, Promise, TypedArray, Value,
 };
 
-use super::{HostFn, RuntimeError, RuntimeLimits};
+use super::cpu::{CpuAccount, ThreadCpuClock};
+use super::{HostFn, RuntimeError, RuntimeLimits, Trust};
 use crate::boundary::{self, B64_TAG, BIGINT_TAG};
 use crate::shims::{install_shims, ResumeHook};
 
-/// Start of the current CPU slice, as nanoseconds since `base`.
+/// The actor's CPU watchdog: the current slice and the runtime's cumulative budget, both on
+/// the actor thread's CPU clock ([`ThreadCpuClock`]), so time the thread spends blocked or
+/// descheduled never counts.
 ///
 /// A slice starts every time Rust hands control to JS, before any JS runs, so time spent
-/// awaiting the host never counts. Reset points:
+/// awaiting the host never counts. Its limit is [`RuntimeLimits::cpu_slice`], or
+/// [`RuntimeLimits::trusted_load_slice`] for the slice that loads a [`Trust::Bundled`]
+/// module (until the next slice start). Reset points:
 /// - [`Engine::new`], before shim installation runs `globals.js`;
 /// - [`Engine::load_module`] (declaration and module evaluation) and [`Engine::call`];
 /// - host-promise resolution, in [`host_function`] just before the promise settles;
@@ -33,34 +38,88 @@ use crate::shims::{install_shims, ResumeHook};
 ///   (`crate::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
 ///   starts the slice before each body chunk is handed to JS.
 ///
-/// The interrupt handler installed by [`Engine::new`] reads it.
+/// Every check (each interrupt-handler call and each slice start) also charges the actor's
+/// CPU since the previous check to the [`CpuAccount`] the runtime's blocking closures charge.
+/// An overflow, whoever's charge caused it, trips at the next interrupt check; one seen at a
+/// slice start sets the poison flag, so the JS about to run is stopped at its first interrupt
+/// check and the command is refused even if JS never reaches one.
+///
+/// Every method must run on the actor thread: they all read its CPU clock. The interrupt
+/// handler installed by [`Engine::new`] calls [`SliceClock::check`].
 #[derive(Clone)]
-pub(super) struct SliceClock {
-    base: Instant,
-    start_ns: Arc<AtomicU64>,
+pub(super) struct SliceClock(Arc<SliceState>);
+
+struct SliceState {
+    /// Thread CPU (ns) at the start of the current slice.
+    start_ns: AtomicU64,
+    /// The current slice's limit (ns).
+    limit_ns: AtomicU64,
+    /// Thread CPU (ns) at the previous charge to `cpu`.
+    charged_ns: AtomicU64,
+    slice_ns: u64,
+    trusted_ns: u64,
+    cpu: CpuAccount,
+    /// The actor's poison flag.
+    poisoned: Arc<AtomicBool>,
+}
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl SliceClock {
-    fn new() -> Self {
-        Self {
-            base: Instant::now(),
-            start_ns: Arc::new(AtomicU64::new(0)),
+    /// Call on the actor thread: actor CPU from here on is charged to `cpu`.
+    fn new(limits: &RuntimeLimits, cpu: CpuAccount, poisoned: Arc<AtomicBool>) -> Self {
+        let now = nanos(ThreadCpuClock::now());
+        Self(Arc::new(SliceState {
+            start_ns: AtomicU64::new(now),
+            limit_ns: AtomicU64::new(nanos(limits.cpu_slice)),
+            charged_ns: AtomicU64::new(now),
+            slice_ns: nanos(limits.cpu_slice),
+            trusted_ns: nanos(limits.trusted_load_slice),
+            cpu,
+            poisoned,
+        }))
+    }
+
+    /// Charges the actor's CPU since the previous charge; returns the thread CPU now (ns) and
+    /// whether the cumulative budget is exceeded.
+    fn charge(&self) -> (u64, bool) {
+        let now = nanos(ThreadCpuClock::now());
+        let prev = self.0.charged_ns.swap(now, Ordering::Relaxed);
+        let over = self
+            .0
+            .cpu
+            .charge(Duration::from_nanos(now.saturating_sub(prev)));
+        (now, over)
+    }
+
+    fn start_with_limit(&self, limit_ns: u64) {
+        let (now, over) = self.charge();
+        if over {
+            self.0.poisoned.store(true, Ordering::Relaxed);
         }
+        self.0.start_ns.store(now, Ordering::Relaxed);
+        self.0.limit_ns.store(limit_ns, Ordering::Relaxed);
     }
 
-    fn now_ns(&self) -> u64 {
-        u64::try_from(self.base.elapsed().as_nanos()).unwrap_or(u64::MAX)
-    }
-
-    /// Starts a new slice now.
+    /// Starts a new slice now, limited to [`RuntimeLimits::cpu_slice`].
     pub(super) fn start(&self) {
-        self.start_ns.store(self.now_ns(), Ordering::Relaxed);
+        self.start_with_limit(self.0.slice_ns);
     }
 
-    /// Time spent in the current slice.
-    fn elapsed(&self) -> Duration {
-        let start = self.start_ns.load(Ordering::Relaxed);
-        Duration::from_nanos(self.now_ns().saturating_sub(start))
+    /// Starts a new slice now, limited to [`RuntimeLimits::trusted_load_slice`] until the
+    /// next slice start.
+    fn start_trusted(&self) {
+        self.start_with_limit(self.0.trusted_ns);
+    }
+
+    /// Charges the actor's CPU and returns whether the slice or the cumulative budget is
+    /// exceeded.
+    fn check(&self) -> bool {
+        let (now, over) = self.charge();
+        let used = now.saturating_sub(self.0.start_ns.load(Ordering::Relaxed));
+        over || used > self.0.limit_ns.load(Ordering::Relaxed)
     }
 }
 
@@ -88,17 +147,19 @@ pub(super) struct Engine {
 
 impl Engine {
     /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
-    /// that stops JS once the current slice exceeds `limits.cpu_slice` (setting `poisoned`
-    /// itself, so a trip inside a job run by [`Engine::drive`] poisons too), and stops it
-    /// as soon as JS runs again after `poisoned` is set.
+    /// that stops JS once the current slice exceeds its limit or `cpu` overflows (see
+    /// [`SliceClock`]), setting `poisoned` itself, so a trip inside a job run by
+    /// [`Engine::drive`] poisons too, and stops it as soon as JS runs again after `poisoned`
+    /// is set. Must run on the actor thread.
     pub(super) async fn new(
         limits: RuntimeLimits,
         host: HashMap<String, HostFn>,
+        cpu: CpuAccount,
         poisoned: Arc<AtomicBool>,
     ) -> Result<Self, RuntimeError> {
         let rt = AsyncRuntime::new().map_err(|e| RuntimeError::Js(e.to_string()))?;
         rt.set_memory_limit(limits.heap_bytes).await;
-        let slice = SliceClock::new();
+        let slice = SliceClock::new(&limits, cpu, poisoned.clone());
         let watchdog = slice.clone();
         let tripwire = poisoned.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
@@ -107,7 +168,7 @@ impl Engine {
             }
             // Only the watchdog raises the (uncatchable) interrupt, so tripping it always
             // leaves JS state killed midway.
-            let tripped = watchdog.elapsed() > limits.cpu_slice;
+            let tripped = watchdog.check();
             if tripped {
                 tripwire.store(true, Ordering::Relaxed);
             }
@@ -249,8 +310,12 @@ impl Engine {
         &self,
         name: String,
         source: String,
+        trust: Trust,
     ) -> Result<(), RuntimeError> {
-        self.slice.start();
+        match trust {
+            Trust::Bundled => self.slice.start_trusted(),
+            Trust::Untrusted => self.slice.start(),
+        }
         let key = name.clone();
         let ns = self
             .ctx

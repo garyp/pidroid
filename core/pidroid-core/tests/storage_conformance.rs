@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
+use pidroid_core::runtime::{CpuAccount, RuntimeHandle, RuntimeLimits};
 use pidroid_core::storage::SqliteHost;
 use serde_json::Value;
 
@@ -19,8 +19,10 @@ async fn durable_storage_conformance() {
         panic!("{BUNDLE}: {e}. Run `npm run build:conformance` in runtime-js first")
     });
     let dir = tempfile::tempdir().unwrap();
-    let host = Arc::new(SqliteHost::new(dir.path().to_path_buf())).host_fns();
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    let limits = RuntimeLimits::default();
+    let cpu = CpuAccount::new(&limits);
+    let host = Arc::new(SqliteHost::new(dir.path().to_path_buf(), cpu.clone())).host_fns();
+    let rt = RuntimeHandle::spawn_with_cpu(limits, host, cpu).unwrap();
     rt.load_module("conformance", source).await.unwrap();
     let out = tokio::time::timeout(
         Duration::from_secs(600),
@@ -70,6 +72,9 @@ fn conformance_bundle_fresh() {
         let m = std::fs::metadata(&p)
             .and_then(|m| m.modified())
             .unwrap_or_else(|_| panic!("stale dist: run scripts/test.sh ({name} missing)"));
-        assert!(m >= newest_src, "stale dist: run scripts/test.sh ({name} older than runtime-js/src)");
+        assert!(
+            m >= newest_src,
+            "stale dist: run scripts/test.sh ({name} older than runtime-js/src)"
+        );
     }
 }

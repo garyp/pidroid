@@ -29,6 +29,7 @@ bytes = { workspace = true }
 rusqlite = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
+libc = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's

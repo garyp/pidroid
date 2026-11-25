@@ -26,7 +26,8 @@ use tokio::sync::RwLock;
 use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{Egress, EgressConfig, SecretBinding};
 use crate::runtime::{
-    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
+    AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
+    RuntimeLimits, Trust,
 };
 use crate::storage::SqliteHost;
 
@@ -442,7 +443,12 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .map(|to| vec![(ANTHROPIC_ORIGIN.to_string(), to)])
             .unwrap_or_default(),
     }));
-    let sqlite = Arc::new(SqliteHost::in_data_dir(settings.data_dir.clone()));
+    // Each runtime gets a fresh budget, shared with its storage's blocking closures.
+    let cpu = CpuAccount::new(&settings.limits);
+    let sqlite = Arc::new(SqliteHost::in_data_dir(
+        settings.data_dir.clone(),
+        cpu.clone(),
+    ));
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
 
@@ -451,7 +457,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, cpu))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
     let mut parts = Parts {

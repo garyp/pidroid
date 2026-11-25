@@ -22,7 +22,8 @@
 //! | `sql_close` | `{handle}` | `{}` |
 //!
 //! Rows are objects keyed by column name. Values use the boundary encoding: integers outside
-//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool.
+//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool,
+//! and its thread CPU is charged to the runtime's [`CpuAccount`] (ruling R-c).
 
 mod authorizer;
 
@@ -40,7 +41,7 @@ use serde_json::{json, Map, Value};
 
 use crate::boundary;
 use crate::datadir::DataDir;
-use crate::runtime::HostFn;
+use crate::runtime::{CpuAccount, HostFn};
 
 /// Longest SQL statement text.
 const MAX_SQL_LENGTH: i32 = 1024 * 1024;
@@ -87,18 +88,22 @@ pub struct SqliteHost {
     dir: PathBuf,
     conns: Mutex<HashMap<u64, Conn>>,
     next_handle: AtomicU64,
+    /// The cumulative CPU budget of the runtime these host functions serve.
+    cpu: CpuAccount,
     /// The data directory's lock, held until the last owner of these connections is gone.
     /// Declared last so it is dropped after `conns`.
     _data_dir: Option<Arc<DataDir>>,
 }
 
 impl SqliteHost {
-    /// A host whose databases are files directly inside `dir` (created on first open).
-    pub fn new(dir: PathBuf) -> Self {
+    /// A host whose databases are files directly inside `dir` (created on first open). Every
+    /// call's blocking closure is charged to `cpu`.
+    pub fn new(dir: PathBuf, cpu: CpuAccount) -> Self {
         Self {
             dir,
             conns: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
+            cpu,
             _data_dir: None,
         }
     }
@@ -106,10 +111,10 @@ impl SqliteHost {
     /// A host over `data_dir`'s database directory ([`DataDir::db_dir`]) that keeps the data
     /// directory (and its lock) open while it lives, so the lock cannot be released while any
     /// connection, or a host function that could open one, is still alive.
-    pub fn in_data_dir(data_dir: Arc<DataDir>) -> Self {
+    pub fn in_data_dir(data_dir: Arc<DataDir>, cpu: CpuAccount) -> Self {
         Self {
             _data_dir: Some(data_dir.clone()),
-            ..Self::new(data_dir.db_dir())
+            ..Self::new(data_dir.db_dir(), cpu)
         }
     }
 
@@ -188,7 +193,7 @@ impl SqliteHost {
         Ok(res?)
     }
 
-    /// Wraps `op` as a host function run on the blocking pool.
+    /// Wraps `op` as a host function run on the blocking pool, charging its thread CPU.
     fn host_fn<F>(self: &Arc<Self>, op: F) -> HostFn
     where
         F: Fn(&SqliteHost, Value) -> Result<Value, StorageError> + Send + Sync + 'static,
@@ -199,7 +204,8 @@ impl SqliteHost {
             let host = host.clone();
             let op = op.clone();
             async move {
-                let task = tokio::task::spawn_blocking(move || {
+                let cpu = host.cpu.clone();
+                let task = cpu.spawn_blocking(move || {
                     let args: Value = serde_json::from_str(&json).map_err(|e| {
                         StorageError::SqlError(format!("bad host-call arguments: {e}"))
                     })?;
