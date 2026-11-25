@@ -105,3 +105,18 @@
 - The VFS has a time-of-check/time-of-use window.
 
 The full reviewer reports were delivered in-session. This file is the consolidated record.
+
+---
+
+## Resolution (2026-11-25)
+
+- **Spec delta findings:** applied. Owner decisions OD-32 (narrowed spike) and OD-33 (`render_ui` tool) were recorded.
+- **Stage 9 findings:** the plan was rewritten against the verified Pi and crate APIs.
+- **Stage 9 re-audit** (one allowed per stage), with fresh `implementation-readiness` and `codebase-details` reviewers:
+  - No design problems were found.
+  - Codebase details found 3 Blockers: rustls defaults pulling in aws-lc, missing hyper features and `hyper-util`, and a restart probe that would always read 0.
+  - Both reviewers found Majors on precise build details: entry ordering, test-hook features, unpinned crates, Android TLS verifier setup, a2ui tree-shaking, missing context arguments, actor concurrency, watchdog reset points, call argument shape, runtime swap, Android conformance source, assertion semantics, and the lockfile step.
+  - All were applied in one pass.
+  - The cap for re-audits is reached, and any remaining nits are accepted.
+
+Review concluded. The plan is ready for execution.
