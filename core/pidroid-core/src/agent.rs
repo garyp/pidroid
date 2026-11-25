@@ -6,8 +6,8 @@
 //! before [`Agent::start`]); JS sees only the `pidroid-secret:<provider>` placeholder, which
 //! [`Egress`] swaps for the key in the provider's header. The provider's origin is reached
 //! through `model:<provider>` (allowed for the configured provider); every other origin needs
-//! a `net:` grant. Egress reads the secrets when a runtime is built, so a secret changed
-//! through [`Agent::secrets`] applies from the next runtime restart.
+//! a `net:` grant. A secret changed through [`Agent::secrets`] applies to egress from its next
+//! hop (a fetch already under way may finish with the old value).
 //!
 //! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
 //! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
@@ -34,7 +34,7 @@ use tokio::sync::RwLock;
 use crate::broker::capability::Defaults;
 use crate::broker::{Broker, GrantAdmin, SystemClock};
 use crate::datadir::{DataDir, DataDirError};
-use crate::egress::{is_loopback_origin, Egress, EgressConfig, SecretBinding};
+use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{
     AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
@@ -110,6 +110,36 @@ pub fn store_provider_key(
     let policy = PolicyStore::open(&dir.policy_db())?;
     SecretStore::new(policy, cipher).set(binding, key)?;
     Ok(())
+}
+
+/// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress.
+pub struct AgentSecrets<'a> {
+    store: &'a SecretStore,
+    live: &'a EgressSecrets,
+}
+
+impl AgentSecrets<'_> {
+    /// Every binding, by name. Never values.
+    pub fn list(&self) -> Result<Vec<SecretBinding>, SecretError> {
+        self.store.list()
+    }
+
+    /// [`SecretStore::set`], then refreshes egress.
+    pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError> {
+        let set = self.store.set(binding, value);
+        set.and(self.refresh())
+    }
+
+    /// [`SecretStore::remove`], then refreshes egress.
+    pub fn remove(&self, name: &str) -> Result<(), SecretError> {
+        let removed = self.store.remove(name);
+        removed.and(self.refresh())
+    }
+
+    /// Reloads egress's secrets from the store; on failure egress is left with none.
+    fn refresh(&self) -> Result<(), SecretError> {
+        self.live.replace_with(|| self.store.bindings_with_values())
+    }
 }
 
 pub struct AgentConfig {
@@ -207,8 +237,11 @@ struct Settings {
     policy: Arc<PolicyStore>,
     /// The capability broker over `policy`; shared by every runtime's host functions.
     broker: Arc<Broker>,
-    /// The sealed secrets in `policy`; egress reads them at every part build.
+    /// The sealed secrets in `policy`.
     secrets: SecretStore,
+    /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
+    /// through [`Agent::secrets`].
+    egress_secrets: EgressSecrets,
     data_dir: Arc<DataDir>,
     provider: ProviderConfig,
     origin_rewrites: Vec<(String, String)>,
@@ -258,8 +291,8 @@ impl Agent {
         let policy = PolicyStore::open(&data_dir.policy_db())?;
         let secrets = SecretStore::new(policy.clone(), cfg.cipher);
         let name = &cfg.provider.provider;
-        let has_key = secrets
-            .bindings_with_values()?
+        let bindings = secrets.bindings_with_values()?;
+        let has_key = bindings
             .iter()
             .any(|(b, v)| b.name == *name && !v.trim().is_empty());
         if !has_key {
@@ -274,6 +307,7 @@ impl Agent {
             policy,
             broker,
             secrets,
+            egress_secrets: EgressSecrets::new(bindings),
             data_dir,
             provider: cfg.provider,
             origin_rewrites: cfg.origin_rewrites,
@@ -293,10 +327,13 @@ impl Agent {
         self.settings.broker.admin()
     }
 
-    /// The sealed secrets (core-only, like grants). Egress picks up a change at the next
-    /// runtime restart.
-    pub fn secrets(&self) -> &SecretStore {
-        &self.settings.secrets
+    /// The sealed secrets (core-only, like grants). A change applies to egress from its next
+    /// hop.
+    pub fn secrets(&self) -> AgentSecrets<'_> {
+        AgentSecrets {
+            store: &self.settings.secrets,
+            live: &self.settings.egress_secrets,
+        }
     }
 
     /// Submits user input (idempotent per `request_id`) and waits until it is answered.
@@ -544,7 +581,8 @@ impl Parts {
 /// the harness (which recovers any work interrupted earlier).
 async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
     let egress = Arc::new(Egress::new(EgressConfig {
-        bindings: settings.secrets.bindings_with_values()?,
+        secrets: settings.egress_secrets.clone(),
+        model_origin: Some(settings.provider.origin.clone()),
         origin_rewrites: settings.origin_rewrites.clone(),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));

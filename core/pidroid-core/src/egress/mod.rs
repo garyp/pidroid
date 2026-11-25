@@ -5,14 +5,22 @@
 //! redirects itself (re-checking both on every hop) and streams the body back. Secret values
 //! never enter JS: every string returned (URL, headers, error messages) is scrubbed of them.
 //!
+//! **Each hop**, in order: the placeholder rule (so a refusal spends no grant), then the
+//! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
+//!
 //! **The origin rule** (spec §7.3). A hop's origin is reachable when either:
-//! - it is an origin of a secret binding marked `provider = Some(p)` and `model:<p>` is
-//!   allowed (checked first, so model requests never ask for `net:`); or
-//! - `net:<origin>` with the hop's `{method, url}` is authorized.
+//! - it is the configured model origin ([`EgressConfig::model_origin`]), a current secret
+//!   binding marked `provider = Some(p)` holds it, and `model:<p>` is allowed (checked first,
+//!   so model requests never ask for `net:`); or
+//! - `net:<origin>` with the hop's `{method, url}` is authorized. Every other origin of a
+//!   provider's binding goes this way too.
 //!
 //! Otherwise the hop is refused `CapabilityRequired` or `CapabilityDenied` before any byte is
-//! sent. `OriginNotAllowed` is left for non-http(s) schemes. Substituting a placeholder also
-//! needs `secret:<name>:inject` (default allow).
+//! sent. `OriginNotAllowed` is left for non-http(s) schemes.
+//!
+//! **Secrets** are read through a shared [`EgressSecrets`] handle on every hop, so a removed or
+//! narrowed secret stops being substituted (and a removed provider key stops opening the model
+//! origin) from the next hop on. A fetch already past a hop may finish with the old value.
 //!
 //! **Redirect hops.** The [`Authorized`] values of one `fetch_open` stay in that call, on the
 //! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a `once`
@@ -46,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -130,8 +138,12 @@ impl From<CapabilityError> for EgressError {
 pub struct EgressConfig {
     /// Decides which origins `fetch` may reach (`net:`, `model:` and `secret:` capabilities).
     pub broker: Arc<Broker>,
-    /// Secret bindings and their values (the agent reads them from its `SecretStore`).
-    pub bindings: Vec<(SecretBinding, String /*secret value*/)>,
+    /// Secret bindings and their values, shared with whoever changes them (the agent
+    /// refreshes it from its `SecretStore`).
+    pub secrets: EgressSecrets,
+    /// The configured model provider's origin: the only origin reached through `model:`.
+    /// `None`: every origin needs `net:`.
+    pub model_origin: Option<String>,
     /// Test-only: real origin -> mock origin, applied at connect time after every policy
     /// check. Ignored (with an error log) unless built with the `test-hooks` feature.
     pub origin_rewrites: Vec<(String, String)>,
@@ -150,7 +162,8 @@ impl EgressConfig {
     pub fn new(audit: Arc<dyn AuditSink>, broker: Arc<Broker>) -> Self {
         Self {
             broker,
-            bindings: Vec::new(),
+            secrets: EgressSecrets::default(),
+            model_origin: None,
             origin_rewrites: Vec::new(),
             dns_overrides: Vec::new(),
             header_timeout: Duration::from_secs(60),
@@ -164,20 +177,91 @@ pub(crate) fn origin_of(url: &Url) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
-/// The origin of a hop the origin rule allowed; only [`Inner::authorize_hop`] makes one, so
+/// The secrets egress applies: bindings with their values. Cloning shares it; [`Self::replace`]
+/// applies from the next hop of every egress holding a clone.
+#[derive(Clone, Default)]
+pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>);
+
+#[derive(Default)]
+struct SecretSet {
+    bindings: Vec<(SecretBinding, String)>,
+    /// Every value this handle ever held, as is and as it appears inside a JSON string: an
+    /// old value a server echoes back after a change is still scrubbed.
+    redact: Vec<String>,
+}
+
+impl SecretSet {
+    /// The provider of a binding marked as a provider's that holds `origin`.
+    fn provider_of(&self, origin: &str) -> Option<&str> {
+        self.bindings.iter().find_map(|(b, _)| {
+            let p = b.provider.as_deref()?;
+            b.origins
+                .iter()
+                .any(|o| secrets::normalize_origin(o).as_deref() == Some(origin))
+                .then_some(p)
+        })
+    }
+}
+
+impl EgressSecrets {
+    pub fn new(bindings: Vec<(SecretBinding, String)>) -> Self {
+        let s = Self::default();
+        s.replace(bindings);
+        s
+    }
+
+    /// Replaces the bindings; new hops use them.
+    pub fn replace(&self, bindings: Vec<(SecretBinding, String)>) {
+        let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
+        *cur = Arc::new(Self::set(&cur, bindings));
+    }
+
+    /// Replaces the bindings with what `read` returns, holding the write lock while it runs,
+    /// so concurrent refreshes cannot install an older read last. If `read` fails, egress is
+    /// left with no secrets at all (fail closed) and the error is returned.
+    pub fn replace_with<E>(
+        &self,
+        read: impl FnOnce() -> Result<Vec<(SecretBinding, String)>, E>,
+    ) -> Result<(), E> {
+        let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let res = read();
+        let (bindings, res) = match res {
+            Ok(b) => (b, Ok(())),
+            Err(e) => (Vec::new(), Err(e)),
+        };
+        *cur = Arc::new(Self::set(&cur, bindings));
+        res
+    }
+
+    fn set(old: &SecretSet, bindings: Vec<(SecretBinding, String)>) -> SecretSet {
+        let mut redact: HashSet<String> = old.redact.iter().cloned().collect();
+        for (_, v) in bindings.iter().filter(|(_, v)| !v.is_empty()) {
+            let quoted = serde_json::to_string(v).unwrap_or_default();
+            redact.insert(v.clone());
+            redact.insert(quoted[1..quoted.len() - 1].to_string());
+        }
+        SecretSet {
+            bindings,
+            redact: redact.into_iter().collect(),
+        }
+    }
+
+    fn current(&self) -> Arc<SecretSet> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
 /// `send` is reached for authorized origins only.
 struct HopOrigin(String);
 
 /// The checked, immutable policy plus the client and open bodies.
 struct Inner {
     broker: Arc<Broker>,
-    bindings: Vec<(SecretBinding, String)>,
-    /// Normalised binding origin -> model provider, for bindings marked as a provider's.
-    provider_origins: HashMap<String, String>,
+    secrets: EgressSecrets,
+    /// Normalised [`EgressConfig::model_origin`].
+    model_origin: Option<String>,
     rewrites: HashMap<String, Url>,
-    /// Non-empty secret values (raw and JSON-escaped), scrubbed from the URL, headers and
-    /// error messages returned to JS.
-    secrets: Vec<String>,
     client: reqwest::Client,
     header_timeout: Duration,
     audit: Arc<dyn AuditSink>,
@@ -236,28 +320,10 @@ impl Egress {
             .build()
             .expect("egress HTTP client");
 
-        let provider_origins = cfg
-            .bindings
-            .iter()
-            .filter_map(|(b, _)| Some((b.provider.as_ref()?, &b.origins)))
-            .flat_map(|(p, origins)| {
-                origins
-                    .iter()
-                    .filter_map(|o| Some((secrets::normalize_origin(o)?, p.clone())))
-            })
-            .collect();
-        // Each secret as is and as it appears inside a JSON string.
-        let secrets = cfg
-            .bindings
-            .iter()
-            .filter(|(_, v)| !v.is_empty())
-            .flat_map(|(_, v)| {
-                let quoted = serde_json::to_string(v).unwrap_or_default();
-                [v.clone(), quoted[1..quoted.len() - 1].to_string()]
-            })
-            .collect::<HashSet<String>>()
-            .into_iter()
-            .collect();
+        let model_origin = cfg
+            .model_origin
+            .as_deref()
+            .and_then(secrets::normalize_origin);
         let rewrites = rewrites(cfg.origin_rewrites);
 
         let (stop, stopped) = oneshot::channel::<()>();
@@ -280,10 +346,9 @@ impl Egress {
         Self {
             inner: Arc::new(Inner {
                 broker: cfg.broker,
-                bindings: cfg.bindings,
-                provider_origins,
+                secrets: cfg.secrets,
+                model_origin,
                 rewrites,
-                secrets,
                 client,
                 header_timeout: cfg.header_timeout,
                 audit: cfg.audit,
@@ -445,7 +510,7 @@ impl Inner {
     /// Replaces every secret value in `s`.
     fn redact(&self, s: &str) -> String {
         let mut out = s.to_string();
-        for secret in &self.secrets {
+        for secret in &self.secrets.current().redact {
             if out.contains(secret.as_str()) {
                 out = out.replace(secret.as_str(), REDACTED);
             }
@@ -457,15 +522,19 @@ impl Inner {
     /// case. Such headers are dropped.
     fn name_has_secret(&self, name: &str) -> bool {
         self.secrets
+            .current()
+            .redact
             .iter()
             .any(|s| name.contains(s.to_ascii_lowercase().as_str()))
     }
 
-    /// The origin rule for the hop to `req.url` (see the module docs). `auths` holds the
-    /// [`Authorized`] values of this `fetch_open`'s earlier hops; a fresh one is added to it.
-    fn authorize_hop(
+    /// Readies the hop to `req.url` (see the module docs): strips substituted secrets not
+    /// bound to its origin, applies the placeholder rule with the current secrets, then the
+    /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
+    /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops.
+    fn prepare_hop(
         &self,
-        req: &PreparedRequest,
+        req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
@@ -474,14 +543,59 @@ impl Inner {
                 req.url.scheme()
             )));
         };
+        req.headers.retain(|h| match &h.secret_origins {
+            Some(origins) => origins.contains(&origin),
+            None => true,
+        });
+        let set = self.secrets.current();
+        // The secrets whose placeholder is used, read before substitution replaces it.
+        let used: Vec<&str> = set
+            .bindings
+            .iter()
+            .filter(|(b, _)| {
+                let value = format!("{}{}", b.prefix, b.placeholder());
+                req.headers.iter().any(|h| {
+                    h.secret_origins.is_none()
+                        && h.name.eq_ignore_ascii_case(&b.header)
+                        && h.value == value
+                })
+            })
+            .map(|(b, _)| b.name.as_str())
+            .collect();
+        check_and_substitute(req, &set.bindings).map_err(|e| self.audit_refusal(&origin, e))?;
+        let hop = self.authorize_hop(req, origin, &set, auths)?;
+        for name in used {
+            let inject = CapabilityRequest::new(
+                Capability::Secret {
+                    name: name.to_string(),
+                },
+                Params::None,
+            )
+            .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
+            self.broker.authorize(&inject, None)?;
+        }
+        Ok(hop)
+    }
+
+    /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`.
+    fn authorize_hop(
+        &self,
+        req: &PreparedRequest,
+        origin: String,
+        set: &SecretSet,
+        auths: &mut Vec<Authorized>,
+    ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
             EgressError::CapabilityDenied(format!("{origin}: {}", e.0))
         };
-        if let Some(provider) = self.provider_origins.get(&origin) {
+        let provider = (self.model_origin.as_deref() == Some(origin.as_str()))
+            .then(|| set.provider_of(&origin))
+            .flatten();
+        if let Some(provider) = provider {
             let model = CapabilityRequest::new(
                 Capability::Model {
-                    provider: provider.clone(),
+                    provider: provider.to_string(),
                 },
                 Params::None,
             )
@@ -503,37 +617,6 @@ impl Inner {
             auths.push(self.broker.authorize(&net, None)?);
         }
         Ok(HopOrigin(origin))
-    }
-
-    /// Applies the placeholder rule for `origin`, then authorizes `secret:<name>:inject` for
-    /// each secret it substituted.
-    fn substitute(&self, req: &mut PreparedRequest, origin: &str) -> Result<(), EgressError> {
-        // The bindings whose placeholder is used, read before substitution replaces it.
-        let used: Vec<&str> = self
-            .bindings
-            .iter()
-            .filter(|(b, _)| {
-                let value = format!("{}{}", b.prefix, b.placeholder());
-                req.headers.iter().any(|h| {
-                    h.secret_origins.is_none()
-                        && h.name.eq_ignore_ascii_case(&b.header)
-                        && h.value == value
-                })
-            })
-            .map(|(b, _)| b.name.as_str())
-            .collect();
-        check_and_substitute(req, &self.bindings).map_err(|e| self.audit_refusal(origin, e))?;
-        for name in used {
-            let inject = CapabilityRequest::new(
-                Capability::Secret {
-                    name: name.to_string(),
-                },
-                Params::None,
-            )
-            .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
-            self.broker.authorize(&inject, None)?;
-        }
-        Ok(())
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -609,8 +692,7 @@ impl Inner {
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let mut origin = self.authorize_hop(&req, &mut auths)?;
-        self.substitute(&mut req, &origin.0)?;
+        let mut origin = self.prepare_hop(&mut req, &mut auths)?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -676,8 +758,7 @@ impl Inner {
     }
 
     /// Moves `req` to the redirect target `next`: rewrites the method and body as `fetch`
-    /// does, re-checks the origin rule, strips substituted secrets not bound to the new origin
-    /// and re-scans for placeholders. Returns the new origin.
+    /// does, then readies the new hop ([`Self::prepare_hop`]). Returns the new origin.
     fn redirect_hop(
         &self,
         req: &mut PreparedRequest,
@@ -697,13 +778,7 @@ impl Inner {
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
         req.url = next;
-        let origin = self.authorize_hop(req, auths)?;
-        req.headers.retain(|h| match &h.secret_origins {
-            Some(origins) => origins.contains(&origin.0),
-            None => true,
-        });
-        self.substitute(req, &origin.0)?;
-        Ok(origin)
+        self.prepare_hop(req, auths)
     }
 
     /// Sends one hop and waits for its response headers, at most `header_timeout` and until
@@ -926,7 +1001,7 @@ mod tests {
             "http://10.0.0.1/x",
             "http://[::ffff:192.168.0.1]/",
         ] {
-            let err = inner.authorize_hop(&req(url), &mut auths).err().unwrap();
+            let err = inner.prepare_hop(&mut req(url), &mut auths).err().unwrap();
             assert!(
                 matches!(err, EgressError::CapabilityRequired(_)),
                 "{url}: {err}"
@@ -935,7 +1010,7 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .authorize_hop(&req("http://127.0.0.1:9/x"), &mut auths)
+            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths)
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
             let err = inner.send(&req(url), &authorized, None).await.unwrap_err();
@@ -947,7 +1022,7 @@ mod tests {
         // The authorized origin's own literal and its rewrite target pass the check (the
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
-            let origin = inner.authorize_hop(&req(url), &mut auths).unwrap();
+            let origin = inner.prepare_hop(&mut req(url), &mut auths).unwrap();
             let err = inner.send(&req(url), &origin, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }

@@ -9,10 +9,11 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{grant, granted_broker, net};
+use common::{grant, granted_broker, net, test_config};
+use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{Broker, GrantScope};
-use pidroid_core::egress::{Egress, EgressConfig, SecretBinding};
+use pidroid_core::broker::{Broker, GrantScope, GrantSpec, Target};
+use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
@@ -50,7 +51,8 @@ fn host_broker(
     rewrites: Vec<(String, String)>,
 ) -> HashMap<String, HostFn> {
     Arc::new(Egress::new(EgressConfig {
-        bindings,
+        secrets: EgressSecrets::new(bindings),
+        model_origin: Some(ANTHROPIC.into()),
         origin_rewrites: rewrites,
         ..EgressConfig::new(Arc::new(RecordingSink::default()), broker)
     }))
@@ -63,7 +65,8 @@ fn host(
     rewrites: Vec<(String, String)>,
 ) -> HashMap<String, HostFn> {
     Arc::new(Egress::new(EgressConfig {
-        bindings,
+        secrets: EgressSecrets::new(bindings),
+        model_origin: Some(ANTHROPIC.into()),
         origin_rewrites: rewrites,
         ..config(allowed)
     }))
@@ -805,7 +808,7 @@ async fn refusal_audited() {
     let audit = Arc::new(RecordingSink::default());
     let v = run(
         Arc::new(Egress::new(EgressConfig {
-            bindings: vec![binding(&[&o], "x-api-key", "")],
+            secrets: EgressSecrets::new(vec![binding(&[&o], "x-api-key", "")]),
             ..audited(&[&o], audit.clone())
         }))
         .host_fns(),
@@ -995,4 +998,257 @@ async fn secret_inject_denied() {
     .await;
     assert_refused(&v, "CapabilityDenied");
     assert!(server.requests().is_empty());
+}
+
+// ---- Task 12b fix round 1 ----
+
+/// `n` scripted `ok` answers on `path`.
+fn ok_routes(path: &'static str, n: usize) -> (&'static str, Vec<Vec<Step>>) {
+    let scripts = (0..n)
+        .map(|_| vec![Step::Chunk(b"ok".to_vec()), Step::End])
+        .collect();
+    (path, scripts)
+}
+
+#[tokio::test]
+async fn once_grant_does_not_cover_other_origin() {
+    let second = ScriptedServer::start(vec![ok_route("/b")]).await;
+    let b = second.origin();
+    let first = ScriptedServer::start(vec![(
+        "/start",
+        vec![vec![Step::Redirect(302, format!("{b}/b"))]],
+    )])
+    .await;
+    let a = first.origin();
+    let broker = granted_broker(&[]);
+    grant(&broker, net(&a), Mode::Allow, GrantScope::Once);
+    let v = run(
+        host_broker(broker, vec![], vec![]),
+        &a,
+        &catching(r#"await fetch(origin + "/start")"#),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("CapabilityRequired: net:{b} ")),
+        "{v}"
+    );
+    assert_eq!(first.requests().len(), 1);
+    assert!(second.requests().is_empty());
+}
+
+#[tokio::test]
+async fn model_origin_redirect_to_other_origin_refused() {
+    let other = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let x = other.origin();
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![vec![Step::Redirect(307, format!("{x}/x"))]],
+    )])
+    .await;
+    let m = model.origin();
+    let mut b = binding(&[ANTHROPIC], "x-api-key", "");
+    b.0.provider = Some("anthropic".into());
+    let v = run(
+        host_broker(granted_broker(&[]), vec![b], vec![(ANTHROPIC.into(), m.clone())]),
+        &m,
+        &catching(
+            r#"await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": "pidroid-secret:anthropic" }, body: "{}" })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    assert_eq!(model.requests().len(), 1);
+    assert!(other.requests().is_empty());
+}
+
+#[tokio::test]
+async fn scheme_change_authorized_afresh() {
+    let server = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let o = server.origin();
+    let https = o.replacen("http://", "https://", 1);
+    let first = ScriptedServer::start(vec![(
+        "/start",
+        vec![vec![Step::Redirect(302, format!("{https}/x"))]],
+    )])
+    .await;
+    // The same host (and port) over https is another origin: the http grant does not cover
+    // it, even an `Always` one.
+    let a = first.origin();
+    let broker = granted_broker(&[&a, &o]);
+    let v = run(
+        host_broker(broker, vec![], vec![]),
+        &a,
+        &catching(r#"await fetch(origin + "/start")"#),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("CapabilityRequired: net:{https} ")),
+        "{v}"
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn placeholder_refusal_spends_no_once_grant() {
+    let server = ScriptedServer::start(vec![ok_route("/p")]).await;
+    let o = server.origin();
+    let broker = granted_broker(&[]);
+    grant(&broker, net(&o), Mode::Allow, GrantScope::Once);
+    let v = run(
+        host_broker(broker, vec![binding(&[&o], "x-api-key", "")], vec![]),
+        &o,
+        r#"let first;
+           try {
+             await fetch(origin + "/p", { method: "POST", body: "pidroid-secret:anthropic" });
+             first = "sent";
+           } catch (e) { first = String(e.message); }
+           const res = await fetch(origin + "/p");
+           return { first, second: await res.text() };"#,
+    )
+    .await;
+    assert!(
+        v["first"]
+            .as_str()
+            .unwrap()
+            .starts_with("PlaceholderMisuse:"),
+        "{v}"
+    );
+    assert_eq!(v["second"], json!("ok"));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn provider_binding_other_origin_needs_net() {
+    let server = ScriptedServer::start(vec![ok_route("/o")]).await;
+    let o = server.origin();
+    let mut b = binding(&[ANTHROPIC, &o], "x-api-key", "");
+    b.0.provider = Some("anthropic".into());
+    let v = run(
+        host_broker(granted_broker(&[]), vec![b], vec![]),
+        &o,
+        &catching(
+            r#"await fetch(origin + "/o", { headers: { "x-api-key": "pidroid-secret:anthropic" } })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    assert!(server.requests().is_empty());
+}
+
+/// `fetch_open` through the agent's live host table; `Err` is the message JS would see.
+async fn agent_fetch(agent: &Agent, url: &str, secret: &str) -> Result<Value, String> {
+    let args = json!({
+        "method": "GET",
+        "url": url,
+        "headers": [["x-extra-key", format!("pidroid-secret:{secret}")]],
+        "body": null,
+    });
+    agent
+        .debug_host_call("fetch_open", &args.to_string())
+        .await
+        .map(|v| serde_json::from_str(&v).unwrap())
+}
+
+fn extra(origins: &[&str]) -> SecretBinding {
+    SecretBinding {
+        name: "extra".into(),
+        origins: origins.iter().map(|s| s.to_string()).collect(),
+        header: "x-extra-key".into(),
+        prefix: String::new(),
+        provider: None,
+    }
+}
+
+fn extra_key(reqs: &[test_support::Recorded]) -> Vec<String> {
+    reqs.iter()
+        .flat_map(|r| r.headers.iter())
+        .filter(|(k, _)| k == "x-extra-key")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn removed_secret_not_substituted() {
+    let server = ScriptedServer::start(vec![ok_routes("/e", 2)]).await;
+    let o = server.origin();
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::start(test_config(dir.path(), "http://127.0.0.1:9"))
+        .await
+        .unwrap();
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: net(&o),
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    agent.secrets().set(extra(&[&o]), "extra-value").unwrap();
+    agent_fetch(&agent, &format!("{o}/e"), "extra")
+        .await
+        .unwrap();
+    assert_eq!(extra_key(&server.requests()), vec!["extra-value"]);
+
+    agent.secrets().remove("extra").unwrap();
+    let err = agent_fetch(&agent, &format!("{o}/e"), "extra")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    assert_eq!(server.requests().len(), 1, "nothing sent after removal");
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn narrowed_binding_stops_at_dropped_origin() {
+    let kept = ScriptedServer::start(vec![ok_routes("/k", 2)]).await;
+    let dropped = ScriptedServer::start(vec![ok_routes("/d", 2)]).await;
+    let (k, d) = (kept.origin(), dropped.origin());
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::start(test_config(dir.path(), "http://127.0.0.1:9"))
+        .await
+        .unwrap();
+    for o in [&k, &d] {
+        agent
+            .grants()
+            .set(GrantSpec {
+                capability: net(o),
+                target: Target::Any,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+            })
+            .unwrap();
+    }
+    agent
+        .secrets()
+        .set(extra(&[&k, &d]), "extra-value")
+        .unwrap();
+    agent_fetch(&agent, &format!("{d}/d"), "extra")
+        .await
+        .unwrap();
+    assert_eq!(extra_key(&dropped.requests()), vec!["extra-value"]);
+
+    agent.secrets().set(extra(&[&k]), "extra-value").unwrap();
+    let err = agent_fetch(&agent, &format!("{d}/d"), "extra")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    assert_eq!(
+        dropped.requests().len(),
+        1,
+        "nothing sent to the dropped origin"
+    );
+    agent_fetch(&agent, &format!("{k}/k"), "extra")
+        .await
+        .unwrap();
+    assert_eq!(extra_key(&kept.requests()), vec!["extra-value"]);
+    agent.close().await.unwrap();
 }
