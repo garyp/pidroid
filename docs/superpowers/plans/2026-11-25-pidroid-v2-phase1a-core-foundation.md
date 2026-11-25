@@ -1,0 +1,1245 @@
+# PiDroid v2 Phase 1a (Core Foundation) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Harden the Phase 0 JS host and build the headless, Linux-testable Rust/JS core that the rest of Phase 1 stands on. That means:
+
+- the `AgentRuntime` trait and better watchdogs;
+- the full `ExecutionEnv` over the VFS;
+- the capability broker with approvals and audit;
+- secret bindings and SSRF-filtered egress;
+- the model gateway budget;
+- export and restore;
+- the SQL and placeholder adversarial tests.
+
+**Architecture:**
+
+- `core/pidroid-core` keeps Phase 0's actor runtime, shims, egress and SQLite facade. It adds these Rust-only modules:
+  - `datadir` (layout and lock);
+  - `policy` (`policy.db`, audit, notices);
+  - `broker` (capabilities, grants, approvals);
+  - `vfs`;
+  - `secrets`;
+  - `gateway`;
+  - `diag`;
+  - `export`.
+
+  `Agent` stays the façade that owns them.
+- The runtime reaches them only through JSON host functions. The approval channel and every grant or secret change are Rust APIs that no host function exposes.
+- `runtime-js` gains `VfsExecutionEnv`, the approvals gate, `request_grant`, the `fs-tools` extension and the `pidroid:*` module plumbing.
+- `pidroid-cli` becomes the stand-in for the trusted UI (plan 1c).
+
+**Tech Stack:**
+
+- Rust (Phase 0's toolchain or newer; `std::fs::File::try_lock` needs 1.89+). rquickjs 0.14.0 (QuickJS-ng), rusqlite, reqwest/rustls (ring).
+- New crates: `libc`, `aes-gcm`, `age`, `tar`, `typify`, `proptest`.
+- Node only to build `runtime-js/dist` (esbuild). Pi Durable 1.6.0.
+
+**Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Read §5, §6.3–6.4, §7.1–7.5, §7.11, §9, §10, §11 Phase 1, §13 and §14.
+
+**Owner decisions:** [`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`](../decisions/2026-11-24-pidroid-v2-owner-decisions.md): OD-13, OD-14, OD-17, OD-18, OD-19, OD-21, OD-25, OD-30, OD-32.
+
+**Phase 0 inputs:**
+
+- [plan](2026-11-24-pidroid-v2-phase0-js-host-spike.md);
+- [spike report](../spikes/2026-11-24-spike-0.1-js-host.md), including its "Deviations and rulings" and "Accepted residual risks / carried to Phase 1" sections.
+
+Crates live at `core/<crate>`, not at `core/crates/<crate>` as the Phase 0 plan's file table says.
+
+## Global Constraints
+
+Every task's requirements include this section. "(proposal)" marks a value this plan chose where the spec, the ODs and the Phase 0 report are silent.
+
+### Carried from Phase 0 (still binding)
+
+- **Exact pins, no `^` or `~`.** JS:
+  - `@earendil-works/pi-durable` 1.6.0
+  - `@earendil-works/pi-ai` 1.6.0
+  - `@earendil-works/chord` 1.6.0
+  - `@a2ui/agent` 0.2.1
+  - dev: `esbuild` 0.28.2, `typescript` 6.0.3
+
+  Rust: every crate in Phase 0's table at its Phase 0 version. Commit `package-lock.json` and `Cargo.lock`.
+- **No JS test framework.** Durable's conformance cases take a plain assertions object. `runtime-js/src/conformance.ts` already has one.
+- **Boundary encoding.** Each host call takes and returns one JSON string. Bytes cross as `{"$b64"}`, `bigint` as `{"$bigint"}`, and `undefined` is dropped.
+- **Host errors.** A failed host call rejects with `Error("<Code>: <detail>")`, and tests match on `<Code>`. Phase 0's codes are `OriginNotAllowed`, `PlaceholderMisuse`, `Network`, `SqlDenied`, `SqlError`, `BadHandle` and `Aborted`. This plan adds:
+  - `CapabilityRequired`
+  - `CapabilityDenied`
+  - `LimitExceeded`
+  - `SsrfBlocked`
+  - `BudgetExceeded`
+- **The placeholder rule.** It is unchanged (Phase 0 plan, "Secrets"). Rust substitutes `<prefix><value>` only when all of these hold:
+  - the header name matches the binding's header (case-insensitive);
+  - the header value equals `<prefix>pidroid-secret:<name>`;
+  - the request origin is in the binding's origins.
+
+  `pidroid-secret:` anywhere else refuses the whole request before any byte is sent.
+- **SQLite lockdown** (Phase 0, unchanged):
+  - WAL and `synchronous=NORMAL`;
+  - `SQLITE_LIMIT_ATTACHED` set to 0;
+  - an authorizer that denies `Attach`, `Detach` and `load_extension`, and every pragma except `user_version`, `table_info`, `index_list`, `index_info` and `foreign_key_list`;
+  - SQL text capped at 1 MiB and values at 16 MiB.
+
+  Spike 0.1 needed no pragma additions. Raise the allowlist only from pragmas a conformance run actually issues.
+- **Ruling 8 stays.** Origin rewrites need `test-hooks`, and their target must be loopback.
+- **Feature unification.** `pidroid-cli`'s dev-dependency enables `pidroid-core/test-hooks`. So the build without test hooks must be `cargo test -p pidroid-core`, never `cargo test --workspace`.
+- **The `retryBaseDelayMs` boot option** and `AgentConfig::retry_base_delay_ms` stay.
+
+### New dependencies (proposal; versions current on crates.io and npm on 2026-11-25)
+
+Add them exactly, the same way as Phase 0's pins.
+
+| Dependency | Version | Settings and use |
+|---|---|---|
+| `libc` | 0.2.191 (already in `Cargo.lock`) | `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` (Task 3) |
+| `async-trait`, `serde` | Phase 0 workspace pins | now direct deps of `pidroid-core` (Task 2) |
+| `aes-gcm` | 0.11.1 | `default-features = false`, features `["aes", "alloc"]`; nonces from the pinned `getrandom` (Task 12) |
+| `age` | 0.12.1 | default features; passphrase (scrypt) recipient only (Task 18; spec §14 "encryption library", "e.g. `age`") |
+| `tar` | 0.4.46 | archive inside the age stream (Task 18) |
+| `typify` | 0.10.1 | default features (`import_types!` macro); Rust half of spec §14 "JSON-Schema code generators" (Task 7) |
+| `proptest` | 1.9.2 | dev only; the property tests of spec §10 |
+| `@earendil-works/pi-schema` | 1.6.0 | direct runtime-js dep for `defineSignal` schemas (already transitive) |
+| `json-schema-to-typescript` | 16.0.0 | runtime-js dev dep; TS half of the code generators (Task 7) |
+
+If a pinned crate fails to build for `aarch64-linux-android` (the `scripts/test.sh` NDK step), record it in the task's commit message and pick the nearest version that builds. Do not drop the feature.
+
+### Runtime limits (spec §7.2, §14 "CPU budget and heap cap values")
+
+| Limit | Value | Source |
+|---|---|---|
+| Agent heap cap | 256 MiB | Phase 0 |
+| CPU slice | 2 s of **thread CPU time** (`CLOCK_THREAD_CPUTIME_ID`) per slice; slices start where Phase 0 starts them | Phase 0 value; clock change from the Phase 0 report |
+| Trusted bundle-load slice | 20 s of thread CPU time, only for `load_module` with `Trust::Bundled` (the embedded `agent.mjs`) | (proposal): about 10× the 1.8 s unoptimised parse |
+| Cumulative budget | at most 30 s of runtime-thread CPU in any rolling 60 s window | (proposal) |
+| `settings.restartLimit` | 10 | spec §7.1 "e.g. 10"; spike: a runtime discard counts like a process death |
+
+A trip of any of these is `CpuBudgetExceeded`, and the runtime is discarded and rebooted as in Phase 0.
+
+The cumulative budget covers async runaway. Rust cannot attribute CPU to a turn or a task without trusting JS, so the budget bounds the whole runtime thread over a window (proposal; spike "Async runaway").
+
+### Native table caps (proposal; spike "Uncapped native tables")
+
+| Table | Cap |
+|---|---|
+| Live timers | 10,000 |
+| Live `TextDecoder`s | 1,024 |
+| Open, unread fetch bodies | 64 |
+| SQLite handles (facade plus `pidroid:db`) | 64 |
+| VFS binary readers | 256 |
+| VFS directory readers | 256 |
+| VFS watches | 32 |
+| Entries in one watched tree | 10,000 |
+
+Opening one more fails with `LimitExceeded`. VFS calls report it as `FileError` code `invalid` with the message `LimitExceeded: …`.
+
+### Data directory layout (proposal)
+
+```text
+<data>/LOCK                     exclusive lock held by Agent and by every offline CLI command
+<data>/db/harness.db            Durable (spec name; Phase 0 called it agent.db)
+<data>/db/telemetry.db          pi-telemetry spans (Task 17)
+<data>/db/ext/<namespace>.db    pidroid:db (Task 16)
+<data>/policy/policy.db         Rust only; no facade can name it
+<data>/vfs/{files,inbox,workspace,extensions}/
+<data>/keys/secret.key          Linux FileKeyCipher only (Task 12); Android Keystore is plan 1b
+```
+
+### Capabilities (spec §7.3, table copied verbatim)
+
+| Capability | Default |
+|---|---|
+| `fs:/workspace:{read,write}` | allow |
+| `fs:/files:read` / `fs:/files:write` | allow / ask |
+| `fs:/inbox:read` | allow |
+| `net:<origin>` | ask on first use per origin, then the user chooses the scope |
+| `secret:<name>:inject` | allow, toward that secret's own origins only |
+| `db:<namespace>` | allow, own namespace (advisory) |
+| `surface:write` | allow |
+| `device:share`, `device:intents.open` | ask |
+| `device:notify.post` | allow |
+| `model:<provider>` | allow for the configured provider |
+| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only |
+
+These are proposals:
+
+- **Anything not in the table is denied.** That includes `fs:/inbox:write`, all of `fs:/extensions:*` and `model:` for a provider that is not configured.
+- **Core-only names are never grantable.** They use the reserved prefix `core:` (`core:extensions`, `core:pins`, `core:grants`, `core:secrets`). The capability parser returns `CoreOnly` for them.
+- **Grant scopes** are `once` (consumed by the first matching host call), `1 h` (spec §3 "e.g. 1 h") and `always`.
+- **Precedence:** a grant with exact parameters beats a path-prefix grant, which beats a capability-wide grant, which beats the default. At equal specificity, deny beats ask, which beats allow. Expired and consumed grants are ignored.
+- **A "deny" answer** with scope `once` mints no grant and only blocks the call. Deny with `1 h` or `always` mints a deny grant.
+
+### Egress SSRF filter (spec §7.3, "Network egress")
+
+The filter checks the **resolved IP at connect time** on every hop. It runs inside a custom `reqwest::dns::Resolve`, so the addresses checked are exactly the ones reqwest connects to.
+
+These addresses are blocked unless explicitly granted (the spec names private, loopback and link-local; the rest is a proposal):
+
+- IPv4:
+  - `0.0.0.0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`;
+  - `192.0.0/24`, `192.0.2/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`;
+  - `224/4`, `240/4`.
+- IPv6:
+  - `::/128`, `::1`, `fc00::/7`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`;
+  - for `::ffff:0:0/96` and `64:ff9b::/96`, the embedded IPv4 address is checked.
+
+**Explicit grant** (proposal): a private address is allowed only when the request's origin host is an IP literal equal to that address, or is `localhost` resolving to loopback, **and** that origin is authorized. A hostname never reaches a private address. That is what stops DNS rebinding.
+
+Test-only origin rewrites count as authorized for their loopback target.
+
+### Secrets and providers (spec §7.3, OD-25, OD-30)
+
+- **Storage:** secrets live in `policy.db` table `secrets`, sealed by a `SecretCipher`:
+  - on Linux and in tests, `FileKeyCipher`: AES-256-GCM with a 12-byte random nonce prefix, and a key file at mode 0600 (proposal);
+  - on Android, the Keystore cipher is plan 1b.
+- **Presets** (OD-25). These are pi-ai `KnownApi` names, checked in `pi-ai/dist/types.d.ts`:
+
+  | Preset | Header | Prefix |
+  |---|---|---|
+  | `anthropic-messages` | `x-api-key` | `""` |
+  | `openai-completions` | `authorization` | `"Bearer "` |
+  | `google-generative-ai` | `x-goog-api-key` | `""` |
+
+- **The v1 provider** is `anthropic`:
+  - origin `https://api.anthropic.com`;
+  - model `claude-haiku-5-5` (from Phase 0);
+  - env name `ANTHROPIC_API_KEY`;
+  - placeholder `pidroid-secret:anthropic`.
+
+### Model gateway (spec §7.5, §14 "default request and byte cap values")
+
+- **Daily caps** (proposal):
+  - 1,000 requests and 1 GiB per UTC calendar day;
+  - bytes are request plus response bytes;
+  - they apply to every origin of any binding marked as a model provider, whatever JS path sends the request.
+- **At 80%:** one notice per metric per day.
+- **At the cap:** requests are refused with `BudgetExceeded`, with one notice and one audit row. The cap is checked when a request starts, so a response already streaming finishes.
+- **The user** can raise or lift each cap; `None` means unlimited.
+- **No per-provider usage parsing in Rust** (§7.5). Spend comes from Durable's `harness.usage()`.
+
+### SQL hardening (spec §14)
+
+- **Progress handler** (proposal): every 1,000 VM steps it checks the statement's wall time. Over 5 s, the statement fails with `SqlError: interrupted`.
+- **Size quotas** (proposal): `PRAGMA max_page_count` is set before the authorizer, from the file's page size:
+  - `harness.db`: 2 GiB;
+  - every other facade database: 256 MiB.
+- The facade refuses the reserved name `policy.db` with `BadHandle`.
+
+### Observability and recovery (spec §7.4, §7.11, §13)
+
+- **Durable `onReport`** goes to the `policy.db` table `reports`, a ring of the newest 10,000 rows (proposal).
+- **Telemetry spans** go to `telemetry.db` through chord's `createSqliteTelemetry` over the facade, with `retentionMs` of 7 days (upstream default).
+- **`storage_failed` recovery.** The Rust core reopens storage after backoffs of 1 s, 4 s and 16 s (proposal; spec: up to 3 attempts). After that the Agent is `Terminal`, and a notice offers export.
+
+### Export format (spec §7.4)
+
+- **Encryption:** an `age` passphrase (scrypt) recipient over a `tar` archive.
+- **Contents:**
+  - `manifest.json`: `{"format":1,"createdMs":…,"pidroidCore":"<crate version>"}`;
+  - a snapshot of every `db/**.db`, made with the SQLite backup API;
+  - `policy/policy.db`, with the snapshot's `secrets` rows deleted;
+  - `vfs/files/**`;
+  - `vfs/extensions/**`.
+- **Left out:** `vfs/workspace`, `vfs/inbox`, `keys/` and every secret. Restore empties the workspace and inbox (proposal).
+
+### VFS (spec §7.4)
+
+- **Mounts:** `/files`, `/inbox`, `/workspace` and `/extensions`. `/shared` (SAF) arrives with plan 1b's platform adapter.
+- **Canonicalization** is ported from `git show main:src-tauri/src/fs_bridge.rs` (`validated_path_impl`, lines 81–131).
+- **Path rules** (proposal):
+  - absolute and `/`-separated;
+  - NUL is refused;
+  - `..` is resolved lexically, and climbing above `/` is `invalid`;
+  - a segment may be at most 255 bytes, and a path at most 4,096 bytes;
+  - names are byte-exact, with no Unicode normalization;
+  - any symlink met on disk is `permission_denied` (the VFS never creates one).
+- **Durable `ExecutionEnv` fields:**
+  - `id` is `"pidroid-vfs"`;
+  - the default `cwd` is `/workspace`;
+  - temporary files go under `/workspace/.tmp/`;
+  - `exec` returns `ExecutionError` code `shell_unavailable` (spec: "`exec` is unsupported in v1");
+  - `watch` polls every 200 ms with `mode: "polling"` (proposal).
+
+## Review Focus
+
+These five inputs or conditions are implied by the spec but untested by any task. Each now has a test in the task that owns the code.
+
+1. **An approval is answered while no runtime is running** (CLI offline, or the process killed right after the answer). After the next boot it is delivered exactly once, and the tool runs once. *Test in Task 13: `answer_while_stopped_delivered_on_boot`.*
+2. **Two tool calls in the same round ask for the same concrete capability** (Durable's `toolExecution: "parallel"`). Each `once` grant is consumed by exactly one host call. The loser gets `CapabilityRequired`, never a silent second use. *Test in Task 8: `once_grant_consumed_by_exactly_one_racer`.*
+3. **Awkward paths:** `..`, `//`, trailing `/`, NUL, NFD versus NFC names, 256-byte segments, and a pre-existing symlink that points out of its mount. They are refused or handled byte-exact, and nothing escapes a mount. *Tests in Task 9: `awkward_paths` and `prop_resolve_stays_in_mount`.*
+4. **A restore that cannot work:** a wrong passphrase, a truncated archive, or `format: 2`. It is refused, and every existing file stays byte-identical. *Test in Task 18: `bad_restores_change_nothing`.*
+5. **A model stream still running when the daily byte cap is crossed.** The stream completes, the next request fails with `BudgetExceeded`, and exactly one cap notice exists. *Test in Task 15: `cap_crossed_mid_stream`.*
+
+---
+
+## File structure
+
+**Repository root:** `scripts/test.sh` (Task 1). There is no `.github/` directory, so this plan adds no CI workflow.
+
+**`core/`:**
+
+| Path | Contents |
+|---|---|
+| `Cargo.toml` | workspace deps: add `libc`, `aes-gcm`, `age`, `tar`, `typify`, `proptest` |
+| `schema/capabilities.schema.json` | the one capability schema (Task 7) |
+| `schema/examples/*.json` | valid and invalid capability requests (Task 7) |
+| `pidroid-core/src/runtime/mod.rs` | `AgentRuntime`, `RuntimeFactory`, `Trust`, `HostTable`, `RuntimeLimits` |
+| `pidroid-core/src/runtime/cpu.rs` | `ThreadCpuClock`, `CpuWindow` (Task 3) |
+| `pidroid-core/src/datadir.rs` | `DataDir` (Task 2) |
+| `pidroid-core/src/policy/{mod.rs,audit.rs,migrations.rs}` | `PolicyStore`, `AuditEvent`, `AuditSink`, notices (Task 6) |
+| `pidroid-core/src/broker/{mod.rs,capability.rs,wire.rs,grants.rs,approvals.rs,clock.rs}` | Tasks 7, 8 |
+| `pidroid-core/src/vfs/{mod.rs,path.rs,ops.rs,readers.rs,watch.rs}` | Tasks 9, 11 |
+| `pidroid-core/src/egress/ssrf.rs` | Task 5 |
+| `pidroid-core/src/secrets/{mod.rs,cipher.rs,presets.rs}` | Task 12 |
+| `pidroid-core/src/gateway.rs` | `ModelBudget` (Task 15) |
+| `pidroid-core/src/diag.rs` | report ring, `storage_failed` policy (Task 17) |
+| `pidroid-core/src/export.rs` | Task 18 |
+| `pidroid-core/tests/*.rs` | named per task |
+| `pidroid-core/tests/fixtures/anthropic_tool_write.sse` | Task 13 |
+| `pidroid-cli/src/main.rs` | new subcommands (Tasks 14, 18) |
+
+**`runtime-js/`:**
+
+| Path | Contents |
+|---|---|
+| `src/vfs-env.ts` | `VfsExecutionEnv` (Tasks 10, 11) |
+| `src/approvals.ts` | `ApprovalSignal`, `declareCapabilities`, `deliverApproval` (Task 13) |
+| `src/builtins/fs-tools/index.ts` | upstream `read`/`write`/`edit` as extension `fs-tools` (Task 10) |
+| `src/builtins/approvals/index.ts` | the `beforeTool` gate, extension `approvals` (Task 13) |
+| `src/builtins/request-grant/index.ts` | the `request_grant` tool (Task 13) |
+| `src/pidroid/db.ts` | `pidroid:db` implementation (Task 16) |
+| `src/generated/capabilities.d.ts` | generated from the schema (Task 7) |
+| `src/harness-adapter.ts`, `src/conformance.ts`, `build.mjs`, `package.json` | modified |
+
+---
+
+### Task 1: One test entry point, the cross-codec test and the stale-bundle check
+
+**Files:**
+- Create: `scripts/test.sh`
+- Modify: `core/pidroid-core/src/shims/globals.js` (expose the codec), `runtime-js/src/entry.ts` (export `boundaryEncode`/`boundaryDecode`)
+- Test: `core/pidroid-core/tests/shims.rs`, `core/pidroid-core/tests/storage_conformance.rs`
+
+**Interfaces:**
+- Produces:
+  - `globalThis.__b64`: a frozen, non-enumerable `{encode(u8: Uint8Array): string, decode(s: string): Uint8Array}`, defined by `globals.js` and used by its own fetch code;
+  - `agent.mjs` exports `boundaryEncode(v: unknown): string` and `boundaryDecode(s: string): unknown`.
+- Produces: `scripts/test.sh`, the single entry point every later task's verification step runs.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `b64_codecs_agree`, in `shims.rs`, loads `dist/agent.mjs`. For byte arrays of length 0–4 holding every value 0–255, plus 65,536 random bytes, it checks:
+    - `JSON.parse(boundaryEncode(x)).$b64 === __b64.encode(x)`;
+    - `__b64.decode(enc)` equals the bytes of `boundaryDecode(JSON.stringify({$b64: enc}))`.
+  - `conformance_bundle_fresh`, in `storage_conformance.rs`, asserts that the mtime of `runtime-js/dist/conformance.mjs` is at least the newest mtime under `runtime-js/src`. Otherwise it panics with "stale dist: run scripts/test.sh".
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test shims --test storage_conformance`. Expected: FAIL (`__b64` and `boundaryEncode` undefined).
+- [ ] **Step 3: Write `scripts/test.sh`** (`set -euo pipefail`; runs from any working directory). In order:
+  1. In `runtime-js`: `npm ci`, `npm run typecheck`, `npm test`, `npm run build`, `npm run build:conformance`.
+  2. In `core`: `cargo test -p pidroid-core` (no test hooks).
+  3. In `core`: `cargo test --workspace --features pidroid-core/test-hooks`.
+  4. Only when `ANDROID_NDK_HOME` is set: from `core`, `cargo ndk -t arm64-v8a check -p pidroid-core --features test-hooks`, with the bindgen variables from `android/spike-app/README.md`. This keeps `jni.rs` compiling.
+
+  Then expose `__b64` and add the two exports.
+- [ ] **Step 4: Run it and confirm it passes.** Run `scripts/test.sh`. Expected: every step passes.
+- [ ] **Step 5: Commit.** Run `git add scripts core runtime-js && git commit -m "test: single test entry point, cross-codec and stale-bundle checks"`.
+
+### Task 2: `AgentRuntime` trait, `DataDir` lock and `Agent::close()`
+
+**Files:**
+- Create: `core/pidroid-core/src/datadir.rs`
+- Modify:
+  - `core/pidroid-core/src/runtime/{mod.rs,actor.rs}`, `agent.rs`, `lib.rs`, `jni.rs`;
+  - `pidroid-core/Cargo.toml` (adds `async-trait`, `serde`);
+  - `runtime-js/src/harness-adapter.ts` (adds `close`).
+- Test: `core/pidroid-core/tests/agent_lifecycle.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces (Rust):**
+
+```rust
+pub enum Trust { Bundled, Untrusted }
+pub type HostTable = HashMap<String, HostFn>;
+#[async_trait::async_trait]
+pub trait AgentRuntime: Send + Sync {            // spec §6.3: message-only; strings in, strings out
+    async fn load_module(&self, name: &str, source: String, trust: Trust) -> Result<(), RuntimeError>;
+    async fn call(&self, module: &str, export: &str, args_json: String) -> Result<String, RuntimeError>;
+    async fn shutdown(&self);
+    fn limits(&self) -> RuntimeLimits;
+}
+pub trait RuntimeFactory: Send + Sync {
+    fn spawn(&self, limits: RuntimeLimits, host: HostTable) -> Result<Arc<dyn AgentRuntime>, RuntimeError>;
+}
+pub struct QuickJsFactory;                         // spawns RuntimeHandle; RuntimeHandle: AgentRuntime
+
+pub struct DataDir { /* root, held LOCK file */ }
+impl DataDir {
+    pub fn open(root: PathBuf) -> Result<Self, DataDirError>;   // creates the layout; File::try_lock on <root>/LOCK
+    pub fn root(&self) -> &Path; pub fn db_dir(&self) -> PathBuf; pub fn ext_db_dir(&self) -> PathBuf;
+    pub fn policy_db(&self) -> PathBuf; pub fn vfs_root(&self) -> PathBuf; pub fn keys_dir(&self) -> PathBuf;
+}
+#[derive(Debug, thiserror::Error)] pub enum DataDirError { Locked, Io(String) }
+
+impl AgentConfig { pub fn new(data_dir: PathBuf, api_key: String) -> Self; } // defaults; QuickJsFactory; tests use `..AgentConfig::new(..)`
+// AgentConfig gains `runtime_factory: Arc<dyn RuntimeFactory>`
+impl Agent { pub async fn close(self) -> Result<(), AgentError>; } // adapter close() -> harness.close, then close_parts, then drops DataDir
+// AgentError gains `DataDirLocked`
+```
+
+- `Trust` has no effect until Task 3.
+- `Agent` holds `Arc<dyn AgentRuntime>` in `Parts`. Nothing in `agent.rs` names `RuntimeHandle` any more.
+- `HARNESS_DB` is `"harness.db"`, opened by the facade in `db_dir()`.
+
+**Interfaces (TS):** `export async function close(): Promise<void>`, which closes the harness and its storage.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `runtime_handle_is_agent_runtime`: a compile-time assertion `fn _f(_: &dyn AgentRuntime) {}` called with `&RuntimeHandle`.
+  - `agent_uses_factory`: a `CountingFactory` wraps `QuickJsFactory` and counts `spawn` calls. After `start` the count is 1; after `debug_poison_runtime` it is 2.
+  - `second_start_same_dir_locked`: a second `Agent::start` on a running Agent's directory returns `AgentError::DataDirLocked`.
+  - `close_then_reopen`: `start`, then `submit("hello","r1")` (mock), then `close().await`, then an immediate `start` on the same directory succeeds, and `transcript()` equals the one from before `close`.
+  - `layout_created`: after `start`, `db/harness.db`, `policy/` and `vfs/{files,inbox,workspace,extensions}` exist.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test agent_lifecycle`. Expected: FAIL to compile.
+- [ ] **Step 3: Implement it.** Move `Agent` and its tests onto the trait. Update `jni.rs` and `pidroid-cli` to use `AgentConfig::new`.
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS (Phase 0 tests included).
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: AgentRuntime trait, data-dir lock and Agent::close"`.
+
+### Task 3: Thread-CPU watchdog, trusted load slice and cumulative CPU budget
+
+**Files:**
+- Create: `core/pidroid-core/src/runtime/cpu.rs`
+- Modify:
+  - `core/pidroid-core/src/runtime/{mod.rs,quickjs.rs,actor.rs}`;
+  - `agent.rs` (loads the bundle with `Trust::Bundled`);
+  - `pidroid-core/Cargo.toml` (`libc`).
+- Test: `core/pidroid-core/tests/runtime_limits.rs`
+
+**Interfaces:**
+
+```rust
+pub struct RuntimeLimits {
+    pub heap_bytes: usize,              // 256 MiB
+    pub cpu_slice: Duration,            // 2 s thread CPU
+    pub trusted_load_slice: Duration,   // 20 s thread CPU
+    pub cpu_window: Duration,           // 60 s wall
+    pub cpu_window_budget: Duration,    // 30 s thread CPU within any window
+}
+pub(crate) struct ThreadCpuClock;                     // now() -> Duration via libc::clock_gettime(CLOCK_THREAD_CPUTIME_ID)
+pub(crate) struct CpuWindow { /* ring of (wall Instant, thread CPU) samples, one per >= 1 s */ }
+impl CpuWindow { pub fn record(&mut self, wall: Instant, cpu: Duration); pub fn used(&self, wall: Instant) -> Duration; }
+```
+
+- `SliceClock` stores thread-CPU timestamps instead of `Instant`s.
+- The interrupt handler runs on the actor thread, so reading the current thread's CPU clock there is correct.
+- A `Trust::Bundled` load sets that slice's limit to `trusted_load_slice`. The limit goes back to `cpu_slice` at the next slice start.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `sleep_is_not_cpu`: with `cpu_slice` 200 ms, a JS loop that busy-waits on `Date.now()` for 150 ms, then a 500 ms host `sleep`, then 150 ms more busy-waiting, succeeds. Under the Phase 0 wall clock this would trip if the sleep were counted.
+  - `busy_loop_interrupted` (kept): still `CpuBudgetExceeded` within 1 s of the limit.
+  - `bundled_load_gets_trusted_slice`: with `cpu_slice` 100 ms and `trusted_load_slice` 5 s, a module whose top level busy-loops for 1 s of CPU loads with `Trust::Bundled` and fails with `CpuBudgetExceeded` under `Trust::Untrusted`.
+  - `async_runaway_stopped`: with `cpu_window` 2 s and `cpu_window_budget` 500 ms, a `setTimeout(0)` chain that burns 20 ms of CPU per callback ends with the runtime poisoned (the next call returns `Poisoned`) within 3 s. Each callback stays far below `cpu_slice`.
+  - `bounded_bursts_survive`: under the same window, 10 bursts of 20 ms each, 400 ms apart, do not poison.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** `CpuWindow::used` returns `cpu_now − cpu_at(wall_now − window)`, using the oldest sample inside the window, or zero CPU at actor start.
+- [ ] **Step 4: Run them and confirm they pass,** then run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: thread-CPU watchdog, trusted bundle slice and cumulative CPU budget"`.
+
+### Task 4: Caps on native tables
+
+**Files:**
+- Modify: `core/pidroid-core/src/shims/natives.rs` (timers, decoders), `egress/mod.rs` (bodies), `storage/mod.rs` (handles)
+- Test: `core/pidroid-core/tests/native_caps.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces:**
+- `pub const MAX_TIMERS: usize = 10_000;` and `MAX_DECODERS: usize = 1_024;` in `shims`; `MAX_OPEN_BODIES: usize = 64;` in `egress`; `MAX_SQL_HANDLES: usize = 64;` in `storage`.
+- Timer and decoder overflow throws a JS `RangeError` whose message starts `LimitExceeded:`. The body and handle caps reject the host call with `LimitExceeded:`.
+- Freeing an entry (a timer fires or is cleared, a decoder is GC'd or flushed with `stream:false`, a body is read to `done` or aborted, a handle is closed) frees its slot.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `timers_capped`: 10,000 `setTimeout(f, 60_000)` succeed, and the next one throws `LimitExceeded`. After clearing one, a new one succeeds.
+  - `decoders_capped`: 1,024 streaming decoders fed `[0xF0]` succeed, and the 1,025th throws.
+  - `bodies_capped`: `ScriptedServer` answers 65 fetches, all left unread. The 65th `fetch_open` rejects `LimitExceeded:`. After reading one body to the end, the next succeeds.
+  - `sql_handles_capped`: 64 `sql_open` calls succeed, and the 65th rejects `LimitExceeded:`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement the caps.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: cap native runtime tables"`.
+
+### Task 5: Egress hardening: SSRF filter, header-name redaction, placeholder in `Location`
+
+**Files:**
+- Create: `core/pidroid-core/src/egress/ssrf.rs`
+- Modify: `core/pidroid-core/src/egress/{mod.rs,secrets.rs}`
+- Test: `core/pidroid-core/tests/egress.rs`; property tests in `egress/ssrf.rs` (`#[cfg(test)]`, `proptest`)
+
+**Interfaces:**
+
+```rust
+pub fn is_blocked(ip: std::net::IpAddr) -> bool;          // the Global Constraints list
+pub(crate) struct SsrfResolver { /* authorized-literal set, test-only dns overrides */ }  // impl reqwest::dns::Resolve
+// EgressConfig gains (test-hooks only, ignored otherwise like origin_rewrites):
+pub dns_overrides: Vec<(String /*host*/, std::net::IpAddr)>,
+```
+
+- The resolver resolves with `tokio::net::lookup_host`, or an override. It drops every blocked address unless the explicit-grant rule allows it. If nothing is left, the request fails with `SsrfBlocked: <host> -> <ip>`.
+- The redirect loop already re-enters `send` on every hop, so every hop is filtered.
+- Response header **names** go through the same `redact` as values.
+- A `Location` header is scanned for `pidroid-secret:` before the next hop is built.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `ssrf_hostname_to_loopback_blocked`: allowed origin `http://rebind.test:<port>`, with `dns_overrides [("rebind.test", 127.0.0.1)]`. The fetch rejects `SsrfBlocked:`, and the server records 0 requests.
+  - `ssrf_ip_literal_allowed`: the allowed origin `http://127.0.0.1:<port>` succeeds.
+  - `ssrf_redirect_to_private_blocked`: an allowed literal-loopback origin answers `302` to `http://rebind.test:<port2>`, which is allowed and overridden to `127.0.0.1`. The fetch rejects `SsrfBlocked:`, and the second server records 0 requests.
+  - `placeholder_in_location_refused`: a bound origin answers `302 Location: http://127.0.0.1:<p2>/x?k=pidroid-secret:anthropic`. The fetch rejects `PlaceholderMisuse:`, and the second server records 0 requests.
+  - `header_names_redacted`: the server sends the header `test-key: 1`, where `test-key` is the secret value. No name or value in the `headers` JS sees contains `test-key`.
+  - Unit: `blocked_ranges` asserts `is_blocked` for one address in every listed range, including `::ffff:10.0.0.1` and `64:ff9b::7f00:1`. It asserts `!is_blocked` for `1.1.1.1` and `2606:4700::1111`.
+  - Property: `prop_mapped_matches_v4` asserts `is_blocked(v4) == is_blocked(v4.to_ipv6_mapped())` for any `v4`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test egress`, then `cargo test -p pidroid-core ssrf`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** Install the resolver with `ClientBuilder::dns_resolver`. Existing tests use `127.0.0.1` origins, so they stay green under the literal rule.
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS, with every Phase 0 egress test still green.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: SSRF filter on resolved IPs; redact header names; refuse placeholder in Location"`.
+
+### Task 6: `policy.db`, audit and notices
+
+**Files:**
+- Create: `core/pidroid-core/src/policy/{mod.rs,audit.rs,migrations.rs}`
+- Modify: `storage/{mod.rs,authorizer.rs}` (audits denials; reserves `policy.db`), `egress/mod.rs` (audits egress, placeholder refusals and SSRF blocks), `agent.rs` (wiring)
+- Test: `core/pidroid-core/tests/policy.rs`, `core/pidroid-core/tests/storage_facade.rs`, `core/pidroid-core/tests/egress.rs`
+
+**Interfaces:**
+
+```rust
+pub struct PolicyStore { /* Mutex<rusqlite::Connection>, no authorizer: never reachable from JS */ }
+impl PolicyStore {
+    pub fn open(path: &Path) -> Result<Arc<Self>, PolicyError>;          // WAL; applies MIGRATIONS by user_version
+    pub fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError>;
+    pub fn add_notice(&self, kind: NoticeKind, detail: serde_json::Value) -> Result<i64, PolicyError>;
+    pub fn notices(&self) -> Result<Vec<Notice>, PolicyError>;           // undismissed, newest first
+    pub fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError>;
+    pub(crate) fn with_tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, PolicyError>) -> Result<T, PolicyError>;
+}
+pub trait AuditSink: Send + Sync { fn record(&self, event: AuditEvent); } // never fails the caller; logs on error
+impl AuditSink for PolicyStore {}
+pub struct AuditEvent { pub ext: Option<String>, pub kind: AuditKind }
+pub enum AuditKind {
+    SqlDenied { db: String, detail: String },
+    Egress { method: String, origin: String, status: Option<u16>, bytes_out: u64 },
+    PlaceholderRefused { origin: String, place: String /* "body"|"url"|"header:<name>"|"location"|"method" */ },
+    SsrfBlocked { host: String, ip: String },
+    CapabilityRequired { capability: String }, CapabilityDenied { capability: String },
+    GrantSet { capability: String, mode: String, scope: String }, GrantRevoked { capability: String },
+    ApprovalRequested { id: String, capability: String }, ApprovalAnswered { id: String, decision: String, scope: String },
+    Budget { metric: String, level: String /* "80%"|"cap" */ },
+    SecretChanged { name: String, removed: bool },
+    Export, Restore,
+}
+pub enum NoticeKind { CapabilityRequired, BudgetWarning, BudgetCap, StorageTerminal }
+```
+
+- Migration 1 creates `audit(id INTEGER PRIMARY KEY, at_ms, ext, kind, detail_json)`, plus triggers that `RAISE(ABORT)` on `UPDATE` or `DELETE` of `audit`.
+- It also creates `notices(id, at_ms, kind, detail_json, dismissed)` and `settings(key PRIMARY KEY, value_json)`.
+- `SqliteHost::new(dir, audit: Arc<dyn AuditSink>)` and `EgressConfig.audit: Arc<dyn AuditSink>` are new required fields. Tests pass a `RecordingSink`, an `AuditSink` that stores events in a `Mutex<Vec<_>>` (test-hooks).
+
+- [ ] **Step 1: Write the failing tests:**
+  - `audit_is_append_only`: after one `record`, a raw `UPDATE audit…` or `DELETE FROM audit` through the store's own connection (a test accessor) fails, and `audit_tail(10)` has 1 row.
+  - `migrations_idempotent`: opening the same `policy.db` twice leaves `user_version` at 1.
+  - `notices_roundtrip`: add, list, dismiss, then list is empty.
+  - In `storage_facade.rs`: `denials_audited` (an `ATTACH` gives one `SqlDenied` event) and `policy_name_reserved` (`sql_open {name:"policy.db"}` gives `BadHandle:`).
+  - In `egress.rs`: `egress_audited` (one `Egress` event with method, origin and status) and `refusal_audited` (`placeholder_in_body_refused` also gives one `PlaceholderRefused { place: "body" }`).
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: policy.db with append-only audit and notices"`.
+
+### Task 7: Capability schema, generated types, parsing and defaults
+
+**Files:**
+- Create:
+  - `core/schema/capabilities.schema.json`, `core/schema/examples/{valid,invalid}/*.json`;
+  - `core/pidroid-core/src/broker/{mod.rs,capability.rs,wire.rs}`;
+  - `runtime-js/src/generated/capabilities.d.ts`.
+- Modify:
+  - `runtime-js/package.json` (adds dev dependency `json-schema-to-typescript` 16.0.0 and script `gen:types`);
+  - `pidroid-core/Cargo.toml` (`typify`, dev `proptest`).
+- Test: `core/pidroid-core/tests/capabilities.rs`, `runtime-js/test/generated.test.mjs`
+
+**Interfaces:**
+- **The schema** (spec §6.3, "one JSON-Schema capability schema"):
+  - definition `CapabilityRequest` is a `oneOf` discriminated by `kind`:
+    - `fs {mount: "/files"|"/inbox"|"/workspace"|"/extensions", op: "read"|"write", path}`
+    - `net {origin, method?, url?}`
+    - `secret {name}`
+    - `db {namespace}`
+    - `surface {}`
+    - `device {op: "share"|"intents.open"|"notify.post", args?}`
+    - `model {provider}`
+    - `mcp {server, tool}`
+  - Each variant's `description` is the card template, with `{field}` placeholders (e.g. `"Write files at {path}"`).
+  - Do not use `pattern` (typify would then need `regress`).
+- **Generated types:**
+  - Rust: `wire.rs` is `typify::import_types!(schema = "../schema/capabilities.schema.json");`.
+  - TS: `npm run gen:types` writes `src/generated/capabilities.d.ts`.
+- **Domain types** (hand-written, in `capability.rs`):
+
+```rust
+pub enum Mount { Files, Inbox, Workspace, Extensions }
+pub enum FsOp { Read, Write }
+pub enum DeviceOp { Share, IntentsOpen, NotifyPost }
+pub enum Capability { Fs { mount: Mount, op: FsOp }, Net { origin: String }, Secret { name: String }, Db { namespace: String },
+                      Surface, Device { op: DeviceOp }, Model { provider: String }, Mcp { server: String, tool: String } }
+impl std::fmt::Display for Capability {}   // "fs:/files:write", "net:https://a.example", "secret:anthropic:inject", "db:notes",
+                                           // "surface:write", "device:intents.open", "model:anthropic", "mcp:srv/tool"
+pub enum ParsedCapability { Capability(Capability), CoreOnly(String) }
+pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseError>;
+pub enum Params { None, Fs { path: String }, Net { method: String, url: String }, Device { args: serde_json::Value } }
+pub struct CapabilityRequest { pub capability: Capability, pub params: Params }
+impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {} // normalizes origins and fs paths; fs path must lie in mount
+pub enum Mode { Allow, Ask, Deny }
+pub struct Defaults { pub model_providers: Vec<String>, pub read_only_mcp_tools: Vec<(String, String)> }
+pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode;   // the spec table; everything else Deny
+pub fn card_description(req: &CapabilityRequest) -> String;   // from the schema templates
+```
+
+- [ ] **Step 1: Write the failing tests:**
+  - `default_modes_match_spec`: one assertion per row of the spec table, plus `fs:/inbox:write`, `fs:/extensions:read` and `model:openai` (not configured), which are all `Deny`.
+  - `examples_roundtrip`: every `examples/valid/*.json` deserializes as `wire::CapabilityRequest` and converts. Every `examples/invalid/*.json` fails to deserialize or to convert. The invalid set includes:
+    - an fs path outside its mount;
+    - `net` with a non-http scheme;
+    - an unknown `kind`;
+    - a `secret` with an empty name.
+  - `display_parse_roundtrip`: `parse_capability(c.to_string())` gives back `c` for one example of each variant. `core:grants` parses to `CoreOnly`.
+  - `card_text`: `card_description(fs write /files/a.md)` is `"Write files at /files/a.md"`.
+  - `prop_display_parse` (proptest): round-trips arbitrary valid origins and namespaces.
+  - `generated.test.mjs`: running `gen:types` into a temporary path produces bytes identical to the committed `src/generated/capabilities.d.ts`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: capability schema, generated types and default grant modes"`.
+
+### Task 8: Grants, checks and approvals in the broker
+
+**Files:**
+- Create: `core/pidroid-core/src/broker/{grants.rs,approvals.rs,clock.rs}`
+- Modify: `core/pidroid-core/src/broker/mod.rs`, `policy/migrations.rs` (migration 2)
+- Test: `core/pidroid-core/tests/broker.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces:**
+
+```rust
+pub trait Clock: Send + Sync { fn now_ms(&self) -> u64; }
+pub struct SystemClock;
+#[cfg(feature = "test-hooks")] pub struct ManualClock { /* AtomicU64 */ }  // set_ms, advance_ms
+
+pub enum Target { Any, FsPrefix(String), Exact(Params) }
+pub enum GrantScope { Once, OneHour, Always }
+pub struct Grant { pub id: i64, pub capability: Capability, pub target: Target, pub mode: Mode, pub scope: GrantScope,
+                   pub created_ms: u64, pub expires_ms: Option<u64>, pub consumed: bool, pub approval: Option<ApprovalId> }
+pub struct GrantSpec { pub capability: Capability, pub target: Target, pub mode: Mode, pub scope: GrantScope }
+pub struct ApprovalId(pub String);                                   // "apr_" + 16 hex
+pub struct PendingApproval { pub id: ApprovalId, pub task_id: String, pub tool: String, pub request: CapabilityRequest,
+                             pub description: String, pub agent_says: Option<String>, pub created_ms: u64 }
+pub enum ApprovalAnswer { Allow(GrantScope), Deny(GrantScope) }
+pub struct Answered { pub id: ApprovalId, pub task_id: String, pub allow: bool }
+pub enum Verdict { Allow, Ask, Deny }
+pub enum GateVerdict { Allow, Deny { capability: String }, Ask { approval_id: ApprovalId } }
+#[derive(thiserror::Error)] pub enum CapabilityError {
+    #[error("CapabilityRequired: {0}")] Required(String),            // "<capability> <params>"
+    #[error("CapabilityDenied: {0}")] Denied(String) }
+
+pub struct Broker;
+impl Broker {
+    pub fn new(policy: Arc<PolicyStore>, defaults: Defaults, clock: Arc<dyn Clock>) -> Arc<Self>;
+    pub fn check(&self, req: &CapabilityRequest) -> Verdict;                                    // consumes nothing
+    pub fn authorize(&self, req: &CapabilityRequest, ext: Option<&str>) -> Result<(), CapabilityError>; // host calls; consumes Once atomically; audits Required/Denied
+    pub fn gate(&self, task_id: &str, tool: &str, reqs: &[CapabilityRequest], agent_says: Option<String>) -> Result<GateVerdict, PolicyError>;
+    pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError>; // mints Target::Exact(card params), or Target::Any when params are None
+    pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError>;
+    pub fn undelivered(&self) -> Result<Vec<Answered>, PolicyError>;
+    pub fn mark_delivered(&self, id: &ApprovalId) -> Result<(), PolicyError>;
+    pub fn admin(self: &Arc<Self>) -> GrantAdmin;
+}
+pub struct GrantAdmin;  // trusted UI only: list() -> Vec<Grant>, set(GrantSpec) -> i64, revoke(id); audits GrantSet/GrantRevoked
+#[derive(Clone)] pub struct ApprovalChannel;            // Task 13 adds runtime delivery
+impl ApprovalChannel { pub fn offline(broker: Arc<Broker>) -> Self; pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError>;
+                       pub async fn answer(&self, id: &ApprovalId, a: ApprovalAnswer) -> Result<(), BrokerError>; }
+```
+
+- Migration 2 creates `grants(...)`, plus `approvals(id PRIMARY KEY, task_id, tool, request_json, attempt, created_ms, answer, scope, answered_ms, delivered)`.
+- **`gate`** is idempotent. The approval id is `sha256(task_id ‖ canonical request JSON ‖ attempt)`. While the newest approval for a (task, request) pair is pending, `gate` returns it again. Once it is answered and its grant no longer covers the request (expired or consumed), `gate` creates one with `attempt + 1`, because Durable forbids sleeping twice on one key.
+- **Precedence** follows Global Constraints.
+- **`OneHour`** expires at `created_ms + 3_600_000`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `defaults_apply_without_grants`: `/workspace` write and `/files` read are `Allow`; `/files` write and `net:https://a.example` are `Ask`.
+  - `once_consumed_by_first_host_call`: approving a `/files/a.md` write as `Once` lets `authorize` succeed once; the second call is `Err(Required)`. `check` before the first `authorize` does not consume.
+  - `once_grant_consumed_by_exactly_one_racer` *(Review Focus 2)*: 8 threads call `authorize` on the same once-granted request; exactly 1 gets `Ok`.
+  - `one_hour_expires`: with `ManualClock`, a grant is valid at +59 min and `Ask` at +61 min.
+  - `always_survives_reopen`: the grant holds after reopening `PolicyStore` and `Broker`.
+  - `exact_grant_does_not_widen`: a grant for `/files/a.md` does not cover `/files/b.md`. `FsPrefix("/files/a")` covers `/files/a/x` but not `/files/ab`.
+  - `deny_beats_allow`: deny and allow grants at the same specificity give `Deny`.
+  - `gate_idempotent_and_attempts`: the same gate twice gives the same id. After an answer and the grant's consumption, the next gate gives a new id.
+  - `deny_once_mints_nothing`: no grant row exists afterwards, and the next gate for a new task asks again.
+  - `unknown_and_core_only_denied`: `fs:/extensions:write` gives `Err(Denied)`. `GrantAdmin::set` for a core-only capability cannot be expressed (it is a compile-time type).
+  - `audit_written`: `ApprovalRequested`, `ApprovalAnswered`, `CapabilityRequired` and `GrantSet` rows exist.
+  - `prop_prefix_never_covers_sibling`: for any segment `s` and suffix `t ≠ ""` not starting with `/`, `FsPrefix("/files/"+s)` does not cover `"/files/"+s+t`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** `authorize` consumes a `Once` grant with `UPDATE grants SET consumed=1 WHERE id=? AND consumed=0` and requires `changes() == 1`.
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: capability broker with grants, scopes and approvals"`.
+
+### Task 9: VFS in Rust (mounts, canonicalization, file operations, fs grants)
+
+**Files:**
+- Create: `core/pidroid-core/src/vfs/{mod.rs,path.rs,ops.rs,readers.rs}`
+- Modify: `agent.rs` (wires `Vfs` host functions)
+- Test: `core/pidroid-core/tests/vfs.rs` (`required-features = ["test-hooks"]`), `vfs/path.rs` property tests
+
+**Interfaces:**
+
+```rust
+pub struct Vfs;
+impl Vfs {
+    pub fn new(root: PathBuf, broker: Arc<Broker>) -> Arc<Self>;     // creates the four mount dirs
+    pub fn host_fns(self: Arc<Self>) -> HostTable;
+}
+pub(crate) fn normalize(vfs_path: &str) -> Result<(Mount, String /* normalized vfs path */), FsError>;  // path rules
+pub(crate) fn validated_path(mount_root: &Path, rel: &str) -> Result<PathBuf, FsError>;   // ported validated_path_impl + symlink refusal
+pub struct FsError { pub code: &'static str /* Durable FileErrorCode */, pub message: String }
+```
+
+Every host function takes absolute VFS paths, because JS resolves `cwd` first. Each returns `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}` (Durable's `Result` shape):
+
+| Function | Args | Value | Capability checked (`authorize`) |
+|---|---|---|---|
+| `vfs_info` | `{path}` | `FileInfo` (`name,path,kind,size,mtimeMs`) | `fs:<m>:read` |
+| `vfs_list` | `{path}` | `FileInfo[]` | read |
+| `vfs_read` | `{path}` | `{$b64}` | read |
+| `vfs_write` | `{path, data:{$b64}, append}` | `{}`; creates parent dirs | `fs:<m>:write` |
+| `vfs_truncate` | `{path, size}` | `{}` | write |
+| `vfs_flush` | `{path}` | `{}` | write |
+| `vfs_rename` | `{from, to}` | `{}` | write on both |
+| `vfs_mkdir` | `{path, recursive}` | `{}`; an existing directory with `recursive` needs only read | write |
+| `vfs_remove` | `{path, recursive, force}` | `{}` | write |
+| `vfs_canonical` | `{path}` | `string` | read |
+| `vfs_exists` | `{path}` | `boolean` | read |
+| `vfs_temp` | `{kind:"dir"\|"file", prefix, suffix}` | VFS path under `/workspace/.tmp/` | `fs:/workspace:write` |
+| `vfs_open_reader` | `{path, noFollow}` | `{id}`; holds an open `File` | read |
+| `vfs_reader_info` / `vfs_reader_read` / `vfs_reader_close` | `{id}` / `{id, offset, length}` / `{id}` | `FileInfo` / `{$b64}` / `{}` | none (by handle) |
+| `vfs_open_dir` | `{path}` | `{id}` | read |
+| `vfs_dir_next` / `vfs_dir_close` | `{id, max}` / `{id}` | `{entries, done}` / `{}` | none |
+
+- At `/`, `vfs_list` and `vfs_open_dir` list the four mounts as synthetic directories.
+- A missing capability gives code `permission_denied` with message `CapabilityRequired: <cap> <path>` or `CapabilityDenied: …`.
+- Invalid offsets and lengths, and use after close, give `invalid`. Durable's conformance pins these codes.
+- Errors from the host OS map to `not_found`, `is_directory`, `not_directory` or `unknown`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `files_write_asks_workspace_allows`: `vfs_write /workspace/a` succeeds. `vfs_write /files/a` gives `permission_denied` with a message starting `CapabilityRequired: fs:/files:write`. After `GrantAdmin::set(fs /files write Exact(/files/a) Always)` it succeeds.
+  - `extensions_and_inbox_write_denied`: both give `permission_denied` with `CapabilityDenied`.
+  - `awkward_paths` *(Review Focus 3)*:
+    - `/files/../policy` and `/../x` give `invalid`;
+    - `/files//a/` normalizes to `/files/a`;
+    - a path containing `\0` gives `invalid`;
+    - a 256-byte segment gives `invalid`;
+    - NFC `é` and NFD `é` create two distinct files;
+    - a symlink planted on disk at `vfs/files/out -> /etc` gives `permission_denied` for `vfs_read /files/out/passwd`.
+  - `root_lists_mounts`: `vfs_list /` gives the four mount names, as directories.
+  - `reader_survives_rename`: open a reader on `/workspace/a`, rename it to `b`, write a new `a`, and the reader still reads the old bytes.
+  - `prop_resolve_stays_in_mount` (proptest over segments drawn from `{"a","..",".","", "é","x/y"}`): every `Ok` result of `validated_path` starts with its mount root.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** Blocking I/O runs on `spawn_blocking`. Reader and directory tables use the Task 4 cap pattern.
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: VFS with mounts, canonical paths and fs grants"`.
+
+### Task 10: `ExecutionEnv` over the VFS and Durable's env conformance in QuickJS
+
+**Files:**
+- Create: `runtime-js/src/vfs-env.ts`, `runtime-js/src/builtins/fs-tools/index.ts`
+- Modify:
+  - `runtime-js/src/conformance.ts` (adds `runEnvConformance`);
+  - `harness-adapter.ts` (`env` option, root `cwd: "/workspace"`, installs `fs-tools`);
+  - `runtime-js/package.json` (adds `@earendil-works/pi-schema` 1.6.0 exactly; later tasks import it).
+- Test: `core/pidroid-core/tests/env_conformance.rs`
+
+**Interfaces (TS):**
+
+```ts
+export class VfsExecutionEnv implements ExecutionEnv {   // ExecutionEnv from "@earendil-works/pi-durable/env"
+  readonly id: "pidroid-vfs";
+  cwd: string;
+  constructor(cwd: string);
+  // every FileSystem method of pi-durable 1.6.0 dist/env/index.d.ts, except the optional listFiles (not implemented);
+  // watch() returns err(FileError("not_supported")) until Task 11
+  exec(command: string | readonly string[], options: ShellExecOptions | undefined, context: Context): Promise<Result<ShellExecResult, ExecutionError>>; // err(new ExecutionError("shell_unavailable", "exec is not supported in PiDroid v1"))
+  cleanup(context: Context): Promise<void>;                // removes temp paths this env created
+}
+export function vfsEnv(target: { cwd?: string | null }): VfsExecutionEnv;   // HarnessOptions.env; cwd default "/workspace"
+export const FsTools: Extension;   // defineExtension({ name: "fs-tools", tools: [createReadTool(), createWriteTool(), createEditTool()] })
+export async function runEnvConformance(options: { watch: boolean }): Promise<{ passed: number; failed: { name: string; error: string }[]; expectedFailures: string[] }>;
+export const EXEC_CASES: readonly string[];   // the six exec case names, copied verbatim from dist/testing/env-conformance.js
+```
+
+- **Before every host call,** an aborted `context.abortSignal` gives `aborted`.
+- **Text, line and scan readers** are built in JS over `vfs_reader_read` in 64 KiB chunks. `scanLines` uses `LineScanner` from `@earendil-works/pi-durable/env`.
+- **`runEnvConformance`** uses `createEnvConformance({ assertions, withEnv, symlinks: false, listFiles: false })`:
+  - `withEnv` makes a fresh `/workspace/.conformance/<uuid>` as `cwd`, runs `use`, then removes the directory;
+  - each case races its `timeoutMs`, or 30 s;
+  - a case named in `EXEC_CASES` that fails goes to `expectedFailures`, and one that passes counts as a failure ("unexpected pass").
+
+  Exec is unsupported in v1, so those six cases cannot pass. Keeping them listed by name stops the exemption from spreading. `EXEC_CASES`, verbatim from pi-durable 1.6.0:
+  - `"argv exec passes arguments to the program without shell parsing"`
+  - `"exec reports the stream of every chunk in both forms"`
+  - `"argv exec honors cwd and exit codes"`
+  - `"argv exec reports missing programs and empty argv as spawn errors"`
+  - `"windowed exec keeps the exact tail and counts what it skips"`
+  - `"argv exec distinguishes timeout from abort"`
+- **Watch cases** are excluded here and enabled in Task 11. `runEnvConformance({ watch: false })` skips names starting `"watch "`.
+
+- [ ] **Step 1: Write the failing test.** `env_conformance.rs` loads `dist/conformance.mjs` with `Vfs` host functions (a `Broker` with default modes over a temp `PolicyStore`). It calls `runEnvConformance({watch:false})` and asserts:
+  - `failed` is empty (printing each failure);
+  - `expectedFailures` equals `EXEC_CASES`;
+  - `passed ≥ 8`.
+
+  `exec_unavailable` asserts `(await new VfsExecutionEnv("/workspace").exec(["true"], undefined, BACKGROUND_CONTEXT)).error.code === "shell_unavailable"`.
+- [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm run build:conformance && cd ../core && cargo test -p pidroid-core --test env_conformance`. Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run it and confirm it passes,** then run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: ExecutionEnv over the VFS passing Durable env conformance"`.
+
+### Task 11: VFS watch (polling) and the watch conformance cases
+
+**Files:**
+- Create: `core/pidroid-core/src/vfs/watch.rs`
+- Modify: `vfs/mod.rs`, `runtime-js/src/vfs-env.ts`
+- Test: `core/pidroid-core/tests/env_conformance.rs`, `core/pidroid-core/tests/vfs.rs`
+
+**Interfaces:**
+
+| Function | Args | Result |
+|---|---|---|
+| `vfs_watch` | `{targets: [{path, recursive?, exclude?: {hidden?, names?}}]}` | `{ok:true, value:{id, mode:"polling"}}`; read capability on each target's mount |
+| `vfs_watch_next` | `{id}` | a pending host promise resolving with `{changes: FileChange[]}` once at least one change exists, or `{stopped: true}` |
+| `vfs_watch_stop` | `{id}` | `{}`; idempotent |
+
+- A Rust task polls every 200 ms. It compares snapshots of `(kind, size, mtime_ns, inode)` per path and reports changed paths as absolute VFS paths.
+- A target that does not exist yet is watched through its nearest existing ancestor, so creating it is a change.
+- A recursive tree over 10,000 entries reports `{kind:"failed", error:{code:"invalid"}}` and stops.
+- JS `watch()` loops `vfs_watch_next` and calls `onChange`. `stop()` calls `vfs_watch_stop` and resolves only after the loop has ended, so no `onChange` starts after `stop` returns.
+
+- [ ] **Step 1: Write the failing tests:**
+  - In `env_conformance.rs`, the test now calls `runEnvConformance({watch:true})`, with the same assertions, and `passed ≥ 16`.
+  - In `vfs.rs`:
+    - `watch_tree_cap`: a recursive watch on a tree of 10,001 files yields `failed`.
+    - `watch_cap`: the 33rd `vfs_watch` gives `LimitExceeded`.
+    - `watch_needs_read`: after a deny grant on `fs:/files:read`, `vfs_watch /files` gives `permission_denied`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: polling VFS watch passing Durable watch conformance"`.
+
+### Task 12: Secret store, generic bindings and presets, and grant-checked egress
+
+**Files:**
+- Create: `core/pidroid-core/src/secrets/{mod.rs,cipher.rs,presets.rs}`
+- Modify:
+  - `egress/{mod.rs,secrets.rs}`;
+  - `policy/migrations.rs` (migration 3: `secrets(name PRIMARY KEY, binding_json, sealed BLOB)`);
+  - `agent.rs`, `jni.rs`, `pidroid-cli/src/main.rs`;
+  - `runtime-js/src/harness-adapter.ts` (`BootConfig` gains `provider`, `apiKeyEnv`, `placeholder`);
+  - `pidroid-core/Cargo.toml` (`aes-gcm`).
+- Test: `core/pidroid-core/tests/secrets.rs`, `core/pidroid-core/tests/egress.rs`, `core/pidroid-core/tests/turn.rs`
+
+**Interfaces:**
+
+```rust
+pub trait SecretCipher: Send + Sync { fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SecretError>; fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretError>; }
+pub struct FileKeyCipher; impl FileKeyCipher { pub fn open_or_create(keys_dir: &Path) -> Result<Self, SecretError>; }
+// SecretBinding gains `pub provider: Option<String>` (Some = a model-provider credential; its origins are budgeted in Task 15)
+pub enum ApiPreset { AnthropicMessages, OpenAiCompletions, GoogleGenerativeAi }
+impl ApiPreset { pub fn from_api(api: &str) -> Option<Self>; pub fn binding(&self, name: &str, origins: Vec<String>, provider: Option<String>) -> SecretBinding; }
+pub struct SecretStore;
+impl SecretStore {
+    pub fn new(policy: Arc<PolicyStore>, cipher: Arc<dyn SecretCipher>) -> Self;
+    pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError>;    // audits SecretChanged
+    pub fn remove(&self, name: &str) -> Result<(), SecretError>;
+    pub fn list(&self) -> Result<Vec<SecretBinding>, SecretError>;                       // never values
+    pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError>;
+}
+pub struct ProviderConfig { pub provider: String, pub api: String, pub origin: String, pub model_id: String, pub api_key_env: String }
+impl ProviderConfig { pub fn anthropic() -> Self; }   // "anthropic", "anthropic-messages", "https://api.anthropic.com", "claude-haiku-5-5", "ANTHROPIC_API_KEY"
+// AgentConfig: drops `api_key` and `anthropic_origin_rewrite`; gains `provider: ProviderConfig`, `cipher: Arc<dyn SecretCipher>`,
+//   `origin_rewrites: Vec<(String, String)>` (test-hooks, loopback only). `AgentConfig::new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>)`.
+// AgentError::MissingApiKey becomes MissingSecret(String): no stored secret named `provider.provider`.
+// EgressConfig: `allowed_origins` is replaced by `broker: Arc<Broker>`; `bindings` comes from SecretStore at part build.
+impl Agent { pub fn secrets(&self) -> &SecretStore; }
+```
+
+**Origin rule.** An origin is reachable when:
+
+- `broker.authorize(net:<origin> {method, url})` succeeds; or
+- the origin is in the origins of a binding with `provider = Some(p)`, and `model:<p>` is allowed. Substitution also needs `secret:<name>:inject` (default allow).
+
+Otherwise the request is refused with `CapabilityRequired:` or `CapabilityDenied:`. `OriginNotAllowed` is kept only for non-http schemes.
+
+**CLI.** If `ANTHROPIC_API_KEY` is set, the CLI stores it as secret `anthropic` (preset `anthropic-messages`) before `start`. That keeps the Phase 0 kill/resume tests working.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `sealed_at_rest`: after `set`, the raw `policy.db` bytes do not contain the value. `list()` has no value field. Reopening with the same key file gets the value back; with a different key file, `open` fails.
+  - `presets_bind`: each preset gives the header and prefix from Global Constraints. An `openai-completions` binding substitutes `Authorization: Bearer pidroid-secret:openai` to `Bearer v`.
+  - `net_needs_grant`: an ungranted origin rejects `CapabilityRequired: net:http://127.0.0.1:<p>` with 0 requests recorded. With an `Always` grant it succeeds.
+  - `model_origin_via_model_grant`: the provider origin works with no `net:` grant. With a deny grant on `model:anthropic` it rejects `CapabilityDenied:`.
+  - In `turn.rs`, `turn_completes` and the Phase 0 turn tests still pass, now with the key from `SecretStore`. `missing_key` becomes `missing_secret`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** Move the Phase 0 and Task 5 egress tests from `allowed_origins` to a test helper, `granted_broker(origins: &[&str]) -> Arc<Broker>`, which sets an `Always` `net:` grant per origin.
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: sealed secret store, generic bindings with presets, grant-checked egress"`.
+
+### Task 13: Approvals in the runtime: `beforeTool` gate, Durable signal, `request_grant`
+
+**Files:**
+- Create: `runtime-js/src/approvals.ts`, `runtime-js/src/builtins/approvals/index.ts`, `runtime-js/src/builtins/request-grant/index.ts`, `core/pidroid-core/tests/fixtures/anthropic_tool_write.sse`
+- Modify: `runtime-js/src/harness-adapter.ts`, `core/pidroid-core/src/{agent.rs,broker/mod.rs,broker/approvals.rs}`
+- Test: `core/pidroid-core/tests/approvals.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces (TS):**
+
+```ts
+export const ApprovalSignal: SignalToken<{ decision: "allow" | "deny" }>;  // defineSignal({ name: "pidroid.approval", version: 1, schema: obj({ decision: union([lit("allow"), lit("deny")]) }) })
+export type CapabilityRequestJson = import("./generated/capabilities").CapabilityRequest;
+export function declareCapabilities(tool: string, declare: (args: JsonObject, cwd: string) => CapabilityRequestJson[]): void;
+// built-in declarations: read -> fs read {path}; write, edit -> fs write {path}; request_grant -> its requested capability
+export const Approvals: Extension;    // name "approvals"; hook(ToolTask, { beforeTool })
+export const RequestGrant: Extension; // name "request-grant"; tool request_grant { capability: CapabilityRequestJson, reason: string }
+export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny"): Promise<string>; // harness.signal(...) result
+// harness-adapter changes:
+export type SubmitOutcome = { status: "answered" } | { status: "parked" };
+export async function submit(text: string, requestId: string): Promise<SubmitOutcome>;   // races wait() against onWake reporting active:false
+export async function resume(): Promise<{ active: boolean; at?: number }>;                 // resolves once onWake reports active:false
+```
+
+**The `beforeTool` gate:**
+
+1. If no declaration matches the tool, it passes.
+2. For a nested call (`call.parent` set), it never parks. It returns `{ block: "CapabilityRequired: …" }` if any request is not `allow`, and `broker_check` records a `CapabilityRequired` notice (spec §7.3 step 7).
+3. Otherwise it calls host function `broker_check {taskId: api.taskId, tool, requests, agentSays, nested}` (`nested` is `call.parent !== undefined`) and gets back `{verdict:"allow"} | {verdict:"deny", capability} | {verdict:"ask", approvalId}`:
+   - `allow` passes;
+   - `deny` returns `{ block: "Denied by the user: <capability>" }`;
+   - `ask` returns `{ sleep: { signals: [ApprovalSignal.key(approvalId)] } }`.
+
+   A wake runs the same path again. Rust's answer is authoritative, so the signal's value only wakes the call.
+
+**`request_grant`:**
+
+- Its declaration is the requested capability with its concrete parameters, and `agentSays = reason`.
+- A `core:*` or unparseable capability gives an error result without parking (`broker_check` answers `deny`).
+- After the gate passes, `execute()` returns `"Granted <capability>. Retry the original call."`.
+
+**Interfaces (Rust):**
+
+```rust
+// host fn broker_check -> Broker::gate (+ notice for nested); registered by Agent
+impl ApprovalChannel { pub(crate) fn with_delivery(broker: Arc<Broker>, deliver: Arc<dyn Fn(Answered) -> BoxFuture<'static, ()> + Send + Sync>) -> Self; }
+impl Agent {
+    pub fn approvals(&self) -> ApprovalChannel;      // answer(): Broker::answer, then deliverApproval on the live runtime, then mark_delivered
+    pub fn grants(&self) -> GrantAdmin;
+    pub fn notices(&self) -> Result<Vec<Notice>, PolicyError>;
+    pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AgentError>;   // was ()
+    pub async fn resume(&self) -> Result<WakeState, AgentError>;                                      // was ()
+}
+pub enum SubmitOutcome { Answered, Parked }
+pub struct WakeState { pub active: bool, pub at_ms: Option<u64> }
+```
+
+- After every boot (start and restart), `Agent` delivers `Broker::undelivered()`.
+- A `deliverApproval` result of `delivered`, `duplicate`, `closed` or `not_found` marks an answer delivered.
+- No host function can answer an approval or change grants.
+
+**Fixture `anthropic_tool_write.sse`:** Anthropic streaming events, in order:
+
+1. `message_start`;
+2. `content_block_start` with index 0, type `tool_use`, id `toolu_1`, name `write`, input `{}`;
+3. one `input_json_delta` carrying `{"path":"/files/notes.md","content":"hi"}`;
+4. `content_block_stop`;
+5. `message_delta` with `stop_reason "tool_use"`;
+6. `message_stop`.
+
+- [ ] **Step 1: Write the failing tests.** The mock serves `anthropic_tool_write.sse` for request 0 and `anthropic_hello.sse` afterwards.
+  - `ask_parks_then_allow_once_runs`:
+    - `submit` returns `Parked`;
+    - `approvals().pending()` has one item: `fs:/files:write`, path `/files/notes.md`, description `"Write files at /files/notes.md"`;
+    - `/files/notes.md` does not exist;
+    - after `answer(id, Allow(Once))`, `resume()` returns `active: false`, the file reads `"hi"`, and the transcript ends with `"Hello there."`;
+    - a later raw `vfs_write /files/notes.md` gives `CapabilityRequired` (the once grant is spent).
+  - `deny_blocks`: answering `Deny(Once)` leaves no file. The tool result text contains `Denied by the user: fs:/files:write`.
+  - `answer_while_stopped_delivered_on_boot` *(Review Focus 1)*:
+    1. Park, then `close()`.
+    2. Answer through `ApprovalChannel::offline` over a freshly opened `PolicyStore`.
+    3. `start` again, then `resume()`.
+    4. The file exists, the mock saw exactly 2 requests, and `undelivered()` is empty.
+    5. Another restart (`debug_poison_runtime`) followed by `resume()` writes nothing again: the file's mtime is unchanged.
+  - `request_grant_flow`: the model calls `request_grant {capability:{kind:"net", origin:"http://127.0.0.1:<p>"}, reason:"fetch docs"}`. The pending card has `agent_says == Some("fetch docs")`. After `Allow(Always)`, a `fetch` to that origin from JS succeeds.
+  - `request_grant_core_only_refused`: `{kind:"core"…}`, an invalid schema value, gives an error result. `pending()` is empty.
+  - `no_host_fn_answers_approvals`: the sorted host-table names of a booted Agent equal a committed list. None matches `/answer|grant_set|secret|approve/`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.** Install `approvals` before every other extension. Set `settings.restartLimit: 10` here too (Global Constraints).
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: approval gate on Durable signals, request_grant and delivery on boot"`.
+
+### Task 14: CLI stand-in for the trusted UI
+
+**Files:**
+- Modify: `core/pidroid-cli/src/main.rs`
+- Test: `core/pidroid-cli/tests/cli.rs`, `core/pidroid-cli/tests/approvals_cli.rs`
+
+**Interfaces.** Every offline command takes the data-directory lock and works without the runtime:
+
+```text
+pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] turn <text>   # exit 0 answered; exit 3 parked (prints pending approvals to stderr)
+pidroid-cli --data <dir> [--origin-rewrite <url>] resume                           # delivers undelivered answers, runs until inactive
+pidroid-cli --data <dir> approvals list                                            # JSON lines: id, capability, params, description, agentSays
+pidroid-cli --data <dir> approvals answer <id> (allow|deny) [--scope once|1h|always]   # default once
+pidroid-cli --data <dir> grants (list | set <capability> (allow|ask|deny) [--path P|--url U --method M] [--scope …] | revoke <id>)
+pidroid-cli --data <dir> secrets (list | set <name> --preset <api> --origin <o> [--provider <p>] | remove <name>)   # value from stdin
+pidroid-cli --data <dir> audit [--limit N]
+pidroid-cli --data <dir> notices
+```
+
+The terminal is the trusted channel. The runtime never sees these commands.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `parse_new_commands`: one table-driven case per line above. `approvals answer x maybe` is an error.
+  - `cli_approval_roundtrip`: `turn` against the tool-write mock exits 3; `approvals list` shows 1; `approvals answer <id> allow` exits 0; `resume` prints a transcript ending `"Hello there."`.
+  - `offline_command_locked_while_running`: `approvals list` against a directory held by a running `turn` (stalled mock) exits non-zero with `"locked"`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: CLI stand-in for approvals, grants, secrets, audit and notices"`.
+
+### Task 15: Model gateway budget and usage
+
+**Files:**
+- Create: `core/pidroid-core/src/gateway.rs`
+- Modify:
+  - `egress/mod.rs` (admits and counts model-origin requests);
+  - `policy/migrations.rs` (migration 4: `budget_usage(day PRIMARY KEY, requests, bytes, warned_requests, warned_bytes, capped)`);
+  - `agent.rs`, `runtime-js/src/harness-adapter.ts` (adds `usage`), `pidroid-cli/src/main.rs` (`budget` and `usage` commands).
+- Test: `core/pidroid-core/tests/gateway.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces:**
+
+```rust
+pub struct BudgetLimits { pub daily_requests: Option<u64>, pub daily_bytes: Option<u64> }  // default Some(1_000), Some(1 << 30)
+pub struct BudgetStatus { pub day: String /* "YYYY-MM-DD" UTC */, pub requests: u64, pub bytes: u64, pub limits: BudgetLimits }
+#[derive(thiserror::Error)] #[error("BudgetExceeded: {0}")] pub struct BudgetError(pub String);
+pub struct ModelBudget;
+impl ModelBudget {
+    pub fn new(policy: Arc<PolicyStore>, clock: Arc<dyn Clock>) -> Arc<Self>;
+    pub fn admit(&self, bytes_out: u64) -> Result<(), BudgetError>;   // refuses at/over either cap; counts the request and bytes_out
+    pub fn add_bytes(&self, n: u64);                                    // response bytes as they stream
+    pub fn status(&self) -> BudgetStatus;
+    pub fn set_limits(&self, l: BudgetLimits) -> Result<(), PolicyError>; // trusted UI only; stored in settings
+}
+impl Agent { pub fn budget(&self) -> Arc<ModelBudget>; pub async fn usage(&self) -> Result<serde_json::Value, AgentError>; } // harness.usage()
+// EgressConfig gains `budget: Option<Arc<ModelBudget>>` (None in egress unit tests)
+```
+
+- Egress calls `admit` once per `fetch_open` (every hop) to an origin of a binding with `provider: Some(_)`, and `add_bytes` for each chunk read.
+- Crossing 80% of either cap adds one `BudgetWarning` notice per metric per day. Reaching a cap adds one `BudgetCap` notice per day and an audit row `Budget{level:"cap"}`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `request_cap`: with `daily_requests` 2, two turns succeed. The third submit fails, and the transcript shows an error. The JS error message contains `BudgetExceeded`. There is one `BudgetCap` notice.
+  - `warn_at_80`: with `daily_requests` 5, the 4th request adds exactly one `BudgetWarning`. The 5th adds none.
+  - `cap_crossed_mid_stream` *(Review Focus 5)*: `daily_bytes` is 1,500 and the fixture is about 1 KB. Request 1 completes even though its response pushes the total over 1,500. Request 2 is refused with `BudgetExceeded`, and the mock saw 1 request. There is exactly one `BudgetCap` notice.
+  - `day_rolls_over`: with `ManualClock`, after the cap, advancing past 00:00 UTC admits again.
+  - `lifted_cap`: `daily_requests: None` admits 10 in a row.
+  - `non_model_origin_not_counted`: a granted `net:` fetch leaves `status().requests` unchanged.
+  - `usage_reported`: after a turn, `usage()["models"]["anthropic/claude-haiku-5-5"]` exists.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: model gateway daily request and byte caps; usage from Durable"`.
+
+### Task 16: `pidroid:*` module plumbing and `pidroid:db`
+
+This is the minimum the broker, export and plan 1d need. The `device`, `surface` and `model` modules come in plan 1d.
+
+**Files:**
+- Create: `runtime-js/src/pidroid/db.ts`, `runtime-js/test/pidroid-modules.test.mjs`, `runtime-js/test/fixtures/builtins/{alpha,beta}/index.ts`
+- Modify:
+  - `runtime-js/build.mjs` (esbuild plugin; `--fixtures` flag for the test);
+  - `core/pidroid-core/src/storage/mod.rs` (host function `extdb_open`; a second directory, `db/ext`, with quotas from Task 19);
+  - `agent.rs`.
+- Test: `runtime-js/test/pidroid-modules.test.mjs`, `core/pidroid-core/tests/storage_facade.rs`
+
+**Interfaces:**
+- **Build plugin.** An `onResolve({ filter: /^pidroid:/ })` reads the importer's path. Under `src/builtins/<ext>/`, `<ext>` is the extension name; any other importer is a build error. It resolves to the virtual module `pidroid-instance:<module>/<ext>`, whose source is:
+
+  ```js
+  import { instantiate } from "<abs>/src/pidroid/<module>.ts";
+  const m = instantiate("<ext>");
+  export const open = m.open;   // one export line per instance member
+  ```
+
+  Each extension gets **its own instance**, tagged with its name (spec §7.2). Phase 2's on-device loader reuses `instantiate`.
+- **TS:** `export function instantiate(ext: string): { open(): Promise<SqliteDatabase> }`, in `src/pidroid/db.ts`. `open()` calls `extdb_open {ext, namespace: ext}`, then wraps the handle like `hostSqliteDatabase`.
+- **Rust:** `impl SqliteHost { pub fn with_ext_dbs(self, ext_dir: PathBuf, broker: Arc<Broker>) -> Self; }` adds the host function `extdb_open {ext, namespace}`:
+  - `namespace` must match `^[a-z0-9_-]{1,64}$`;
+  - it checks `broker.authorize(db:<namespace>, ext)`;
+  - it opens `db/ext/<namespace>.db` locked down like the facade and returns `{handle}`, which the other `sql_*` functions accept.
+
+  The `ext` value is advisory; it is used for audit only (spec §7.3).
+
+- [ ] **Step 1: Write the failing tests:**
+  - `pidroid-modules.test.mjs`: `node build.mjs --fixtures` bundles `alpha` and `beta`, which both `import { open } from "pidroid:db"`. The output contains `instantiate("alpha")` and `instantiate("beta")` once each. A fixture importing `pidroid:db` from outside `src/builtins/` fails the build with a message naming the file.
+  - In `storage_facade.rs`:
+    - `extdb_opens_namespace_file`: `extdb_open {ext:"alpha", namespace:"alpha"}` creates `db/ext/alpha.db`, and the handle runs `CREATE TABLE t(x)`;
+    - `extdb_name_validated`: namespace `"../x"` gives `BadHandle:`;
+    - `extdb_denied_by_grant`: a deny grant on `db:alpha` gives `CapabilityDenied:`, and the audit row has `ext == Some("alpha")`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: per-extension pidroid:* module instances and pidroid:db"`.
+
+### Task 17: Observability and storage recovery
+
+**Files:**
+- Create: `core/pidroid-core/src/diag.rs`
+- Modify:
+  - `runtime-js/src/harness-adapter.ts` (`onReport` forwards to the host; `telemetry` from `createSqliteTelemetry`);
+  - `agent.rs`;
+  - `policy/migrations.rs` (migration 5: `reports(id INTEGER PRIMARY KEY, at_ms, kind, json)`).
+- Test: `core/pidroid-core/tests/diag.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces:**
+
+```rust
+// host fn diag_report {report}: appends to `reports`, then deletes rows with id <= max(id) - 10_000
+pub enum AgentState { Running, Recovering { attempt: u8 }, Terminal(String) }
+impl Agent {
+    pub fn state(&self) -> AgentState;
+    pub fn reports(&self, limit: usize) -> Result<Vec<serde_json::Value>, PolicyError>;
+    #[cfg(feature = "test-hooks")] pub fn debug_fail_storage(&self, fail: bool); // makes every sql_commit return SqlError while set
+}
+// AgentConfig gains `storage_backoff: [Duration; 3]`, default [1 s, 4 s, 16 s]
+// AgentError gains `Terminal(String)`
+```
+
+- **On a `storage_failed` report,** `Agent` restarts its parts (Phase 0's `restart`) after `storage_backoff[attempt]`:
+  - a boot that completes resets the attempt count and the state goes back to `Running`;
+  - after the 3rd failed attempt, the state is `Terminal(reason)`, one `StorageTerminal` notice is added, and every later call returns `AgentError::Terminal`.
+- **TS:** `createSqliteTelemetry(await hostSqliteDatabase("telemetry.db"), { retentionMs: 7 * 24 * 3_600_000 })`, passed as `HarnessOptions.telemetry` and closed in `close()`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `reports_ring`: 10,005 `diag_report` calls leave 10,000 rows, the oldest being number 6.
+  - `telemetry_spans_stored`: after a turn and `close()`, `db/telemetry.db` has at least one span row (read with raw rusqlite).
+  - `storage_recovers`: with backoff `[10ms, 20ms, 40ms]`, `debug_fail_storage(true)` during a submit, then `false` after the first restart, ends `Running`, and the next submit succeeds.
+  - `storage_terminal`: with failure left on, the state is `Terminal(_)` after 3 attempts. There is exactly one `StorageTerminal` notice, and `submit` returns `AgentError::Terminal`.
+  - `restart_limit_is_10`: the adapter's settings report `restartLimit === 10`, read through a test-only export `settingsForTest()`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: report ring, telemetry store and storage_failed recovery"`.
+
+### Task 18: Export and restore
+
+**Files:**
+- Create: `core/pidroid-core/src/export.rs`
+- Modify: `agent.rs`, `pidroid-cli/src/main.rs` (`export <file>`, `restore <file> --yes`; passphrase from `PIDROID_PASSPHRASE`, else stdin), `pidroid-core/Cargo.toml` (`age`, `tar`)
+- Test: `core/pidroid-core/tests/export.rs` (`required-features = ["test-hooks"]`)
+
+**Interfaces:**
+
+```rust
+pub struct ExportSummary { pub databases: Vec<String>, pub files: u64, pub bytes: u64 }
+pub struct RestoreSummary { pub databases: Vec<String>, pub files: u64, pub pins_checked: u32 /* 0 until Phase 2 pins exist */ }
+pub enum RestoreConfirm { Confirmed }                      // the trusted UI's "replace all data" answer
+#[derive(Debug, thiserror::Error)] pub enum ExportError { Locked, BadPassphrase, Corrupt(String), UnsupportedFormat(u32), Io(String) }
+impl Agent { pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError>; }  // live: backup API
+pub fn export_dir(root: &Path, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError>;          // takes the lock
+pub fn restore(root: &Path, archive: &Path, passphrase: &str, confirm: RestoreConfirm) -> Result<RestoreSummary, ExportError>; // takes the lock
+```
+
+**Restore steps:**
+
+1. Take the lock. If an Agent holds it, fail with `Locked` (spec: the runtime is stopped).
+2. Decrypt and unpack into `<root>/.restore-staging`.
+3. Check the manifest `format == 1`, and `PRAGMA integrity_check` on every database.
+4. Move the current `db/`, `policy/`, `vfs/files` and `vfs/extensions` to `<root>/.replaced`, and move the staged ones in. Empty `vfs/workspace` and `vfs/inbox`.
+5. Delete `.replaced`.
+
+Any failure before step 4 leaves the data untouched. A failure during step 4 moves `.replaced` back. Both audit rows (`Export` and `Restore`) land in the respective `policy.db`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `roundtrip`:
+    1. Do a turn, write `/files/a.md`, set an `Always` grant and a secret, then export.
+    2. Restore into a new directory.
+    3. The transcript, `/files/a.md`, the grant and the audit rows are there, and `secrets().list()` is empty (secrets are excluded).
+    4. `start` returns `MissingSecret("anthropic")` until the secret is set again.
+  - `export_is_encrypted`: the archive bytes contain neither `harness.db`'s SQLite header nor `/files/a.md`'s text.
+  - `bad_restores_change_nothing` *(Review Focus 4)*: a wrong passphrase gives `BadPassphrase`, the archive truncated by 100 bytes gives `Corrupt`, and an archive rebuilt with `format: 2` gives `UnsupportedFormat(2)`. After each, a hash of every file under the target root equals the hash taken before.
+  - `restore_refused_while_running`: `restore` on a running Agent's directory gives `Locked`.
+  - `live_export_consistent`: an export taken while a turn streams restores to a `harness.db` that passes `integrity_check` and reopens.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL.
+- [ ] **Step 3: Implement it.**
+- [ ] **Step 4: Run them and confirm they pass.** Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "feat: encrypted export and confirmed restore"`.
+
+### Task 19: Adversarial suite for the SQL authorizer and placeholders (spec §10, §11)
+
+**Files:**
+- Modify: `core/pidroid-core/src/storage/{mod.rs,authorizer.rs}` (progress handler, `max_page_count` quotas)
+- Create: `core/pidroid-core/tests/adversarial_sql.rs`, `core/pidroid-core/tests/adversarial_secrets.rs` (both `required-features = ["test-hooks"]`)
+
+**Interfaces:**
+- `const STATEMENT_WALL_LIMIT: Duration = Duration::from_secs(5);` checked by `Connection::progress_handler(1_000, …)`. On a trip, the statement fails `SqlError: interrupted`.
+- `fn quota_bytes(name: &str) -> u64`: 2 GiB for `harness.db`, 256 MiB otherwise. It is applied as `PRAGMA max_page_count = quota / page_size` before the authorizer.
+- `#[cfg(feature = "test-hooks")] pub fn debug_set_quota(&self, name: &str, bytes: u64)` on `SqliteHost` overrides the quota for databases opened after the call.
+
+- [ ] **Step 1: Write the failing tests** in `adversarial_sql.rs`. Each runs through `sql_*` host functions from JS. Each denial must also produce one `SqlDenied` audit event, and the database directory's file list must be unchanged apart from the database and its `-wal`/`-shm` files.
+  - `attach_variants`: `ATTACH 'x.db' AS x`, `ATTACH 'file:x.db?mode=rwc' AS x` and `ATTACH ':memory:' AS m` all give `SqlDenied:`.
+  - `vacuum_into_and_plain_vacuum`: both give `SqlDenied:`.
+  - `pragma_abuse`: `writable_schema=1`, `journal_mode=OFF`, `synchronous=OFF`, `max_page_count=999999999`, `temp_store_directory='/tmp'` and `cache_size=-2000000` all give `SqlDenied:`. `user_version=7` is allowed.
+  - `load_extension_any_case`: `SELECT LOAD_EXTENSION('x')` gives `SqlDenied:`.
+  - `runaway_query_interrupted`: `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c` gives `SqlError:` containing `interrupted` within 6 s. The connection still works afterwards.
+  - `quota_enforced`: on a test-only database with a 1 MiB quota (test-hooks override), inserting 2 MiB gives `SqlError:` containing `full`.
+  - `oversize_statement_and_value`: SQL text over 1 MiB gives `SqlError:`, and a blob over 16 MiB gives `SqlError:`.
+  - `reserved_and_hostile_names`: `policy.db`, `../x.db`, `harness.db-wal`, `x.db\u0000` and `X.DB` all give `BadHandle:` (the last because the name rule is lowercase).
+  - `prop_no_new_files` (proptest, 64 cases): statements built from the tokens `ATTACH`, `DETACH`, `VACUUM`, `INTO`, `PRAGMA`, `writable_schema`, `journal_mode`, `'a.db'`, `'file:b.db?mode=rwc'`, `AS`, `x`, `;` and `=1` never add a file to the directory.
+
+  In `adversarial_secrets.rs`, the secret value is `sk-test-ADVERSARIAL` and is bound to `anthropic`:
+  - `hostile_script_cannot_read_secret`:
+    - the script deep-walks `globalThis`;
+    - it calls every `__host.*` function with `"{}"`, `"null"` and a 1 MiB string;
+    - it reads `process.env`, and calls `sql_open` on `policy.db` and `../policy/policy.db`;
+    - it calls `vfs_read` on `/../policy/policy.db`, `/extensions/x`, and `/files/../../keys/secret.key`;
+    - it fetches the bound origin with the placeholder in a body.
+
+    Every string collected (results, error messages, property names) contains neither `sk-test-ADVERSARIAL` nor any 16-byte window of the key file.
+  - `placeholder_everywhere_refused`: each of these is refused `PlaceholderMisuse:` with 0 requests recorded:
+    - the placeholder in a body;
+    - in a URL path, query, fragment or userinfo;
+    - in the method;
+    - in an unbound header's name or value;
+    - in the bound header with extra text (`x-api-key: pidroid-secret:anthropic extra`);
+    - in the bound header toward an unbound but granted origin;
+    - in a `Location` header.
+  - `lookalikes_never_leak`: `PIDROID-SECRET:anthropic`, `pidroid%2Dsecret%3Aanthropic` and `pidroid‐secret:anthropic` (U+2010) in the bound header are sent verbatim. No recorded request contains `sk-test-ADVERSARIAL`.
+  - `cross_origin_redirect_strips`: a bound origin answers `307` to a granted, unbound origin. The second request has no `x-api-key`.
+- [ ] **Step 2: Run them and confirm they fail.** Expected: FAIL for `runaway_query_interrupted`, `quota_enforced` and `pragma_abuse` (`max_page_count` is denied already, so that case passes; the others fail). Every other case is a regression guard and may already pass.
+- [ ] **Step 3: Implement the progress handler and quotas.**
+- [ ] **Step 4: Run `scripts/test.sh`.** Expected: the whole repository passes, with and without test hooks.
+- [ ] **Step 5: Commit.** Run `git add core && git commit -m "test: adversarial SQL authorizer and placeholder suites; progress handler and quotas"`.
+
+---
+
+## Rulings and spec interpretations
+
+- **Env conformance and `exec`.** The spec says both "passing Durable's env conformance suite" and "`exec` is unsupported in v1". The six exec cases are therefore a closed, named list of expected failures (Task 10). Every other case must pass.
+- **"Usage parsing."** Spec §7.5 rules out per-provider usage parsing in Rust for v1. Spend is read from Durable's `harness.usage()` (Task 15). Rust enforces only request and byte caps.
+- **Once-per-host-call.** A `once` grant is consumed by the first matching host call. Durable's `write` and `edit` each make exactly one `writeFile`, so one approval covers one tool call.
+- **Tool capability declarations** are a JS-side map (`declareCapabilities`) for the built-in and upstream tools in 1a. Declarations in `package.json`'s `pidroid` field arrive with the extension loader (Phase 2). Rust re-checks every host call, so a wrong declaration can only cause a refusal, never a grant.
+- **The `fs-tools` extension** (upstream `read`/`write`/`edit`, spec §7.7 "used from upstream as-is") is installed in 1a. The approval and env tests need real tool calls. The rest of the built-ins are plan 1d.
+- **Notices** are a Rust table and API only. The Inbox UI is plan 1c.
+
+---
+
+## Later plans
+
+- **1b, Android platform:** the `specialUse` foreground service and its 2-minute grace window, the two-path waker (wakelock cap, ~60 s heartbeat, exact alarms), the user-Stop check, the Keystore `SecretCipher`, `/shared` SAF mounts, JNI providers, bytecode precompilation and device boot measurements.
+- **1c, Flutter shell:** Home from `surfaces.db`, the conversation view from the transcript with tool rows and views, the trusted approval card on `ApprovalChannel`, unlock-required notification approvals, and Settings for grants, activity, budgets, secrets and export/restore.
+- **1d, v1 built-in extensions:** a2ui (`render_ui`), fs-search, web-fetch, conversation-meta, user-instructions, attachments, device, and the `pidroid:device`/`surface`/`model` modules (skills and mcp-http stay in Phase 2).
