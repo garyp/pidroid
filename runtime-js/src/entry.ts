@@ -1,0 +1,21 @@
+import * as durable from "@earendil-works/pi-durable";
+import { Harness, createRegistry, AssistantEntry } from "@earendil-works/pi-durable";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+
+export { boot, submit, resume, transcript, restartCount } from "./harness-adapter.ts";
+export * as a2ui from "@a2ui/agent";
+
+// Referenced so the bundler keeps these in the output.
+export const upstream = {
+  durable,
+  Harness,
+  createRegistry,
+  AssistantEntry,
+  SqliteStorage,
+  createModels,
+  anthropicProvider,
+  BACKGROUND_CONTEXT,
+};

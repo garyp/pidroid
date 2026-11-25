@@ -1,0 +1,13 @@
+import { unavailable } from "./_u.ts";
+const u = unavailable("path");
+export const join = u;
+export const dirname = u;
+export const resolve = u;
+export const isAbsolute = u;
+export const basename = u;
+export const relative = u;
+export const sep = "/";
+export const delimiter = ":";
+export const posix = { isAbsolute: u };
+export const win32 = {};
+export default { join, dirname, resolve, isAbsolute, basename, relative, sep, delimiter, posix, win32 };

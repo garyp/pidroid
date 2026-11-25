@@ -1,0 +1,17 @@
+import { unavailable } from "./_u.ts";
+const u = unavailable("fs/promises");
+export const stat = u;
+export const rm = u;
+export const glob = u;
+export const readdir = u;
+export const mkdir = u;
+export const rename = u;
+export const realpath = u;
+export const readFile = u;
+export const open = u;
+export const writeFile = u;
+export const unlink = u;
+export const readlink = u;
+export const lstat = u;
+export const access = u;
+export default { stat, rm, glob, readdir, mkdir, rename, realpath, readFile, open, writeFile, unlink, readlink, lstat, access, };
