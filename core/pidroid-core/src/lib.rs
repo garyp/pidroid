@@ -3,6 +3,18 @@
 pub mod agent;
 pub mod boundary;
 pub mod egress;
+#[cfg(target_os = "android")]
+mod jni;
 pub mod runtime;
 pub mod shims;
 pub mod storage;
+
+/// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
+#[cfg(target_os = "android")]
+fn init_android_logging() {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("pidroid")
+            .with_max_level(log::LevelFilter::Info),
+    );
+}

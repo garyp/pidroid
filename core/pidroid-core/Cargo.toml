@@ -28,6 +28,13 @@ webpki-roots = { workspace = true }
 bytes = { workspace = true }
 rusqlite = { workspace = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's
+# libclang (set LIBCLANG_PATH). Host builds keep the bundled bindings.
+rquickjs = { workspace = true, features = ["bindgen"] }
+jni = { workspace = true }
+android_logger = { workspace = true }
+
 [dev-dependencies]
 test-support = { path = "../test-support" }
 tokio = { workspace = true }
