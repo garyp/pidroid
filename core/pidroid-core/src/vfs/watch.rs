@@ -25,7 +25,9 @@
 //!
 //! Watching a directory reads its tree: like `vfs_list_files`, each target is refused when a
 //! deny or ask grant of `fs:<m>:read` covers a path below it ([`Vfs::check_below`]), checked
-//! before [`Vfs::authorize`]. Grants are checked when the watch starts.
+//! before [`Vfs::authorize`]. Every poll checks each target again without consuming a grant
+//! ([`recheck`], ruling W2); a refused target stops the watch with a `failed` change whose
+//! error is `permission_denied`.
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -39,8 +41,10 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use super::readers::Handle;
-use super::{bool_arg, path::validated_path, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
-use crate::broker::capability::FsOp;
+use super::{
+    bool_arg, path::validated_path, str_arg, uint_arg, FsError, Resolved, Vfs, MAX_VFS_HANDLES,
+};
+use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mode, Mount, Params};
 use crate::runtime::HostFn;
 
 /// Most snapshot entries across all watches.
@@ -55,6 +59,7 @@ const MAX_DESCEND_PATH_BYTES: usize = 4096;
 
 /// One target of a watch.
 struct Target {
+    mount: Mount,
     /// Normalized VFS path.
     vfs: String,
     mount_root: PathBuf,
@@ -155,17 +160,31 @@ fn walk(
     let Ok(read) = std::fs::read_dir(dir) else {
         return Ok(());
     };
-    // Collected first, so no directory stays open while its subdirectories are walked.
-    let children: Vec<(String, PathBuf)> = read
-        .filter_map(Result::ok)
-        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
-        .filter(|(name, _)| !t.excluded(name))
-        .collect();
-    for (name, path) in children {
+    // Collected first, so no directory stays open while its subdirectories are walked. Counted
+    // while collecting: a directory with more new entries than the room left ends the walk at
+    // once, so a poll never reads (or holds) more than about `limit` names.
+    let mut children: Vec<(String, PathBuf)> = Vec::new();
+    let mut new = 0;
+    for e in read.filter_map(Result::ok) {
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
+        if t.excluded(&name) {
+            continue;
+        }
+        let child = format!("{vfs}/{name}");
+        if !snap.contains_key(&child) {
+            new += 1;
+            if snap.len() + new > limit {
+                return Err(TooMany);
+            }
+        }
+        children.push((child, e.path()));
+    }
+    for (child, path) in children {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        let child = format!("{vfs}/{name}");
         record(snap, limit, child.clone(), &meta)?;
         if t.recursive && meta.is_dir() && child.len() <= MAX_DESCEND_PATH_BYTES {
             walk(snap, limit, t, &path, &child)?;
@@ -232,6 +251,14 @@ impl Watch {
     /// one (possibly none).
     fn poll(&self, vfs: &Vfs, id: u64) -> Poll {
         let mut last = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = self.targets.iter().find_map(|t| recheck(vfs, t).err()) {
+            let mut handles = vfs.handles();
+            if self.stopped.load(Ordering::SeqCst) {
+                return Poll::Stopped;
+            }
+            remove(&mut handles, id);
+            return Poll::Changes(vec![failed(&e)]);
+        }
         let room = {
             let handles = vfs.handles();
             if self.stopped.load(Ordering::SeqCst) {
@@ -249,15 +276,9 @@ impl Watch {
             Ok(s) if handles.watch_entries - mine + s.len() <= MAX_WATCH_ENTRIES => s,
             _ => {
                 remove(&mut handles, id);
-                return Poll::Changes(vec![json!({
-                    "kind": "failed",
-                    "error": {
-                        "code": "invalid",
-                        "message": format!(
-                            "LimitExceeded: the watched trees grew past {MAX_WATCH_ENTRIES} entries across all watches"
-                        ),
-                    },
-                })]);
+                return Poll::Changes(vec![failed(&FsError::invalid(format!(
+                    "LimitExceeded: the watched trees grew past {MAX_WATCH_ENTRIES} entries across all watches"
+                )))]);
             }
         };
         handles.watch_entries = handles.watch_entries - mine + snap.len();
@@ -267,6 +288,50 @@ impl Watch {
         *last = snap;
         Poll::Changes(changes)
     }
+}
+
+/// The `failed` change for `e`.
+fn failed(e: &FsError) -> Value {
+    json!({ "kind": "failed", "error": { "code": e.code, "message": e.message } })
+}
+
+/// Whether target `t` may still be read (ruling W2), checked on every poll. A deny or ask grant
+/// below it refuses it ([`Vfs::check_below`]), and so does any mode but `Allow` for the target
+/// itself from [`Broker::check`](crate::broker::Broker::check), which consumes nothing and
+/// records nothing. Only once that check refuses is the target passed to [`Vfs::authorize`],
+/// which audits the refusal and adds its notice (one per capability per local day) as the
+/// watch stops; a refusing `authorize` consumes nothing either.
+///
+/// A watch started under a `Once` grant therefore ends on its first poll: that grant allowed
+/// one read, the first snapshot. One started under a `1 h` grant ends when the grant expires.
+fn recheck(vfs: &Vfs, t: &Target) -> Result<(), FsError> {
+    if let Ok(disk) = validated_path(&t.mount_root, &t.rel) {
+        let r = Resolved {
+            mount: t.mount,
+            vfs: t.vfs.clone(),
+            disk,
+        };
+        vfs.check_below(&r, FsOp::Read)?;
+    }
+    let req = CapabilityRequest::new(
+        Capability::Fs {
+            mount: t.mount,
+            op: FsOp::Read,
+        },
+        Params::Fs {
+            path: t.vfs.clone(),
+        },
+    )
+    .map_err(|e| FsError::invalid(e.to_string()))?;
+    if vfs.broker.check(&req) == Mode::Allow {
+        return Ok(());
+    }
+    let r = Resolved {
+        mount: t.mount,
+        vfs: t.vfs.clone(),
+        disk: t.mount_root.join(&t.rel),
+    };
+    vfs.authorize(&r, FsOp::Read)
 }
 
 /// Removes watch `id` from `handles`, giving back its entries. Not a watch: nothing.
@@ -310,6 +375,7 @@ fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
         // Refused before any `authorize`, so a refusal spends no `Once` grant.
         vfs.check_below(&r, FsOp::Read)?;
         out.push(Target {
+            mount: r.mount,
             mount_root: vfs.mount_root(r.mount),
             rel: r.vfs[r.mount.as_str().len()..]
                 .trim_start_matches('/')
@@ -448,6 +514,40 @@ mod tests {
         assert_eq!(
             diff(&new, &old),
             [json!({"kind": "paths", "paths": ["/w/s/a", "/w/s/a-x", "/w/s/x"]})]
+        );
+    }
+
+    #[test]
+    fn snapshot_stops_at_its_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        std::fs::create_dir_all(root.join("d")).unwrap();
+        for i in 0..50 {
+            std::fs::write(root.join(format!("d/f{i}")), b"").unwrap();
+        }
+        let target = |names: Vec<String>| Target {
+            mount: Mount::Workspace,
+            vfs: "/workspace/d".into(),
+            mount_root: root.clone(),
+            rel: "d".into(),
+            recursive: true,
+            hidden: false,
+            names,
+        };
+        // The directory and its 50 entries.
+        assert_eq!(
+            snapshot(&[target(vec![])], 51).ok().map(|s| s.len()),
+            Some(51)
+        );
+        assert!(snapshot(&[target(vec![])], 50).is_err());
+        // Excluded names do not count; an overlapping target adds no new entries.
+        let excluded = target((0..10).map(|i| format!("f{i}")).collect());
+        assert_eq!(snapshot(&[excluded], 41).ok().map(|s| s.len()), Some(41));
+        assert_eq!(
+            snapshot(&[target(vec![]), target(vec![])], 51)
+                .ok()
+                .map(|s| s.len()),
+            Some(51)
         );
     }
 

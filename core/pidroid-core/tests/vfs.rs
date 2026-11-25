@@ -944,3 +944,155 @@ async fn watch_needs_read() {
         "CapabilityDenied",
     );
 }
+
+/// The next `vfs_watch_next` answer of watch `id`.
+async fn watch_next(f: &Fixture, id: &Value) -> Value {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        f.call("vfs_watch_next", json!({ "id": id })),
+    )
+    .await
+    .expect("vfs_watch_next did not answer within 60 s")
+    .unwrap()
+}
+
+/// The `failed` change of `next`, as `(code, message)`.
+#[track_caller]
+fn failed_change(next: &Value) -> (String, String) {
+    let changes = next["changes"].as_array().expect("changes");
+    let last = changes.last().unwrap();
+    assert_eq!(last["kind"], "failed", "{next}");
+    (
+        last["error"]["code"].as_str().unwrap().to_string(),
+        last["error"]["message"].as_str().unwrap().to_string(),
+    )
+}
+
+/// Audit rows of `kind` for `capability` in the agent's `policy.db`.
+fn audit_count(f: &Fixture, kind: &str, capability: &str) -> usize {
+    let c = rusqlite::Connection::open_with_flags(
+        f.dir.path().join("policy/policy.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    c.query_row(
+        "SELECT count(*) FROM audit WHERE kind = ?1 AND json_extract(detail_json, '$.capability') = ?2",
+        [kind, capability],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap() as usize
+}
+
+fn read_grant(mount: Mount, target: Target, mode: Mode, scope: GrantScope) -> GrantSpec {
+    GrantSpec {
+        capability: Capability::Fs {
+            mount,
+            op: FsOp::Read,
+        },
+        target,
+        mode,
+        scope,
+    }
+}
+
+/// Ruling W2: every poll checks the targets again, consuming nothing.
+#[tokio::test]
+async fn watch_stops_after_a_later_deny() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.vfs_dir().join("files/d/private")).unwrap();
+    let below = watch(&f, json!([{ "path": "/files/d", "recursive": true }]))
+        .await
+        .unwrap();
+    let direct = watch(&f, json!([{ "path": "/files/e" }])).await.unwrap();
+
+    // Unrelated grant changes leave both watches running.
+    for g in [
+        read_grant(
+            Mount::Workspace,
+            Target::Any,
+            Mode::Deny,
+            GrantScope::Always,
+        ),
+        read_grant(
+            Mount::Files,
+            prefix("/files/other"),
+            Mode::Deny,
+            GrantScope::Always,
+        ),
+        files_write_grant(Target::Any, Mode::Allow, GrantScope::Always),
+    ] {
+        f.agent.grants().set(g).unwrap();
+    }
+    std::fs::write(f.vfs_dir().join("files/d/x"), b"x").unwrap();
+    assert_eq!(
+        watch_next(&f, &below).await,
+        json!({"changes": [{"kind": "paths", "paths": ["/files/d/x"]}]})
+    );
+    std::fs::write(f.vfs_dir().join("files/e"), b"e").unwrap();
+    assert_eq!(
+        watch_next(&f, &direct).await,
+        json!({"changes": [{"kind": "paths", "paths": ["/files/e"]}]})
+    );
+
+    // A deny below a watched directory stops its watch.
+    f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Files,
+            prefix("/files/d/private"),
+            Mode::Deny,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let (code, message) = failed_change(&watch_next(&f, &below).await);
+    assert_eq!(code, "permission_denied");
+    assert!(message.starts_with("CapabilityDenied"), "{message}");
+    assert_eq!(watch_next(&f, &below).await, json!({ "stopped": true }));
+
+    // A deny of the target itself stops its watch, audited once.
+    let before = audit_count(&f, "CapabilityDenied", "fs:/files:read");
+    f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Files,
+            Target::Exact(Params::Fs {
+                path: "/files/e".into(),
+            }),
+            Mode::Deny,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let (code, message) = failed_change(&watch_next(&f, &direct).await);
+    assert_eq!(code, "permission_denied");
+    assert!(message.starts_with("CapabilityDenied"), "{message}");
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        audit_count(&f, "CapabilityDenied", "fs:/files:read"),
+        before + 1
+    );
+}
+
+/// A `Once` grant allows one read: the first snapshot. The watch ends on its first poll.
+#[tokio::test]
+async fn watch_under_a_once_grant_ends_on_its_first_poll() {
+    let f = Fixture::new().await;
+    for (target, mode, scope) in [
+        (Target::Any, Mode::Ask, GrantScope::Always),
+        (prefix("/files/w"), Mode::Allow, GrantScope::Once),
+    ] {
+        f.agent
+            .grants()
+            .set(read_grant(Mount::Files, target, mode, scope))
+            .unwrap();
+    }
+    let id = watch(&f, json!([{ "path": "/files/w" }])).await.unwrap();
+    let (code, message) = failed_change(&watch_next(&f, &id).await);
+    assert_eq!(code, "permission_denied");
+    assert!(message.starts_with("CapabilityRequired"), "{message}");
+    // The grant is spent.
+    assert_err(
+        watch(&f, json!([{ "path": "/files/w" }])).await,
+        "permission_denied",
+        "CapabilityRequired",
+    );
+}
