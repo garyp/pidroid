@@ -15,7 +15,8 @@
     "@a2ui/agent": "0.2.1",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-durable": "1.6.0"
+    "@earendil-works/pi-durable": "1.6.0",
+    "@earendil-works/pi-schema": "1.6.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

@@ -689,3 +689,48 @@ async fn refused_calls_do_not_spend_once_grants() {
         "CapabilityRequired",
     );
 }
+
+/// `vfs_list_files` paths of `path`, as `<kind letter> <path>` lines.
+async fn list_files(f: &Fixture, path: &str) -> Result<Vec<String>, (String, String)> {
+    let v = f.call("vfs_list_files", json!({ "path": path })).await?;
+    Ok(v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {}",
+                &e["kind"].as_str().unwrap()[..1],
+                e["path"].as_str().unwrap()
+            )
+        })
+        .collect())
+}
+
+#[tokio::test]
+async fn list_files_git_rules_stop_at_the_mount_root() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a.txt", b"").await.unwrap();
+    // A work tree and ignore rules above the mount root, on the host: not part of the VFS.
+    std::fs::create_dir_all(f.vfs_dir().join(".git")).unwrap();
+    std::fs::write(f.vfs_dir().join(".gitignore"), "*.txt\n").unwrap();
+    assert_eq!(list_files(&f, "/workspace").await.unwrap(), ["f a.txt"]);
+    // The mount root itself is a work tree's root: its rules apply.
+    f.write("/workspace/.git/HEAD", b"").await.unwrap();
+    f.write("/workspace/.gitignore", b"*.txt\n").await.unwrap();
+    assert_eq!(
+        list_files(&f, "/workspace").await.unwrap(),
+        ["f .gitignore"]
+    );
+}
+
+#[tokio::test]
+async fn list_files_needs_read_and_a_mount() {
+    let f = Fixture::new().await;
+    assert_err(list_files(&f, "/extensions").await, "permission_denied", "");
+    assert_err(list_files(&f, "/").await, "not_supported", "");
+    assert_eq!(
+        list_files(&f, "/inbox").await.unwrap(),
+        Vec::<String>::new()
+    );
+}

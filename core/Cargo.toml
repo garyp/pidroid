@@ -36,6 +36,7 @@ jni = "=0.22.4"
 hyper = { version = "=1.13.0", features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 http-body-util = "=0.1.5"
+ignore = "=0.4.35"
 
 # QuickJS is C compiled by rquickjs-sys's build script, which follows the profile's opt-level.
 # Unoptimised, parsing and evaluating the 3.4 MB agent bundle takes ~1.8 s, close to the 2 s

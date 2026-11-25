@@ -1,0 +1,467 @@
+// Durable's ExecutionEnv over the Rust VFS (core/pidroid-core/src/vfs): every file operation is a
+// `vfs_*` host call on an absolute VFS path, answering Durable's `Result` shape with a
+// `FileErrorCode`. Readers of text, lines and directories are built here; `exec` is unsupported
+// in v1 and `watch` arrives with Task 11.
+import type { Context } from "@earendil-works/chord/context";
+import {
+  ExecutionError,
+  FileError,
+  LineScanner,
+  StreamDecoder,
+  err,
+  ok,
+  type BinaryReader,
+  type DirReader,
+  type ExecutionEnv,
+  type FileChange,
+  type FileErrorCode,
+  type FileInfo,
+  type FileListing,
+  type FileWatcher,
+  type LineScan,
+  type ListFilesOptions,
+  type Result,
+  type ShellExecOptions,
+  type ShellExecResult,
+  type TextLine,
+  type TextLineReader,
+  type WatchTarget,
+} from "@earendil-works/pi-durable/env";
+import { hostCall } from "./host.ts";
+
+/** Bytes per `vfs_reader_read` of the text, line and scan readers. */
+const CHUNK = 64 * 1024;
+/**
+ * Most bytes one host call carries. Base64 decoding in JS costs about 0.1–0.2 s of CPU per MiB, and only a
+ * fresh 2 s CPU slice starts after each host call, so larger transfers are split.
+ */
+const CALL_BYTES = 1 << 20;
+/** Largest file `readBinaryFile` and `readTextFile` return whole, as Rust's `vfs_read`. */
+const MAX_WHOLE_READ = 64 << 20;
+
+type HostResult<T> = { ok: true; value: T } | { ok: false; error: { code: FileErrorCode; message: string } };
+
+function aborted(context: Context, path?: string): Result<never, FileError> | undefined {
+  return context.abortSignal?.aborted ? err(new FileError("aborted", "aborted", path)) : undefined;
+}
+
+/** Calls VFS host function `name`; an aborted `context` gives `aborted` without calling it. */
+async function vfs<T>(name: string, args: Record<string, unknown>, context: Context, path?: string): Promise<Result<T, FileError>> {
+  const stop = aborted(context, path);
+  if (stop) return stop;
+  let res: HostResult<T>;
+  try {
+    res = await hostCall<HostResult<T>>(name, args);
+  } catch (e) {
+    return err(new FileError("unknown", e instanceof Error ? e.message : String(e), path));
+  }
+  return res.ok ? ok(res.value) : err(new FileError(res.error.code, res.error.message, path));
+}
+
+/** `path` with `.` and `..` resolved lexically; `..` stops at `/` for an absolute path. */
+function normalize(path: string): string {
+  const absolute = path.startsWith("/");
+  const parts: string[] = [];
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === ".." && parts.length > 0 && parts[parts.length - 1] !== "..") parts.pop();
+    else if (seg !== ".." || !absolute) parts.push(seg);
+  }
+  const joined = parts.join("/");
+  return absolute ? `/${joined}` : joined || ".";
+}
+
+const encoder = new TextEncoder();
+
+function bytesOf(content: string | Uint8Array): Uint8Array {
+  return typeof content === "string" ? encoder.encode(content) : content;
+}
+
+function closedError(what: string, path: string): Result<never, FileError> {
+  return err(new FileError("invalid", `${what} is closed`, path));
+}
+
+/** Closes a reader's VFS handle when the reader is garbage-collected without `close` (ruling V3). */
+const leakedHandles = new FinalizationRegistry<number>(id => {
+  hostCall("vfs_reader_close", { id }).catch(() => {});
+});
+
+/** One open VFS binary-reader handle, closed once. */
+class Handle {
+  closed = false;
+
+  constructor(
+    readonly id: number,
+    readonly path: string,
+  ) {}
+
+  /** Registers `owner`, whose collection closes this handle. */
+  track(owner: object): void {
+    leakedHandles.register(owner, this.id, this);
+  }
+
+  /**
+   * Up to `length` bytes at `offset`: Rust returns at most 16 MiB per call and may return fewer, so this reads
+   * until it has `length` bytes or reaches the end of the file (ruling V4), asking for `CALL_BYTES` at a time.
+   */
+  async read(offset: number, length: number, context: Context): Promise<Result<Uint8Array, FileError>> {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < length) {
+      const got = await vfs<Uint8Array>("vfs_reader_read", { id: this.id, offset: offset + total, length: Math.min(length - total, CALL_BYTES) }, context, this.path);
+      if (!got.ok) return got;
+      if (got.value.length === 0) break;
+      chunks.push(got.value);
+      total += got.value.length;
+    }
+    if (chunks.length === 1) return ok(chunks[0]);
+    const bytes = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) {
+      bytes.set(c, at);
+      at += c.length;
+    }
+    return ok(bytes);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    leakedHandles.unregister(this);
+    await hostCall("vfs_reader_close", { id: this.id }).catch(() => {});
+  }
+}
+
+async function openHandle(path: string, noFollow: boolean, context: Context): Promise<Result<Handle, FileError>> {
+  const opened = await vfs<{ id: number }>("vfs_open_reader", { path, noFollow }, context, path);
+  if (!opened.ok) return opened;
+  const handle = new Handle(opened.value.id, path);
+  const stop = aborted(context, path);
+  if (stop) {
+    await handle.close();
+    return stop;
+  }
+  return ok(handle);
+}
+
+class VfsTextLineReader implements TextLineReader {
+  private readonly decoder = new StreamDecoder();
+  private offset = 0;
+  private buffered = "";
+  private ended = false;
+
+  constructor(private readonly handle: Handle) {
+    handle.track(this);
+  }
+
+  async readLine(context: Context): Promise<Result<TextLine | undefined, FileError>> {
+    const stop = aborted(context, this.handle.path);
+    if (stop) return stop;
+    if (this.handle.closed) return closedError("Text line reader", this.handle.path);
+    while (true) {
+      const newline = this.buffered.indexOf("\n");
+      if (newline !== -1) {
+        const text = this.buffered.slice(0, newline);
+        this.buffered = this.buffered.slice(newline + 1);
+        return ok({ text, terminated: true });
+      }
+      if (this.ended) {
+        if (this.buffered.length === 0) return ok(undefined);
+        const text = this.buffered;
+        this.buffered = "";
+        return ok({ text, terminated: false });
+      }
+      // Explicit positions: an aborted read can be retried without skipping bytes.
+      const chunk = await this.handle.read(this.offset, CHUNK, context);
+      if (!chunk.ok) return chunk;
+      this.offset += chunk.value.length;
+      if (chunk.value.length === 0) {
+        this.buffered += this.decoder.decode();
+        this.ended = true;
+      } else {
+        this.buffered += this.decoder.decode(chunk.value);
+      }
+    }
+  }
+
+  async close(_context: Context): Promise<void> {
+    this.buffered = "";
+    await this.handle.close();
+  }
+}
+
+class VfsBinaryReader implements BinaryReader {
+  constructor(private readonly handle: Handle) {
+    handle.track(this);
+  }
+
+  private check(context: Context): Result<never, FileError> | undefined {
+    return aborted(context, this.handle.path) ?? (this.handle.closed ? closedError("Binary reader", this.handle.path) : undefined);
+  }
+
+  async info(context: Context): Promise<Result<FileInfo, FileError>> {
+    return this.check(context) ?? vfs<FileInfo>("vfs_reader_info", { id: this.handle.id }, context, this.handle.path);
+  }
+
+  async read(offset: number, length: number, context: Context): Promise<Result<Uint8Array, FileError>> {
+    const stop = this.check(context);
+    if (stop) return stop;
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+      return err(new FileError("invalid", "Offset and length must be non-negative safe integers", this.handle.path));
+    }
+    return this.handle.read(offset, length, context);
+  }
+
+  async scanLines(options: { startLine: number; endLine?: number }, context: Context): Promise<Result<LineScan, FileError>> {
+    const stop = this.check(context);
+    if (stop) return stop;
+    let scanner: LineScanner;
+    try {
+      scanner = new LineScanner(options.startLine, options.endLine);
+    } catch {
+      return err(new FileError("invalid", "Invalid line range", this.handle.path));
+    }
+    for (let position = 0; ; ) {
+      const chunk = await this.handle.read(position, CHUNK, context);
+      if (!chunk.ok) return chunk;
+      if (chunk.value.length === 0) return ok(scanner.finish());
+      scanner.push(chunk.value);
+      position += chunk.value.length;
+    }
+  }
+
+  async close(_context: Context): Promise<void> {
+    await this.handle.close();
+  }
+}
+
+/** Pages of one `vfs_list` listing, taken at the first `next` (ruling S2). */
+class VfsDirReader implements DirReader {
+  private entries: FileInfo[] | undefined;
+  private closed = false;
+
+  constructor(private readonly path: string) {}
+
+  async next(maxEntries: number, context: Context): Promise<Result<{ entries: FileInfo[]; done: boolean }, FileError>> {
+    const stop = aborted(context, this.path);
+    if (stop) return stop;
+    if (this.closed) return closedError("Directory reader", this.path);
+    if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) {
+      return err(new FileError("invalid", "maxEntries must be a positive safe integer", this.path));
+    }
+    if (this.entries === undefined) {
+      const listed = await vfs<FileInfo[]>("vfs_list", { path: this.path }, context, this.path);
+      if (!listed.ok) return listed;
+      this.entries = listed.value;
+    }
+    const page = this.entries.splice(0, maxEntries);
+    return ok({ entries: page, done: this.entries.length === 0 });
+  }
+
+  async close(_context: Context): Promise<void> {
+    this.closed = true;
+    this.entries = undefined;
+  }
+}
+
+export class VfsExecutionEnv implements ExecutionEnv {
+  readonly id = "pidroid-vfs";
+  cwd: string;
+  /** Temporary files and directories this environment created, removed by `cleanup`. */
+  private readonly temps = new Set<string>();
+
+  constructor(cwd: string) {
+    this.cwd = cwd;
+  }
+
+  private resolve(path: string): string {
+    return normalize(path.startsWith("/") ? path : `${this.cwd}/${path}`);
+  }
+
+  async absolutePath(path: string, _context: Context): Promise<Result<string, FileError>> {
+    return ok(this.resolve(path));
+  }
+
+  async joinPath(parts: string[], _context: Context): Promise<Result<string, FileError>> {
+    return ok(normalize(parts.filter(p => p !== "").join("/") || "."));
+  }
+
+  async readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
+    const bytes = await this.readBinaryFile(path, context);
+    // As Node's `readFile(…, "utf8")`: a byte-order mark is kept.
+    return bytes.ok ? ok(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.value)) : bytes;
+  }
+
+  async openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
+    const handle = await openHandle(this.resolve(path), false, context);
+    return handle.ok ? ok(new VfsTextLineReader(handle.value)) : handle;
+  }
+
+  async readTextLines(path: string, options: { maxLines?: number } | undefined, context: Context): Promise<Result<string[], FileError>> {
+    if (options?.maxLines !== undefined && options.maxLines <= 0) return ok([]);
+    const opened = await this.openTextLineReader(path, context);
+    if (!opened.ok) return opened;
+    const lines: string[] = [];
+    try {
+      while (options?.maxLines === undefined || lines.length < options.maxLines) {
+        const line = await opened.value.readLine(context);
+        if (!line.ok) return line;
+        if (line.value === undefined) break;
+        lines.push(line.value.text);
+      }
+      return ok(lines);
+    } finally {
+      await opened.value.close(context);
+    }
+  }
+
+  /** Through a binary reader, so no single host call carries more than `CALL_BYTES`. */
+  async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
+    const handle = await openHandle(this.resolve(path), false, context);
+    if (!handle.ok) return handle;
+    try {
+      const bytes = await handle.value.read(0, MAX_WHOLE_READ + 1, context);
+      if (bytes.ok && bytes.value.length > MAX_WHOLE_READ) {
+        return err(new FileError("invalid", `whole-file reads are limited to ${MAX_WHOLE_READ} bytes (use a binary reader)`, handle.value.path));
+      }
+      return bytes;
+    } finally {
+      await handle.value.close();
+    }
+  }
+
+  async openBinaryReader(path: string, options: { noFollow?: boolean } | undefined, context: Context): Promise<Result<BinaryReader, FileError>> {
+    const handle = await openHandle(this.resolve(path), options?.noFollow === true, context);
+    return handle.ok ? ok(new VfsBinaryReader(handle.value)) : handle;
+  }
+
+  /** Writes `content` in host calls of at most `CALL_BYTES`: the first truncates unless `append`, the rest append. */
+  private async write(path: string, content: string | Uint8Array, append: boolean, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    const bytes = bytesOf(content);
+    let at = 0;
+    do {
+      const data = bytes.subarray(at, at + CALL_BYTES);
+      const done = await vfs<object>("vfs_write", { path: p, data, append: append || at > 0 }, context, p);
+      if (!done.ok) return done;
+      at += data.length;
+    } while (at < bytes.length);
+    return ok(undefined);
+  }
+
+  writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
+    return this.write(path, content, false, context);
+  }
+
+  appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
+    return this.write(path, content, true, context);
+  }
+
+  /** A host call whose value is `{}`, as `void`. */
+  private async run(name: string, args: Record<string, unknown>, context: Context, path: string): Promise<Result<void, FileError>> {
+    const done = await vfs<object>(name, args, context, path);
+    return done.ok ? ok(undefined) : done;
+  }
+
+  async truncateFile(path: string, size: number, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      return err(new FileError("invalid", "File size must be a non-negative safe integer", p));
+    }
+    return this.run("vfs_truncate", { path: p, size }, context, p);
+  }
+
+  async flushFile(path: string, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    return this.run("vfs_flush", { path: p }, context, p);
+  }
+
+  async renameFile(sourcePath: string, destinationPath: string, context: Context): Promise<Result<void, FileError>> {
+    const from = this.resolve(sourcePath);
+    return this.run("vfs_rename", { from, to: this.resolve(destinationPath) }, context, from);
+  }
+
+  async fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> {
+    const p = this.resolve(path);
+    return vfs<FileInfo>("vfs_info", { path: p }, context, p);
+  }
+
+  async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
+    const p = this.resolve(path);
+    return vfs<FileInfo[]>("vfs_list", { path: p }, context, p);
+  }
+
+  async listFiles(path: string, options: ListFilesOptions | undefined, context: Context): Promise<Result<FileListing, FileError>> {
+    const p = this.resolve(path);
+    return vfs<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
+  }
+
+  async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
+    const info = await this.fileInfo(path, context);
+    if (!info.ok) return info;
+    if (info.value.kind !== "directory") {
+      return err(new FileError("not_directory", `${info.value.path}: not a directory`, info.value.path));
+    }
+    return ok(new VfsDirReader(info.value.path));
+  }
+
+  async watch(_targets: readonly WatchTarget[], _onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
+    return aborted(context) ?? err(new FileError("not_supported", "watch is not supported yet"));
+  }
+
+  async canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {
+    const p = this.resolve(path);
+    return vfs<string>("vfs_canonical", { path: p }, context, p);
+  }
+
+  async exists(path: string, context: Context): Promise<Result<boolean, FileError>> {
+    const p = this.resolve(path);
+    return vfs<boolean>("vfs_exists", { path: p }, context, p);
+  }
+
+  async createDir(path: string, options: { recursive?: boolean } | undefined, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    return this.run("vfs_mkdir", { path: p, recursive: options?.recursive ?? true }, context, p);
+  }
+
+  async remove(path: string, options: { recursive?: boolean; force?: boolean } | undefined, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    return this.run("vfs_remove", { path: p, recursive: options?.recursive ?? false, force: options?.force ?? false }, context, p);
+  }
+
+  private async temp(args: Record<string, unknown>, context: Context): Promise<Result<string, FileError>> {
+    const made = await vfs<string>("vfs_temp", args, context);
+    if (made.ok) this.temps.add(made.value);
+    return made;
+  }
+
+  createTempDir(prefix: string | undefined, context: Context): Promise<Result<string, FileError>> {
+    return this.temp({ kind: "dir", prefix }, context);
+  }
+
+  createTempFile(options: { prefix?: string; suffix?: string } | undefined, context: Context): Promise<Result<string, FileError>> {
+    return this.temp({ kind: "file", prefix: options?.prefix, suffix: options?.suffix }, context);
+  }
+
+  async exec(
+    _command: string | readonly string[],
+    _options: ShellExecOptions | undefined,
+    _context: Context,
+  ): Promise<Result<ShellExecResult, ExecutionError>> {
+    return err(new ExecutionError("shell_unavailable", "exec is not supported in PiDroid v1"));
+  }
+
+  /** Removes the temporary paths this environment created; runs even when `context` is aborted. */
+  async cleanup(_context: Context): Promise<void> {
+    const paths = [...this.temps];
+    this.temps.clear();
+    for (const path of paths) {
+      await hostCall("vfs_remove", { path, recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
+/** `HarnessOptions.env`: an environment at the conversation's `cwd`, default `/workspace`. */
+export function vfsEnv(target: { cwd?: string | null }): VfsExecutionEnv {
+  return new VfsExecutionEnv(target.cwd ?? "/workspace");
+}

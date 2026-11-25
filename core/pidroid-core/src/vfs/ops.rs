@@ -36,7 +36,7 @@ fn lstat(r: &Resolved) -> Result<std::fs::Metadata, FsError> {
 }
 
 /// `true` if the lexical form of the `path` argument is the VFS root.
-fn is_root(args: &Value) -> Result<bool, FsError> {
+pub(super) fn is_root(args: &Value) -> Result<bool, FsError> {
     Ok(normalize_lexical(str_arg(args, "path")?)? == "/")
 }
 

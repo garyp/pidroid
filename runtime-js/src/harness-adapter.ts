@@ -1,4 +1,5 @@
-// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on Anthropic.
+// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on Anthropic,
+// working in the VFS (`/workspace`) with the `fs-tools` extension.
 // The API key never enters JS: auth resolves to the placeholder, which Rust egress swaps in `x-api-key`.
 import { AssistantEntry, Harness, UserEntry, createRegistry } from "@earendil-works/pi-durable";
 import type { Conversation, Cursor, EntryRecord, Report } from "@earendil-works/pi-durable";
@@ -7,6 +8,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostSqliteDatabase } from "./storage.ts";
+import { vfsEnv } from "./vfs-env.ts";
+import { FsTools } from "./builtins/fs-tools/index.ts";
 
 /** `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value); unset keeps its default. */
 export type BootConfig = { dbName: string; modelId: string; retryBaseDelayMs?: number };
@@ -40,12 +43,15 @@ export async function boot(cfg: BootConfig): Promise<void> {
     },
   });
   models.setProvider(anthropicProvider());
+  const registry = createRegistry();
+  registry.install(FsTools);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const h = await Harness.open(
     storage,
     {
       models,
-      registry: createRegistry(),
+      registry,
+      env: vfsEnv,
       settings: cfg.retryBaseDelayMs === undefined ? {} : { retry: { baseDelayMs: cfg.retryBaseDelayMs } },
       onReport: r => {
         reports.push(r);
@@ -56,7 +62,9 @@ export async function boot(cfg: BootConfig): Promise<void> {
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
-  root = await h.root(BACKGROUND_CONTEXT, { agent: { model: { provider: "anthropic", modelId: cfg.modelId } } });
+  root = await h.root(BACKGROUND_CONTEXT, {
+    agent: { model: { provider: "anthropic", modelId: cfg.modelId }, cwd: "/workspace" },
+  });
   harness = h;
 }
 
