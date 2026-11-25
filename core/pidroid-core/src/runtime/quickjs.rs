@@ -18,15 +18,20 @@ use rquickjs::{
 
 use super::{HostFn, RuntimeError, RuntimeLimits};
 use crate::boundary::{self, B64_TAG, BIGINT_TAG};
+use crate::shims::{install_shims, ResumeHook};
 
 /// Start of the current CPU slice, as nanoseconds since `base`.
 ///
 /// A slice starts every time Rust hands control to JS, before any JS runs, so time spent
 /// awaiting the host never counts. Reset points:
+/// - [`Engine::new`], before shim installation runs `globals.js`;
 /// - [`Engine::load_module`] (declaration and module evaluation) and [`Engine::call`];
+/// - [`Engine::flush`], before it runs the jobs a command left queued;
 /// - host-promise resolution, in [`host_function`] just before the promise settles;
-/// - timer callbacks (Task 4) and `fetch_read` resolution (Task 6) must call
-///   [`SliceClock::start`] the same way before resuming JS.
+/// - timer firing, through the [`ResumeHook`] the timer native calls just before its promise
+///   settles;
+/// - `fetch_read` resolution (Task 6) must call [`SliceClock::start`] the same way before
+///   resuming JS.
 ///
 /// The interrupt handler installed by [`Engine::new`] reads it.
 #[derive(Clone)]
@@ -59,6 +64,9 @@ impl SliceClock {
     }
 }
 
+/// How many jobs [`Engine::flush`] runs between yields to the actor's other tasks.
+const FLUSH_YIELD_EVERY: u32 = 128;
+
 /// A module namespace kept alive across `async_with` scopes.
 #[derive(Clone)]
 struct Namespace(Persistent<Object<'static>>);
@@ -75,6 +83,7 @@ pub(super) struct Engine {
     rt: AsyncRuntime,
     slice: SliceClock,
     heap_bytes: usize,
+    poisoned: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -91,15 +100,16 @@ impl Engine {
         rt.set_memory_limit(limits.heap_bytes).await;
         let slice = SliceClock::new();
         let watchdog = slice.clone();
+        let tripwire = poisoned.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
-            if poisoned.load(Ordering::Relaxed) {
+            if tripwire.load(Ordering::Relaxed) {
                 return true;
             }
             // Only the watchdog raises the (uncatchable) interrupt, so tripping it always
             // leaves JS state killed midway.
             let tripped = watchdog.elapsed() > limits.cpu_slice;
             if tripped {
-                poisoned.store(true, Ordering::Relaxed);
+                tripwire.store(true, Ordering::Relaxed);
             }
             tripped
         })))
@@ -108,17 +118,100 @@ impl Engine {
             .await
             .map_err(|e| RuntimeError::Js(e.to_string()))?;
         let host_slice = slice.clone();
-        ctx.with(move |ctx| -> Result<(), RuntimeError> {
-            install_host(&ctx, host, host_slice).map_err(|e| js_error(&ctx, e))
+        let resume_slice = slice.clone();
+        let resume = ResumeHook(Arc::new(move || resume_slice.start()));
+        slice.start();
+        ctx.async_with(async move |ctx| -> Result<(), RuntimeError> {
+            let res: rquickjs::Result<()> = async {
+                if ctx.store_userdata(resume).is_err() {
+                    return Err(Exception::throw_internal(
+                        &ctx,
+                        "resume hook already in use",
+                    ));
+                }
+                install_host(&ctx, host, host_slice)?;
+                install_shims(&ctx).await
+            }
+            .await;
+            res.map_err(|e| js_error(&ctx, e))
         })
         .await?;
-        Ok(Self {
+        let engine = Self {
             modules: RefCell::new(HashMap::new()),
             ctx,
             rt,
             slice,
             heap_bytes: limits.heap_bytes,
-        })
+            poisoned,
+        };
+        engine.flush().await?;
+        Ok(engine)
+    }
+
+    /// Runs the jobs (microtasks and settled native futures) left queued after a command, in a
+    /// new slice, then wakes the [`Engine::drive`] future.
+    ///
+    /// `WithFuture` stops running jobs once a command's own future is ready, so a call that
+    /// returns synchronously would otherwise leave its microtasks queued until the next wake.
+    /// The wake matters too: rquickjs's scheduler keeps only the waker of whoever polled it
+    /// last, which after a command is that command's finished task. Spawning an empty future
+    /// wakes the drive future, which polls the scheduler and registers itself again, so timers
+    /// and host futures keep progressing between commands (their own jobs are run by whichever
+    /// future polls the scheduler, right after they settle).
+    ///
+    /// Returns `CpuBudgetExceeded` or `HeapExhausted` when a job hits a limit; any other
+    /// uncaught job error is logged. Does nothing once the runtime is poisoned. Yields to the
+    /// other actor tasks every [`FLUSH_YIELD_EVERY`] jobs, so an endless chain of jobs that
+    /// each settle at once (a JS loop over an instant host call) cannot starve them.
+    pub(super) async fn flush(&self) -> Result<(), RuntimeError> {
+        if self.poisoned.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.slice.start();
+        let mut ran = 0u32;
+        loop {
+            match self.rt.execute_pending_job().await {
+                Ok(true) => {
+                    ran = ran.wrapping_add(1);
+                    if ran.is_multiple_of(FLUSH_YIELD_EVERY) {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                Ok(false) => break,
+                Err(exc) => {
+                    // `AsyncJobException` is not exported; its context is the job's context.
+                    let err = exc
+                        .0
+                        .with(|ctx| js_error(&ctx, rquickjs::Error::Exception))
+                        .await;
+                    match err {
+                        RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
+                            return Err(err)
+                        }
+                        other => log::error!(target: "pidroid::js", "uncaught in job: {other}"),
+                    }
+                }
+            }
+        }
+        self.ctx.with(|ctx| ctx.spawn(async {})).await;
+        Ok(())
+    }
+
+    /// Flushes jobs after a command (see [`Engine::flush`]). A limit hit by the flush replaces
+    /// the command's result unless that result is itself a limit error.
+    pub(super) async fn settle<T>(&self, res: Result<T, RuntimeError>) -> Result<T, RuntimeError> {
+        let flushed = self.flush().await;
+        match flushed {
+            Err(e)
+                if !matches!(
+                    res,
+                    Err(RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted)
+                ) =>
+            {
+                Err(e)
+            }
+            _ => res,
+        }
     }
 
     /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it.
@@ -145,7 +238,7 @@ impl Engine {
             .await
     }
 
-    /// Future that drives spawned JS futures (host promises, later timers) between calls.
+    /// Future that drives spawned JS futures (host promises, timers) between calls.
     pub(super) fn drive(&self) -> rquickjs::runtime::DriveFuture {
         self.rt.drive()
     }

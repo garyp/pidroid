@@ -105,7 +105,6 @@ async fn host_fn_error_rejects() {
 }
 
 #[tokio::test]
-#[ignore = "needs the setTimeout shim from Task 4"]
 async fn timers_progress_between_calls() {
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
     rt.load_module(

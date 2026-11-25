@@ -137,7 +137,8 @@ fn actor_main(
             reported: Cell::new(false),
         });
 
-        // Keeps host futures (and, from Task 4, timers) progressing while no call is running.
+        // Keeps host futures and timers progressing while no command is running; every command
+        // ends with `Engine::settle`, which flushes leftover jobs and re-wakes this future.
         let drive = tokio::task::spawn_local(engine.drive());
 
         while let Some(cmd) = rx.recv().await {
@@ -152,7 +153,9 @@ fn actor_main(
                         reply,
                     } => {
                         let res = poison
-                            .guard(&engine, engine.load_module(name, source))
+                            .guard(&engine, async {
+                                engine.settle(engine.load_module(name, source).await).await
+                            })
                             .await;
                         let _ = reply.send(res);
                     }
@@ -163,7 +166,11 @@ fn actor_main(
                         reply,
                     } => {
                         let res = poison
-                            .guard(&engine, engine.call(&module, &export, args_json))
+                            .guard(&engine, async {
+                                engine
+                                    .settle(engine.call(&module, &export, args_json).await)
+                                    .await
+                            })
                             .await;
                         let _ = reply.send(res);
                     }
