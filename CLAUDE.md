@@ -8,14 +8,14 @@
 - CLI setup in a cloud session (the proxy injects the real credential):
 
   ```bash
-  npm i runcloud   # in a scratch dir
+  npm i runcloud@0.2.232   # in a scratch dir
   export NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt RUN_CLOUD_API_KEY=rc_dummy
   npx runcloud asset push --name <name> --json <file.apk>
   ```
 
-  `NODE_USE_ENV_PROXY=1` is required: Node's built-in fetch ignores HTTPS_PROXY otherwise.
+  `NODE_USE_ENV_PROXY=1` is required: Node's built-in fetch ignores HTTPS_PROXY otherwise. It needs Node >= 22.21 or >= 24.5.
 - The asset id it prints works as the appId for the MCP `install_app` / `launch_app` tools
   and for `runcloud android ...` commands.
 - run.cloud Android emulators run Android 16 (API 36, `sdk_gphone64_x86_64`, checked 2026-11-25).
   An APK with a higher minSdk fails to install, and run.cloud reports that failure as a
-  misleading `api_origin_unavailable` error and ends the session.
+  misleading `api_origin_unavailable` error and ends the session (seen via the MCP `install_app` tool).

@@ -92,7 +92,7 @@ adb logcat -s PidroidSpike pidroid
 
 - Kotlin logs use tag `PidroidSpike`, and Rust logs use tag `pidroid`.
 - Watch for `CpuBudgetExceeded` during boot; report it if it appears.
-- The run is finished when `PidroidSpike: done` appears. It takes about a minute or more.
+- The run is finished when `PidroidSpike: done` appears. On the emulator it took about 11 s from start to done; a slow device may take longer.
 - Lines to capture:
   - `start:`
   - `runSpike: {...}`: `bootMs`, `turnOverheadMs`, `turnOk`, `killResumeOk`, `errors`;
@@ -103,6 +103,7 @@ Compute these:
 
 - the median of `bootMs`;
 - the median of `turnOverheadMs` minus the `median=` value on the `mockMs` line.
+  (The spike report quotes the turn time including the mock: median 6.9 ms on the emulator, about 6.3 ms net of the 0.62 ms mock median.)
 
 ## 6. Run one real cloud turn
 
