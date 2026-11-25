@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use crate::datadir::{DataDir, DataDirError};
-use crate::egress::{Egress, EgressConfig, SecretBinding};
+use crate::egress::{is_loopback_origin, Egress, EgressConfig, SecretBinding};
 use crate::runtime::{
     AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
@@ -540,21 +540,6 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
         }
     }
     Ok(())
-}
-
-/// Whether `origin` is an `http`/`https` URL on `127.0.0.1`, `::1` or `localhost`.
-fn is_loopback_origin(origin: &str) -> bool {
-    use std::net::{Ipv4Addr, Ipv6Addr};
-    let Ok(url) = url::Url::parse(origin) else {
-        return false;
-    };
-    matches!(url.scheme(), "http" | "https")
-        && match url.host() {
-            Some(url::Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
-            Some(url::Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
-            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-            None => false,
-        }
 }
 
 #[cfg(all(test, not(feature = "test-hooks")))]

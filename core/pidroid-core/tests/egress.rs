@@ -689,9 +689,44 @@ async fn header_names_redacted() {
            return [...res.headers];"#,
     )
     .await;
+    // A header whose name holds the secret is dropped; the others still arrive.
     assert!(!v.to_string().contains(SECRET), "secret reached JS: {v}");
     assert!(
-        v.as_array().unwrap().iter().any(|h| h[1] == json!("1")),
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h[0] == json!("content-type")),
         "{v}"
     );
+}
+
+#[tokio::test]
+async fn header_names_redacted_mixed_case_secret() {
+    const MIXED: &str = "Sk-Ant-MiXeD";
+    let server = ScriptedServer::start(vec![(
+        "/m",
+        vec![vec![
+            // Response header names arrive lower-cased.
+            Step::Header("x-sk-ant-mixed-echo", "1".into()),
+            Step::Header("x-kept", "2".into()),
+            Step::Chunk(b"ok".to_vec()),
+            Step::End,
+        ]],
+    )])
+    .await;
+    let o = server.origin();
+    let (b, _) = binding(&[&o], "x-api-key", "");
+    let v = run(
+        host(&[&o], vec![(b, MIXED.into())], vec![]),
+        &o,
+        r#"const res = await fetch(origin + "/m");
+           return [...res.headers];"#,
+    )
+    .await;
+    let seen = v.to_string().to_ascii_lowercase();
+    assert!(
+        !seen.contains(&MIXED.to_ascii_lowercase()),
+        "secret reached JS: {v}"
+    );
+    assert!(seen.contains("x-kept"), "{v}");
 }

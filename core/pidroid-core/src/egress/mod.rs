@@ -48,9 +48,6 @@ use crate::runtime::HostFn;
 const MAX_REDIRECTS: usize = 10;
 /// Replaces a secret value in any string headed for JS.
 const REDACTED: &str = "[redacted]";
-/// Replaces a secret value in a response header name; a valid header-name token, so JS's
-/// `Headers` accepts the result.
-const REDACTED_NAME: &str = "redacted";
 /// Request headers Rust controls itself; JS-supplied ones are dropped (fetch's forbidden
 /// request headers that matter for the wire format and routing). `accept-encoding` is among
 /// them because the client does not decompress, so JS must never ask for an encoding.
@@ -311,11 +308,31 @@ fn rewrites(list: Vec<(String, String)>) -> HashMap<String, Url> {
     }
     list.into_iter()
         .filter_map(|(from, to)| {
+            // Ruling 8: a rewrite target must be loopback, or real keys could leave the device.
+            if !is_loopback_origin(&to) {
+                log::error!(target: "pidroid::egress", "ignoring non-loopback origin rewrite target {to:?}");
+                return None;
+            }
             let from = secrets::normalize_origin(&from)?;
             let to = Url::parse(&secrets::normalize_origin(&to)?).ok()?;
             Some((from, to))
         })
         .collect()
+}
+
+/// Whether `origin` is an `http`/`https` URL on `127.0.0.1`, `::1` or `localhost`.
+pub(crate) fn is_loopback_origin(origin: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let Ok(url) = Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip == Ipv4Addr::LOCALHOST,
+            Some(url::Host::Ipv6(ip)) => ip == Ipv6Addr::LOCALHOST,
+            Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+            None => false,
+        }
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, EgressError> {
@@ -359,18 +376,21 @@ fn network(e: reqwest::Error) -> EgressError {
 impl Inner {
     /// Replaces every secret value in `s`.
     fn redact(&self, s: &str) -> String {
-        self.redact_with(s, REDACTED)
-    }
-
-    /// Replaces every secret value in `s` with `marker`.
-    fn redact_with(&self, s: &str, marker: &str) -> String {
         let mut out = s.to_string();
         for secret in &self.secrets {
             if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), marker);
+                out = out.replace(secret.as_str(), REDACTED);
             }
         }
         out
+    }
+
+    /// Whether a response header name (always lower-cased by hyper) holds a secret, in any
+    /// case. Such headers are dropped.
+    fn name_has_secret(&self, name: &str) -> bool {
+        self.secrets
+            .iter()
+            .any(|s| name.contains(s.to_ascii_lowercase().as_str()))
     }
 
     /// Origin check for one hop.
@@ -500,12 +520,8 @@ impl Inner {
         let headers: Vec<Value> = resp
             .headers()
             .iter()
-            .map(|(k, v)| {
-                json!([
-                    self.redact_with(k.as_str(), REDACTED_NAME),
-                    self.redact(&latin1(v.as_bytes()))
-                ])
-            })
+            .filter(|(k, _)| !self.name_has_secret(k.as_str()))
+            .map(|(k, v)| json!([k.as_str(), self.redact(&latin1(v.as_bytes()))]))
             .collect();
         let result = json!({
             "id": id,
@@ -713,7 +729,10 @@ mod tests {
     async fn send_checks_ip_literals() {
         let egress = Egress::new(EgressConfig {
             allowed_origins: vec!["http://127.0.0.1:9".into()],
-            origin_rewrites: vec![("https://rewritten.test".into(), "http://127.0.0.3:9".into())],
+            origin_rewrites: vec![
+                ("https://rewritten.test".into(), "http://127.0.0.1:7".into()),
+                ("https://far.test".into(), "http://10.0.0.1:7".into()),
+            ],
             ..EgressConfig::default()
         });
         let inner = egress.inner.clone();
@@ -738,6 +757,8 @@ mod tests {
             let err = inner.send(&req(url), origin, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }
+        // Ruling 8: a non-loopback rewrite target is ignored.
+        assert!(!inner.rewrites.contains_key("https://far.test"));
         drop(inner);
         egress.shutdown();
     }
