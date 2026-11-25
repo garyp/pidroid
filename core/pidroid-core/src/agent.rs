@@ -35,6 +35,8 @@ pub const DB_NAME: &str = "agent.db";
 const MODULE: &str = "agent";
 /// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for a fresh runtime to load the bundle and boot the harness.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct AgentConfig {
     /// Directory holding the agent's SQLite database.
@@ -94,8 +96,9 @@ struct Parts {
 
 /// A booted harness with a root conversation on [`MODEL_ID`].
 pub struct Agent {
-    settings: Settings,
-    parts: RwLock<Parts>,
+    settings: Arc<Settings>,
+    /// In an `Arc` so a restart task can own the write guard (see [`Agent::restart`]).
+    parts: Arc<RwLock<Parts>>,
 }
 
 impl Agent {
@@ -121,8 +124,8 @@ impl Agent {
         };
         let parts = build_parts(&settings, 0).await?;
         Ok(Self {
-            settings,
-            parts: RwLock::new(parts),
+            settings: Arc::new(settings),
+            parts: Arc::new(RwLock::new(parts)),
         })
     }
 
@@ -224,19 +227,33 @@ impl Agent {
 
     /// Replaces the parts of `generation` (unless another caller already did): stops the old
     /// runtime, closes its storage and egress, then builds and boots new ones.
+    ///
+    /// The work runs in its own task, which holds the write lock throughout, so it always
+    /// finishes (or cleans up) even if the caller is dropped midway; otherwise a half-built
+    /// runtime could be left running over the database while the next caller opens another.
     async fn restart(&self, generation: u64) -> Result<(), AgentError> {
-        let mut p = self.parts.write().await;
+        let mut p = self.parts.clone().write_owned().await;
         if p.generation != generation {
             return Ok(());
         }
-        let t0 = Instant::now();
-        log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
-        close_parts(&mut p).await?;
-        let mut fresh = build_parts(&self.settings, generation + 1).await?;
-        fresh.restart_took = Some(t0.elapsed());
-        log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
-        *p = fresh;
-        Ok(())
+        let settings = self.settings.clone();
+        let task = tokio::spawn(async move {
+            let t0 = Instant::now();
+            log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
+            close_parts(&mut p).await?;
+            let mut fresh = build_parts(&settings, generation + 1)
+                .await
+                .map_err(|e| match e {
+                    e @ AgentError::RestartFailed(_) => e,
+                    e => AgentError::RestartFailed(e.to_string()),
+                })?;
+            fresh.restart_took = Some(t0.elapsed());
+            log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
+            *p = fresh;
+            Ok(())
+        });
+        task.await
+            .map_err(|e| AgentError::RestartFailed(format!("restart task failed: {e}")))?
     }
 }
 
@@ -281,17 +298,23 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         generation,
         restart_took: None,
     };
-    let booted = async {
-        parts.rt.load_module(MODULE, BUNDLE.to_string()).await?;
+    let rt = parts.rt.clone();
+    let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
+        rt.load_module(MODULE, BUNDLE.to_string()).await?;
         let args = json!([{ "dbName": DB_NAME, "modelId": MODEL_ID }]).to_string();
-        parts.rt.call(MODULE, "boot", args).await?;
-        Ok::<_, RuntimeError>(())
-    }
-    .await;
+        rt.call(MODULE, "boot", args).await?;
+        Ok::<_, AgentError>(())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(AgentError::RestartFailed(format!(
+            "boot did not finish within {BOOT_TIMEOUT:?}"
+        )))
+    });
     if let Err(e) = booted {
         // Close what was opened, so a retry does not race these connections.
         let _ = close_parts(&mut parts).await;
-        return Err(e.into());
+        return Err(e);
     }
     Ok(parts)
 }

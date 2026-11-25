@@ -265,10 +265,67 @@ async fn runtime_restart_counts() {
         "in-flight submit: {res:?}"
     );
 
-    let restarts = agent.restart_count().await.unwrap();
+    let restarts = within("restart_count", agent.restart_count())
+        .await
+        .unwrap();
     println!("RESTART_PROBE={restarts}");
     eprintln!("RESTART_PROBE={restarts}");
 
+    within("resume", agent.resume()).await.unwrap();
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
+    );
+    assert_eq!(server.requests().len(), 2);
+}
+
+/// A caller dropped in the middle of a runtime restart must not leave a half-built runtime
+/// behind: the restart still finishes, the next call runs on the fresh runtime (it does not
+/// see the old one poisoned), and the interrupted turn then resumes once.
+#[tokio::test]
+async fn restart_survives_cancelled_caller() {
+    let mut stalled: Vec<Step> = FIXTURE
+        .split_inclusive("\n\n")
+        .take(3)
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    stalled.push(Step::Sleep(Duration::from_secs(600)));
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, hello_script()])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = std::sync::Arc::new(
+        within(
+            "start",
+            Agent::start(config(dir.path(), &server, "test-key")),
+        )
+        .await
+        .unwrap(),
+    );
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    within("model request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Drop the submit's Rust caller (its JS turn keeps running), so no other caller is left
+    // to notice the poisoned runtime and redo an abandoned restart.
+    turn.abort();
+    let _ = turn.await;
+
+    // The busy loop trips the 2 s CPU slice; the reboot then takes most of a second, so this
+    // drops the caller while the restart is under way.
+    let cancel_after = RuntimeLimits::default().cpu_slice + Duration::from_millis(300);
+    let res = tokio::time::timeout(cancel_after, agent.debug_poison_runtime()).await;
+    assert!(res.is_err(), "restart finished before the cancel: {res:?}");
+
+    // Waits for the restart task, then runs on the fresh runtime.
+    let restarts = within("restart_count", agent.restart_count())
+        .await
+        .expect("next call runs on the restarted runtime");
+    assert!(restarts >= 1, "restart_count = {restarts}");
     within("resume", agent.resume()).await.unwrap();
     let transcript = within("transcript", agent.transcript()).await.unwrap();
     assert_eq!(
