@@ -214,3 +214,33 @@ async fn caught_oom_poisons() {
     let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
 }
+
+#[tokio::test]
+async fn flush_shares_the_command_slice() {
+    // A sync call spends most of its slice, then queues a busy microtask. The post-command
+    // flush continues the same turn of JS, so the microtask must trip at about one slice
+    // from the call's start, not get a fresh slice of its own. The flush's limit error
+    // replaces the call's `Ok` result, and the runtime is poisoned afterwards.
+    let rt = RuntimeHandle::spawn(limits(256 * MIB, 300), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function f(){
+             const end = Date.now() + 250;
+             while (Date.now() < end) {}
+             queueMicrotask(() => { while(true){} });
+             return 1;
+           }
+           export function ok(){ return 1 }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    let err = within(rt.call("m", "f", "[]".into())).await.unwrap_err();
+    let took = start.elapsed();
+    assert_eq!(err, RuntimeError::CpuBudgetExceeded);
+    // With a fresh slice for the flush this would take at least 250 + 300 ms.
+    assert!(took < Duration::from_millis(500), "tripped after {took:?}");
+    let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
+    assert_eq!(err, RuntimeError::Poisoned);
+}

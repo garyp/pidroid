@@ -339,8 +339,9 @@
     constructor(label = "utf-8", options = {}) {
       label = String(label).trim().toLowerCase();
       if (!utf8Labels.has(label)) throw new RangeError(`TextDecoder: unsupported encoding "${label}"`);
-      // `fatal` is recorded but not enforced: invalid input always decodes to U+FFFD.
-      this.#fatal = !!options?.fatal;
+      // Fatal mode is not implemented: refuse it rather than silently decode to U+FFFD.
+      if (options?.fatal) throw new DOMException("TextDecoder: fatal mode is not supported", "NotSupportedError");
+      this.#fatal = false;
       this.#ignoreBOM = !!options?.ignoreBOM;
       this.#id = N.utf8DecoderNew();
       decoders.register(this, this.#id);

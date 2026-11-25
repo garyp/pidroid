@@ -198,6 +198,16 @@ async fn text_encoding_round_trips() {
 }
 
 #[tokio::test]
+async fn text_decoder_refuses_fatal_mode() {
+    let v = run(
+        r#"try { new TextDecoder("utf-8", { fatal: true }); return "no-throw" }
+                   catch (e) { return e.name }"#,
+    )
+    .await;
+    assert_eq!(v, json!("NotSupportedError"));
+}
+
+#[tokio::test]
 async fn base64_round_trips() {
     let v =
         run(r#"return { rt: atob(btoa("hi")), enc: btoa("hi"), bin: btoa("\xff\x00") };"#).await;

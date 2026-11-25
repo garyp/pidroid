@@ -26,7 +26,6 @@ use crate::shims::{install_shims, ResumeHook};
 /// awaiting the host never counts. Reset points:
 /// - [`Engine::new`], before shim installation runs `globals.js`;
 /// - [`Engine::load_module`] (declaration and module evaluation) and [`Engine::call`];
-/// - [`Engine::flush`], before it runs the jobs a command left queued;
 /// - host-promise resolution, in [`host_function`] just before the promise settles;
 /// - timer firing, through the [`ResumeHook`] the timer native calls just before its promise
 ///   settles;
@@ -148,8 +147,8 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Runs the jobs (microtasks and settled native futures) left queued after a command, in a
-    /// new slice, then wakes the [`Engine::drive`] future.
+    /// Runs the jobs (microtasks and settled native futures) left queued after a command, within
+    /// the command's own slice, then wakes the [`Engine::drive`] future.
     ///
     /// `WithFuture` stops running jobs once a command's own future is ready, so a call that
     /// returns synchronously would otherwise leave its microtasks queued until the next wake.
@@ -164,10 +163,12 @@ impl Engine {
     /// other actor tasks every [`FLUSH_YIELD_EVERY`] jobs, so an endless chain of jobs that
     /// each settle at once (a JS loop over an instant host call) cannot starve them.
     pub(super) async fn flush(&self) -> Result<(), RuntimeError> {
+        // Poisoned: running jobs is pointless, and nothing needs the drive future re-woken.
         if self.poisoned.load(Ordering::Relaxed) {
             return Ok(());
         }
-        self.slice.start();
+        // No slice reset: the flush continues the command's own turn of JS (no host wait in
+        // between), so its jobs share the slice the command started.
         let mut ran = 0u32;
         loop {
             match self.rt.execute_pending_job().await {
