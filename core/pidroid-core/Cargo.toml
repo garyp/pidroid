@@ -104,3 +104,11 @@ required-features = ["test-hooks"]
 [[test]]
 name = "diag"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_sql"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_secrets"
+required-features = ["test-hooks"]

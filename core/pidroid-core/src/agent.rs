@@ -616,6 +616,13 @@ impl Agent {
         self.parts.read().await.host.get(name).cloned()
     }
 
+    /// Test-only: the current runtime's SQLite host (`None` once closed). While it lives, the
+    /// data-directory lock stays held.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_sqlite(&self) -> Option<Arc<SqliteHost>> {
+        self.parts.read().await.sqlite.clone()
+    }
+
     /// Test-only: loads ES module `source` as `name` ([`Trust::Untrusted`]) on the live runtime.
     #[cfg(feature = "test-hooks")]
     pub async fn debug_load_module(&self, name: &str, source: &str) -> Result<(), AgentError> {

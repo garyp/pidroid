@@ -28,6 +28,12 @@
 //! Each commit's outcome is reported to the [`Diag`] given by [`SqliteHost::with_diag`], if any
 //! (storage recovery resets its attempt count on a successful commit).
 //!
+//! Hardening (spec §7.4): the bundled SQLite is built without `load_extension`
+//! (`core/.cargo/config.toml`); each connection runs in `SQLITE_DBCONFIG_DEFENSIVE` mode with
+//! `trusted_schema=OFF`, has a size quota ([`quota_bytes`], as `max_page_count`), and a progress
+//! handler that fails a host call's statement with `SqlError: interrupted` once it has run for
+//! [`STATEMENT_WALL_LIMIT`].
+//!
 //! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
 //! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
 
@@ -37,9 +43,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
+use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
@@ -63,6 +70,25 @@ const RESERVED_NAME: &str = "policy.db";
 const STATEMENT_CACHE: usize = 256;
 /// Largest integer magnitude JS numbers hold exactly; larger ones cross as `$bigint`.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+/// Longest wall time one host call's statement may run before it is interrupted.
+pub const STATEMENT_WALL_LIMIT: Duration = Duration::from_secs(5);
+/// VM steps between two checks of the statement wall limit.
+const PROGRESS_OPS: std::ffi::c_int = 1_000;
+
+/// The size quota of database `name`: 2 GiB for Durable's `harness.db`, 256 MiB otherwise.
+pub fn quota_bytes(name: &str) -> u64 {
+    if name == crate::agent::HARNESS_DB {
+        2 << 30
+    } else {
+        256 << 20
+    }
+}
+
+/// Connection settings the test hooks override for databases opened afterwards.
+struct Tuning {
+    statement_limit: Duration,
+    quotas: HashMap<String, u64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StorageError {
@@ -94,6 +120,15 @@ struct Db {
     name: String,
     conn: Connection,
     denied: Arc<AtomicBool>,
+    /// When the current host call's statement started; the progress handler reads it.
+    started: Arc<Mutex<Instant>>,
+}
+
+impl Db {
+    /// Starts the statement wall clock for the next host call.
+    fn restart_clock(&self) {
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
 }
 
 type Conn = Arc<Mutex<Db>>;
@@ -107,6 +142,7 @@ pub struct SqliteHost {
     audit: Arc<dyn AuditSink>,
     /// Told each commit's outcome.
     diag: Option<Arc<Diag>>,
+    tuning: Mutex<Tuning>,
     /// The data directory's lock, held until the last owner of these connections is gone.
     /// Declared last so it is dropped after `conns`.
     _data_dir: Option<Arc<DataDir>>,
@@ -122,6 +158,10 @@ impl SqliteHost {
             next_handle: AtomicU64::new(1),
             audit,
             diag: None,
+            tuning: Mutex::new(Tuning {
+                statement_limit: STATEMENT_WALL_LIMIT,
+                quotas: HashMap::new(),
+            }),
             _data_dir: None,
         }
     }
@@ -221,14 +261,49 @@ impl SqliteHost {
     /// with the authorizer lifted for the query (it denies that pragma to JS).
     #[cfg(feature = "test-hooks")]
     pub fn synchronous_for_test(&self, handle: u64) -> Result<i64, StorageError> {
+        Ok(self.debug_raw(handle, |c| {
+            c.query_row("PRAGMA synchronous", [], |r| r.get(0))
+        })??)
+    }
+
+    /// Test-only: runs `f` on `handle`'s raw connection with the authorizer lifted.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_raw<T>(
+        &self,
+        handle: u64,
+        f: impl FnOnce(&Connection) -> T,
+    ) -> Result<T, StorageError> {
         let conn = self.conn(handle)?;
         let mut db = lock(&conn);
+        db.restart_clock();
         let denied = db.denied.clone();
         let c = &mut db.conn;
         c.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> _>)?;
-        let res = c.query_row("PRAGMA synchronous", [], |r| r.get(0));
+        let res = f(c);
         c.authorizer(Some(authorizer::authorizer(denied)))?;
-        Ok(res?)
+        Ok(res)
+    }
+
+    /// Test-only: databases named `name` opened after this call get a size quota of `bytes`.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_quota(&self, name: &str, bytes: u64) {
+        self.tuning().quotas.insert(name.to_string(), bytes);
+    }
+
+    /// Test-only: databases opened after this call interrupt a statement after `limit`.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_statement_limit(&self, limit: Duration) {
+        self.tuning().statement_limit = limit;
+    }
+
+    /// Test-only: the statement wall limit databases opened now get.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_statement_limit(&self) -> Duration {
+        self.tuning().statement_limit
+    }
+
+    fn tuning(&self) -> MutexGuard<'_, Tuning> {
+        self.tuning.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Wraps `op` as a host function run on the blocking pool. `op` takes blob parameters from,
@@ -275,7 +350,16 @@ impl SqliteHost {
         std::fs::create_dir_all(&self.dir).map_err(|e| {
             StorageError::SqlError(format!("cannot create database directory: {e}"))
         })?;
-        let conn = open_locked_down(&self.dir.join(name), name)?;
+        let (quota, statement_limit) = {
+            let t = self.tuning();
+            let quota = t
+                .quotas
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| quota_bytes(name));
+            (quota, t.statement_limit)
+        };
+        let conn = open_locked_down(&self.dir.join(name), name, quota, statement_limit)?;
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         self.conns
             .lock()
@@ -333,9 +417,18 @@ impl SqliteHost {
         let conn = self.conn(handle_arg(args)?)?;
         let db = lock(&conn);
         db.denied.store(false, Ordering::Relaxed);
+        db.restart_clock();
         let res = op(&db.conn).map_err(|e| match e {
             // A denied function reports SQLITE_ERROR, not SQLITE_AUTH; the flag catches it.
             StorageError::SqlError(m) if db.denied.load(Ordering::Relaxed) => {
+                StorageError::SqlDenied(m)
+            }
+            // Compiled out, `load_extension` fails at name resolution, before the authorizer
+            // sees it; it is still a denial.
+            StorageError::SqlError(m)
+                if m.to_ascii_lowercase()
+                    .contains("no such function: load_extension") =>
+            {
                 StorageError::SqlDenied(m)
             }
             e => e,
@@ -353,14 +446,23 @@ impl SqliteHost {
     }
 }
 
-/// Opens `path` and configures it before installing the authorizer.
-fn open_locked_down(path: &std::path::Path, name: &str) -> Result<Db, StorageError> {
+/// Opens `path` and configures it before installing the authorizer: defensive mode, an
+/// untrusted schema, WAL, limits, a size quota of `quota` bytes, and a progress handler that
+/// interrupts a host call's statement once it has run for `statement_limit`.
+fn open_locked_down(
+    path: &std::path::Path,
+    name: &str,
+    quota: u64,
+    statement_limit: Duration,
+) -> Result<Db, StorageError> {
     let mut c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    c.execute_batch("PRAGMA trusted_schema=OFF")?;
     let mode: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StorageError::SqlError(format!(
@@ -373,12 +475,27 @@ fn open_locked_down(path: &std::path::Path, name: &str) -> Result<Db, StorageErr
     c.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_LENGTH)?;
     c.busy_timeout(BUSY_TIMEOUT)?;
     c.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+    let page_size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let max_pages = quota / u64::try_from(page_size.max(1)).unwrap_or(1);
+    // Answers the limit actually set (never below the file's current page count).
+    c.query_row(
+        &format!("PRAGMA max_page_count={max_pages}"),
+        [],
+        |_| Ok(()),
+    )?;
+    let started = Arc::new(Mutex::new(Instant::now()));
+    let since = started.clone();
+    c.progress_handler(
+        PROGRESS_OPS,
+        Some(move || since.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > statement_limit),
+    )?;
     let denied = Arc::new(AtomicBool::new(false));
     c.authorizer(Some(authorizer::authorizer(denied.clone())))?;
     Ok(Db {
         name: name.to_string(),
         conn: c,
         denied,
+        started,
     })
 }
 
