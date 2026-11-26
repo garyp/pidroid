@@ -19,14 +19,14 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
 use super::quickjs::{Engine, Tripwire};
-use super::{AgentRuntime, HostTable, Message, RuntimeError, RuntimeLimits, Trust};
+use super::{AgentRuntime, HostTable, Message, ModuleCode, RuntimeError, RuntimeLimits, Trust};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 
 enum Command {
     Load {
         name: String,
-        source: String,
+        code: ModuleCode,
         trust: Trust,
         reply: Reply<()>,
     },
@@ -101,7 +101,23 @@ impl RuntimeHandle {
     ) -> Result<(), RuntimeError> {
         self.request(|reply| Command::Load {
             name: name.to_string(),
-            source,
+            code: ModuleCode::Source(source),
+            trust,
+            reply,
+        })
+        .await
+    }
+
+    /// Loads and evaluates a module from QuickJS bytecode (see [`AgentRuntime::load_bytecode`]).
+    pub async fn load_bytecode(
+        &self,
+        name: &str,
+        bytecode: &'static [u8],
+        trust: Trust,
+    ) -> Result<(), RuntimeError> {
+        self.request(|reply| Command::Load {
+            name: name.to_string(),
+            code: ModuleCode::Bytecode(bytecode),
             trust,
             reply,
         })
@@ -144,6 +160,15 @@ impl AgentRuntime for RuntimeHandle {
         trust: Trust,
     ) -> Result<(), RuntimeError> {
         RuntimeHandle::load_module_with(self, name, source, trust).await
+    }
+
+    async fn load_bytecode(
+        &self,
+        name: &str,
+        bytecode: &'static [u8],
+        trust: Trust,
+    ) -> Result<(), RuntimeError> {
+        RuntimeHandle::load_bytecode(self, name, bytecode, trust).await
     }
 
     async fn call(
@@ -213,14 +238,14 @@ fn actor_main(
                 match cmd {
                     Command::Load {
                         name,
-                        source,
+                        code,
                         trust,
                         reply,
                     } => {
                         let res = poison
                             .guard(&engine, async {
                                 engine
-                                    .settle(engine.load_module(name, source, trust).await)
+                                    .settle(engine.load_module(name, code, trust).await)
                                     .await
                             })
                             .await;

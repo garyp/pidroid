@@ -60,7 +60,14 @@ use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::vfs::{Vfs, WatchBackend};
 
-/// The agent bundle, embedded at build time from the checked copy `build.rs` writes to `OUT_DIR`.
+/// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
+/// source text inside). Every agent boots from it.
+pub const BUNDLE_BYTECODE: &[u8] = include_bytes!(env!("PIDROID_AGENT_BYTECODE"));
+
+/// The agent bundle's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded only
+/// in test-hooks builds ([`AgentConfig::debug_boot_from_source`]); the shipped build has no JS
+/// source.
+#[cfg(feature = "test-hooks")]
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
@@ -198,6 +205,9 @@ pub struct AgentConfig {
     /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
     #[cfg(feature = "test-hooks")]
     pub debug_watch_polling: bool,
+    /// Test-only: boot from [`BUNDLE`] (source) instead of [`BUNDLE_BYTECODE`].
+    #[cfg(feature = "test-hooks")]
+    pub debug_boot_from_source: bool,
 }
 
 impl AgentConfig {
@@ -219,6 +229,8 @@ impl AgentConfig {
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
             debug_watch_polling: false,
+            #[cfg(feature = "test-hooks")]
+            debug_boot_from_source: false,
         }
     }
 }
@@ -348,6 +360,9 @@ struct Settings {
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
+    /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
+    #[cfg(feature = "test-hooks")]
+    boot_from_source: bool,
 }
 
 /// One runtime and the host services it uses.
@@ -440,6 +455,8 @@ impl Agent {
             },
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
+            #[cfg(feature = "test-hooks")]
+            boot_from_source: cfg.debug_boot_from_source,
         };
         let parts = build_parts(&settings, 0).await?;
         let settings = Arc::new(settings);
@@ -898,6 +915,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
     let cwd = settings.cwd.clone();
+    #[cfg(feature = "test-hooks")]
+    let source = settings.boot_from_source.then_some(BUNDLE);
+    #[cfg(not(feature = "test-hooks"))]
+    let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
@@ -913,8 +934,16 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     };
     let rt = parts.rt.clone();
     let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
-        rt.load_module(MODULE, BUNDLE.to_string(), Trust::Bundled)
-            .await?;
+        match source {
+            Some(source) => {
+                rt.load_module(MODULE, source.to_string(), Trust::Bundled)
+                    .await?
+            }
+            None => {
+                rt.load_bytecode(MODULE, BUNDLE_BYTECODE, Trust::Bundled)
+                    .await?
+            }
+        }
         let placeholder = provider.binding()?.placeholder();
         let mut cfg = json!({
             "dbName": HARNESS_DB,

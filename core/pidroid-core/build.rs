@@ -1,15 +1,17 @@
 use std::path::Path;
 
 fn main() {
-    embed_bundle();
+    let source = embed_bundle();
+    compile_bundle(&source);
     generate_wire_types();
 }
 
 /// Copies `runtime-js/dist/agent.mjs` into `OUT_DIR` after checking it is a complete bundle
 /// (non-empty, ends with a newline), and points `PIDROID_AGENT_BUNDLE` at the copy, which
-/// `agent::BUNDLE` embeds with `include_str!`. Embedding a snapshot taken by this run keeps a
-/// half-written or stale path from reaching the binary.
-fn embed_bundle() {
+/// `agent::BUNDLE` (test-hooks builds only) embeds with `include_str!`. Embedding a snapshot
+/// taken by this run keeps a half-written or stale path from reaching the binary. Returns the
+/// checked source.
+fn embed_bundle() -> String {
     let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/agent.mjs");
     println!("cargo:rerun-if-changed={}", bundle.display());
     let text = std::fs::read_to_string(&bundle).unwrap_or_else(|e| {
@@ -25,8 +27,46 @@ fn embed_bundle() {
         );
     }
     let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("agent.mjs");
-    std::fs::write(&out, text).expect("copy agent.mjs to OUT_DIR");
+    std::fs::write(&out, &text).expect("copy agent.mjs to OUT_DIR");
     println!("cargo:rustc-env=PIDROID_AGENT_BUNDLE={}", out.display());
+    text
+}
+
+/// Compiles the bundle to QuickJS bytecode in `OUT_DIR/agent.qbc` and points
+/// `PIDROID_AGENT_BYTECODE` at it; `agent::BUNDLE_BYTECODE` embeds it.
+///
+/// The compiler is the host build of the same pinned `rquickjs` (`=0.14.0`, one
+/// `rquickjs-sys` in `Cargo.lock`, so the same QuickJS C source and `BC_VERSION`) that the
+/// target links; no `rquickjs-sys` feature that changes the C build is enabled on either side
+/// (`bindgen` only generates the Rust bindings). The bytecode is written little-endian, as
+/// every target ABI is. A version mismatch would make the target's `JS_ReadObject` fail,
+/// which is a boot error, never a fallback to source.
+///
+/// `strip_source` keeps the functions' source text out of the bytecode (Q13), so
+/// `Function.prototype.toString` cannot return it; debug info (file names, line numbers) is
+/// kept for readable stack traces.
+fn compile_bundle(source: &str) {
+    use rquickjs::{Context, Module, Runtime, WriteOptions, WriteOptionsEndianness};
+
+    let rt = Runtime::new().expect("QuickJS runtime");
+    let ctx = Context::full(&rt).expect("QuickJS context");
+    let bytes = ctx.with(|ctx| {
+        let module = Module::declare(ctx.clone(), "agent", source).unwrap_or_else(|e| {
+            let detail = ctx.catch();
+            panic!("compiling agent.mjs: {e}: {detail:?}")
+        });
+        module
+            .write(WriteOptions {
+                endianness: WriteOptionsEndianness::Little,
+                strip_source: true,
+                strip_debug: false,
+                ..Default::default()
+            })
+            .expect("write agent bytecode")
+    });
+    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("agent.qbc");
+    std::fs::write(&out, bytes).expect("write agent.qbc");
+    println!("cargo:rustc-env=PIDROID_AGENT_BYTECODE={}", out.display());
 }
 
 /// Writes `OUT_DIR/wire.rs` from the capability schema (spec §6.3); `broker::wire`

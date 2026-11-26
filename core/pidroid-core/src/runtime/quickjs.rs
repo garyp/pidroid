@@ -17,7 +17,9 @@ use rquickjs::{
 };
 
 use super::cpu::ThreadCpuClock;
-use super::{HostFn, Message, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES};
+use super::{
+    HostFn, Message, ModuleCode, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES,
+};
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
 
@@ -366,9 +368,18 @@ impl Engine {
     pub(super) async fn load_module(
         &self,
         name: String,
-        source: String,
+        code: ModuleCode,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
+        // QuickJS does not verify bytecode, so crafted bytes could corrupt memory: only the
+        // bytecode this crate's build script wrote is ever read.
+        if let ModuleCode::Bytecode(bytes) = &code {
+            if *bytes != crate::agent::BUNDLE_BYTECODE {
+                return Err(RuntimeError::Js(
+                    "only the embedded agent bundle bytecode can be loaded".into(),
+                ));
+            }
+        }
         let refused = match trust {
             Trust::Bundled => self.slice.start_trusted(),
             Trust::Untrusted => self.slice.start(),
@@ -382,7 +393,15 @@ impl Engine {
             .ctx
             .async_with(async move |ctx| -> Result<Namespace, RuntimeError> {
                 let res: rquickjs::Result<Namespace> = async {
-                    let (module, done) = Module::declare(ctx.clone(), name, source)?.eval()?;
+                    let declared = match code {
+                        ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source)?,
+                        // SAFETY: the bytes equal `BUNDLE_BYTECODE` (checked above), written by
+                        // `build.rs` with this crate's pinned rquickjs (same QuickJS source and
+                        // BC_VERSION, which the reader checks), and they are `'static` because
+                        // QuickJS keeps pointing into them.
+                        ModuleCode::Bytecode(bytes) => unsafe { Module::load(ctx.clone(), bytes)? },
+                    };
+                    let (module, done) = declared.eval()?;
                     done.into_future::<Value>().await?;
                     Ok(Namespace(Persistent::save(&ctx, module.namespace()?)))
                 }
