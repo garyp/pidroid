@@ -7,6 +7,7 @@
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
 //! <root>/keys/secret.key          FileKeyCipher key (Linux; Android interim until 1b)
+//! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! ```
 //!
 //! Only one [`DataDir`] per root can be open at a time, across processes and within one: a
@@ -94,6 +95,12 @@ impl DataDir {
         self.root.join("keys")
     }
 
+    /// The sealed secrets file ([`SecretStore`](crate::secrets::SecretStore)), in
+    /// [`Self::keys_dir`].
+    pub fn secrets_file(&self) -> PathBuf {
+        self.keys_dir().join(crate::secrets::SECRETS_FILE)
+    }
+
     fn policy_dir(&self) -> PathBuf {
         self.root.join("policy")
     }
@@ -118,5 +125,6 @@ mod tests {
         assert_eq!(again.policy_db(), root.join("policy/policy.db"));
         assert!(root.join("db/ext").is_dir() && root.join("vfs/inbox").is_dir());
         assert!(!again.keys_dir().exists());
+        assert_eq!(again.secrets_file(), root.join("keys/secrets.sealed"));
     }
 }

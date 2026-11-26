@@ -112,8 +112,7 @@ impl PolicyStore {
                 "could not enable WAL (journal_mode is {mode})"
             )));
         }
-        // Freed cells and pages are zeroed, so deleted rows (secrets above all) leave no bytes.
-        c.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON")?;
+        c.execute_batch("PRAGMA synchronous=NORMAL")?;
         c.busy_timeout(BUSY_TIMEOUT)?;
         migrations::migrate(&mut c)?;
         Ok(Arc::new(Self {
@@ -225,16 +224,6 @@ impl PolicyStore {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
-    }
-
-    /// Copies the WAL into `policy.db` and truncates it to zero bytes, so pages superseded by
-    /// earlier frames (a deleted secret's, say) leave the disk. Returns `false` if a reader
-    /// kept the checkpoint from completing within the busy timeout.
-    pub(crate) fn checkpoint_truncate(&self) -> Result<bool, PolicyError> {
-        let busy: i64 = self
-            .lock()
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        Ok(busy == 0)
     }
 
     /// Test-only: runs `sql` on the store's own connection and returns the changed row count.

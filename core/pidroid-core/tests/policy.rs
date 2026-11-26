@@ -56,7 +56,7 @@ fn audit_tail_newest_first_and_limited() {
 }
 
 #[test]
-fn migrations_idempotent() {
+fn schema_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("policy.db");
     let first = PolicyStore::open(&path).unwrap();
@@ -72,82 +72,46 @@ fn migrations_idempotent() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 4);
+    assert_eq!(v, 1);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
-}
-
-#[test]
-fn migration_prunes_narrow_restrictive_grants() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("policy.db");
-    drop(PolicyStore::open(&path).unwrap());
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let exact = r#"{"kind":"exact","params":{"kind":"fs","path":"/files/a.md"}}"#;
-    for (target, mode) in [
-        (exact, "deny"),
-        (r#"{"kind":"prefix","path":"/files/a"}"#, "ask"),
-        (r#"{"kind":"any"}"#, "deny"),
-        (exact, "allow"),
-    ] {
-        c.execute(
-            "INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
-             VALUES ('fs:/files:write', ?1, ?2, 'always', 0)",
-            [target, mode],
+    // Secrets live in `keys/secrets.sealed` (O7), not here.
+    let secrets: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'secrets'",
+            [],
+            |r| r.get(0),
         )
         .unwrap();
-    }
-    c.execute_batch("PRAGMA user_version = 3").unwrap();
-    drop(c);
-    drop(PolicyStore::open(&path).unwrap());
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let v: i64 = c
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(v, 4);
-    let mut stmt = c
-        .prepare("SELECT target_json, mode FROM grants ORDER BY id")
-        .unwrap();
-    let left: Vec<(String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(
-        left,
-        [
-            (r#"{"kind":"any"}"#.to_string(), "deny".to_string()),
-            (exact.to_string(), "allow".to_string()),
-        ]
-    );
-    // One `GrantRevoked` audit row per pruned grant (the exact deny and the prefix ask).
-    let mut stmt = c
-        .prepare("SELECT at_ms, ext, detail_json FROM audit WHERE kind = 'GrantRevoked'")
-        .unwrap();
-    let revoked: Vec<(i64, Option<String>, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(revoked.len(), 2, "{revoked:?}");
-    for (at_ms, ext, detail) in &revoked {
-        assert!(*at_ms > 1_600_000_000_000, "at_ms = {at_ms}");
-        assert_eq!(*ext, None);
-        assert_eq!(detail, r#"{"capability":"fs:/files:write"}"#);
-    }
+    assert_eq!(secrets, 0);
 }
 
+/// Any schema version but this build's (O11: no migrations) is refused, older or newer, with
+/// an error that says to delete the data directory. Nothing is changed.
 #[test]
-fn newer_schema_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("policy.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("PRAGMA user_version = 99").unwrap();
-    drop(c);
-    let err = PolicyStore::open(&path).err().expect("newer schema opened");
-    assert!(err.to_string().starts_with("policy data corrupt"), "{err}");
+fn other_schema_versions_refused() {
+    for version in [2, 3, 4, 5, 99, -1] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.db");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(&format!("PRAGMA user_version = {version}"))
+            .unwrap();
+        drop(c);
+        let Some(err) = PolicyStore::open(&path).err() else {
+            panic!("schema version {version} opened");
+        };
+        let msg = err.to_string();
+        assert!(msg.starts_with("policy data corrupt"), "{msg}");
+        assert!(msg.contains(&format!("version {version}")), "{msg}");
+        assert!(msg.contains("delete the data directory"), "{msg}");
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, version);
+    }
 }
 
 #[test]

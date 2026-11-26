@@ -1,28 +1,39 @@
-//! Secrets (spec §7.3, OD-25, OD-30): sealed at rest in `policy.db`, never handed to JS.
+//! Secrets (spec §7.3, OD-25, OD-30): sealed at rest in one file, never handed to JS.
 //!
 //! JS only ever sees `pidroid-secret:<name>`; egress substitutes the value into the bound
 //! header for the bound origins ([`check_and_substitute`](crate::egress::check_and_substitute)).
 //!
-//! Each row of table `secrets` holds the [`SecretBinding`] as JSON and the value sealed by a
-//! [`SecretCipher`] with the secret's name as associated data, so a sealed value copied onto
-//! another row does not open. `policy.db` runs with `PRAGMA secure_delete=ON`, so freed cells
-//! are zeroed, and a removed or replaced secret is followed by a `wal_checkpoint(TRUNCATE)`, so
-//! neither the old database page nor an old WAL frame keeps its sealed bytes.
+//! Every secret lives in `<data>/keys/secrets.sealed` (ruling O7), a JSON map from name to the
+//! base64 of `JSON {binding, value}` sealed by a [`SecretCipher`] with the name as associated
+//! data: the binding is authenticated with the value, and an entry copied under another name
+//! does not open. Each change replaces the whole file atomically (write, fsync, rename).
+//!
+//! A secrets file that cannot be read or opened (corrupt, another format, a lost key) blocks
+//! `set` and agent start; it is never overwritten. To recover, delete the file and set the
+//! secrets again. Nothing detects a rollback to an older copy of the file (an old value or
+//! binding restored from a backup); that protection is left to plan 1b.
 
 mod cipher;
+mod file;
 mod presets;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use reqwest::header::{HeaderName, HeaderValue};
-use rusqlite::params;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::egress::{origin_of, SecretBinding, PLACEHOLDER_MARKER};
-use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
+use crate::policy::{AuditEvent, AuditKind, AuditSink};
 
 pub use cipher::{FileKeyCipher, KEY_FILE};
 pub use presets::ApiPreset;
+
+/// The sealed secrets file's name inside the keys directory.
+pub const SECRETS_FILE: &str = "secrets.sealed";
 
 /// Longest secret name; egress names at most this many characters of a placeholder in errors.
 const MAX_NAME_LEN: usize = 64;
@@ -35,8 +46,6 @@ pub enum SecretError {
     InvalidBinding(String),
     #[error("io: {0}")]
     Io(String),
-    #[error(transparent)]
-    Policy(#[from] PolicyError),
 }
 
 /// Seals and opens secret values. `aad` is authenticated, not encrypted: opening with a
@@ -46,90 +55,94 @@ pub trait SecretCipher: Send + Sync {
     fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError>;
 }
 
-/// The secrets in `policy.db`.
+/// What one entry seals.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    binding: SecretBinding,
+    value: String,
+}
+
+/// The secrets in the sealed file.
 pub struct SecretStore {
-    policy: Arc<PolicyStore>,
+    path: PathBuf,
     cipher: Arc<dyn SecretCipher>,
+    audit: Arc<dyn AuditSink>,
+    /// Serializes read-modify-write of the file. Only one process holds the data directory.
+    write: Mutex<()>,
 }
 
 impl SecretStore {
-    pub fn new(policy: Arc<PolicyStore>, cipher: Arc<dyn SecretCipher>) -> Self {
-        Self { policy, cipher }
+    /// The store kept in the file at `path`. A missing file holds no secrets; nothing is read
+    /// until the first call. A temp file left by a crashed write is removed.
+    pub fn open(path: PathBuf, cipher: Arc<dyn SecretCipher>, audit: Arc<dyn AuditSink>) -> Self {
+        file::remove_stale_temp(&path);
+        Self {
+            path,
+            cipher,
+            audit,
+            write: Mutex::new(()),
+        }
     }
 
     /// Stores (or replaces) secret `binding.name` with `value`, and audits `SecretChanged`.
     /// Errors never contain `value`.
     pub fn set(&self, mut binding: SecretBinding, value: &str) -> Result<(), SecretError> {
         validate(&binding, value)?;
-        // Stored as bare origins: no userinfo, path or default port reaches policy.db.
+        // Stored as bare origins: no userinfo, path or default port.
         binding.origins = binding
             .origins
             .iter()
             .filter_map(|o| normalized_origin(o))
             .collect();
-        let json = serde_json::to_string(&binding).expect("bindings serialize");
-        let sealed = self
-            .cipher
-            .seal(value.as_bytes(), binding.name.as_bytes())?;
-        let replaced = self.policy.with_tx(|tx| {
-            let replaced = tx
-                .prepare_cached("SELECT 1 FROM secrets WHERE name = ?1")?
-                .exists([&binding.name])?;
-            tx.execute(
-                "INSERT INTO secrets(name, binding_json, sealed) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(name) DO UPDATE SET binding_json = ?2, sealed = ?3",
-                params![binding.name, json, sealed],
-            )?;
-            Ok(replaced)
-        })?;
-        self.audit(binding.name.clone(), false);
-        if replaced {
-            self.scrub(&binding.name)?;
-        }
-        Ok(())
+        let name = binding.name.clone();
+        let plain = serde_json::to_vec(&Entry {
+            binding,
+            value: value.to_string(),
+        })
+        .expect("entries serialize");
+        let sealed = self.cipher.seal(&plain, name.as_bytes())?;
+        let synced = {
+            let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let mut entries = file::read_entries(&self.path)?;
+            entries.insert(name.clone(), STANDARD.encode(sealed));
+            file::replace(&self.path, &file::encode(entries))?;
+            file::sync_dir(&self.path)
+        };
+        // The file changed once the rename succeeded, durable or not: audit it either way.
+        self.audit(name, false);
+        synced
     }
 
-    /// Deletes secret `name` (its bytes scrubbed from disk) and audits `SecretChanged`.
-    /// Removing a name that is not stored does nothing.
+    /// Deletes secret `name` and audits `SecretChanged`. Removing a name that is not stored
+    /// does nothing.
     pub fn remove(&self, name: &str) -> Result<(), SecretError> {
-        let removed = self
-            .policy
-            .with_tx(|tx| Ok(tx.execute("DELETE FROM secrets WHERE name = ?1", [name])?))?;
-        if removed > 0 {
-            self.audit(name.to_string(), true);
-            self.scrub(name)?;
-        }
-        Ok(())
+        let synced = {
+            let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let mut entries = file::read_entries(&self.path)?;
+            if entries.remove(name).is_none() {
+                return Ok(());
+            }
+            file::replace(&self.path, &file::encode(entries))?;
+            file::sync_dir(&self.path)
+        };
+        self.audit(name.to_string(), true);
+        synced
     }
 
-    /// Checkpoints and truncates the WAL after an old sealed value of `name` was freed.
-    fn scrub(&self, name: &str) -> Result<(), SecretError> {
-        if !self.policy.checkpoint_truncate()? {
-            log::warn!(
-                target: "pidroid::secrets",
-                "WAL checkpoint after changing secret {name:?} was blocked by a reader; \
-                 old sealed bytes stay in the WAL until the next checkpoint"
-            );
-        }
-        Ok(())
-    }
-
-    /// Every binding, by name. Never values; needs no key.
+    /// Every binding, by name. Never values. Bindings are sealed too, so this needs the key.
     pub fn list(&self) -> Result<Vec<SecretBinding>, SecretError> {
-        Ok(self.rows()?.into_iter().map(|(b, _)| b).collect())
+        Ok(self
+            .bindings_with_values()?
+            .into_iter()
+            .map(|(b, _)| b)
+            .collect())
     }
 
-    /// Every binding with its opened value, for egress.
+    /// Every binding with its opened value, by name, for egress.
     pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError> {
-        self.rows()?
+        file::read_entries(&self.path)?
             .into_iter()
-            .map(|(b, sealed)| {
-                let plain = self.cipher.open(&sealed, b.name.as_bytes())?;
-                let value = String::from_utf8(plain).map_err(|_| {
-                    SecretError::Cipher(format!("secret {:?} is not UTF-8", b.name))
-                })?;
-                Ok((b, value))
-            })
+            .map(|(name, entry)| self.open_entry(&name, &entry))
             .collect()
     }
 
@@ -141,38 +154,24 @@ impl SecretStore {
         self.bindings_with_values()
     }
 
-    /// `(binding, sealed)` rows by name.
-    fn rows(&self) -> Result<Vec<(SecretBinding, Vec<u8>)>, SecretError> {
-        let rows = self.policy.with_tx(|tx| {
-            let mut stmt =
-                tx.prepare_cached("SELECT name, binding_json, sealed FROM secrets ORDER BY name")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                ))
-            })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })?;
-        rows.into_iter()
-            .map(|(name, json, sealed)| {
-                let b: SecretBinding = serde_json::from_str(&json).map_err(|e| {
-                    PolicyError::Corrupt(format!("secret {name:?}: bad binding JSON: {e}"))
-                })?;
-                if b.name != name {
-                    return Err(PolicyError::Corrupt(format!(
-                        "secret {name:?}: binding names another"
-                    ))
-                    .into());
-                }
-                Ok((b, sealed))
-            })
-            .collect()
+    /// Opens the entry stored under `name`. One sealed for another name, or whose binding
+    /// names another secret, is [`SecretError::Cipher`].
+    fn open_entry(&self, name: &str, entry: &str) -> Result<(SecretBinding, String), SecretError> {
+        let bad = |what: &str| SecretError::Cipher(format!("secret {name:?}: {what}"));
+        let sealed = STANDARD
+            .decode(entry)
+            .map_err(|_| bad("entry is not base64"))?;
+        let plain = self.cipher.open(&sealed, name.as_bytes())?;
+        let Entry { binding, value } =
+            serde_json::from_slice(&plain).map_err(|_| bad("sealed entry is malformed"))?;
+        if binding.name != name {
+            return Err(bad("binding names another secret"));
+        }
+        Ok((binding, value))
     }
 
     fn audit(&self, name: String, removed: bool) {
-        self.policy.record(AuditEvent {
+        self.audit.record(AuditEvent {
             ext: None,
             kind: AuditKind::SecretChanged { name, removed },
         });

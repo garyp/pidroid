@@ -284,7 +284,7 @@ pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, Poli
 /// Precedence (Global Constraints): a live capability-wide deny wins; otherwise an allow
 /// covering the request, a lasting one before a `Once` one, newest first; otherwise a
 /// capability-wide ask; otherwise `None`, and the default decides. Deny and ask grants are
-/// always capability-wide ([`GrantAdmin::set`], migration 4).
+/// always capability-wide ([`GrantAdmin::set`]).
 pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
     let applicable = |mode: Mode| {
         grants.iter().filter(move |g| {

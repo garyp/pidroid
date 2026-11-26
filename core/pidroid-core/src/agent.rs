@@ -109,7 +109,7 @@ pub fn store_provider_key(
     let binding = provider.binding()?;
     let dir = DataDir::open(data_dir.to_path_buf())?;
     let policy = PolicyStore::open(&dir.policy_db())?;
-    SecretStore::new(policy, cipher).set(binding, key)?;
+    SecretStore::open(dir.secrets_file(), cipher, policy).set(binding, key)?;
     Ok(())
 }
 
@@ -148,7 +148,7 @@ pub struct AgentConfig {
     pub data_dir: PathBuf,
     /// The model provider; its key is the stored secret named `provider.provider`.
     pub provider: ProviderConfig,
-    /// Opens the sealed secrets in `policy.db`.
+    /// Opens the sealed secrets in `keys/secrets.sealed`.
     pub cipher: Arc<dyn SecretCipher>,
     /// Test-only: `(real origin, loopback origin)` pairs; requests for the real origin really
     /// go to the loopback one, after every policy check. Needs the `test-hooks` feature;
@@ -316,7 +316,7 @@ impl Agent {
         cfg.provider.binding()?;
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         let policy = PolicyStore::open(&data_dir.policy_db())?;
-        let secrets = SecretStore::new(policy.clone(), cfg.cipher);
+        let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
         let name = &cfg.provider.provider;
         let bindings = secrets.bindings_with_values()?;
         let has_key = bindings

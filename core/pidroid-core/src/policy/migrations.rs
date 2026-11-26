@@ -1,15 +1,19 @@
-//! `policy.db` schema migrations, applied in order by `PRAGMA user_version`.
+//! The one current `policy.db` schema, tagged by `PRAGMA user_version`.
 //!
-//! Migration `n` (1-based) is `MIGRATIONS[n - 1]`. Never edit one that has shipped: append a
-//! new one instead.
+//! Pre-release, there are no migrations (ruling O11): a change to the schema edits [`SCHEMA`]
+//! and bumps [`VERSION`] when it breaks what is stored, and a database of any other version is
+//! refused with an error that says to delete the data directory.
 
 use rusqlite::Connection;
 
 use super::PolicyError;
 
-pub(crate) const MIGRATIONS: &[&str] = &[
-    // 1: the append-only audit log, notices and settings.
-    r#"
+/// The schema version this build writes and reads.
+pub(crate) const VERSION: i64 = 1;
+
+/// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
+const SCHEMA: &str = r#"
+    -- The append-only audit log, notices and settings.
     CREATE TABLE audit (
         id INTEGER PRIMARY KEY,
         at_ms INTEGER NOT NULL,
@@ -36,9 +40,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
     );
-    "#,
-    // 2: the broker's grants and approvals (Task 8).
-    r#"
+
+    -- The broker's grants and approvals. Deny and ask grants are capability-wide (ruling O3).
     CREATE TABLE grants (
         id INTEGER PRIMARY KEY,
         capability TEXT NOT NULL,
@@ -67,42 +70,24 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;
-    "#,
-    // 3: sealed secrets (Task 12a). `sealed` is a `SecretCipher` output whose AAD is `name`.
-    r#"
-    CREATE TABLE secrets (
-        name TEXT PRIMARY KEY,
-        binding_json TEXT NOT NULL,
-        sealed BLOB NOT NULL
-    );
-    "#,
-    // 4: deny and ask grants are capability-wide (ruling O3); drop narrower ones, auditing
-    // each as `GrantRevoked` (the shape `AuditKind::GrantRevoked` records).
-    r#"
-    INSERT INTO audit(at_ms, ext, kind, detail_json)
-    SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), NULL, 'GrantRevoked',
-           json_object('capability', capability)
-    FROM grants WHERE mode <> 'allow' AND json_extract(target_json, '$.kind') <> 'any'
-    ORDER BY id;
-    DELETE FROM grants WHERE mode <> 'allow' AND json_extract(target_json, '$.kind') <> 'any';
-    "#,
-];
+"#;
 
-/// Brings `c` up to the latest schema, one transaction per migration. A database from a newer
-/// build (a `user_version` past the last migration) is refused as corrupt.
+/// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at
+/// [`VERSION`]. Any other version, older or newer, is refused as corrupt and left untouched.
 pub(crate) fn migrate(c: &mut Connection) -> Result<(), PolicyError> {
     let current: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let latest = MIGRATIONS.len() as i64;
-    if !(0..=latest).contains(&current) {
-        return Err(PolicyError::Corrupt(format!(
-            "schema version {current} is not one this build knows (latest {latest})"
-        )));
+    match current {
+        VERSION => Ok(()),
+        0 => {
+            let tx = c.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+            Ok(())
+        }
+        other => Err(PolicyError::Corrupt(format!(
+            "policy.db has schema version {other}, but this build reads only version {VERSION}; \
+             there is no migration before release, so delete the data directory and start again"
+        ))),
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = c.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
-        tx.commit()?;
-    }
-    Ok(())
 }

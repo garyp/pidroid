@@ -5,7 +5,7 @@
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] resume
 //! ```
 //!
-//! The Anthropic key is the secret `anthropic` sealed in `<dir>/policy/policy.db` (key file
+//! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
 //! `<dir>/keys/secret.key`). When `ANTHROPIC_API_KEY` is set and not empty, it is imported as
 //! that secret before the agent starts. Both commands print the transcript as JSON lines
 //! (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for

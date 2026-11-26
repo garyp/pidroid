@@ -19,7 +19,7 @@ use super::{origin_of, EgressError};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
-/// Where a named secret may be sent. Stored as JSON in `policy.db` (`secrets.binding_json`).
+/// Where a named secret may be sent. Sealed with its value in `keys/secrets.sealed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretBinding {
     /// The `<name>` in `pidroid-secret:<name>`.

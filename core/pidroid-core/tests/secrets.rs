@@ -6,15 +6,22 @@ use std::sync::Arc;
 
 use pidroid_core::egress::{check_and_substitute, PreparedHeader, PreparedRequest, SecretBinding};
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::secrets::{ApiPreset, FileKeyCipher, SecretError, SecretStore};
+use pidroid_core::secrets::{ApiPreset, FileKeyCipher, SecretError, SecretStore, SECRETS_FILE};
 
 /// A test value only; never a real key.
 const VALUE: &str = "test-secret-value-0123456789";
 
+/// A store over `<root>/keys/secrets.sealed`, keyed by a `FileKeyCipher` in `<root>/<keys>`,
+/// auditing to `<root>/policy/policy.db`.
 fn store_at(root: &Path, keys: &str) -> (Arc<PolicyStore>, SecretStore) {
     let policy = PolicyStore::open(&root.join("policy/policy.db")).unwrap();
     let cipher = FileKeyCipher::open_or_create(&root.join(keys)).unwrap();
-    (policy.clone(), SecretStore::new(policy, Arc::new(cipher)))
+    let store = SecretStore::open(sealed_path(root), Arc::new(cipher), policy.clone());
+    (policy, store)
+}
+
+fn sealed_path(root: &Path) -> std::path::PathBuf {
+    root.join("keys").join(SECRETS_FILE)
 }
 
 fn binding(name: &str) -> SecretBinding {
@@ -29,13 +36,13 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Every byte of the policy database and its WAL.
-fn db_bytes(root: &Path) -> Vec<u8> {
-    let mut out = std::fs::read(root.join("policy/policy.db")).unwrap();
-    if let Ok(wal) = std::fs::read(root.join("policy/policy.db-wal")) {
-        out.extend(wal);
-    }
-    out
+/// The sealed file, parsed.
+fn sealed_json(root: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(sealed_path(root)).unwrap()).unwrap()
+}
+
+fn write_json(root: &Path, v: &serde_json::Value) {
+    std::fs::write(sealed_path(root), serde_json::to_vec(v).unwrap()).unwrap();
 }
 
 #[test]
@@ -45,7 +52,10 @@ fn sealed_at_rest() {
     {
         let (policy, store) = store_at(root, "keys");
         store.set(binding("anthropic"), VALUE).unwrap();
-        assert!(!contains(&db_bytes(root), VALUE.as_bytes()));
+        let bytes = std::fs::read(sealed_path(root)).unwrap();
+        assert!(!contains(&bytes, VALUE.as_bytes()));
+        assert!(!contains(&bytes, b"api.anthropic.com"));
+        assert_eq!(sealed_json(root)["format"], 1);
         let listed = store.list().unwrap();
         assert_eq!(listed, vec![binding("anthropic")]);
         assert!(!format!("{listed:?}").contains(VALUE));
@@ -56,7 +66,6 @@ fn sealed_at_rest() {
             serde_json::json!({"name": "anthropic", "removed": false})
         );
     }
-    assert!(!contains(&db_bytes(root), VALUE.as_bytes()));
     {
         let (_policy, store) = store_at(root, "keys");
         let got = store.bindings_with_values_for_test().unwrap();
@@ -68,9 +77,48 @@ fn sealed_at_rest() {
             store.bindings_with_values_for_test(),
             Err(SecretError::Cipher(_))
         ));
-        // Listing needs no key.
-        assert_eq!(store.list().unwrap(), vec![binding("anthropic")]);
+        // The binding is sealed too, so listing needs the key.
+        assert!(matches!(store.list(), Err(SecretError::Cipher(_))));
     }
+}
+
+#[test]
+fn missing_file_holds_no_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    assert!(store.list().unwrap().is_empty());
+    assert!(store.bindings_with_values_for_test().unwrap().is_empty());
+    store.remove("absent").unwrap();
+    assert!(!sealed_path(tmp.path()).exists());
+}
+
+#[test]
+fn unknown_format_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("a"), "value-a").unwrap();
+    let mut v = sealed_json(root);
+    v["format"] = 2.into();
+    write_json(root, &v);
+    assert!(matches!(store.list(), Err(SecretError::Cipher(_))));
+    // A later change refuses too, rather than overwriting what it cannot read.
+    assert!(matches!(
+        store.set(binding("b"), "value-b"),
+        Err(SecretError::Cipher(_))
+    ));
+    assert_eq!(sealed_json(root)["format"], 2);
+}
+
+#[test]
+fn secrets_file_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("anthropic"), VALUE).unwrap();
+    let meta = std::fs::metadata(sealed_path(root)).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert!(!root.join("keys/secrets.sealed.tmp").exists());
 }
 
 #[test]
@@ -106,65 +154,78 @@ fn key_file_mode() {
 #[test]
 fn aad_binds_name() {
     let tmp = tempfile::tempdir().unwrap();
-    let (policy, store) = store_at(tmp.path(), "keys");
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
     store.set(binding("a"), "value-a").unwrap();
     store.set(binding("b"), "value-b").unwrap();
-    let changed = policy
-        .execute_for_test(
-            "UPDATE secrets SET sealed = (SELECT sealed FROM secrets WHERE name = 'a') \
-             WHERE name = 'b'",
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
+    let mut v = sealed_json(root);
+    v["secrets"]["b"] = v["secrets"]["a"].clone();
+    write_json(root, &v);
     assert!(matches!(
         store.bindings_with_values_for_test(),
         Err(SecretError::Cipher(_))
     ));
 }
 
-/// The sealed blob of the only stored secret, read through a separate connection.
-fn sealed_blob(root: &Path) -> Vec<u8> {
-    rusqlite::Connection::open(root.join("policy/policy.db"))
-        .unwrap()
-        .query_row("SELECT sealed FROM secrets", [], |r| r.get(0))
-        .unwrap()
-}
-
 #[test]
-fn remove_secure_deletes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (policy, store) = store_at(root, "keys");
-    store.set(binding("anthropic"), VALUE).unwrap();
-    let sealed = sealed_blob(root);
-    // The nonce prefix is random, so it identifies this sealed value on disk.
-    assert!(contains(&db_bytes(root), &sealed[..16]));
-    store.remove("anthropic").unwrap();
-    // While the store is still open: neither policy.db nor its WAL holds the sealed bytes.
-    assert!(!contains(&db_bytes(root), &sealed[..16]));
-    assert!(store.list().unwrap().is_empty());
-    let tail = policy.audit_tail(1).unwrap();
-    assert_eq!(
-        tail[0].detail,
-        serde_json::json!({"name": "anthropic", "removed": true})
-    );
-    drop((policy, store));
-    assert!(!contains(&db_bytes(root), &sealed[..16]));
-}
-
-#[test]
-fn replace_scrubs_old_value() {
+fn stale_temp_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
-    store.set(binding("anthropic"), VALUE).unwrap();
-    let old = sealed_blob(root);
-    store.set(binding("anthropic"), "test-replacement").unwrap();
-    let new = sealed_blob(root);
-    assert_ne!(old, new);
-    let bytes = db_bytes(root);
-    assert!(!contains(&bytes, &old[..16]));
-    assert!(contains(&bytes, &new[..16]));
+    store.set(binding("a"), "value-a").unwrap();
+    let tmp_file = root.join("keys/secrets.sealed.tmp");
+    std::fs::write(&tmp_file, b"garbage {not json").unwrap();
+    assert_eq!(store.list().unwrap(), vec![binding("a")]);
+    store.set(binding("b"), "value-b").unwrap();
+    assert_eq!(store.list().unwrap(), vec![binding("a"), binding("b")]);
+    assert!(!tmp_file.exists());
+    // The planted temp file's looser mode does not carry over.
+    let mode = std::fs::metadata(sealed_path(root))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn open_removes_stale_temp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("keys")).unwrap();
+    let tmp_file = root.join("keys/secrets.sealed.tmp");
+    std::fs::write(&tmp_file, b"left by a crash").unwrap();
+    let (_policy, _store) = store_at(root, "keys");
+    assert!(!tmp_file.exists());
+}
+
+#[test]
+fn remove_and_replace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (policy, store) = store_at(root, "keys");
+    store.set(binding("a"), "test-v1").unwrap();
+    store.set(binding("a"), "test-v2").unwrap();
+    assert_eq!(
+        store.bindings_with_values_for_test().unwrap(),
+        vec![(binding("a"), "test-v2".to_string())]
+    );
+    assert_eq!(
+        policy.audit_tail(1).unwrap()[0].detail,
+        serde_json::json!({"name": "a", "removed": false})
+    );
+    store.remove("a").unwrap();
+    assert!(store.list().unwrap().is_empty());
+    assert!(sealed_json(root)["secrets"].get("a").is_none());
+    let tail = policy.audit_tail(1).unwrap();
+    assert_eq!(tail[0].kind, "SecretChanged");
+    assert_eq!(
+        tail[0].detail,
+        serde_json::json!({"name": "a", "removed": true})
+    );
+    // Removing a missing name does nothing, and audits nothing.
+    let rows = policy.audit_tail(100).unwrap().len();
+    store.remove("a").unwrap();
+    assert_eq!(policy.audit_tail(100).unwrap().len(), rows);
 }
 
 #[test]
@@ -182,8 +243,6 @@ fn origins_stored_normalized() {
         store.list().unwrap()[0].origins,
         vec!["https://api.example.com".to_string()]
     );
-    let bytes = db_bytes(root);
-    assert!(!contains(&bytes, b"userinfo-x") && !contains(&bytes, b"pw-x"));
 }
 
 #[test]
