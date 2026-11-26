@@ -1,0 +1,377 @@
+//! The per-process `App` and the wake plan (Task 3).
+
+mod common;
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{config_without_key, test_config, TEST_KEY};
+use pidroid_core::agent::{AgentConfig, AgentError, SubmitOutcome, WakeState};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::broker::{Clock, SystemClock};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::waker::{
+    plan, RecordingPlatform, WakePlan, GRACE_MS, HEARTBEAT_MS, WAKELOCK_CAP_MS,
+};
+use test_support::{ScriptedServer, Step};
+
+const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
+/// No request reaches it; for apps that never make a model call.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+/// A fixture as one `Chunk` per SSE event, then `End`.
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+/// The hello answer after a `stall` before its first chunk.
+fn stalled_hello(stall: Duration) -> Vec<Step> {
+    let mut steps = vec![Step::Sleep(stall)];
+    steps.extend(script(FIXTURE));
+    steps
+}
+
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+fn app_with(agent: AgentConfig, tick: Duration) -> (Arc<App>, Arc<RecordingPlatform>) {
+    let platform = RecordingPlatform::new();
+    let app = App::new(AppConfig {
+        agent,
+        platform: platform.clone(),
+        tick,
+    });
+    (app, platform)
+}
+
+fn plans(p: &RecordingPlatform) -> Vec<WakePlan> {
+    p.plans.lock().unwrap().clone()
+}
+
+/// Waits until the last applied plan is `want`.
+async fn last_plan_becomes(app: &App, want: WakePlan) {
+    within("plan", async {
+        while app.last_plan() != Some(want) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+fn now_ms() -> u64 {
+    SystemClock.now_ms()
+}
+
+#[test]
+fn plan_rules() {
+    let now = 1_000_000;
+    let active = WakeState {
+        active: true,
+        at_ms: None,
+    };
+    let idle_at = |at| WakeState {
+        active: false,
+        at_ms: Some(at),
+    };
+    let awake = |alarm| WakePlan {
+        service: true,
+        wakelock_ms: Some(WAKELOCK_CAP_MS),
+        alarm_at_ms: Some(alarm),
+    };
+    let alarm_only = |alarm| WakePlan {
+        service: false,
+        wakelock_ms: None,
+        alarm_at_ms: Some(alarm),
+    };
+    assert_eq!(
+        WakePlan::OFF,
+        WakePlan {
+            service: false,
+            wakelock_ms: None,
+            alarm_at_ms: None,
+        }
+    );
+    // paused
+    assert_eq!(plan(active, now, true), WakePlan::OFF);
+    assert_eq!(plan(idle_at(now + 10), now, true), WakePlan::OFF);
+    // active
+    assert_eq!(plan(active, now, false), awake(now + HEARTBEAT_MS));
+    // active with a sleep due too: still the heartbeat
+    let active_at = WakeState {
+        active: true,
+        at_ms: Some(now + 5_000_000),
+    };
+    assert_eq!(plan(active_at, now, false), awake(now + HEARTBEAT_MS));
+    // idle, due within the grace window (boundary included)
+    assert_eq!(plan(idle_at(now + 1), now, false), awake(now + 1));
+    assert_eq!(
+        plan(idle_at(now + GRACE_MS), now, false),
+        awake(now + 120_000)
+    );
+    // idle, later
+    assert_eq!(
+        plan(idle_at(now + GRACE_MS + 1), now, false),
+        alarm_only(now + 120_001)
+    );
+    // idle, nothing due
+    assert_eq!(plan(WakeState::IDLE, now, false), WakePlan::OFF);
+    // idle, `at` already past (stale or forged): due now, no underflow
+    assert_eq!(plan(idle_at(now - 5_000), now, false), awake(now - 5_000));
+    assert_eq!(plan(idle_at(0), now, false), awake(0));
+}
+
+#[tokio::test]
+async fn start_without_key_disarms() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        config_without_key(dir.path(), NO_SERVER),
+        Duration::from_secs(30),
+    );
+    let status = within("start", app.start(false)).await;
+    assert_eq!(status, AppStatus::MissingKey);
+    assert_eq!(app.status(), AppStatus::MissingKey);
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    assert_eq!(app.debug_resume_calls(), 0);
+}
+
+#[tokio::test]
+async fn paused_start_does_not_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    drop(DataDir::open(dir.path().to_path_buf()).expect("no agent holds the dir"));
+    // An alarm while paused is ignored.
+    app.alarm();
+    assert_eq!(app.status(), AppStatus::Paused);
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    assert!(app.boot_ms().is_some());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn opened_after_failure_boots() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    let lock = DataDir::open(dir.path().to_path_buf()).unwrap();
+    let status = within("start", app.start(false)).await;
+    assert!(matches!(status, AppStatus::Failed(_)), "{status:?}");
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    drop(lock);
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn turn_drives_plan() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![stalled_hello(Duration::from_millis(1500))],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform) = app_with(
+        test_config(dir.path(), &server.origin()),
+        Duration::from_secs(30),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let app2 = app.clone();
+    let turn = tokio::spawn(async move { app2.submit("hello", "r1").await });
+    // During the turn: the service runs and the heartbeat alarm is a minute out.
+    within("active plan", async {
+        loop {
+            if let Some(p) = app.last_plan().filter(|p| p.service) {
+                let now = now_ms();
+                let at = p.alarm_at_ms.unwrap();
+                assert!(
+                    (now + 59_000..=now + 61_000).contains(&at),
+                    "alarm {at} vs now {now}"
+                );
+                assert_eq!(p.wakelock_ms, Some(WAKELOCK_CAP_MS));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let outcome = within("turn", turn).await.unwrap().unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    assert!(plans(&platform).iter().any(|p| p.service));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Runs a turn stalled 1.5 s on an app ticking every 200 ms; returns how many plans were
+/// applied while it ran.
+async fn stalled_turn(app: &Arc<App>, platform: &RecordingPlatform) -> usize {
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let before = plans(platform).len();
+    let outcome = within("turn", app.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let during = plans(platform).len() - before;
+    last_plan_becomes(app, WakePlan::OFF).await;
+    during
+}
+
+async fn stalled_app(dir: &Path) -> (Arc<App>, Arc<RecordingPlatform>, ScriptedServer) {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![stalled_hello(Duration::from_millis(1500))],
+    )])
+    .await;
+    let (app, platform) = app_with(
+        test_config(dir, &server.origin()),
+        Duration::from_millis(200),
+    );
+    (app, platform, server)
+}
+
+#[tokio::test]
+async fn tick_reapplies_while_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, _server) = stalled_app(dir.path()).await;
+    let during = stalled_turn(&app, &platform).await;
+    assert!(during >= 4, "{during} plans applied during the turn");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn wakelock_reported_on_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, _server) = stalled_app(dir.path()).await;
+    stalled_turn(&app, &platform).await;
+    let reports = app
+        .with_agent(async |a| a.reports(100).unwrap())
+        .await
+        .unwrap();
+    let mut held: Vec<_> = reports
+        .iter()
+        .filter(|r| r["kind"] == "wakelock")
+        .map(|r| {
+            assert_eq!(r["capMs"], WAKELOCK_CAP_MS);
+            r["held"].as_bool().unwrap()
+        })
+        .collect();
+    held.reverse(); // oldest first
+    assert_eq!(held, vec![true, false], "{reports:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn wake_is_single_flight() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_WRITE), script(FIXTURE)],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        test_config(dir.path(), &server.origin()),
+        Duration::from_secs(30),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let outcome = within("submit", app.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    // `start`'s own resume settles.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let n = app.debug_resume_calls();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let g = gate.clone();
+    app.with_agent(async move |a| a.debug_hold_resume(Some(g)))
+        .await
+        .unwrap();
+    app.alarm();
+    app.alarm();
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    gate.notify_one();
+    within("resume", async {
+        while app.debug_resume_calls() < n + 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Nothing else was queued behind the held resume.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(app.debug_resume_calls(), n + 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn set_key_starts_agent() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(FIXTURE)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        config_without_key(dir.path(), &server.origin()),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    let status = within("set key", app.set_provider_key(TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(status, AppStatus::Running);
+    assert_eq!(app.status(), AppStatus::Running);
+    let status = within("replace key", app.set_provider_key("test-key-2"))
+        .await
+        .unwrap();
+    assert_eq!(status, AppStatus::Running);
+    let outcome = within("turn", app.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let reqs = server.requests();
+    let key = reqs[0]
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-api-key"))
+        .map(|(_, v)| v.clone());
+    assert_eq!(key.as_deref(), Some("test-key-2"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.close_timeout = Duration::from_secs(1);
+    let (app, _p) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.with_agent(async |a| a.debug_call("agent", "debugHangClose", "[]").await)
+        .await
+        .unwrap()
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(6), app.shutdown())
+        .await
+        .expect("shutdown returns within 6 s");
+    assert!(
+        matches!(res, Err(AppError::Agent(AgentError::CloseTimeout(_)))),
+        "{res:?}"
+    );
+    let pending = app.pending_approvals().await;
+    assert!(
+        matches!(pending, Err(AppError::NotRunning(_))),
+        "{pending:?}"
+    );
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    DataDir::open(dir.path().to_path_buf()).expect("released by shutdown");
+}
+
+#[test]
+fn grace_is_two_minutes() {
+    assert_eq!(GRACE_MS, 120_000);
+    assert_eq!(HEARTBEAT_MS, 60_000);
+    assert_eq!(WAKELOCK_CAP_MS, 600_000);
+}

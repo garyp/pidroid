@@ -190,6 +190,10 @@ pub struct AgentConfig {
     pub storage_backoff: [Duration; 3],
     /// How long [`Agent::close`] waits for the harness to close before it stops the runtime
     /// anyway and returns [`AgentError::CloseTimeout`] (default 10 s).
+    ///
+    /// It bounds the harness close only: a restart in flight is waited for first, and the
+    /// runtime and egress shutdowns that follow keep their own 10 s limits each, so a close can
+    /// take longer (a restore kills the process anyway, owner ruling O12).
     pub close_timeout: Duration,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
@@ -372,6 +376,9 @@ pub struct Agent {
     parts: Arc<RwLock<Parts>>,
     /// The storage recovery task (see [`recover`]), aborted when the agent closes or drops.
     recovery: tokio::task::JoinHandle<()>,
+    /// Test-only: [`Agent::debug_hold_resume`]'s gate.
+    #[cfg(feature = "test-hooks")]
+    hold_resume: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl Drop for Agent {
@@ -453,6 +460,8 @@ impl Agent {
             settings,
             parts,
             recovery,
+            #[cfg(feature = "test-hooks")]
+            hold_resume: std::sync::Mutex::new(None),
         })
     }
 
@@ -464,6 +473,11 @@ impl Agent {
     /// What the harness needs next, as the runtime last reported it (each Durable `onWake`)
     /// or [`Agent::resume`] last returned; starts at [`WakeState::IDLE`]. A hint from the
     /// untrusted runtime: use it only to schedule wakes.
+    ///
+    /// The runtime's `wake_changed` reports and the value `resume` publishes are not ordered
+    /// with each other: a report sent just before `resume` returns may land after it. The next
+    /// `onWake` corrects it. In 1b the values come from the trusted bundle and are not capped
+    /// (a cap on total awake time is a Phase 2 entry condition).
     pub fn wake_state(&self) -> watch::Receiver<WakeState> {
         self.settings.wake.subscribe()
     }
@@ -471,6 +485,24 @@ impl Agent {
     /// The newest `limit` Durable reports, newest first.
     pub fn reports(&self, limit: usize) -> Result<Vec<Value>, PolicyError> {
         self.settings.diag.reports(limit)
+    }
+
+    /// Adds a host-side row of kind `kind` to the reports ring: the fields of `json` (an
+    /// object; anything else is stored under `value`) with `kind` set.
+    pub fn report(&self, kind: &str, json: &Value) -> Result<(), PolicyError> {
+        let mut report = match json {
+            Value::Object(o) => o.clone(),
+            v => serde_json::Map::from_iter([("value".to_string(), v.clone())]),
+        };
+        report.insert("kind".into(), json!(kind));
+        self.settings.diag.report(&Value::Object(report))
+    }
+
+    /// Test-only: while `gate` is set, each [`Agent::resume`] waits for a `notify` of it
+    /// before it calls the runtime.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hold_resume(&self, gate: Option<Arc<tokio::sync::Notify>>) {
+        *self.hold_resume.lock().unwrap() = gate;
     }
 
     /// Test-only: the next `n` commits to Durable's database made while [`AgentState::Running`]
@@ -577,6 +609,13 @@ impl Agent {
     /// Resumes scheduling and waits until nothing can run: the harness is idle, or every
     /// task left waits for a signal or a sleep more than 2 minutes away.
     pub async fn resume(&self) -> Result<WakeState, AgentError> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let gate = self.hold_resume.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+        }
         let v = self.call("resume", json!([])).await?;
         let wake =
             WakeState::from_js(&v).ok_or_else(|| AgentError::BadResult(format!("resume: {v}")))?;
@@ -616,6 +655,8 @@ impl Agent {
     ///
     /// The harness gets [`AgentConfig::close_timeout`] to close; past it the runtime is stopped
     /// anyway (Durable is crash-safe) and the result is [`AgentError::CloseTimeout`].
+    /// That bounds the harness close only. The worst case is longer: a restart in flight is
+    /// waited for first, then the runtime and egress shutdowns get up to 10 s each.
     ///
     /// Waits for a runtime restart in progress first. A runtime already discarded (poisoned,
     /// or closed by a failed restart) has no harness left to close. Every step runs even when
