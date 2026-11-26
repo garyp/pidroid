@@ -1,5 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
-// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals` and `fs-tools` extensions.
+// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools` and
+// `request-grant` extensions.
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
@@ -19,6 +20,7 @@ import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { vfsEnv } from "./vfs-env.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
+import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { bindHarness } from "./approvals.ts";
 
 /**
@@ -125,6 +127,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   // First, so no other extension's hook sees a call before the gate does.
   registry.install(Approvals);
   registry.install(FsTools);
+  registry.install(RequestGrant);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

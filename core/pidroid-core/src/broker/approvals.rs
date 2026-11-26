@@ -445,6 +445,15 @@ impl ApprovalChannel {
     }
 }
 
+/// Text the trusted approval card may show as given: no control characters and no Unicode
+/// format characters (General_Category Cf: bidi overrides, zero-width characters, …), which
+/// could make the card say something other than what it holds.
+fn card_safe(s: &str) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory};
+    !s.chars()
+        .any(|c| c.is_control() || get_general_category(c) == GeneralCategory::Format)
+}
+
 /// `broker_check` arguments, from the runtime's `beforeTool` gate.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -490,11 +499,18 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
-        // The tool name is shown on the approval card: no control characters, bounded length.
-        if args.tool.chars().any(char::is_control) {
+        // The tool name and the agent's text are shown on the approval card: no control or
+        // format (bidi, zero-width) characters, bounded length.
+        if !card_safe(&args.tool) {
             return Ok(json!({
                 "verdict": "invalid",
-                "detail": "tool name contains control characters",
+                "detail": "tool name contains control or format characters",
+            }));
+        }
+        if args.agent_says.as_deref().is_some_and(|s| !card_safe(s)) {
+            return Ok(json!({
+                "verdict": "invalid",
+                "detail": "agent text contains control or format characters",
             }));
         }
         args.tool = args.tool.chars().take(MAX_TOOL_NAME).collect();
