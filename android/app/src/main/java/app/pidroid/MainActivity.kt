@@ -80,7 +80,7 @@ class MainActivity : Activity() {
             // Registered first (Kotlin names it), then granted read in Rust; without a running
             // agent the pick is undone.
             val added = SafTrees.add(this, uri)
-            val out = Native.addSharedTree(added.name, added.fresh)
+            val out = Native.addSharedTree(added.name)
             // Only a new registration is undone; a re-pick leaves the registered tree alone.
             if (added.fresh && JSONObject(out).has("error")) SafTrees.forget(this, added.name)
             treeReply("picked ${added.name}", out)

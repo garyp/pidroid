@@ -42,11 +42,12 @@ object Native {
 
     /**
      * The user picked tree [name] (registered by `SafTrees.add`): an `always` read grant on
-     * `/shared/<name>`. For a [fresh] registration every `/shared` grant left at or below that
-     * path is revoked first. `{"id"}` or `{"error","notRunning"?}`; needs a running agent. Blocks.
+     * `/shared/<name>`. Rust decides freshness: without that grant, every `/shared` grant left at
+     * or below the path is revoked first; a re-pick keeps them. `{"id"}` or
+     * `{"error","notRunning"?}`; needs a running agent. Blocks.
      */
     @JvmStatic
-    external fun addSharedTree(name: String, fresh: Boolean): String
+    external fun addSharedTree(name: String): String
 
     /**
      * Revokes every `/shared` grant at or below `/shared/<name>`. `{"revoked"}` or

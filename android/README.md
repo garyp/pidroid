@@ -162,8 +162,8 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 
 "Pick folder" (`ACTION_OPEN_DOCUMENT_TREE`) registers the tree in `shared/SafTrees` (prefs `saf`,
 name to tree URI; the name is the display name with characters outside `[A-Za-z0-9._ -]` made
-`_`, made unique with `-2`, …), persists the URI permission, and calls `Native.addSharedTree(name, fresh)` (a new registration
-first revokes any `/shared` grant left at or below that name),
+`_`, made unique with `-2`, …), persists the URI permission, and calls `Native.addSharedTree(name)` (Rust decides
+freshness: a name without its read grant first loses any `/shared` grant left at or below it),
 which mints the `always` read grant on `/shared/<name>` in Rust. "Forget" calls
 `Native.forgetSharedTree` (revokes every `/shared` grant at or below the tree) and then unregisters
 it. Both need a running agent; otherwise the screen says to open the app with a key first.

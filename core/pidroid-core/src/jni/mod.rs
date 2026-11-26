@@ -311,20 +311,19 @@ fn app_error_json(e: &AppError) -> String {
     v.to_string()
 }
 
-/// `String addSharedTree(String name, boolean fresh)`: the user picked tree `name` (already
-/// registered by `SafTrees.add`; `fresh` when that registration is new): [`App::add_shared_tree`].
+/// `String addSharedTree(String name)`: the user picked tree `name` (already registered by
+/// `SafTrees.add`): [`App::add_shared_tree`], which decides whether the name is fresh.
 /// `{"id"}` or `{"error","notRunning"?}`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_addSharedTree<'caller>(
     unowned_env: EnvUnowned<'caller>,
     _class: JObject<'caller>,
     name: JString<'caller>,
-    fresh: ::jni::sys::jboolean,
 ) -> JString<'caller> {
     entry(unowned_env, |env| {
         let name = name.try_to_string(env)?;
         Ok(with_core(|core| {
-            match core.rt.block_on(core.app.add_shared_tree(&name, fresh)) {
+            match core.rt.block_on(core.app.add_shared_tree(&name)) {
                 Ok(id) => json!({ "id": id }).to_string(),
                 Err(e) => app_error_json(&e),
             }

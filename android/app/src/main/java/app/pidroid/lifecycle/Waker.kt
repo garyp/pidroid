@@ -41,7 +41,10 @@ object Waker {
     fun apply(ctx: Context, service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
         val app = ctx.applicationContext
         // Rust applies a plan only once the boot settled (or its resumed work runs): the boots
-        // in a row that never settled end here.
+        // in a row that never settled end here. So a crash during resumed work (after a plan)
+        // resets the streak and the next backstop is one heartbeat again; that loop is bounded
+        // by Durable instead: its restartLimit (10) faults a task that keeps dying, and with no
+        // task left to resume nothing re-arms the heartbeat.
         earlierBoots = 0
         if (prefs(app).getInt(KEY_STREAK, 0) != 0) prefs(app).edit().putInt(KEY_STREAK, 0).commit()
         try {

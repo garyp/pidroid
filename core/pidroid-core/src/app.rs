@@ -302,19 +302,33 @@ impl App {
     }
 
     /// The user picked `/shared` tree `name`: an `always` allow grant of `fs:/shared:read` on
-    /// `FsPrefix("/shared/<name>")`. For a `fresh` registration (a name not registered before)
-    /// every `/shared` grant at or below the tree is revoked first, so a name reused after a
-    /// forget never inherits an old tree's grants. Returns the read grant's id.
-    pub async fn add_shared_tree(&self, name: &str, fresh: bool) -> Result<i64, AppError> {
+    /// `FsPrefix("/shared/<name>")`. Rust decides freshness: if that read grant already exists
+    /// (a re-pick of a registered tree), every grant is kept and its id returned. Otherwise every
+    /// `/shared` grant (read and write) at or below the tree is revoked first, so a name reused
+    /// after a forget, or registered by Kotlin but never granted (a crash in between), never
+    /// inherits an old tree's grants. Returns the read grant's id.
+    pub async fn add_shared_tree(&self, name: &str) -> Result<i64, AppError> {
         let prefix = tree_prefix(name)?;
-        if fresh {
-            for op in [FsOp::Read, FsOp::Write] {
-                self.revoke_prefix(&shared_cap(op), &prefix).await?;
-            }
+        let read = shared_cap(FsOp::Read);
+        let target = Target::FsPrefix(prefix.clone());
+        let existing = {
+            let slot = self.agent.read().await;
+            self.running(&slot)?
+                .grants()
+                .list()?
+                .into_iter()
+                .find(|g| g.capability == read && g.target == target && g.mode == Mode::Allow)
+                .map(|g| g.id)
+        };
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+        for op in [FsOp::Read, FsOp::Write] {
+            self.revoke_prefix(&shared_cap(op), &prefix).await?;
         }
         self.grant(GrantSpec {
-            capability: shared_cap(FsOp::Read),
-            target: Target::FsPrefix(prefix),
+            capability: read,
+            target,
             mode: Mode::Allow,
             scope: GrantScope::Always,
         })
