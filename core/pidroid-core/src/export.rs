@@ -571,7 +571,7 @@ fn stage(
             // install state, not in the archive: a restored grant would attach to whatever
             // tree has that name on this device. The user picks trees again.
             tx.execute(
-                "DELETE FROM grants WHERE capability IN ('fs:/shared:read', 'fs:/shared:write')",
+                "DELETE FROM grants WHERE capability LIKE 'fs:/shared:%'",
                 [],
             )?;
             tx.execute(
